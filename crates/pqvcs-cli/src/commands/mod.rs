@@ -42,6 +42,7 @@ pub mod tag;
 pub(crate) use crate::tree_path;
 pub mod undo;
 pub mod undo_run;
+pub(crate) mod undo_selective;
 pub mod verify;
 pub(crate) mod verify_output;
 pub(crate) mod verify_repair;

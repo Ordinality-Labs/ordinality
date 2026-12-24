@@ -121,7 +121,7 @@ pub(crate) enum UndoTargetKind<'a> {
 /// Undoes the latest Operation, or the one `--op` names.
 pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.selective {
-        return super::undo_run::undo_selective(args, ctx);
+        return super::undo_selective::undo_selective(args, ctx);
     }
     if args.dry_run {
         return undo_dry_run(args, ctx);

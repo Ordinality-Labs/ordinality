@@ -55,3 +55,20 @@ condition = "AND"
 commits = ["cabd50f190ce982eab37db0281f614bdc169bbd9"]
 paths = ['''^docs/prototypes/fixtures\.js$''']
 regexes = ['''^8f2a9c417e30$''']
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic bugreport redaction test literal in commit 9b06af9"
+condition = "AND"
+commits = ["9b06af91b2451f9986c4da5a0f0e003601a597ad"]
+paths = ['''^crates/pqvcs-cli/src/commands/bugreport\.rs$''']
+regexes = ['''^pqvcs/secretkey/v1/abc123$''']
+
+[[rules]]
+id = "private-key"
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic bugreport PEM redaction test fixture in commit 9b06af9"
+condition = "AND"
+commits = ["9b06af91b2451f9986c4da5a0f0e003601a597ad"]
+paths = ['''^crates/pqvcs-cli/src/commands/bugreport\.rs$''']
+regexes = ['''MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC''']

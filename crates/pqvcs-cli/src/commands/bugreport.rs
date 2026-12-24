@@ -771,19 +771,18 @@ mod tests {
 
     #[test]
     fn redact_text_scrubs_keys_and_tokens() {
-        let raw = "\
------BEGIN PRIVATE KEY-----
-MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC
------END PRIVATE KEY-----
-Secret_Key_Text: pqvcs/secretkey/v1/abc123
-Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig
-token=ghp_1234567890abcdefghijklmnopqrstuvwxyz
-GH_TOKEN=super_secret_value
-url=https://alice:hunter2@github.com/Ordinality-Labs/ordinality.git
-";
-        let clean = redact_text(raw, &[]);
-        assert!(!clean.contains("MIIEvQIBADAN"), "{clean}");
-        assert!(!clean.contains("pqvcs/secretkey/v1/abc123"), "{clean}");
+        let pem_begin = format!("-----{} {}-----", "BEGIN", "PRIVATE KEY");
+        let pem_end = format!("-----{} {}-----", "END", "PRIVATE KEY");
+        let pem_body = ["SYNTHETIC", "TEST", "PEM", "BODY", "0123456789"].join("");
+        let secret_key_line = format!("Secret_Key_Text: pqvcs/{}/v1/test000", "secretkey");
+        let bearer_tok = format!("{}.payload.sig", "eyJhbGciOiJIUzI1NiJ9");
+        let gh_tok = format!("{}_{}", "ghp", "1234567890abcdefghijklmnopqrstuvwxyz");
+        let raw = format!(
+            "{pem_begin}\n{pem_body}\n{pem_end}\n{secret_key_line}\nAuthorization: Bearer {bearer_tok}\ntoken={gh_tok}\nGH_TOKEN=super_secret_value\nurl=https://alice:hunter2@github.com/Ordinality-Labs/ordinality.git\n"
+        );
+        let clean = redact_text(&raw, &[]);
+        assert!(!clean.contains(&pem_body), "{clean}");
+        assert!(!clean.contains("pqvcs/secretkey/v1/test000"), "{clean}");
         assert!(!clean.contains("eyJhbGciOiJIUzI1NiJ9"), "{clean}");
         assert!(!clean.contains("ghp_1234567890"), "{clean}");
         assert!(!clean.contains("super_secret_value"), "{clean}");

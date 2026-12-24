@@ -30,7 +30,7 @@ use pqvcs_keystore::KeyStore;
 
 use super::log::print as print_stdout;
 use super::undo::working_copy_tree;
-use super::verify::{diagnose_repo, verify_repo, RepairDiagnosis, VerifyArgs};
+use super::verify::{diagnose_repo_with_len, verify_repo, Summary, VerifyArgs};
 use super::verify_output::{render_styled, summary_json};
 use super::{open_index_write, RunContext};
 use crate::display::escape;
@@ -44,6 +44,49 @@ use crate::wc::state::{Entry, WcState};
 use crate::wc::tree::build_tree;
 
 const MAX_BACKUP_ATTEMPTS: u32 = 1000;
+
+/// Diagnosis returned by [`diagnose_repo`] for `ord verify --repair`.
+pub(crate) enum RepairDiagnosis {
+    /// The repository passed all verification checks.
+    Healthy(Summary),
+    /// Mid-file oplog corruption with a completely valid prefix `0..corrupt_position`.
+    SalvageableOplog {
+        corrupt_position: u64,
+        valid_ops: u64,
+        valid_prefix_bytes: u64,
+        oplog_len: u64,
+        last_valid_op: ObjectId,
+        last_valid_view: ObjectId,
+    },
+    /// Corruption or missing objects prevent safe prefix truncation.
+    Unrepairable { position: u64, reason: String },
+}
+
+fn diagnose_repo(repo: &Repo) -> Result<RepairDiagnosis, CliError> {
+    let oplog_path = repo.dir().join("oplog");
+    let oplog_len = match fs::symlink_metadata(&oplog_path) {
+        Ok(m) if m.is_file() => m.len(),
+        Ok(_) => {
+            return Ok(RepairDiagnosis::Unrepairable {
+                position: 0,
+                reason: "the operation log is not a file".to_owned(),
+            });
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(RepairDiagnosis::Unrepairable {
+                position: 0,
+                reason: "the operation log is missing".to_owned(),
+            });
+        }
+        Err(e) => {
+            return Err(CliError::Io {
+                path: oplog_path,
+                source: e,
+            });
+        }
+    };
+    diagnose_repo_with_len(repo, oplog_len)
+}
 
 /// Entry point for `ord verify --repair [--dry-run] [--yes]`.
 pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {

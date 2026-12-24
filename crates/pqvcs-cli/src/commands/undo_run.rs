@@ -35,7 +35,6 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{corrupt, load_change_from_store, load_view};
 use crate::keys::LazySigner;
-use crate::op_resolve::resolve_op;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
@@ -48,7 +47,7 @@ type FlatTree = BTreeMap<Vec<u8>, Entry>;
 
 /// What the undo will do to one path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Action {
+pub(super) enum Action {
     /// Put the before-run entry back over the after-run entry.
     Revert,
     /// Remove a path the run added.
@@ -78,9 +77,9 @@ impl Action {
 
 /// One preview line and the entries needed to apply it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Plan {
-    path: Vec<u8>,
-    action: Action,
+pub(super) struct Plan {
+    pub(super) path: Vec<u8>,
+    pub(super) action: Action,
     before: Option<Entry>,
     after: Option<Entry>,
     current: Option<Entry>,
@@ -92,20 +91,20 @@ struct Plan {
 /// Everything computed before confirmation. Nothing in it owns a repository
 /// lock or borrows the operation index.
 #[derive(Debug)]
-struct Prepared {
-    start: IndexedOp,
-    run_hex: String,
-    plans: Vec<Plan>,
-    current_view: View,
-    current_change: Change,
+pub(super) struct Prepared {
+    pub(super) start: IndexedOp,
+    pub(super) run_hex: String,
+    pub(super) plans: Vec<Plan>,
+    pub(super) current_view: View,
+    pub(super) current_change: Change,
 }
 
 /// The stored target Revision, ready for the checkout marker and Operation.
 #[derive(Debug)]
-struct Target {
-    tree: ObjectId,
-    revision: ObjectId,
-    view: View,
+pub(super) struct Target {
+    pub(super) tree: ObjectId,
+    pub(super) revision: ObjectId,
+    pub(super) view: View,
     has_non_text_conflict: bool,
 }
 
@@ -201,116 +200,6 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             op: id_prefix(&op),
             source: Box::new(source),
         })
-}
-
-/// Selectively reverts a single operation's file changes via 3-way merge,
-/// preserving newer operations and recording overlapping edits as conflicts.
-pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
-    if args.dry_run {
-        return undo_selective_dry_run(args, ctx);
-    }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
-    let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
-
-    let (report, _) = crate::commands::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
-    let snapshot_op = report.op.clone();
-
-    let prepared = prepare_selective(repo.store(), &idx, args, None)
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    if prepared.plans.is_empty() {
-        let text = format!("nothing to undo for operation {}\n", prepared.run_hex);
-        return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
-    }
-    let preview = render_preview(&prepared.plans);
-    if let Err(e) = write_stdout(&preview) {
-        return Err(after_snapshot(snapshot_op.as_ref(), e));
-    }
-    if let Some(plan) = prepared
-        .plans
-        .iter()
-        .find(|plan| plan.action == Action::Refuse)
-    {
-        return Err(after_snapshot(
-            snapshot_op.as_ref(),
-            CliError::UndoRunExistingConflict {
-                path: escape(&plan.path),
-            },
-        ));
-    }
-    let confirmed = confirm(args.yes).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    if !confirmed {
-        return Ok(());
-    }
-
-    let target =
-        build_target(&repo, &prepared).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    checkout::begin(&repo, &prepared.current_change.tree, &target.tree)
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    let resolved_signer = signer
-        .resolve()
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    let op = record(
-        &repo,
-        &mut idx,
-        resolved_signer,
-        op_type::UNDO_SELECTIVE,
-        &target.view,
-        std::slice::from_ref(&target.revision),
-        Some(&prepared.start.op_id),
-    )
-    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    let checkout_report = checkout::checkout(
-        &repo,
-        &mut idx,
-        &signer,
-        &prepared.current_change.tree,
-        &target.tree,
-    )
-    .map_err(|source| CliError::RecordedThenFailed {
-        op: id_prefix(&op),
-        source: Box::new(source),
-    })?;
-
-    let text = render_done_with_header(
-        &format!("selectively undid operation {}\n", prepared.run_hex),
-        &prepared,
-        &target,
-        &checkout_report,
-    );
-    write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })
-}
-
-/// Read-only preview of `ord undo --op <prefix> --selective --dry-run`.
-fn undo_selective_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
-    run_dry_run(ctx, args.force, "ord undo", |state| {
-        let prepared =
-            prepare_selective(state.overlay, state.idx, args, state.simulated_view.clone())?;
-        if prepared.plans.is_empty() {
-            let text = format!("nothing to undo for operation {}\n", prepared.run_hex);
-            return write_stdout(&text);
-        }
-        let preview = render_preview(&prepared.plans);
-        write_stdout(&preview)?;
-        if let Some(plan) = prepared
-            .plans
-            .iter()
-            .find(|plan| plan.action == Action::Refuse)
-        {
-            return Err(CliError::UndoRunExistingConflict {
-                path: escape(&plan.path),
-            });
-        }
-        Ok(())
-    })
 }
 
 /// Read-only preview of `ord undo --run <prefix> --dry-run`. Opens under the
@@ -412,70 +301,9 @@ fn prepare(
     })
 }
 
-/// Resolves a single operation, computes its before and after Trees, and plans
-/// every path change for selective single-operation undo. Read-only.
-fn prepare_selective(
-    store: &dyn ObjectStore,
-    idx: &OpIndex,
-    args: &UndoArgs,
-    simulated_view: Option<View>,
-) -> Result<Prepared, CliError> {
-    let prefix = args
-        .op
-        .as_deref()
-        .ok_or(CliError::Kernel(KernelError::InvalidParams(
-            "undo --selective needs an operation prefix",
-        )))?;
-    let target = resolve_op(idx, prefix)?;
-    let (before_tree, after_tree) = if target.op_type == op_type::SAVE {
-        let saved_id = target.created.first().ok_or(CliError::NothingToUndo)?;
-        let saved = load_change_from_store(store, saved_id)?;
-        let before = match saved.parents.first() {
-            Some(parent_id) => load_change_from_store(store, parent_id)?.tree,
-            None => ObjectId::of_encoded(saved_id.alg(), &Tree::empty().encode()?),
-        };
-        (before, saved.tree)
-    } else {
-        let before_view = target.input_view.as_ref().ok_or(CliError::NothingToUndo)?;
-        (
-            view_root_tree(store, before_view)?,
-            view_root_tree(store, &target.output_view)?,
-        )
-    };
-    let mut tree_cache = TreeCache::new(store);
-    let mut changed_set = BTreeSet::new();
-    tree_cache.diff_paths_into(&before_tree, &after_tree, &mut changed_set)?;
-    let changed: Vec<Vec<u8>> = changed_set.into_iter().collect();
-
-    let current_view = match simulated_view {
-        Some(view) => view,
-        None => {
-            let current_view_id = idx.current_view().ok_or(CliError::NothingToUndo)?;
-            load_view(store, current_view_id)?
-        }
-    };
-    let current_change = load_change_from_store(store, &current_view.working_copy)?;
-    let plans = plan_changed_paths(
-        store,
-        &mut tree_cache,
-        &changed,
-        &before_tree,
-        &after_tree,
-        &current_change.tree,
-    )?;
-    let op_hex = id_prefix(&target.op_id);
-    Ok(Prepared {
-        start: target,
-        run_hex: op_hex,
-        plans,
-        current_view,
-        current_change,
-    })
-}
-
 /// Plans per-path undo actions by inverting `before_tree -> after_tree` onto
 /// `current_tree` via 3-way merge and collision collapsing.
-fn plan_changed_paths<'a>(
+pub(super) fn plan_changed_paths<'a>(
     store: &dyn ObjectStore,
     tree_cache: &mut TreeCache<'_>,
     changed: impl IntoIterator<Item = &'a Vec<u8>>,
@@ -564,7 +392,10 @@ fn plan_changed_paths<'a>(
 }
 
 /// The root Tree Object_ID of a View.
-fn view_root_tree(store: &dyn ObjectStore, view_id: &ObjectId) -> Result<ObjectId, CliError> {
+pub(super) fn view_root_tree(
+    store: &dyn ObjectStore,
+    view_id: &ObjectId,
+) -> Result<ObjectId, CliError> {
     let view = load_view(store, view_id)?;
     let change = load_change_from_store(store, &view.working_copy)?;
     Ok(change.tree)
@@ -794,7 +625,7 @@ fn load_flat(store: &dyn ObjectStore, tree: &ObjectId) -> Result<FlatTree, CliEr
 
 /// The preview: one line per path and totals, with every path escaped
 /// (Requirement 18.3).
-fn render_preview(plans: &[Plan]) -> String {
+pub(super) fn render_preview(plans: &[Plan]) -> String {
     let mut out = String::new();
     for plan in plans {
         if plan.action == Action::Refuse {
@@ -841,7 +672,7 @@ fn render_preview(plans: &[Plan]) -> String {
 /// The confirmation rule (Requirement 14.2). On a terminal the answer must be
 /// `y` or `yes`; anything else is a safe decline. Off a terminal only `--yes`
 /// authorizes the change.
-fn confirm(yes: bool) -> Result<bool, CliError> {
+pub(super) fn confirm(yes: bool) -> Result<bool, CliError> {
     let terminal = io::stdin().is_terminal();
     let stdin = io::stdin();
     let mut input = stdin.lock();
@@ -892,7 +723,7 @@ fn confirm_in(
 /// Builds the result Tree and the new Working_Copy Revision. This runs only
 /// after confirmation; before that the preview writes no objects and never
 /// flattens `current_change.tree`.
-fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
+pub(super) fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
     repo.with_store_batch(|batch| {
         let mut target_flat = load_flat(batch, &prepared.current_change.tree)?;
         let mut has_non_text_conflict = false;
@@ -995,7 +826,7 @@ fn render_done(prepared: &Prepared, target: &Target, report: &checkout::Checkout
     )
 }
 
-fn render_done_with_header(
+pub(super) fn render_done_with_header(
     header: &str,
     prepared: &Prepared,
     target: &Target,
@@ -1037,7 +868,7 @@ fn render_done_with_header(
     out
 }
 
-fn write_stdout(text: &str) -> Result<(), CliError> {
+pub(super) fn write_stdout(text: &str) -> Result<(), CliError> {
     let mut out = io::stdout().lock();
     out.write_all(text.as_bytes())
         .and_then(|()| out.flush())

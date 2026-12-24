@@ -251,6 +251,10 @@ ord verify
 
 `verify` does not depend on `.git`; it checks the signed repository and bridge records. If it fails, keep `.ord` intact and run `ord verify --repair --dry-run` to check whether a verified prefix can be salvaged (or `ord verify --repair --yes` to back up `.ord` and salvage the prefix), restore `.ord` from a known-good copy if reachable objects are damaged, or collect sanitized diagnostics with `ord bugreport` (see [SUPPORT.md](../../SUPPORT.md)). If it passes and the warning came only from an imported foreign entry, remove the untrusted working-tree state with Git or move to a clean checkout, then run `ord git sync`.
 
+### `ord bugreport [--output <PATH>] [--json]`
+
+Collects a read-only, redacted diagnostic summary to attach to an issue report: CLI version, platform, non-secret `.ord/config` fields, recent operation metadata, and read-only `ord verify` status. It works inside or outside a repository, writes Markdown to stdout by default (or to `<PATH>` with `--output`, or `ordinality.cli.v1` JSON with `--json`), never reads private keys, `Secret_Key_Text`, or working-copy file contents, and redacts home directories, repository absolute paths, tokens, and key material.
+
 ## Documented differences
 
 Experiment 2 marks these rows as documented differences. The headings are the anchors named by `scripts/experiment-2/commands.tsv`.

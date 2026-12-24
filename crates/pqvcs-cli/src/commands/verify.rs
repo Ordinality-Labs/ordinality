@@ -53,6 +53,7 @@ use super::log::print as print_stdout;
 pub use super::verify_output::{
     render, render_styled, summary_json, tail_warning, ObjectKindCounts,
 };
+use super::verify_repair::RepairDiagnosis;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -182,44 +183,13 @@ fn enforce_trusted_only(summary: &Summary) -> Result<(), CliError> {
     }
     Ok(())
 }
-/// Diagnosis returned by [`diagnose_repo`] for `ord verify --repair`.
-pub(crate) enum RepairDiagnosis {
-    /// The repository passed all verification checks.
-    Healthy(Summary),
-    /// Mid-file oplog corruption with a completely valid prefix `0..corrupt_position`.
-    SalvageableOplog {
-        corrupt_position: u64,
-        valid_ops: u64,
-        valid_prefix_bytes: u64,
-        oplog_len: u64,
-        last_valid_op: ObjectId,
-        last_valid_view: ObjectId,
-    },
-    /// Corruption or missing objects prevent safe prefix truncation.
-    Unrepairable { position: u64, reason: String },
-}
 
 /// Runs all verification checks and classifies whether a mid-file oplog
 /// corruption can be safely salvaged. Strictly read-only.
-pub(crate) fn diagnose_repo(repo: &Repo) -> Result<RepairDiagnosis, CliError> {
-    let oplog_path = repo.dir().join("oplog");
-    let oplog_len = match fs::symlink_metadata(&oplog_path) {
-        Ok(m) if m.is_file() => m.len(),
-        Ok(_) => {
-            return Ok(RepairDiagnosis::Unrepairable {
-                position: 0,
-                reason: "the operation log is not a file".to_owned(),
-            });
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(RepairDiagnosis::Unrepairable {
-                position: 0,
-                reason: "the operation log is missing".to_owned(),
-            });
-        }
-        Err(e) => return Err(io_err(&oplog_path, e)),
-    };
-
+pub(crate) fn diagnose_repo_with_len(
+    repo: &Repo,
+    oplog_len: u64,
+) -> Result<RepairDiagnosis, CliError> {
     let mut v = Verify::new(repo);
     let OpenedLog {
         ops,
@@ -228,7 +198,7 @@ pub(crate) fn diagnose_repo(repo: &Repo) -> Result<RepairDiagnosis, CliError> {
     } = v.open_log_with_prefix()?;
     let corrupted = corruption_info.is_some();
     let keys = v.load_signers(&ops, corrupted)?;
-    let (mut signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
+    let (signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
     v.check_chain(&ops);
     let walk = v.check_objects(&ops)?;
     v.check_agent_scopes(&ops, &agent_delegations)?;
@@ -258,6 +228,22 @@ pub(crate) fn diagnose_repo(repo: &Repo) -> Result<RepairDiagnosis, CliError> {
         });
     }
 
+    Ok(RepairDiagnosis::Healthy(build_summary(
+        repo,
+        ops.len(),
+        signers,
+        walk,
+        report,
+    )?))
+}
+
+fn build_summary(
+    repo: &Repo,
+    ops_len: usize,
+    mut signers: Vec<VerifiedSigner>,
+    walk: Walk,
+    report: ReadReport,
+) -> Result<Summary, CliError> {
     let global_store = KeyStore::device_default().ok();
     let trust = TrustStore::load_merged(Some(repo), global_store.as_ref())?;
     for signer in &mut signers {
@@ -272,14 +258,14 @@ pub(crate) fn diagnose_repo(repo: &Repo) -> Result<RepairDiagnosis, CliError> {
             .map(str::to_owned);
     }
     let object_counts = ObjectKindCounts::from_kinds(walk.seen.values().map(|obj| obj.kind));
-    Ok(RepairDiagnosis::Healthy(Summary {
-        operations: to_u64(ops.len()),
+    Ok(Summary {
+        operations: to_u64(ops_len),
         signers,
         objects: to_u64(walk.seen.len()),
         object_counts,
         not_decoded: walk.not_decoded,
         report,
-    }))
+    })
 }
 
 /// Runs the seven checks on `repo`. [`CliError::Verify`] names the first
@@ -302,7 +288,7 @@ fn verify_repo_with_progress(
     let keys = v.load_signers(&ops, corrupted)?;
     // Steps 3 and 4.
     progress("verifying signatures...");
-    let (mut signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
+    let (signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
     // Step 5.
     progress("verifying view chain...");
     v.check_chain(&ops);
@@ -321,28 +307,7 @@ fn verify_repo_with_progress(
             reason,
         });
     }
-    let global_store = KeyStore::device_default().ok();
-    let trust = TrustStore::load_merged(Some(repo), global_store.as_ref())?;
-    for signer in &mut signers {
-        let trust_key = match signer.kind {
-            SignerKind::Device => signer.key_id,
-            SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
-        };
-        signer.trusted = trust.is_trusted(&trust_key);
-        signer.label = trust
-            .label(&signer.key_id)
-            .or_else(|| signer.delegator.and_then(|d| trust.label(&d)))
-            .map(str::to_owned);
-    }
-    let object_counts = ObjectKindCounts::from_kinds(walk.seen.values().map(|obj| obj.kind));
-    Ok(Summary {
-        operations: to_u64(ops.len()),
-        signers,
-        objects: to_u64(walk.seen.len()),
-        object_counts,
-        not_decoded: walk.not_decoded,
-        report,
-    })
+    build_summary(repo, ops.len(), signers, walk, report)
 }
 
 /// One decoded Operation.
