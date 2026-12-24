@@ -491,11 +491,17 @@ fn parse_leaf_digests(
 }
 
 fn load_tls(config: &TextConfig, root: &Path) -> Result<DaemonTls, DaemonError> {
+    let self_hosted_appliance = match config.optional_one("deployment_mode")? {
+        None | Some("m8-local") => false,
+        Some("self-hosted-single-tenant") => true,
+        Some(_) => return Err(config_error("deployment_mode")),
+    };
     let bind = config
         .one("bind")?
         .parse::<SocketAddr>()
         .map_err(|_| config_error("bind"))?;
-    if !matches!(bind.ip(), IpAddr::V4(ip) if ip.is_loopback())
+    if !self_hosted_appliance
+        && !matches!(bind.ip(), IpAddr::V4(ip) if ip.is_loopback())
         && !matches!(bind.ip(), IpAddr::V6(ip) if ip.is_loopback())
     {
         return Err(DaemonError::new(
