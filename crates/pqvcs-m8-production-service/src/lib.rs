@@ -1781,22 +1781,7 @@ fn load_config(path: &Path) -> Result<(Value, PathBuf), String> {
 
 fn run(config_path: &Path) -> Result<(), String> {
     let (config, base) = load_config(config_path)?;
-    let self_hosted_appliance = match config.get("deploymentMode") {
-        None => false,
-        Some(value) => match value.as_str() {
-            Some("m8-local") => false,
-            Some("self-hosted-single-tenant") => true,
-            _ => {
-                return fail(
-                    "ERR_M8_SERVICE_CONFIG",
-                    "deploymentMode must be m8-local or self-hosted-single-tenant",
-                );
-            }
-        },
-    };
-    if !self_hosted_appliance && !boolean(&config, "syntheticOnly")? {
-        return fail("ERR_M8_SERVICE_BOUNDARY", "syntheticOnly must remain true");
-    }
+    let self_hosted_appliance = m8_service_ext::parse_deployment_mode(&config)?;
     if string(&config, "externalRoute")? != "none" {
         return fail("ERR_M8_SERVICE_BOUNDARY", "externalRoute must be none");
     }
