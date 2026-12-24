@@ -70,6 +70,7 @@ _HREF_ATTR_RE = re.compile(r"""<a\b[^>]*\bhref\s*=\s*["']([^"']+)["']""", re.IGN
 _DISCLOSURE_MARKER = 'data-prototype-disclosure="static-preview"'
 
 WCAG_AA_MIN_CONTRAST = 4.5
+WCAG_NON_TEXT_MIN_CONTRAST = 3.0
 
 CONTRAST_TOKEN_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--ink", "--panel", WCAG_AA_MIN_CONTRAST),
@@ -99,6 +100,10 @@ CONTRAST_TOKEN_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--accent", "--accent-fixed", WCAG_AA_MIN_CONTRAST),
     ("--warn", "--warn-tint", WCAG_AA_MIN_CONTRAST),
     ("--warn", "--warn-fixed", WCAG_AA_MIN_CONTRAST),
+    ("--accent-border", "--panel", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--accent-border", "--accent-tint", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--accent-border", "--accent-fixed", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--accent-border", "--canvas", WCAG_NON_TEXT_MIN_CONTRAST),
 )
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
