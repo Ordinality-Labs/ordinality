@@ -11,6 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use pqvcs_cli::commands::status::StatusArgs;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::chunk::read_file;
@@ -24,7 +25,9 @@ use crate::git_common::{
     isolate_git, test_git_shim, RepoTemplate,
 };
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
-use pqvcs_cli_test_support::git::{ord_command, sync_records, AutoCrlfSpec, EolSpec};
+use pqvcs_cli_test_support::git::{
+    init_default_in_process, status_in_process, sync_records, AutoCrlfSpec, EolSpec,
+};
 use pqvcs_cli_test_support::{
     self as common, checked_action, join, load, trimmed_text as text, OrdHarness,
 };
@@ -341,10 +344,6 @@ where
 
 fn git_ok(ord: &OrdHarness, args: &[&str], action: &str) -> Vec<u8> {
     checked_action(git_work(ord, args), action)
-}
-
-fn ord_ok(ord: &OrdHarness, args: &[&str], action: &str) {
-    checked_action(ord_command(ord, args).output().unwrap(), action);
 }
 
 fn oid(hex_text: &str) -> GitId {
@@ -717,7 +716,7 @@ fn run_case(
     let child_oracle_dir = read_tree_checkout(&ord, "oracle-child", &child_hex);
     let child_oracle = oracle_files(&child_oracle_dir, &child_entries);
 
-    ord_ok(&ord, &["status"], "ord status imports child commit");
+    status_in_process(&ord, &StatusArgs::default());
 
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, report) = OpIndex::open_read_only(&repo).unwrap();
@@ -772,11 +771,7 @@ fn import_writes_what_git_checkout_writes_shard(shard: usize) {
     let filter_process = format_git_filter_command(&test_git_shim("filter_process"));
     let ord_template_repo = OrdHarness::new("git-smudge-template");
     init_git(&ord_template_repo, "false");
-    ord_ok(
-        &ord_template_repo,
-        &["init"],
-        "initialize template repository",
-    );
+    init_default_in_process(&ord_template_repo);
     let ord_template = ord_template_repo.work().join(".ord");
     let git_template =
         RepoTemplate::sharing_keys("git-smudge-git-template", &ord_template_repo, |ord| {

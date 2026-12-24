@@ -40,6 +40,7 @@ mod tests {
             .instantiate(name)
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn move_git_away(ord: &OrdHarness) {
         fs::rename(ord.work().join(".git"), ord.dir().join("git-away")).unwrap();
     }
