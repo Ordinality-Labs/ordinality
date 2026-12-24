@@ -27,13 +27,13 @@ use pqvcs_cli_core::keys::AGENT_RUN_VAR;
 use pqvcs_cli_core::repo::Config;
 
 /// Colocated Git hooks bridged by Ordinality.
-pub const BRIDGED_GIT_HOOKS: &[&str] =
+pub(crate) const BRIDGED_GIT_HOOKS: &[&str] =
     &["pre-commit", "prepare-commit-msg", "commit-msg", "pre-push"];
 
 /// Repository-root metadata variable passed to every hook subprocess.
-pub const HOOK_REPO_ROOT_ENV: &str = "ORD_REPO_ROOT";
+pub(crate) const HOOK_REPO_ROOT_ENV: &str = "ORD_REPO_ROOT";
 /// Signer kind metadata variable (`"device"` or `"agent"`) passed to hooks.
-pub const HOOK_SIGNER_KIND_ENV: &str = "ORD_SIGNER_KIND";
+pub(crate) const HOOK_SIGNER_KIND_ENV: &str = "ORD_SIGNER_KIND";
 
 /// Signer category exposed to pre-save hooks via [`HOOK_SIGNER_KIND_ENV`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,7 +241,10 @@ fn has_any_hook_candidate(base_path: &Path) -> bool {
 
 /// Resolves the active Git hook named `hook_name` for a colocated repository,
 /// honoring `core.hooksPath` without applying `HOOKS_OVERRIDE`.
-pub fn resolve_git_hook(repo_root: &Path, hook_name: &str) -> Result<Option<PathBuf>, CliError> {
+pub(crate) fn resolve_git_hook(
+    repo_root: &Path,
+    hook_name: &str,
+) -> Result<Option<PathBuf>, CliError> {
     let label = format!("git {hook_name}");
     let git = Git::find(repo_root).map_err(|unavailable| CliError::HookFailed {
         hook: label.clone(),
