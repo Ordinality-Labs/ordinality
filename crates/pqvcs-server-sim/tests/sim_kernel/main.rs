@@ -21,7 +21,7 @@ mod m7_foreign_archive_scope;
 mod regional_status_proof;
 pub mod test_keys;
 
-use pqvcs_server_sim::test_common as common_base;
+use pqvcs_server_sim_test_support as common_base;
 
 #[allow(unused_imports)]
 mod common {

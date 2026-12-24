@@ -1,15 +1,14 @@
 //! Git export transactions and recovery of interrupted exports.
 //!
-//! `export.rs` plans the Git commits and ref targets; this module owns the
-//! crash marker, the compare-and-swap ref transaction, `HEAD`, the index and
-//! the git export Operation (design.md export steps 3 to 6). The marker makes
-//! every crash window resumable: Git objects and commit records exist before
-//! it is written, the Operation is appended only after the state is read back,
+//! `export.rs` plans the Git commits and ref targets; this module owns the crash marker, the
+//! compare-and-swap ref transaction, `HEAD`, the index and the git export Operation (design.md
+//! export steps 3 to 6). The marker makes every crash window resumable: Git objects and commit
+//! records exist before it is written, the Operation is appended only after the state is read back,
 //! and the marker is removed only when the export and index update are done.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 
 use pqvcs_kernel::encoding::Canonical;
@@ -23,6 +22,7 @@ use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::atomic_write::{atomic_write_with_retry, WriteDurability};
 use super::binary::Git;
 #[cfg(test)]
 use super::config;
@@ -39,7 +39,6 @@ use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
-use pqvcs_cli_core::temp_name;
 use pqvcs_cli_core::wc::portable::fold_key;
 use pqvcs_cli_core::wc::state::{PathState, WcState};
 use pqvcs_cli_core::wc::RESCUE_DESCRIPTION;
@@ -55,51 +54,14 @@ pub use retry::INDEX_RETRY_DELAY_ENV;
 #[cfg(test)]
 use retry::{index_retry_delay_ms, INDEX_RETRY_WAIT_HOOK};
 
-/// The test-only fault-injection hook, in the same style as checkout's.
-/// Built only for unit tests and with the `fault-injection` feature, which is
-/// off by default.
+/// The test-only fault-injection hook, in the same style as checkout's. Built only for unit tests
+/// and with the `fault-injection` feature, which is off by default.
 #[cfg(any(test, feature = "fault-injection"))]
 pub mod fault;
 
 /// Normal builds: the points exist and do nothing.
 #[cfg(not(any(test, feature = "fault-injection")))]
 pub(crate) mod fault;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PendingStage {
-    Capture,
-    Reset,
-    Mark,
-}
-
-impl PendingStage {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Capture => "capture",
-            Self::Reset => "reset",
-            Self::Mark => "mark",
-        }
-    }
-
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "capture" => Some(Self::Capture),
-            "reset" => Some(Self::Reset),
-            "mark" => Some(Self::Mark),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingIndex {
-    stage: PendingStage,
-    target: Option<ResetTarget>,
-    sparse: Vec<Vec<u8>>,
-    /// The staged tree the capture before a pending reset decided about; the
-    /// retry resets only an index that still holds it.
-    staged: Option<GitId>,
-}
 
 /// A Rescue_Revision the marker names, with the staged Git tree it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,20 +111,8 @@ fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError> {
     store_in(repo.store(), object)
 }
 
-fn render_head(head: &HeadState) -> String {
-    match head {
-        HeadState::Attached(name) => format!("attached {}", hex::encode(name)),
-        HeadState::Unborn(name) => format!("unborn {}", hex::encode(name)),
-        HeadState::Detached(id) => format!("detached {}", hex::encode(id.bytes())),
-    }
-}
-
 fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     let path = marker_path(repo);
-    let parent = path
-        .parent()
-        .ok_or(CliError::GitData("export marker path"))?;
-    fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
     let mut text = format!("sync = {}\n", marker.sync.render());
     text.push_str(&match &marker.from {
         Some(from) => format!("from = {}\n", from.render()),
@@ -218,22 +168,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
         }
     }
 
-    let (temp, mut file) =
-        temp_name::create_prefixed_temp_file(parent, temp_name::GIT_EXPORT_PENDING_TEMP_PREFIX)
-            .map_err(|(err_path, source)| CliError::io(err_path, source))?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(source) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::io(temp.as_path(), source));
-    }
-    if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &path) {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::io(path.as_path(), source));
-    }
-    flush_dir(parent)
+    atomic_write_with_retry(&path, text.as_bytes(), WriteDurability::FULL)
 }
 
 fn remove_marker(repo: &Repo) -> Result<(), CliError> {
@@ -243,10 +178,7 @@ fn remove_marker(repo: &Repo) -> Result<(), CliError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(CliError::io(path.as_path(), e)),
     }
-    if let Some(parent) = path.parent() {
-        flush_dir(parent)?;
-    }
-    Ok(())
+    path.parent().map_or(Ok(()), flush_dir)
 }
 
 fn parse_object_id(value: &str) -> Result<ObjectId, CliError> {
@@ -1403,7 +1335,8 @@ mod state;
 use state::{
     copy_state, derive_post_export_state, detect_interference, first_sync_has_unreconciled_commit,
     head_matches_before_during_recovery, logical_sync_state, marker_observed_state,
-    planned_interference, resolve_git_and_config, same_git_state, state_from_sync, sync_for_state,
+    planned_interference, render_head, resolve_git_and_config, same_git_state, state_from_sync,
+    sync_for_state, PendingIndex, PendingStage,
 };
 
 fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
@@ -2006,12 +1939,9 @@ fn restore_sync_point(
     signer: &(impl SignerProvider + ?Sized),
     sync_id: Option<&ObjectId>,
 ) -> Result<(), CliError> {
-    let Some(sync_id) = sync_id else {
+    let Some(sync_id) = sync_id.filter(|id| idx.git_syncs().last() != Some(*id)) else {
         return Ok(());
     };
-    if idx.git_syncs().last() == Some(sync_id) {
-        return Ok(());
-    }
     let view = current_view(repo, idx)?;
     record(
         repo,
@@ -2181,76 +2111,6 @@ fn finish_interrupted_refs(
     refs::flush_barriers(cfg, git, &barrier_refs, barrier_head)?;
     apply_refs_and_head(cfg, git, &updates, head_update).map_err(|error| error.into_cli())?;
     Ok(interference)
-}
-
-fn operation_recorded_sync(idx: &OpIndex, marker: &Marker) -> Option<ObjectId> {
-    if let Some(cursor) = marker.operation_cursor {
-        return idx
-            .ops()
-            .iter()
-            .skip(cursor)
-            .filter(|op| op.op_type == op_type::GIT_EXPORT)
-            .find_map(|op| export_operation_sync(idx, op.position));
-    }
-    if marker.before_refs.is_some() {
-        return None;
-    }
-    match (idx.git_syncs().last(), &marker.from) {
-        (None, _) => None,
-        (Some(latest), None) => Some(latest.clone()),
-        (Some(latest), Some(from)) if latest != from => Some(latest.clone()),
-        _ => None,
-    }
-}
-
-/// The sync record of the marker's export Operation when it is in the log, so
-/// its refs and `HEAD` are done. Markers without `exported` fall back to the
-/// log check.
-fn export_recorded_sync(idx: &OpIndex, marker: &Marker) -> Option<ObjectId> {
-    marker
-        .exported
-        .clone()
-        .or_else(|| operation_recorded_sync(idx, marker))
-}
-
-struct RecoveryBaseline {
-    sync: Option<GitSyncRecord>,
-    reconciled: bool,
-}
-
-/// The baseline for interference not yet reconciled with the View. While only
-/// the index is pending, every sync after `exported` is a recovery import;
-/// using its published state (or `exported` itself when it already matches
-/// `planned`) keeps post-export Git edits from being compared with the
-/// export's original pre-transaction state again.
-fn recovery_interference_baseline(
-    repo: &Repo,
-    idx: &OpIndex,
-    marker: &Marker,
-    previous: Option<&GitSyncRecord>,
-    planned: &GitSyncRecord,
-) -> Result<RecoveryBaseline, CliError> {
-    if let Some(exported) = &marker.exported {
-        if let Some(latest) = idx.git_syncs().last() {
-            if latest != exported {
-                return load(repo, latest).map(|sync| RecoveryBaseline {
-                    sync: Some(sync),
-                    reconciled: true,
-                });
-            }
-        }
-        let exported_sync: GitSyncRecord = load(repo, exported)?;
-        if same_git_state(&state_from_sync(&exported_sync), &state_from_sync(planned)) {
-            return Ok(RecoveryBaseline {
-                sync: Some(exported_sync),
-                reconciled: true,
-            });
-        }
-    }
-    Ok(RecoveryBaseline {
-        sync: previous.cloned(),
-        reconciled: false,
-    })
 }
 
 /// Imports Git-side changes after export recovery and before the Snapshot,

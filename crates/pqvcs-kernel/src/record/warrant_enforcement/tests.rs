@@ -699,53 +699,47 @@ fn enforce_warrant_with_verified_delegation_avoids_reverification_on_500_paths()
         .map(|i| format!("src/module_{:04}/file_{:06}.rs", i / 100, i).into_bytes())
         .collect();
     let state = WarrantUseState::default();
+    let runs = 9;
 
     for profile in [Profile::Default, Profile::Strict] {
         let f = ProfiledFixture::new(profile, paths.clone(), paths.clone());
         let uctx = f.uncached_context(&state, &f.proposal);
         let vctx = f.verified_context(&state, &f.proposal);
 
-        // Warmup
-        assert_eq!(
-            enforce_warrant(&f.warrant, &uctx),
-            Ok(WarrantEnforcementResult::Admitted)
-        );
-        assert_eq!(
-            enforce_warrant_with_verified_delegation(&f.warrant, &vctx),
-            Ok(WarrantEnforcementResult::Admitted)
-        );
-
-        let runs = 9;
-        let mut uncached_samples = Vec::with_capacity(runs);
-        let mut cached_samples = Vec::with_capacity(runs);
+        reset_enforcement_test_counters();
         for _ in 0..runs {
-            let t0 = std::time::Instant::now();
             assert_eq!(
                 enforce_warrant(&f.warrant, &uctx),
                 Ok(WarrantEnforcementResult::Admitted)
             );
-            uncached_samples.push(t0.elapsed().as_nanos());
+        }
+        let uncached = enforcement_test_counters();
+        assert_eq!(
+            uncached,
+            EnforcementTestCounters {
+                delegation_verifications: runs,
+                agent_key_parses: runs,
+                delegation_entry_id_hashes: runs,
+            },
+            "expected uncached enforce_warrant to verify delegation on every call for {profile:?}"
+        );
 
-            let t1 = std::time::Instant::now();
+        reset_enforcement_test_counters();
+        for _ in 0..runs {
             assert_eq!(
                 enforce_warrant_with_verified_delegation(&f.warrant, &vctx),
                 Ok(WarrantEnforcementResult::Admitted)
             );
-            cached_samples.push(t1.elapsed().as_nanos());
         }
-        uncached_samples.sort_unstable();
-        cached_samples.sort_unstable();
-        let uncached_p50 = uncached_samples[runs / 2];
-        let cached_p50 = cached_samples[runs / 2];
-        println!(
-            "500-path {profile:?}: uncached_p50={:.2}us, cached_p50={:.2}us, saved={:.2}us",
-            uncached_p50 as f64 / 1_000.0,
-            cached_p50 as f64 / 1_000.0,
-            (uncached_p50.saturating_sub(cached_p50)) as f64 / 1_000.0,
-        );
-        assert!(
-            cached_p50 < uncached_p50,
-            "expected cached VerifiedDelegation path to be faster for {profile:?}: uncached_p50={uncached_p50}ns, cached_p50={cached_p50}ns"
+        let cached = enforcement_test_counters();
+        assert_eq!(
+            cached,
+            EnforcementTestCounters {
+                delegation_verifications: 0,
+                agent_key_parses: 0,
+                delegation_entry_id_hashes: 0,
+            },
+            "expected VerifiedDelegation path to avoid delegation reverification, key parsing, and Entry_ID hashing for {profile:?}"
         );
     }
 }

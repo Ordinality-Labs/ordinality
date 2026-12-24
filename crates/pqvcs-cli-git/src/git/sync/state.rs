@@ -9,6 +9,7 @@ use crate::bridge_context::BridgeContext;
 use crate::git::binary::Git;
 use crate::git::colocate;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
+use crate::git::index::ResetTarget;
 use crate::git::refs::{GitState, RefUpdate};
 use crate::git::{git_unavailable_error, GitUnavailablePolicy};
 use pqvcs_cli_core::error::CliError;
@@ -106,6 +107,42 @@ pub(super) fn derive_post_export_state(
         refs,
         raw_tag_oids,
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PendingStage {
+    Capture,
+    Reset,
+    Mark,
+}
+
+impl PendingStage {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Capture => "capture",
+            Self::Reset => "reset",
+            Self::Mark => "mark",
+        }
+    }
+
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "capture" => Some(Self::Capture),
+            "reset" => Some(Self::Reset),
+            "mark" => Some(Self::Mark),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingIndex {
+    pub(super) stage: PendingStage,
+    pub(super) target: Option<ResetTarget>,
+    pub(super) sparse: Vec<Vec<u8>>,
+    /// The staged tree the capture before a pending reset decided about; the
+    /// retry resets only an index that still holds it.
+    pub(super) staged: Option<GitId>,
 }
 
 pub(super) fn copy_state(state: &GitState) -> GitState {
@@ -294,4 +331,12 @@ pub(super) fn planned_interference(planned: &GitSyncRecord, actual: &GitState) -
     }
     interference.head = planned.head != actual.head;
     interference
+}
+
+pub(super) fn render_head(head: &HeadState) -> String {
+    match head {
+        HeadState::Attached(name) => format!("attached {}", hex::encode(name)),
+        HeadState::Unborn(name) => format!("unborn {}", hex::encode(name)),
+        HeadState::Detached(id) => format!("detached {}", hex::encode(id.bytes())),
+    }
 }

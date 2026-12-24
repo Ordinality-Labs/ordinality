@@ -2,16 +2,16 @@
 # offline on pull requests.
 #
 # Early developer preview: Ordinality is local-first preview software with no
-# server, no daemon, no published release binaries, no release tags, and no
-# GitHub Marketplace listings. File formats are drafts and not frozen, and
-# Git author/committer identities remain unverified claims. Tested on Linux
-# runners (`ubuntu-latest`) only.
+# server, no daemon, no numbered stable release, and no GitHub Marketplace
+# listings. Preview prereleases (`v0.1.0-preview.N`) ship checksummed Linux and
+# Windows binaries, while file formats remain drafts and not frozen, and Git
+# author/committer identities remain unverified claims. Tested on Linux runners
+# (`ubuntu-latest`) only.
 #
 # Setup:
 # 1. Copy this file to `.github/workflows/verify-proofs.yml` in your repository.
-# 2. Replace `<full commit SHA>` below with a full 40-character commit SHA from
-#    https://github.com/Ordinality-Labs/ordinality (for example, `git ls-remote`
-#    or the latest commit on `main`).
+# 2. Keep the action pinned to a full 40-character commit SHA from
+#    https://github.com/Ordinality-Labs/ordinality (for example, `v0.1.0-preview.1`).
 # 3. Adjust `files:` to match where your pull requests commit or stage `.ocp`
 #    proof bundles.
 
@@ -31,13 +31,17 @@ jobs:
 
       - name: Verify Ordinality proof bundles offline
         id: verify
-        # Pin to a full 40-character commit SHA from Ordinality-Labs/ordinality.
-        uses: Ordinality-Labs/ordinality/actions/verify-proof@<full commit SHA>
+        # Pinned to a full 40-character commit SHA from Ordinality-Labs/ordinality.
+        uses: Ordinality-Labs/ordinality/actions/verify-proof@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
         with:
           files: |
             proofs/**/*.ocp
-          # Caching is enabled by default (`cache: "true"`) because offline
-          # proof verification uses no signing secrets.
+          # By default on `ubuntu-latest`, the action downloads and SHA-256
+          # verifies the matching `v0.1.0-preview.N` binary before execution.
+          # Set `build-from-source: "true"` to force local Rust 1.100.1 compilation.
+          build-from-source: "false"
+          # Caching is enabled by default (`cache: "true"`) for source-build
+          # fallback because offline proof verification uses no signing secrets.
           cache: "true"
           # Optional inputs matching `ord proof verify`:
           # repo: "."
