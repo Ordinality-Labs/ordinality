@@ -64,6 +64,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -568,11 +569,9 @@ def discover_clean_tracked_files(
     total_tracked = len(tracked_raw)
 
     dirty: set[bytes] = set()
-    head_proc = run_git(repo_root, "rev-parse", "--verify", "HEAD")
-    if head_proc is not None and head_proc.returncode == 0:
-        diff_proc = run_git(repo_root, "diff", "--name-only", "--no-renames", "-z", "HEAD")
-        if diff_proc is not None and diff_proc.returncode == 0:
-            dirty = {entry for entry in diff_proc.stdout.split(b"\x00") if entry}
+    diff_proc = run_git(repo_root, "diff", "--name-only", "--no-renames", "-z", "HEAD")
+    if diff_proc is not None and diff_proc.returncode == 0:
+        dirty = {entry for entry in diff_proc.stdout.split(b"\x00") if entry}
 
     clean_paths: list[str] = []
     dirty_count = 0
@@ -588,6 +587,12 @@ def discover_clean_tracked_files(
 
     clean_paths.sort()
     return repo_root, clean_paths, total_tracked, dirty_count
+
+
+def _hash_worker_count(file_count: int) -> int:
+    if file_count <= 1:
+        return 1
+    return max(1, min(8, (os.cpu_count() or 1) * 2, file_count))
 
 
 def sha256_file(path: Path) -> str:
@@ -616,21 +621,29 @@ def write_source_mtimes_manifest(
     entries: dict[str, dict[str, object]] = {}
     skipped = dirty_count
 
-    for rel_str in clean_paths:
+    def _hash_entry(rel_str: str) -> tuple[str, dict[str, object] | None]:
         path = repo_root.joinpath(*rel_str.split("/"))
         try:
             st = os.lstat(path)
             if not stat.S_ISREG(st.st_mode):
-                skipped += 1
-                continue
+                return rel_str, None
             digest = sha256_file(path)
         except OSError:
+            return rel_str, None
+        return rel_str, {"sha256": digest, "mtime_ns": int(st.st_mtime_ns)}
+
+    workers = _hash_worker_count(len(clean_paths))
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            hashed = list(pool.map(_hash_entry, clean_paths))
+    else:
+        hashed = [_hash_entry(rel_str) for rel_str in clean_paths]
+
+    for rel_str, item in hashed:
+        if item is None:
             skipped += 1
-            continue
-        entries[rel_str] = {
-            "sha256": digest,
-            "mtime_ns": int(st.st_mtime_ns),
-        }
+        else:
+            entries[rel_str] = item
 
     manifest_path = target_dir / SOURCE_MTIMES_MANIFEST
     payload = {
@@ -719,6 +732,7 @@ def restore_source_mtimes(
     skipped = dirty_count
     errors = 0
 
+    work_items: list[tuple[str, str, int]] = []
     for rel_str in clean_paths:
         entry = manifest_files.get(rel_str)
         if entry is None:
@@ -729,30 +743,43 @@ def restore_source_mtimes(
             continue
         expected_sha256 = entry.get("sha256")
         mtime_ns = entry.get("mtime_ns")
-        if (
-            not isinstance(expected_sha256, str)
-            or type(mtime_ns) is not int
-            or mtime_ns < 0
-        ):
+        if not isinstance(expected_sha256, str) or type(mtime_ns) is not int or mtime_ns < 0:
             skipped += 1
             continue
+        work_items.append((rel_str, expected_sha256, mtime_ns))
 
+    def _restore_one(item: tuple[str, str, int]) -> tuple[str, str, str | None]:
+        rel_str, expected_sha256, mtime_ns = item
         path = repo_root.joinpath(*rel_str.split("/"))
         try:
             st = os.lstat(path)
             if not stat.S_ISREG(st.st_mode):
-                skipped += 1
-                continue
-            actual_sha256 = sha256_file(path)
-            if actual_sha256 != expected_sha256:
-                mismatched += 1
-                continue
+                return "skipped", rel_str, None
+            if sha256_file(path) != expected_sha256:
+                return "mismatched", rel_str, None
             os.utime(path, ns=(mtime_ns, mtime_ns))
-            restored += 1
+            return "restored", rel_str, None
         except OSError as exc:
+            return "error", rel_str, str(exc)
+
+    workers = _hash_worker_count(len(work_items))
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            outcomes = list(pool.map(_restore_one, work_items))
+    else:
+        outcomes = [_restore_one(item) for item in work_items]
+
+    for status, rel_str, err_msg in outcomes:
+        if status == "restored":
+            restored += 1
+        elif status == "mismatched":
+            mismatched += 1
+        elif status == "skipped":
+            skipped += 1
+        else:
             errors += 1
             print(
-                f"prune-target-cache: warning: failed to restore mtime for {rel_str}: {exc}",
+                f"prune-target-cache: warning: failed to restore mtime for {rel_str}: {err_msg}",
                 file=sys.stderr,
             )
 

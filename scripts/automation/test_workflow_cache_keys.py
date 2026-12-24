@@ -687,6 +687,74 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         assert cache_block is not None
         self.assertIn('default: "false"', cache_block.group(0))
 
+    def test_mtime_restore_steps_gated_on_cache_match_and_windows_cmd(self) -> None:
+        assert_mtime_restore_contract(self)
+
+
+def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
+    """Verify mtime restore steps are gated on cache-matched-key and use cmd on Windows."""
+    check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+    windows_jobs = {"windows_build", "windows_static", "windows_secondary"}
+    target_cache_jobs = (
+        "linux_build",
+        "linux_static",
+        "linux_secondary",
+        "windows_build",
+        "windows_static",
+        "windows_secondary",
+        "macos",
+    )
+    for job_name in target_cache_jobs:
+        with test_case.subTest(workflow="check.yml", job=job_name):
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                check_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            test_case.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            step_match = re.search(
+                r"^      - name: Restore source mtimes from target cache\n((?:        [^\n]*\n)+)",
+                match.group(1),
+                flags=re.MULTILINE,
+            )
+            test_case.assertIsNotNone(step_match, f"missing mtime restore step in {job_name}")
+            assert step_match is not None
+            step_body = step_match.group(1)
+            test_case.assertIn(
+                "if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''",
+                step_body,
+            )
+            if job_name in windows_jobs:
+                test_case.assertIn("shell: cmd", step_body)
+                test_case.assertNotIn("shell: pwsh", step_body)
+                test_case.assertIn(
+                    "run: python scripts/prune-target-cache.py --restore-mtimes --target target",
+                    step_body,
+                )
+            else:
+                test_case.assertIn(
+                    "run: python3 scripts/prune-target-cache.py --restore-mtimes --target target",
+                    step_body,
+                )
+
+    bencher_text = (ROOT / ".github" / "workflows" / "bencher.yml").read_text(encoding="utf-8")
+    bencher_step = re.search(
+        r"^      - name: Restore source mtimes from target cache\n((?:        [^\n]*\n)+)",
+        bencher_text,
+        flags=re.MULTILINE,
+    )
+    test_case.assertIsNotNone(bencher_step, "missing mtime restore step in bencher.yml")
+    assert bencher_step is not None
+    test_case.assertIn(
+        "if: steps.target_cache.outputs.cache-matched-key != ''",
+        bencher_step.group(1),
+    )
+    test_case.assertIn(
+        "run: python3 scripts/prune-target-cache.py --restore-mtimes --target target",
+        bencher_step.group(1),
+    )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1820,6 +1820,99 @@ class PruneTargetCacheTest(unittest.TestCase):
         self.assertNotIn("Compiling sample-app", after_test.stderr)
         self.assertNotIn("Compiling sample-app", after_bins.stderr)
 
+    @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
+    def test_parallel_manifest_write_and_restore_with_dirty_and_symlink(self) -> None:
+        mod = _load_prune_module()
+        self.assertGreater(mod._hash_worker_count(12), 1)
+        repo = self.tmp_root / "parallel-repo"
+        src_dir = repo / "crates" / "pkg" / "src"
+        src_dir.mkdir(parents=True)
+        (repo / ".gitignore").write_text("/target/\n", encoding="utf-8")
+
+        files = [src_dir / f"f_{i:02d}.rs" for i in range(11, -1, -1)]
+        for idx, p in enumerate(files):
+            p.write_text(f"pub const V_{idx}: u32 = {idx};\n", encoding="utf-8")
+        dirty = src_dir / "dirty.rs"
+        dirty.write_text("pub const D: u32 = 1;\n", encoding="utf-8")
+        has_symlink = True
+        try:
+            os.symlink("f_00.rs", src_dir / "link.rs")
+        except (OSError, NotImplementedError):
+            has_symlink = False
+
+        _init_git_repo(repo)
+        _git_commit_all(repo, "init parallel")
+        dirty.write_text("pub const D: u32 = 2;\n", encoding="utf-8")
+
+        recorded_ns: dict[str, int] = {}
+        for idx, p in enumerate(files):
+            ts_ns = 1_700_000_000_000_000_000 + (idx + 1) * 1_000_000
+            os.utime(p, ns=(ts_ns, ts_ns))
+            recorded_ns[p.name] = p.stat().st_mtime_ns
+
+        target = repo / "target"
+        target.mkdir()
+        write_proc = self.run_script("--target", str(target), cwd=repo)
+        self.assertEqual(write_proc.returncode, 0, write_proc.stdout + write_proc.stderr)
+
+        manifest = json.loads((target / ".ci-source-mtimes.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["version"], 1)
+        keys = list(manifest["files"].keys())
+        self.assertEqual(keys, sorted(keys))
+        self.assertEqual(len(keys), len(files))
+        self.assertNotIn("crates/pkg/src/dirty.rs", manifest["files"])
+        if has_symlink:
+            self.assertNotIn("crates/pkg/src/link.rs", manifest["files"])
+
+        files[0].write_text("pub const CHANGED: u32 = 999;\n", encoding="utf-8")
+        _git_commit_all(repo, "edit one")
+        fresh_ns = int(time.time() * 1_000_000_000)
+        for p in (*files, dirty):
+            os.utime(p, ns=(fresh_ns, fresh_ns))
+        changed_fresh, dirty_fresh = files[0].stat().st_mtime_ns, dirty.stat().st_mtime_ns
+
+        restore_proc = self.run_script("--restore-mtimes", "--target", str(target), cwd=repo)
+        self.assertEqual(restore_proc.returncode, 0, restore_proc.stdout + restore_proc.stderr)
+        self.assertEqual(files[0].stat().st_mtime_ns, changed_fresh)
+        self.assertEqual(dirty.stat().st_mtime_ns, dirty_fresh)
+        for p in files[1:]:
+            self.assertEqual(p.stat().st_mtime_ns, recorded_ns[p.name])
+
+    @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
+    def test_manifest_and_restore_without_head_skips_rev_parse_verify(self) -> None:
+        mod = _load_prune_module()
+        repo = self.tmp_root / "unborn-head-repo"
+        (repo / "src").mkdir(parents=True)
+        (repo / ".gitignore").write_text("/target/\n", encoding="utf-8")
+        staged = [repo / "src" / f"s{i}.rs" for i in range(4)]
+        for idx, p in enumerate(staged):
+            p.write_text(f"pub const S{idx}: u32 = {idx};\n", encoding="utf-8")
+
+        _init_git_repo(repo)
+        subprocess.run(["git", "add", "src"], cwd=repo, check=True)
+        old_ns = 1_700_000_100_000_000_000
+        for p in staged:
+            os.utime(p, ns=(old_ns, old_ns))
+        expected_ns = [p.stat().st_mtime_ns for p in staged]
+
+        calls: list[tuple[str, ...]] = []
+        orig_run_git = mod.run_git
+        target = repo / "target"
+        target.mkdir()
+        with mock.patch.object(mod, "run_git", side_effect=lambda r, *a: (calls.append(a), orig_run_git(r, *a))[1]):
+            w_proc = self.run_script("--target", str(target), cwd=repo)
+            self.assertEqual(w_proc.returncode, 0, w_proc.stdout + w_proc.stderr)
+            fresh_ns = int(time.time() * 1_000_000_000)
+            for p in staged:
+                os.utime(p, ns=(fresh_ns, fresh_ns))
+            r_proc = self.run_script("--restore-mtimes", "--target", str(target), cwd=repo)
+            self.assertEqual(r_proc.returncode, 0, r_proc.stdout + r_proc.stderr)
+
+        self.assertNotIn(("rev-parse", "--verify", "HEAD"), calls)
+        self.assertIn(("diff", "--name-only", "--no-renames", "-z", "HEAD"), calls)
+        for p, exp in zip(staged, expected_ns):
+            self.assertEqual(p.stat().st_mtime_ns, exp)
+
 
 if __name__ == "__main__":
     unittest.main()
