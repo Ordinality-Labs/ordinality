@@ -141,6 +141,19 @@ pub(crate) enum IdentityChangeToApply {
     Approval(Vec<u8>, Approval),
 }
 
+/// An identity-log entry whose payload was decoded and whose signature was
+/// verified off-lock, ready for in-order authorization inside `commit_batch`.
+pub(crate) enum PreverifiedIdentityEntry {
+    Identity {
+        record: Box<IdentityRecord>,
+        signer: KeyId,
+    },
+    Approval {
+        record: ApprovalRecord,
+        approver: KeyId,
+    },
+}
+
 /// O(1) rollback payload for a tentative [`IdentityChangeToApply::Record`].
 #[derive(Debug)]
 pub(crate) struct RecordUndo {
@@ -172,6 +185,20 @@ impl IdentityState {
     /// Looks up a known key (policy admin key or previously added key) by header.
     pub(crate) fn key_by_header(&self, header: &SignedHeader) -> Option<&PublicKey> {
         self.by_header.get(header)
+    }
+
+    /// Builds a read-mostly map of pre-parsed verification handles for every
+    /// known signer (policy admin keys and previously added keys).
+    pub(crate) fn parsed_signers(&self) -> HashMap<SignedHeader, Arc<ParsedVerifyKey>> {
+        self.by_header
+            .iter()
+            .map(|(header, pk)| {
+                (
+                    header.clone(),
+                    Arc::new(ParsedVerifyKey::from_public_key(pk)),
+                )
+            })
+            .collect()
     }
 
     /// Runs post-signature authorization for an identity record at `index`.
@@ -537,6 +564,20 @@ pub(crate) fn check_header_binding(
     Ok(())
 }
 
+/// Verifies an already-decoded identity or approval payload against a
+/// pre-parsed signer key from the read-mostly identity signer mirror.
+pub(crate) fn verify_decoded_identity_with_key(
+    header: &SignedHeader,
+    key: &ParsedVerifyKey,
+    payload: &[u8],
+    sig: &Signature,
+) -> Result<(), KernelError> {
+    check_header_binding(header, key, sig)?;
+    let mut scratch = VerifyScratch::new()?;
+    key.verify_signature(&mut scratch, payload, sig)?;
+    Ok(())
+}
+
 /// Checks the declared profile ID right after the tag (Requirement 9.5).
 pub(crate) fn check_profile(
     payload: &[u8],
@@ -592,8 +633,8 @@ fn require_valid(
 ///
 /// Matches steps 3-5 of [`verify_payload`] without re-decoding the payload;
 /// callers must already have checked the domain tag and profile (for example
-/// via [`decode_repo_entry`]).
-fn verify_decoded_payload(
+/// via [`decode_repo_entry`] or [`decode_identity_entry`]).
+pub(crate) fn verify_decoded_payload(
     header: &SignedHeader,
     profile: Profile,
     pk: &PublicKey,
