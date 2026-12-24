@@ -11,38 +11,18 @@ AUTOMATION_DIR = Path(__file__).resolve().parent
 if str(AUTOMATION_DIR) not in sys.path:
     sys.path.insert(0, str(AUTOMATION_DIR))
 
+from harness_helpers import extract_indented_block, strip_yaml_scalar  # noqa: E402
 import ruleset_sync  # noqa: E402
 from ruleset_sync import EXPECTED_REQUIRED_CHECKS  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 MERGIFY_CONFIG = ROOT / ".mergify.yml"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
+REPRO_WORKFLOW = ROOT / ".github" / "workflows" / "repro.yml"
+BENCHER_WORKFLOW = ROOT / ".github" / "workflows" / "bencher.yml"
 GITLEAKS_WORKFLOW = ROOT / ".github" / "workflows" / "gitleaks.yml"
 PRIVACY_GUARD_WORKFLOW = ROOT / ".github" / "workflows" / "privacy-guard.yml"
 RULESET_DRIFT_WORKFLOW = ROOT / ".github" / "workflows" / "ruleset-drift.yml"
-
-
-def strip_yaml_scalar(raw: str) -> str:
-    value = raw.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-        return value[1:-1]
-    if " #" in value:
-        value = value.split(" #", 1)[0].rstrip()
-    return value
-
-
-def extract_indented_block(lines: list[str], header_index: int, header_indent: int) -> list[str]:
-    block: list[str] = []
-    for line in lines[header_index + 1 :]:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            block.append(line)
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if indent <= header_indent:
-            break
-        block.append(line)
-    return block
 
 
 def extract_mergify_conditions(text: str, section_name: str) -> list[str]:
@@ -198,6 +178,31 @@ def extract_trigger_branches(pr_block: list[str]) -> list[str]:
     return []
 
 
+def extract_trigger_types(pr_block: list[str]) -> list[str]:
+    inline_re = re.compile(r"^\s+types:\s*\[(?P<items>[^\]]*)\]\s*(?:#.*)?$")
+    block_re = re.compile(r"^(?P<indent>\s+)types:\s*(?:#.*)?$")
+    for idx, line in enumerate(pr_block):
+        inline_match = inline_re.match(line)
+        if inline_match:
+            return [
+                strip_yaml_scalar(item)
+                for item in inline_match.group("items").split(",")
+                if item.strip()
+            ]
+        block_match = block_re.match(line)
+        if block_match:
+            types_block = extract_indented_block(
+                pr_block, idx, len(block_match.group("indent"))
+            )
+            types: list[str] = []
+            for item_line in types_block:
+                stripped = item_line.strip()
+                if stripped.startswith("- "):
+                    types.append(strip_yaml_scalar(stripped[2:]))
+            return types
+    return []
+
+
 def has_path_filters(pr_block: list[str]) -> bool:
     for line in pr_block:
         if re.match(r"^\s+paths(?:-ignore)?:\s*", line):
@@ -273,6 +278,44 @@ class RequiredChecksContractTest(unittest.TestCase):
                     f"{workflow_path.name} job {job_id!r} must not have a job-level if condition",
                 )
 
+    def test_label_triggered_workflows_include_labeled_and_guard_jobs(self) -> None:
+        check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        check_pr_types = extract_trigger_types(extract_pull_request_trigger_block(check_text))
+        self.assertIn("labeled", check_pr_types)
+        for job_id in ("linux", "windows"):
+            job_block = extract_workflow_job_block(check_text, job_id)
+            self.assertEqual(
+                extract_job_property(job_block, "if"),
+                "always()",
+                f"check.yml job {job_id!r} must remain unconditional on labeled events",
+            )
+
+        opt_in_workflows = (
+            (REPRO_WORKFLOW, "build", "run-repro"),
+            (BENCHER_WORKFLOW, "bench", "run-bench"),
+        )
+        for workflow_path, job_id, label in opt_in_workflows:
+            with self.subTest(workflow=workflow_path.name):
+                text = workflow_path.read_text(encoding="utf-8")
+                pr_types = extract_trigger_types(extract_pull_request_trigger_block(text))
+                self.assertIn(
+                    "labeled",
+                    pr_types,
+                    f"{workflow_path.name} pull_request.types must include labeled",
+                )
+                job_block = extract_workflow_job_block(text, job_id)
+                expected_if = (
+                    "github.event_name != 'pull_request' || "
+                    "(github.event.pull_request.draft == false && "
+                    f"((github.event.action == 'labeled' && github.event.label.name == '{label}') || "
+                    f"(github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, '{label}'))))"
+                )
+                self.assertEqual(
+                    extract_job_property(job_block, "if"),
+                    expected_if,
+                    f"{workflow_path.name} job {job_id!r} must guard labeled events on {label!r} and non-draft PRs",
+                )
+
     def test_gitleaks_workflow_scopes_pull_request_and_push_scans(self) -> None:
         text = GITLEAKS_WORKFLOW.read_text(encoding="utf-8")
         job_block = "\n".join(extract_workflow_job_block(text, "gitleaks"))
@@ -291,11 +334,27 @@ class RequiredChecksContractTest(unittest.TestCase):
         self.assertIn('args+=(--log-opts "${PUSH_BEFORE_SHA}..${PUSH_HEAD_SHA}")', job_block)
         self.assertNotIn('EVENT_NAME}" = "workflow_dispatch"', job_block)
 
-    def test_target_cache_jobs_with_cache_miss_save_gate_hash_rust_sources(self) -> None:
+    def test_target_cache_jobs_use_daily_bucket_and_hash_unit_pruner(self) -> None:
         check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         key_re = re.compile(r"^\s+key:\s*(?P<value>rust-target-.+?)\s*$")
-        checked_jobs: set[str] = set()
+        restore_re = re.compile(r"^\s+(?P<value>rust-target-.+?)\s*$")
+        pruner_hash = "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')"
+        manifest_hash = "hashFiles('Cargo.toml', 'crates/**/Cargo.toml')"
+        bucket_expr = "${{ needs.scope.outputs.cache_bucket }}"
 
+        scope_block = "\n".join(extract_workflow_job_block(check_text, "scope"))
+        self.assertIn(
+            "cache_bucket: ${{ steps.cache_bucket.outputs.date }}",
+            scope_block,
+            "scope job must expose cache_bucket output",
+        )
+        self.assertIn(
+            "date -u +%Y-%m-%d",
+            scope_block,
+            "scope job must compute UTC YYYY-MM-DD cache bucket",
+        )
+
+        checked_jobs: set[str] = set()
         for job_id in extract_workflow_job_ids(check_text):
             job_block = extract_workflow_job_block(check_text, job_id)
             primary_keys = [
@@ -311,14 +370,56 @@ class RequiredChecksContractTest(unittest.TestCase):
                 continue
 
             checked_jobs.add(job_id)
+            restore_entries: list[str] = []
+            in_restore_keys = False
+            restore_indent = 0
+            for line in job_block:
+                stripped = line.strip()
+                if stripped.startswith("restore-keys:"):
+                    in_restore_keys = True
+                    restore_indent = len(line) - len(line.lstrip(" "))
+                    continue
+                if in_restore_keys:
+                    if not stripped:
+                        continue
+                    indent = len(line) - len(line.lstrip(" "))
+                    if indent <= restore_indent:
+                        in_restore_keys = False
+                        continue
+                    if match := restore_re.match(line):
+                        restore_entries.append(match.group("value"))
+
+            self.assertTrue(
+                restore_entries,
+                f"{CHECK_WORKFLOW.name} job {job_id!r} must define rust-target-* restore-keys",
+            )
+            self.assertIn(
+                pruner_hash,
+                restore_entries[0],
+                f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must hash both pruner scripts: {restore_entries[0]}",
+            )
+
             for key_value in primary_keys:
                 with self.subTest(job_id=job_id):
-                    self.assertIn(
+                    self.assertNotIn(
                         "'crates/**/*.rs'",
                         key_value,
-                        f"{CHECK_WORKFLOW.name} job {job_id!r} gates cache saving on a "
-                        f"cache miss and must include 'crates/**/*.rs' in its primary "
-                        f"rust-target-* cache key: {key_value}",
+                        f"{CHECK_WORKFLOW.name} job {job_id!r} must not hash 'crates/**/*.rs' in its primary key: {key_value}",
+                    )
+                    self.assertIn(
+                        manifest_hash,
+                        key_value,
+                        f"{CHECK_WORKFLOW.name} job {job_id!r} must hash Cargo manifests in its primary key: {key_value}",
+                    )
+                    self.assertIn(
+                        bucket_expr,
+                        key_value,
+                        f"{CHECK_WORKFLOW.name} job {job_id!r} must include the shared UTC cache bucket in its primary key: {key_value}",
+                    )
+                    self.assertIn(
+                        pruner_hash,
+                        key_value,
+                        f"{CHECK_WORKFLOW.name} job {job_id!r} must hash both pruner scripts in its primary key: {key_value}",
                     )
 
         expected_jobs = {
@@ -328,12 +429,35 @@ class RequiredChecksContractTest(unittest.TestCase):
             "windows_build",
             "windows_static",
             "windows_secondary",
+            "macos",
         }
         self.assertTrue(
             expected_jobs.issubset(checked_jobs),
             f"expected all target-cache jobs {sorted(expected_jobs)} to be checked, "
             f"got {sorted(checked_jobs)}",
         )
+
+        bencher_text = BENCHER_WORKFLOW.read_text(encoding="utf-8")
+        self.assertGreaterEqual(
+            bencher_text.count("'scripts/prune_target_cache_units.py'"),
+            2,
+            "bencher.yml push and pull_request path triggers must include scripts/prune_target_cache_units.py",
+        )
+        bench_block = extract_workflow_job_block(bencher_text, "bench")
+        bench_keys = [
+            strip_yaml_scalar(match.group("value"))
+            for line in bench_block
+            if (match := key_re.match(line))
+        ]
+        self.assertEqual(len(bench_keys), 1)
+        self.assertIn(pruner_hash, bench_keys[0])
+        bench_restores = [
+            match.group("value")
+            for line in bench_block
+            if (match := restore_re.match(line)) and not line.strip().startswith("key:")
+        ]
+        self.assertTrue(bench_restores)
+        self.assertIn(pruner_hash, bench_restores[0])
 
     def test_parsers_detect_filters_and_branch_styles(self) -> None:
         block_list_workflow = (

@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -7,6 +9,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
+
+from harness_helpers import git, write_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "naming-guard.py"
@@ -33,23 +41,6 @@ def load_module():
 
 
 NG = load_module()
-
-
-def write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
-
-
-def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
-    result = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    return result.stdout.strip()
 
 
 class NamingGuardUnitTest(unittest.TestCase):
@@ -132,6 +123,19 @@ class NamingGuardUnitTest(unittest.TestCase):
                 self.assertEqual(self_scan.brand_hits, ())
                 self.assertEqual(self_scan.legacy_hits, ())
 
+    def test_binary_payload_with_nul_after_8192_bytes_is_exempt(self) -> None:
+        header = (
+            f"# v2 git bundle\n"
+            f"-{'a' * 40} merge {LEGACY_WORD} {LEGACY_BRAND_A}\n"
+            + ("0" * 40 + " refs/heads/main\n") * 200
+        ).encode("utf-8")
+        self.assertGreater(len(header), 8192)
+        bundle_payload = header + b"\nPACK\x00\x00\x00\x02" + LEGACY_WORD.encode("utf-8")
+        self.assertTrue(NG.is_binary_content(bundle_payload))
+        scan = NG.scan_content("docs/m9/corpus/thin.bundle", bundle_payload)
+        self.assertEqual(scan.brand_hits, ())
+        self.assertEqual(scan.legacy_hits, ())
+
     def test_committed_baseline_manifest_is_valid_json(self) -> None:
         manifest = NG.parse_baseline_json(BASELINE.read_bytes(), str(BASELINE))
         self.assertTrue(manifest.exists)
@@ -157,16 +161,38 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         *args: str,
         env_overrides: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env.pop("GIT_INDEX_FILE", None)
-        if env_overrides:
-            env.update(env_overrides)
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
-            cwd=self.repo,
-            env=env,
-            capture_output=True,
-            text=True,
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        old_cwd = os.getcwd()
+        old_env = os.environ.copy()
+        try:
+            os.chdir(self.repo)
+            os.environ.pop("GIT_INDEX_FILE", None)
+            if env_overrides:
+                os.environ.update(env_overrides)
+            with (
+                contextlib.redirect_stdout(stdout_buf),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
+                try:
+                    returncode = NG.main(list(args))
+                except SystemExit as exc:
+                    if isinstance(exc.code, int):
+                        returncode = exc.code
+                    elif exc.code is None:
+                        returncode = 0
+                    else:
+                        stderr_buf.write(f"{exc.code}\n")
+                        returncode = 1
+        finally:
+            os.chdir(old_cwd)
+            os.environ.clear()
+            os.environ.update(old_env)
+        return subprocess.CompletedProcess(
+            args=[sys.executable, str(SCRIPT), *args],
+            returncode=returncode,
+            stdout=stdout_buf.getvalue(),
+            stderr=stderr_buf.getvalue(),
         )
 
     def commit_file(self, rel_path: str, content: str, message: str) -> None:
@@ -437,6 +463,20 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         )
         self.assertNotEqual(self.run_guard("--strict-baseline", "--update-baseline").returncode, 0)
 
+    def test_cli_subprocess_smoke(self) -> None:
+        self.commit_file("README.md", "clean .ord repo\n", "initial")
+        env = os.environ.copy()
+        env.pop("GIT_INDEX_FILE", None)
+        res = subprocess.run(
+            [sys.executable, str(SCRIPT)],
+            cwd=self.repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("Naming guard passed (1 tracked files checked).", res.stdout)
+
 
 @unittest.skipUnless(
     shutil.which("git") and shutil.which("sh") and shutil.which("bash"),
@@ -582,7 +622,8 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
             [f'["--rev-range", "{base_sha}..{doc_sha}", "--rev-range", "{base_sha}..{side_sha}"]'],
         )
 
-        # ORD_FULL_PREPUSH=1, fail-open new branch, detached HEAD, and baseline/script edits fall back.
+        # ORD_FULL_PREPUSH=1, fail-open new branch, and baseline/script edits fall back;
+        # detached HEAD still scopes to the pushed rev range from stdin.
         full_env = {**env, "ORD_FULL_PREPUSH": "1"}
         self.assertEqual(
             run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n", full_env),
@@ -595,7 +636,7 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         git(self.repo, "checkout", "--detach", doc_sha)
         self.assertEqual(
             run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n"),
-            ['["--strict-baseline"]'],
+            [f'["--rev-range", "{base_sha}..{doc_sha}"]'],
         )
         git(self.repo, "checkout", "main")
         base_edit = commit(
@@ -613,11 +654,12 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
             ['["--strict-baseline"]'],
         )
 
-        # End-to-end with real naming-guard.py: untouched legacy file is skipped on docs-only push,
-        # caught on baseline edit / detached HEAD, and newly introduced legacy tokens fail scoped push.
+        # End-to-end with real naming-guard.py: untouched legacy file is skipped on docs-only push
+        # (including detached HEAD), caught on baseline edit, and newly introduced legacy tokens fail scoped push.
+        shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
         shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")
         write_text(self.repo / "docs" / "preexisting.md", f"preexisting: {LEGACY_WORD}\n")
-        git(self.repo, "add", "scripts/naming-guard.py", "docs/preexisting.md")
+        git(self.repo, "add", "scripts/guard_git.py", "scripts/naming-guard.py", "docs/preexisting.md")
         git(self.repo, "commit", "-m", "real guard and preexisting legacy")
         real_base = git(self.repo, "rev-parse", "HEAD")
         real_clean = commit("docs/clean-push.md", "clean .ord doc\n", "clean doc")
@@ -648,11 +690,17 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         self.assertIn("docs/preexisting.md:1:", bl_fail.stderr)
 
         git(self.repo, "checkout", "--detach", real_clean)
-        det_fail = self._run_pre_push(
+        det_pass = self._run_pre_push(
             env, f"refs/heads/main {real_clean} refs/heads/main {real_base}\n"
         )
-        self.assertNotEqual(det_fail.returncode, 0)
-        self.assertIn("docs/preexisting.md:1:", det_fail.stderr)
+        self.assertEqual(det_pass.returncode, 0, det_pass.stdout + det_pass.stderr)
+        self.assertIn("Naming guard passed (1 changed files checked).", det_pass.stdout)
+
+        det_bad = self._run_pre_push(
+            env, f"refs/heads/main {real_bad} refs/heads/main {real_clean}\n"
+        )
+        self.assertNotEqual(det_bad.returncode, 0)
+        self.assertIn("docs/new-legacy.md:1:", det_bad.stderr)
 
     def test_pre_push_enforces_strict_naming_guard_baseline(self) -> None:
         bin_dir = self.tmp_root / "strict_bin"
@@ -672,11 +720,18 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
 
         # Install real naming-guard.py and commit a baselined legacy file.
         shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")
+        shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
         write_text(
             self.repo / "docs" / "legacy-baselined.md",
             f"first: {LEGACY_WORD}\nsecond: {LEGACY_DOT}\n",
         )
-        git(self.repo, "add", "scripts/naming-guard.py", "docs/legacy-baselined.md")
+        git(
+            self.repo,
+            "add",
+            "scripts/naming-guard.py",
+            "scripts/guard_git.py",
+            "docs/legacy-baselined.md",
+        )
         git(self.repo, "commit", "-m", "add real guard and legacy doc")
         subprocess.run(
             [sys.executable, "scripts/naming-guard.py", "--update-baseline"],

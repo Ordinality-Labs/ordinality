@@ -1,13 +1,16 @@
 //! Shared strict JSON helpers for hosted adapter contracts.
 //!
 //! `serde_json` intentionally keeps only one value for a duplicate object key,
-//! while these adapters treat ambiguous input as invalid. These helpers scan
-//! already valid JSON before semantic decoding so duplicate keys, excessive
-//! nesting and trailing bytes are rejected before allocation in typed output.
+//! while these adapters treat ambiguous input as invalid. These helpers parse
+//! JSON in a single pass with a depth-tracking `DeserializeSeed` visitor so
+//! duplicate keys, excessive nesting and trailing bytes are rejected without a
+//! second byte scan.
 
 use std::collections::BTreeSet;
+use std::fmt;
 
-use serde_json::Value;
+use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Number, Value};
 
 use crate::json_util::shape;
 use crate::AdapterError;
@@ -17,6 +20,9 @@ pub(crate) fn exact_keys(value: &Value, path: &str, expected: &[&str]) -> Result
     let object = value
         .as_object()
         .ok_or_else(|| shape(path, "expected object"))?;
+    if object.len() == expected.len() && object.keys().all(|key| expected.contains(&key.as_str())) {
+        return Ok(());
+    }
     let actual: BTreeSet<&str> = object.keys().map(String::as_str).collect();
     let wanted: BTreeSet<&str> = expected.iter().copied().collect();
     if actual != wanted {
@@ -40,138 +46,130 @@ pub(crate) fn exact_keys(value: &Value, path: &str, expected: &[&str]) -> Result
     Ok(())
 }
 
-fn byte_at(bytes: &[u8], position: usize) -> Result<u8, AdapterError> {
-    bytes
-        .get(position)
-        .copied()
-        .ok_or_else(|| shape("json", "unexpected end while scanning object keys"))
-}
-
-fn skip_ws(bytes: &[u8], position: &mut usize) {
-    while matches!(bytes.get(*position), Some(b' ' | b'\n' | b'\r' | b'\t')) {
-        *position = position.saturating_add(1);
-    }
-}
-
-fn scan_string(bytes: &[u8], position: &mut usize) -> Result<usize, AdapterError> {
-    if byte_at(bytes, *position)? != b'\"' {
-        return Err(shape("json", "expected string"));
-    }
-    *position = position.saturating_add(1);
-    loop {
-        match byte_at(bytes, *position)? {
-            b'\"' => {
-                *position = position.saturating_add(1);
-                return Ok(*position);
-            }
-            b'\\' => {
-                *position = position.saturating_add(2);
-            }
-            _ => {
-                *position = position.saturating_add(1);
-            }
-        }
-    }
-}
-
-fn scan_value(
-    bytes: &[u8],
-    position: &mut usize,
+#[derive(Clone, Copy)]
+struct StrictValueSeed {
     depth: usize,
     max_depth: usize,
-) -> Result<(), AdapterError> {
-    if depth > max_depth {
-        return Err(shape("json", "nesting depth exceeds adapter limit"));
-    }
-    skip_ws(bytes, position);
-    match byte_at(bytes, *position)? {
-        b'\"' => {
-            scan_string(bytes, position)?;
-        }
-        b'{' => {
-            *position = position.saturating_add(1);
-            let mut keys = BTreeSet::new();
-            skip_ws(bytes, position);
-            if byte_at(bytes, *position)? == b'}' {
-                *position = position.saturating_add(1);
-                return Ok(());
-            }
-            loop {
-                skip_ws(bytes, position);
-                let start = *position;
-                scan_string(bytes, position)?;
-                let end = *position;
-                let raw = bytes
-                    .get(start..end)
-                    .ok_or_else(|| shape("json", "object key outside input"))?;
-                let key: String = serde_json::from_slice(raw)
-                    .map_err(|error| shape("json", format!("invalid object key: {error}")))?;
-                if !keys.insert(key) {
-                    return Err(shape("json", "duplicate object key"));
-                }
-                skip_ws(bytes, position);
-                if byte_at(bytes, *position)? != b':' {
-                    return Err(shape("json", "expected object colon"));
-                }
-                *position = position.saturating_add(1);
-                scan_value(bytes, position, depth.saturating_add(1), max_depth)?;
-                skip_ws(bytes, position);
-                match byte_at(bytes, *position)? {
-                    b',' => {
-                        *position = position.saturating_add(1);
-                    }
-                    b'}' => {
-                        *position = position.saturating_add(1);
-                        return Ok(());
-                    }
-                    _ => return Err(shape("json", "expected object separator")),
-                }
-            }
-        }
-        b'[' => {
-            *position = position.saturating_add(1);
-            skip_ws(bytes, position);
-            if byte_at(bytes, *position)? == b']' {
-                *position = position.saturating_add(1);
-                return Ok(());
-            }
-            loop {
-                scan_value(bytes, position, depth.saturating_add(1), max_depth)?;
-                skip_ws(bytes, position);
-                match byte_at(bytes, *position)? {
-                    b',' => {
-                        *position = position.saturating_add(1);
-                    }
-                    b']' => {
-                        *position = position.saturating_add(1);
-                        return Ok(());
-                    }
-                    _ => return Err(shape("json", "expected array separator")),
-                }
-            }
-        }
-        _ => {
-            while !matches!(
-                bytes.get(*position),
-                None | Some(b',' | b']' | b'}' | b' ' | b'\n' | b'\r' | b'\t')
-            ) {
-                *position = position.saturating_add(1);
-            }
-        }
-    }
-    Ok(())
 }
 
-/// Rejects duplicate object keys anywhere in already-valid JSON, plus trailing
-/// bytes or nesting beyond `max_depth`.
-pub(crate) fn reject_duplicate_keys(bytes: &[u8], max_depth: usize) -> Result<(), AdapterError> {
-    let mut position = 0;
-    scan_value(bytes, &mut position, 0, max_depth)?;
-    skip_ws(bytes, &mut position);
-    if position != bytes.len() {
-        return Err(shape("json", "trailing bytes"));
+impl StrictValueSeed {
+    fn child(self) -> Self {
+        Self {
+            depth: self.depth.saturating_add(1),
+            max_depth: self.max_depth,
+        }
     }
-    Ok(())
+}
+
+impl<'de> DeserializeSeed<'de> for StrictValueSeed {
+    type Value = Value;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        if self.depth > self.max_depth {
+            return Err(de::Error::custom("nesting depth exceeds adapter limit"));
+        }
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for StrictValueSeed {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("any valid JSON value")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(Value::Bool(value))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(Value::Number(value.into()))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(Value::Number(value.into()))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Number::from_f64(value)
+            .map(Value::Number)
+            .ok_or_else(|| de::Error::custom("non-finite float"))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Ok(Value::String(value.to_owned()))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+        Ok(Value::String(value))
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        self.deserialize(deserializer)
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let child = self.child();
+        let mut values = Vec::new();
+        while let Some(elem) = seq.next_element_seed(child)? {
+            values.push(elem);
+        }
+        Ok(Value::Array(values))
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let child = self.child();
+        let mut object = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if object.contains_key(&key) {
+                return Err(de::Error::custom("duplicate object key"));
+            }
+            let value = map.next_value_seed(child)?;
+            object.insert(key, value);
+        }
+        Ok(Value::Object(object))
+    }
+}
+
+/// Parses JSON in a single pass while rejecting duplicate object keys,
+/// nesting beyond `max_depth`, and trailing bytes.
+pub(crate) fn parse_strict_json(bytes: &[u8], max_depth: usize) -> Result<Value, AdapterError> {
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let value = StrictValueSeed {
+        depth: 0,
+        max_depth,
+    }
+    .deserialize(&mut deserializer)
+    .map_err(|error| shape("json", error))?;
+    deserializer.end().map_err(|error| shape("json", error))?;
+    Ok(value)
 }
 
 /// Decodes one lowercase, non-empty, even-length hexadecimal JSON string.
@@ -196,4 +194,62 @@ pub(crate) fn lowercase_hex_field(
         ));
     }
     hex::decode(text).map_err(|error| shape(path, format!("invalid hex field {key}: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn parse_strict_json_decodes_all_json_value_types() {
+        let input = br#"{"null":null,"bool":true,"neg":-7,"pos":42,"flt":1.5,"str":"hi\u0021","arr":[1,false,null,"x",{"k":"v"}]}"#;
+        let parsed = parse_strict_json(input, 8).unwrap();
+        assert_eq!(
+            parsed,
+            json!({
+                "null": null,
+                "bool": true,
+                "neg": -7,
+                "pos": 42,
+                "flt": 1.5,
+                "str": "hi!",
+                "arr": [1, false, null, "x", {"k": "v"}]
+            })
+        );
+    }
+
+    #[test]
+    fn parse_strict_json_rejects_duplicate_escaped_keys_depth_and_trailing_bytes() {
+        let dup = parse_strict_json(br#"{"a":1,"\u0061":2}"#, 8).unwrap_err();
+        assert!(matches!(dup, AdapterError::Shape(_)));
+        assert!(dup.to_string().contains("duplicate object key"));
+
+        let at_limit = parse_strict_json(br#"[[[]]]"#, 2).unwrap();
+        assert_eq!(at_limit, json!([[[]]]));
+
+        let over_limit = parse_strict_json(br#"[[[[]]]]"#, 2).unwrap_err();
+        assert!(matches!(over_limit, AdapterError::Shape(_)));
+        assert!(over_limit
+            .to_string()
+            .contains("nesting depth exceeds adapter limit"));
+
+        let trailing = parse_strict_json(br#"{"ok":true} 1"#, 8).unwrap_err();
+        assert!(matches!(trailing, AdapterError::Shape(_)));
+        assert!(trailing.to_string().contains("trailing"));
+    }
+
+    #[test]
+    fn exact_keys_accepts_exact_match_and_reports_sorted_missing_and_unknown() {
+        exact_keys(&json!({"b": 1, "a": 2}), "obj", &["a", "b"]).unwrap();
+
+        let err =
+            exact_keys(&json!({"z": 1, "b": 2, "x": 3}), "obj", &["c", "a", "b"]).unwrap_err();
+        assert!(matches!(err, AdapterError::Shape(_)));
+        assert_eq!(
+            err.to_string(),
+            "obj: object keys differ from closed schema (missing: a,c, unknown: x,z)"
+        );
+    }
 }
