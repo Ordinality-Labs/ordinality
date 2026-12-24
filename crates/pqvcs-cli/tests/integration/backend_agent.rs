@@ -42,7 +42,7 @@ fn set_mode(path: &Path, mode: u32) {
 #[cfg(not(unix))]
 fn set_mode(_path: &Path, _mode: u32) {}
 
-fn ord_with_private_key_dir(name: &str) -> OrdHarness {
+pub(crate) fn ord_with_private_key_dir(name: &str) -> OrdHarness {
     let ord = OrdHarness::new(name);
     set_mode(&ord.key_dir(), 0o700);
     ord
@@ -51,7 +51,7 @@ fn ord_with_private_key_dir(name: &str) -> OrdHarness {
 /// Builds a repository in `ord`'s working directory. Its init Operation is
 /// signed by the same Device_Key the CLI will load from `PQVCS_KEY_DIR`, as a
 /// real `ord init` leaves it.
-fn init_repository(ord: &OrdHarness) {
+pub(crate) fn init_repository(ord: &OrdHarness) {
     let keys = KeyStore::file(ord.key_dir());
     let (secret, _) = keys
         .load_or_create(
@@ -86,14 +86,14 @@ fn init_repository(ord: &OrdHarness) {
 }
 
 /// Every Operation as indexed.
-fn indexed_ops(work: &Path) -> Vec<IndexedOp> {
+pub(crate) fn indexed_ops(work: &Path) -> Vec<IndexedOp> {
     let repo = Repo::open(work, LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     idx.ops().to_vec()
 }
 
 /// Every Local_Operation_Record in the Operation_Log.
-fn operation_records(work: &Path) -> Vec<LocalOperationRecord> {
+pub(crate) fn operation_records(work: &Path) -> Vec<LocalOperationRecord> {
     // Polling must not recover a partially appended frame while the agent
     // holds the write lock. Read a stable snapshot without changing the log.
     let repo = Repo::open(work, LockMode::Read).unwrap();
@@ -699,14 +699,6 @@ fn child_helper() {
         "scope-deny-save-and-exit" => {
             let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
             scope_deny_save_and_exit_child(&work);
-        }
-        "scope-colocated-git-branch" => {
-            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
-            scope_colocated_git_branch_child(&work);
-        }
-        "scope-writing-cli-presnapshot" => {
-            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
-            scope_writing_cli_presnapshot_child(&work);
         }
         "proof-warrant-torn-tail" => {
             let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
@@ -1466,233 +1458,6 @@ fn agent_deny_path_refuses_save_and_end_run_snapshot() {
     assert!(
         !types_after.contains(&op_type::RUN_CLOSED),
         "{types_after:?}"
-    );
-
-    let verify = ord.run(["verify"]);
-    assert_eq!(
-        verify.status.code(),
-        Some(0),
-        "verify failed: {}",
-        String::from_utf8_lossy(&verify.stderr)
-    );
-}
-
-fn scope_colocated_git_branch_child(work: &Path) {
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(work)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    git(&["checkout", "-b", "probe"]);
-    fs::create_dir_all(work.join("secret")).unwrap();
-    fs::write(work.join("secret/note.txt"), b"ok\n").unwrap();
-    git(&["add", "secret/note.txt"]);
-    git(&["commit", "-m", "out-of-scope-probe"]);
-    git(&["checkout", "-"]);
-}
-
-fn scope_writing_cli_presnapshot_child(work: &Path) {
-    fs::create_dir_all(work.join("secret")).unwrap();
-    fs::write(work.join("secret/bypass.txt"), b"bypass\n").unwrap();
-    let ops_before = operation_records(work).len();
-
-    for args in [vec!["duplicate", "main"], vec!["restore", "src/main.rs"]] {
-        let out = Command::new(binary())
-            .args(&args)
-            .current_dir(work)
-            .output()
-            .unwrap();
-        assert_eq!(
-            out.status.code(),
-            Some(1),
-            "expected scope refusal for {:?}: stdout={}, stderr={}",
-            args,
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("secret/bypass.txt"),
-            "unexpected stderr for {:?}: {stderr}",
-            args
-        );
-        assert_eq!(
-            operation_records(work).len(),
-            ops_before,
-            "oplog mutated by {:?}",
-            args
-        );
-    }
-
-    let patch = "\
---- a/src/main.rs
-+++ b/src/main.rs
-@@ -1 +1 @@
--fn main() {}
-+fn main() { println!(\"hi\"); }
-";
-    let mut apply_child = Command::new(binary())
-        .args(["apply", "--yes"])
-        .current_dir(work)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    apply_child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(patch.as_bytes())
-        .unwrap();
-    let apply_out = apply_child.wait_with_output().unwrap();
-    assert_eq!(
-        apply_out.status.code(),
-        Some(1),
-        "expected scope refusal for ord apply: stdout={}, stderr={}",
-        String::from_utf8_lossy(&apply_out.stdout),
-        String::from_utf8_lossy(&apply_out.stderr)
-    );
-    let apply_stderr = String::from_utf8_lossy(&apply_out.stderr);
-    assert!(
-        apply_stderr.contains("secret/bypass.txt"),
-        "unexpected stderr for ord apply: {apply_stderr}"
-    );
-    assert_eq!(
-        operation_records(work).len(),
-        ops_before,
-        "oplog mutated by ord apply"
-    );
-}
-
-#[test]
-fn agent_refuses_colocated_git_branch_import_touching_denied_path() {
-    let ord = ord_with_private_key_dir("agent-colocated-git-scope");
-    let work = ord.work();
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&work)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    git(&["init", "-b", "main"]);
-    git(&["config", "user.name", "Test"]);
-    git(&["config", "user.email", "test@example.com"]);
-    fs::create_dir_all(work.join("src")).unwrap();
-    fs::write(work.join("src/main.rs"), b"fn main() {}\n").unwrap();
-    git(&["add", "src/main.rs"]);
-    git(&["commit", "-m", "initial"]);
-
-    let init = ord.run(["init"]);
-    assert_eq!(
-        init.status.code(),
-        Some(0),
-        "ord init failed: {}",
-        String::from_utf8_lossy(&init.stderr)
-    );
-
-    let out = scoped_agent_command(
-        &ord,
-        "scope-colocated-git-branch",
-        &["src/**"],
-        &["secret/**"],
-    )
-    .output()
-    .unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "expected agent refusal for out-of-scope git branch: stdout={}, stderr={}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("secret/note.txt"), "{stderr}");
-
-    let ops = indexed_ops(&work);
-    let agent_ops: Vec<u64> = ops
-        .iter()
-        .filter(|op| op.run.is_some())
-        .map(|op| op.op_type)
-        .collect();
-    assert_eq!(
-        agent_ops,
-        vec![op_type::RUN_START, op_type::RUN_END],
-        "expected no GIT_IMPORT under agent key, got {agent_ops:?}"
-    );
-
-    let list = ord.run(["agent", "list"]);
-    assert_eq!(list.status.code(), Some(0));
-    let list_stdout = String::from_utf8_lossy(&list.stdout);
-    assert!(list_stdout.contains("ended"), "{list_stdout}");
-    assert!(!list_stdout.contains("dead"), "{list_stdout}");
-
-    let verify = ord.run(["verify"]);
-    assert_eq!(
-        verify.status.code(),
-        Some(0),
-        "verify failed: {}",
-        String::from_utf8_lossy(&verify.stderr)
-    );
-}
-
-#[test]
-fn agent_refuses_writing_cli_presnapshots_touching_denied_path() {
-    let ord = ord_with_private_key_dir("agent-presnapshot-scope");
-    init_repository(&ord);
-    fs::create_dir_all(ord.work().join("src")).unwrap();
-    fs::write(ord.work().join("src/main.rs"), b"fn main() {}\n").unwrap();
-    let baseline = ord.run(["save", "-m", "baseline"]);
-    assert_eq!(
-        baseline.status.code(),
-        Some(0),
-        "baseline save failed: {}",
-        String::from_utf8_lossy(&baseline.stderr)
-    );
-
-    let out = scoped_agent_command(
-        &ord,
-        "scope-writing-cli-presnapshot",
-        &["src/**"],
-        &["secret/**"],
-    )
-    .output()
-    .unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "expected agent refusal: stdout={}, stderr={}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("secret/bypass.txt"), "{stderr}");
-
-    let ops = indexed_ops(&ord.work());
-    let agent_ops: Vec<u64> = ops
-        .iter()
-        .filter(|op| op.run.is_some())
-        .map(|op| op.op_type)
-        .collect();
-    assert_eq!(
-        agent_ops,
-        vec![op_type::RUN_START, op_type::RUN_END],
-        "expected no agent snapshot/write ops, got {agent_ops:?}"
     );
 
     let verify = ord.run(["verify"]);
