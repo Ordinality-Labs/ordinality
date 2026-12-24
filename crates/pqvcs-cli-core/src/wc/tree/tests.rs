@@ -140,14 +140,14 @@ fn build_tree_round_trips_through_flatten() {
     assert!(empty.entries().is_empty());
 }
 
-struct CountingStore<'a> {
+pub(super) struct CountingStore<'a> {
     inner: &'a dyn ObjectStore,
     gets: std::cell::RefCell<Vec<ObjectId>>,
     puts: std::cell::RefCell<Vec<ObjectId>>,
 }
 
 impl<'a> CountingStore<'a> {
-    fn new(inner: &'a dyn ObjectStore) -> Self {
+    pub(super) fn new(inner: &'a dyn ObjectStore) -> Self {
         Self {
             inner,
             gets: std::cell::RefCell::new(Vec::new()),
@@ -155,7 +155,7 @@ impl<'a> CountingStore<'a> {
         }
     }
 
-    fn read_ids(&self) -> Vec<ObjectId> {
+    pub(super) fn read_ids(&self) -> Vec<ObjectId> {
         self.gets.borrow().clone()
     }
 
@@ -204,7 +204,7 @@ fn oracle_diff(
     out
 }
 
-fn put_tree(store: &MemoryStore, entries: Vec<TreeEntry>) -> ObjectId {
+pub(super) fn put_tree(store: &MemoryStore, entries: Vec<TreeEntry>) -> ObjectId {
     let tree = Tree::new(entries).unwrap();
     store.put(&tree.encode().unwrap()).unwrap()
 }
