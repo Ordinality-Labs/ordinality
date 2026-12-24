@@ -323,16 +323,42 @@
                   <h2 class="panel-heading" id="proof-detail-title">pcc_8f2a9c41</h2>
                   <span class="code-chip">ord proof verify --offline</span>
                 </div>
-                <span class="badge badge-accent badge-mono" id="proof-detail-verdict">VERIFIED (OFFLINE)</span>
+                <span class="badge badge-accent badge-mono" id="proof-detail-verdict">ACCEPTED (EXIT 0)</span>
               </div>
               <div class="kv-table" id="proof-detail-meta"></div>
+
+              <!-- Fault & Tamper Simulator Toolbar -->
+              <div class="card-section fault-simulator-bar" id="proof-fault-simulator" aria-label="Fault and Tamper Simulator">
+                <div class="fault-simulator-head">
+                  <span class="section-label">FAULT SIMULATOR</span>
+                  <button type="button" class="link-btn" id="reset-faults-btn">Reset</button>
+                </div>
+                <div class="fault-chip-group" role="group" aria-label="Simulated verification faults">
+                  <button type="button" class="fault-chip" data-fault="digest" aria-pressed="false">Corrupt BLAKE3 digest</button>
+                  <button type="button" class="fault-chip" data-fault="signer" aria-pressed="false">Untrusted signer</button>
+                  <button type="button" class="fault-chip" data-fault="scope" aria-pressed="false">Out-of-scope path</button>
+                  <button type="button" class="fault-chip" data-fault="parent" aria-pressed="false">Missing parent object</button>
+                </div>
+              </div>
+
+              <!-- Live Warrant Scope Path Tester -->
+              <div class="card-section warrant-tester-bar" id="warrant-scope-tester" aria-label="Warrant Scope Path Tester">
+                <div class="warrant-tester-row">
+                  <label class="section-label" for="scope-path-input">WARRANT SCOPE TESTER</label>
+                  <input type="text" class="warrant-input" id="scope-path-input" placeholder="e.g. src/auth/token.rs" aria-label="Test file path against warrant scope">
+                  <button type="button" class="btn btn-sm" id="test-path-btn">Test Path</button>
+                </div>
+                <div class="warrant-result" id="scope-test-result" role="status" aria-live="polite"></div>
+              </div>
+
+              <!-- Verification Checklist -->
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
                   <span class="section-label">VERIFICATION CHECKLIST</span>
                   <button type="button" class="btn btn-sm btn-primary" id="rerun-proof-verify-btn">Re-verify Offline</button>
                 </div>
                 <div id="proof-checks-list"></div>
-                <div class="save-feedback" id="proof-verify-feedback" aria-live="polite"></div>
+                <div class="save-feedback" id="proof-verify-feedback" role="status" aria-live="polite"></div>
               </div>
             </section>
 
@@ -343,7 +369,11 @@
                 <span class="mono text-muted" style="font-size: 11px;">ord proof show --json</span>
               </div>
               <div class="card-section">
-                <pre class="json-viewer" id="proof-json-viewer"></pre>
+                <div class="diagnostic-banner" id="proof-diagnostic-banner">
+                  <span class="mono">diagnosticOnly: true</span>
+                  <span>Unverified until <code class="mono">ord proof verify --offline</code> runs</span>
+                </div>
+                <div class="json-viewer" id="proof-json-viewer" role="region" aria-label="Diagnostic JSON projection" tabindex="0"></div>
               </div>
               <div class="card-footer">
                 <span>Draft schema (not frozen)</span>

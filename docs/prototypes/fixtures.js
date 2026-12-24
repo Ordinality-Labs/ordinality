@@ -215,113 +215,160 @@ window.ORD_FIXTURES = {
     }
   ],
 
+  trustedSigners: {
+    'agent-runner-04': true,
+    'human-local-4092': true
+  },
+
   proofBundles: [
     {
       bundleId: 'pcc_8f2a9c41',
       filePath: '.ord/proofs/pcc_8f2a9c41.ocp',
       changeId: 'ord-change-3e90',
-      verdict: 'VERIFIED (OFFLINE)',
+      verdict: 'ACCEPTED (EXIT 0)',
       ed25519Check: 'PASS',
       blake3TreeMatch: 'PASS',
       warrantScope: 'src/auth/*',
+      warrantScopePaths: ['src/auth/*'],
+      touchedPaths: ['src/auth/token.rs', 'src/auth/clock.rs'],
+      defaultOutOfScopePath: 'src/billing/charge.rs',
       signer: 'agent-runner-04',
       parent: '4a91e0c..8f2a',
+      parentObjectId: 'obj_parent_4a91e0c',
       mode: 'airgapped / offline',
       treeDigest: 'blake3:4c8b19f2e10a77d4910e22b38c1a5f90',
+      corruptedDigest: 'blake3:deadbeef991077d4910e22b38c1a5f90',
       envelopeBytes: 2840,
       recordedAt: '2026-12-21T15:52:10Z',
       acwId: 'acw_4092_8f2a',
       checks: [
-        { name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: '2,840 bytes <= 1,048,576 limit' },
-        { name: 'Ed25519 signature check', status: 'PASS', detail: 'device key agent-runner-04' },
-        { name: 'BLAKE3 tree hash match', status: 'PASS', detail: 'matches working-copy snapshot' },
-        { name: 'Local ACW warrant scope', status: 'PASS', detail: 'all touched paths within src/auth/*' },
-        { name: 'Parent chain continuity', status: 'PASS', detail: 'parent 4a91e0c present in .ord/objects' }
+        { key: 'envelope', name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: '2,840 bytes <= 1,048,576 limit' },
+        { key: 'signature', name: 'Ed25519 signature check', status: 'PASS', detail: 'device key agent-runner-04' },
+        { key: 'treeHash', name: 'BLAKE3 tree hash match', status: 'PASS', detail: 'matches working-copy snapshot' },
+        { key: 'warrantScope', name: 'Local ACW warrant scope', status: 'PASS', detail: 'all touched paths within src/auth/*' },
+        { key: 'parentChain', name: 'Parent chain continuity', status: 'PASS', detail: 'parent 4a91e0c present in .ord/objects' }
       ],
       showJson: {
         schema: 'ord/proof-show/v1-draft',
-        bundle_id: 'pcc_8f2a9c41',
-        change_id: 'ord-change-3e90',
-        verification_mode: 'local_offline',
-        signer_device: 'agent-runner-04',
-        warrant_id: 'acw_4092_8f2a',
-        warrant_scope: ['src/auth/*'],
-        parent_revision: '4a91e0c8f2a',
-        tree_hash: 'blake3:4c8b19f2e10a77d4910e22b38c1a5f90',
-        signature_algorithm: 'ed25519',
-        offline_verdict: 'pass'
+        diagnosticOnly: true,
+        bundleId: 'pcc_8f2a9c41',
+        changeId: 'ord-change-3e90',
+        signerDevice: 'agent-runner-04',
+        verificationMode: 'local_offline',
+        evidenceStatuses: {
+          envelope: 'present_unverified',
+          signature: 'present_unverified',
+          treeHash: 'present_unverified',
+          warrant: 'present_unverified',
+          parentChain: 'present_unverified'
+        },
+        warrantScope: {
+          present: true,
+          paths: ['src/auth/*']
+        },
+        treeHash: 'blake3:4c8b19f2e10a77d4910e22b38c1a5f90',
+        parentObject: 'obj_parent_4a91e0c',
+        firstRefusal: null
       }
     },
     {
       bundleId: 'pcc_7c1b02e8',
       filePath: '.ord/proofs/pcc_7c1b02e8.ocp',
       changeId: 'ord-change-7c1b',
-      verdict: 'VERIFIED (OFFLINE)',
+      verdict: 'ACCEPTED (EXIT 0)',
       ed25519Check: 'PASS',
       blake3TreeMatch: 'PASS',
       warrantScope: 'src/session/*',
+      warrantScopePaths: ['src/session/*'],
+      touchedPaths: ['src/session/store.rs'],
+      defaultOutOfScopePath: 'src/billing/charge.rs',
       signer: 'agent-runner-04',
       parent: '4a91e0c..8f2a',
+      parentObjectId: 'obj_parent_4a91e0c',
       mode: 'airgapped / offline',
       treeDigest: 'blake3:9f2e10a4c8b133e2801f55a91d2c7e04',
+      corruptedDigest: 'blake3:bad0c0de881133e2801f55a91d2c7e04',
       envelopeBytes: 2412,
       recordedAt: '2026-12-21T15:48:03Z',
       acwId: 'acw_4092_7c1b',
       checks: [
-        { name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: '2,412 bytes <= 1,048,576 limit' },
-        { name: 'Ed25519 signature check', status: 'PASS', detail: 'device key agent-runner-04' },
-        { name: 'BLAKE3 tree hash match', status: 'PASS', detail: 'matches session snapshot' },
-        { name: 'Local ACW warrant scope', status: 'PASS', detail: 'all touched paths within src/session/*' },
-        { name: 'Parent chain continuity', status: 'PASS', detail: 'parent 4a91e0c present in .ord/objects' }
+        { key: 'envelope', name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: '2,412 bytes <= 1,048,576 limit' },
+        { key: 'signature', name: 'Ed25519 signature check', status: 'PASS', detail: 'device key agent-runner-04' },
+        { key: 'treeHash', name: 'BLAKE3 tree hash match', status: 'PASS', detail: 'matches session snapshot' },
+        { key: 'warrantScope', name: 'Local ACW warrant scope', status: 'PASS', detail: 'all touched paths within src/session/*' },
+        { key: 'parentChain', name: 'Parent chain continuity', status: 'PASS', detail: 'parent 4a91e0c present in .ord/objects' }
       ],
       showJson: {
         schema: 'ord/proof-show/v1-draft',
-        bundle_id: 'pcc_7c1b02e8',
-        change_id: 'ord-change-7c1b',
-        verification_mode: 'local_offline',
-        signer_device: 'agent-runner-04',
-        warrant_id: 'acw_4092_7c1b',
-        warrant_scope: ['src/session/*'],
-        parent_revision: '4a91e0c8f2a',
-        tree_hash: 'blake3:9f2e10a4c8b133e2801f55a91d2c7e04',
-        signature_algorithm: 'ed25519',
-        offline_verdict: 'pass'
+        diagnosticOnly: true,
+        bundleId: 'pcc_7c1b02e8',
+        changeId: 'ord-change-7c1b',
+        signerDevice: 'agent-runner-04',
+        verificationMode: 'local_offline',
+        evidenceStatuses: {
+          envelope: 'present_unverified',
+          signature: 'present_unverified',
+          treeHash: 'present_unverified',
+          warrant: 'present_unverified',
+          parentChain: 'present_unverified'
+        },
+        warrantScope: {
+          present: true,
+          paths: ['src/session/*']
+        },
+        treeHash: 'blake3:9f2e10a4c8b133e2801f55a91d2c7e04',
+        parentObject: 'obj_parent_4a91e0c',
+        firstRefusal: null
       }
     },
     {
       bundleId: 'pcc_1b049a12',
       filePath: '.ord/proofs/pcc_1b049a12.ocp',
       changeId: 'ord-change-1b04',
-      verdict: 'VERIFIED (OFFLINE)',
+      verdict: 'ACCEPTED (EXIT 0)',
       ed25519Check: 'PASS',
       blake3TreeMatch: 'PASS',
       warrantScope: 'README.md',
+      warrantScopePaths: ['README.md'],
+      touchedPaths: ['README.md'],
+      defaultOutOfScopePath: 'src/billing/charge.rs',
       signer: 'human-local-4092',
       parent: '72b09f3..1b04',
+      parentObjectId: 'obj_parent_72b09f3',
       mode: 'airgapped / offline',
       treeDigest: 'blake3:72b09f3e55c08a19b2d04e67c1f33a88',
+      corruptedDigest: 'blake3:00ff11ee55c08a19b2d04e67c1f33a88',
       envelopeBytes: 1980,
       recordedAt: '2026-12-21T15:20:41Z',
       acwId: 'human-direct-sign',
       checks: [
-        { name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: '1,980 bytes <= 1,048,576 limit' },
-        { name: 'Ed25519 signature check', status: 'PASS', detail: 'local device key human-local-4092' },
-        { name: 'BLAKE3 tree hash match', status: 'PASS', detail: 'matches synced tree 72b09f3e55c0' },
-        { name: 'Local ACW warrant scope', status: 'PASS', detail: 'human direct operation' },
-        { name: 'Parent chain continuity', status: 'PASS', detail: 'root chain verified locally' }
+        { key: 'envelope', name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: '1,980 bytes <= 1,048,576 limit' },
+        { key: 'signature', name: 'Ed25519 signature check', status: 'PASS', detail: 'local device key human-local-4092' },
+        { key: 'treeHash', name: 'BLAKE3 tree hash match', status: 'PASS', detail: 'matches synced tree 72b09f3e55c0' },
+        { key: 'warrantScope', name: 'Local ACW warrant scope', status: 'PASS', detail: 'human direct operation within README.md' },
+        { key: 'parentChain', name: 'Parent chain continuity', status: 'PASS', detail: 'parent 72b09f3 present in .ord/objects' }
       ],
       showJson: {
         schema: 'ord/proof-show/v1-draft',
-        bundle_id: 'pcc_1b049a12',
-        change_id: 'ord-change-1b04',
-        verification_mode: 'local_offline',
-        signer_device: 'human-local-4092',
-        warrant_id: 'human-direct-sign',
-        warrant_scope: ['README.md'],
-        parent_revision: '72b09f31b04',
-        tree_hash: 'blake3:72b09f3e55c08a19b2d04e67c1f33a88',
-        signature_algorithm: 'ed25519',
-        offline_verdict: 'pass'
+        diagnosticOnly: true,
+        bundleId: 'pcc_1b049a12',
+        changeId: 'ord-change-1b04',
+        signerDevice: 'human-local-4092',
+        verificationMode: 'local_offline',
+        evidenceStatuses: {
+          envelope: 'present_unverified',
+          signature: 'present_unverified',
+          treeHash: 'present_unverified',
+          warrant: 'present_unverified',
+          parentChain: 'present_unverified'
+        },
+        warrantScope: {
+          present: true,
+          paths: ['README.md']
+        },
+        treeHash: 'blake3:72b09f3e55c08a19b2d04e67c1f33a88',
+        parentObject: 'obj_parent_72b09f3',
+        firstRefusal: null
       }
     }
   ],
