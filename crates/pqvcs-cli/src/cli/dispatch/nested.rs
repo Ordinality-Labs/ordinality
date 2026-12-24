@@ -4,6 +4,10 @@ use clap::{Args, Command as ClapCommand, FromArgMatches};
 
 use super::TopCommand;
 use crate::cli::Command;
+use crate::commands::bisect::{
+    BisectCommand, BisectMarkArgs, BisectResetArgs, BisectRunArgs, BisectSkipArgs, BisectStartArgs,
+    BisectStatusArgs,
+};
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
@@ -99,6 +103,13 @@ pub(in crate::cli) enum NestedChild {
     ShelveApply,
     ShelvePop,
     ShelveDrop,
+    BisectStart,
+    BisectGood,
+    BisectBad,
+    BisectSkip,
+    BisectRun,
+    BisectStatus,
+    BisectReset,
 }
 
 impl NestedChild {
@@ -162,6 +173,13 @@ impl NestedChild {
             (TopCommand::Shelve, "apply") => Some(Self::ShelveApply),
             (TopCommand::Shelve, "pop") => Some(Self::ShelvePop),
             (TopCommand::Shelve, "drop") => Some(Self::ShelveDrop),
+            (TopCommand::Bisect, "start") => Some(Self::BisectStart),
+            (TopCommand::Bisect, "good") => Some(Self::BisectGood),
+            (TopCommand::Bisect, "bad") => Some(Self::BisectBad),
+            (TopCommand::Bisect, "skip") => Some(Self::BisectSkip),
+            (TopCommand::Bisect, "run") => Some(Self::BisectRun),
+            (TopCommand::Bisect, "status") => Some(Self::BisectStatus),
+            (TopCommand::Bisect, "reset") => Some(Self::BisectReset),
             _ => None,
         }
     }
@@ -232,6 +250,13 @@ impl NestedChild {
             Self::ShelveApply => ShelveApplyArgs::augment_args(ClapCommand::new("apply")),
             Self::ShelvePop => ShelvePopArgs::augment_args(ClapCommand::new("pop")),
             Self::ShelveDrop => ShelveDropArgs::augment_args(ClapCommand::new("drop")),
+            Self::BisectStart => BisectStartArgs::augment_args(ClapCommand::new("start")),
+            Self::BisectGood => BisectMarkArgs::augment_args(ClapCommand::new("good")),
+            Self::BisectBad => BisectMarkArgs::augment_args(ClapCommand::new("bad")),
+            Self::BisectSkip => BisectSkipArgs::augment_args(ClapCommand::new("skip")),
+            Self::BisectRun => BisectRunArgs::augment_args(ClapCommand::new("run")),
+            Self::BisectStatus => BisectStatusArgs::augment_args(ClapCommand::new("status")),
+            Self::BisectReset => BisectResetArgs::augment_args(ClapCommand::new("reset")),
         }
     }
 
@@ -390,6 +415,27 @@ impl NestedChild {
             )),
             Self::ShelveDrop => Command::Shelve(ShelveCommand::Drop(
                 ShelveDropArgs::from_arg_matches(matches)?,
+            )),
+            Self::BisectStart => Command::Bisect(BisectCommand::Start(
+                BisectStartArgs::from_arg_matches(matches)?,
+            )),
+            Self::BisectGood => Command::Bisect(BisectCommand::Good(
+                BisectMarkArgs::from_arg_matches(matches)?,
+            )),
+            Self::BisectBad => Command::Bisect(BisectCommand::Bad(
+                BisectMarkArgs::from_arg_matches(matches)?,
+            )),
+            Self::BisectSkip => Command::Bisect(BisectCommand::Skip(
+                BisectSkipArgs::from_arg_matches(matches)?,
+            )),
+            Self::BisectRun => Command::Bisect(BisectCommand::Run(
+                BisectRunArgs::from_arg_matches(matches)?,
+            )),
+            Self::BisectStatus => Command::Bisect(BisectCommand::Status(
+                BisectStatusArgs::from_arg_matches(matches)?,
+            )),
+            Self::BisectReset => Command::Bisect(BisectCommand::Reset(
+                BisectResetArgs::from_arg_matches(matches)?,
             )),
         })
     }
