@@ -44,7 +44,6 @@
     "crates/pqvcs-hosted-store/src/transaction.rs": 2417,
     "crates/pqvcs-kernel/src/crypto/keys.rs": 1136,
     "crates/pqvcs-kernel/src/history.rs": 1250,
-    "crates/pqvcs-kernel/src/log/action_log.rs": 1203,
     "crates/pqvcs-kernel/src/store/fs.rs": 1396,
     "crates/pqvcs-server-admission/src/cli_parity.rs": 1207,
     "crates/pqvcs-server-admission/src/closure_checkpoint.rs": 1623,
