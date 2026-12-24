@@ -34,7 +34,7 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
 
 mod helpers;
-use helpers::{list_dir, nested_repository};
+use helpers::{has_nested_repository, list_dir, nested_repository};
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
 
 /// Reads the working copy and records a snapshot Operation if it changed
@@ -623,32 +623,12 @@ impl Scan<'_> {
             }
         };
         if !rel.is_empty() {
-            let mut exact_marker = false;
-            let mut case_variant_marker = false;
-            for (name, _) in &names {
-                let Some(n) = name.as_deref() else {
-                    continue;
-                };
-                if n == b".ord" || n == b".git" {
-                    exact_marker = true;
-                    break;
+            let is_nested = match has_nested_repository(abs, &names) {
+                Ok(nested) => nested,
+                Err(e) => {
+                    self.unreadable(rel, &e);
+                    return Ok(());
                 }
-                if n.eq_ignore_ascii_case(b".ord") || n.eq_ignore_ascii_case(b".git") {
-                    case_variant_marker = true;
-                }
-            }
-            let is_nested = if exact_marker {
-                true
-            } else if case_variant_marker {
-                match nested_repository(abs) {
-                    Ok(nested) => nested,
-                    Err(e) => {
-                        self.unreadable(rel, &e);
-                        return Ok(());
-                    }
-                }
-            } else {
-                false
             };
             if is_nested {
                 if self.tracked_under(rel) {
@@ -663,6 +643,7 @@ impl Scan<'_> {
         // Gate the probe on a case-insensitive listing check, then open by
         // name so the disk's own name rules apply: a case-insensitive disk
         // finds `.GitIgnore` too, as Git does there.
+        let mut pushed_scope = false;
         if !ignored
             && names.iter().any(|(name, _)| {
                 name.as_deref()
@@ -677,7 +658,13 @@ impl Scan<'_> {
                     Ok(None)
                 }
             }) {
-                Ok(Some(c)) => self.rules.add_file(rel, &c),
+                Ok(Some(c)) => {
+                    if rel.is_empty() {
+                        self.rules.add_file(b"", &c);
+                    } else {
+                        pushed_scope = self.rules.push_scope(rel, &c);
+                    }
+                }
                 Ok(None) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => {
@@ -686,6 +673,7 @@ impl Scan<'_> {
                 }
             }
         }
+        let mut result = Ok(());
         for (name, os) in names {
             let Some(name) = name else {
                 let lossy = os.to_string_lossy().into_owned().into_bytes();
@@ -709,9 +697,16 @@ impl Scan<'_> {
                 self.warn(Warning::BadName { path });
                 continue;
             }
-            self.entry(&abs.join(&os), path, ignored)?;
+            let basename_start = path.len().saturating_sub(name.len());
+            if let Err(e) = self.entry(&abs.join(&os), path, basename_start, ignored) {
+                result = Err(e);
+                break;
+            }
         }
-        Ok(())
+        if pushed_scope {
+            self.rules.pop_scope();
+        }
+        result
     }
 
     /// Whether `path` matches a skip-worktree or preserved-conflict entry
@@ -730,7 +725,13 @@ impl Scan<'_> {
     }
 
     /// Step 3 for one directory entry.
-    fn entry(&mut self, abs: &Path, path: Vec<u8>, ignored: bool) -> Result<(), CliError> {
+    fn entry(
+        &mut self,
+        abs: &Path,
+        path: Vec<u8>,
+        basename_start: usize,
+        ignored: bool,
+    ) -> Result<(), CliError> {
         // Git's sparse checkout or `ord resolve`'s preserved conflict list owns
         // this path. It is added back from the Tree in step 4, whatever is or
         // is not on disk here.
@@ -771,7 +772,11 @@ impl Scan<'_> {
                 }
                 return Ok(());
             }
-            let ignored = ignored || self.rules.is_ignored_entry(&path, true);
+            let basename = path.get(basename_start..).unwrap_or(&path);
+            let ignored = ignored
+                || self
+                    .rules
+                    .is_ignored_in_scope_with_basename(&path, basename, true);
             if ignored && !self.tracked_under(&path) {
                 return Ok(());
             }
@@ -788,9 +793,13 @@ impl Scan<'_> {
         let has_nondirectory_entry =
             old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
         let checkout_record = old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
+        let basename = path.get(basename_start..).unwrap_or(&path);
         if !has_nondirectory_entry
             && !checkout_record
-            && (ignored || self.rules.is_ignored_entry(&path, false))
+            && (ignored
+                || self
+                    .rules
+                    .is_ignored_in_scope_with_basename(&path, basename, false))
         {
             return Ok(());
         }

@@ -104,7 +104,7 @@ pub fn find_on_path(program: &OsStr) -> Option<PathBuf> {
 
 /// Returns whether `program` is a bare executable name (no path separators or
 /// relative/root/prefix path components).
-pub fn is_bare_program(program: &OsStr) -> bool {
+pub(crate) fn is_bare_program(program: &OsStr) -> bool {
     let bytes = program.as_encoded_bytes();
     if bytes.is_empty() {
         return false;

@@ -192,6 +192,31 @@ pub(super) fn nested_repository(dir: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Whether a directory with listing `names` at `abs` holds a `.ord` or `.git`
+/// entry, using `names` to skip `symlink_metadata` probes on the common path.
+pub(super) fn has_nested_repository(
+    abs: &Path,
+    names: &[(Option<Vec<u8>>, OsString)],
+) -> io::Result<bool> {
+    let mut case_variant_marker = false;
+    for (name, _) in names {
+        let Some(n) = name.as_deref() else {
+            continue;
+        };
+        if n == b".ord" || n == b".git" {
+            return Ok(true);
+        }
+        if n.eq_ignore_ascii_case(b".ord") || n.eq_ignore_ascii_case(b".git") {
+            case_variant_marker = true;
+        }
+    }
+    if case_variant_marker {
+        nested_repository(abs)
+    } else {
+        Ok(false)
+    }
+}
+
 /// Applies the tracked scan delta onto `old_state` when persistence is needed
 /// and returns `(save_state, state_delta)`.
 pub(super) fn finalize_state_delta(
