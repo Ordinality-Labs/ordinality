@@ -5,3 +5,4 @@ mod daemon_config;
 mod daemon_telemetry;
 mod daemon_witness;
 mod lib_tests;
+mod lifecycle_journal;

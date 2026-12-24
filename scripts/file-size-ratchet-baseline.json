@@ -159,7 +159,7 @@
     "crates/pqvcs-hosted-service/tests/integration/m7_protected_journey.rs": 1570,
     "crates/pqvcs-hosted-service/tests/integration/m8_functional_acceptance.rs": 2313,
     "crates/pqvcs-hosted-service/tests/integration/m8_ingress.rs": 1115,
-    "crates/pqvcs-hosted-service/tests/integration/m8_lifecycle.rs": 3007,
+    "crates/pqvcs-hosted-service/tests/integration/m8_lifecycle.rs": 3102,
     "crates/pqvcs-hosted-service/tests/integration/m8_operators.rs": 1494,
     "crates/pqvcs-hosted-service/tests/integration/m8_transactional_control_plane.rs": 1704,
     "crates/pqvcs-hosted-service/tests/integration/rollout_drill.rs": 1332,
@@ -177,12 +177,12 @@
     "crates/pqvcs-server-sim/tests/sim_recovery/at15_floor_custody.rs": 1698,
     "crates/pqvcs-server-sim/tests/sim_recovery/at18_proof_serving.rs": 1375,
     "crates/pqvcs-server-sim/tests/sim_recovery/atc03_physical_disposal.rs": 1503,
-    "crates/pqvcs-sign/tests/integration/backend_cli_verify.rs": 1142,
+    "crates/pqvcs-sign/tests/integration/backend_cli_verify.rs": 1153,
     "crates/pqvcs-wire-proofs/src/protected_proof/tests.rs": 1200,
     "docs/m4/test_python_replay.py": 1129,
-    "scripts/automation/test_ci_scope.py": 4961,
-    "scripts/automation/test_githooks.py": 2966,
-    "scripts/automation/test_prune_target_cache.py": 1862,
+    "scripts/automation/test_ci_scope.py": 4962,
+    "scripts/automation/test_githooks.py": 2978,
+    "scripts/automation/test_prune_target_cache.py": 1925,
     "scripts/test_artifact_schemas.py": 1333
   }
 }
