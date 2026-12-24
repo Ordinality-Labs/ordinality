@@ -598,4 +598,24 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn builtin_commands_cover_all_top_level_subcommands() {
+        use clap::CommandFactory;
+
+        let cmd = Cli::command();
+        for sub in cmd.get_subcommands() {
+            let name = sub.get_name();
+            assert!(
+                prefs::is_builtin_command(name),
+                "top-level subcommand `{name}` is missing from BUILTIN_COMMANDS"
+            );
+            for alias in sub.get_all_aliases() {
+                assert!(
+                    prefs::is_builtin_command(alias),
+                    "top-level subcommand alias `{alias}` is missing from BUILTIN_COMMANDS"
+                );
+            }
+        }
+    }
 }
