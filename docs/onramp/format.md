@@ -1,8 +1,8 @@
 # Signing on-ramp formats (DRAFT)
 
-> **Status: DRAFT (Dec 6, 2026).** The formats `pqvcs-sign` writes and checks. Like the rest of the [file-format specification](../format-spec/README.md), they are not frozen until M8, and any byte layout may still change before 1.0. Nothing has been published in these formats yet.
+> **Status: DRAFT (Dec 6, 2026).** The formats `pqvcs-sign` writes and checks. Like the rest of the [file-format specification](../format-spec/README.md), they are not frozen yet, and any byte layout may still change before 1.0. Nothing has been published in these formats yet.
 
-This document defines three records and the checks a verifier makes, so that an independent verifier can be written from it and the M1 format specification alone:
+This document defines three records and the checks a verifier makes, so that an independent verifier can be written from it and the [core file-format specification](../format-spec/README.md) alone:
 
 | Record | Domain tag | Signed? | Where it lives |
 | --- | --- | --- | --- |
@@ -14,12 +14,12 @@ Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/artifact.rs`, 
 
 ## 1. Conventions
 
-Everything uses the M1 canonical encoding ([01-encoding.md](../format-spec/01-encoding.md)) and its notation:
+Everything uses the core canonical encoding ([01-encoding.md](../format-spec/01-encoding.md)) and its notation:
 
 - A record starts with its domain tag's ASCII bytes and one `0x00` byte, then its fields in the order given, with no padding or separators.
 - `bytes` is a 4-byte big-endian length, then the bytes. `u64` is 8 bytes, big-endian. `list<T>` is a 4-byte count, then the items. `enc(x)` is `x` written as `bytes`.
 - An absent optional field is a zero-length `bytes` (`00000000`).
-- The M1 decoder rules apply unchanged: trailing bytes, a truncated record, an unknown domain tag and an oversized length prefix are each an error ([01-encoding.md, 1.2](../format-spec/01-encoding.md#12-decoder-rules)).
+- The core decoder rules apply unchanged: trailing bytes, a truncated record, an unknown domain tag and an oversized length prefix are each an error ([01-encoding.md, 1.2](../format-spec/01-encoding.md#12-decoder-rules)).
 - Profiles, algorithm IDs, public key encodings, Typed_Public_Keys, Key_IDs and the composite and strict signature rules are those of [03-keys-and-signatures.md](../format-spec/03-keys-and-signatures.md). The signed header is that of [04-signed-records.md, 4.1](../format-spec/04-signed-records.md#41-signed-header).
 
 In the worked examples, each line is hex bytes, or `{field}` for the value of that field in the named vector file, followed by `;` and a comment. The lines, joined, are exactly the named field of the vector file. A block marked `contains` is a contiguous part of that field.
@@ -32,14 +32,14 @@ Its text form is the hash name, a colon and the lowercase hex digest: `sha384:<9
 
 ## 3. Artifact_Statement (`pqvcs/artifactsig/v1`)
 
-The record a signer signs. It is an M1 signed payload: the signed header, then these fields.
+The record a signer signs. It is a core signed payload: the signed header, then these fields.
 
 | # | Field | Encoding | Decoder checks |
 | --- | --- | --- | --- |
 | H1 | domain tag | `"pqvcs/artifactsig/v1"` then `0x00` | |
 | H2 | profile ID | `bytes` | a known profile |
 | H3 | algorithm ID | `bytes` | a known algorithm of the H2 profile |
-| H4 | component Key_IDs | `list<bytes>` | as in M1 4.1 |
+| H4 | component Key_IDs | `list<bytes>` | as in [04-signed-records.md, 4.1](../format-spec/04-signed-records.md#41-signed-header) |
 | 1 | signer public key | Typed_Public_Key: `bytes` algorithm ID, `bytes` key | its profile is H2, its algorithm is H3, and its component Key_IDs equal H4 |
 | 2 | artifact digest | `bytes` hash name, `bytes` digest | the name is `sha384` (48-byte digest) or `sha512` (64-byte digest) |
 | 3 | artifact length | `u64` | |
@@ -55,7 +55,7 @@ The record a signer signs. It is an M1 signed payload: the signed header, then t
 - A present claim is never empty: an encoder MUST refuse a zero-length claim, because it would encode the same as an absent one.
 - An encoder MUST refuse, and a decoder MUST reject, a claim longer than 4,096 bytes.
 
-**Statement_ID.** `H(statement bytes)`, where `H` is the field 2 hash algorithm, rendered like an Object_ID: `sha384:<hex>` or `sha512:<hex>`. It is the M1 Entry_ID of the statement under that algorithm. It never covers signature bytes.
+**Statement_ID.** `H(statement bytes)`, where `H` is the field 2 hash algorithm, rendered like an Object_ID: `sha384:<hex>` or `sha512:<hex>`. It is the core Entry_ID of the statement under that algorithm. It never covers signature bytes.
 
 ### Worked example: a strict statement with every claim absent
 
@@ -120,9 +120,9 @@ The `.pqsig` file: the statement exactly as signed, and one signature over it.
 | 3 | signature | `bytes` | composite: the ML-DSA-87 signature (4,627 bytes) then the DER ECDSA P-384 signature; strict: the ML-DSA-87 signature (4,627 bytes) |
 
 - A Signature_File is at most 65,536 bytes. A reader MUST reject a larger one after reading at most 65,537 bytes. A typical composite file is about 7.8 KB.
-- The signature is made and checked exactly as an M1 signed payload's signature ([03-keys-and-signatures.md, 3.7 to 3.10](../format-spec/03-keys-and-signatures.md#37-composite-signatures-rfc-10073)), over the statement bytes, with the statement's tag as the record type.
+- The signature is made and checked exactly as a core signed payload's signature ([03-keys-and-signatures.md, 3.7 to 3.10](../format-spec/03-keys-and-signatures.md#37-composite-signatures-rfc-10073)), over the statement bytes, with the statement's tag as the record type.
 - **Signature files are not unique.** Anyone can make a different valid Signature_File for the same statement: the ECDSA `(r, n − s)` variant, halves mixed from two signings, or a fresh ML-DSA signature. A Signature_File, its signature bytes and their hashes MUST NOT be used as identifiers. Use the Artifact_Digest, the Key_ID and the Statement_ID.
-- A Signature_File holds exactly the last three fields of an M1 stored entry (payload, signature algorithm ID, signature), so a later log can record the statement without signing again.
+- A Signature_File holds exactly the last three fields of a core stored entry (payload, signature algorithm ID, signature), so a later log can record the statement without signing again.
 
 ### Worked examples
 
@@ -233,7 +233,7 @@ A verifier is given the Signature_File bytes, the artifact, a non-empty set of p
 3. The signer key's Key_ID (statement field 1) is pinned. A verifier MUST NOT trust the key inside the file until this check ties it to a pin. (*key not pinned*)
 4. The configured profile, or the signer key's profile when none is configured, equals H2. (*profile mismatch*)
 5. If the algorithm is `id-MLDSA87-ECDSA-P384-SHA512` and the verifier can't use ML-DSA context strings, it stops here. (*unsupported in this build*, never *bad signature*)
-6. The M1 signed-payload check passes for the statement, the signer key and the signature ([04-signed-records.md, 4.4](../format-spec/04-signed-records.md#44-checking-a-signed-payload)), including strict DER for the ECDSA half. (*bad signature*)
+6. The core signed-payload check passes for the statement, the signer key and the signature ([04-signed-records.md, 4.4](../format-spec/04-signed-records.md#44-checking-a-signed-payload)), including strict DER for the ECDSA half. (*bad signature*)
 7. The artifact, read once, has the statement's length (*length mismatch*) and the statement's digest (*digest mismatch*). When a digest pin uses the other hash algorithm, the same read also computes that digest.
 8. The statement's artifact name equals the expected name; an absent name never matches (*name mismatch*). For each optional expected claim that is given, the statement's corresponding claim equals it; an absent claim never matches: source repository (*repository mismatch*), source revision (*revision mismatch*), release tag (*tag mismatch*) and CI run (*run mismatch*).
 9. If a digest pin is given, it equals the artifact's digest under the pin's own algorithm. (*digest not pinned*)

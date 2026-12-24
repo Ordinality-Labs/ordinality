@@ -2,7 +2,7 @@
 
 This guide documents `ord proof` (creating, warranting, protecting, inspecting, and offline-verifying portable `.ocp` proof bundles) and `ord hosted` (strictly local enrollment pins, publisher trust, and policy/sync controls).
 
-> **Early developer preview — strictly local operation.** Ordinality is a local-first early developer preview with no server, no background daemon, and no multi-user landing service. **`ord hosted` commands operate strictly locally on repository metadata and never contact a server or remote host.** File formats are drafts and not frozen, no FIPS or CNSA 2.0 compliance claim is offered, and Git author/committer identities remain unverified claims.
+> **Early developer preview — strictly local operation.** Ordinality is a local-first early developer preview with no server, no background daemon, and no multi-user landing service. **`ord hosted` commands operate strictly locally on repository metadata and never contact a server or remote host.** File formats are drafts and not frozen, no FIPS-validated build is shipped and no CNSA 2.0 compliance claim is offered, and Git author/committer identities remain unverified claims.
 
 ---
 
@@ -14,7 +14,7 @@ This guide documents `ord proof` (creating, warranting, protecting, inspecting, 
 
 #### `ord proof create [-m <message>] [--warrant <path>] [--output <path>] [--json]`
 
-Creates a proof-carrying change bundle from the current working copy under an exclusive write lock (`LockMode::Write`), performing pre-mutation agent change warrant (ACW) validation before mutating repository state.
+Creates a proof-carrying change bundle from the current working copy under an exclusive write lock, performing pre-mutation agent change warrant (ACW) validation before mutating repository state.
 
 Flags:
 
@@ -27,7 +27,7 @@ Flags:
 
 #### `ord proof warrant --run <run-id> --output <path> [--json]`
 
-Issues a device-signed `AgentChangeWarrant` (`.acw`) for an active agent run. Must be invoked **outside** the active agent run environment so the existing delegating device key signs the warrant. Opens the repository under a shared read lock (`LockMode::Read`).
+Issues a device-signed `AgentChangeWarrant` (`.acw`) for an active agent run. Must be invoked **outside** the active agent run environment so the existing delegating device key signs the warrant. Opens the repository under a shared read lock.
 
 Flags:
 
@@ -111,8 +111,8 @@ To verify `.ocp` proof bundles automatically on pull requests using a cached sou
 
 #### Lock modes
 
-- Read-only (`LockMode::Read`): `preview`, `status`, and `policy-import --dry-run`.
-- Exclusive write lock (`LockMode::Write`, no working-copy snapshot): `enroll`, `unenroll`, `trust-publisher`, `policy-import` (without `--dry-run`), `disable-sync`, and `enable-sync`.
+- Shared read lock (read-only): `preview`, `status`, and `policy-import --dry-run`.
+- Exclusive write lock (no working-copy snapshot): `enroll`, `unenroll`, `trust-publisher`, `policy-import` (without `--dry-run`), `disable-sync`, and `enable-sync`.
 
 #### Subcommands
 

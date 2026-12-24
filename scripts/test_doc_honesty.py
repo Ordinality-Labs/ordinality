@@ -24,11 +24,25 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 
 PUBLIC_DOC_FILES = (Path("README.md"),)
+PUBLIC_ENTRY_POINT_FILES = (
+    Path("README.md"),
+    Path("docs/README.md"),
+)
 PUBLIC_DOC_DIRS = (
     Path("docs/format-spec"),
     Path("docs/onramp"),
     Path("docs/m2"),
     Path("docs/m3"),
+    Path("docs/guides"),
+)
+
+LOCK_MODE_RE = re.compile(r"\bLockMode::\w+")
+MERGE_CONFLICT_MARKER_RE = re.compile(r"^(?:<{7}\s|\|{7}\s|={7}\s*$|>{7}\s)")
+DEMAND_TEST_KIT_RE = re.compile(r"demand-test-kit\.md", re.IGNORECASE)
+INTERNAL_MILESTONE_LABEL_RE = re.compile(r"\bM[1-9]\b")
+INTERNAL_PLANNING_NOTE_RE = re.compile(
+    r"\bName\s+pending\s+decision\s+D\d+\b|docs/m9/(?:corpus_tool\.py|schemas/)",
+    re.IGNORECASE,
 )
 
 # Published NIST algorithm standards allowed as factual algorithm citations.
@@ -225,6 +239,51 @@ def _first_matching_line(
     return block[0][0]
 
 
+def _is_public_entry_or_guide(rel_path: str) -> bool:
+    return rel_path in ("README.md", "docs/README.md") or rel_path.startswith(
+        "docs/guides/"
+    )
+
+
+def _is_public_user_guide_or_onramp(rel_path: str) -> bool:
+    return (
+        rel_path in ("README.md", "docs/m2/README.md", "docs/m3/README.md")
+        or rel_path.startswith("docs/guides/")
+        or rel_path.startswith("docs/onramp/")
+    )
+
+
+def scan_hygiene_lines(rel_path: str, text: str) -> list[str]:
+    """Scan a markdown document for internal engineering leaks and merge markers."""
+    violations: list[str] = []
+    check_entry_or_guide = _is_public_entry_or_guide(rel_path)
+    check_user_guide = _is_public_user_guide_or_onramp(rel_path)
+
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if LOCK_MODE_RE.search(line):
+            violations.append(
+                f"{rel_path}:{lineno}: exposes internal Rust identifier `LockMode::`; use plain-English lock descriptions"
+            )
+        if MERGE_CONFLICT_MARKER_RE.match(line):
+            violations.append(
+                f"{rel_path}:{lineno}: stray merge conflict marker"
+            )
+        if check_entry_or_guide and DEMAND_TEST_KIT_RE.search(line):
+            violations.append(
+                f"{rel_path}:{lineno}: public entry point or guide links to internal `demand-test-kit.md`; link to `docs/guides/five-minute-demo.md` instead"
+            )
+        if check_user_guide and INTERNAL_MILESTONE_LABEL_RE.search(line):
+            violations.append(
+                f"{rel_path}:{lineno}: internal milestone label (`M1`–`M9`) in public user guide or on-ramp doc"
+            )
+        if check_user_guide and INTERNAL_PLANNING_NOTE_RE.search(line):
+            violations.append(
+                f"{rel_path}:{lineno}: internal planning note or internal `docs/m9/` tooling/schema reference in public user guide"
+            )
+
+    return violations
+
+
 def scan_markdown_text(
     rel_path: str,
     text: str,
@@ -288,6 +347,9 @@ def scan_markdown_text(
                     )
                     break
 
+    # 4. Check internal engineering leaks, merge markers, and public entry-point links.
+    violations.extend(scan_hygiene_lines(rel_path, text))
+
     return violations
 
 
@@ -295,7 +357,9 @@ def scan_repository(repo_root: Path) -> list[str]:
     """Scan all public markdown files under repo_root."""
     macos_ci_manual_only = repo_macos_ci_is_manual_only(repo_root)
     violations: list[str] = []
+    scanned: set[Path] = set()
     for rel in iter_public_markdown_files(repo_root):
+        scanned.add(rel)
         content = (repo_root / rel).read_text(encoding="utf-8")
         violations.extend(
             scan_markdown_text(
@@ -304,6 +368,10 @@ def scan_repository(repo_root: Path) -> list[str]:
                 macos_ci_manual_only=macos_ci_manual_only,
             )
         )
+    for rel in PUBLIC_ENTRY_POINT_FILES:
+        if rel not in scanned and (repo_root / rel).is_file():
+            content = (repo_root / rel).read_text(encoding="utf-8")
+            violations.extend(scan_hygiene_lines(rel.as_posix(), content))
     return violations
 
 
@@ -313,6 +381,9 @@ class DocHonestyRepositoryTests(unittest.TestCase):
         self.assertIn(Path("README.md"), files)
         self.assertIn(Path("docs/format-spec/03-keys-and-signatures.md"), files)
         self.assertIn(Path("docs/onramp/README.md"), files)
+        self.assertIn(Path("docs/guides/five-minute-demo.md"), files)
+        self.assertIn(Path("docs/guides/integration-and-conflicts.md"), files)
+        self.assertIn(Path("docs/guides/proofs-and-hosted.md"), files)
         violations = scan_repository(REPO)
         self.assertEqual(
             violations,
@@ -528,6 +599,77 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(scan_repository(root), [])
+
+    def test_rejects_lock_mode_identifiers_in_public_docs(self) -> None:
+        sample = (
+            "Opens the repository with an exclusive write lock (`LockMode::Write`).\n"
+            "Read-only commands take a shared read lock (`LockMode::Read`).\n"
+        )
+        violations = scan_markdown_text("docs/guides/proofs-and-hosted.md", sample)
+        self.assertEqual(len(violations), 2)
+        self.assertIn("docs/guides/proofs-and-hosted.md:1:", violations[0])
+        self.assertIn("LockMode::", violations[0])
+        self.assertIn("docs/guides/proofs-and-hosted.md:2:", violations[1])
+
+    def test_rejects_stray_merge_markers_but_allows_inline_marker_docs(self) -> None:
+        bad = "Some text\n||||||| 1f7e7988\nMore text\n"
+        violations = scan_markdown_text("docs/m2/README.md", bad)
+        self.assertEqual(len(violations), 1)
+        self.assertIn("docs/m2/README.md:2:", violations[0])
+        self.assertIn("merge conflict marker", violations[0])
+
+        good = (
+            "A text conflict uses marker lines `<<<<<<< current`, "
+            "`||||||| after agent run`, `=======` and `>>>>>>> before agent run`.\n"
+        )
+        self.assertEqual(scan_markdown_text("docs/m2/README.md", good), [])
+
+    def test_rejects_demand_test_kit_links_in_public_entry_points_and_guides(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs/guides").mkdir(parents=True)
+            (root / "README.md").write_text(
+                "See [demo](docs/m5/demand-test-kit.md).\n", encoding="utf-8"
+            )
+            (root / "docs/README.md").write_text(
+                "- [Demo](m5/demand-test-kit.md)\n", encoding="utf-8"
+            )
+            (root / "docs/guides/five-minute-demo.md").write_text(
+                "Based on docs/m5/demand-test-kit.md.\n", encoding="utf-8"
+            )
+            violations = scan_repository(root)
+            self.assertEqual(len(violations), 3)
+            self.assertTrue(any(v.startswith("README.md:1:") for v in violations))
+            self.assertTrue(any(v.startswith("docs/README.md:1:") for v in violations))
+            self.assertTrue(
+                any(v.startswith("docs/guides/five-minute-demo.md:1:") for v in violations)
+            )
+
+    def test_rejects_internal_milestone_and_planning_jargon_in_public_guides(self) -> None:
+        guide_sample = (
+            "This format is not frozen until M8.\n"
+            "Name pending decision D5.\n"
+            "Run `python docs/m9/corpus_tool.py replay`.\n"
+        )
+        violations = scan_markdown_text("docs/m2/README.md", guide_sample)
+        self.assertEqual(len(violations), 3)
+        self.assertIn("docs/m2/README.md:1:", violations[0])
+        self.assertIn("docs/m2/README.md:2:", violations[1])
+        self.assertIn("docs/m2/README.md:3:", violations[2])
+
+        onramp_violations = scan_markdown_text(
+            "docs/onramp/format.md", "Uses the M1 canonical encoding.\n"
+        )
+        self.assertEqual(len(onramp_violations), 1)
+        self.assertIn("docs/onramp/format.md:1:", onramp_violations[0])
+
+        # Internal milestone terms in draft format-spec docs remain allowed.
+        self.assertEqual(
+            scan_markdown_text(
+                "docs/format-spec/01-encoding.md", "Not frozen until M8.\n"
+            ),
+            [],
+        )
 
 
 if __name__ == "__main__":

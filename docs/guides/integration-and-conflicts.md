@@ -2,7 +2,7 @@
 
 Ordinality supports conflict-preserving revision integration (`ord rebase`, `ord merge`, `ord duplicate`) and structured working-copy conflict inspection and resolution (`ord resolve`).
 
-> **Early developer preview.** Ordinality is a local-first early developer preview with no server, no background daemon, and no multi-user landing service. File formats are drafts and not frozen, no FIPS or CNSA 2.0 compliance claim is offered, and Git author/committer identities remain unverified claims.
+> **Early developer preview.** Ordinality is a local-first early developer preview with no server, no background daemon, and no multi-user landing service. File formats are drafts and not frozen, no FIPS-validated build is shipped and no CNSA 2.0 compliance claim is offered, and Git author/committer identities remain unverified claims.
 
 ## How conflict-preserving integration works
 
@@ -12,8 +12,8 @@ Every integration command can be undone cleanly with `ord undo`.
 
 ### Locking and Git colocation behavior
 
-- `ord rebase`, `ord merge`, `ord duplicate`, and mutating `ord resolve` modes (`--take`, `--mark-resolved`, `--tool`) acquire an exclusive write lock (`LockMode::Write`), recover any interrupted checkout, close dead agent runs, and snapshot the working copy before performing their work.
-- `ord resolve --list` and `ord resolve --extract` acquire a shared read lock (`LockMode::Read`), do not snapshot the working copy, and record no operations.
+- `ord rebase`, `ord merge`, `ord duplicate`, and mutating `ord resolve` modes (`--take`, `--mark-resolved`, `--tool`) acquire an exclusive write lock, recover any interrupted checkout, close dead agent runs, and snapshot the working copy before performing their work.
+- `ord resolve --list` and `ord resolve --extract` acquire a shared read lock, do not snapshot the working copy, and record no operations.
 - In a colocated Git repository, `ord rebase`, `ord merge`, `ord duplicate`, and mutating `ord resolve` refuse to run while a Git operation (such as `git merge`, `git rebase`, or `git cherry-pick`) is in progress unless `--force` is passed.
 
 ---
@@ -102,8 +102,8 @@ Inspects and resolves working-copy conflicts created by `ord rebase`, `ord merge
 
 Exactly one mode flag must be chosen:
 
-- `--list`: lists all conflicted paths in the working copy along with their conflict kind and sides. Runs under a shared read lock (`LockMode::Read`) and modifies nothing.
-- `--extract <dest> --side <side> <path>`: writes one side of a single conflicted `<path>` to `<dest>` without changing repository state. Runs under a shared read lock (`LockMode::Read`).
+- `--list`: lists all conflicted paths in the working copy along with their conflict kind and sides. Runs under a shared read lock and modifies nothing.
+- `--extract <dest> --side <side> <path>`: writes one side of a single conflicted `<path>` to `<dest>` without changing repository state. Runs under a shared read lock.
 - `--take <side> (--all | <path>...)`: resolves the selected conflicted paths by taking one side directly (exclusive write lock).
 - `--mark-resolved [--allow-markers] (--all | <path>...)`: resolves the selected conflicted paths using their current on-disk content (exclusive write lock). By default, `ord resolve --mark-resolved` refuses text files that still contain Ordinality conflict markers unless `--allow-markers` is passed.
 - `--tool <tool> (--all | <path>...)`: launches an external 3-way merge tool for the selected conflicted paths and records the resolved results (exclusive write lock). Built-in presets are `vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, and `opendiff`; custom commands can also be configured via `$ORD_MERGETOOL`.

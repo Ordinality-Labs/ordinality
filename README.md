@@ -64,7 +64,7 @@ undid agent run dc1b867b08551005a822c134434a93e6
 Want to see the full positive and negative path—including an out-of-scope agent
 refusal with zero Git mutations and network-isolated proof verification? Run
 the automated five-minute demo in [`scripts/m5-demo-contract.sh`](scripts/m5-demo-contract.sh)
-and follow the talk track in [`docs/m5/demand-test-kit.md`](docs/m5/demand-test-kit.md):
+and follow the walkthrough in [`docs/guides/five-minute-demo.md`](docs/guides/five-minute-demo.md):
 
 ```console
 cargo build --locked -p pqvcs-cli
@@ -297,8 +297,8 @@ locally in a temporary Git-colocated repository with disposable software keys,
 draft file formats, and no server or daemon—exercising an in-scope agent change
 with a portable proof receipt, an out-of-scope refusal (`ERR_ACW_SCOPE`) with
 zero durable or Git mutations, and offline copied-bundle verification. See
-[`docs/m5/demand-test-kit.md`](docs/m5/demand-test-kit.md) for the presenter
-walkthrough and archive options.
+[`docs/guides/five-minute-demo.md`](docs/guides/five-minute-demo.md) for the
+step-by-step walkthrough and archive options.
 
 ### Linux shell
 
@@ -445,7 +445,7 @@ Browse the [documentation hub](docs/README.md) for a topic-indexed guide to all
 user documentation, draft format specifications, and archived engineering
 directories, or jump directly to a guide below:
 
-- [Five-minute proof demo and demand-test kit](docs/m5/demand-test-kit.md)
+- [Five-minute proof demo guide](docs/guides/five-minute-demo.md)
 - [Local CLI user guide](docs/m2/README.md)
 - [Git colocation user guide](docs/m3/README.md)
 - [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md)
