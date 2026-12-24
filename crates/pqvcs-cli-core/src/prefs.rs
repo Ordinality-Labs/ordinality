@@ -657,8 +657,17 @@ pub fn read_preferences_if_exists(path: &Path) -> Result<Preferences, CliError> 
             });
         }
     };
-    let mut bytes = Vec::new();
-    file.take(MAX_PREFS_LEN.saturating_add(1))
+    let read_cap = MAX_PREFS_LEN.saturating_add(1);
+    let hinted = file
+        .metadata()
+        .ok()
+        .map(|meta| meta.len())
+        .filter(|&len| len > 0)
+        .map_or(1024, |len| len.saturating_add(32))
+        .min(read_cap);
+    let initial_cap = usize::try_from(hinted).unwrap_or(1024);
+    let mut bytes = Vec::with_capacity(initial_cap);
+    file.take(read_cap)
         .read_to_end(&mut bytes)
         .map_err(|source| CliError::Io {
             path: path.to_path_buf(),
