@@ -402,7 +402,7 @@ fn save_with_terminal(
         )
     };
     let mut scan = scan;
-    let proof_path = if signer.is_agent() {
+    let (proof_path, preserve_loose) = if signer.is_agent() {
         let resolved = signer.resolve()?;
         let intent = description.as_slice();
         let capture_input = CaptureInput {
@@ -426,11 +426,11 @@ fn save_with_terminal(
             proof::ProofSnapshotError::Cli(error) => error,
             error => CliError::Proof(error.to_string()),
         })?;
-        Some(agent_proof::create_agent_proof(
-            &repo, &batch, resolved, key_store, &snapshot,
-        )?)
+        let (path, warrant_id) =
+            agent_proof::create_agent_proof(&repo, &batch, resolved, key_store, &snapshot)?;
+        (Some(path), Some(warrant_id))
     } else {
-        None
+        (None, None)
     };
     batch.finish()?;
 
@@ -498,6 +498,9 @@ fn save_with_terminal(
             op: id_prefix(&op),
             source: Box::new(source),
         })?;
+    if let Err(err) = super::auto_pack::maybe_auto_pack(&repo, preserve_loose.as_ref()) {
+        eprintln!("ord: warning: automatic packfile compaction skipped: {err}");
+    }
     // Release the repository write lock before running `post-save` hooks so
     // hooks can invoke read-only `ord` commands without lock contention.
     drop(bridge);

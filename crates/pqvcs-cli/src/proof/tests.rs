@@ -308,7 +308,7 @@ impl ObjectStore for CountingStore<'_> {
     }
 }
 
-fn put_blob(store: &dyn ObjectStore, data: &[u8]) -> ObjectId {
+pub(super) fn put_blob(store: &dyn ObjectStore, data: &[u8]) -> ObjectId {
     pqvcs_kernel::chunk::store_file(
         store,
         HashAlgorithm::Sha384,
@@ -318,7 +318,7 @@ fn put_blob(store: &dyn ObjectStore, data: &[u8]) -> ObjectId {
     .unwrap()
 }
 
-fn put_tree(store: &dyn ObjectStore, entries: Vec<TreeEntry>) -> ObjectId {
+pub(super) fn put_tree(store: &dyn ObjectStore, entries: Vec<TreeEntry>) -> ObjectId {
     let tree = Tree::new(entries).unwrap();
     store.put(&tree.encode().unwrap()).unwrap()
 }
