@@ -168,10 +168,11 @@ impl RepoTemplate {
     }
 
     /// Instantiates a fresh case environment by copying the template worktree
-    /// and sharing the template's key directories.
+    /// (hardlinking immutable objects) and sharing the template's key
+    /// directories.
     pub fn instantiate(&self, name: &str) -> OrdHarness {
         let ord = OrdHarness::sharing_keys(name, &self.ord);
-        super::fixture::copy_dir(&self.ord.work(), &ord.work());
+        super::fixture::copy_dir_linking_objects(&self.ord.work(), &ord.work());
         ord
     }
 }

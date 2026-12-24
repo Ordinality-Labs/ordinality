@@ -32,6 +32,7 @@ use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
+use crate::common::fixture::copy_dir_linking_objects;
 use crate::common::{checked, load, TestDir};
 use crate::git_common::git_executable;
 
@@ -119,24 +120,9 @@ fn write(root: &Path, path: &str, bytes: &[u8]) {
     fs::write(abs, bytes).unwrap();
 }
 
-fn copy_dir(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let source = entry.path();
-        let target = to.join(entry.file_name());
-        let kind = entry.file_type().unwrap();
-        if kind.is_dir() {
-            copy_dir(&source, &target);
-        } else if kind.is_file() {
-            fs::copy(&source, &target).unwrap();
-        }
-    }
-}
-
-/// Copies object files missing from `to`. Identical existing files are left
-/// alone: object paths are content addresses, so an existing file is the same
-/// object by construction.
+/// Copies object files missing from `to` (hardlinking with a `fs::copy`
+/// fallback). Identical existing files are left alone: object paths are content
+/// addresses, so an existing file is the same object by construction.
 fn copy_missing(from: &Path, to: &Path) {
     if !from.is_dir() {
         return;
@@ -149,7 +135,7 @@ fn copy_missing(from: &Path, to: &Path) {
         let kind = entry.file_type().unwrap();
         if kind.is_dir() {
             copy_missing(&source, &target);
-        } else if kind.is_file() && !target.exists() {
+        } else if kind.is_file() && !target.exists() && fs::hard_link(&source, &target).is_err() {
             fs::copy(&source, &target).unwrap();
         }
     }
@@ -435,7 +421,7 @@ struct FixtureTemplate {
 }
 
 fn probe_child_objects(clean: &Path, probe: &Path, key_dir: &Path, mode: DropMode) {
-    copy_dir(clean, probe);
+    copy_dir_linking_objects(clean, probe);
     let (repo, mut idx, signer) = open_ord(probe, key_dir);
     child_commit(probe, mode);
     import::import(&repo, &mut idx, &signer).unwrap();
@@ -460,7 +446,7 @@ fn make_fixture(key_dir: &Path) -> FixtureTemplate {
     }
 
     let clean = dir.path().join("clean");
-    copy_dir(&base, &clean);
+    copy_dir_linking_objects(&base, &clean);
     // Run both deterministic child shapes once in copies of the clean fixture.
     // Their constructed ord and Git objects are then copied back into the clean
     // object stores. The clean oplog and WC_State stay at the pre-import state,
@@ -621,7 +607,7 @@ fn special_state_paths(state: &WcState) -> BTreeSet<Vec<u8>> {
 fn run_case(template: &FixtureTemplate, key_dir: &Path, case: &Case) -> Result<(), TestCaseError> {
     let dir = TestDir::new("git-wc-prop");
     let work = dir.path().join("work");
-    copy_dir(&template.work, &work);
+    copy_dir_linking_objects(&template.work, &work);
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, &template.home);
 
