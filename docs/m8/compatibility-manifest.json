@@ -543,8 +543,8 @@
       "path": "docs/m5/proof-fixtures/mutant-action-type.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 21380,
-      "sha384": "sha384:f087d7908f7e1841cf9adbd8101e9f6ac25291fd6d3b183ce8fdedc03a89b0aea56635789d4a863863cd2ba121ae6eb6",
+      "bytes": 21366,
+      "sha384": "sha384:07e9eb766f24567a9a935050b3e0f5be3c2d0f66fde7b62215be156f94d4faf8207788a0daff5d5f420e487ebecfe473",
       "notes": "M5 one-field mutation fixture input"
     },
     {
@@ -552,8 +552,8 @@
       "path": "docs/m5/proof-fixtures/mutant-capsule-bytes.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 21359,
-      "sha384": "sha384:6335f3e19db40a817894a57fa7ed9f06981094a216e3a5e866d87857e3f135e75f4876ab68918e74e83dd288fe263f34",
+      "bytes": 21345,
+      "sha384": "sha384:39d2c3b7f37f1fdc12fef62dd4ae0eb110c20aa5b97f9062c1865b76160699cefde42bed81fac6c0a0fe87a7e1068b5f",
       "notes": "M5 one-field mutation fixture input"
     },
     {
@@ -561,8 +561,8 @@
       "path": "docs/m5/proof-fixtures/mutant-durability-receipt.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 21414,
-      "sha384": "sha384:f1be79b117e115607eab61e98cc311f932557c915331a5b9426d7fefc9a9dfb585a916f6acac702c3eec4f8cf37e0bb7",
+      "bytes": 21400,
+      "sha384": "sha384:ac17820e7fa470d82ae7d4ad7edcc25bb00167ed29b2003be59c6c8c12b7d6f3b86b63804f3a32389e7a9993c4181aeb",
       "notes": "M5 one-field mutation fixture input"
     },
     {
@@ -570,8 +570,8 @@
       "path": "docs/m5/proof-fixtures/mutant-integration-result.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 21392,
-      "sha384": "sha384:3c9d89f8efe16b5eb723188491e52dfee9e4fb00a12b571526b9c287c6e6411c8de6ca5340444f008afc4439fe32cbc2",
+      "bytes": 21378,
+      "sha384": "sha384:1a97dab5815581d82ffb50b320ce4dbde851de65cd81ce149fa4a95cdbfd4e4e3ba838cc03ecbcc7eb83857961241411",
       "notes": "M5 one-field mutation fixture input"
     },
     {
@@ -579,8 +579,8 @@
       "path": "docs/m5/proof-fixtures/mutant-policy-bytes.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 21353,
-      "sha384": "sha384:b509c59e9194843ef59a94449563ecb98b1e1527d59d93b6b8325a77f719f2923774129efc28a031b1255427370599b9",
+      "bytes": 21339,
+      "sha384": "sha384:9741bd96695a1d4dbcc2a73a2848745426648493fada4c39ba166c722aa8966670126dbfa8b11e1b09c017e2c7832a00",
       "notes": "M5 one-field mutation fixture input"
     },
     {
@@ -588,8 +588,8 @@
       "path": "docs/m5/proof-fixtures/mutant-previous-state.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 21397,
-      "sha384": "sha384:28775cd378b37601d758a8871d14666ffa96ad66b789eae6ef413043d5b967d1c235ce35a4aabf94e91a18083fd17407",
+      "bytes": 21383,
+      "sha384": "sha384:5fdb810774e7706ffb8d4eb64589d212bd62163d97102013f371b80bbd00c3584dc96eaa4dad3fbb8a69c49652afa65c",
       "notes": "M5 one-field mutation fixture input"
     },
     {
@@ -597,8 +597,8 @@
       "path": "docs/m5/proof-fixtures/mutant-publication-mapping.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 21394,
-      "sha384": "sha384:3c382511e432abdda871856e9499f9ef5d16a8c4d7fd943c8a76d5403859e2773e1ebd43eaa48deef81f2e03d87b0211",
+      "bytes": 21380,
+      "sha384": "sha384:064eaabbd974391210770a86047b236ed211948e536ee478f16c1b69a8c73713e00ca40ee7b4ec0051999b112ce776ac",
       "notes": "M5 one-field mutation fixture input"
     },
     {
@@ -606,8 +606,8 @@
       "path": "docs/m5/proof-fixtures/mutant-repository-id.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 21402,
-      "sha384": "sha384:9543c30c35b11fd5753353eedaf1d560648a5c2a71f424cbf5d7f4ad8184ccc97530252f29004ef066afbe11d1500144",
+      "bytes": 21388,
+      "sha384": "sha384:cf2a61358baffc626fc0a5eefbed8ba790b019612b635db3a15bae35dff6fd0c9dbf64fc980dd62c3f1a87acc05aed4e",
       "notes": "M5 one-field mutation fixture input"
     },
     {
@@ -615,8 +615,8 @@
       "path": "docs/m5/proof-fixtures/mutant-warrant-scope.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 21368,
-      "sha384": "sha384:6f6fc2a2fdcbff068a17dbacf11526654b9df6d3c8ca4cf1fa03f90a93950f601e9260aa0e490f0d9bd5adb00250f24a",
+      "bytes": 21354,
+      "sha384": "sha384:62fce5556e69966890f3219b03d4ca2f7ab7fea1e115372d138c93fa45d932d703d589ed664bb4ab5c0a46eb795ceac3",
       "notes": "M5 one-field mutation fixture input"
     },
     {
@@ -624,8 +624,8 @@
       "path": "docs/m5/proof-fixtures/positive-agent-change.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 21154,
-      "sha384": "sha384:458e59d14e2ea9ccca4ab95e3bf5c67d08212754ce21a9c1cb33f5818f4050e141dff7b74a398af656c6a2977f36b261",
+      "bytes": 21140,
+      "sha384": "sha384:75af78ad727cdcf3f8a33e3e1c335f9018706f567f99b1bf8df83cef19964c57169db57097f17442fa4ca8e491060060",
       "notes": "M5 one-field mutation fixture input"
     },
     {
@@ -1022,8 +1022,8 @@
       "path": "docs/m5/proof_fixture_reader.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 28204,
-      "sha384": "sha384:ee8ade1dfa6773a9f9da193966cc2072ce84a5c6abf52c1cee04cddc1de289b1c9f191e6d54359f9a626692b18b91541",
+      "bytes": 28128,
+      "sha384": "sha384:f1abdef20c87bf217b26a07801ef99634e208ea93dacf65a9e5a1515c45a68fc5fe0632bfc1fa513583ac901c2e3b1b3",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1031,8 +1031,8 @@
       "path": "docs/m5/test_proof_fixtures.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 3539,
-      "sha384": "sha384:350f4046588f2cffb0156ab02dda8730ed847d6f9413165193bf83ef5fe1775cee35cc5e040db295c696445aed66e6ba",
+      "bytes": 5063,
+      "sha384": "sha384:8e04156f27929f78c08442cc0041f2dcc4d0c15ef3ad1ff1a6268858129a384a28c72a1b426118c6ad93ee51868f2ac8",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1040,8 +1040,8 @@
       "path": "docs/m5/demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 53785,
-      "sha384": "sha384:76e8170135d09b26037eb54731ce27a480893fca80d7bbe59bd8243f51989c613e237057c22055dbd6f1783592858754",
+      "bytes": 54146,
+      "sha384": "sha384:52a72f424414ab3d4198e88b3052ed12d50755db0e52ea94306abbb370a76942cbb23617285043a1c13fe314c5f9bbfd",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1049,8 +1049,8 @@
       "path": "docs/m5/test_demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 26926,
-      "sha384": "sha384:eebc9b96ae9d00c7e6e88367851fae971b30437a5d180b00760b35529c31230b9d36c8ef73ffd05950ea9a60687811bc",
+      "bytes": 38496,
+      "sha384": "sha384:f665bc12e253c2729e5a51096552ed3c02e83322185c8dbdcc5640cb0843f0134ff30a05520e30002eea39912a9e8515",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1058,8 +1058,8 @@
       "path": "docs/m5/verifier_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 56511,
-      "sha384": "sha384:532af6aad9b7facb4ea83cd5b5a064d7dfee0850d588c119b5ffccf8947074afb1bf947b875e72dcbedf8fa0d19a8dbc",
+      "bytes": 56904,
+      "sha384": "sha384:5602dee1b7f943f37bb5eeb5ff179e29685ac3e95a68c0c39ad3f3d5c6f704530d1afbe8c3e9993ac5acfbd6d83710ff",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1067,8 +1067,8 @@
       "path": "docs/m5/test_verifier_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 32641,
-      "sha384": "sha384:0498a623296eed4dbda94e4094de6ad95d3ce701cdde220a2723973f87bc6d2becc66cd0dc17bc322b1b396d749de83c",
+      "bytes": 35120,
+      "sha384": "sha384:9b46a92d9611b4b7e70a32717a753b62f13291788afac53e243c5a5cd9e421d33ab86185fc7552bc28c24257f35d99f4",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
