@@ -5,7 +5,7 @@ use pqvcs_server_foundation::rec_codec::MAX_RECORD_BYTES;
 use pqvcs_server_foundation::config::{Profile, ProfileSet};
 use pqvcs_server_foundation::rec_codec::MAX_LIST_ITEMS;
 use pqvcs_server_identity::delegation_v2::{
-    ActionType, AgentKey, Ctx, DelegationScope, DelegationV2, ErrorLabel, Expect,
+    valid_guard_path, ActionType, AgentKey, Ctx, DelegationScope, DelegationV2, ErrorLabel, Expect,
     SignatureAlgorithm, SignedHeader, WireError, KEY_ID_LEN, MAX_WINDOW_MS, REPO_ID_LEN,
 };
 use pqvcs_server_identity::field_wire::test_b;
