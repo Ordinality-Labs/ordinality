@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Verify that every top-level `ord` Command variant in `crates/pqvcs-cli/src/cli.rs`
-has a command-reference section in the public user guides, and that `README.md`
-links to every public user guide.
+has a command-reference section in the public user guides, appears in the
+`README.md` `## Command reference` tables with an accurate stated command count,
+and that `README.md` links to every public user guide and public GitHub Action
+README.
 
 Usage:
     python3 scripts/check-cli-docs-coverage.py
@@ -30,6 +32,29 @@ USER_GUIDES: tuple[Path, ...] = (
 COMMAND_HEADING_RE = re.compile(
     r"^#{2,4}\s+`ord\s+([a-z][a-z0-9-]*)(?:\s|`)[^\n]*$",
     re.MULTILINE,
+)
+
+# Matches the `## Command reference` section heading in README.md.
+README_COMMAND_REF_HEADING_RE = re.compile(
+    r"^##\s+Command reference\s*$",
+    re.MULTILINE,
+)
+
+# Matches the next level-2 Markdown heading after `## Command reference`.
+LEVEL2_HEADING_RE = re.compile(r"^##\s+", re.MULTILINE)
+
+# Matches a Markdown table row whose first column contains a backticked `ord <cmd>`
+# (tolerating extra whitespace and optional arguments inside the backticks).
+README_COMMAND_ROW_RE = re.compile(
+    r"^\|\s*`ord\s+([a-z][a-z0-9-]*)(?:\s+[^`]*)?`\s*\|",
+    re.MULTILINE,
+)
+
+# Matches a stated command count in the `## Command reference` intro paragraph
+# (e.g. "The `ord` CLI ships 39 local commands...").
+README_COMMAND_COUNT_RE = re.compile(
+    r"\b(\d+)\s+(?:local\s+|top-level\s+|built-in\s+|shipped\s+)?commands\b",
+    re.IGNORECASE,
 )
 
 # Matches #[command(..., name = "custom-name", ...)]
@@ -195,11 +220,48 @@ def extract_documented_commands(guide_paths: tuple[Path, ...], root: Path = ROOT
     return documented
 
 
+def extract_readme_command_reference(readme_text: str) -> tuple[bool, set[str], int | None]:
+    """Parse `## Command reference` in README.md.
+
+    Returns (section_found, commands_in_tables, stated_count).
+    """
+    heading_match = README_COMMAND_REF_HEADING_RE.search(readme_text)
+    if not heading_match:
+        return False, set(), None
+
+    section_start = heading_match.end()
+    next_heading = LEVEL2_HEADING_RE.search(readme_text, section_start)
+    section = readme_text[section_start : next_heading.start()] if next_heading else readme_text[section_start:]
+
+    # Extract any stated count from the intro paragraph before the first subsection or table.
+    intro_lines: list[str] = []
+    for line in section.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("###") or stripped.startswith("|"):
+            break
+        intro_lines.append(line)
+    intro_text = "\n".join(intro_lines)
+    count_match = README_COMMAND_COUNT_RE.search(intro_text)
+    stated_count = int(count_match.group(1)) if count_match else None
+
+    readme_commands = {match.group(1) for match in README_COMMAND_ROW_RE.finditer(section)}
+    return True, readme_commands, stated_count
+
+
+def discover_action_readmes(root: Path = ROOT) -> tuple[Path, ...]:
+    """Return sorted public GitHub Action README paths under `actions/*/README.md`."""
+    actions_dir = root / "actions"
+    if not actions_dir.is_dir():
+        return ()
+    return tuple(sorted(actions_dir.glob("*/README.md")))
+
+
 def check_coverage(
     main_rs: Path = CLI_MAIN,
     guides: tuple[Path, ...] = USER_GUIDES,
     readme: Path = README,
     root: Path = ROOT,
+    action_readmes: tuple[Path, ...] | None = None,
 ) -> tuple[list[str], dict[str, list[str]], list[str]]:
     """Return (cli_commands, documented_map, errors)."""
     errors: list[str] = []
@@ -236,6 +298,45 @@ def check_coverage(
                 errors.append(
                     f"Public user guide `{rel}` is not linked from README.md."
                 )
+
+        section_found, readme_commands, stated_count = extract_readme_command_reference(readme_text)
+        if not section_found:
+            errors.append(
+                "README.md is missing a `## Command reference` section."
+            )
+        else:
+            if stated_count is not None and stated_count != len(cli_commands):
+                errors.append(
+                    f"README.md `## Command reference` states {stated_count} commands, "
+                    f"but `enum Command` defines {len(cli_commands)}."
+                )
+            cli_command_set = set(cli_commands)
+            for cmd in cli_commands:
+                if cmd not in readme_commands:
+                    errors.append(
+                        f"Top-level `ord {cmd}` command is missing from README.md "
+                        f"`## Command reference` tables."
+                    )
+            for extra_cmd in sorted(readme_commands - cli_command_set):
+                errors.append(
+                    f"Command `ord {extra_cmd}` in README.md `## Command reference` "
+                    f"tables is not defined in `enum Command`."
+                )
+
+        resolved_action_readmes = (
+            discover_action_readmes(root) if action_readmes is None else action_readmes
+        )
+        for action_readme in resolved_action_readmes:
+            if not action_readme.is_file():
+                errors.append(
+                    f"Expected public GitHub Action README is missing: {action_readme.as_posix()}"
+                )
+                continue
+            rel = action_readme.resolve().relative_to(root.resolve()).as_posix()
+            if f"({rel})" not in readme_text:
+                errors.append(
+                    f"Public GitHub Action README `{rel}` is not linked from README.md."
+                )
     else:
         errors.append(f"README not found: {readme.as_posix()}")
 
@@ -251,9 +352,11 @@ def main() -> int:
         return 1
 
     covered = sum(1 for cmd in cli_commands if cmd in documented)
+    action_count = len(discover_action_readmes())
     print(
         f"CLI user-guide documentation coverage OK: {covered}/{len(cli_commands)} "
-        f"top-level `ord` commands documented across {len(USER_GUIDES)} public user guides."
+        f"top-level `ord` commands documented across {len(USER_GUIDES)} public user guides, "
+        f"README.md command reference tables, and {action_count} public action READMEs."
     )
     return 0
 

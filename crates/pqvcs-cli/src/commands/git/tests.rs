@@ -1,5 +1,8 @@
+use pqvcs_kernel::git::HeadState;
+
 use super::*;
-use crate::git::sync::ExportRefChange;
+use crate::git::import::ImportSummary;
+use crate::git::sync::{ExportRefChange, ExportSummary, RefChangeKind};
 
 #[test]
 fn format_sync_summary_reports_nothing_changed_when_empty() {
@@ -8,10 +11,37 @@ fn format_sync_summary_reports_nothing_changed_when_empty() {
 }
 
 #[test]
+fn format_sync_summary_reports_degraded_when_git_unavailable() {
+    let out = format_sync_summary(
+        &ImportSummary {
+            unavailable: true,
+            ..ImportSummary::default()
+        },
+        &ExportSummary {
+            unavailable: true,
+            ..ExportSummary::default()
+        },
+    );
+    assert!(out.contains("degraded"), "{out}");
+    assert!(!out.contains("nothing changed"), "{out}");
+
+    let export_only = format_sync_summary(
+        &ImportSummary::default(),
+        &ExportSummary {
+            unavailable: true,
+            ..ExportSummary::default()
+        },
+    );
+    assert!(export_only.contains("degraded"), "{export_only}");
+    assert!(!export_only.contains("nothing changed"), "{export_only}");
+}
+
+#[test]
 fn format_sync_summary_reports_imports_exports_refs_head_and_warnings() {
     let import = ImportSummary {
         commits: 2,
         parked_refs: vec![b"refs/ord/parked/main/1".to_vec()],
+        unavailable: false,
     };
     let export = ExportSummary {
         commits: 1,
@@ -30,7 +60,9 @@ fn format_sync_summary_reports_imports_exports_refs_head_and_warnings() {
         reimported: ImportSummary {
             commits: 1,
             parked_refs: Vec::new(),
+            unavailable: false,
         },
+        unavailable: false,
     };
     let out = format_sync_summary(&import, &export);
     assert_eq!(

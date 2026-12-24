@@ -14,6 +14,7 @@ aws-lc-rs.workspace = true
 pqvcs-server-error.workspace = true
 pqvcs-server-foundation.workspace = true
 pqvcs-wire.workspace = true
+pqvcs-wire-proofs.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
