@@ -169,6 +169,15 @@ impl FsStore {
         self.pack_cache.snapshot()
     }
 
+    /// Re-stats all cached `.idx` files in `packs_dir` and reloads any that changed on disk.
+    ///
+    /// Steady-state lookups trust immutable, content-addressed `.idx` files until
+    /// `packs_dir` metadata or pack publication generation changes; integrity
+    /// tooling can call this helper to explicitly verify on-disk `.idx` metadata.
+    pub fn revalidate_pack_cache(&self) -> Result<(), KernelError> {
+        self.pack_cache.revalidate()
+    }
+
     #[cfg(test)]
     fn pack_cache(&self) -> &PackCache {
         &self.pack_cache
@@ -1313,7 +1322,15 @@ impl ObjectStore for FsStore {
             [single] => return Ok(vec![self.get(single)?]),
             _ => {}
         }
-        try_map_parallel(ids, |id| self.get(id))
+        let pack_snapshot = self.pack_cache.read_snapshot()?;
+        try_map_parallel(ids, |id| match read_object(&self.object_path(id)) {
+            Ok(bytes) => verified(id, bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match pack_snapshot.get(id)? {
+                Some(bytes) => Ok(bytes),
+                None => self.get(id),
+            },
+            Err(e) => Err(e.into()),
+        })
     }
 }
 
