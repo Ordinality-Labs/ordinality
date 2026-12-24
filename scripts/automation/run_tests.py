@@ -54,11 +54,13 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/workflows/storefront-drift.yml": ("test_storefront_audit",),
     ".github/workflows/repro.yml": (
         "test_repro_paths",
+        "test_required_checks",
         "test_storefront_audit",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
     ".github/workflows/bencher.yml": (
+        "test_required_checks",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),

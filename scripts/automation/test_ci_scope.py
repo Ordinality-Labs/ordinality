@@ -1608,11 +1608,17 @@ class CiScopeTest(unittest.TestCase):
             ),
             (
                 [".github/workflows/repro.yml"],
-                ["test_repro_paths", "test_storefront_audit", "test_workflow_cache_keys", "test_workflow_concurrency"],
+                [
+                    "test_repro_paths",
+                    "test_required_checks",
+                    "test_storefront_audit",
+                    "test_workflow_cache_keys",
+                    "test_workflow_concurrency",
+                ],
             ),
             (
                 [".github/workflows/bencher.yml"],
-                ["test_workflow_cache_keys", "test_workflow_concurrency"],
+                ["test_required_checks", "test_workflow_cache_keys", "test_workflow_concurrency"],
             ),
             ([".github/workflows/nightly.yml"], ["test_workflow_cache_keys"]),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
@@ -3854,6 +3860,11 @@ elif "files" in payload:
         self.assertIn(
             "lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}",
             linux_secondary,
+        )
+
+        self.assertIn(
+            "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, labeled]\n",
+            workflow_text,
         )
 
         windows_build = self._extract_check_workflow_job_body(workflow_text, "windows_build")

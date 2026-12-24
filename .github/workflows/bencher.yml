@@ -15,7 +15,7 @@ on:
       - '.github/workflows/bencher.yml'
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'crates/pqvcs-bench/**'
       - 'crates/pqvcs-kernel/**'
@@ -34,13 +34,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: bencher-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: bencher-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'run-bench')) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   bench:
     name: Benchmark smoke & Bencher
-    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'run-bench'))
+    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && ((github.event.action == 'labeled' && github.event.label.name == 'run-bench') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'run-bench'))))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

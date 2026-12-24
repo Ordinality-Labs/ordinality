@@ -18,6 +18,8 @@ from ruleset_sync import EXPECTED_REQUIRED_CHECKS  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 MERGIFY_CONFIG = ROOT / ".mergify.yml"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
+REPRO_WORKFLOW = ROOT / ".github" / "workflows" / "repro.yml"
+BENCHER_WORKFLOW = ROOT / ".github" / "workflows" / "bencher.yml"
 GITLEAKS_WORKFLOW = ROOT / ".github" / "workflows" / "gitleaks.yml"
 PRIVACY_GUARD_WORKFLOW = ROOT / ".github" / "workflows" / "privacy-guard.yml"
 RULESET_DRIFT_WORKFLOW = ROOT / ".github" / "workflows" / "ruleset-drift.yml"
@@ -176,6 +178,31 @@ def extract_trigger_branches(pr_block: list[str]) -> list[str]:
     return []
 
 
+def extract_trigger_types(pr_block: list[str]) -> list[str]:
+    inline_re = re.compile(r"^\s+types:\s*\[(?P<items>[^\]]*)\]\s*(?:#.*)?$")
+    block_re = re.compile(r"^(?P<indent>\s+)types:\s*(?:#.*)?$")
+    for idx, line in enumerate(pr_block):
+        inline_match = inline_re.match(line)
+        if inline_match:
+            return [
+                strip_yaml_scalar(item)
+                for item in inline_match.group("items").split(",")
+                if item.strip()
+            ]
+        block_match = block_re.match(line)
+        if block_match:
+            types_block = extract_indented_block(
+                pr_block, idx, len(block_match.group("indent"))
+            )
+            types: list[str] = []
+            for item_line in types_block:
+                stripped = item_line.strip()
+                if stripped.startswith("- "):
+                    types.append(strip_yaml_scalar(stripped[2:]))
+            return types
+    return []
+
+
 def has_path_filters(pr_block: list[str]) -> bool:
     for line in pr_block:
         if re.match(r"^\s+paths(?:-ignore)?:\s*", line):
@@ -249,6 +276,44 @@ class RequiredChecksContractTest(unittest.TestCase):
                 self.assertIsNone(
                     extract_job_property(job_block, "if"),
                     f"{workflow_path.name} job {job_id!r} must not have a job-level if condition",
+                )
+
+    def test_label_triggered_workflows_include_labeled_and_guard_jobs(self) -> None:
+        check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        check_pr_types = extract_trigger_types(extract_pull_request_trigger_block(check_text))
+        self.assertIn("labeled", check_pr_types)
+        for job_id in ("linux", "windows"):
+            job_block = extract_workflow_job_block(check_text, job_id)
+            self.assertEqual(
+                extract_job_property(job_block, "if"),
+                "always()",
+                f"check.yml job {job_id!r} must remain unconditional on labeled events",
+            )
+
+        opt_in_workflows = (
+            (REPRO_WORKFLOW, "build", "run-repro"),
+            (BENCHER_WORKFLOW, "bench", "run-bench"),
+        )
+        for workflow_path, job_id, label in opt_in_workflows:
+            with self.subTest(workflow=workflow_path.name):
+                text = workflow_path.read_text(encoding="utf-8")
+                pr_types = extract_trigger_types(extract_pull_request_trigger_block(text))
+                self.assertIn(
+                    "labeled",
+                    pr_types,
+                    f"{workflow_path.name} pull_request.types must include labeled",
+                )
+                job_block = extract_workflow_job_block(text, job_id)
+                expected_if = (
+                    "github.event_name != 'pull_request' || "
+                    "(github.event.pull_request.draft == false && "
+                    f"((github.event.action == 'labeled' && github.event.label.name == '{label}') || "
+                    f"(github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, '{label}'))))"
+                )
+                self.assertEqual(
+                    extract_job_property(job_block, "if"),
+                    expected_if,
+                    f"{workflow_path.name} job {job_id!r} must guard labeled events on {label!r} and non-draft PRs",
                 )
 
     def test_gitleaks_workflow_scopes_pull_request_and_push_scans(self) -> None:
