@@ -310,7 +310,7 @@ fn colocate_after_init(
 }
 
 fn make_staging_dir(root: &Path) -> Result<PathBuf, CliError> {
-    temp_name::create_temp_dir(root, |suffix| format!(".ord-init-{suffix}"))
+    temp_name::create_prefixed_temp_dir(root, temp_name::INIT_DIR_PREFIX)
         .map_err(|(path, source)| CliError::io(path, source))
 }
 

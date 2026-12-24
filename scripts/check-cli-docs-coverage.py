@@ -2,7 +2,8 @@
 """Verify that:
 1. Every top-level `ord` Command variant in `crates/pqvcs-cli/src/cli.rs` has a
    command-reference section in the public user guides,
-2. `README.md` links to every public user guide, and
+2. `README.md` links to every public user guide and every public GitHub Action
+   README (`actions/*/README.md`), and
 3. `README.md`'s `## Command reference` section matches 100% of visible
    (non-hidden) top-level `ord` commands, their count, and their visible
    subcommands.
@@ -55,7 +56,7 @@ README_NEXT_H2_RE = re.compile(r"^##\s+", re.MULTILINE)
 # Matches a stated command count in the `## Command reference` intro paragraph
 # (e.g. "The `ord` CLI ships 37 local commands...").
 README_COMMAND_COUNT_RE = re.compile(
-    r"\b(\d+)\s+(?:local\s+|top-level\s+)?commands\b",
+    r"\b(\d+)\s+(?:local\s+|top-level\s+|built-in\s+|shipped\s+)?commands\b",
     re.IGNORECASE,
 )
 # Matches a Markdown table row whose first column contains a backticked `ord <cmd>`
@@ -396,12 +397,21 @@ def extract_documented_commands(guide_paths: tuple[Path, ...], root: Path = ROOT
     return documented
 
 
+def discover_action_readmes(root: Path = ROOT) -> tuple[Path, ...]:
+    """Return sorted public GitHub Action README paths under `actions/*/README.md`."""
+    actions_dir = root / "actions"
+    if not actions_dir.is_dir():
+        return ()
+    return tuple(sorted(actions_dir.glob("*/README.md")))
+
+
 def check_coverage(
     main_rs: Path = CLI_MAIN,
     guides: tuple[Path, ...] = USER_GUIDES,
     readme: Path = README,
     root: Path = ROOT,
     commands_dir: Path | None = None,
+    action_readmes: tuple[Path, ...] | None = None,
 ) -> tuple[list[str], dict[str, list[str]], list[str]]:
     """Return (cli_commands, documented_map, errors)."""
     errors: list[str] = []
@@ -508,6 +518,21 @@ def check_coverage(
                             f"README.md `ord {cmd}` row lists removed or unknown subcommand "
                             f"`ord {cmd} {sub}`."
                         )
+
+        resolved_action_readmes = (
+            discover_action_readmes(root) if action_readmes is None else action_readmes
+        )
+        for action_readme in resolved_action_readmes:
+            if not action_readme.is_file():
+                errors.append(
+                    f"Expected public GitHub Action README is missing: {action_readme.as_posix()}"
+                )
+                continue
+            rel = action_readme.resolve().relative_to(root.resolve()).as_posix()
+            if f"({rel})" not in readme_text:
+                errors.append(
+                    f"Public GitHub Action README `{rel}` is not linked from README.md."
+                )
     else:
         errors.append(f"README not found: {readme.as_posix()}")
 
@@ -527,11 +552,12 @@ def main() -> int:
         commands_dir=CLI_COMMANDS_DIR,
     )
     covered = sum(1 for cmd in cli_commands if cmd in documented)
+    action_count = len(discover_action_readmes())
     print(
         f"CLI documentation coverage OK: {covered}/{len(cli_commands)} top-level `ord` commands "
         f"documented across {len(USER_GUIDES)} public user guides; "
         f"{len(visible_surface)}/{len(visible_surface)} visible commands and subcommands "
-        f"verified in README.md."
+        f"verified in README.md and {action_count} public action READMEs linked."
     )
     return 0
 
