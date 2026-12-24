@@ -39,11 +39,11 @@ use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
 /// JSON payload schema string for all `ord bisect --json` responses.
-pub const BISECT_JSON_SCHEMA: &str = "pqvcs/bisect/v1";
+const BISECT_JSON_SCHEMA: &str = "pqvcs/bisect/v1";
 
 /// Subcommands of `ord bisect`.
 #[derive(Debug, Subcommand)]
-pub enum BisectCommand {
+pub(crate) enum BisectCommand {
     /// Start a bisect session between known good and bad revisions.
     Start(BisectStartArgs),
     /// Mark the current (or specified) revision as good.
@@ -62,52 +62,52 @@ pub enum BisectCommand {
 
 /// Arguments of `ord bisect start`.
 #[derive(Debug, Args)]
-pub struct BisectStartArgs {
+pub(crate) struct BisectStartArgs {
     /// Known-bad revision (default: `@`).
     #[arg(long, value_name = "REV")]
-    pub bad: Option<String>,
+    pub(crate) bad: Option<String>,
     /// Known-good revision (may be repeated).
     #[arg(long, value_name = "REV", required = true, action = ArgAction::Append)]
-    pub good: Vec<String>,
+    pub(crate) good: Vec<String>,
     /// Do not materialize the first candidate into the working copy (useful before `ord bisect run --isolated`).
     #[arg(long)]
-    pub no_checkout: bool,
+    pub(crate) no_checkout: bool,
     /// Emit machine-readable JSON (`pqvcs/bisect/v1` in `ordinality.cli.v1`).
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord bisect good` and `ord bisect bad`.
 #[derive(Debug, Args)]
-pub struct BisectMarkArgs {
+pub(crate) struct BisectMarkArgs {
     /// Revision to mark (defaults to the current bisect candidate).
     #[arg(value_name = "REV")]
-    pub revision: Option<String>,
+    pub(crate) revision: Option<String>,
     /// Emit machine-readable JSON (`pqvcs/bisect/v1` in `ordinality.cli.v1`).
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord bisect skip`.
 #[derive(Debug, Args)]
-pub struct BisectSkipArgs {
+pub(crate) struct BisectSkipArgs {
     /// Revision(s) to skip (defaults to the current bisect candidate).
     #[arg(value_name = "REV")]
-    pub revisions: Vec<String>,
+    pub(crate) revisions: Vec<String>,
     /// Emit machine-readable JSON (`pqvcs/bisect/v1` in `ordinality.cli.v1`).
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord bisect run`.
 #[derive(Debug, Args)]
-pub struct BisectRunArgs {
+pub(crate) struct BisectRunArgs {
     /// Materialize each candidate tree in a temporary directory without touching the active working copy.
     #[arg(long)]
-    pub isolated: bool,
+    pub(crate) isolated: bool,
     /// Emit machine-readable JSON (`pqvcs/bisect/v1` in `ordinality.cli.v1`).
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
     /// Command and arguments to run for each candidate (pass after `--`).
     #[arg(
         value_name = "COMMAND",
@@ -116,23 +116,23 @@ pub struct BisectRunArgs {
         trailing_var_arg = true,
         allow_hyphen_values = true
     )]
-    pub command: Vec<OsString>,
+    pub(crate) command: Vec<OsString>,
 }
 
 /// Arguments of `ord bisect status`.
 #[derive(Debug, Args)]
-pub struct BisectStatusArgs {
+pub(crate) struct BisectStatusArgs {
     /// Emit machine-readable JSON (`pqvcs/bisect/v1` in `ordinality.cli.v1`).
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord bisect reset`.
 #[derive(Debug, Args)]
-pub struct BisectResetArgs {
+pub(crate) struct BisectResetArgs {
     /// Emit machine-readable JSON (`pqvcs/bisect/v1` in `ordinality.cli.v1`).
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Refuses a mutating command while `.ord/bisect-state.json` exists.
@@ -144,7 +144,7 @@ pub(crate) fn refuse_bisect_in_progress(repo: &Repo) -> Result<(), CliError> {
 }
 
 /// Dispatches an `ord bisect` subcommand.
-pub fn bisect(command: &BisectCommand, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn bisect(command: &BisectCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         BisectCommand::Start(args) => start(args, ctx),
         BisectCommand::Good(args) => mark(args, StepVerdict::Good, ctx),
