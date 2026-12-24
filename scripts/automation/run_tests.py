@@ -62,6 +62,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     ".github/workflows/storefront-drift.yml": ("test_storefront_audit",),
     ".github/workflows/repro.yml": (
+        "test_aws_lc_prefix",
         "test_repro_paths",
         "test_required_checks",
         "test_storefront_audit",
@@ -79,6 +80,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/workflows/codeql.yml": ("test_ci_scope", "test_workflow_cache_keys"),
     ".github/codeql/codeql-config.yml": ("test_ci_scope",),
     ".github/workflows/check.yml": (
+        "test_aws_lc_prefix",
         "test_ci_scope",
         "test_configure_windows_lld_link",
         "test_docs_static_scope",
@@ -104,6 +106,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/ci-scope-graph.py": ("test_ci_scope", "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
     "scripts/sccache-probe.sh": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
     "scripts/sccache-probe.ps1": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
+    "scripts/aws-lc-prefix.py": ("test_aws_lc_prefix",),
     "Dockerfile": ("test_ci_runner",),
     "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks"),
     "scripts/check.sh": (
@@ -132,7 +135,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/file-size-ratchet-baseline.json": ("test_file_size_ratchet",),
     "scripts/check-visibility-ratchet.py": ("test_visibility_ratchet",),
     "scripts/visibility-ratchet-baseline.json": ("test_visibility_ratchet",),
-    "scripts/check-no-path-attrs.py": ("test_check_rust_static_guards",),
+    "scripts/check-no-path-attrs.py": (
+        "test_check_no_path_attrs",
+        "test_check_rust_static_guards",
+    ),
     "scripts/check-wildcard-reexports.py": ("test_check_rust_static_guards",),
     "scripts/guard_git.py": ("test_naming_guard", "test_privacy_guard", "test_githooks"),
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks"),
@@ -145,6 +151,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_prune_gha_target_caches",
     ),
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
+    "scripts/install-ord.sh": ("test_install_ord",),
+    "scripts/install-ord.ps1": ("test_install_ord",),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),
     "actions/cargo-registry-cache/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),
     "actions/configure-windows-lld-link/action.yml": ("test_configure_windows_lld_link",),

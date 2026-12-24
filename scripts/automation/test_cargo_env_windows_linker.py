@@ -168,3 +168,76 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
                 )
                 linker = self.source_cargo_env(bin_dir)
                 self.assertEqual(linker, "<unset>")
+
+    def _source_aws_lc_cc(self, bin_dir, *, extra_env=None):
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+        if extra_env:
+            env.update(extra_env)
+        script = (
+            "set -eu\n"
+            f'. "{shell_path(ROOT / "scripts" / "cargo-env.sh")}"\n'
+            'printf \'AWS_LC_SYS_CC=%s\\n\' "${AWS_LC_SYS_CC-<unset>}"\n'
+            "if command -v _cargo_env_sccache_live >/dev/null 2>&1; then\n"
+            "  printf 'LEAKED_FN=_cargo_env_sccache_live\\n'\n"
+            "fi\n"
+            "printf '===VARS===\\n'\n"
+            "set\n"
+        )
+        result = subprocess.run(
+            [self.sh, "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        header, _, vars_dump = result.stdout.partition("===VARS===\n")
+        aws_lc_cc = None
+        for line in header.splitlines():
+            if line.startswith("AWS_LC_SYS_CC="):
+                aws_lc_cc = line.split("=", 1)[1]
+            self.assertFalse(line.startswith("LEAKED_FN="), f"leaked helper function: {line}")
+        leaked_vars = [
+            line.split("=", 1)[0]
+            for line in vars_dump.splitlines()
+            if line.startswith("_cargo_env_")
+        ]
+        self.assertEqual(leaked_vars, [], f"leaked temporary variables: {leaked_vars}")
+        return aws_lc_cc
+
+    def test_exports_aws_lc_sys_cc_when_sccache_server_is_live(self):
+        bin_dir = self.make_stub_bin("bin_sccache_live", uname_s="Linux")
+        write_executable(bin_dir / "cc", "#!/bin/sh\nexit 0\n")
+        write_executable(
+            bin_dir / "sccache",
+            '#!/bin/sh\nprintf \'{"effective_cache_mode":"Local"}\\n\'\n',
+        )
+        self.assertEqual(self._source_aws_lc_cc(bin_dir), "sccache cc")
+        self.assertEqual(
+            self._source_aws_lc_cc(bin_dir, extra_env={"CC": "clang"}),
+            "sccache clang",
+        )
+        self.assertEqual(
+            self._source_aws_lc_cc(bin_dir, extra_env={"CC": "sccache gcc"}),
+            "sccache gcc",
+        )
+        self.assertEqual(
+            self._source_aws_lc_cc(bin_dir, extra_env={"AWS_LC_SYS_CC": "clang"}),
+            "clang",
+        )
+        self.assertEqual(
+            self._source_aws_lc_cc(bin_dir, extra_env={"AWS_LC_SYS_CC": ""}),
+            "",
+        )
+        self.assertEqual(
+            self._source_aws_lc_cc(bin_dir, extra_env={"RUSTC_WRAPPER": ""}),
+            "<unset>",
+        )
+
+    def test_skips_aws_lc_sys_cc_when_sccache_is_offline(self):
+        bin_dir = self.make_stub_bin("bin_sccache_offline", uname_s="Linux")
+        write_executable(bin_dir / "cc", "#!/bin/sh\nexit 0\n")
+        write_executable(
+            bin_dir / "sccache",
+            '#!/bin/sh\nprintf \'{"effective_cache_mode":null}\\n\'\n',
+        )
+        self.assertEqual(self._source_aws_lc_cc(bin_dir), "<unset>")

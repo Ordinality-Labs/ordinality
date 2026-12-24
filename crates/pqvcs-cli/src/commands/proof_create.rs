@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -19,12 +20,12 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 use pqvcs_wire::capsule;
-use pqvcs_wire::change_proof::{
+use pqvcs_wire::merge::{MERGE_ENGINE_ID, MERGE_ENGINE_VERSION};
+use pqvcs_wire::rec_codec::{put_b, put_id, put_id_list, put_n, put_u64, TypedId};
+use pqvcs_wire_proofs::change_proof::{
     self, integration_digest, integration_record, DurabilityRecordFields, IntegrationRecordFields,
     PccRefusal, ProofEnvelope, ProofRecord, RecordKind, RefusalCode,
 };
-use pqvcs_wire::merge::{MERGE_ENGINE_ID, MERGE_ENGINE_VERSION};
-use pqvcs_wire::rec_codec::{put_b, put_id, put_id_list, put_n, put_u64, TypedId};
 
 use super::proof_output;
 use super::RunContext;
@@ -446,7 +447,7 @@ fn write_atomic(path: &Path, bytes: &[u8], allow_identical: bool) -> Result<(), 
             path.display()
         )));
     }
-    if let Err(source) = fs::rename(&temp, path) {
+    if let Err(source) = rename_with_retry(&temp, path) {
         let _ = fs::remove_file(&temp);
         return Err(CliError::Io {
             path: path.to_path_buf(),
