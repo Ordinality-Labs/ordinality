@@ -16,6 +16,8 @@ BASE_LINUX_GATE_ENV = {
     "LINUX_DOCS_STATIC_RESULT": "skipped",
     "SCOPE_PROTOTYPE_BROWSER": "false",
     "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
+    "SCOPE_PULUMI": "false",
+    "LINUX_PULUMI_RESULT": "skipped",
     "LINUX_E5_RESULT": "skipped",
 }
 
@@ -34,6 +36,7 @@ def docs_static_linux_gate_cases() -> tuple[tuple[str, dict[str, str], int, str 
                 "SCOPE_PROTOTYPE_BROWSER": "false",
                 "SCOPE_ACTIONS": "false",
                 "SCOPE_SIGN_ACTION": "false",
+                "SCOPE_PULUMI": "false",
                 "SCOPE_FAULT": "false",
                 "SCOPE_NO_DEFAULT": "false",
                 "SCOPE_E5": "false",
@@ -42,6 +45,7 @@ def docs_static_linux_gate_cases() -> tuple[tuple[str, dict[str, str], int, str 
                 "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
                 "LINUX_DOCS_STATIC_RESULT": docs_result,
                 "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
+                "LINUX_PULUMI_RESULT": "skipped",
                 "LINUX_BUILD_RESULT": "skipped",
                 "LINUX_STATIC_RESULT": "skipped",
                 "LINUX_SECONDARY_RESULT": "skipped",
