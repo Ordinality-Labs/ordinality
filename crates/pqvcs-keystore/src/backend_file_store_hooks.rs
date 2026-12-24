@@ -673,3 +673,47 @@ fn confirm_durability_for_uses_supplied_key_id_without_reading_key_file() {
     // Clean up unused fault on this thread.
     let _ = crate::file::sync_dir(&dir);
 }
+
+/// When an existing marker carries our header for a different `Key_ID`,
+/// `confirm_durability_for` treats the entry as unconfirmed, runs
+/// `sync_dir_and_parents`, updates the marker on success, and skips future
+/// syncs.
+#[cfg(unix)]
+#[test]
+fn confirm_durability_for_flushes_and_updates_on_mismatched_marker() {
+    let t = TestDir::new("confirm-durability-for-mismatch");
+    let dir = t.path().join("keys");
+    let store = KeyStore::file(&dir);
+    let entry = "device-key-strict";
+    let (created_key, created) = store.load_or_create(entry, Profile::Strict).unwrap();
+    assert_eq!(created, Created::New);
+    let key_id = created_key.key_id();
+    let marker_path = store.durability_marker_path(entry);
+    let stale_marker =
+        b"pqvcs-keystore-durable-v1\n0000000000000000000000000000000000000000000000000000000000000000\n";
+    std::fs::write(&marker_path, stale_marker).unwrap();
+    set_mode(&marker_path, 0o600);
+
+    // Remove the key file so any attempt to read it would fail.
+    std::fs::remove_file(store.path(entry)).unwrap();
+
+    // Mismatched marker must trigger sync_dir_and_parents and leave the stale
+    // marker untouched when the flush fails.
+    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+    let err = store.confirm_durability_for(entry, key_id).unwrap_err();
+    assert!(
+        matches!(err, KeyStoreError::PublicationUncertain { .. }),
+        "{err:?}"
+    );
+    assert_eq!(std::fs::read(&marker_path).unwrap(), stale_marker);
+
+    // Retry succeeds and updates the marker to match `key_id`.
+    store.confirm_durability_for(entry, key_id).unwrap();
+    assert_ne!(std::fs::read(&marker_path).unwrap(), stale_marker);
+
+    // Subsequent call with the updated marker skips sync_dir_and_parents.
+    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+    store.confirm_durability_for(entry, key_id).unwrap();
+    // Clean up unused fault on this thread.
+    let _ = crate::file::sync_dir(&dir);
+}

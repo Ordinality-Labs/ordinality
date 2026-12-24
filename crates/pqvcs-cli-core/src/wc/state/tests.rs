@@ -362,12 +362,84 @@ fn fast_path_needs_two_seconds_and_a_known_mtime() {
         fingerprint: None,
     };
     let at = |ms| WcState::new(ms);
-    assert!(at(12_000).is_fresh(&r, 4, 10_000_000_000));
-    assert!(!at(11_999).is_fresh(&r, 4, 10_000_000_000));
-    assert!(!at(12_000).is_fresh(&r, 5, 10_000_000_000));
-    assert!(!at(12_000).is_fresh(&r, 4, 10_000_000_001));
+    assert!(at(12_000).is_fresh(&r, 4, 10_000_000_000, None));
+    assert!(!at(11_999).is_fresh(&r, 4, 10_000_000_000, None));
+    assert!(!at(12_000).is_fresh(&r, 5, 10_000_000_000, None));
+    assert!(!at(12_000).is_fresh(&r, 4, 10_000_000_001, None));
     let unknown = WcRecord { mtime_ns: 0, ..r };
-    assert!(!at(u64::MAX).is_fresh(&unknown, 4, 0));
+    assert!(!at(u64::MAX).is_fresh(&unknown, 4, 0, None));
+}
+
+#[test]
+fn fast_path_uses_unix_fingerprint_with_subsecond_timestamps_and_falls_back_when_coarse() {
+    let fp = WcFingerprint::Unix {
+        dev: 7,
+        ino: 99,
+        ctime_ns: 10_000_500_000,
+        mode: 0o100644,
+    };
+    let rec = WcRecord {
+        state: PathState::Normal(entry(EntryKind::File, 1)),
+        size: 4,
+        mtime_ns: 10_000_250_000,
+        fingerprint: Some(fp),
+    };
+    let at = |ms| WcState::new(ms);
+    // Same millisecond or within 1 ms of latest(mtime_ns, ctime_ns) is not fresh.
+    assert!(!at(10_000).is_fresh(&rec, 4, rec.mtime_ns, Some(fp)));
+    assert!(!at(10_001).is_fresh(&rec, 4, rec.mtime_ns, Some(fp)));
+    // Once written_ms is >= latest + 1 ms, matching fingerprint is fresh.
+    assert!(at(10_002).is_fresh(&rec, 4, rec.mtime_ns, Some(fp)));
+
+    // Any fingerprint field change must fail even past FAST_PATH_MARGIN_NS.
+    for altered in [
+        WcFingerprint::Unix {
+            dev: 8,
+            ino: 99,
+            ctime_ns: 10_000_500_000,
+            mode: 0o100644,
+        },
+        WcFingerprint::Unix {
+            dev: 7,
+            ino: 100,
+            ctime_ns: 10_000_500_000,
+            mode: 0o100644,
+        },
+        WcFingerprint::Unix {
+            dev: 7,
+            ino: 99,
+            ctime_ns: 10_000_500_001,
+            mode: 0o100644,
+        },
+        WcFingerprint::Unix {
+            dev: 7,
+            ino: 99,
+            ctime_ns: 10_000_500_000,
+            mode: 0o100755,
+        },
+    ] {
+        assert!(!at(20_000).is_fresh(&rec, 4, rec.mtime_ns, Some(altered)));
+    }
+
+    // Missing current fingerprint falls back to FAST_PATH_MARGIN_NS (2s).
+    assert!(!at(10_002).is_fresh(&rec, 4, rec.mtime_ns, None));
+    assert!(at(12_001).is_fresh(&rec, 4, rec.mtime_ns, None));
+
+    // Coarse whole-second timestamps fall back to FAST_PATH_MARGIN_NS (2s).
+    let coarse_fp = WcFingerprint::Unix {
+        dev: 7,
+        ino: 99,
+        ctime_ns: 10_000_000_000,
+        mode: 0o100644,
+    };
+    let coarse = WcRecord {
+        state: PathState::Normal(entry(EntryKind::File, 1)),
+        size: 4,
+        mtime_ns: 10_000_000_000,
+        fingerprint: Some(coarse_fp),
+    };
+    assert!(!at(11_999).is_fresh(&coarse, 4, coarse.mtime_ns, Some(coarse_fp)));
+    assert!(at(12_000).is_fresh(&coarse, 4, coarse.mtime_ns, Some(coarse_fp)));
 }
 
 #[test]
