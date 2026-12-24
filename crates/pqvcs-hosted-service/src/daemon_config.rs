@@ -311,7 +311,7 @@ fn apply_private_open_options(options: &mut fs::OpenOptions) {
 #[cfg(not(unix))]
 fn apply_private_open_options(_options: &mut fs::OpenOptions) {}
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn open_private_new(path: &Path) -> std::io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -330,7 +330,7 @@ fn write_and_sync_file(path: &Path, mut file: fs::File, bytes: &[u8]) -> Result<
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), DaemonError> {
     if let Some(parent) = path.parent() {
         create_private_dir_all(parent)?;
