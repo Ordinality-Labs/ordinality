@@ -465,7 +465,7 @@
           staged: false,
           hunks: [],
           cleanLines: [
-            { num: 1, text: '//! Offline ML-DSA-87 signing helpers.' },
+            { num: 1, text: '//! Offline ML-DSA-87 + ECDSA P-384 signing helpers.' },
             { num: 2, text: 'pub struct LocalSigner;' },
           ],
         },
