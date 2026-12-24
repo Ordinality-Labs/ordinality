@@ -357,7 +357,8 @@ impl InspectedObject {
             Self::View(view) => {
                 let cap = 1usize
                     .saturating_add(view.branches().len())
-                    .saturating_add(view.tags().len());
+                    .saturating_add(view.tags().len())
+                    .saturating_add(view.workspaces().len());
                 let mut out = Vec::with_capacity(cap);
                 out.push(ChildRef {
                     id: view.working_copy.clone(),
@@ -370,6 +371,12 @@ impl InspectedObject {
                     });
                 }
                 for (_, target) in view.tags() {
+                    out.push(ChildRef {
+                        id: target.clone(),
+                        expect: ChildExpect::Change,
+                    });
+                }
+                for (_, target) in view.workspaces() {
                     out.push(ChildRef {
                         id: target.clone(),
                         expect: ChildExpect::Change,
@@ -482,7 +489,7 @@ pub fn inspect_object(encoded: &[u8]) -> Result<InspectedObject, DecodeError> {
         Tree::decode(encoded).map(InspectedObject::Tree)
     } else if has_tag(Change::TAG) {
         Change::decode(encoded).map(InspectedObject::Change)
-    } else if has_tag(View::TAG) || has_tag(DomainTag::VIEW_V2) {
+    } else if has_tag(View::TAG) || has_tag(DomainTag::VIEW_V2) || has_tag(DomainTag::VIEW_V3) {
         View::decode(encoded).map(InspectedObject::View)
     } else if has_tag(Conflict::TAG) {
         Conflict::decode(encoded).map(InspectedObject::Conflict)

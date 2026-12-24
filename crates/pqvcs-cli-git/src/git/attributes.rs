@@ -298,7 +298,7 @@ impl AttributesLoader {
             Some(file) => read_optional(&self.repo_root.join(file), true)?,
             None => Vec::new(),
         };
-        let info = read_optional(&self.repo_root.join(".git/info/attributes"), false)?;
+        let info = read_optional(&info_attributes_path(&self.repo_root), false)?;
         self.disk_attrs = Some((global, info));
         Ok(())
     }
@@ -444,7 +444,7 @@ impl Attributes {
                 }
             }
         }
-        let info = read_optional(&repo.root().join(".git/info/attributes"), false)?;
+        let info = read_optional(&info_attributes_path(repo.root()), false)?;
         attrs.info_bytes = info.clone();
         attrs.info = attrs.parse(&info, true);
         Ok(attrs)
@@ -509,7 +509,7 @@ impl Attributes {
                 }
             }
         }
-        let info = read_optional(&repo.root().join(".git/info/attributes"), false)?;
+        let info = read_optional(&info_attributes_path(repo.root()), false)?;
         attrs.info_bytes = info.clone();
         attrs.info = attrs.parse(&info, true);
         Ok(attrs)
@@ -564,7 +564,7 @@ impl Attributes {
                 attrs.add_file(dir, &contents);
             }
         }
-        let info = read_optional(&git.git_dir().join("info").join("attributes"), false)?;
+        let info = read_optional(&git.common_dir().join("info").join("attributes"), false)?;
         attrs.info = attrs.parse(&info, true);
         Ok(attrs)
     }
@@ -679,6 +679,13 @@ impl Attributes {
                 }
             }
         }
+    }
+}
+
+fn info_attributes_path(repo_root: &Path) -> PathBuf {
+    match super::colocate::resolve_git_dirs(repo_root) {
+        Ok(dirs) => dirs.common_dir.join("info/attributes"),
+        Err(_) => repo_root.join(".git/info/attributes"),
     }
 }
 
