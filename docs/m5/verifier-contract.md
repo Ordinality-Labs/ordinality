@@ -307,7 +307,7 @@ records are diagnostic projections and may carry adapter-only fields that are
 not canonical envelope fields. In particular its policy digest pin is the
 wave-0 plain SHA-384 projection pin, while canonical verifier implementations
 use the domain-separated digest rules implemented by
-`crates/pqvcs-wire/src/change_proof.rs` and
+`crates/pqvcs-wire-proofs/src/change_proof.rs` and
 `crates/pqvcs-server-proofs/src/change_proof.rs`. The adapter therefore marks its output
 input object with `digest_basis: "m5-wave0-fixture-projection"`; that value is
 not represented as canonical proof evidence. Canonical acceptance must use

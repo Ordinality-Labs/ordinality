@@ -639,6 +639,7 @@ fn run_case(case: u64, template: &Template) {
             yes: true,
             force: false,
             dry_run: false,
+            json: false,
             patch: false,
             stat: false,
             paths: Vec::new(),

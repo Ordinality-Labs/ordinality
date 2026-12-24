@@ -527,6 +527,7 @@ fn run_race(
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
+        json: false,
         paths: Vec::new(),
     };
     let race_env = RaceEnv {
