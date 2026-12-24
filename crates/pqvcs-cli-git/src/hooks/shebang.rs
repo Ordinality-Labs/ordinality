@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use super::exec::hook_failed;
 use pqvcs_cli_core::error::CliError;
 
 /// Maximum number of bytes read from the first line of a Windows shebang hook.
@@ -31,21 +32,29 @@ pub(super) enum ShebangTarget {
 /// Returns `Ok(None)` when the file does not start with `#!`, or
 /// `Err(CliError::HookFailed)` when the file cannot be read, the shebang line
 /// exceeds [`MAX_SHEBANG_BYTES`], contains NUL bytes, or is not valid UTF-8.
-pub(super) fn read_shebang_line(path: &Path, label: &str) -> Result<Option<String>, CliError> {
+pub(super) fn read_shebang_line(
+    path: &Path,
+    stage: &str,
+    label: &str,
+) -> Result<Option<String>, CliError> {
     use std::io::Read;
 
-    let file = fs::File::open(path).map_err(|err| CliError::HookFailed {
-        hook: label.to_owned(),
-        reason: format!("cannot open {}: {err}", path.display()),
+    let file = fs::File::open(path).map_err(|err| {
+        hook_failed(
+            stage,
+            label,
+            format!("cannot open {}: {err}", path.display()),
+        )
     })?;
     let mut buf = Vec::new();
     let max_read = (MAX_SHEBANG_BYTES as u64).saturating_add(1);
-    file.take(max_read)
-        .read_to_end(&mut buf)
-        .map_err(|err| CliError::HookFailed {
-            hook: label.to_owned(),
-            reason: format!("cannot read {}: {err}", path.display()),
-        })?;
+    file.take(max_read).read_to_end(&mut buf).map_err(|err| {
+        hook_failed(
+            stage,
+            label,
+            format!("cannot read {}: {err}", path.display()),
+        )
+    })?;
 
     if !buf.starts_with(b"#!") {
         return Ok(None);
@@ -54,19 +63,21 @@ pub(super) fn read_shebang_line(path: &Path, label: &str) -> Result<Option<Strin
     let line_bytes = match buf.iter().position(|&b| b == b'\n') {
         Some(nl) => {
             if nl > MAX_SHEBANG_BYTES {
-                return Err(CliError::HookFailed {
-                    hook: label.to_owned(),
-                    reason: format!("shebang line exceeds {MAX_SHEBANG_BYTES} bytes"),
-                });
+                return Err(hook_failed(
+                    stage,
+                    label,
+                    format!("shebang line exceeds {MAX_SHEBANG_BYTES} bytes"),
+                ));
             }
             buf.get(..nl).unwrap_or_default()
         }
         None => {
             if buf.len() > MAX_SHEBANG_BYTES {
-                return Err(CliError::HookFailed {
-                    hook: label.to_owned(),
-                    reason: format!("shebang line exceeds {MAX_SHEBANG_BYTES} bytes"),
-                });
+                return Err(hook_failed(
+                    stage,
+                    label,
+                    format!("shebang line exceeds {MAX_SHEBANG_BYTES} bytes"),
+                ));
             }
             buf.as_slice()
         }
@@ -75,25 +86,30 @@ pub(super) fn read_shebang_line(path: &Path, label: &str) -> Result<Option<Strin
     let line_bytes = line_bytes.strip_suffix(b"\r").unwrap_or(line_bytes);
     let body = line_bytes.strip_prefix(b"#!").unwrap_or_default();
     if body.contains(&0) {
-        return Err(CliError::HookFailed {
-            hook: label.to_owned(),
-            reason: "malformed shebang line: contains NUL byte".to_owned(),
-        });
+        return Err(hook_failed(
+            stage,
+            label,
+            "malformed shebang line: contains NUL byte".to_owned(),
+        ));
     }
-    let text = std::str::from_utf8(body).map_err(|_| CliError::HookFailed {
-        hook: label.to_owned(),
-        reason: "malformed shebang line: not valid UTF-8".to_owned(),
+    let text = std::str::from_utf8(body).map_err(|_| {
+        hook_failed(
+            stage,
+            label,
+            "malformed shebang line: not valid UTF-8".to_owned(),
+        )
     })?;
     Ok(Some(text.to_owned()))
 }
 
 /// Parses the body of a `#!` shebang line (with `#!` and line endings removed)
 /// into a [`ShebangTarget`].
-pub(super) fn parse_shebang(body: &str, label: &str) -> Result<ShebangTarget, CliError> {
-    let malformed = |reason: String| CliError::HookFailed {
-        hook: label.to_owned(),
-        reason,
-    };
+pub(super) fn parse_shebang(
+    body: &str,
+    stage: &str,
+    label: &str,
+) -> Result<ShebangTarget, CliError> {
+    let malformed = |reason: String| hook_failed(stage, label, reason);
 
     let trimmed = body.trim();
     if trimmed.is_empty() {
@@ -123,7 +139,7 @@ pub(super) fn parse_shebang(body: &str, label: &str) -> Result<ShebangTarget, Cl
                 args,
             })
         }
-        "/usr/bin/env" | "/bin/env" | "env" => parse_env_shebang(rest, label),
+        "/usr/bin/env" | "/bin/env" | "env" => parse_env_shebang(rest, stage, label),
         other => {
             if other.starts_with('/') && other.rsplit('/').next().is_none_or(str::is_empty) {
                 return Err(malformed(format!(
@@ -146,11 +162,8 @@ pub(super) fn parse_shebang(body: &str, label: &str) -> Result<ShebangTarget, Cl
 
 /// Parses the argument portion of a `#!/usr/bin/env ...` shebang line,
 /// supporting `-S` argument splitting and optional `--`.
-fn parse_env_shebang(rest: &str, label: &str) -> Result<ShebangTarget, CliError> {
-    let malformed = |reason: String| CliError::HookFailed {
-        hook: label.to_owned(),
-        reason,
-    };
+fn parse_env_shebang(rest: &str, stage: &str, label: &str) -> Result<ShebangTarget, CliError> {
+    let malformed = |reason: String| hook_failed(stage, label, reason);
 
     if rest.is_empty() {
         return Err(malformed(
@@ -297,18 +310,20 @@ fn split_env_s_args(input: &str) -> Result<Vec<String>, String> {
 pub(super) fn resolve_shebang_command_with(
     target: &ShebangTarget,
     hook_path: &Path,
+    stage: &str,
     label: &str,
     find_sh: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<Command, CliError> {
     match target {
         ShebangTarget::PosixShell { raw, args } => {
             let Some(sh) = find_sh() else {
-                return Err(CliError::HookFailed {
-                    hook: label.to_owned(),
-                    reason: format!(
+                return Err(hook_failed(
+                    stage,
+                    label,
+                    format!(
                         "shebang interpreter '{raw}' not found on PATH (no POSIX shell sh.exe available)"
                     ),
-                });
+                ));
             };
             let mut cmd = Command::new(sh);
             cmd.args(args);
@@ -342,12 +357,13 @@ pub(super) fn resolve_shebang_command_with(
                             return Ok(cmd);
                         }
                     }
-                    return Err(CliError::HookFailed {
-                        hook: label.to_owned(),
-                        reason: format!(
+                    return Err(hook_failed(
+                        stage,
+                        label,
+                        format!(
                             "shebang interpreter '{raw}' (resolved as '{basename}') not found on PATH"
                         ),
-                    });
+                    ));
                 }
             } else if matches!(program.as_str(), "sh" | "bash") {
                 if let Some(sh) = find_sh() {
@@ -358,10 +374,11 @@ pub(super) fn resolve_shebang_command_with(
                 }
             }
 
-            Err(CliError::HookFailed {
-                hook: label.to_owned(),
-                reason: format!("shebang interpreter '{raw}' not found on PATH"),
-            })
+            Err(hook_failed(
+                stage,
+                label,
+                format!("shebang interpreter '{raw}' not found on PATH"),
+            ))
         }
     }
 }
