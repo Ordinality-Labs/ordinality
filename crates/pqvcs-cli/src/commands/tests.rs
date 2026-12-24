@@ -365,3 +365,113 @@ fn bridge_context_invalidates_stale_mapping_and_after_export() {
     assert!(ctx.git_state().is_none());
     assert!(ctx.bridge_marked().is_none());
 }
+
+#[test]
+fn restore_decodes_wc_state_once_across_prepare_checkout_and_finish() {
+    use pqvcs_kernel::clock::{Clock, SystemClock};
+    use pqvcs_kernel::history::Change;
+    use pqvcs_kernel::record::op_type;
+
+    let mut f = crate::ops::test_support::fixture();
+    crate::ops::test_support::init(&mut f);
+
+    // Create v1 and save it so `@-` has `a.txt = "v1"`.
+    fs::write(f.repo.root().join("a.txt"), b"v1").unwrap();
+    crate::wc::scan::snapshot_with(&f.repo, &mut f.idx, &f.device, &[]).unwrap();
+
+    let v1_view_id = f.idx.current_view().unwrap().clone();
+    let v1_view: View = load_object(&f.repo, &v1_view_id).unwrap();
+    let v1_change: Change = load_object(&f.repo, &v1_view.working_copy).unwrap();
+    let next_wc = Change {
+        id: pqvcs_kernel::history::ChangeId::random().unwrap(),
+        parents: vec![v1_view.working_copy.clone()],
+        predecessors: Vec::new(),
+        tree: v1_change.tree.clone(),
+        description: Vec::new(),
+        time: SystemClock.now(),
+    };
+    let next_wc_id = f.repo.store().put(&next_wc.encode().unwrap()).unwrap();
+    let next_view = View::new_with_tags(
+        next_wc_id.clone(),
+        v1_view.branches().to_vec(),
+        v1_view.tags().to_vec(),
+    )
+    .unwrap();
+    crate::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SAVE,
+        &next_view,
+        &[v1_view.working_copy.clone(), next_wc_id],
+        None,
+    )
+    .unwrap();
+
+    // Modify `a.txt` on disk to "v2".
+    fs::write(f.repo.root().join("a.txt"), b"v2").unwrap();
+
+    let key_dir = crate::ops::test_support::TestDir::new();
+    let key_store = KeyStore::file(key_dir.0.clone());
+
+    // Mirror `ord restore --from @-`: prepare -> record -> checkout_with_state -> finish_with_context.
+    crate::wc::state::reset_load_count();
+    let (_snap_report, mut bridge) =
+        prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+
+    let cur_view_id = f.idx.current_view().unwrap().clone();
+    let cur_view: View = load_object(&f.repo, &cur_view_id).unwrap();
+    let cur_change: Change = load_object(&f.repo, &cur_view.working_copy).unwrap();
+    let restored_change = Change {
+        id: cur_change.id,
+        parents: cur_change.parents.clone(),
+        predecessors: vec![cur_view.working_copy.clone()],
+        tree: v1_change.tree.clone(),
+        description: cur_change.description.clone(),
+        time: SystemClock.now(),
+    };
+    let restored_id = f
+        .repo
+        .store()
+        .put(&restored_change.encode().unwrap())
+        .unwrap();
+    let restored_view = View::new_with_tags(
+        restored_id.clone(),
+        cur_view.branches().to_vec(),
+        cur_view.tags().to_vec(),
+    )
+    .unwrap();
+    crate::wc::checkout::begin(&f.repo, &cur_change.tree, &v1_change.tree).unwrap();
+    crate::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::RESTORE,
+        &restored_view,
+        std::slice::from_ref(&restored_id),
+        None,
+    )
+    .unwrap();
+    let (report, wc_state) = crate::wc::checkout::checkout_with_state(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &cur_change.tree,
+        &v1_change.tree,
+        bridge.take_wc_state(),
+    )
+    .unwrap();
+    bridge.set_wc_state(wc_state);
+    finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut bridge)).unwrap();
+
+    assert_eq!(
+        crate::wc::state::load_count(),
+        1,
+        "ord restore must decode wc-state once across prepare(), checkout(), and finish_with_context()"
+    );
+    assert_eq!(report.written, vec![b"a.txt".to_vec()]);
+    assert_eq!(fs::read(f.repo.root().join("a.txt")).unwrap(), b"v1");
+    assert!(bridge
+        .wc_state()
+        .is_some_and(|s| s.records.contains_key(&b"a.txt"[..])));
+}

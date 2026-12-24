@@ -640,7 +640,7 @@ impl<'a> Ctx<'a> {
     /// Removes a file or link the source Tree had at `path` (Requirement 9.12).
     pub(super) fn remove(&mut self, path: &[u8]) -> Result<(), CliError> {
         let Some(abs) = abs_path(self.root(), path) else {
-            self.next.records.remove(path);
+            self.next_remove(path);
             return Ok(());
         };
         let mut waits = BACKOFF_MS.iter();
@@ -651,7 +651,7 @@ impl<'a> Ctx<'a> {
                 return Ok(());
             };
             if !disk.is_absent() && self.actual_disk_path(path)?.is_some() {
-                self.next.records.remove(path);
+                self.next_remove(path);
                 return Ok(());
             }
             let (dir_link, readonly) = match &disk {
@@ -662,7 +662,7 @@ impl<'a> Ctx<'a> {
                     return Ok(());
                 }
                 _ => {
-                    self.next.records.remove(path);
+                    self.next_remove(path);
                     return Ok(());
                 }
             };
@@ -676,7 +676,7 @@ impl<'a> Ctx<'a> {
                     #[cfg(unix)]
                     self.prepass_files.remove(path);
                     self.note_dirty_parent(&abs);
-                    self.next.records.remove(path);
+                    self.next_remove(path);
                     self.note_listing(path, false);
                     self.report.removed.push(path.to_vec());
                     return Ok(());
@@ -685,7 +685,7 @@ impl<'a> Ctx<'a> {
                     self.invalidate_dir_cache(path);
                     #[cfg(unix)]
                     self.prepass_files.remove(path);
-                    self.next.records.remove(path);
+                    self.next_remove(path);
                     self.note_listing(path, false);
                     return Ok(());
                 }
@@ -736,7 +736,7 @@ impl<'a> Ctx<'a> {
                     #[cfg(unix)]
                     self.prepass_files.remove(path);
                     self.note_dirty_parent(&abs);
-                    self.next.records.remove(path);
+                    self.next_remove(path);
                     self.note_listing(path, false);
                     self.report.removed.push(path.to_vec());
                     return Ok(true);

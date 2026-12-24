@@ -125,7 +125,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     // Requirement 8.1 comes first even though the undo-by-run design lists
     // run lookup first: recovery, dead-run closure and the automatic Snapshot
     // are every writing command's first repository changes.
-    let (report, _) = crate::commands::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) = crate::commands::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
@@ -181,21 +181,23 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         Some(&prepared.start.op_id),
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    let checkout_report = checkout::checkout(
+    let (checkout_report, wc_state) = checkout::checkout_with_state(
         &repo,
         &mut idx,
         &signer,
         &prepared.current_change.tree,
         &target.tree,
+        bridge.take_wc_state(),
     )
     .map_err(|source| CliError::RecordedThenFailed {
         op: id_prefix(&op),
         source: Box::new(source),
     })?;
+    bridge.set_wc_state(wc_state);
 
     let text = render_done(&prepared, &target, &checkout_report);
     write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
