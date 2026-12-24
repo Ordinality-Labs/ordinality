@@ -349,7 +349,12 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
     );
     assert!(second.status.success());
     assert_eq!(first.stdout, second.stdout);
-    assert!(String::from_utf8_lossy(&first.stdout).contains("\"accepted\":true"));
+    let first_stdout = String::from_utf8_lossy(&first.stdout);
+    assert!(first_stdout.contains("\"accepted\":true"), "{first_stdout}");
+    assert!(
+        first_stdout.contains("\"witness_quorum\":\"verified\""),
+        "protected v2 proof must report verified witness_quorum: {first_stdout}"
+    );
     assert_eq!(tree_snapshot(&replay_dir), before);
 
     let (inline_v1, inline_artifact, inline_anchors) =
