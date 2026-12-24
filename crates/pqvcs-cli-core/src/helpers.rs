@@ -1,13 +1,14 @@
 //! Shared helpers for `pqvcs-cli` workspace crates.
 
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::fs;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -60,14 +61,15 @@ pub fn load_change_from_store(store: &dyn ObjectStore, id: &ObjectId) -> Result<
 
 /// Reads at most `max` bytes of `path`; a longer file is `InvalidData`.
 pub fn read_bounded(path: &Path, max: u64) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(max.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if u64::try_from(bytes.len()).map_or(true, |n| n > max) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "file too long"));
+    match regular_file::read_bounded_following_symlinks(path, max)? {
+        BoundedFile::Bytes(bytes) => Ok(bytes),
+        BoundedFile::NotFound => Err(io::Error::from(io::ErrorKind::NotFound)),
+        BoundedFile::NotRegular => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular file",
+        )),
+        BoundedFile::TooLarge => Err(io::Error::new(io::ErrorKind::InvalidData, "file too long")),
     }
-    Ok(bytes)
 }
 
 /// Constructs a [`KernelError::Corrupt`] error at log `position`.

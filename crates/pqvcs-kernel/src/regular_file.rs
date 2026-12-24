@@ -83,6 +83,53 @@ pub fn read_bounded_following_symlinks(path: &Path, max_bytes: u64) -> io::Resul
     read_bounded_inner(path, max_bytes, true)
 }
 
+/// Reads an already-opened [`File`] up to `max_bytes`, preallocating capacity
+/// from `size_hint` (plus one byte for the EOF probe) capped at
+/// `max_bytes.saturating_add(1)` via `try_reserve_exact`.
+///
+/// When `size_hint` is `None`, queries `file.metadata()` on a best-effort basis
+/// to size the initial buffer. Returns `Ok(Some(bytes))` when the file fits
+/// within `max_bytes`, or `Ok(None)` when either the size hint or the bytes
+/// read exceed `max_bytes`.
+pub fn read_bounded_from_file(
+    file: File,
+    size_hint: Option<u64>,
+    max_bytes: u64,
+) -> io::Result<Option<Vec<u8>>> {
+    let hint = size_hint.or_else(|| file.metadata().ok().map(|meta| meta.len()));
+    read_bounded_from_reader(file, hint, max_bytes)
+}
+
+fn read_bounded_from_reader<R: Read>(
+    reader: R,
+    size_hint: Option<u64>,
+    max_bytes: u64,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut data = Vec::new();
+    if let Some(len) = size_hint {
+        if len > max_bytes {
+            return Ok(None);
+        }
+        let reserve_len = len.saturating_add(1).min(max_bytes.saturating_add(1));
+        let cap = usize::try_from(reserve_len).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "file length exceeds addressable memory",
+            )
+        })?;
+        data.try_reserve_exact(cap)
+            .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
+    }
+    reader
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut data)?;
+    if u64::try_from(data.len()).is_ok_and(|len| len <= max_bytes) {
+        Ok(Some(data))
+    } else {
+        Ok(None)
+    }
+}
+
 fn read_bounded_inner(
     path: &Path,
     max_bytes: u64,
@@ -101,25 +148,9 @@ fn read_bounded_inner(
         }
         Err(err) => return Err(err),
     };
-    let len = metadata.len();
-    if len > max_bytes {
-        return Ok(BoundedFile::TooLarge);
-    }
-    let cap = usize::try_from(len).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::OutOfMemory,
-            "file length exceeds addressable memory",
-        )
-    })?;
-    let mut data = Vec::new();
-    data.try_reserve_exact(cap)
-        .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut data)?;
-    if u64::try_from(data.len()).is_ok_and(|len| len <= max_bytes) {
-        Ok(BoundedFile::Bytes(data))
-    } else {
-        Ok(BoundedFile::TooLarge)
+    match read_bounded_from_file(file, Some(metadata.len()), max_bytes)? {
+        Some(data) => Ok(BoundedFile::Bytes(data)),
+        None => Ok(BoundedFile::TooLarge),
     }
 }
 
@@ -376,6 +407,105 @@ mod tests {
         assert_eq!(
             read_bounded_following_symlinks(&link_to_dev, 16).unwrap(),
             BoundedFile::NotRegular
+        );
+    }
+
+    struct CountingReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        reads: usize,
+    }
+
+    impl<'a> CountingReader<'a> {
+        fn new(data: &'a [u8]) -> Self {
+            Self {
+                data,
+                pos: 0,
+                reads: 0,
+            }
+        }
+    }
+
+    impl Read for CountingReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            let remaining = &self.data[self.pos..];
+            let n = remaining.len().min(buf.len());
+            buf[..n].copy_from_slice(&remaining[..n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn read_bounded_preallocates_len_plus_one_and_completes_in_two_reads() {
+        for &len in &[97usize, 260, 7_819] {
+            let payload = vec![b'x'; len];
+            let mut reader = CountingReader::new(&payload);
+            let bytes = read_bounded_from_reader(&mut reader, Some(len as u64), 65_536)
+                .unwrap()
+                .expect("payload within limit");
+            assert_eq!(bytes.len(), len);
+            assert_eq!(
+                reader.reads, 2,
+                "expected 1 data read + 1 EOF probe for {len}-byte payload"
+            );
+            assert_eq!(
+                bytes.capacity(),
+                len + 1,
+                "expected exact len + 1 preallocation with zero reallocations for {len}-byte payload"
+            );
+        }
+    }
+
+    #[test]
+    fn read_bounded_from_file_enforces_exact_cap_and_handles_stale_or_missing_hints() {
+        let dir = TempDir::new();
+        let file_path = dir.path().join("payload");
+        let payload = vec![0xAB; 7_819];
+        fs::write(&file_path, &payload).unwrap();
+
+        // Exact cap succeeds with len + 1 capacity and no reallocation.
+        let file = open_read_only(&file_path).unwrap();
+        let bytes = read_bounded_from_file(file, Some(payload.len() as u64), 7_819)
+            .unwrap()
+            .expect("exact cap should succeed");
+        assert_eq!(bytes, payload);
+        assert_eq!(bytes.capacity(), payload.len() + 1);
+
+        // Exceeding max_bytes by 1 byte is rejected with accurate size_hint.
+        let file = open_read_only(&file_path).unwrap();
+        assert_eq!(
+            read_bounded_from_file(file, Some(payload.len() as u64), 7_818).unwrap(),
+            None
+        );
+
+        // Exceeding max_bytes by 1 byte is rejected even with a stale smaller hint
+        // (simulating concurrent growth after metadata()).
+        let file = open_read_only(&file_path).unwrap();
+        assert_eq!(
+            read_bounded_from_file(file, Some(7_818), 7_818).unwrap(),
+            None
+        );
+
+        // Missing size_hint queries file.metadata() and still preallocates + rejects +1 byte.
+        let file = open_read_only(&file_path).unwrap();
+        let bytes = read_bounded_from_file(file, None, 7_819)
+            .unwrap()
+            .expect("exact cap with None hint should succeed");
+        assert_eq!(bytes.len(), 7_819);
+        assert_eq!(bytes.capacity(), 7_820);
+
+        let file = open_read_only(&file_path).unwrap();
+        assert_eq!(read_bounded_from_file(file, None, 7_818).unwrap(), None);
+
+        // Empty file with zero cap succeeds.
+        let empty_path = dir.path().join("empty");
+        fs::write(&empty_path, b"").unwrap();
+        let file = open_read_only(&empty_path).unwrap();
+        assert_eq!(
+            read_bounded_from_file(file, Some(0), 0).unwrap(),
+            Some(Vec::new())
         );
     }
 }

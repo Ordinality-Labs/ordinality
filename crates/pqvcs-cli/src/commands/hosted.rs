@@ -9,15 +9,16 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 
+use pqvcs_kernel::atomic_rename;
 use pqvcs_kernel::crypto::keys::{KeyId, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, StoredRecord};
-use pqvcs_kernel::{atomic_rename, regular_file};
+use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     LocalEnrollmentPin, RetentionTerms, TransferChoices, TransferKind,
@@ -695,23 +696,19 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
 }
 
 fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, CliError> {
-    let file = regular_file::open_read_only(path).map_err(|source| io_error(path, source))?;
-    if file
-        .metadata()
-        .map_err(|source| io_error(path, source))?
-        .len()
-        > max
-    {
-        return Err(hosted_error("bounded input exceeds the size limit"));
+    match regular_file::read_bounded(path, max) {
+        Ok(BoundedFile::Bytes(bytes)) => Ok(bytes),
+        Ok(BoundedFile::TooLarge) => Err(hosted_error("bounded input exceeds the size limit")),
+        Ok(BoundedFile::NotFound) => Err(io_error(
+            path,
+            std::io::Error::from(std::io::ErrorKind::NotFound),
+        )),
+        Ok(BoundedFile::NotRegular) => Err(io_error(
+            path,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "expected a regular file"),
+        )),
+        Err(source) => Err(io_error(path, source)),
     }
-    let mut bytes = Vec::new();
-    file.take(max.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|source| io_error(path, source))?;
-    if bytes.len() as u64 > max {
-        return Err(hosted_error("bounded input exceeds the size limit"));
-    }
-    Ok(bytes)
 }
 
 fn staged_policy_bytes(repo: &Repo, digest: [u8; 48]) -> Result<Option<Vec<u8>>, CliError> {
@@ -824,26 +821,20 @@ fn build_preview(repo: &Repo, args: &EnrollmentArgs) -> Result<EnrollmentPreview
 
 fn read_pin_optional(repo: &Repo) -> Result<Option<LocalEnrollmentPin>, CliError> {
     let path = pin_path(repo);
-    let file = match regular_file::open_read_only(&path) {
-        Ok(file) => file,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    let bytes = match regular_file::read_bounded(&path, MAX_PIN_BYTES) {
+        Ok(BoundedFile::Bytes(bytes)) => bytes,
+        Ok(BoundedFile::NotFound) => return Ok(None),
+        Ok(BoundedFile::TooLarge) => {
+            return Err(hosted_error("enrollment pin exceeds the size limit"));
+        }
+        Ok(BoundedFile::NotRegular) => {
+            return Err(io_error(
+                &path,
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "expected a regular file"),
+            ));
+        }
         Err(source) => return Err(io_error(&path, source)),
     };
-    if file
-        .metadata()
-        .map_err(|source| io_error(&path, source))?
-        .len()
-        > MAX_PIN_BYTES
-    {
-        return Err(hosted_error("enrollment pin exceeds the size limit"));
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_PIN_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|source| io_error(&path, source))?;
-    if bytes.len() as u64 > MAX_PIN_BYTES {
-        return Err(hosted_error("enrollment pin exceeds the size limit"));
-    }
     LocalEnrollmentPin::decode(&bytes)
         .map(Some)
         .map_err(|error| hosted_error(&format!("invalid enrollment pin: {error}")))

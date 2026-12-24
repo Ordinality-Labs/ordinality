@@ -22,8 +22,7 @@
 
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::fs::File;
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -37,6 +36,7 @@ use pqvcs_kernel::git::{parse_commit_body, Origin};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, View};
 use pqvcs_kernel::record::{op_type, DelegationRecord, LocalOperationRecord, StoredRecord};
+use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
@@ -1771,15 +1771,14 @@ pub(crate) fn read_delegation_record(
     named: &[u8],
 ) -> Option<DelegationRecord> {
     let run: [u8; 16] = run.try_into().ok()?;
-    let mut bytes = Vec::new();
-    File::open(delegation_path(repo, &run))
-        .ok()?
-        .take(MAX_DELEGATION_FILE_LEN.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if u64::try_from(bytes.len()).ok()? > MAX_DELEGATION_FILE_LEN {
+    let BoundedFile::Bytes(bytes) = regular_file::read_bounded_following_symlinks(
+        &delegation_path(repo, &run),
+        MAX_DELEGATION_FILE_LEN,
+    )
+    .ok()?
+    else {
         return None;
-    }
+    };
     let signed = StoredRecord::decode(&bytes)
         .ok()?
         .to_signed::<DelegationRecord>()

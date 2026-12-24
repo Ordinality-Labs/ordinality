@@ -27,8 +27,8 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
 use pqvcs_kernel::artifact::{
-    read_signature_file, verify_artifact, verify_artifact_with_parsed_key, ArtifactDigest, Claims,
-    ParsedVerifyKey, SignatureFile, VerifyOptions, VerifyScratch,
+    verify_artifact, verify_artifact_with_parsed_key, ArtifactDigest, Claims, ParsedVerifyKey,
+    SignatureFile, VerifyOptions, VerifyScratch,
 };
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -43,7 +43,7 @@ use crate::keys::{
     create_temp, profile_name, select_key_with_env_and_mode, sync_dir, ProfileArg, SelectedKey,
 };
 use crate::output::{self, BatchOut, OutputMode};
-use crate::regular_file::open_regular_file;
+use crate::regular_file::{open_regular_file, read_signature_regular_file};
 
 /// The Signature_File suffix (Requirement 7.3).
 pub const SIGNATURE_SUFFIX: &str = ".pqsig";
@@ -594,7 +594,7 @@ fn write_and_verify_staged(
 
     // Verify the bytes as written to disk against a fresh artifact read
     // (Requirement 8.6), reusing the parsed key and worker scratch state.
-    let written = read_signature_file(&mut open_regular_file(tmp)?)?;
+    let written = read_signature_regular_file(tmp)?;
     let pins = [key.key_id()];
     let opts = verify_options(p, args, &pins);
     input.rewind().map_err(|source| io_error(p.input, source))?;
@@ -793,7 +793,7 @@ fn write_and_place(
     drop(file);
 
     // Verify the bytes as written to disk (Requirement 8.6).
-    let written = read_signature_file(&mut open_regular_file(tmp)?)?;
+    let written = read_signature_regular_file(tmp)?;
     let pins = [key.key_id()];
     let opts = verify_options(p, args, &pins);
     input.rewind().map_err(|source| io_error(p.input, source))?;

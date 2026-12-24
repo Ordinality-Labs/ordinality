@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -188,13 +187,32 @@ fn read_object_root_file(
     }
     let remaining = max_total_bytes.saturating_sub(total_bytes);
     let max_read = max_file_bytes.min(remaining);
-    let mut bytes = Vec::new();
-    file.take(max_read.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|source| CliError::Io {
+    let bytes = match regular_file::read_bounded_from_file(file, Some(file_len), max_read).map_err(
+        |source| CliError::Io {
             path: path.to_path_buf(),
             source,
-        })?;
+        },
+    )? {
+        Some(bytes) => bytes,
+        None if max_file_bytes <= remaining => {
+            return Err(CliError::Io {
+                path: path.to_path_buf(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("object root file exceeds per-file limit of {max_file_bytes} bytes"),
+                ),
+            });
+        }
+        None => {
+            return Err(CliError::Io {
+                path: path.to_path_buf(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("object root total bytes exceed budget of {max_total_bytes} bytes"),
+                ),
+            });
+        }
+    };
     let actual_len = u64::try_from(bytes.len()).map_err(|_| CliError::Io {
         path: path.to_path_buf(),
         source: std::io::Error::new(

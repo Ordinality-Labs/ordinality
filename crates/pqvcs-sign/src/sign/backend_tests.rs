@@ -1,3 +1,5 @@
+use pqvcs_kernel::artifact::read_signature_file;
+
 use super::*;
 
 fn args(force: bool) -> SignArgs {

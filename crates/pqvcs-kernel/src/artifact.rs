@@ -435,11 +435,19 @@ pub struct VerifiedArtifact {
 
 /// The read cap: one byte more than [`MAX_SIGNATURE_FILE_LEN`].
 const SIGNATURE_FILE_READ_CAP: u64 = 65_537;
+/// Initial buffer capacity for [`read_signature_file`] (8 KiB).
+///
+/// Typical `.pqsig` files are ~7.8 KiB, so preallocating 8 KiB avoids the
+/// 32-byte doubling cascade for non-file [`Read`] callers while staying bounded.
+const SIGNATURE_FILE_INITIAL_CAPACITY: usize = 8 * 1024;
 
 /// Reads a Signature_File, reading at most 64 KiB and one byte
 /// ([`ArtifactError::TooLarge`] if there is more, Requirement 7.4).
 pub fn read_signature_file(r: &mut dyn Read) -> Result<Vec<u8>, ArtifactError> {
     let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(SIGNATURE_FILE_INITIAL_CAPACITY)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::OutOfMemory, e))?;
     Read::take(r, SIGNATURE_FILE_READ_CAP).read_to_end(&mut bytes)?;
     if bytes.len() > MAX_SIGNATURE_FILE_LEN {
         return Err(ArtifactError::TooLarge);
