@@ -7,13 +7,15 @@
 //! time; no test sleeps or uses wall-clock evidence time.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
-use crate::common::m6_signed_proof::{load_repo_trust_anchors, scope_from_proof};
+use crate::common::m6_signed_proof::{
+    load_repo_signer_keys, scope_from_proof, trust_anchors_from_signer_keys,
+};
 use pqvcs_server_hosted::hosted_archive::{
     decode_export_package, ArchiveObjectInput, ArchiveObjectKind, ArchiveReceipt, ExportArtifact,
     HostedArchiveError, HostedArchiveService, ProofSetInput,
@@ -110,12 +112,71 @@ fn hex_bytes(bytes: &[u8]) -> String {
     out
 }
 
+fn unhex_bytes(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.as_chunks::<2>().0 {
+        let hi = (pair[0] as char).to_digit(16)? as u8;
+        let lo = (pair[1] as char).to_digit(16)? as u8;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
+fn unhex_digest(text: &str) -> Option<[u8; 48]> {
+    unhex_bytes(text)?.try_into().ok()
+}
+
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
         .unwrap()
         .to_path_buf()
+}
+
+fn target_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR").filter(|value| !value.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    workspace_root().join("target")
+}
+
+fn target_tmp_dir() -> PathBuf {
+    target_dir().join("tmp")
+}
+
+fn m6_cache_dir() -> PathBuf {
+    target_tmp_dir().join("m6-cache")
+}
+
+fn atomic_write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("cache");
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.tmp-{}-{seq}", std::process::id()));
+    let write_result = (|| -> std::io::Result<()> {
+        fs::write(&tmp_path, bytes)?;
+        match fs::rename(&tmp_path, path) {
+            Ok(()) => Ok(()),
+            Err(err) if cfg!(windows) && err.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(path);
+                fs::rename(&tmp_path, path)
+            }
+            Err(err) => Err(err),
+        }
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_result
 }
 
 fn target_debug() -> PathBuf {
@@ -125,10 +186,12 @@ fn target_debug() -> PathBuf {
             return ancestor.to_path_buf();
         }
     }
-    workspace_root().join("target/debug")
+    target_dir().join("debug")
 }
 
 pub(crate) fn ord_binary() -> PathBuf {
+    static BUILD_MUTEX: Mutex<()> = Mutex::new(());
+
     if let Some(path) =
         std::env::var_os("NEXTEST_BIN_EXE_ord").or_else(|| std::env::var_os("CARGO_BIN_EXE_ord"))
     {
@@ -136,13 +199,40 @@ pub(crate) fn ord_binary() -> PathBuf {
     }
     let binary = target_debug().join(if cfg!(windows) { "ord.exe" } else { "ord" });
     if !binary.is_file() {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-        let status = Command::new(cargo)
-            .args(["build", "--locked", "-p", "pqvcs-cli"])
-            .current_dir(workspace_root())
-            .status()
-            .unwrap();
-        assert!(status.success(), "cargo build -p pqvcs-cli failed");
+        let _in_process_guard = BUILD_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let tmp_dir = target_tmp_dir();
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let lock_path = tmp_dir.join("ord-build.lock");
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "failed to open ord build lock {}: {error}",
+                    lock_path.display()
+                )
+            });
+        lock_file.lock().unwrap_or_else(|error| {
+            panic!(
+                "failed to acquire ord build lock {}: {error}",
+                lock_path.display()
+            )
+        });
+        if !binary.is_file() {
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+            let status = Command::new(cargo)
+                .args(["build", "--locked", "-p", "pqvcs-cli"])
+                .current_dir(workspace_root())
+                .status()
+                .unwrap();
+            assert!(status.success(), "cargo build -p pqvcs-cli failed");
+        }
+        let _ = lock_file.unlock();
     }
     assert!(
         binary.is_file(),
@@ -258,7 +348,11 @@ pub(crate) fn archive_objects_for_proof(
     objects
 }
 
-pub(crate) fn produce_real_proof() -> ProducedProof {
+const PRODUCED_PROOF_CACHE_VERSION: u32 = 1;
+
+type SignerKeyPairs = Vec<(Vec<u8>, Vec<u8>)>;
+
+fn produce_real_proof_with_signer_keys() -> (ProducedProof, SignerKeyPairs) {
     let dir = TestDir::new("producer");
     let work = dir.path().join("work");
     let keys = dir.path().join("device-keys");
@@ -305,23 +399,231 @@ pub(crate) fn produce_real_proof() -> ProducedProof {
         String::from_utf8_lossy(&original_verify.stderr)
     );
     let objects = archive_objects_for_proof(&work, &proof_bytes);
-    let trust_anchors = load_repo_trust_anchors(&work, true);
+    let signer_keys = load_repo_signer_keys(&work);
+    let trust_anchors = trust_anchors_from_signer_keys(&signer_keys, true).expect("trust anchors");
     let mut stderr_bytes = init.stderr;
     stderr_bytes.extend_from_slice(&create.stderr);
     stderr_bytes.extend_from_slice(&original_verify.stderr);
-    ProducedProof {
+    (
+        ProducedProof {
+            proof_bytes,
+            objects,
+            trust_anchors,
+            original_verify_stdout: original_verify.stdout,
+            create_stdout: create.stdout,
+            stderr_bytes,
+            ord_invocations: 3,
+        },
+        signer_keys,
+    )
+}
+
+fn produced_proof_cache_path(cache_dir: &Path, ord_sha384_hex: &str) -> PathBuf {
+    cache_dir.join(format!(
+        "produced-proof-v{PRODUCED_PROOF_CACHE_VERSION}-{ord_sha384_hex}.json"
+    ))
+}
+
+fn serialize_produced_proof_cache(
+    ord_sha384_hex: &str,
+    produced: &ProducedProof,
+    signer_keys: &[(Vec<u8>, Vec<u8>)],
+) -> Vec<u8> {
+    let objects = produced
+        .objects
+        .iter()
+        .map(|object| {
+            serde_json::json!({
+                "name": object.name,
+                "kind": object.kind.code(),
+                "class": object.class.code(),
+                "object_id": hex_bytes(&object.object_id),
+                "bytes": hex_bytes(&object.bytes),
+                "in_declared_closure": object.in_declared_closure,
+            })
+        })
+        .collect::<Vec<_>>();
+    let keys = signer_keys
+        .iter()
+        .map(|(alg, encoded)| {
+            serde_json::json!({
+                "alg": hex_bytes(alg),
+                "public_key": hex_bytes(encoded),
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_vec(&serde_json::json!({
+        "version": PRODUCED_PROOF_CACHE_VERSION,
+        "ord_sha384": ord_sha384_hex,
+        "proof_bytes": hex_bytes(&produced.proof_bytes),
+        "objects": objects,
+        "signer_keys": keys,
+        "original_verify_stdout": hex_bytes(&produced.original_verify_stdout),
+        "create_stdout": hex_bytes(&produced.create_stdout),
+        "stderr_bytes": hex_bytes(&produced.stderr_bytes),
+        "ord_invocations": produced.ord_invocations,
+    }))
+    .unwrap()
+}
+
+fn deserialize_produced_proof_cache(
+    bytes: &[u8],
+    expected_ord_sha384_hex: &str,
+) -> Option<ProducedProof> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let version = value.get("version")?.as_u64()?;
+    if version != u64::from(PRODUCED_PROOF_CACHE_VERSION) {
+        return None;
+    }
+    if value.get("ord_sha384")?.as_str()? != expected_ord_sha384_hex {
+        return None;
+    }
+    let proof_bytes = unhex_bytes(value.get("proof_bytes")?.as_str()?)?;
+    let raw_objects = value.get("objects")?.as_array()?;
+    let mut objects = Vec::with_capacity(raw_objects.len());
+    for entry in raw_objects {
+        let name = entry.get("name")?.as_str()?.to_owned();
+        let kind = ArchiveObjectKind::from_code(entry.get("kind")?.as_u64()?)?;
+        let class = EvidenceClass::from_code(entry.get("class")?.as_u64()?, 0).ok()?;
+        let object_id = unhex_digest(entry.get("object_id")?.as_str()?)?;
+        let bytes = unhex_bytes(entry.get("bytes")?.as_str()?)?;
+        if sha384(&bytes) != object_id {
+            return None;
+        }
+        let in_declared_closure = entry.get("in_declared_closure")?.as_bool()?;
+        objects.push(ArchiveObjectInput {
+            name,
+            kind,
+            class,
+            object_id,
+            bytes,
+            in_declared_closure,
+        });
+    }
+    let raw_keys = value.get("signer_keys")?.as_array()?;
+    let mut signer_keys = Vec::with_capacity(raw_keys.len());
+    for entry in raw_keys {
+        let alg = unhex_bytes(entry.get("alg")?.as_str()?)?;
+        let public_key = unhex_bytes(entry.get("public_key")?.as_str()?)?;
+        signer_keys.push((alg, public_key));
+    }
+    let trust_anchors = trust_anchors_from_signer_keys(&signer_keys, true)?;
+    let original_verify_stdout = unhex_bytes(value.get("original_verify_stdout")?.as_str()?)?;
+    let create_stdout = unhex_bytes(value.get("create_stdout")?.as_str()?)?;
+    let stderr_bytes = unhex_bytes(value.get("stderr_bytes")?.as_str()?)?;
+    let ord_invocations = usize::try_from(value.get("ord_invocations")?.as_u64()?).ok()?;
+    Some(ProducedProof {
         proof_bytes,
         objects,
         trust_anchors,
-        original_verify_stdout: original_verify.stdout,
-        create_stdout: create.stdout,
+        original_verify_stdout,
+        create_stdout,
         stderr_bytes,
-        ord_invocations: 3,
+        ord_invocations,
+    })
+}
+
+fn load_or_produce_real_proof_in<F>(
+    cache_dir: &Path,
+    ord_sha384_hex: &str,
+    produce: F,
+) -> ProducedProof
+where
+    F: FnOnce() -> (ProducedProof, SignerKeyPairs),
+{
+    let cache_path = produced_proof_cache_path(cache_dir, ord_sha384_hex);
+    if let Ok(bytes) = fs::read(&cache_path) {
+        if let Some(cached) = deserialize_produced_proof_cache(&bytes, ord_sha384_hex) {
+            return cached;
+        }
+    }
+    let (produced, signer_keys) = produce();
+    let encoded = serialize_produced_proof_cache(ord_sha384_hex, &produced, &signer_keys);
+    let _ = atomic_write_file(&cache_path, &encoded);
+    produced
+}
+
+fn file_fingerprint(path: &Path) -> std::io::Result<serde_json::Value> {
+    let meta = fs::metadata(path)?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+    let mtime_secs = modified.map(|d| d.as_secs());
+    let mtime_nanos = modified.map(|d| d.subsec_nanos());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(serde_json::json!({
+            "path": path.to_string_lossy(),
+            "len": meta.len(),
+            "mtime_secs": mtime_secs,
+            "mtime_nanos": mtime_nanos,
+            "dev": meta.dev(),
+            "ino": meta.ino(),
+            "ctime": meta.ctime(),
+            "ctime_nsec": meta.ctime_nsec(),
+        }))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(serde_json::json!({
+            "path": path.to_string_lossy(),
+            "len": meta.len(),
+            "mtime_secs": mtime_secs,
+            "mtime_nanos": mtime_nanos,
+        }))
     }
 }
 
+fn ord_binary_sha384_hex_in(cache_dir: &Path, binary: &Path) -> String {
+    let fingerprint = file_fingerprint(binary).ok();
+    let sidecar_path = cache_dir.join(format!(
+        "ord-binary-digest-v{PRODUCED_PROOF_CACHE_VERSION}.json"
+    ));
+    if let (Some(expected_fp), Ok(bytes)) = (&fingerprint, fs::read(&sidecar_path)) {
+        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            if value.get("version").and_then(serde_json::Value::as_u64)
+                == Some(u64::from(PRODUCED_PROOF_CACHE_VERSION))
+                && value.get("fingerprint") == Some(expected_fp)
+            {
+                if let Some(digest) = value.get("sha384").and_then(serde_json::Value::as_str) {
+                    if unhex_digest(digest).is_some() {
+                        return digest.to_owned();
+                    }
+                }
+            }
+        }
+    }
+    let bytes = fs::read(binary)
+        .unwrap_or_else(|error| panic!("failed to read ord binary {}: {error}", binary.display()));
+    let digest = hex_bytes(&sha384(&bytes));
+    if let Some(fp) = fingerprint {
+        let encoded = serde_json::to_vec(&serde_json::json!({
+            "version": PRODUCED_PROOF_CACHE_VERSION,
+            "fingerprint": fp,
+            "sha384": digest,
+        }))
+        .unwrap();
+        let _ = atomic_write_file(&sidecar_path, &encoded);
+    }
+    digest
+}
+
+fn ord_binary_sha384_hex() -> String {
+    let binary = ord_binary();
+    ord_binary_sha384_hex_in(&m6_cache_dir(), &binary)
+}
+
 pub(crate) fn cached_real_proof() -> &'static ProducedProof {
-    static PROOF: LazyLock<ProducedProof> = LazyLock::new(produce_real_proof);
+    static PROOF: LazyLock<ProducedProof> = LazyLock::new(|| {
+        let ord_digest = ord_binary_sha384_hex();
+        load_or_produce_real_proof_in(
+            &m6_cache_dir(),
+            &ord_digest,
+            produce_real_proof_with_signer_keys,
+        )
+    });
     &PROOF
 }
 
@@ -767,6 +1069,132 @@ fn probe_linux_unshare_candidate() -> LinuxUnshareCandidate {
     None
 }
 
+const LINUX_UNSHARE_CACHE_VERSION: u32 = 1;
+
+fn resolve_executable_path(program: &str) -> String {
+    let path = Path::new(program);
+    if path.components().count() > 1 || path.is_absolute() {
+        program.to_owned()
+    } else {
+        executable_on_path(program)
+            .map(|resolved| resolved.to_string_lossy().into_owned())
+            .unwrap_or_else(|| program.to_owned())
+    }
+}
+
+fn linux_unshare_cache_key_for(
+    unshare: Option<&Path>,
+    mount: Option<&Path>,
+    python: &str,
+    python_resolved: &str,
+    bootstrap_sha384_hex: &str,
+) -> String {
+    let key_payload = serde_json::to_vec(&serde_json::json!({
+        "version": LINUX_UNSHARE_CACHE_VERSION,
+        "unshare": unshare.map(|path| path.to_string_lossy().into_owned()),
+        "mount": mount.map(|path| path.to_string_lossy().into_owned()),
+        "python": python,
+        "python_resolved": python_resolved,
+        "bootstrap_sha384": bootstrap_sha384_hex,
+    }))
+    .unwrap();
+    hex_bytes(&sha384(&key_payload))
+}
+
+fn current_linux_unshare_cache_key() -> String {
+    let unshare = executable_on_path("unshare");
+    let mount = executable_on_path("mount");
+    let python = python_executable();
+    let python_resolved = resolve_executable_path(&python);
+    let bootstrap_sha384_hex = hex_bytes(&sha384(LINUX_READ_ONLY_BOOTSTRAP.as_bytes()));
+    linux_unshare_cache_key_for(
+        unshare.as_deref(),
+        mount.as_deref(),
+        &python,
+        &python_resolved,
+        &bootstrap_sha384_hex,
+    )
+}
+
+fn linux_unshare_cache_path(cache_dir: &Path, cache_key: &str) -> PathBuf {
+    cache_dir.join(format!(
+        "linux-unshare-v{LINUX_UNSHARE_CACHE_VERSION}-{cache_key}.json"
+    ))
+}
+
+fn static_linux_unshare_label(label: &str) -> Option<&'static str> {
+    match label {
+        "linux-unshare-user-net" => Some("linux-unshare-user-net"),
+        "linux-unshare-net" => Some("linux-unshare-net"),
+        _ => None,
+    }
+}
+
+fn serialize_linux_unshare_cache(cache_key: &str, candidate: &LinuxUnshareCandidate) -> Vec<u8> {
+    let candidate_json = match candidate {
+        Some((prefix, label)) => serde_json::json!({
+            "prefix": prefix,
+            "label": label,
+        }),
+        None => serde_json::Value::Null,
+    };
+    serde_json::to_vec(&serde_json::json!({
+        "version": LINUX_UNSHARE_CACHE_VERSION,
+        "cache_key": cache_key,
+        "candidate": candidate_json,
+    }))
+    .unwrap()
+}
+
+fn deserialize_linux_unshare_cache(
+    bytes: &[u8],
+    expected_key: &str,
+) -> Option<LinuxUnshareCandidate> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let version = value.get("version")?.as_u64()?;
+    if version != u64::from(LINUX_UNSHARE_CACHE_VERSION) {
+        return None;
+    }
+    if value.get("cache_key")?.as_str()? != expected_key {
+        return None;
+    }
+    let candidate = value.get("candidate")?;
+    if candidate.is_null() {
+        return Some(None);
+    }
+    let prefix = candidate
+        .get("prefix")?
+        .as_array()?
+        .iter()
+        .map(|item| item.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    if prefix.is_empty() {
+        return None;
+    }
+    let label = static_linux_unshare_label(candidate.get("label")?.as_str()?)?;
+    Some(Some((prefix, label)))
+}
+
+fn load_or_probe_linux_unshare_candidate_in<F>(
+    cache_dir: &Path,
+    cache_key: &str,
+    probe: F,
+) -> LinuxUnshareCandidate
+where
+    F: FnOnce() -> LinuxUnshareCandidate,
+{
+    let cache_path = linux_unshare_cache_path(cache_dir, cache_key);
+    if let Ok(bytes) = fs::read(&cache_path) {
+        if let Some(cached) = deserialize_linux_unshare_cache(&bytes, cache_key) {
+            return cached;
+        }
+    }
+    let probed = probe();
+    let encoded = serialize_linux_unshare_cache(cache_key, &probed);
+    let _ = atomic_write_file(&cache_path, &encoded);
+    probed
+}
+
 fn cached_linux_unshare_candidate_with<F>(
     cache: &OnceLock<LinuxUnshareCandidate>,
     probe: F,
@@ -779,7 +1207,14 @@ where
 
 fn linux_unshare_candidate() -> LinuxUnshareCandidate {
     static CACHED_CANDIDATE: OnceLock<LinuxUnshareCandidate> = OnceLock::new();
-    cached_linux_unshare_candidate_with(&CACHED_CANDIDATE, probe_linux_unshare_candidate)
+    cached_linux_unshare_candidate_with(&CACHED_CANDIDATE, || {
+        let key = current_linux_unshare_cache_key();
+        load_or_probe_linux_unshare_candidate_in(
+            &m6_cache_dir(),
+            &key,
+            probe_linux_unshare_candidate,
+        )
+    })
 }
 
 fn resolve_offline_prefix_with<F>(
@@ -978,6 +1413,137 @@ fn offline_prefix_resolution_fails_closed_when_cached_linux_probe_is_none() {
         );
     }
     assert_eq!(probes.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn linux_unshare_disk_cache_persists_some_and_none_and_recovers_from_corruption() {
+    let dir = TestDir::new("linux-unshare-disk-cache");
+    let key_some = linux_unshare_cache_key_for(
+        Some(Path::new("/usr/bin/unshare")),
+        Some(Path::new("/usr/bin/mount")),
+        "python3",
+        "/usr/bin/python3",
+        "bootstrap-hash-a",
+    );
+    let key_none = linux_unshare_cache_key_for(
+        Some(Path::new("/usr/bin/unshare")),
+        Some(Path::new("/usr/bin/mount")),
+        "python3",
+        "/usr/bin/python3",
+        "bootstrap-hash-b",
+    );
+    assert_ne!(key_some, key_none);
+
+    let mut some_probes = 0usize;
+    let expected = Some((
+        vec!["/usr/bin/unshare".to_owned(), "--net".to_owned()],
+        "linux-unshare-net",
+    ));
+    let first = load_or_probe_linux_unshare_candidate_in(dir.path(), &key_some, || {
+        some_probes += 1;
+        expected.clone()
+    });
+    assert_eq!(first, expected);
+    assert_eq!(some_probes, 1);
+
+    let second = load_or_probe_linux_unshare_candidate_in(dir.path(), &key_some, || {
+        some_probes += 1;
+        panic!("disk cache hit must not re-run probe");
+    });
+    assert_eq!(second, expected);
+    assert_eq!(some_probes, 1);
+
+    // Corrupt the cache file and verify fallback + atomic overwrite.
+    let some_path = linux_unshare_cache_path(dir.path(), &key_some);
+    fs::write(&some_path, b"{not valid json").unwrap();
+    let recovered = load_or_probe_linux_unshare_candidate_in(dir.path(), &key_some, || {
+        some_probes += 1;
+        expected.clone()
+    });
+    assert_eq!(recovered, expected);
+    assert_eq!(some_probes, 2);
+    let after_recovery = load_or_probe_linux_unshare_candidate_in(dir.path(), &key_some, || {
+        panic!("repaired cache file must be reused");
+    });
+    assert_eq!(after_recovery, expected);
+
+    // Negative probe caching (None) persists across reads.
+    let mut none_probes = 0usize;
+    assert_eq!(
+        load_or_probe_linux_unshare_candidate_in(dir.path(), &key_none, || {
+            none_probes += 1;
+            None
+        }),
+        None
+    );
+    assert_eq!(
+        load_or_probe_linux_unshare_candidate_in(dir.path(), &key_none, || {
+            none_probes += 1;
+            panic!("negative probe must stay cached as None");
+        }),
+        None
+    );
+    assert_eq!(none_probes, 1);
+}
+
+#[test]
+fn produced_proof_disk_cache_round_trips_recovers_from_corruption_and_invalidates_on_digest_change()
+{
+    let dir = TestDir::new("produced-proof-disk-cache");
+    let digest_a = hex_bytes(&sha384(b"ord-binary-v1"));
+    let digest_b = hex_bytes(&sha384(b"ord-binary-v2"));
+
+    let mut produce_calls = 0usize;
+    let first = load_or_produce_real_proof_in(dir.path(), &digest_a, || {
+        produce_calls += 1;
+        produce_real_proof_with_signer_keys()
+    });
+    assert_eq!(produce_calls, 1);
+
+    let second = load_or_produce_real_proof_in(dir.path(), &digest_a, || {
+        produce_calls += 1;
+        panic!("warm ProducedProof disk cache must not re-run producer");
+    });
+    assert_eq!(produce_calls, 1);
+    assert_eq!(second.proof_bytes, first.proof_bytes);
+    assert_eq!(second.objects, first.objects);
+    assert_eq!(second.original_verify_stdout, first.original_verify_stdout);
+    assert_eq!(second.create_stdout, first.create_stdout);
+    assert_eq!(second.stderr_bytes, first.stderr_bytes);
+    assert_eq!(second.ord_invocations, first.ord_invocations);
+
+    // Corrupt entry triggers regeneration and atomic overwrite.
+    let path_a = produced_proof_cache_path(dir.path(), &digest_a);
+    fs::write(&path_a, b"corrupt-cache-bytes").unwrap();
+    let recovered = load_or_produce_real_proof_in(dir.path(), &digest_a, || {
+        produce_calls += 1;
+        produce_real_proof_with_signer_keys()
+    });
+    assert_eq!(produce_calls, 2);
+    let reused = load_or_produce_real_proof_in(dir.path(), &digest_a, || {
+        panic!("repaired ProducedProof cache entry must be reused");
+    });
+    assert_eq!(reused.proof_bytes, recovered.proof_bytes);
+
+    // Different ord binary digest misses cache and writes a new entry.
+    let rebuilt = load_or_produce_real_proof_in(dir.path(), &digest_b, || {
+        produce_calls += 1;
+        produce_real_proof_with_signer_keys()
+    });
+    assert_eq!(produce_calls, 3);
+    assert!(!rebuilt.proof_bytes.is_empty());
+    assert!(produced_proof_cache_path(dir.path(), &digest_b).is_file());
+
+    // Verify ord_binary_sha384_hex_in caches unchanged binary and invalidates on rebuild.
+    let fake_ord = dir.path().join("fake-ord");
+    fs::write(&fake_ord, b"ord-v1").unwrap();
+    let hash_v1 = ord_binary_sha384_hex_in(dir.path(), &fake_ord);
+    assert_eq!(hash_v1, hex_bytes(&sha384(b"ord-v1")));
+    assert_eq!(ord_binary_sha384_hex_in(dir.path(), &fake_ord), hash_v1);
+    fs::write(&fake_ord, b"ord-v2-rebuilt").unwrap();
+    let hash_v2 = ord_binary_sha384_hex_in(dir.path(), &fake_ord);
+    assert_eq!(hash_v2, hex_bytes(&sha384(b"ord-v2-rebuilt")));
+    assert_ne!(hash_v1, hash_v2);
 }
 
 fn set_proof_bytes(
