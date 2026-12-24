@@ -819,7 +819,7 @@ pub mod test_support {
         pub fn new() -> Self {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let path = crate::test_tmp::temp_root().join(format!(
-                "sor-ops-test-{}-{n}-{}",
+                "ord-ops-test-{}-{n}-{}",
                 std::process::id(),
                 hex::encode(ChangeId::random().unwrap().0)
             ));

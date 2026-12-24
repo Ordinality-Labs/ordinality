@@ -635,7 +635,7 @@ struct DirFrame<'f> {
     depth: usize,
     tree: Tree,
     tree_index: usize,
-    parent_sor: Tree,
+    parent_ord: Tree,
     parent_git: BTreeMap<Vec<u8>, GitTreeEntry>,
     foreign: &'f [ForeignEntry],
     foreign_rest: &'f [ForeignEntry],
@@ -651,14 +651,14 @@ impl TreeBuilder<'_, '_> {
         parent_name: Option<Vec<u8>>,
         path: Vec<u8>,
         depth: usize,
-        sor: Option<&ObjectId>,
+        ord: Option<&ObjectId>,
         parent: Option<ParentDir>,
         foreign: &'f [ForeignEntry],
     ) -> BuildResult<EnterDir<'f>> {
         budget.check_depth(depth)?;
         let prefix = join(&path, b"");
         let parent_git = if let Some(parent) = &parent {
-            if sor == parent.ord.as_ref()
+            if ord == parent.ord.as_ref()
                 && foreign == below(self.inherited, &prefix)
                 && self.reusable_subtrees
             {
@@ -682,12 +682,12 @@ impl TreeBuilder<'_, '_> {
             .into_iter()
             .map(|entry| (entry.name.clone(), entry))
             .collect();
-        let parent_sor = parent
+        let parent_ord = parent
             .and_then(|parent| parent.ord)
             .map(|id| load_from::<Tree>(self.objects.store, &id))
             .transpose()?
             .unwrap_or_default();
-        let tree = sor
+        let tree = ord
             .map(|id| load_from::<Tree>(self.objects.store, id))
             .transpose()?
             .unwrap_or_default();
@@ -699,7 +699,7 @@ impl TreeBuilder<'_, '_> {
             depth,
             tree,
             tree_index: 0,
-            parent_sor,
+            parent_ord,
             parent_git,
             foreign,
             foreign_rest: foreign,
@@ -711,7 +711,7 @@ impl TreeBuilder<'_, '_> {
     fn directory(
         &mut self,
         path: &[u8],
-        sor: Option<&ObjectId>,
+        ord: Option<&ObjectId>,
         parent: Option<ParentDir>,
         foreign: &[ForeignEntry],
     ) -> BuildResult<GitId> {
@@ -726,16 +726,16 @@ impl TreeBuilder<'_, '_> {
             None,
             path.to_vec(),
             initial_depth,
-            sor,
+            ord,
             parent,
             foreign,
         )? {
             EnterDir::Reused(id) => return Ok(id),
             EnterDir::Frame(frame) => frame,
         };
-        if let Some(sor_id) = sor {
+        if let Some(ord_id) = ord {
             self.attrs_loader
-                .validate_tree_budget(self.objects.store, sor_id, path)?;
+                .validate_tree_budget(self.objects.store, ord_id, path)?;
         }
         let mut stack = vec![root];
         loop {
@@ -750,7 +750,7 @@ impl TreeBuilder<'_, '_> {
                     let had = frame.parent_git.get(entry.name.as_slice());
                     if entry.kind == EntryKind::Directory {
                         let child_prefix = join(&child_path, b"");
-                        let child_parent = parent_dir(frame.parent_sor.get(&entry.name), had);
+                        let child_parent = parent_dir(frame.parent_ord.get(&entry.name), had);
                         let child_foreign = below(frame.foreign, &child_prefix);
                         next_child = Some((
                             entry.name.clone(),
@@ -762,7 +762,7 @@ impl TreeBuilder<'_, '_> {
                         ));
                         break;
                     }
-                    match self.leaf(&child_path, entry, frame.parent_sor.get(&entry.name), had)? {
+                    match self.leaf(&child_path, entry, frame.parent_ord.get(&entry.name), had)? {
                         LeafOutcome::Omit => {}
                         LeafOutcome::Ready(id) => {
                             frame.entries.push(DeferredEntry::Ready(GitTreeEntry {
@@ -826,7 +826,7 @@ impl TreeBuilder<'_, '_> {
                                     std::iter::once(name.len()),
                                 )?;
                                 let had = frame.parent_git.get(name);
-                                let child_parent = parent_dir(frame.parent_sor.get(name), had);
+                                let child_parent = parent_dir(frame.parent_ord.get(name), had);
                                 next_child = Some((
                                     name.to_vec(),
                                     child_path,
@@ -841,7 +841,7 @@ impl TreeBuilder<'_, '_> {
                     }
                 }
             }
-            if let Some((name, child_path, child_depth, child_sor, child_parent, child_foreign)) =
+            if let Some((name, child_path, child_depth, child_ord, child_parent, child_foreign)) =
                 next_child
             {
                 match self.enter_directory(
@@ -849,7 +849,7 @@ impl TreeBuilder<'_, '_> {
                     Some(name.clone()),
                     child_path,
                     child_depth,
-                    child_sor.as_ref(),
+                    child_ord.as_ref(),
                     child_parent,
                     child_foreign,
                 )? {
@@ -973,10 +973,10 @@ impl TreeBuilder<'_, '_> {
     fn reuse_parent_blob(
         &mut self,
         entry: &TreeEntry,
-        parent_sor: Option<&TreeEntry>,
+        parent_ord: Option<&TreeEntry>,
         parent: Option<&GitTreeEntry>,
     ) -> Result<Option<GitId>, CliError> {
-        let (Some(prev), Some(had)) = (parent_sor, parent) else {
+        let (Some(prev), Some(had)) = (parent_ord, parent) else {
             return Ok(None);
         };
         if (prev.kind, &prev.target) != (entry.kind, &entry.target) || had.mode != mode(entry.kind)
@@ -994,7 +994,7 @@ impl TreeBuilder<'_, '_> {
         &mut self,
         path: &[u8],
         entry: &TreeEntry,
-        parent_sor: Option<&TreeEntry>,
+        parent_ord: Option<&TreeEntry>,
         parent: Option<&GitTreeEntry>,
     ) -> BuildResult<LeafOutcome> {
         let store = self.objects.store;
@@ -1003,7 +1003,7 @@ impl TreeBuilder<'_, '_> {
                 let attrs = self.attrs.for_path(path)?;
                 if attrs.filter.is_none() {
                     if let (Some(prev), Some(had), Some(parent_attrs)) =
-                        (parent_sor, parent, self.parent_attrs)
+                        (parent_ord, parent, self.parent_attrs)
                     {
                         let attrs_match =
                             self.same_tree_attrs || parent_attrs.for_path(path)? == attrs;
@@ -1039,13 +1039,13 @@ impl TreeBuilder<'_, '_> {
                 }
             }
             EntryKind::Symlink => {
-                if let Some(id) = self.reuse_parent_blob(entry, parent_sor, parent)? {
+                if let Some(id) = self.reuse_parent_blob(entry, parent_ord, parent)? {
                     return Ok(LeafOutcome::Ready(id));
                 }
                 read_blob_source(store, &entry.target)?
             }
             EntryKind::Conflict => {
-                if let Some(id) = self.reuse_parent_blob(entry, parent_sor, parent)? {
+                if let Some(id) = self.reuse_parent_blob(entry, parent_ord, parent)? {
                     return Ok(LeafOutcome::Ready(id));
                 }
                 let raw = store.get(&entry.target).map_err(CliError::from)?;
@@ -1073,10 +1073,10 @@ impl TreeBuilder<'_, '_> {
     }
 }
 
-fn parent_dir(sor: Option<&TreeEntry>, git: Option<&GitTreeEntry>) -> Option<ParentDir> {
+fn parent_dir(ord: Option<&TreeEntry>, git: Option<&GitTreeEntry>) -> Option<ParentDir> {
     let git = git.filter(|entry| entry.mode & 0o170000 == mode(EntryKind::Directory))?;
     Some(ParentDir {
-        ord: sor
+        ord: ord
             .filter(|entry| entry.kind == EntryKind::Directory)
             .map(|entry| entry.target.clone()),
         git: git.id.clone(),

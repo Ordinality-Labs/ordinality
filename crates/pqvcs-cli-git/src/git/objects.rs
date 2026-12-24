@@ -606,7 +606,7 @@ mod tests {
         fn new() -> Self {
             let random = hex::encode(ChangeId::random().unwrap().0);
             let path =
-                pqvcs_cli_core::test_tmp::temp_root().join(format!("sor-git-objects-{random}"));
+                pqvcs_cli_core::test_tmp::temp_root().join(format!("ord-git-objects-{random}"));
             fs::create_dir(&path).unwrap();
             Self(path)
         }

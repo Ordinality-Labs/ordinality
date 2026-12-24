@@ -590,7 +590,7 @@ impl Conversion<'_> {
         prefix: Vec<u8>,
         depth: usize,
         parent_git: Option<&GitId>,
-        parent_sor: Option<&ObjectId>,
+        parent_ord: Option<&ObjectId>,
         ancestor_attr_changed: bool,
     ) -> Result<ConvertFrame, CliError> {
         let entries = self
@@ -614,7 +614,7 @@ impl Conversion<'_> {
                     .collect()
             })
             .unwrap_or_default();
-        let parent_sor_tree = parent_sor
+        let parent_ord_tree = parent_ord
             .map(|id| load::<Tree>(self.store, id))
             .transpose()?
             .unwrap_or_default();
@@ -626,7 +626,7 @@ impl Conversion<'_> {
             entries,
             entry_index: 0,
             parent_git_entries,
-            parent_sor_tree,
+            parent_ord_tree,
             converted: Vec::new(),
         })
     }
@@ -636,7 +636,7 @@ impl Conversion<'_> {
         tree_id: &GitId,
         prefix: &[u8],
         parent_git: Option<&GitId>,
-        parent_sor: Option<&ObjectId>,
+        parent_ord: Option<&ObjectId>,
         commit: &GitId,
     ) -> Result<ObjectId, CliError> {
         validate_git_tree_budget(
@@ -666,7 +666,7 @@ impl Conversion<'_> {
             prefix.to_vec(),
             initial_depth,
             parent_git,
-            parent_sor,
+            parent_ord,
             root_attr_changed,
         )?;
         let mut stack = vec![root];
@@ -686,10 +686,10 @@ impl Conversion<'_> {
                         continue;
                     }
                     let parent_entry = frame.parent_git_entries.get(&entry.name);
-                    let parent_sor_entry = frame.parent_sor_tree.get(&entry.name);
+                    let parent_ord_entry = frame.parent_ord_tree.get(&entry.name);
                     if parent_entry.is_some_and(|(mode, id)| *mode == entry.mode && *id == entry.id)
                     {
-                        if let Some(parent_sor_entry) = parent_sor_entry {
+                        if let Some(parent_ord_entry) = parent_ord_entry {
                             let can_reuse = match self.attr_reuse {
                                 #[cfg(test)]
                                 AttrReuse::Ignore => true,
@@ -721,7 +721,7 @@ impl Conversion<'_> {
                                 if entry.mode == 0o040000 {
                                     self.carry_foreign(&path, commit);
                                 }
-                                frame.converted.push(parent_sor_entry.clone());
+                                frame.converted.push(parent_ord_entry.clone());
                                 continue;
                             }
                         }
@@ -730,7 +730,7 @@ impl Conversion<'_> {
                         let child_parent_git = parent_entry
                             .filter(|(mode, _)| *mode == 0o040000)
                             .map(|(_, id)| id.clone());
-                        let child_parent_sor = parent_sor_entry
+                        let child_parent_ord = parent_ord_entry
                             .filter(|entry| entry.kind == EntryKind::Directory)
                             .map(|entry| entry.target.clone());
                         let child_attr_changed = match self.attr_reuse {
@@ -746,7 +746,7 @@ impl Conversion<'_> {
                             path,
                             frame.depth.saturating_add(1),
                             child_parent_git,
-                            child_parent_sor,
+                            child_parent_ord,
                             child_attr_changed,
                         ));
                         break;
@@ -761,7 +761,7 @@ impl Conversion<'_> {
                 path,
                 depth,
                 child_parent_git,
-                child_parent_sor,
+                child_parent_ord,
                 child_attr_changed,
             )) = next_child
             {
@@ -772,7 +772,7 @@ impl Conversion<'_> {
                     path,
                     depth,
                     child_parent_git.as_ref(),
-                    child_parent_sor.as_ref(),
+                    child_parent_ord.as_ref(),
                     child_attr_changed,
                 )?;
                 stack.push(child);
@@ -808,7 +808,7 @@ struct ConvertFrame {
     entries: Rc<[GitTreeEntry]>,
     entry_index: usize,
     parent_git_entries: HashMap<Vec<u8>, (u64, GitId)>,
-    parent_sor_tree: Tree,
+    parent_ord_tree: Tree,
     converted: Vec<TreeEntry>,
 }
 

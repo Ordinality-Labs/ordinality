@@ -831,7 +831,7 @@ mod tests {
             assert_err(&format!("{base}{path}"), *kind, at + off);
         }
         // Names that only resemble reserved ones are fine.
-        for ok in ["CONSOLE", "com10", ".github/x", "a.gitx", "nul_", "_.sor_"] {
+        for ok in ["CONSOLE", "com10", ".github/x", "a.gitx", "nul_", "_.ord_"] {
             assert!(parse_canonical(&format!("{base}{ok}")).is_ok(), "{ok}");
         }
         let long_seg = "a".repeat(256);

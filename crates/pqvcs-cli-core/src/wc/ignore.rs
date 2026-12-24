@@ -377,11 +377,11 @@ fn file_patterns(contents: &[u8]) -> impl Iterator<Item = Pattern> + '_ {
 /// precedence first, or `None` when `root` has no Colocated_Git.
 ///
 /// A Repository is colocated when `<root>/.git` is a directory and colocation
-/// wrote `<sor_dir>/git/config` (Requirement 4.4). Until it did, no Repository
+/// wrote `<ord_dir>/git/config` (Requirement 4.4). Until it did, no Repository
 /// is colocated and a Snapshot reads no Git file at all.
-pub fn git_excludes(root: &Path, sor_dir: &Path) -> Option<Vec<(ExcludeSource, PathBuf)>> {
+pub fn git_excludes(root: &Path, ord_dir: &Path) -> Option<Vec<(ExcludeSource, PathBuf)>> {
     if !crate::helpers::is_real_dir(&root.join(".git"))
-        || !crate::helpers::is_real_file(&sor_dir.join("git").join("config"))
+        || !crate::helpers::is_real_file(&ord_dir.join("git").join("config"))
     {
         return None;
     }
