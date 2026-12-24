@@ -67,12 +67,14 @@ mod topo;
 use template::LOG_AFTER_HELP;
 
 pub(crate) use format::format_stat_bar;
-use format::{
-    classify_node, collect_conflicts, empty_format_output, load_git_operations, normalize_op_type,
-    render_export_format, render_local_operation, resolve_render_options, CachedReadStore,
-    ExportInput, ObservedIdentity,
+pub(super) use format::{
+    classify_node, collect_conflicts, empty_format_output, render_export_format,
+    render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
 };
-pub(super) use format::{render_git_operation, GitOperationInfo};
+use format::{
+    load_git_operations, normalize_op_type, render_local_operation, CachedReadStore,
+    ObservedIdentity,
+};
 pub use format::{GraphStyleArg, LogFormat};
 
 use topo::{
@@ -186,7 +188,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
     }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let prefs = LayeredPreferences::load(Some(repo.dir()))?;
     let paths: Vec<Vec<Vec<u8>>> = args
         .paths
@@ -541,6 +543,11 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// The resolved terminal presentation settings for this listing.
     pub(crate) fn presentation(&self) -> Presentation {
         self.presentation
+    }
+
+    /// Reference timestamp in milliseconds since Unix epoch for relative times.
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.now_ms
     }
 
     fn get_git_object(&mut self, id: &ObjectId) -> Result<Vec<u8>, CliError> {
