@@ -42,7 +42,7 @@ fn set_mode(path: &Path, mode: u32) {
 #[cfg(not(unix))]
 fn set_mode(_path: &Path, _mode: u32) {}
 
-fn ord_with_private_key_dir(name: &str) -> OrdHarness {
+pub(crate) fn ord_with_private_key_dir(name: &str) -> OrdHarness {
     let ord = OrdHarness::new(name);
     set_mode(&ord.key_dir(), 0o700);
     ord
@@ -51,7 +51,7 @@ fn ord_with_private_key_dir(name: &str) -> OrdHarness {
 /// Builds a repository in `ord`'s working directory. Its init Operation is
 /// signed by the same Device_Key the CLI will load from `PQVCS_KEY_DIR`, as a
 /// real `ord init` leaves it.
-fn init_repository(ord: &OrdHarness) {
+pub(crate) fn init_repository(ord: &OrdHarness) {
     let keys = KeyStore::file(ord.key_dir());
     let (secret, _) = keys
         .load_or_create(
@@ -86,14 +86,14 @@ fn init_repository(ord: &OrdHarness) {
 }
 
 /// Every Operation as indexed.
-fn indexed_ops(work: &Path) -> Vec<IndexedOp> {
+pub(crate) fn indexed_ops(work: &Path) -> Vec<IndexedOp> {
     let repo = Repo::open(work, LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     idx.ops().to_vec()
 }
 
 /// Every Local_Operation_Record in the Operation_Log.
-fn operation_records(work: &Path) -> Vec<LocalOperationRecord> {
+pub(crate) fn operation_records(work: &Path) -> Vec<LocalOperationRecord> {
     // Polling must not recover a partially appended frame while the agent
     // holds the write lock. Read a stable snapshot without changing the log.
     let repo = Repo::open(work, LockMode::Read).unwrap();
@@ -330,7 +330,7 @@ fn mutation_oracle(work: &Path) -> String {
         .collect::<Vec<_>>()
         .join(",");
     [
-        format!("sor={}", tree_digest(&work.join(".ord"))),
+        format!("ord={}", tree_digest(&work.join(".ord"))),
         format!("ops={op_types}"),
         format!(
             "head={}",
@@ -526,6 +526,15 @@ fn proof_missing_warrant_child(work: &Path) {
         combined.contains("--warrant"),
         "error should direct caller to supply --warrant: {combined}"
     );
+    let active_run = std::env::var("ORD_AGENT_RUN").unwrap();
+    let expected_hint = format!(
+        "ord proof warrant --run {} --output <path>",
+        &active_run[..8]
+    );
+    assert!(
+        combined.contains(&expected_hint),
+        "error should include runnable warrant command `{expected_hint}`: {combined}"
+    );
     assert_eq!(fs::read_dir(&empty_key_dir).unwrap().count(), 0);
     assert!(!proof_out.exists());
     assert!(!work.join(".ord/proofs").exists());
@@ -590,10 +599,13 @@ fn proof_wrong_delegator_child(work: &Path) {
         !out.status.success(),
         "warrant signed by substitute delegator unexpectedly succeeded"
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stderr.contains("ERR_ACW_KEY_MISMATCH") || stderr.contains("delegatorKeyId"),
-        "expected key mismatch error, got: {stderr}"
+        stdout.contains("\"schema\":\"pqvcs/proof-refusal/v1\"")
+            && (stdout.contains("\"code\":\"ERR_ACW_KEY_MISMATCH\"")
+                || stdout.contains("delegatorKeyId")),
+        "expected key mismatch refusal JSON on stdout, got stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&out.stderr)
     );
     assert!(!work.join(".ord/proofs").exists());
     assert_eq!(mutation_oracle(work), before);
@@ -648,10 +660,13 @@ fn proof_tampered_signature_child(work: &Path) {
         !out.status.success(),
         "warrant with tampered signature unexpectedly succeeded"
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stderr.contains("ERR_ACW_SIGNATURE_INVALID") || stderr.contains("warrant.signature"),
-        "expected signature invalid error, got: {stderr}"
+        stdout.contains("\"schema\":\"pqvcs/proof-refusal/v1\"")
+            && (stdout.contains("\"code\":\"ERR_ACW_SIGNATURE_INVALID\"")
+                || stdout.contains("warrant.signature")),
+        "expected signature invalid refusal JSON on stdout, got stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&out.stderr)
     );
     assert!(!work.join(".ord/proofs").exists());
     assert_eq!(mutation_oracle(work), before);
@@ -1802,12 +1817,12 @@ fn proof_warrant_preserves_torn_tail_and_warns() {
 
 #[test]
 fn agent_launches_extensionless_shim_on_path() {
-    let sor = ord_with_private_key_dir("agent-shim");
-    init_repository(&sor);
+    let ord = ord_with_private_key_dir("agent-shim");
+    init_repository(&ord);
 
-    let bin_dir = sor.dir().join("shim-bin");
+    let bin_dir = ord.dir().join("shim-bin");
     fs::create_dir_all(&bin_dir).unwrap();
-    let args_file = sor.dir().join("shim-args.txt");
+    let args_file = ord.dir().join("shim-args.txt");
 
     #[cfg(windows)]
     {
@@ -1851,7 +1866,7 @@ fn agent_launches_extensionless_shim_on_path() {
     }
     let joined_path = std::env::join_paths(path_entries).unwrap();
 
-    let out = sor
+    let out = ord
         .command([
             "agent",
             "--name",
@@ -1879,13 +1894,13 @@ fn agent_launches_extensionless_shim_on_path() {
         "alpha|beta gamma"
     );
     assert_eq!(
-        fs::read_to_string(sor.work().join("shim-output.txt"))
+        fs::read_to_string(ord.work().join("shim-output.txt"))
             .unwrap()
             .trim(),
         "from-shim"
     );
 
-    let types: Vec<u64> = indexed_ops(&sor.work())
+    let types: Vec<u64> = indexed_ops(&ord.work())
         .iter()
         .map(|op| op.op_type)
         .collect();
@@ -1896,11 +1911,11 @@ fn agent_launches_extensionless_shim_on_path() {
 
 #[test]
 fn agent_missing_command_fails_without_recording_unlaunched_run() {
-    let sor = ord_with_private_key_dir("agent-missing-cmd");
-    init_repository(&sor);
+    let ord = ord_with_private_key_dir("agent-missing-cmd");
+    init_repository(&ord);
 
     let missing = "ord-no-such-command-9f8e7d";
-    let out = sor.run([
+    let out = ord.run([
         "agent",
         "--name",
         "missing-tester",
@@ -1914,11 +1929,11 @@ fn agent_missing_command_fails_without_recording_unlaunched_run() {
     assert!(stderr.contains(missing), "stderr: {stderr}");
     assert!(stderr.contains("command not found"), "stderr: {stderr}");
 
-    let ops = indexed_ops(&sor.work());
+    let ops = indexed_ops(&ord.work());
     assert_eq!(ops.len(), 1, "expected only INIT op, got: {ops:?}");
     assert_eq!(ops[0].op_type, op_type::INIT);
 
-    let runs_dir = sor.work().join(".ord/runs");
+    let runs_dir = ord.work().join(".ord/runs");
     let run_entries = fs::read_dir(&runs_dir)
         .map(|entries| entries.count())
         .unwrap_or(0);
