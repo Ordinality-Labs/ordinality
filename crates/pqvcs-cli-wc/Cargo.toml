@@ -21,7 +21,6 @@ fault-injection = []
 [dependencies]
 pqvcs-cli-core = { path = "../pqvcs-cli-core", default-features = false }
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
-getrandom.workspace = true
 hex.workspace = true
 
 [target.'cfg(unix)'.dependencies]
@@ -29,4 +28,3 @@ rustix = { workspace = true, features = ["fs", "process"] }
 
 [dev-dependencies]
 pqvcs-dev-feature-unify.workspace = true
-rand.workspace = true
