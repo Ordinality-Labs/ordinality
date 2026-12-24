@@ -727,18 +727,17 @@ fn mark_with_session(
     if let Some(operation) = session.ensure_ready(git.git_dir())? {
         return Ok(MarkOutcome::InProgress(operation));
     }
+    if mark.is_empty() && unmark.is_empty() {
+        return Ok(MarkOutcome::Applied);
+    }
     // Paths not in the index make `git update-index` fail; drop them first.
     // `ls-files` only reads the index and needs no lock.
-    let indexed: BTreeSet<Vec<u8>> = if mark.is_empty() && unmark.is_empty() {
-        BTreeSet::new()
-    } else {
-        let output = git.run(&[OsStr::new("ls-files"), OsStr::new("-z")], b"")?;
-        output
-            .split(|&b| b == 0)
-            .filter(|p| !p.is_empty())
-            .map(<[u8]>::to_vec)
-            .collect()
-    };
+    let output = git.run(&[OsStr::new("ls-files"), OsStr::new("-z")], b"")?;
+    let indexed: BTreeSet<Vec<u8>> = output
+        .split(|&b| b == 0)
+        .filter(|p| !p.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect();
     let mark: Vec<Vec<u8>> = mark
         .iter()
         .filter(|p| indexed.contains(p.as_slice()))
@@ -749,12 +748,12 @@ fn mark_with_session(
         .filter(|p| indexed.contains(p.as_slice()))
         .cloned()
         .collect();
-
-    let state_file = state_path(repo);
-    let remembered = read_marked(&state_file)?;
     if mark.is_empty() && unmark.is_empty() {
         return Ok(MarkOutcome::Applied);
     }
+
+    let state_file = state_path(repo);
+    let remembered = read_marked(&state_file)?;
     let mut before_update = remembered.clone();
     for path in &mark {
         before_update.insert(path.clone());
@@ -935,9 +934,26 @@ fn state_path(repo: &Repo) -> PathBuf {
     repo.dir().join("git").join(SKIP_WORKTREE_FILE)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static READ_MARKED_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_read_marked_count() {
+    READ_MARKED_CALLS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn read_marked_count() -> usize {
+    READ_MARKED_CALLS.with(std::cell::Cell::get)
+}
+
 /// Reads the remembered skip-worktree set; empty when the file is missing.
 /// NUL-separated paths have no invalid encoding, so any content parses.
 fn read_marked(path: &Path) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    #[cfg(test)]
+    READ_MARKED_CALLS.with(|count| count.set(count.get().saturating_add(1)));
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),

@@ -32,6 +32,7 @@ use super::mapping::Mapping;
 use super::objects::{loose_object_exists, CatFile, CatFileCheck};
 use super::refs::{self, GitState, HeadUpdate, RefError, RefUpdate};
 use super::MAX_EXPORT_MARKER_BYTES;
+use crate::bridge_context::BridgeContext;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
@@ -591,12 +592,18 @@ fn split_df_swap_deletions(updates: &[RefUpdate]) -> Option<(Vec<RefUpdate>, Vec
     Some((deletes, rest))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApplyRefsOutcome {
+    Atomic,
+    Split,
+}
+
 fn apply_refs_and_head(
     cfg: &GitConfig,
     git: &Git,
     updates: &[RefUpdate],
     head: Option<HeadUpdate>,
-) -> Result<(), ApplyRefsError> {
+) -> Result<ApplyRefsOutcome, ApplyRefsError> {
     fault::hit(fault::Point::BeforeRefsTransaction).map_err(ApplyRefsError::Cli)?;
     let split = split_df_swap_deletions(updates);
     let updates = if let Some((deletes, rest)) = &split {
@@ -610,17 +617,37 @@ fn apply_refs_and_head(
         && head.is_some()
         && refs::can_unify_transaction(git, updates, head.as_ref())
     {
-        refs::transaction(cfg, git, updates, head.as_ref(), "export")
-            .map_err(ApplyRefsError::Refs)?;
-        return Ok(());
+        let unified =
+            refs::transaction_reporting_atomic(cfg, git, updates, head.as_ref(), "export")
+                .map_err(ApplyRefsError::Refs)?;
+        return Ok(if split.is_none() && unified {
+            ApplyRefsOutcome::Atomic
+        } else {
+            ApplyRefsOutcome::Split
+        });
     }
-    refs::transaction(cfg, git, updates, None, "export").map_err(ApplyRefsError::Refs)?;
+    let refs_atomic = refs::transaction_reporting_atomic(cfg, git, updates, None, "export")
+        .map_err(ApplyRefsError::Refs)?;
     fault::hit(fault::Point::RefsWritten).map_err(ApplyRefsError::Cli)?;
-    if let Some(head) = head {
-        refs::transaction(cfg, git, &[], Some(&head), "export").map_err(ApplyRefsError::Head)?;
+    let head_requested = head.is_some();
+    let head_atomic = if let Some(head) = head {
+        let atomic = refs::transaction_reporting_atomic(cfg, git, &[], Some(&head), "export")
+            .map_err(ApplyRefsError::Head)?;
         fault::hit(fault::Point::HeadWritten).map_err(ApplyRefsError::Cli)?;
-    }
-    Ok(())
+        atomic
+    } else {
+        true
+    };
+    let single_step = !fault::split_refs_and_head()
+        && split.is_none()
+        && refs_atomic
+        && head_atomic
+        && (updates.is_empty() || !head_requested);
+    Ok(if single_step {
+        ApplyRefsOutcome::Atomic
+    } else {
+        ApplyRefsOutcome::Split
+    })
 }
 
 enum AttemptError {
@@ -900,6 +927,7 @@ fn perform_index_update(
     mapping: &Mapping,
     planned: &GitSyncRecord,
     marker: &mut Marker,
+    cached_marks: Option<&MarkPlan>,
 ) -> Result<bool, CliError> {
     const MAX_CHANGED_RETRIES: usize = 5;
 
@@ -1314,7 +1342,14 @@ fn perform_index_update(
     }
 
     {
-        let plan = mark_plan(repo)?;
+        let computed_plan;
+        let plan = match cached_marks {
+            Some(plan) => plan,
+            None => {
+                computed_plan = mark_plan(repo)?;
+                &computed_plan
+            }
+        };
         match index::mark_skip_worktree_in_session(
             &mut session,
             git,
@@ -1413,8 +1448,8 @@ fn detect_interference(
 
 mod state;
 use state::{
-    copy_state, first_sync_has_unreconciled_commit, logical_sync_state, marker_observed_state,
-    same_git_state, state_from_sync, sync_for_state,
+    copy_state, derive_post_export_state, first_sync_has_unreconciled_commit, logical_sync_state,
+    marker_observed_state, same_git_state, state_from_sync, sync_for_state,
 };
 
 fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
@@ -1560,30 +1595,72 @@ enum AttemptOutcome {
     Written(ExportSummary),
 }
 
+fn resolve_git_and_config(
+    repo: &Repo,
+    ctx: Option<&mut BridgeContext>,
+) -> Result<Option<(Git, GitConfig)>, CliError> {
+    let (cached_git, cached_cfg) = match ctx {
+        Some(ctx) => (ctx.take_git(), ctx.take_config()),
+        None => (None, None),
+    };
+    match (cached_git, cached_cfg) {
+        (Some(git), Some(cfg)) => {
+            super::colocate::validate_git_dir(git.git_dir())?;
+            super::colocate::validate_supported_layout(&cfg)?;
+            Ok(Some((git, cfg)))
+        }
+        (Some(git), None) => match config::read(&git, repo) {
+            Ok(cfg) => Ok(Some((git, cfg))),
+            Err(CliError::GitOwnershipRefused(message)) => {
+                print_git_ownership_refused(&message);
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        },
+        (None, Some(cfg)) => {
+            let git = match Git::find(repo.root()) {
+                Ok(git) => git,
+                Err(unavailable) => {
+                    print_git_unavailable(unavailable.0);
+                    return Ok(None);
+                }
+            };
+            super::colocate::validate_git_dir(git.git_dir())?;
+            super::colocate::validate_supported_layout(&cfg)?;
+            Ok(Some((git, cfg)))
+        }
+        (None, None) => match config::find_and_read(repo) {
+            Ok(FoundGitConfig::Ready(git, cfg)) => Ok(Some((git, *cfg))),
+            Ok(FoundGitConfig::Unavailable(unavailable)) => {
+                print_git_unavailable(unavailable.0);
+                Ok(None)
+            }
+            Err(CliError::GitOwnershipRefused(message)) => {
+                print_git_ownership_refused(&message);
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        },
+    }
+}
+
 /// Runs export steps 3 to 6 for a planned export.
+#[allow(clippy::too_many_arguments)]
 fn export_once(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
     mapping: &Mapping,
     expected: Option<&GitState>,
-    observed: Option<GitState>,
+    mut ctx: Option<&mut BridgeContext>,
     carried_deletions: &BTreeSet<Vec<u8>>,
 ) -> Result<AttemptOutcome, AttemptError> {
     super::colocate::validate_dot_git(repo.root())?;
-    let (git, cfg) = match config::find_and_read(repo) {
-        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
-        Ok(FoundGitConfig::Unavailable(unavailable)) => {
-            print_git_unavailable(unavailable.0);
-            return Ok(AttemptOutcome::Unavailable);
-        }
-        Err(CliError::GitOwnershipRefused(message)) => {
-            print_git_ownership_refused(&message);
-            return Ok(AttemptOutcome::Unavailable);
-        }
-        Err(error) => return Err(error.into()),
+    let Some((git, cfg)) = resolve_git_and_config(repo, ctx.as_deref_mut())? else {
+        return Ok(AttemptOutcome::Unavailable);
     };
     let interrupted_export = marker_exists(repo);
+    let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
     let initial_state = if interrupted_export { None } else { observed };
     let report =
         super::export::export_with_config(repo, idx, signer, mapping, &git, &cfg, initial_state)?;
@@ -1605,6 +1682,10 @@ fn export_once(
             None => first_sync_has_unreconciled_commit(&report.observed),
         };
     if stale_observation {
+        if let Some(ctx) = ctx {
+            ctx.set_git(git);
+            ctx.set_config(cfg);
+        }
         return Err(AttemptError::MovedInRefs {
             deletions: deletion_names(&updates),
         });
@@ -1635,7 +1716,12 @@ fn export_once(
         None => None,
     };
 
-    let marks_changed = mark_plan(repo)?.changed;
+    let marks = mark_plan_with_cache(
+        repo,
+        ctx.as_deref().and_then(BridgeContext::wc_state),
+        ctx.as_deref().and_then(BridgeContext::bridge_marked),
+    )?;
+    let marks_changed = marks.changed;
     let first_sync = mapping.sync_point().is_none();
     let old_marker = if interrupted_export {
         Some(parse_marker(repo, cfg.object_format)?)
@@ -1674,6 +1760,10 @@ fn export_once(
             warnings: report.warnings,
             ..ExportSummary::default()
         };
+        if let Some(ctx) = ctx {
+            ctx.set_git(git);
+            ctx.set_config(cfg);
+        }
         return Ok(AttemptOutcome::NoWrite {
             state: report.observed,
             reconciled,
@@ -1735,14 +1825,21 @@ fn export_once(
         new,
         old: report.observed.head.clone(),
     });
-    if let Err(error) = apply_refs_and_head(&cfg, &git, &updates, head_update) {
-        if matches!(error, ApplyRefsError::Refs(RefError::Moved)) {
-            return Err(AttemptError::MovedInRefs {
-                deletions: deletion_names(&updates),
-            });
+    let apply_outcome = match apply_refs_and_head(&cfg, &git, &updates, head_update) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            if let Some(ctx) = ctx {
+                ctx.set_git(git);
+                ctx.set_config(cfg);
+            }
+            if matches!(error, ApplyRefsError::Refs(RefError::Moved)) {
+                return Err(AttemptError::MovedInRefs {
+                    deletions: deletion_names(&updates),
+                });
+            }
+            return Err(AttemptError::Cli(error.into_cli()));
         }
-        return Err(AttemptError::Cli(error.into_cli()));
-    }
+    };
 
     let pending = perform_index_update(
         repo,
@@ -1754,8 +1851,21 @@ fn export_once(
         mapping,
         &planned,
         &mut marker,
+        Some(&marks),
     )?;
-    let actual_state = refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?;
+    let actual_state =
+        if apply_outcome == ApplyRefsOutcome::Atomic && !pending && !interrupted_export {
+            let derived = derive_post_export_state(&report.observed, &updates, &planned.head);
+            let (current_head, current_commit) =
+                refs::read_head_and_commit(git.git_dir(), &cfg, &git)?;
+            if current_head == planned.head && current_commit.as_ref() == derived.head_commit() {
+                derived
+            } else {
+                refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?
+            }
+        } else {
+            refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?
+        };
     let interference = planned_interference(&planned, &actual_state);
     let exported = record_export_operation(
         repo,
@@ -1781,6 +1891,10 @@ fn export_once(
     } else {
         remove_marker(repo)?;
     }
+    if let Some(ctx) = ctx {
+        ctx.set_git(git);
+        ctx.set_config(cfg);
+    }
     Ok(AttemptOutcome::Written(summary))
 }
 
@@ -1794,7 +1908,7 @@ pub fn export(
     signer: &(impl SignerProvider + ?Sized),
     mapping: &Mapping,
 ) -> Result<ExportSummary, CliError> {
-    export_with_observed(repo, idx, signer, mapping, None)
+    export_with_context(repo, idx, signer, mapping, None)
 }
 
 /// Export bookmarks and HEAD to Git, reusing an already-observed `GitState` if provided.
@@ -1804,6 +1918,23 @@ pub fn export_with_observed(
     signer: &(impl SignerProvider + ?Sized),
     mapping: &Mapping,
     observed: Option<GitState>,
+) -> Result<ExportSummary, CliError> {
+    let mut ctx = BridgeContext::default();
+    if let Some(state) = observed {
+        ctx.set_git_state(state);
+    }
+    export_with_context(repo, idx, signer, mapping, Some(&mut ctx))
+}
+
+/// Export bookmarks and HEAD to Git, reusing cached [`BridgeContext`] state
+/// (`Git`, `GitConfig`, `GitState`, `WcState`, and `bridge_marked`) when
+/// available.
+pub fn export_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    mapping: &Mapping,
+    mut ctx: Option<&mut BridgeContext>,
 ) -> Result<ExportSummary, CliError> {
     if idx.take_git_recovery_interference() {
         return Ok(ExportSummary::default());
@@ -1815,13 +1946,18 @@ pub fn export_with_observed(
         signer,
         mapping,
         expected.as_ref(),
-        observed,
+        ctx.as_deref_mut(),
         &BTreeSet::new(),
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
             let format = mapping
                 .sync_point()
                 .map(|sync| sync.format)
+                .or_else(|| {
+                    ctx.as_deref()
+                        .and_then(BridgeContext::config)
+                        .map(|c| c.object_format)
+                })
                 .or_else(|| {
                     super::colocate::read_config(repo)
                         .ok()
@@ -1890,6 +2026,10 @@ fn reimport_and_export(
         expected = Some(observed);
         reimported.extend(import_summary);
     }
+    let mut retry_ctx = BridgeContext::default();
+    if let Some(observed) = observed_for_retry {
+        retry_ctx.set_git_state(observed);
+    }
     let mapping = super::mapping::load(repo, idx)?;
     match export_once(
         repo,
@@ -1897,7 +2037,7 @@ fn reimport_and_export(
         signer,
         &mapping,
         expected.as_ref(),
-        observed_for_retry,
+        Some(&mut retry_ctx),
         &carried_deletions,
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
@@ -2329,6 +2469,7 @@ fn resume_export_with_policy(
         &_mapping,
         &planned,
         &mut marker,
+        None,
     )?;
 
     if !recorded {

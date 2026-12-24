@@ -136,7 +136,7 @@ pub(crate) fn apply_undo_operation(
 
     // Every writing command starts with `prepare`; `ord undo` uses recovery
     // preparation so an unexportable pending Git export cannot block recovery.
-    let (report, _) = match kind {
+    let (report, mut bridge) = match kind {
         UndoTargetKind::LatestUndo | UndoTargetKind::OpPrefix(_) => {
             prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?
         }
@@ -183,7 +183,10 @@ pub(crate) fn apply_undo_operation(
         Some(&target.op_id),
     )?;
     checkout::checkout(&repo, &mut idx, &signer, &from, &to)
-        .and_then(|_| super::finish(&repo, &mut idx, &signer))
+        .and_then(|_| {
+            bridge.invalidate_wc_state();
+            super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+        })
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),

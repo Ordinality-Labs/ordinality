@@ -332,7 +332,8 @@ fn commit_wizard_resolution(
     let mut idx = crate::commands::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
-    crate::commands::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+    let mut bridge =
+        crate::commands::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
 
     let pre_wc = load_working_copy(&repo, &idx)?;
     verify_expected_conflict(&pre_wc.flat, path, expected_conflict_id)?;
@@ -345,8 +346,13 @@ fn commit_wizard_resolution(
     }
 
     let all_conflict_paths: Vec<Vec<u8>> = conflict_entries(&pre_wc.flat).into_keys().collect();
-    let report =
-        scan::snapshot_preserving_conflicts(&repo, &mut idx, &signer, &all_conflict_paths)?;
+    let report = scan::snapshot_preserving_conflicts_with_context(
+        &repo,
+        &mut idx,
+        &signer,
+        &all_conflict_paths,
+        &mut bridge,
+    )?;
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
@@ -365,7 +371,10 @@ fn commit_wizard_resolution(
                 }
                 ResolutionMode::MarkResolved { allow_markers } => {
                     let conflict = load_conflict(&repo, &conflict_target)?;
-                    let wc_state = WcState::load(&repo)?;
+                    let wc_state = match bridge.wc_state() {
+                        Some(state) => state.clone(),
+                        None => WcState::load(&repo)?,
+                    };
                     apply_disk_state(
                         &repo,
                         batch,
@@ -423,12 +432,13 @@ fn commit_wizard_resolution(
             op: id_prefix(&op),
             source: Box::new(source),
         })?;
-    crate::commands::finish(&repo, &mut idx, &signer).map_err(|source| {
-        CliError::RecordedThenFailed {
+    bridge.invalidate_wc_state();
+    crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(
+        |source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
-        }
-    })?;
+        },
+    )?;
     Ok((how, checkout_report))
 }
 

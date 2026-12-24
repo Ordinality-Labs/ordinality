@@ -365,3 +365,77 @@ fn bridge_context_invalidates_stale_mapping_and_after_export() {
     assert!(ctx.git_state().is_none());
     assert!(ctx.bridge_marked().is_none());
 }
+
+#[test]
+fn colocated_prepare_and_finish_with_context_reuses_wc_state_on_export() {
+    use pqvcs_kernel::history::ChangeId;
+
+    use crate::ops::record;
+    use crate::ops::test_support::{fixture, init, revision, view};
+
+    let mut f = fixture();
+    let _wc = init(&mut f);
+    let root = f.repo.root().to_path_buf();
+    let key_dir = crate::ops::test_support::TestDir::new();
+    let key_store = KeyStore::file(key_dir.0.clone());
+
+    let home = crate::ops::test_support::TestDir::new();
+    let run_git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&root)
+            .env("HOME", &home.0)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", home.0.join("gitconfig"))
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    run_git(&["init", "-q", "-b", "main"]);
+    fs::create_dir_all(f.repo.dir().join("git")).unwrap();
+    fs::write(
+        f.repo.dir().join("git").join("config"),
+        b"format = 1\nobject_format = sha1\n",
+    )
+    .unwrap();
+
+    // First sync to establish steady state.
+    let (_, mut first_bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+    finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut first_bridge)).unwrap();
+
+    // Create a new saved revision and verify prepare + finish_with_context
+    // exports cleanly while decoding wc-state only once.
+    crate::wc::state::reset_load_count();
+    let (_, mut bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+    let current_view_id = f.idx.current_view().unwrap().clone();
+    let current_view: View = load_object(&f.repo, &current_view_id).unwrap();
+    let saved = revision(&f.repo, ChangeId([9; 16]), None, b"saved commit");
+    let next_wc = revision(&f.repo, ChangeId([10; 16]), Some(&saved), b"");
+    let next_view = view(&next_wc, Some(&saved));
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SAVE,
+        &next_view,
+        &[saved, next_wc],
+        None,
+    )
+    .unwrap();
+    assert_ne!(current_view.working_copy, next_view.working_copy);
+
+    finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut bridge)).unwrap();
+    assert_eq!(
+        crate::wc::state::load_count(),
+        1,
+        "colocated prepare + save + finish_with_context must decode wc-state once"
+    );
+    assert!(
+        bridge.git().is_some() && bridge.config().is_some(),
+        "BridgeContext should retain Git and GitConfig after export"
+    );
+}

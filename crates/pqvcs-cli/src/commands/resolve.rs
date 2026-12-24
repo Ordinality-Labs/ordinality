@@ -585,7 +585,7 @@ fn apply_resolution(
 
     // Run recovery, dead-run cleanup, and Git import before inspecting
     // conflicts, without snapshotting targeted conflict paths yet.
-    super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
 
     let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
     if !pre_target.is_wc && matches!(mode, ResolutionMode::MarkResolved { .. }) {
@@ -647,7 +647,13 @@ fn apply_resolution(
     } else {
         &[]
     };
-    let report = scan::snapshot_preserving_conflicts(&repo, &mut idx, &signer, preserve_paths)?;
+    let report = scan::snapshot_preserving_conflicts_with_context(
+        &repo,
+        &mut idx,
+        &signer,
+        preserve_paths,
+        &mut bridge,
+    )?;
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
@@ -659,7 +665,10 @@ fn apply_resolution(
         };
         let conflicts = conflict_entries(&target.flat);
         let wc_state = match mode {
-            ResolutionMode::MarkResolved { .. } => WcState::load(&repo)?,
+            ResolutionMode::MarkResolved { .. } => match bridge.wc_state() {
+                Some(state) => state.clone(),
+                None => WcState::load(&repo)?,
+            },
             ResolutionMode::Take(_) => WcState::default(),
         };
 
@@ -737,26 +746,26 @@ fn apply_resolution(
     })()
     .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
     let checkout_report = if needs_checkout {
-        Some(
-            checkout::checkout(
-                &repo,
-                &mut idx,
-                &signer,
-                &rewrite.old_wc_tree,
-                &rewrite.new_wc_tree,
-            )
-            .map_err(|source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            })?,
+        let report = checkout::checkout(
+            &repo,
+            &mut idx,
+            &signer,
+            &rewrite.old_wc_tree,
+            &rewrite.new_wc_tree,
         )
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        })?;
+        bridge.invalidate_wc_state();
+        Some(report)
     } else {
         None
     };
 
     let text = render_resolved(&resolved_details, checkout_report.as_ref());
     write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
@@ -845,7 +854,7 @@ fn apply_tool_workflow(
             paths_for_repo(&repo, ctx.work_dir(), raw_paths)?
         };
 
-        super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+        let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
 
         let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
         let pre_conflicts = conflict_entries(&pre_target.flat);
@@ -884,7 +893,13 @@ fn apply_tool_workflow(
         } else {
             &[]
         };
-        let report = scan::snapshot_preserving_conflicts(&repo, &mut idx, &signer, preserve_paths)?;
+        let report = scan::snapshot_preserving_conflicts_with_context(
+            &repo,
+            &mut idx,
+            &signer,
+            preserve_paths,
+            &mut bridge,
+        )?;
         print_snapshot_warnings(&report);
         let target_rev = if pre_target.is_wc {
             load_target_revision(&repo, &idx, None)?.rev_id
@@ -1052,7 +1067,7 @@ fn commit_tool_resolution(
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
-    super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
+    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
 
     let target = if is_wc {
         load_target_revision(&repo, &idx, None)?
@@ -1130,25 +1145,27 @@ fn commit_tool_resolution(
         None,
     )?;
     let checkout_report = if needs_checkout {
-        Some(
-            checkout::checkout(
-                &repo,
-                &mut idx,
-                &signer,
-                &rewrite.old_wc_tree,
-                &rewrite.new_wc_tree,
-            )
-            .map_err(|source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            })?,
+        let report = checkout::checkout(
+            &repo,
+            &mut idx,
+            &signer,
+            &rewrite.old_wc_tree,
+            &rewrite.new_wc_tree,
         )
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        })?;
+        bridge.invalidate_wc_state();
+        Some(report)
     } else {
         None
     };
-    super::finish(&repo, &mut idx, &signer).map_err(|source| CliError::RecordedThenFailed {
-        op: id_prefix(&op),
-        source: Box::new(source),
+    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(|source| {
+        CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        }
     })?;
     Ok((rewrite.resolved_id, checkout_report))
 }

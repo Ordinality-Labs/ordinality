@@ -93,9 +93,26 @@ pub enum FoundGitConfig {
     Unavailable(Unavailable),
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static FIND_AND_READ_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_find_and_read_count() {
+    FIND_AND_READ_CALLS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn find_and_read_count() -> usize {
+    FIND_AND_READ_CALLS.with(std::cell::Cell::get)
+}
+
 /// Finds a supported Git binary and reads the repository's effective Git
 /// configuration while validating `config-cache` at most once.
 pub fn find_and_read(repo: &Repo) -> Result<FoundGitConfig, CliError> {
+    #[cfg(test)]
+    FIND_AND_READ_CALLS.with(|count| count.set(count.get().saturating_add(1)));
     find_and_read_inner(repo, true)
 }
 

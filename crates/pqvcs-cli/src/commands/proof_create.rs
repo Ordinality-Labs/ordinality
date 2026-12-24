@@ -698,8 +698,10 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         .unwrap_or(0);
 
     let post_record = (|| -> Result<String, CliError> {
+        let mut bridge = super::BridgeContext::default();
         captured.scan.state.save(&repo)?;
-        super::finish(&repo, &mut idx, &signer)?;
+        bridge.set_wc_state(captured.scan.state);
+        super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
 
         let integrated_tree = scan_change.tree.digest().to_vec();
         let unsigned_integration = integration_record(IntegrationRecordFields {

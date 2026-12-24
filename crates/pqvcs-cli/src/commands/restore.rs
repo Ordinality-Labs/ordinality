@@ -74,7 +74,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
     }
-    let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
 
     let view_id = idx
@@ -126,9 +126,10 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
             })
         }
     };
+    bridge.invalidate_wc_state();
     let text = render_restore(&plan.resolved_paths, &report);
     write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),

@@ -75,6 +75,31 @@ pub fn snapshot_preserving_conflicts(
     Ok(report)
 }
 
+/// Same as [`snapshot_preserving_conflicts`], reusing cached Git config/state
+/// from `ctx` and storing the updated [`WcState`](pqvcs_cli_core::wc::state::WcState)
+/// back into `ctx`.
+pub(crate) fn snapshot_preserving_conflicts_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    preserve_conflicts: &[Vec<u8>],
+    ctx: &mut BridgeContext,
+) -> Result<SnapshotReport, CliError> {
+    let cached_wc_state = ctx.take_wc_state();
+    let rules = git_wc_rules(repo, Some(ctx))?;
+    let (report, state) = snapshot_with_rules(
+        repo,
+        idx,
+        signer,
+        &[],
+        preserve_conflicts,
+        rules,
+        cached_wc_state,
+    )?;
+    ctx.set_wc_state(state);
+    Ok(report)
+}
+
 /// Steps 1 to 6 of [`snapshot_with`] without recording an Operation or
 /// saving WC_State, for callers that record another Operation type with
 /// the new Revision (a run closed Operation, Requirement 13.10).

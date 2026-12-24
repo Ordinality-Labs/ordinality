@@ -463,8 +463,7 @@ pub(crate) fn finish_with_context(
         None => mapping::load(repo, idx)?,
     };
     if export_needed(repo, idx, &mapping, ctx.as_deref())? {
-        let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
-        crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
+        crate::git::sync::export_with_context(repo, idx, signer, &mapping, ctx.as_deref_mut())?;
         if let Some(ctx) = ctx {
             ctx.invalidate_after_export();
         }
@@ -485,7 +484,7 @@ pub fn finish_sync(
     finish_sync_with_context(repo, idx, signer, None)
 }
 
-/// Same as [`finish_sync`], reusing a cached [`Mapping`] from `ctx` when valid.
+/// Same as [`finish_sync`], reusing cached [`BridgeContext`] state when valid.
 pub(crate) fn finish_sync_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -500,8 +499,8 @@ pub(crate) fn finish_sync_with_context(
         Some(mapping) => mapping,
         None => mapping::load(repo, idx)?,
     };
-    let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
-    let summary = crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
+    let summary =
+        crate::git::sync::export_with_context(repo, idx, signer, &mapping, ctx.as_deref_mut())?;
     if let Some(ctx) = ctx {
         ctx.invalidate_after_export();
     }

@@ -236,10 +236,17 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
         ));
     }
 
+    let mut bridge = crate::commands::BridgeContext::default();
     let mut closed: Vec<ClosedRunRecord> = Vec::with_capacity(targets.len());
     for target in targets {
         if args.snapshot {
-            let scan = wc::scan::scan_revision(&repo, &idx, &[])?;
+            let scan = wc::scan::scan_revision_with_store_and_context(
+                &repo,
+                &idx,
+                &[],
+                repo.store(),
+                Some(&mut bridge),
+            )?;
             for warning in &scan.report.warnings {
                 eprintln!("ord: warning: {warning}");
             }
@@ -257,6 +264,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
                 Some(&target.start),
             )?;
             scan.state.save(&repo)?;
+            bridge.set_wc_state(scan.state);
             closed.push(ClosedRunRecord {
                 run_id: target.run_id,
                 op_id,
@@ -282,12 +290,12 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
     }
 
     if let Some(last) = closed.last() {
-        crate::commands::finish(&repo, &mut idx, &device).map_err(|source| {
-            CliError::RecordedThenFailed {
+        crate::commands::finish_with_context(&repo, &mut idx, &device, Some(&mut bridge)).map_err(
+            |source| CliError::RecordedThenFailed {
                 op: crate::commands::save::id_prefix(&last.op_id),
                 source: Box::new(source),
-            }
-        })?;
+            },
+        )?;
     }
 
     if args.json {

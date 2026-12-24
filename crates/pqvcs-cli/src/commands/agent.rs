@@ -423,9 +423,10 @@ fn import_git_before_end_snapshot(
     repo: &Repo,
     idx: &mut OpIndex,
     agent: &Signer,
+    bridge: &mut super::BridgeContext,
 ) -> Result<(), CliError> {
     if super::has_colocated_git(repo) {
-        crate::git::import::import(repo, idx, agent)?;
+        crate::git::sync::import_before_snapshot_with_context(repo, idx, agent, bridge)?;
     }
     Ok(())
 }
@@ -440,17 +441,25 @@ fn import_git_before_end_snapshot(
 /// valid view so the run is not left dead, and the [`CliError::AgentScopeViolation`]
 /// error (with its `ord restore <path>` hint) is returned.
 fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
-    let scope_violation = match import_git_before_end_snapshot(repo, idx, agent) {
+    let mut bridge = super::BridgeContext::default();
+    let scope_violation = match import_git_before_end_snapshot(repo, idx, agent, &mut bridge) {
         Ok(()) => {
-            let scan = wc::scan::scan_revision(repo, idx, &[])?;
+            let scan = wc::scan::scan_revision_with_store_and_context(
+                repo,
+                idx,
+                &[],
+                repo.store(),
+                Some(&mut bridge),
+            )?;
             let scope_check = if let Some((ref new_view, _)) = scan.changed {
                 enforce_view_diff_scope(repo, idx, agent, new_view)
             } else {
                 Ok(())
             };
             match scope_check {
-                Ok(()) => match wc::scan::record_scan(repo, idx, agent, scan) {
-                    Ok(report) => {
+                Ok(()) => match wc::scan::record_scan_returning_state(repo, idx, agent, scan) {
+                    Ok((report, state)) => {
+                        bridge.set_wc_state(state);
                         for warning in &report.warnings {
                             eprintln!("ord: warning: {warning}");
                         }
@@ -481,7 +490,8 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
     match record(repo, idx, agent, op_type::RUN_END, &view, &[], None) {
         Ok(op) => {
             if let Some(scope_err) = scope_violation {
-                if let Err(source) = super::finish(repo, idx, agent) {
+                if let Err(source) = super::finish_with_context(repo, idx, agent, Some(&mut bridge))
+                {
                     eprintln!(
                         "ord: warning: recorded run end {}; post-command sync failed: {source}",
                         super::save::id_prefix(&op)
@@ -489,9 +499,11 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
                 }
                 Err(scope_err)
             } else {
-                super::finish(repo, idx, agent).map_err(|source| CliError::RecordedThenFailed {
-                    op: super::save::id_prefix(&op),
-                    source: Box::new(source),
+                super::finish_with_context(repo, idx, agent, Some(&mut bridge)).map_err(|source| {
+                    CliError::RecordedThenFailed {
+                        op: super::save::id_prefix(&op),
+                        source: Box::new(source),
+                    }
                 })
             }
         }

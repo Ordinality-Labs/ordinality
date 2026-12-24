@@ -3,8 +3,40 @@ use std::collections::BTreeMap;
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
 
 use super::{Interference, Marker};
-use crate::git::refs::GitState;
+use crate::git::refs::{GitState, RefUpdate};
 use pqvcs_cli_core::error::CliError;
+
+pub(super) fn derive_post_export_state(
+    observed: &GitState,
+    updates: &[RefUpdate],
+    planned_head: &HeadState,
+) -> GitState {
+    let mut refs = observed.refs.clone();
+    let mut raw_tag_oids = observed.raw_tag_oids.clone();
+    for update in updates {
+        raw_tag_oids.remove(&update.name);
+        match &update.new {
+            Some(new) => {
+                refs.insert(update.name.clone(), new.clone());
+            }
+            None => {
+                refs.remove(&update.name);
+            }
+        }
+    }
+    let head_commit = match planned_head {
+        HeadState::Attached(name) if !refs.contains_key(name) && *planned_head == observed.head => {
+            observed.head_commit.clone()
+        }
+        _ => None,
+    };
+    GitState {
+        head: planned_head.clone(),
+        head_commit,
+        refs,
+        raw_tag_oids,
+    }
+}
 
 pub(super) fn copy_state(state: &GitState) -> GitState {
     GitState {
