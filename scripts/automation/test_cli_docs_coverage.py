@@ -55,6 +55,7 @@ class CliDocsCoverageTests(unittest.TestCase):
         self.assertEqual(errors, [], f"unexpected coverage errors: {errors}")
         self.assertEqual(len(cli_commands), 44)
         self.assertIn("tag", cli_commands)
+        self.assertIn("workspace", cli_commands)
         for cmd in cli_commands:
             self.assertIn(cmd, documented)
 
