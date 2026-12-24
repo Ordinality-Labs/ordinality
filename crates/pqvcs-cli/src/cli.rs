@@ -389,6 +389,8 @@ fn command_name(command: &Command) -> &'static str {
             GitCommand::Fetch(_) => "git fetch",
             GitCommand::Push(_) => "git push",
             GitCommand::Mapping(_) => "git mapping",
+            GitCommand::Lfs(_) => "git lfs",
+            GitCommand::Submodule(_) => "git submodule",
         },
         Command::File(command) => match command {
             FileCommand::Annotate(_) => "file annotate",
@@ -605,6 +607,7 @@ pub fn run_binary() -> ExitCode {
             ) {
                 err.exit();
             }
+            let targets_proof_verify = dispatch::targets_proof_verify(&expanded_args);
             if expanded_has_json {
                 let message = err.render().to_string();
                 let usage_err = CliError::Usage(message.trim().to_owned());
@@ -612,8 +615,16 @@ pub fn run_binary() -> ExitCode {
                     "{}",
                     crate::json::error(infer_command_name(&expanded_args), &usage_err).trim_end()
                 );
-                let code = u8::try_from(err.exit_code()).unwrap_or(2);
+                let code = if targets_proof_verify {
+                    64
+                } else {
+                    u8::try_from(err.exit_code()).unwrap_or(2)
+                };
                 return ExitCode::from(code);
+            }
+            if targets_proof_verify {
+                let _ = err.print();
+                return ExitCode::from(64);
             }
             err.exit();
         }
