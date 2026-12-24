@@ -49,9 +49,8 @@ use pqvcs_keystore::KeyStore;
 
 use super::agent::uncovered_paths;
 use super::log::print as print_stdout;
-pub use super::verify_output::{
-    render, render_styled, summary_json, tail_warning, ObjectKindCounts,
-};
+use super::verify_output::render_styled;
+pub use super::verify_output::{render, summary_json, tail_warning, ObjectKindCounts};
 use super::verify_repair::RepairDiagnosis;
 use super::RunContext;
 use crate::display::escape;

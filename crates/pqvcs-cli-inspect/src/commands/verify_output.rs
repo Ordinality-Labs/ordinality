@@ -166,7 +166,7 @@ pub fn render(summary: &Summary) -> String {
 }
 
 /// The success output with optional semantic ANSI styling.
-pub fn render_styled(summary: &Summary, style: Style) -> String {
+pub(crate) fn render_styled(summary: &Summary, style: Style) -> String {
     let mut out = format!(
         "{} {} operations by {} signers; {} objects\n",
         style.ok("verified"),

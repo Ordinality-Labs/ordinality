@@ -10,7 +10,6 @@ use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 pub(crate) use pqvcs_cli_engine::commands::restore_paths::{
     apply_restore_paths, resolve_restore_path, resolve_restore_paths, RestoreResolver,
@@ -23,7 +22,6 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json;
-use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -65,14 +63,15 @@ struct RestorePlan {
 
 /// Takes paths from another revision and checks them out.
 pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
     if args.dry_run {
         return restore_dry_run(args, ctx);
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     if let Some(from_expr) = args.from.as_deref() {
         if let Some(view_id) = idx.current_view() {

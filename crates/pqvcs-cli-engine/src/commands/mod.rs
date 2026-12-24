@@ -116,26 +116,6 @@ pub fn prepare_before_snapshot(
     .map(|(_, ctx)| ctx)
 }
 
-/// Same as [`prepare_before_snapshot`], using an explicit dead-run cleanup callback.
-pub fn prepare_before_snapshot_with_closer(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    key_store: &KeyStore,
-    closer: DeadRunCloser,
-) -> Result<BridgeContext, CliError> {
-    prepare_before_snapshot_with_policy(
-        repo,
-        idx,
-        signer,
-        key_store,
-        ExportResumePolicy::Strict,
-        GitUnavailablePolicy::WarnAndContinue,
-        |r, i, k, s| closer(r, i, k, &DynSignerAdapter(s)),
-    )
-    .map(|(_, ctx)| ctx)
-}
-
 fn prepare_before_snapshot_with_policy<S, F>(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -223,6 +203,21 @@ pub fn prepare(
 ) -> Result<(SnapshotReport, BridgeContext), CliError> {
     let mut ctx = prepare_before_snapshot(repo, idx, signer, key_store)?;
     let report = wc::scan::snapshot_with_context(repo, idx, signer, include, &mut ctx)?;
+    Ok((report, ctx))
+}
+
+/// Same pre-command preparation as [`prepare`], tailored for `ord status`:
+/// skips the snapshot's `portability_warnings` pass because `collect_status`
+/// computes full-repository portability warnings once over the working-copy
+/// tree.
+pub fn prepare_for_status(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    key_store: &KeyStore,
+) -> Result<(SnapshotReport, BridgeContext), CliError> {
+    let mut ctx = prepare_before_snapshot(repo, idx, signer, key_store)?;
+    let report = wc::scan::snapshot_with_context_options(repo, idx, signer, &[], &mut ctx, false)?;
     Ok((report, ctx))
 }
 
