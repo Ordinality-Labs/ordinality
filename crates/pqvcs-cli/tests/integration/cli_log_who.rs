@@ -1137,6 +1137,7 @@ fn log_and_who_reject_conflicting_or_missing_arguments() {
         &["log", "--ops", "--graph-style", "unicode"],
         &["log", "--ops", "--format", "dot"],
         &["log", "--ops", "--format", "mermaid"],
+        &["log", "--ops", "--format", "html"],
         &["log", "--ops", "--grep", "fix"],
         &["log", "--ops", "--stat"],
         &["log", "--ops", "--name-status"],
@@ -1491,7 +1492,12 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     assert!(dot.contains("[conflict] [main]"), "{dot}");
     assert!(dot.contains("shape=diamond"), "{dot}");
     assert!(dot.contains("shape=octagon"), "{dot}");
+    assert!(dot.contains("subgraph cluster_run_"), "{dot}");
     assert!(!dot.contains('\x1b'), "{dot}");
+    assert_eq!(
+        text(&ok(ord.run(["log", "--all", "--no-graph", "--format=dot"]))),
+        dot
+    );
 
     // 5. `--format=mermaid` emits a valid Mermaid flowchart with child->parent edges and escaped labels.
     let mermaid = text(&ok(ord.run(["log", "--all", "--format=mermaid"])));
@@ -1520,7 +1526,30 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     assert!(mermaid.contains("classDef workingCopy"), "{mermaid}");
     assert!(mermaid.contains("classDef conflicted"), "{mermaid}");
     assert!(mermaid.contains("classDef agent"), "{mermaid}");
+    assert!(mermaid.contains("subgraph run_"), "{mermaid}");
     assert!(!mermaid.contains('\x1b'), "{mermaid}");
+
+    // 6. `--format=html` emits a self-contained HTML DAG viewer with run clusters and empty-state support.
+    let html = text(&ok(ord.run(["log", "--all", "--format=html"])));
+    assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
+    assert!(html.contains("<svg id=\"dag-svg\""), "{html}");
+    assert!(html.contains("class=\"run-cluster\""), "{html}");
+    assert!(html.contains("agent &lt;edit&gt; &amp; fix"), "{html}");
+    assert!(html.contains("id=\"run-filter\""), "{html}");
+    assert!(html.contains("id=\"detail-panel\""), "{html}");
+    assert!(!html.contains("<script src="), "{html}");
+    assert!(!html.contains('\x1b'), "{html}");
+    let empty_html = text(&ok(ord.run([
+        "log",
+        "--all",
+        "--grep=no_such_revision_match",
+        "--format=html",
+    ])));
+    assert!(empty_html.starts_with("<!DOCTYPE html>"), "{empty_html}");
+    assert!(
+        empty_html.contains("No revisions to display"),
+        "{empty_html}"
+    );
 
     // Read-only guarantee.
     assert_eq!(listing(&ord.work().join(".ord")), before);

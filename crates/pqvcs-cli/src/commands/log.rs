@@ -116,7 +116,7 @@ pub struct LogArgs {
         conflicts_with = "ops"
     )]
     pub graph_style: GraphStyleArg,
-    /// Output format (`text`, `dot`, or `mermaid`).
+    /// Output format (`text`, `dot`, `mermaid`, or `html`).
     #[arg(
         long = "format",
         value_enum,
@@ -1012,14 +1012,14 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
-        if !query.no_graph {
+        if !query.no_graph || query.format != LogFormat::Text {
             for (name, rev) in self.ensure_git_mapping()?.remote_branches() {
                 remote_map.entry(rev).or_default().push(escape(&name));
             }
         }
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
-        if matches!(query.format, LogFormat::Dot | LogFormat::Mermaid) {
+        if query.format != LogFormat::Text {
             return Ok(render_export_format(&ExportInput {
                 format: query.format,
                 ordered,
@@ -1028,6 +1028,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 changes,
                 conflict_by_rev: &conflict_by_rev,
                 branch_map: &branch_map,
+                tag_map: &tag_map,
+                remote_map: &remote_map,
                 working_copy,
                 idx: self.idx,
             }));
