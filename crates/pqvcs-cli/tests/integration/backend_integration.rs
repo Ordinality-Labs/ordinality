@@ -4,6 +4,7 @@
 //! interim-backend qualification lane.
 
 mod backend_agent;
+mod backend_agent_scope;
 mod backend_ops;
 mod backend_prop_agent;
 mod backend_prop_no_panic;
