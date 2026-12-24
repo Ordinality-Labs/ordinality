@@ -1678,6 +1678,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
             (["AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
+            ([".cargo/config.toml"], ["test_githooks"]),
             (["Cargo.toml"], ["test_ci_scope", "test_repro_paths", "test_stitch_snapshot", "test_windows_secondary_sharding"]),
             (["README.md", "AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (
