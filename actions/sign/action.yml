@@ -99,6 +99,7 @@ runs:
         INPUT_CACHE: ${{ inputs.cache }}
         INPUT_TIMESTAMP_URL: ${{ inputs.timestamp-url }}
         RELEASE_TAG: ${{ github.event.release.tag_name }}
+        GH_TOKEN: ${{ inputs.token }}
       run: '"$GITHUB_ACTION_PATH/run.sh" --validate-only'
 
     - name: Fetch prebuilt pqvcs-sign
