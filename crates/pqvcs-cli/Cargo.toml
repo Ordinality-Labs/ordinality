@@ -104,6 +104,10 @@ fault-injection = [
     "pqvcs-cli-inspect/fault-injection",
     "pqvcs-cli-mutate/fault-injection",
 ]
+# Opt-in hosted client transport for `ord hosted` online sync (`policy-pull`,
+# `proof-push`, `sync-status`, and HTTPS enrollment bundle fetch). Off by
+# default so offline `ord` builds remain strictly zero-network.
+hosted-client = ["pqvcs-cli-hosted/hosted-client"]
 
 [dependencies]
 # Lower-level domain crates with features forwarded as above so leaf command

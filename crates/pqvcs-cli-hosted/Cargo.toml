@@ -23,11 +23,18 @@ mldsa-context = [
     "pqvcs-cli-core/mldsa-context",
     "pqvcs-kernel/mldsa-context",
 ]
+# Opt-in hosted client transport for `ord hosted` online sync (`policy-pull`,
+# `proof-push`, `sync-status`, and HTTPS enrollment bundle fetch). Off by
+# default so offline `ord` builds remain strictly zero-network.
+hosted-client = ["dep:pqvcs-hosted-client", "dep:pqvcs-hosted-net", "dep:getrandom"]
 
 [dependencies]
 pqvcs-cli-runtime = { path = "../pqvcs-cli-runtime", default-features = false }
 pqvcs-cli-core = { path = "../pqvcs-cli-core", default-features = false }
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+pqvcs-hosted-client = { path = "../pqvcs-hosted-client", optional = true }
+pqvcs-hosted-net = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 pqvcs-wire.workspace = true
 pqvcs-wire-proofs.workspace = true
 clap.workspace = true

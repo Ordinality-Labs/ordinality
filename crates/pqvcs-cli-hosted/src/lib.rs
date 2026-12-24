@@ -18,6 +18,9 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod hosted;
+pub(crate) mod hosted_bundle;
+#[cfg(feature = "hosted-client")]
+pub(crate) mod hosted_online;
 
 pub(crate) use pqvcs_cli_core::error;
 pub(crate) use pqvcs_cli_core::keys;

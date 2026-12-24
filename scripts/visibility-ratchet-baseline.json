@@ -30,7 +30,7 @@
       "own_test_only_pub": 29
     },
     "pqvcs-cli-hosted": {
-      "unreferenced_pub": 9,
+      "unreferenced_pub": 10,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-inspect": {
@@ -74,7 +74,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-hosted-client": {
-      "unreferenced_pub": 3,
+      "unreferenced_pub": 2,
       "own_test_only_pub": 0
     },
     "pqvcs-hosted-net": {

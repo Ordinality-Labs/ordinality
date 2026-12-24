@@ -179,6 +179,8 @@ class ReproWorkflowPathsTest(unittest.TestCase):
                     "pqvcs-cli-rehearse",
                     "pqvcs-cli-runtime",
                     "pqvcs-cli-wc",
+                    "pqvcs-hosted-client",
+                    "pqvcs-hosted-net",
                     "pqvcs-kernel",
                     "pqvcs-keystore",
                     "pqvcs-path-guard",
