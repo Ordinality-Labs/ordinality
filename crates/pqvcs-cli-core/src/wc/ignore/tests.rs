@@ -219,17 +219,17 @@ fn git_excludes_need_a_colocated_repository() {
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, home.path());
     let root = dir.path();
-    let sor = root.join(".ord");
+    let ord = root.join(".ord");
     fs::create_dir_all(root.join(".git").join("info")).unwrap();
-    fs::create_dir_all(sor.join("git")).unwrap();
+    fs::create_dir_all(ord.join("git")).unwrap();
     // `.git` alone: not colocated yet, so no Git file is read.
-    assert!(git_excludes(root, &sor).is_none());
-    fs::write(sor.join("git").join("config"), b"format = 1\n").unwrap();
+    assert!(git_excludes(root, &ord).is_none());
+    fs::write(ord.join("git").join("config"), b"format = 1\n").unwrap();
     // The excludes file first, `.git/info/exclude` last so it wins.
     let user = home.path().join(".config/git/ignore");
     let info = root.join(".git/info/exclude");
     assert_eq!(
-        git_excludes(root, &sor),
+        git_excludes(root, &ord),
         Some(vec![
             (ExcludeSource::ExcludesFile, user),
             (ExcludeSource::InfoExclude, info),
@@ -238,11 +238,11 @@ fn git_excludes_need_a_colocated_repository() {
     // A `.git` that is a file names another repository, so this one isn't
     // colocated either (Requirement 4.5).
     let other = TestDir::new("excludes-file");
-    let other_sor = other.path().join(".ord");
-    fs::create_dir_all(other_sor.join("git")).unwrap();
+    let other_ord = other.path().join(".ord");
+    fs::create_dir_all(other_ord.join("git")).unwrap();
     fs::write(other.path().join(".git"), b"gitdir: ../elsewhere\n").unwrap();
-    fs::write(other_sor.join("git").join("config"), b"format = 1\n").unwrap();
-    assert!(git_excludes(other.path(), &other_sor).is_none());
+    fs::write(other_ord.join("git").join("config"), b"format = 1\n").unwrap();
+    assert!(git_excludes(other.path(), &other_ord).is_none());
 }
 
 #[test]
@@ -447,23 +447,23 @@ fn git_excludes_rejects_symlinked_dot_git_and_bridge_config() {
     isolate_git_env(&mut env, home.path());
 
     let root = dir.path().join("repo");
-    let sor = root.join(".ord");
+    let ord = root.join(".ord");
     let foreign_git = dir.path().join("foreign-git");
     fs::create_dir_all(foreign_git.join("info")).unwrap();
-    fs::create_dir_all(sor.join("git")).unwrap();
-    fs::write(sor.join("git").join("config"), b"format = 1\n").unwrap();
+    fs::create_dir_all(ord.join("git")).unwrap();
+    fs::write(ord.join("git").join("config"), b"format = 1\n").unwrap();
     symlink(&foreign_git, root.join(".git")).unwrap();
 
-    assert!(git_excludes(&root, &sor).is_none());
+    assert!(git_excludes(&root, &ord).is_none());
 
     // Replace symlinked .git with a real dir, then symlink .ord/git/config.
     fs::remove_file(root.join(".git")).unwrap();
     fs::create_dir_all(root.join(".git").join("info")).unwrap();
     let outside_cfg = dir.path().join("outside-bridge-config");
     fs::write(&outside_cfg, b"format = 1\n").unwrap();
-    fs::remove_file(sor.join("git").join("config")).unwrap();
-    symlink(&outside_cfg, sor.join("git").join("config")).unwrap();
-    assert!(git_excludes(&root, &sor).is_none());
+    fs::remove_file(ord.join("git").join("config")).unwrap();
+    symlink(&outside_cfg, ord.join("git").join("config")).unwrap();
+    assert!(git_excludes(&root, &ord).is_none());
 }
 
 #[test]
@@ -511,4 +511,66 @@ fn lazy_segs_buf_matches_general_and_non_general_patterns() {
     assert!(ignored(&r, "a/x/middle/y/end.txt"));
     assert!(!ignored(&r, "a/x/middle/keep/y/end.txt"));
     assert!(ignored(&r, "out/a/b/c"));
+}
+
+#[test]
+fn indexed_rule_list_preserves_precedence_for_literals_extensions_dir_only_and_fallback() {
+    // Multi-dot extension vs single-dot extension vs literal vs fallback vs dir_only.
+    let mut r = rules(&[(
+        "",
+        "*.rs\n!*.gen.rs\nkeep.rs\n!keep.rs/\nfoo/\n!foo\ntemp-*\n!temp-keep.rs\n",
+    )]);
+    // Single-dot extension matches `.rs`, overridden by later multi-dot `!*.gen.rs`.
+    assert!(ignored(&r, "src/lib.rs"));
+    assert!(!ignored(&r, "src/lib.gen.rs"));
+    // Literal `keep.rs` overrides `*.rs`, and later `!keep.rs/` only un-ignores directories.
+    assert!(ignored(&r, "keep.rs"));
+    assert!(!ignored_dir(&r, "keep.rs"));
+    // `foo/` is dir-only, later `!foo` applies to both files and directories.
+    assert!(!ignored(&r, "foo"));
+    assert!(!ignored_dir(&r, "foo"));
+    // Fallback `temp-*` (idx 6) overrides `!*.gen.rs` (idx 1), overridden by `!temp-keep.rs` (idx 7).
+    assert!(ignored(&r, "temp-a.gen.rs"));
+    assert!(!ignored(&r, "temp-keep.rs"));
+
+    // Appending a second file for the same directory continues rule numbering monotonically.
+    r.add_file(b"", b"*.gen.rs\n!special.gen.rs\n");
+    assert!(ignored(&r, "src/lib.gen.rs"));
+    assert!(!ignored(&r, "src/special.gen.rs"));
+}
+
+#[test]
+fn walk_scope_cursor_matches_nested_and_git_exclude_precedence() {
+    let mut r = IgnoreRules::new();
+    r.add_exclude_file(ExcludeSource::ExcludesFile, b"*.log\n*.bak\n");
+    r.add_exclude_file(ExcludeSource::InfoExclude, b"!*.bak\ninfo-only\n");
+    r.add_file(b"", b"!root.log\n*.tmp\n");
+
+    // Empty nested `.gitignore` pushes nothing.
+    assert!(!r.push_scope(b"empty", b"# comment only\n\n"));
+
+    // Enter `sub` with nested rules overriding root & git excludes.
+    assert!(r.push_scope(b"sub", b"!keep.tmp\n/only\n*.gen.rs\n"));
+    assert!(!r.is_ignored_in_scope(b"sub/keep.tmp", false));
+    assert!(r.is_ignored_in_scope_with_basename(b"sub/other.tmp", b"other.tmp", false));
+    assert!(r.is_ignored_in_scope(b"sub/only", false));
+    assert!(!r.is_ignored_in_scope(b"sub/nested/only", false));
+    assert!(r.is_ignored_in_scope(b"sub/a.log", false));
+    assert!(!r.is_ignored_in_scope(b"sub/a.bak", false));
+    assert!(r.is_ignored_in_scope(b"sub/info-only", false));
+
+    // Enter deeper `sub/deep` overriding `sub`.
+    assert!(r.push_scope(b"sub/deep", b"!keep.gen.rs\n"));
+    assert!(!r.is_ignored_in_scope_with_basename(b"sub/deep/keep.gen.rs", b"keep.gen.rs", false));
+    assert!(r.is_ignored_in_scope_with_basename(b"sub/deep/other.gen.rs", b"other.gen.rs", false));
+
+    // Pop `sub/deep` -> `sub` rules apply again.
+    r.pop_scope();
+    assert!(r.is_ignored_in_scope(b"sub/deep/keep.gen.rs", false));
+
+    // Pop `sub` -> only root and git excludes apply.
+    r.pop_scope();
+    assert!(r.is_ignored_in_scope(b"sub/keep.tmp", false));
+    assert!(!r.is_ignored_in_scope(b"sub/only", false));
+    assert!(!r.is_ignored_in_scope(b"root.log", false));
 }
