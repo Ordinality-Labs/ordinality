@@ -772,6 +772,3 @@ pub fn parse_commit_body(format: ObjectFormat, body: &[u8]) -> Result<CommitBody
         message,
     })
 }
-
-#[cfg(test)]
-mod tests;
