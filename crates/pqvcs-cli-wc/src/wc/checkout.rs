@@ -3332,4 +3332,6 @@ mod sync;
 use self::dir_cache::*;
 
 #[cfg(test)]
+mod dir_cache_tests;
+#[cfg(test)]
 mod tests;
