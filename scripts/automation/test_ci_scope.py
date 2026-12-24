@@ -1388,7 +1388,7 @@ class CiScopeTest(unittest.TestCase):
             ),
             ([".mergify.yml"], ["test_required_checks"]),
             (["scripts/automation/ruleset_sync.py"], ["test_required_checks"]),
-            ([".github/workflows/codeql.yml"], ["test_ci_scope"]),
+            ([".github/workflows/codeql.yml"], ["test_ci_scope", "test_workflow_cache_keys"]),
             ([".github/codeql/codeql-config.yml"], ["test_ci_scope"]),
             (
                 [".github/workflows/check.yml"],
@@ -1396,15 +1396,28 @@ class CiScopeTest(unittest.TestCase):
                     "test_ci_scope",
                     "test_ci_scope_push_doctest",
                     "test_required_checks",
+                    "test_workflow_cache_keys",
                     "test_workflow_concurrency",
                 ],
             ),
-            ([".github/workflows/repro.yml"], ["test_workflow_concurrency"]),
-            ([".github/workflows/bencher.yml"], ["test_workflow_concurrency"]),
+            (
+                [".github/workflows/repro.yml"],
+                ["test_workflow_cache_keys", "test_workflow_concurrency"],
+            ),
+            (
+                [".github/workflows/bencher.yml"],
+                ["test_workflow_cache_keys", "test_workflow_concurrency"],
+            ),
+            ([".github/workflows/nightly.yml"], ["test_workflow_cache_keys"]),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
             (
                 ["scripts/ci-scope.sh"],
-                ["test_ci_scope", "test_ci_scope_push_doctest", "test_githooks"],
+                [
+                    "test_ci_scope",
+                    "test_ci_scope_push_doctest",
+                    "test_githooks",
+                    "test_naming_guard",
+                ],
             ),
             ([".githooks/pre-commit"], ["test_githooks"]),
             (["scripts/cargo-env.sh"], ["test_githooks"]),
@@ -1441,7 +1454,11 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/automation/stitch_snapshot.py"], ["test_stitch_snapshot"]),
             (["scripts/automation/test_diff_pe_summary.py"], ["test_diff_pe_summary"]),
             (["scripts/sccache-probe.sh"], ["test_ci_runner"]),
-            (["actions/setup-rust-toolchain/action.yml"], ["test_ci_scope"]),
+            (
+                ["actions/setup-rust-toolchain/action.yml"],
+                ["test_ci_scope", "test_workflow_cache_keys"],
+            ),
+            (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
             (["AGENTS.md"], ["test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
             (["Cargo.toml"], ["test_ci_scope", "test_stitch_snapshot"]),
@@ -3424,7 +3441,7 @@ elif "files" in payload:
         assert step_match is not None
         step_lines = [line.strip() for line in step_match.group(1).splitlines()]
         self.assertIn(
-            "key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}",
+            "key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}",
             step_lines,
         )
         self.assertIn(

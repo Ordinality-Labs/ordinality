@@ -20,7 +20,7 @@ pub enum ProofCommand {
     Create(super::proof_create::ProofCreateArgs),
     /// Issue a device-signed agent change warrant for an active agent run.
     Warrant(super::proof_create::ProofWarrantArgs),
-    /// Verify one portable proof bundle without repository or network access.
+    /// Verify one portable proof bundle offline (with optional local `--repo` or `--object-root` lookups).
     Verify(super::proof_verify::ProofVerifyArgs),
     /// Compose a protected proof from explicit local evidence.
     Protect(super::proof_protect::ProofProtectArgs),
@@ -33,7 +33,7 @@ pub enum ProofCommand {
 pub struct ShowArgs {
     /// Canonical `.ocp` proof bundle to inspect.
     pub path: PathBuf,
-    /// Emit the stable JSON diagnostic projection.
+    /// Emit the stable JSON diagnostic projection (`ordinality.cli.v1`).
     #[arg(long)]
     pub json: bool,
 }
