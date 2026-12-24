@@ -16,8 +16,11 @@ pub(crate) const GIT_FETCH_JSON_SCHEMA: &str = "pqvcs/git-fetch/v1";
 /// Stable schema tag for `ord git push --json` payloads.
 pub(crate) const GIT_PUSH_JSON_SCHEMA: &str = "pqvcs/git-push/v1";
 
-pub(super) fn print_mapping_json(entries: &[(String, String)]) -> Result<(), CliError> {
-    json::print_success_stream("git mapping", |w| {
+pub(super) fn print_mapping_json(
+    ctx: &super::RunContext,
+    entries: &[(String, String)],
+) -> Result<(), CliError> {
+    json::print_success_stream(ctx, "git mapping", |w| {
         w.object(|obj| {
             obj.field_array("entries", |arr| {
                 for (git, revision) in entries {

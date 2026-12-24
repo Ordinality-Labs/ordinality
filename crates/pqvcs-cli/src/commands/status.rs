@@ -186,10 +186,10 @@ fn emit_scan_warnings(
 
 fn print_status(report: &StatusReport, json: bool, ctx: &RunContext) -> Result<(), CliError> {
     if json {
-        status_json::print_status_json(report)
+        status_json::print_status_json(ctx, report)
     } else {
         let text = status_render::render_status_text(report, ctx.presentation().style());
-        crate::term::print_human(&text, ctx.presentation())
+        ctx.print_human(&text)
     }
 }
 struct ConflictItem {

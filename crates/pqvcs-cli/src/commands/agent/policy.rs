@@ -315,7 +315,7 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
 
     if args.json {
         let name = crate::display::escape_cow(policy.name.as_bytes());
-        return json::print_success_stream("agent policy", |w| {
+        return json::print_success_stream(ctx, "agent policy", |w| {
             w.object(|obj| {
                 obj.field_opt_str("profile", policy.profile.as_deref());
                 obj.field_str("name", &name);
@@ -409,5 +409,5 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
             .join(", ");
         let _ = writeln!(out, "{}       {deny_text}", style.header("deny:"));
     }
-    crate::commands::log::print(&out)
+    crate::commands::log::print(&out, ctx)
 }

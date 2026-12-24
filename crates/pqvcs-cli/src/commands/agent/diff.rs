@@ -42,7 +42,7 @@ pub(super) fn agent_diff(args: &AgentDiffArgs, ctx: &RunContext) -> Result<(), C
     )?;
 
     if args.json {
-        return json::print_success_stream("agent diff", |w| {
+        return json::print_success_stream(ctx, "agent diff", |w| {
             w.object(|obj| {
                 obj.field_str("run_id", &run_id);
                 obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));

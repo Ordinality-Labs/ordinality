@@ -269,10 +269,10 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
     let now = SystemClock.now();
-    let signer = LazySigner::new(&repo, &key_store, now)?;
+    let signer = LazySigner::new(&repo, &key_store, now)?.with_notice(ctx.stderr_writer());
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
         .current_view()
@@ -338,7 +338,7 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
     bridge.set_wc_state(wc_state);
 
     let print_res = if args.json {
-        json::print_success_stream("shelve push", |w| {
+        json::print_success_stream(ctx, "shelve push", |w| {
             w.object(|obj| {
                 obj.field_bool("dry_run", false);
                 obj.field_object("shelf", |shelf_obj| manifest.write_json(shelf_obj));
@@ -353,7 +353,7 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
             ),
             None => format!("shelved {}\n", escape(manifest.name.as_bytes())),
         };
-        write_stdout(&output)
+        write_stdout(ctx, &output)
     };
 
     print_res
@@ -377,7 +377,7 @@ fn push_dry_run(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError>
         let plan = plan_push(state.repo, state.overlay, &view, &paths)?;
         if args.json {
             let created_at = SystemClock.now();
-            return json::print_success_stream("shelve push", |w| {
+            return json::print_success_stream(ctx, "shelve push", |w| {
                 w.object(|obj| {
                     obj.field_bool("dry_run", true);
                     obj.field_object("shelf", |shelf_obj| {
@@ -411,7 +411,7 @@ fn push_dry_run(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError>
             &plan.restore_target_tree,
             ctx.presentation().style(),
         )?;
-        write_stdout(&preview)
+        write_stdout(ctx, &preview)
     })
 }
 
@@ -420,7 +420,7 @@ fn list(args: &ShelveListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let shelves = load_all_shelves(&repo)?;
 
     if args.json {
-        return json::print_success_stream("shelve list", |w| {
+        return json::print_success_stream(ctx, "shelve list", |w| {
             w.object(|obj| {
                 obj.field_array("shelves", |arr| {
                     for shelf in &shelves {
@@ -445,7 +445,7 @@ fn list(args: &ShelveListArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         out.push('\n');
     }
-    write_stdout(&out)
+    write_stdout(ctx, &out)
 }
 
 fn show(args: &ShelveShowArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -471,7 +471,7 @@ fn show(args: &ShelveShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
 
     if args.json {
-        return json::print_success_stream("shelve show", |w| {
+        return json::print_success_stream(ctx, "shelve show", |w| {
             w.object(|obj| {
                 obj.field_object("shelf", |shelf_obj| shelf.write_json(shelf_obj));
                 obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
@@ -536,9 +536,9 @@ fn apply_or_pop(
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
     let now = SystemClock.now();
-    let signer = LazySigner::new(&repo, &key_store, now)?;
+    let signer = LazySigner::new(&repo, &key_store, now)?.with_notice(ctx.stderr_writer());
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
         .current_view()
@@ -614,7 +614,7 @@ fn apply_or_pop(
 
     let conflict_strings: Vec<String> = merged.conflicts.iter().map(|p| escape(p)).collect();
     let print_res = if as_json {
-        json::print_success_stream(cmd_name, |w| {
+        json::print_success_stream(ctx, cmd_name, |w| {
             w.object(|obj| {
                 obj.field_bool("dry_run", false);
                 obj.field_str("name", &shelf.name);
@@ -656,7 +656,7 @@ fn apply_or_pop(
                 let _ = writeln!(text, "run 'ord resolve' to resolve conflicts");
             }
         }
-        write_stdout(&text)
+        write_stdout(ctx, &text)
     };
 
     let finish_res = print_res
@@ -700,7 +700,7 @@ fn apply_or_pop_dry_run(
         let conflict_strings: Vec<String> = merged.conflicts.iter().map(|p| escape(p)).collect();
 
         if as_json {
-            return json::print_success_stream(cmd_name, |w| {
+            return json::print_success_stream(ctx, cmd_name, |w| {
                 w.object(|obj| {
                     obj.field_bool("dry_run", true);
                     obj.field_str("name", &shelf.name);
@@ -742,7 +742,7 @@ fn apply_or_pop_dry_run(
                 let _ = writeln!(out, "  {path}");
             }
         }
-        write_stdout(&out)
+        write_stdout(ctx, &out)
     })
 }
 
@@ -753,7 +753,7 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
         refuse_git_in_progress(&repo, args.force)?;
         let shelf = load_shelf(&repo, &args.name)?;
         if args.json {
-            return json::print_success_stream("shelve drop", |w| {
+            return json::print_success_stream(ctx, "shelve drop", |w| {
                 w.object(|obj| {
                     obj.field_bool("dry_run", true);
                     obj.field_str("name", &shelf.name);
@@ -761,10 +761,10 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
                 });
             });
         }
-        return write_stdout(&format!(
-            "would drop shelf {}\n",
-            escape(shelf.name.as_bytes())
-        ));
+        return write_stdout(
+            ctx,
+            &format!("would drop shelf {}\n", escape(shelf.name.as_bytes())),
+        );
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -774,7 +774,7 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
     delete_shelf(&repo, &args.name)?;
 
     if args.json {
-        return json::print_success_stream("shelve drop", |w| {
+        return json::print_success_stream(ctx, "shelve drop", |w| {
             w.object(|obj| {
                 obj.field_bool("dry_run", false);
                 obj.field_str("name", &args.name);
@@ -782,5 +782,8 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         });
     }
-    write_stdout(&format!("dropped shelf {}\n", escape(args.name.as_bytes())))
+    write_stdout(
+        ctx,
+        &format!("dropped shelf {}\n", escape(args.name.as_bytes())),
+    )
 }

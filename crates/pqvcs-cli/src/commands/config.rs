@@ -423,7 +423,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             let global_path = global_preferences_path()?;
             let prefs = read_preferences_if_exists(&global_path)?;
             if args.json {
-                json::print_success_stream("config list", |w| {
+                json::print_success_stream(ctx, "config list", |w| {
                     w.object(|obj| {
                         obj.field_array("entries", |arr| {
                             for (k, v) in prefs.iter() {
@@ -442,7 +442,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                     });
                 })
             } else {
-                super::log::print(&prefs.render())
+                super::log::print(&prefs.render(), ctx)
             }
         }
         ConfigScope::Local => {
@@ -450,7 +450,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             let cfg = repo.config();
             let local_prefs = read_preferences_if_exists(&local_preferences_path(repo.dir()))?;
             if args.json {
-                json::print_success_stream("config list", |w| {
+                json::print_success_stream(ctx, "config list", |w| {
                     w.object(|obj| {
                         write_storage_fields(obj, cfg);
                         obj.field_array("entries", |arr| {
@@ -475,7 +475,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             } else {
                 let mut out = cfg.render();
                 out.push_str(&local_prefs.render());
-                super::log::print(&out)
+                super::log::print(&out, ctx)
             }
         }
         ConfigScope::Auto => {
@@ -484,7 +484,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             let layered = LayeredPreferences::load(Some(repo.dir()))?;
             let pref_entries = layered.effective_entries();
             if args.json {
-                json::print_success_stream("config list", |w| {
+                json::print_success_stream(ctx, "config list", |w| {
                     w.object(|obj| {
                         write_storage_fields(obj, cfg);
                         obj.field_array("entries", |arr| {
@@ -508,7 +508,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                     out.push_str(&value);
                     out.push('\n');
                 }
-                super::log::print(&out)
+                super::log::print(&out, ctx)
             }
         }
     }
@@ -526,7 +526,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
         let repo = ctx.open_repo(LockMode::Read)?;
         let cfg = repo.config();
         if args.json {
-            return json::print_success_stream("config get", |w| {
+            return json::print_success_stream(ctx, "config get", |w| {
                 w.object(|obj| {
                     obj.field_str("key", key.as_str());
                     key.write_json_field(obj, "value", cfg);
@@ -538,7 +538,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         }
         let line = format!("{}\n", key.format_value(cfg));
-        return super::log::print(&line);
+        return super::log::print(&line, ctx);
     }
 
     let pref_key = PrefKey::parse(&args.key)?;
@@ -571,14 +571,14 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if args.json {
-        json::print_success_stream("config get", |w| {
+        json::print_success_stream(ctx, "config get", |w| {
             w.object(|obj| {
                 write_text_entry(obj, &pref_key.as_key_string(), &value, true, active_scope);
             });
         })
     } else {
         let line = format!("{value}\n");
-        super::log::print(&line)
+        super::log::print(&line, ctx)
     }
 }
 
@@ -748,7 +748,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         repo.write_config(updated)?;
 
         if args.json {
-            return json::print_success_stream("config set", |w| {
+            return json::print_success_stream(ctx, "config set", |w| {
                 w.object(|obj| {
                     obj.field_str("key", key.as_str());
                     key.write_json_field(obj, "value", repo.config());
@@ -758,7 +758,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         }
         let line = format!("{} = {}\n", key.as_str(), key.format_value(repo.config()));
-        return super::log::print(&line);
+        return super::log::print(&line, ctx);
     }
 
     let pref_key = PrefKey::parse(&args.key)?;
@@ -798,7 +798,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if args.json {
-        json::print_success_stream("config set", |w| {
+        json::print_success_stream(ctx, "config set", |w| {
             w.object(|obj| {
                 write_text_entry(
                     obj,
@@ -811,7 +811,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
     } else {
         let line = format!("{} = {}\n", pref_key.as_key_string(), saved_value);
-        super::log::print(&line)
+        super::log::print(&line, ctx)
     }
 }
 
@@ -863,7 +863,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
         repo.write_config(updated)?;
 
         if args.json {
-            return json::print_success_stream("config unset", |w| {
+            return json::print_success_stream(ctx, "config unset", |w| {
                 w.object(|obj| {
                     obj.field_str("key", key.as_str());
                     key.write_json_field(obj, "value", repo.config());
@@ -873,7 +873,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         }
         let line = format!("{} = {}\n", key.as_str(), key.format_value(repo.config()));
-        return super::log::print(&line);
+        return super::log::print(&line, ctx);
     }
 
     let pref_key = PrefKey::parse(&args.key)?;
@@ -898,7 +898,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if args.json {
-        json::print_success_stream("config unset", |w| {
+        json::print_success_stream(ctx, "config unset", |w| {
             w.object(|obj| {
                 obj.field_str("key", &pref_key.as_key_string());
                 obj.field_null("value");
@@ -908,7 +908,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
     } else {
         let line = format!("unset {}\n", pref_key.as_key_string());
-        super::log::print(&line)
+        super::log::print(&line, ctx)
     }
 }
 
@@ -927,7 +927,7 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let display = target_path.display().to_string();
     if args.json {
-        json::print_success_stream("config path", |w| {
+        json::print_success_stream(ctx, "config path", |w| {
             w.object(|obj| {
                 obj.field_str("path", &display);
                 obj.field_str("scope", active_scope.as_str());
@@ -935,6 +935,6 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
     } else {
         let line = format!("{display}\n");
-        super::log::print(&line)
+        super::log::print(&line, ctx)
     }
 }

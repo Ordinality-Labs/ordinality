@@ -146,7 +146,7 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
         if is_json {
             warnings.push(warning);
         } else {
-            eprintln!("ord: warning: {warning}");
+            ctx.write_stderr_line(&format!("ord: warning: {warning}"));
         }
     }
     let idx = if is_json {
@@ -155,8 +155,7 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
         super::open_index_read_only(&repo)?
     };
     let you = if is_json {
-        match pqvcs_keystore::KeyStore::device_default().and_then(|store| device_key(&repo, &store))
-        {
+        match crate::keys::device_key_store().and_then(|store| device_key(&repo, &store)) {
             Ok(key) => key.map(|(id, _)| id),
             Err(e) => {
                 warnings.push(format!(
@@ -166,7 +165,7 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
             }
         }
     } else {
-        warn_unreadable_key(&repo)
+        warn_unreadable_key(&repo, ctx)
     };
     let mut listing = Listing::open(&repo, &idx, |_| you)?;
     let selected = revset::resolve_set(&repo, &idx, &args.revset, &mut listing)?;
@@ -175,14 +174,12 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
     report.warnings = warnings;
 
     if is_json {
-        json::print_success_stream("provenance", |w| {
+        json::print_success_stream(ctx, "provenance", |w| {
             w.object(|obj| write_report_json(obj, &report));
         })
     } else {
         match args.format {
-            ProvenanceFormat::Markdown => {
-                crate::term::print_human(&render_markdown(&report), ctx.presentation())
-            }
+            ProvenanceFormat::Markdown => ctx.print_human(&render_markdown(&report)),
             ProvenanceFormat::Text | ProvenanceFormat::Json => {
                 let output = render_text_styled(&report, ctx.presentation().style());
                 print_paged(&output, ctx)

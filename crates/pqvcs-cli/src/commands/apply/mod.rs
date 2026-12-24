@@ -25,7 +25,6 @@ use pqvcs_kernel::history::Change;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::agent::enforce_agent_scope;
 use crate::commands::dry_run::run_dry_run;
@@ -139,7 +138,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
         return apply_dry_run(args, ctx, &patches, &target_paths);
     }
 
-    let key_store = KeyStore::device_default()?;
+    let key_store = crate::keys::device_key_store()?;
     let mut repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
 
@@ -161,7 +160,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             if signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
             }
-            eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
+            ctx.write_stderr_line("ord: warning: skipping pre-save hooks (--no-verify)");
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
             if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
@@ -196,13 +195,14 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     if signer.is_agent() {
         enforce_agent_scope(&repo, signer.resolve()?, &target_paths, SystemClock.now())?;
     }
 
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     let view_id = idx
@@ -336,7 +336,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let write_res = if args.json {
         let op_str = op.render();
-        json::print_success_stream("apply", |w| {
+        json::print_success_stream(ctx, "apply", |w| {
             w.object(|obj| {
                 write_apply_json(
                     obj,
@@ -350,7 +350,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
     } else {
         let output = render_apply_human("applied", args, &plan, saved_change_id.as_deref());
-        write_stdout(&output)
+        write_stdout(ctx, &output)
     };
 
     write_res
@@ -368,7 +368,7 @@ fn apply_dry_run(
     target_paths: &[Vec<u8>],
 ) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord apply", |state| {
-        if let Ok(key_store) = KeyStore::device_default() {
+        if let Ok(key_store) = crate::keys::device_key_store() {
             let now = SystemClock.now();
             if let Ok(signer) = LazySigner::new(state.repo, &key_store, now) {
                 if signer.is_agent() {
@@ -395,7 +395,7 @@ fn apply_dry_run(
             };
             render_apply_human(verb, args, &plan, None)
         };
-        write_stdout(&output)
+        write_stdout(ctx, &output)
     })
 }
 

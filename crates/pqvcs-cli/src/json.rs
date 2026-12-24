@@ -42,13 +42,15 @@ pub fn try_success_stream<E>(
 }
 
 /// Streams one minified, newline-terminated success envelope directly into
-/// locked buffered standard output. A closed pipe (`BrokenPipe`) ends cleanly.
+/// the run context's buffered standard output sink. A closed pipe
+/// (`BrokenPipe`) ends cleanly.
 pub(crate) fn print_success_stream(
+    ctx: &crate::commands::RunContext,
     command: &str,
-    write_data: impl FnOnce(&mut JsonWriter<IoSink<io::StdoutLock<'_>>>),
+    write_data: impl FnOnce(&mut JsonWriter<IoSink<crate::commands::SinkWriter>>),
 ) -> Result<(), CliError> {
     match pqvcs_kernel::json::write_success_envelope_stream(
-        io::stdout().lock(),
+        ctx.stdout_writer(),
         SCHEMA,
         command,
         write_data,
@@ -83,12 +85,17 @@ pub fn error(command: &str, error: &CliError) -> String {
     )
 }
 
-/// Streams one runtime-error envelope directly into locked buffered standard
-/// error; write errors are ignored because there is nowhere left to report them.
-pub(crate) fn eprint_error_stream(command: &str, error: &CliError) {
+/// Streams one runtime-error envelope directly into the run context's
+/// buffered standard error sink; write errors are ignored because there is
+/// nowhere left to report them.
+pub(crate) fn eprint_error_stream(
+    ctx: &crate::commands::RunContext,
+    command: &str,
+    error: &CliError,
+) {
     let diagnostic = error.diagnostic();
     let _ = pqvcs_kernel::json::write_error_envelope_stream(
-        io::stderr().lock(),
+        ctx.stderr_writer(),
         SCHEMA,
         command,
         error.stable_kind(),

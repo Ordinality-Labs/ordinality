@@ -7,7 +7,6 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
-use std::io::{self, IsTerminal};
 
 use clap::Args;
 use pqvcs_kernel::hash::ObjectId;
@@ -87,8 +86,12 @@ pub struct EvologArgs {
 pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
-    let mut listing =
-        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
+    let mut listing = Listing::open_with_presentation(
+        &repo,
+        &idx,
+        |r| warn_unreadable_key(r, ctx),
+        ctx.presentation(),
+    )?;
 
     let rev_expr = args.revision.as_deref().unwrap_or("@");
     let start_id = revset::resolve(&repo, &idx, rev_expr)?;
@@ -129,7 +132,7 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     if args.json {
         let start_rev = start_id.render();
-        return json::print_success_stream("evolog", |w| {
+        return json::print_success_stream(ctx, "evolog", |w| {
             w.object(|root| {
                 root.field_str("revision", &start_rev);
                 root.field_array("entries", |arr| {
@@ -352,7 +355,7 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
         return print_paged(&out, ctx);
     }
 
-    let is_terminal = io::stdout().is_terminal();
+    let is_terminal = ctx.stdout_is_terminal();
     let no_color_unset = crate::env::var_os("NO_COLOR").is_none();
     let render_options = resolve_render_options(
         args.graph_style,

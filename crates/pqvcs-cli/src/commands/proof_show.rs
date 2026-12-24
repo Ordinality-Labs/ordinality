@@ -79,7 +79,7 @@ fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         CliError::ProofShowInvalid(format!("{} at {}", error.code_str(), error.field))
     })?;
     if args.json {
-        json::print_success_stream("proof show", |w| {
+        json::print_success_stream(ctx, "proof show", |w| {
             w.object(|obj| write_projection_json(obj, &envelope));
         })
     } else {

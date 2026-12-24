@@ -30,7 +30,7 @@ use crate::error::CliError;
 use crate::json;
 use crate::repo::LockMode;
 use crate::revset;
-use crate::term::{format_timestamp, print_paged, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
+use crate::term::{format_timestamp, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 
@@ -94,7 +94,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let simulated_view = if rev_expr.contains('@') && idx.current_view().is_some() {
         let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
         if !args.json {
-            print_snapshot_warnings(&scan.report);
+            print_snapshot_warnings(ctx, &scan.report);
         }
         scan.changed.map(|(view, _)| view)
     } else {
@@ -124,7 +124,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         &repo,
         &overlay,
         &idx,
-        warn_unreadable_key,
+        |r| warn_unreadable_key(r, ctx),
         ctx.presentation(),
     )?;
     let (time, signer, raw_tag) = listing.revision_origin(&to_id, &to_change);
@@ -169,7 +169,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let description_escaped = escape(&to_change.description);
 
     if args.json {
-        return json::print_success_stream("show", |w| {
+        return json::print_success_stream(ctx, "show", |w| {
             w.object(|obj| {
                 obj.field_str("change_id", &change_id_full);
                 obj.field_str("revision", &rev_full);
@@ -299,5 +299,5 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         render_patches_styled_with_options(&mut out, &diffs, style, args.word_diff);
     }
 
-    print_paged(&out, ctx.presentation())
+    ctx.print_paged(&out)
 }

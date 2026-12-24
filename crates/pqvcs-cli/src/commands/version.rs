@@ -22,17 +22,9 @@ pub struct VersionArgs {
 /// Prints the CLI identity. Positive identification matters because `ord` is
 /// also the name of unrelated software; installers must not guess from the
 /// file name alone.
-pub fn version(args: &VersionArgs) -> Result<(), CliError> {
-    version_with_quiet(args, false)
-}
-
-/// Prints the CLI identity unless `quiet` is true in human-readable mode.
-pub(crate) fn version_with_quiet(args: &VersionArgs, quiet: bool) -> Result<(), CliError> {
-    if quiet && !args.json {
-        return Ok(());
-    }
+pub fn version(args: &VersionArgs, ctx: &super::RunContext) -> Result<(), CliError> {
     if args.json {
-        return json::print_success_stream("version", |w| {
+        return json::print_success_stream(ctx, "version", |w| {
             w.object(|obj| {
                 obj.field_str("product", "Ordinality");
                 obj.field_str("binary", "ord");
@@ -41,5 +33,5 @@ pub(crate) fn version_with_quiet(args: &VersionArgs, quiet: bool) -> Result<(), 
             });
         });
     }
-    crate::term::print_direct(&format!("{VERSION_BANNER}\n"))
+    ctx.print_human(&format!("{VERSION_BANNER}\n"))
 }

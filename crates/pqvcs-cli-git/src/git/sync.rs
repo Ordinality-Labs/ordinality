@@ -325,17 +325,14 @@ fn parse_marker(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Result<
             _ => return Err(CliError::GitData("unknown or repeated export marker key")),
         }
     }
-    let sync = sync.ok_or(CliError::GitData("export marker has no sync record"))?;
-    let from = from.ok_or(CliError::GitData("export marker has no from record"))?;
+    let err = CliError::GitData;
+    let sync = sync.ok_or(err("export marker has no sync record"))?;
+    let from = from.ok_or(err("export marker has no from record"))?;
     if before_head.is_none() && before_refs_seen {
-        return Err(CliError::GitData(
-            "export marker has before-ref without before-head",
-        ));
+        return Err(err("export marker has before-ref without before-head"));
     }
     if rescue.is_none() && rescue_tree.is_some() {
-        return Err(CliError::GitData(
-            "export marker has rescue-tree without rescue",
-        ));
+        return Err(err("export marker has rescue-tree without rescue"));
     }
     let before_refs = before_head.as_ref().map(|_| before_refs);
     let rescue = rescue.map(|revision| MarkerRescue {
@@ -343,9 +340,9 @@ fn parse_marker(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Result<
         staged_tree: rescue_tree,
     });
     let index = if index {
-        let stage = stage.ok_or(CliError::GitData("pending index has no stage"))?;
+        let stage = stage.ok_or(err("pending index has no stage"))?;
         if matches!(stage, PendingStage::Capture | PendingStage::Reset) && head.is_none() {
-            return Err(CliError::GitData("pending index reset has no head"));
+            return Err(err("pending index reset has no head"));
         }
         Some(PendingIndex {
             stage,
@@ -355,9 +352,7 @@ fn parse_marker(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Result<
         })
     } else {
         if stage.is_some() || head.is_some() || staged.is_some() || !sparse.is_empty() {
-            return Err(CliError::GitData(
-                "export marker has index state without pending",
-            ));
+            return Err(err("export marker has index state without pending"));
         }
         None
     };
@@ -379,7 +374,7 @@ fn marker_exists(repo: &Repo) -> bool {
 }
 
 fn print_warning(message: &str) {
-    eprintln!("ord: warning: {message}");
+    pqvcs_cli_core::stderr::write_line(&format!("ord: warning: {message}"));
 }
 
 fn print_git_unavailable(reason: &str) {
@@ -782,8 +777,8 @@ fn note_index_pending(
         staged,
     });
     write_marker(repo, marker)?;
-    eprintln!(
-        "ord: Git index update is pending because .git/index.lock is held; it will retry at the start of the next command"
+    pqvcs_cli_core::stderr::write_line(
+        "ord: Git index update is pending because .git/index.lock is held; it will retry at the start of the next command",
     );
     Ok(())
 }
@@ -1796,7 +1791,7 @@ fn reimport_and_export(
         restore_sync_point(repo, idx, signer, published_sync.as_ref())?;
         return Err(CliError::GitBusy);
     }
-    if marker_exists(repo) {
+    if marker_path(repo).is_file() {
         remove_marker(repo)?;
     }
     let baseline = expected

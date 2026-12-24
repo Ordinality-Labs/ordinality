@@ -226,7 +226,7 @@ fn run_agent(
         .map_err(|e| CliError::io(Path::new(program), e))?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
-    let mut stderr = io::stderr();
+    let mut stderr = ctx.stderr_writer();
     let device = device_signer(&repo, &key_store, &mut stderr)?;
     let Signer::Device(device_key) = &device else {
         return Err(KernelError::InvalidParams("device_signer returned an agent").into());
@@ -800,7 +800,7 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     if args.json {
-        return json::print_success_stream("agent list", |w| {
+        return json::print_success_stream(ctx, "agent list", |w| {
             w.object(|obj| {
                 obj.field_array("runs", |arr| {
                     for summary in &runs {
@@ -949,7 +949,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map(|record| delegation_scope_patterns(&record, &repo.config().repository));
 
     if args.json {
-        return json::print_success_stream("agent show", |w| {
+        return json::print_success_stream(ctx, "agent show", |w| {
             w.object(|obj| {
                 write_run_summary_fields(obj, &summary);
                 write_scope_json(obj, scope_patterns.as_ref());

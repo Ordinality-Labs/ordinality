@@ -11,8 +11,11 @@ use crate::display::escape_cow;
 use crate::json::{self, JsonObject, JsonSink, JsonWriter};
 use crate::CliError;
 
-pub(super) fn print_status_json(status: &StatusReport) -> Result<(), CliError> {
-    json::print_success_stream("status", |w| write_status_data(w, status))
+pub(super) fn print_status_json(
+    ctx: &super::RunContext,
+    status: &StatusReport,
+) -> Result<(), CliError> {
+    json::print_success_stream(ctx, "status", |w| write_status_data(w, status))
 }
 
 pub(super) fn write_status_json(

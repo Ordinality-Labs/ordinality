@@ -118,7 +118,7 @@ pub fn close_dead_runs(
     for run in open {
         let scan = wc::scan::scan_revision(repo, idx, &[])?;
         for warning in &scan.report.warnings {
-            eprintln!("ord: warning: {warning}");
+            pqvcs_cli_core::stderr::write_line(&format!("ord: warning: {warning}"));
         }
         let (view, created) = match scan.changed {
             Some((view, rev)) => (view, vec![rev]),
@@ -169,7 +169,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = crate::commands::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
-    let mut stderr = io::stderr();
+    let mut stderr = ctx.stderr_writer();
     let device = device_signer(&repo, &key_store, &mut stderr)?;
 
     let mut targets: Vec<DeadRunTarget> = Vec::new();
@@ -251,7 +251,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
                 Some(&mut bridge),
             )?;
             for warning in &scan.report.warnings {
-                eprintln!("ord: warning: {warning}");
+                ctx.write_stderr_line(&format!("ord: warning: {warning}"));
             }
             let (view, created) = match scan.changed.take() {
                 Some((view, rev)) => (view, vec![rev]),
@@ -306,7 +306,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
     }
 
     if args.json {
-        return json::print_success_stream("agent close", |w| {
+        return json::print_success_stream(ctx, "agent close", |w| {
             w.object(|obj| {
                 obj.field_array("closed", |arr| {
                     for entry in &closed {
@@ -339,7 +339,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
             }
         }
     }
-    crate::commands::log::print(&out)
+    crate::commands::log::print(&out, ctx)
 }
 
 pub(super) fn finalize_after_child_exit(

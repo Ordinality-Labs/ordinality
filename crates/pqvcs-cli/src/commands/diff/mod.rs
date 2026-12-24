@@ -32,7 +32,6 @@ use crate::error::CliError;
 use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
-use crate::term::print_paged;
 use crate::wc::merge::is_utf8_text;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
@@ -216,7 +215,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let simulated_view = if should_scan_wc(args) && idx.current_view().is_some() {
         let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
         if !args.json {
-            print_snapshot_warnings(&scan.report);
+            print_snapshot_warnings(ctx, &scan.report);
         }
         scan.changed.map(|(view, _)| view)
     } else {
@@ -273,7 +272,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
 
     if args.json {
-        return json::print_success_stream("diff", |w| {
+        return json::print_success_stream(ctx, "diff", |w| {
             w.object(|obj| {
                 obj.field_opt_str("from", from_id.as_ref().map(ObjectId::render).as_deref());
                 obj.field_str("to", &to_id.render());
@@ -299,7 +298,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         render_patches_styled_with_options(&mut out, &diffs, style, args.word_diff);
     }
-    print_paged(&out, ctx.presentation())
+    ctx.print_paged(&out)
 }
 
 /// Computes changed file diffs between `from_tree` (or empty tree when `None`)
