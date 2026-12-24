@@ -462,8 +462,8 @@
       "path": "docs/onramp/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 19846,
-      "sha384": "sha384:104a45b7c8fbc995eda80461ebcc76f7df6ec9863c6e4cc4df001de826ac22d5c67ed5f6e073a14fa8a428ae19d2642b",
+      "bytes": 19962,
+      "sha384": "sha384:dfe09f661fac6ce344044aed4b8c8d2ae7a0b47abb6680568964d0a398cb420d1656a533bd62c0d304b3081ef0181e01",
       "notes": "signing on-ramp formats"
     },
     {
