@@ -14,6 +14,7 @@ mod tests;
 
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
+use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::diff::{self, DiffArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
@@ -180,6 +181,8 @@ enum Command {
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand)]
     Rehearse(RehearseCommand),
+    /// Generate a sanitized diagnostic bundle for bug reports (read-only).
+    Bugreport(BugreportArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,12 +322,14 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
+        Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
     }
 }
 
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Apply(args) if args.json => Some("apply"),
+        Command::Bugreport(args) if args.json => Some("bugreport"),
         Command::Status(args) if args.json => Some("status"),
         Command::Diff(args) if args.json => Some("diff"),
         Command::Show(args) if args.json => Some("show"),
