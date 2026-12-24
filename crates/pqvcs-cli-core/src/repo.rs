@@ -16,6 +16,7 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::ChangeId;
@@ -104,7 +105,7 @@ impl Repo {
             before_rename();
             validate_repo_owner(&temp)?;
             claim(&target)?;
-            match fs::rename(&temp, &target) {
+            match rename_with_retry(&temp, &target) {
                 Ok(()) => flush_dir(root),
                 Err(source) => {
                     unclaim(&target);

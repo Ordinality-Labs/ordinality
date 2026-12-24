@@ -125,6 +125,9 @@ pub enum CliError {
     /// A revset expression could not be parsed.
     #[error("invalid revset: {0}")]
     InvalidRevset(String),
+    /// A CLI log template (`-T` / `--template`) could not be parsed.
+    #[error("invalid log template: {0}")]
+    InvalidTemplate(String),
     /// A revision prefix names more than one Revision.
     #[error("ambiguous revision {prefix}: {}", .candidates.join(", "))]
     AmbiguousRevision {
@@ -150,6 +153,23 @@ pub enum CliError {
         /// The escaped path already holding a conflict.
         path: String,
     },
+    /// A path requested for `ord undo --revision` was not changed by that revision.
+    #[error("path {} was not changed by revision {revision}", crate::display::escape(.path))]
+    PathNotChangedByRevision {
+        /// The repository-relative path that was requested.
+        path: Vec<u8>,
+        /// The revision expression or ID prefix being undone.
+        revision: String,
+    },
+    /// `ord undo --revision` met an existing conflict entry it cannot nest.
+    #[error("undo --revision refused at {path}; resolve the conflict, then run 'ord save'")]
+    UndoRevisionExistingConflict {
+        /// The escaped path already holding a conflict.
+        path: String,
+    },
+    /// `ord undo --revision` could not select a valid parent for the target revision.
+    #[error("{0}")]
+    UndoRevision(String),
     /// `ord resolve` was given a path that is not currently conflicted.
     #[error("{}", format_not_conflicted(.path, .conflicted))]
     NotConflicted {
@@ -173,6 +193,12 @@ pub enum CliError {
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord branch` failed.
+    #[error("{0}")]
+    Branch(String),
+    /// `ord switch` failed.
+    #[error("{0}")]
+    Switch(String),
     /// `ord shelve` failed.
     #[error("{0}")]
     Shelve(String),
@@ -360,16 +386,22 @@ impl CliError {
             Self::UnknownRevision(_) => "unknown_revision",
             Self::InvalidPattern(_) => "invalid_pattern",
             Self::InvalidRevset(_) => "invalid_revset",
+            Self::InvalidTemplate(_) => "invalid_template",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",
             Self::PathNotChangedByRun { .. } => "path_not_changed_by_run",
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
+            Self::PathNotChangedByRevision { .. } => "path_not_changed_by_revision",
+            Self::UndoRevisionExistingConflict { .. } => "undo_revision_existing_conflict",
+            Self::UndoRevision(_) => "undo_revision_error",
             Self::NotConflicted { .. } => "not_conflicted",
             Self::Resolve(_) => "resolve_error",
             Self::Integrate(_) => "integration_error",
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
+            Self::Branch(_) => "branch_error",
+            Self::Switch(_) => "switch_error",
             Self::Shelve(_) => "shelve_error",
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",

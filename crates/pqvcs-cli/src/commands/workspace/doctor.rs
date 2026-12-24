@@ -28,8 +28,9 @@ use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use pqvcs_cli_core::workspace::{
     detect_foreign_path, discover_workspaces, workspace_branch_name, workspace_lock_path,
-    workspace_state_dir, DiscoveredWorkspace, RecoveryJournal, WorkspaceLink, WorkspaceState,
-    MAX_WORKSPACE_LINK_BYTES, RECOVERY_DIR, RECOVERY_JOURNAL_SCHEMA, WORKSPACE_LINK_FILE,
+    workspace_state_dir, DiscoveredWorkspace, ForeignPathDiagnosis, RecoveryJournal,
+    WorkspaceHandle, WorkspaceLink, WorkspaceState, MAX_WORKSPACE_LINK_BYTES, RECOVERY_DIR,
+    RECOVERY_JOURNAL_SCHEMA, WORKSPACE_LINK_FILE,
 };
 
 /// Schema identifier for the `ord workspace doctor --json` payload inside
@@ -521,7 +522,9 @@ fn diagnose_linked_workspace(
 
     // 2. Non-blocking lock probe on `<shared>/.ord/workspaces/<id>/lock`.
     let lock_path = workspace_lock_path(repo.dir(), state.id);
-    let is_current_ws = repo.workspace().is_some_and(|handle| handle.id == state.id);
+    let is_current_ws = repo
+        .workspace()
+        .is_some_and(|handle: &WorkspaceHandle| handle.id == state.id);
     if !is_current_ws {
         probe_lock_file(
             &lock_path,
@@ -556,6 +559,7 @@ fn diagnose_linked_workspace(
 
     // 4. Foreign WSL/Windows path diagnosis (never rewrite automatically).
     if let Some(diag) = detect_foreign_path(&state.root) {
+        let diag: ForeignPathDiagnosis = diag;
         findings.push(DoctorFinding {
             kind: "foreign_path".to_owned(),
             severity: Severity::Error,

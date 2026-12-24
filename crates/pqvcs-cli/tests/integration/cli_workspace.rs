@@ -164,7 +164,7 @@ fn workspace_lifecycle_relink_and_m8_independent_reader_compatibility() {
 
     // Move linked workspace directory and relink; ID must survive unchanged.
     let ws1_moved = ws_parent.path().join("ws1-moved");
-    fs::rename(&ws1, &ws1_moved).unwrap();
+    pqvcs_kernel::atomic_rename::rename_with_retry(&ws1, &ws1_moved).unwrap();
     let relink_json = ok_text(run_ord_in(
         &ord,
         ord.work(),
