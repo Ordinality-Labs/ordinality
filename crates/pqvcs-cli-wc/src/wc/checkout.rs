@@ -51,9 +51,9 @@ use rustix::fs::{renameat, statat, symlinkat, unlinkat, AtFlags, FileType};
 
 use crate::wc::conflict;
 use crate::wc::portable::{is_hfs_repository_alias, windows_name_problem, NameFolding, Problem};
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), not(windows)))]
 use crate::wc::state::fingerprint_of_metadata;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use crate::wc::state::WcFingerprint;
 use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 #[cfg(test)]
@@ -102,7 +102,7 @@ use self::sync::{PendingSync, SyncPool};
 
 /// Cap for pre-allocating a file read buffer from `st_size` so a corrupt or
 /// sparse size cannot trigger an oversized allocation.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const MAX_PREALLOC_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 /// One rescue Operation.
@@ -1282,12 +1282,12 @@ struct Ctx<'a> {
     dir_cache: DirFdCache,
     #[cfg(not(unix))]
     dir_cache: DirCache,
-    /// Step 3 `fstat` fingerprints for regular files read during this checkout.
-    #[cfg(unix)]
+    /// Step 3 file fingerprints for regular files read during this checkout.
+    #[cfg(any(unix, windows))]
     prepass_files: HashMap<Vec<u8>, PrepassFile>,
     /// Wall-clock timestamp captured before Step 3 begins, used as the
     /// conservative racy-clean reference for single-read Step 4 rechecks.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     observed_ns: u64,
     /// Remaining Step 4 staging uses per target `ObjectId` so cached blobs can
     /// serve duplicate paths and be freed immediately after their last use.
@@ -1325,7 +1325,7 @@ impl<'a> Ctx<'a> {
         #[cfg(unix)]
         let dir_cache = DirFdCache::new(repo.root(), configured_dir_fd_cache_cap())?;
         #[cfg(not(unix))]
-        let dir_cache = DirCache::default();
+        let dir_cache = DirCache::new(folding);
         Ok(Self {
             repo,
             idx,
@@ -1357,9 +1357,9 @@ impl<'a> Ctx<'a> {
             #[cfg(target_os = "linux")]
             syncfs_enabled: true,
             dir_cache,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             prepass_files: HashMap::new(),
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             observed_ns: now_ns(),
             remaining_blob_uses: HashMap::new(),
         })
@@ -1954,7 +1954,7 @@ impl<'a> Ctx<'a> {
                                         == FileType::RegularFile)
                                         .then(|| {
                                             let f = FileFingerprint::from_stat(&st);
-                                            WcFingerprint {
+                                            WcFingerprint::Unix {
                                                 dev: f.dev,
                                                 ino: f.ino,
                                                 ctime_ns: f.ctime_ns,
@@ -1986,7 +1986,21 @@ impl<'a> Ctx<'a> {
                     None => (0, 0, None),
                 }
             }
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            {
+                abs_path(self.root(), path).map_or((0, 0, None), |a| {
+                    if let Ok(Some(info)) =
+                        pqvcs_cli_core::windows_file_info::regular_file_info_for_path(&a)
+                    {
+                        (info.size, info.mtime_ns, Some(info.wc_fingerprint()))
+                    } else {
+                        fs::symlink_metadata(a)
+                            .ok()
+                            .map_or((0, 0, None), |m| (m.len(), mtime_ns(&m), None))
+                    }
+                })
+            }
+            #[cfg(not(any(unix, windows)))]
             {
                 abs_path(self.root(), path)
                     .and_then(|a| fs::symlink_metadata(a).ok())
@@ -2564,7 +2578,7 @@ impl<'a> Ctx<'a> {
         use_syncfs: bool,
     ) -> io::Result<(PathBuf, PendingSync)> {
         let (temp, file) = self.stage_file(path, abs, bytes, exec)?;
-        Self::finalize_pending_sync(temp, file, use_syncfs, Some(bytes.len()))
+        self.finalize_pending_sync(path, temp, file, use_syncfs, bytes.len())
     }
 
     fn stage_object_regular_file(
@@ -2575,38 +2589,49 @@ impl<'a> Ctx<'a> {
         exec: bool,
         use_syncfs: bool,
     ) -> Result<io::Result<(PathBuf, PendingSync)>, CliError> {
-        let (temp, file) = match self.stage_object_file(path, abs, target, exec)? {
+        let (temp, file, written) = match self.stage_object_file(path, abs, target, exec)? {
             Ok(staged) => staged,
             Err(err) => return Ok(Err(err)),
         };
-        Ok(Self::finalize_pending_sync(temp, file, use_syncfs, None))
+        Ok(self.finalize_pending_sync(path, temp, file, use_syncfs, written))
     }
 
     fn finalize_pending_sync(
+        &mut self,
+        path: &[u8],
         temp: PathBuf,
         file: File,
         use_syncfs: bool,
-        bytes_hint: Option<usize>,
+        bytes: usize,
     ) -> io::Result<(PathBuf, PendingSync)> {
         #[cfg(target_os = "linux")]
         if use_syncfs {
-            use std::os::unix::fs::MetadataExt;
-            let meta = match file.metadata() {
-                Ok(m) => m,
+            let (parent, _) = split_last(path);
+            let dev = match self.dir_cache.cached_dev(parent) {
+                Ok(Some(dev)) => dev,
+                Ok(None) => {
+                    use std::os::unix::fs::MetadataExt;
+                    note_staged_file_fstat();
+                    match file.metadata() {
+                        Ok(m) => m.dev(),
+                        Err(err) => {
+                            drop(file);
+                            let _ = fs::remove_file(&temp);
+                            return Err(err);
+                        }
+                    }
+                }
                 Err(err) => {
                     drop(file);
                     let _ = fs::remove_file(&temp);
                     return Err(err);
                 }
             };
-            let dev = meta.dev();
-            let bytes =
-                bytes_hint.unwrap_or_else(|| usize::try_from(meta.len()).unwrap_or(usize::MAX));
             drop(file);
             return Ok((temp, PendingSync::SyncFs { dev, bytes }));
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (use_syncfs, bytes_hint);
+        let _ = (path, use_syncfs, bytes);
         Ok((temp, PendingSync::File(file)))
     }
 
@@ -2763,7 +2788,7 @@ impl<'a> Ctx<'a> {
             };
             match op_res {
                 Ok(()) => {
-                    #[cfg(unix)]
+                    #[cfg(any(unix, windows))]
                     self.prepass_files.remove(path);
                     self.note_dirty_parent(&abs);
                     if let Some(staged) = staged_guard.0.take() {
@@ -3246,9 +3271,7 @@ fn run(
             ctx.note_listing(dir, false);
         }
     }
-    for same_depth in writes.chunk_by(|a, b| depth(&a.0) == depth(&b.0)) {
-        ctx.write_same_depth(same_depth, &actions)?;
-    }
+    ctx.write_entries(&writes, &actions)?;
 
     // Step 5: WC_State and the marker.
     for (path, (entry, why)) in &plan.unmat {
@@ -3319,9 +3342,12 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 mod dir_cache;
 mod fs_ops;
 mod parents;
+mod prepass;
 mod sync;
 
 use self::dir_cache::*;
 
+#[cfg(all(test, target_os = "linux"))]
+mod syncfs_tests;
 #[cfg(test)]
 mod tests;
