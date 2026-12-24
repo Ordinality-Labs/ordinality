@@ -918,63 +918,81 @@ cat "{caches_file.as_posix()}"
         self.assertIn("failed to delete cache 6003", err_proc.stderr)
 
     def test_daily_bucket_keys_group_by_lane_and_keep_newest_day(self) -> None:
-        tc_hash = "a" * 64
-        lock_hash = "b" * 64
-        pruner_hash_v1 = "c" * 64
-        pruner_hash_v2 = "d" * 64
-        manifest_hash = "e" * 64
-        legacy_src_hash = "f" * 64
+        tc, lock, p1, p2, mf, src = ("a" * 64, "b" * 64, "c" * 64, "d" * 64, "e" * 64, "f" * 64)
+
+        def entry(cid: int, key: str, created: str, accessed: str, size: int) -> dict[str, object]:
+            return {"id": cid, "ref": "refs/heads/main", "key": key, "created_at": created, "last_accessed_at": accessed, "size_in_bytes": size}
 
         caches = [
             # Linux build: legacy source-hashed entry + two daily-bucket entries -> keep newest day (7003)
-            {
-                "id": 7001,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{pruner_hash_v1}-{legacy_src_hash}",
-                "created_at": "2026-12-21T12:00:00Z",
-                "last_accessed_at": "2026-12-21T12:00:00Z",
-                "size_in_bytes": 310_000_000,
-            },
-            {
-                "id": 7002,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{pruner_hash_v2}-{manifest_hash}-2026-12-22",
-                "created_at": "2026-12-22T01:00:00Z",
-                "last_accessed_at": "2026-12-22T23:00:00Z",
-                "size_in_bytes": 310_000_000,
-            },
-            {
-                "id": 7003,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{pruner_hash_v2}-{manifest_hash}-2026-12-23",
-                "created_at": "2026-12-23T00:15:00Z",
-                "last_accessed_at": "2026-12-23T00:15:00Z",
-                "size_in_bytes": 310_000_000,
-            },
+            entry(7001, f"rust-target-build-Linux-X64-{tc}-{lock}-{p1}-{src}", "2026-12-21T12:00:00Z", "2026-12-21T12:00:00Z", 310_000_000),
+            entry(7002, f"rust-target-build-Linux-X64-{tc}-{lock}-{p2}-{mf}-2026-12-22", "2026-12-22T01:00:00Z", "2026-12-22T23:00:00Z", 310_000_000),
+            entry(7003, f"rust-target-build-Linux-X64-{tc}-{lock}-{p2}-{mf}-2026-12-23", "2026-12-23T00:15:00Z", "2026-12-23T00:15:00Z", 310_000_000),
             # Windows NoDefaultTests: two daily-bucket entries -> keep newest day (7102)
-            {
-                "id": 7101,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{pruner_hash_v2}-{manifest_hash}-2026-12-22",
-                "created_at": "2026-12-22T02:00:00Z",
-                "last_accessed_at": "2026-12-22T18:00:00Z",
-                "size_in_bytes": 200_000_000,
-            },
-            {
-                "id": 7102,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{pruner_hash_v2}-{manifest_hash}-2026-12-23",
-                "created_at": "2026-12-23T00:20:00Z",
-                "last_accessed_at": "2026-12-23T00:20:00Z",
-                "size_in_bytes": 200_000_000,
-            },
+            entry(7101, f"rust-target-NoDefaultTests-Windows-X64-{tc}-{lock}-{p2}-{mf}-2026-12-22", "2026-12-22T02:00:00Z", "2026-12-22T18:00:00Z", 200_000_000),
+            entry(7102, f"rust-target-NoDefaultTests-Windows-X64-{tc}-{lock}-{p2}-{mf}-2026-12-23", "2026-12-23T00:20:00Z", "2026-12-23T00:20:00Z", 200_000_000),
         ]
-
         env, deleted_log = self.make_gh_stub(caches)
         proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", "2026-12-23T12:00:00Z")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
         self.assertEqual(set(deleted_ids), {"7001", "7002", "7101"})
+
+    def test_classify_and_prune_ord_verify_proof_caches(self) -> None:
+        mod = _load_prune_gha_module()
+        self.assertEqual(
+            mod.classify_cache_key("ord-verify-proof-build-Linux-X64-tc1-lock1-src1"),
+            ("ord-verify-proof-build", "ord-verify-proof-build-Linux-X64"),
+        )
+        self.assertEqual(
+            mod.classify_cache_key("ord-verify-proof-build-macOS-ARM64-tc1-lock1-src1"),
+            ("ord-verify-proof-build", "ord-verify-proof-build-macOS-ARM64"),
+        )
+        self.assertEqual(
+            mod.classify_cache_key("ord-verify-proof-toolchain-Linux-X64-tc1"),
+            ("ord-verify-proof-toolchain", "ord-verify-proof-toolchain-Linux-X64"),
+        )
+        self.assertIsNone(mod.classify_cache_key("ord-verify-proof-build-Linux-X64"))
+        self.assertIsNone(mod.classify_cache_key("ord-verify-proof-toolchain-Linux-X64"))
+        self.assertIsNone(mod.classify_cache_key("rust-toolchain-Linux-X64-1.100.1"))
+        self.assertIn("ord-verify-proof-build", mod.FAMILY_ORDER)
+        self.assertIn("ord-verify-proof-toolchain", mod.FAMILY_ORDER)
+
+        def entry(cid: int, ref: str, key: str, ts: str, size: int) -> dict[str, object]:
+            return {"id": cid, "ref": ref, "key": key, "created_at": ts, "last_accessed_at": ts, "size_in_bytes": size}
+
+        caches = [
+            # Three ord-verify-proof-build-Linux-X64-* on main -> keep newest (7003), delete 7001 and 7002
+            entry(7001, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "2026-12-19T01:00:00Z", 68_000_000),
+            entry(7002, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src2", "2026-12-20T01:00:00Z", 68_000_000),
+            entry(7003, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src3", "2026-12-21T01:00:00Z", 12_000_000),
+            # Two ord-verify-proof-toolchain-Linux-X64-* on main: 7101 superseded, 7102 > 5d stale -> both deleted
+            entry(7101, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc1", "2026-12-10T01:00:00Z", 209_000_000),
+            entry(7102, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc2", "2026-12-14T01:00:00Z", 209_000_000),
+            # Closed PR verify-proof build cache -> deleted as stale-pr
+            entry(7201, "refs/pull/555/merge", "ord-verify-proof-build-Linux-X64-tc1-lock1-prsrc", "2026-12-21T00:00:00Z", 68_000_000),
+            # Canonical rust-toolchain-* on main -> never deleted
+            entry(7301, "refs/heads/main", "rust-toolchain-Linux-X64-1.100.1", "2026-11-20T00:00:00Z", 209_000_000),
+        ]
+
+        env, deleted_log = self.make_gh_stub(caches, pr_states={555: "closed"})
+        now_iso = "2026-12-21T12:00:00Z"
+
+        dry = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--dry-run", "--now", now_iso)
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertIn("family=ord-verify-proof-build:", dry.stdout)
+        self.assertIn("family=ord-verify-proof-toolchain:", dry.stdout)
+        self.assertIn("family=stale-pr:", dry.stdout)
+        for expected_id in (7001, 7002, 7101, 7102, 7201):
+            self.assertIn(f"[dry-run] would delete id={expected_id}", dry.stdout)
+        self.assertNotIn("id=7003", dry.stdout)
+        self.assertNotIn("id=7301", dry.stdout)
+        self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "")
+
+        live = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", now_iso)
+        self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
+        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(set(deleted_ids), {"7001", "7002", "7101", "7102", "7201"})
 
 
 if __name__ == "__main__":

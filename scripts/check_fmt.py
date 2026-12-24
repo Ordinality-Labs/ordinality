@@ -14,14 +14,22 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import functools
+import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_MAX_CMD_CHARS = 24_000
+PARITY_RECEIPT_SCHEMA_VERSION = 1
+_RUSTFMT_TIMING_RE = re.compile(
+    r"^Spent [0-9.]+ secs in the parsing phase, and [0-9.]+ secs in the formatting phase$"
+)
 
 
 @dataclass(frozen=True)
@@ -29,6 +37,15 @@ class MemberPackage:
     name: str
     edition: str
     directory: Path
+
+
+@dataclass(frozen=True)
+class WorkspaceMetadata:
+    workspace_root: Path
+    members: list[MemberPackage]
+    local_package_names: set[str]
+    target_roots_by_edition: dict[str, list[str]]
+    metadata_path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -40,12 +57,43 @@ class RustfmtJobResult:
     stderr: str
 
 
-def load_workspace_packages(
+@functools.lru_cache(maxsize=8)
+def _resolve_rustfmt_binary_cached(cwd_str: str | None) -> str:
+    try:
+        proc = subprocess.run(
+            ["rustup", "which", "rustfmt"],
+            cwd=cwd_str,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if proc.returncode == 0:
+            candidate = proc.stdout.strip()
+            if candidate and Path(candidate).is_file():
+                return candidate
+    except OSError:
+        pass
+    return shutil.which("rustfmt") or "rustfmt"
+
+
+def resolve_rustfmt_binary(workspace_root: Path | None = None) -> str:
+    """Resolve the direct rustfmt binary once via `rustup which rustfmt`."""
+    cwd_str = str(workspace_root.resolve()) if workspace_root is not None else None
+    return _resolve_rustfmt_binary_cached(cwd_str)
+
+
+def load_workspace_metadata(
     workspace_dir: Path,
     metadata_path: Path | None = None,
-) -> tuple[Path, list[MemberPackage]]:
-    """Query Cargo metadata (or read a precomputed JSON file) for `[workspace].members`."""
+    *,
+    include_deps: bool = False,
+) -> WorkspaceMetadata:
+    """Query Cargo metadata (or read a precomputed JSON file) for workspace packages and target roots."""
+    resolved_metadata_path: Path | None = None
     if metadata_path is not None:
+        resolved_metadata_path = metadata_path.resolve()
         try:
             raw_metadata = metadata_path.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -55,8 +103,14 @@ def load_workspace_packages(
                 f"failed to read metadata file {metadata_path}: {exc}"
             ) from exc
     else:
+        cmd = ["cargo", "metadata", "--format-version", "1"]
+        if include_deps:
+            if (workspace_dir / "Cargo.lock").is_file():
+                cmd.append("--locked")
+        else:
+            cmd.append("--no-deps")
         proc = subprocess.run(
-            ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+            cmd,
             cwd=workspace_dir,
             capture_output=True,
             text=True,
@@ -97,18 +151,62 @@ def load_workspace_packages(
     member_ids = set(raw_members)
 
     members: list[MemberPackage] = []
+    local_package_names: set[str] = set()
+    target_roots_sets: dict[str, set[str]] = {}
     for pkg in raw_packages:
-        if not isinstance(pkg, dict) or pkg.get("id") not in member_ids:
+        if not isinstance(pkg, dict):
+            continue
+        if pkg.get("source") is None and "name" in pkg:
+            local_package_names.add(str(pkg["name"]))
+        if pkg.get("id") not in member_ids:
             continue
         manifest_path = Path(pkg["manifest_path"]).resolve()
+        pkg_edition = str(pkg["edition"])
         members.append(
             MemberPackage(
                 name=str(pkg["name"]),
-                edition=str(pkg["edition"]),
+                edition=pkg_edition,
                 directory=manifest_path.parent,
             )
         )
-    return workspace_root, members
+        raw_targets = pkg.get("targets")
+        if isinstance(raw_targets, list):
+            for target in raw_targets:
+                if not isinstance(target, dict):
+                    continue
+                raw_src = target.get("src_path")
+                if not isinstance(raw_src, str) or not raw_src:
+                    continue
+                src_path = Path(raw_src).resolve()
+                try:
+                    rel_src = src_path.relative_to(workspace_root).as_posix()
+                except ValueError:
+                    continue
+                target_edition = str(target.get("edition") or pkg_edition)
+                target_roots_sets.setdefault(target_edition, set()).add(rel_src)
+
+    target_roots_by_edition = {
+        edition: sorted(paths)
+        for edition, paths in sorted(target_roots_sets.items())
+    }
+    return WorkspaceMetadata(
+        workspace_root=workspace_root,
+        members=members,
+        local_package_names=local_package_names,
+        target_roots_by_edition=target_roots_by_edition,
+        metadata_path=resolved_metadata_path,
+    )
+
+
+def load_workspace_packages(
+    workspace_dir: Path,
+    metadata_path: Path | None = None,
+) -> tuple[Path, list[MemberPackage]]:
+    """Query Cargo metadata (or read a precomputed JSON file) for `[workspace].members`."""
+    meta = load_workspace_metadata(
+        workspace_dir, metadata_path=metadata_path, include_deps=False
+    )
+    return meta.workspace_root, meta.members
 
 
 def _find_owning_member(
@@ -201,20 +299,56 @@ def discover_rust_files(
             pkg_dir = member.directory.resolve()
             if not pkg_dir.is_dir():
                 continue
-            for dirpath, dirnames, filenames in os.walk(pkg_dir):
-                dirnames[:] = sorted(d for d in dirnames if d != "target")
-                for filename in sorted(filenames):
-                    if not filename.endswith(".rs"):
-                        continue
-                    full_path = Path(dirpath) / filename
-                    rel_path = full_path.resolve().relative_to(resolved_root).as_posix()
-                    if rel_path in seen_paths:
-                        continue
-                    seen_paths.add(rel_path)
-                    size_bytes = full_path.stat().st_size
-                    files_by_edition.setdefault(member.edition, []).append(
-                        (rel_path, size_bytes)
-                    )
+            pkg_rel = pkg_dir.relative_to(resolved_root).as_posix()
+            pkg_prefix = "" if pkg_rel == "." else f"{pkg_rel}/"
+            stack: list[tuple[str, str]] = [(str(pkg_dir), pkg_prefix)]
+            while stack:
+                current_dir, rel_prefix = stack.pop()
+                with os.scandir(current_dir) as entries:
+                    for entry in entries:
+                        name = entry.name
+                        if entry.is_symlink():
+                            resolved_entry = Path(entry.path).resolve()
+                            if resolved_entry.is_dir():
+                                if name == "target":
+                                    continue
+                                try:
+                                    sub_rel = resolved_entry.relative_to(
+                                        resolved_root
+                                    ).as_posix()
+                                except ValueError:
+                                    continue
+                                sub_prefix = "" if sub_rel == "." else f"{sub_rel}/"
+                                stack.append((str(resolved_entry), sub_prefix))
+                            elif resolved_entry.is_file() and name.endswith(".rs"):
+                                try:
+                                    rel_path = resolved_entry.relative_to(
+                                        resolved_root
+                                    ).as_posix()
+                                except ValueError:
+                                    continue
+                                if rel_path in seen_paths:
+                                    continue
+                                seen_paths.add(rel_path)
+                                size_bytes = resolved_entry.stat().st_size
+                                files_by_edition.setdefault(member.edition, []).append(
+                                    (rel_path, size_bytes)
+                                )
+                        elif entry.is_dir(follow_symlinks=False):
+                            if name == "target":
+                                continue
+                            stack.append((entry.path, f"{rel_prefix}{name}/"))
+                        elif entry.is_file(follow_symlinks=False):
+                            if not name.endswith(".rs"):
+                                continue
+                            rel_path = f"{rel_prefix}{name}"
+                            if rel_path in seen_paths:
+                                continue
+                            seen_paths.add(rel_path)
+                            size_bytes = entry.stat(follow_symlinks=False).st_size
+                            files_by_edition.setdefault(member.edition, []).append(
+                                (rel_path, size_bytes)
+                            )
 
     for edition in files_by_edition:
         files_by_edition[edition].sort(key=lambda item: item[0])
@@ -298,12 +432,14 @@ def build_rustfmt_commands(
     files_by_edition: dict[str, list[tuple[str, int]]],
     workers: int,
     max_cmd_chars: int = DEFAULT_MAX_CMD_CHARS,
+    rustfmt_bin: str | None = None,
 ) -> list[list[str]]:
     """Build deterministic `rustfmt` commands across editions, LPT buckets, and chunks."""
+    resolved_bin = rustfmt_bin or resolve_rustfmt_binary()
     commands: list[list[str]] = []
     for edition in sorted(files_by_edition):
         base_cmd = [
-            "rustfmt",
+            resolved_bin,
             "--edition",
             edition,
             "--check",
@@ -315,6 +451,239 @@ def build_rustfmt_commands(
             for chunk in chunk_bucket(base_cmd, bucket, max_cmd_chars=max_cmd_chars):
                 commands.append(base_cmd + chunk)
     return commands
+
+
+def normalize_rustfmt_verbose_path(raw_path: str, workspace_root: Path) -> str:
+    """Normalize a `Formatting <path>` line from `rustfmt -v` relative to `workspace_root`."""
+    cleaned = raw_path.strip()
+    if cleaned.startswith("\\\\?\\"):
+        cleaned = cleaned[4:]
+    return Path(cleaned).resolve().relative_to(workspace_root.resolve()).as_posix()
+
+
+def compute_discovered_files_sha256(discovered_paths: set[str] | list[str]) -> str:
+    """Return a deterministic SHA-256 hex digest of sorted workspace-relative `.rs` paths."""
+    payload = "\n".join(sorted(discovered_paths)).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _target_root_priority(rel_path: str) -> tuple[int, str]:
+    name = rel_path.rsplit("/", 1)[-1]
+    if name == "lib.rs":
+        return (0, rel_path)
+    if name == "main.rs":
+        return (1, rel_path)
+    if name == "mod.rs":
+        return (2, rel_path)
+    return (3, rel_path)
+
+
+def weight_target_roots(
+    target_roots_by_edition: dict[str, list[str]],
+    files_by_edition: dict[str, list[tuple[str, int]]],
+) -> dict[str, list[tuple[str, int]]]:
+    """Attribute discovered file byte sizes to owning Cargo target roots for LPT balancing."""
+    size_by_rel = {
+        rel_path: size_bytes
+        for entries in files_by_edition.values()
+        for rel_path, size_bytes in entries
+    }
+    all_roots: set[str] = {
+        rel_path
+        for roots in target_roots_by_edition.values()
+        for rel_path in roots
+    }
+    weights: dict[str, int] = {
+        rel_path: size_by_rel.get(rel_path, 0) for rel_path in all_roots
+    }
+
+    # Map each target root directory to its preferred primary target root (deepest first).
+    dir_to_root: dict[str, str] = {}
+    for rel_path in sorted(all_roots, key=_target_root_priority):
+        parent = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
+        dir_to_root.setdefault(parent, rel_path)
+
+    ordered_dir_prefixes = sorted(
+        (
+            ("" if parent == "" else f"{parent}/", root_rel)
+            for parent, root_rel in dir_to_root.items()
+        ),
+        key=lambda item: (-len(item[0]), item[0]),
+    )
+
+    for rel_path, size_bytes in size_by_rel.items():
+        if rel_path in all_roots:
+            continue
+        for prefix, root_rel in ordered_dir_prefixes:
+            if prefix == "" or rel_path.startswith(prefix):
+                weights[root_rel] += size_bytes
+                break
+
+    return {
+        edition: [(root_rel, weights[root_rel]) for root_rel in roots]
+        for edition, roots in sorted(target_roots_by_edition.items())
+    }
+
+
+def build_parity_rustfmt_commands(
+    weighted_target_roots_by_edition: dict[str, list[tuple[str, int]]],
+    workers: int,
+    max_cmd_chars: int = DEFAULT_MAX_CMD_CHARS,
+    rustfmt_bin: str | None = None,
+) -> list[list[str]]:
+    """Build parallel `rustfmt --edition <ed> --check -v` commands over Cargo target roots."""
+    resolved_bin = rustfmt_bin or resolve_rustfmt_binary()
+    commands: list[list[str]] = []
+    for edition in sorted(weighted_target_roots_by_edition):
+        base_cmd = [
+            resolved_bin,
+            "--edition",
+            edition,
+            "--check",
+            "-v",
+        ]
+        buckets = balance_buckets(weighted_target_roots_by_edition[edition], workers)
+        for bucket in buckets:
+            for chunk in chunk_bucket(base_cmd, bucket, max_cmd_chars=max_cmd_chars):
+                commands.append(base_cmd + chunk)
+    return commands
+
+
+def _write_parity_receipt(receipt_path: Path, payload: dict[str, object]) -> None:
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = receipt_path.with_name(f".{receipt_path.name}.tmp.{os.getpid()}")
+    tmp_path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(tmp_path, receipt_path)
+
+
+def run_unified_parity_check(
+    workspace_dir: Path,
+    *,
+    metadata_path: Path | None = None,
+    workers: int = 1,
+    max_cmd_chars: int = DEFAULT_MAX_CMD_CHARS,
+    parity_receipt: Path | None = None,
+) -> int:
+    """Run one parallel `rustfmt --check -v` pass over Cargo target roots and verify 1-to-1 discovery parity."""
+    if parity_receipt is not None and parity_receipt.exists():
+        parity_receipt.unlink()
+
+    meta = load_workspace_metadata(
+        workspace_dir, metadata_path=metadata_path, include_deps=True
+    )
+    workspace_root = meta.workspace_root
+    members = meta.members
+    member_names = {member.name for member in members}
+
+    if member_names != meta.local_package_names:
+        extra = sorted(member_names - meta.local_package_names)
+        missing = sorted(meta.local_package_names - member_names)
+        sys.stderr.write(
+            "check_fmt.py parity failed: workspace members differ from local path packages: "
+            f"extra={extra}; missing={missing}\n"
+        )
+        return 1
+
+    files_by_edition = discover_rust_files(workspace_root, members)
+    discovered = {
+        rel_path
+        for entries in files_by_edition.values()
+        for rel_path, _size in entries
+    }
+    if not discovered:
+        sys.stderr.write(
+            "check_fmt.py parity failed: discovered 0 workspace .rs files\n"
+        )
+        return 1
+
+    weighted_roots = weight_target_roots(meta.target_roots_by_edition, files_by_edition)
+    rustfmt_bin = resolve_rustfmt_binary(workspace_root)
+    commands = build_parity_rustfmt_commands(
+        weighted_roots,
+        workers=workers,
+        max_cmd_chars=max_cmd_chars,
+        rustfmt_bin=rustfmt_bin,
+    )
+    if not commands:
+        sys.stderr.write(
+            "check_fmt.py parity failed: no Cargo target roots found in metadata\n"
+        )
+        return 1
+
+    max_workers = max(1, min(workers, len(commands)))
+    results: list[RustfmtJobResult | None] = [None] * len(commands)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = [
+            executor.submit(_run_one_command, idx, cmd, workspace_root)
+            for idx, cmd in enumerate(commands)
+        ]
+        for future in concurrent.futures.as_completed(futures):
+            result = future.result()
+            results[result.index] = result
+
+    formatted_files: set[str] = set()
+    exit_code = 0
+    for result in results:
+        assert result is not None
+        if result.stdout:
+            filtered_lines: list[str] = []
+            for line in result.stdout.splitlines():
+                if line.startswith("Formatting "):
+                    formatted_files.add(
+                        normalize_rustfmt_verbose_path(
+                            line[len("Formatting ") :], workspace_root
+                        )
+                    )
+                elif _RUSTFMT_TIMING_RE.match(line):
+                    continue
+                else:
+                    filtered_lines.append(line)
+            if filtered_lines:
+                sys.stdout.write("\n".join(filtered_lines) + "\n")
+        if result.stderr:
+            sys.stderr.write(result.stderr)
+        if result.returncode != 0 and exit_code == 0:
+            exit_code = result.returncode
+
+    sys.stdout.flush()
+    sys.stderr.flush()
+
+    if exit_code != 0:
+        return exit_code
+
+    if discovered != formatted_files:
+        extra = sorted(discovered - formatted_files)
+        missing = sorted(formatted_files - discovered)
+        sys.stderr.write(
+            "check_fmt.py parity failed: discovered workspace .rs files do not match rustfmt target-root traversal: "
+            f"extra in check_fmt: {extra}; missing from check_fmt: {missing}\n"
+        )
+        return 1
+
+    if parity_receipt is not None:
+        target_root_count = sum(
+            len(roots) for roots in meta.target_roots_by_edition.values()
+        )
+        receipt_payload: dict[str, object] = {
+            "schema_version": PARITY_RECEIPT_SCHEMA_VERSION,
+            "status": "ok",
+            "workspace_root": str(workspace_root),
+            "metadata_path": (
+                str(meta.metadata_path) if meta.metadata_path is not None else None
+            ),
+            "member_count": len(member_names),
+            "local_package_count": len(meta.local_package_names),
+            "target_root_count": target_root_count,
+            "discovered_file_count": len(discovered),
+            "formatted_file_count": len(formatted_files),
+            "discovered_files_sha256": compute_discovered_files_sha256(discovered),
+        }
+        _write_parity_receipt(parity_receipt, receipt_payload)
+
+    return 0
 
 
 def _run_one_command(
@@ -406,6 +775,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=f"Maximum command-line length per rustfmt call (default: {DEFAULT_MAX_CMD_CHARS}).",
     )
     parser.add_argument(
+        "--verify-parity",
+        action="store_true",
+        help="Run direct rustfmt --check -v over Cargo target roots and verify 1-to-1 discovery parity.",
+    )
+    parser.add_argument(
+        "--parity-receipt",
+        type=Path,
+        default=None,
+        help="Write a JSON parity receipt to this path when --verify-parity succeeds (implies --verify-parity).",
+    )
+    parser.add_argument(
         "paths",
         nargs="*",
         metavar="path",
@@ -423,7 +803,23 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write("--max-cmd-chars must be >= 1\n")
         return 2
 
+    verify_parity = args.verify_parity or args.parity_receipt is not None
+    if verify_parity and args.paths:
+        sys.stderr.write(
+            "--verify-parity and --parity-receipt cannot be combined with explicit paths\n"
+        )
+        return 2
+
     try:
+        if verify_parity:
+            return run_unified_parity_check(
+                args.workspace_root,
+                metadata_path=args.metadata_path,
+                workers=args.workers,
+                max_cmd_chars=args.max_cmd_chars,
+                parity_receipt=args.parity_receipt,
+            )
+
         workspace_root, files_by_edition = discover_workspace_rust_files(
             args.workspace_root,
             paths=args.paths or None,
@@ -433,6 +829,7 @@ def main(argv: list[str] | None = None) -> int:
             files_by_edition,
             workers=args.workers,
             max_cmd_chars=args.max_cmd_chars,
+            rustfmt_bin=resolve_rustfmt_binary(workspace_root),
         )
         return run_rustfmt_checks(
             workspace_root,
