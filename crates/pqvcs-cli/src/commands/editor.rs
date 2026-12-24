@@ -22,6 +22,12 @@ use crate::repo::{bad, Repo};
 const NO_EDITOR_ERROR: &str = "no editor configured and no default editor found on PATH: \
     run `ord config set --global core.editor <EDITOR>`, set $VISUAL or $EDITOR, or pass -m <MESSAGE>";
 
+/// Scissor line separating the user-editable message from ignored diff context.
+pub(crate) const SCISSOR_LINE: &str = "# ------------------------ >8 ------------------------";
+
+/// File name inside `.ord/` used to persist an interactive save draft on failure.
+pub(crate) const LAST_EDITMSG_FILE: &str = "LAST_EDITMSG";
+
 #[cfg(windows)]
 const FALLBACK_EDITORS: &[&str] = &["notepad.exe", "notepad"];
 #[cfg(not(windows))]
@@ -110,6 +116,49 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
         path: path.to_path_buf(),
         source,
     })
+}
+
+/// Writes `message` to `<repo_dir>/LAST_EDITMSG` with private `0o600` permissions
+/// on Unix, atomically replacing any existing draft file.
+pub(crate) fn write_draft_message(repo_dir: &Path, message: &str) -> Result<PathBuf, CliError> {
+    let dest = repo_dir.join(LAST_EDITMSG_FILE);
+    for _ in 0..16u8 {
+        let nonce = ChangeId::random()?.render();
+        let tmp = repo_dir.join(format!(
+            ".{LAST_EDITMSG_FILE}.tmp-{}-{nonce}",
+            std::process::id()
+        ));
+        match write_private_file(&tmp, message.as_bytes()) {
+            Ok(()) => {
+                if let Err(source) = fs::rename(&tmp, &dest) {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(CliError::Io { path: dest, source });
+                }
+                return Ok(dest);
+            }
+            Err(CliError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::AlreadyExists =>
+            {
+                continue;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(CliError::Editor(
+        "could not create a unique temporary file for LAST_EDITMSG".to_owned(),
+    ))
+}
+
+/// Removes a persisted draft message file, ignoring `NotFound`.
+pub(crate) fn remove_draft_message(path: &Path) -> Result<(), CliError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(CliError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
 }
 
 /// Resolved command and arguments to spawn for the user's editor.
@@ -333,11 +382,15 @@ fn tokenize_command(input: &str, var_name: &str) -> Result<Vec<String>, CliError
     Ok(tokens)
 }
 
-/// Strips `#` comment lines and trims leading/trailing whitespace.
-/// Returns an error if the resulting description is empty.
+/// Truncates at [`SCISSOR_LINE`], strips `#` comment lines, and trims
+/// leading/trailing whitespace. Returns an error if the resulting description
+/// is empty.
 pub(crate) fn parse_edited_message(raw: &str) -> Result<String, CliError> {
     let mut kept = Vec::new();
     for line in raw.lines() {
+        if line == SCISSOR_LINE {
+            break;
+        }
         if line.starts_with('#') {
             continue;
         }
@@ -577,6 +630,54 @@ mod tests {
 
         guard.set("PATH", "");
         assert_eq!(find_fallback_editor(), None);
+    }
+
+    #[test]
+    fn parse_edited_message_truncates_at_scissor_line() {
+        let raw = format!(
+            "Add verbose diff support\n\n# Comment above scissor\nBody details.\n\
+             {SCISSOR_LINE}\n\
+             # Everything below is ignored.\n\
+             diff --git a/foo.txt b/foo.txt\n\
+             --- a/foo.txt\n\
+             +++ b/foo.txt\n\
+             +new line\n"
+        );
+        assert_eq!(
+            parse_edited_message(&raw).unwrap(),
+            "Add verbose diff support\n\nBody details."
+        );
+
+        let empty_above_scissor =
+            format!("  \n# only comments above\n{SCISSOR_LINE}\n+diff line that must be ignored\n");
+        assert!(matches!(
+            parse_edited_message(&empty_above_scissor),
+            Err(CliError::Editor(msg)) if msg.contains("empty description")
+        ));
+    }
+
+    #[test]
+    fn write_and_remove_draft_message_overwrites_privately_and_ignores_missing() {
+        let tmp = TempEditorDir::create().unwrap();
+        let path = write_draft_message(tmp.path(), "first draft").unwrap();
+        assert_eq!(path, tmp.path().join(LAST_EDITMSG_FILE));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "first draft");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Overwriting an existing draft succeeds and preserves private permissions.
+        let path2 = write_draft_message(tmp.path(), "second draft").unwrap();
+        assert_eq!(path2, path);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "second draft");
+
+        remove_draft_message(&path).unwrap();
+        assert!(!path.exists());
+        // Removing an already-absent draft is a no-op.
+        remove_draft_message(&path).unwrap();
     }
 
     #[test]
