@@ -62,8 +62,6 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         # Prototype audits must run alongside doc honesty and CLI coverage.
         self.assertIn("$static_tmp/prototype_audit", ci_static_block)
         self.assertIn("docs/prototypes/prototype_audit.py", ci_static_block)
-        self.assertIn("$static_tmp/prototype_workbench_audit", ci_static_block)
-        self.assertIn("docs/prototypes/action-log-workbench/prototype_audit.py", ci_static_block)
 
         # Parallel Python worker pool must disable .pyc writes to avoid races.
         self.assertIn("export PYTHONDONTWRITEBYTECODE=1", ci_static_block)

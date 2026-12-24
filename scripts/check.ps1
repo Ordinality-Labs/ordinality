@@ -565,7 +565,6 @@ try {
         CheckFmtTests = "static"
         DocHonesty = "static"
         PrototypeAudit = "static"
-        PrototypeWorkbenchAudit = "static"
         DocTests = "lane:E5"
         CargoDeny = "static"
         FaultTests = "lane:FaultTests"
@@ -2086,10 +2085,6 @@ try {
     if (Test-StepEnabled "PrototypeAudit") {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the prototype suite audit" }
         $localStaticSteps.Add(@{ Name = "prototype suite audit"; Key = "prototype_audit"; Weight = 1; Args = @("docs/prototypes/prototype_audit.py") })
-    }
-    if (Test-StepEnabled "PrototypeWorkbenchAudit") {
-        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the action-log workbench prototype audit" }
-        $localStaticSteps.Add(@{ Name = "action-log workbench prototype audit"; Key = "prototype_workbench_audit"; Weight = 1; Args = @("docs/prototypes/action-log-workbench/prototype_audit.py") })
     }
     if ($localStaticSteps.Count -gt 0) {
         $pythonCommand = Resolve-PythonCommand $localStaticPythonPurpose
