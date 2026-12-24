@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -105,13 +105,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
-        finish_snapshot(
-            &root,
-            &signer,
-            !args.no_git,
-            preflight,
-            ctx.presentation().style(),
-        )
+        finish_snapshot(&root, &signer, !args.no_git, preflight, ctx.presentation())
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -192,7 +186,7 @@ fn finish_snapshot(
     signer: &crate::keys::Signer,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
-    style: Style,
+    presentation: crate::term::Presentation,
 ) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -237,7 +231,7 @@ fn finish_snapshot(
         profile,
         &key_prefix,
         tracked_files,
-        style,
+        presentation.style(),
     );
     if colocated {
         text.push_str(&super::git::format_colocation_interop_notices(
@@ -247,7 +241,7 @@ fn finish_snapshot(
             bridge.config(),
         )?);
     }
-    write_stdout(&text)?;
+    crate::term::print_human(&text, presentation)?;
     super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))
 }
 
@@ -338,17 +332,6 @@ fn io_error(path: &Path, source: io::Error) -> CliError {
         source,
     }
 }
-
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
