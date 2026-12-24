@@ -49,7 +49,7 @@ fn collect_files(root: &Path, cur: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) 
 
 #[test]
 fn apply_file_and_stdin_modify_create_delete_strip_and_reverse() {
-    let ord = OrdHarness::new("apply-basic");
+    let ord = OrdHarness::shared("apply-basic");
     init_repo(&ord);
     write(&ord, "src/app.txt", b"line1\nline2\nline3\n");
     write(&ord, "obsolete.txt", b"old line\n");
@@ -121,7 +121,7 @@ deleted file mode 100644
 
 #[test]
 fn apply_check_and_dry_run_leave_repo_and_working_copy_byte_identical() {
-    let ord = OrdHarness::new("apply-dry-run");
+    let ord = OrdHarness::shared("apply-dry-run");
     init_repo(&ord);
     write(&ord, "file.txt", b"alpha\nbeta\ngamma\n");
     ok(ord.run_in_process(["save", "-m", "base"]));
@@ -162,9 +162,13 @@ fn apply_check_and_dry_run_leave_repo_and_working_copy_byte_identical() {
 
 #[test]
 fn apply_exact_mismatch_fails_closed_without_mutating_repo_or_disk() {
-    let ord = OrdHarness::new("apply-mismatch");
+    let ord = OrdHarness::shared("apply-mismatch");
     init_repo(&ord);
     write(&ord, "doc.txt", b"one\ntwo_drifted\nthree\n");
+    // Wait past `FINGERPRINT_FAST_PATH_MARGIN_NS` (1 ms) so in-process `save`
+    // records a settled `wc-state` entry and the subsequent `apply` does not
+    // rewrite `wc-state` merely to advance freshness.
+    std::thread::sleep(std::time::Duration::from_millis(5));
     ok(ord.run_in_process(["save", "-m", "drifted"]));
 
     let patch = "\
@@ -194,7 +198,7 @@ fn apply_exact_mismatch_fails_closed_without_mutating_repo_or_disk() {
 
 #[test]
 fn apply_three_way_records_conflict_entry_resolvable_by_ord_resolve() {
-    let ord = OrdHarness::new("apply-3way");
+    let ord = OrdHarness::shared("apply-3way");
     init_repo(&ord);
     write(&ord, "doc.txt", b"top\nmiddle_ours\nbottom\n");
     ok(ord.run_in_process(["save", "-m", "ours"]));
@@ -247,7 +251,7 @@ fn apply_three_way_records_conflict_entry_resolvable_by_ord_resolve() {
 
 #[test]
 fn apply_rejects_unsafe_paths_before_mutation() {
-    let ord = OrdHarness::new("apply-security");
+    let ord = OrdHarness::shared("apply-security");
     init_repo(&ord);
     write(&ord, "ok.txt", b"safe\n");
     ok(ord.run_in_process(["save", "-m", "base"]));
@@ -272,7 +276,7 @@ fn apply_rejects_unsafe_paths_before_mutation() {
 
 #[test]
 fn apply_enforces_agent_delegation_scope_before_any_mutation() {
-    let ord = OrdHarness::new("apply-agent-scope");
+    let ord = OrdHarness::shared("apply-agent-scope");
     init_repo(&ord);
     write(&ord, "docs/guide.md", b"hello\n");
     write(&ord, "src/secret.rs", b"secret\n");
@@ -341,7 +345,7 @@ fn apply_enforces_agent_delegation_scope_before_any_mutation() {
 
 #[test]
 fn apply_save_and_undo_restores_repo_and_working_copy() {
-    let ord = OrdHarness::new("apply-save-undo");
+    let ord = OrdHarness::shared("apply-save-undo");
     init_repo(&ord);
     write(&ord, "notes.txt", b"v1\n");
     ok(ord.run_in_process(["save", "-m", "v1"]));
@@ -390,7 +394,7 @@ fn apply_save_and_undo_restores_repo_and_working_copy() {
 
 #[test]
 fn apply_preserves_global_r_flag_and_refuses_agent_no_verify() {
-    let ord = OrdHarness::new("apply-flags");
+    let ord = OrdHarness::shared("apply-flags");
     init_repo(&ord);
     write(&ord, "a.txt", b"hello\n");
     ok(ord.run_in_process(["save", "-m", "init"]));

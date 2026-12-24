@@ -21,7 +21,7 @@ fn assert_no_pref_temps(dir: &Path) {
 
 #[test]
 fn global_config_works_outside_repository_atomically_with_json_scopes() {
-    let ord = OrdHarness::new("prefs-global-outside");
+    let ord = OrdHarness::shared("prefs-global-outside");
     let outside = TestDir::new("prefs-outside-cwd");
 
     // `ord config set --global merge.tool meld` works outside any repository.
@@ -96,7 +96,7 @@ fn global_config_works_outside_repository_atomically_with_json_scopes() {
 
 #[test]
 fn layered_precedence_and_validation_preserve_strict_repo_config() {
-    let ord = OrdHarness::new("prefs-layered");
+    let ord = OrdHarness::shared("prefs-layered");
     assert_eq!(
         ord.run_in_process(["init", "--no-git"]).status.code(),
         Some(0)
@@ -185,7 +185,7 @@ fn layered_precedence_and_validation_preserve_strict_repo_config() {
 
 #[test]
 fn command_aliases_expand_chain_and_reject_shadowing_or_cycles() {
-    let ord = OrdHarness::new("prefs-cmd-aliases");
+    let ord = OrdHarness::shared("prefs-cmd-aliases");
     assert_eq!(
         ord.run_in_process(["init", "--no-git"]).status.code(),
         Some(0)
@@ -259,7 +259,7 @@ fn command_aliases_expand_chain_and_reject_shadowing_or_cycles() {
 
 #[test]
 fn revset_aliases_expand_respect_branch_priority_and_detect_cycles() {
-    let ord = OrdHarness::new("prefs-revset-aliases");
+    let ord = OrdHarness::shared("prefs-revset-aliases");
     assert_eq!(
         ord.run_in_process(["init", "--no-git"]).status.code(),
         Some(0)
@@ -317,7 +317,7 @@ fn revset_aliases_expand_respect_branch_priority_and_detect_cycles() {
 
 #[test]
 fn log_default_revset_and_template_layering_and_escaping() {
-    let ord = OrdHarness::new("prefs-log-templates");
+    let ord = OrdHarness::shared("prefs-log-templates");
     assert_eq!(
         ord.run_in_process(["init", "--no-git"]).status.code(),
         Some(0)
@@ -391,7 +391,7 @@ fn log_default_revset_and_template_layering_and_escaping() {
 fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("prefs-resolve-tool");
+    let ord = OrdHarness::shared("prefs-resolve-tool");
     assert_eq!(
         ord.run_in_process(["init", "--no-git"]).status.code(),
         Some(0)
@@ -509,7 +509,7 @@ fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
 
 #[test]
 fn agent_guardrail_config_crud_validation_and_policy_command() {
-    let ord = OrdHarness::new("prefs-agent-config-policy");
+    let ord = OrdHarness::shared("prefs-agent-config-policy");
     assert_eq!(
         ord.run_in_process(["init", "--no-git"]).status.code(),
         Some(0)
@@ -767,7 +767,7 @@ fn agent_guardrail_config_crud_validation_and_policy_command() {
 
 #[test]
 fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
-    let ord = OrdHarness::new("prefs-agent-runs");
+    let ord = OrdHarness::shared("prefs-agent-runs");
     assert_eq!(
         ord.run_in_process(["init", "--no-git"]).status.code(),
         Some(0)
@@ -985,7 +985,7 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
 #[cfg(unix)]
 #[test]
 fn agent_configured_deny_paths_enforce_scope_violation_at_runtime() {
-    let ord = OrdHarness::new("prefs-agent-enforce");
+    let ord = OrdHarness::shared("prefs-agent-enforce");
     assert_eq!(
         ord.run_in_process(["init", "--no-git"]).status.code(),
         Some(0)
@@ -1023,7 +1023,7 @@ fn agent_configured_deny_paths_enforce_scope_violation_at_runtime() {
 
 #[test]
 fn core_editor_config_round_trips_global_and_local_without_mutating_storage_config() {
-    let ord = OrdHarness::new("prefs-core-editor");
+    let ord = OrdHarness::shared("prefs-core-editor");
     assert_eq!(
         ord.run_in_process(["init", "--no-git"]).status.code(),
         Some(0)

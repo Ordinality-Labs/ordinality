@@ -607,3 +607,58 @@ exit 1
         Vec::<String>::new()
     );
 }
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[test]
+fn m9_rehearse_inventory_styling_color_always_and_never() {
+    let ord = colocated("m9-inv-color");
+
+    let piped = ord_command(&ord, &["rehearse", "inventory"])
+        .output()
+        .unwrap();
+    assert!(piped.status.success(), "{piped:?}");
+    assert!(!piped.stdout.contains(&0x1b));
+
+    let never = ord_command(&ord, &["--color=never", "rehearse", "inventory"])
+        .output()
+        .unwrap();
+    assert!(never.status.success(), "{never:?}");
+    assert!(!never.stdout.contains(&0x1b));
+    assert_eq!(piped.stdout, never.stdout);
+
+    let always = ord_command(&ord, &["--color=always", "rehearse", "inventory"])
+        .output()
+        .unwrap();
+    assert!(always.status.success(), "{always:?}");
+    assert!(always.stdout.contains(&0x1b));
+    assert_eq!(strip_ansi(&stdout(&always)), stdout(&never));
+
+    let json_plain = inventory(&ord, &[]);
+    let mut json_forced_cmd =
+        ord_command(&ord, &["--color=always", "rehearse", "inventory", "--json"]);
+    json_forced_cmd
+        .env("CLICOLOR_FORCE", "1")
+        .env("ORD_PAGER", "/nonexistent-ord-pager")
+        .env_remove("NO_COLOR");
+    let json_forced = json_forced_cmd.output().unwrap();
+    assert!(json_forced.status.success(), "{json_forced:?}");
+    assert!(!json_forced.stdout.contains(&0x1b));
+    assert_eq!(json_forced.stdout, json_plain.stdout);
+}

@@ -401,3 +401,203 @@ fn m9_rehearse_pairs_stops_at_the_overlay_cap_and_says_incomplete() {
     assert!(all.contains("\"complete\":true"), "{all}");
     assert_eq!(field(pair_of(&all, "g1", "g2"), "class"), "clean-disjoint");
 }
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[test]
+fn m9_rehearse_pairs_format_matrix_renders_symmetric_grid_legend_key_and_details() {
+    let (ord, base) = base_repo("m9-pairs-matrix");
+    four_branches(&ord, &base);
+
+    let plain_out = ord_command(
+        &ord,
+        &[
+            "--color=never",
+            "rehearse",
+            "pairs",
+            "--base",
+            &base,
+            "--format",
+            "matrix",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(plain_out.status.success(), "{plain_out:?}");
+    assert!(!plain_out.stdout.contains(&0x1b));
+    let plain = stdout(&plain_out);
+    assert!(plain.contains("legend: . clean-disjoint"), "{plain}");
+    assert!(plain.contains("candidates:\n"), "{plain}");
+    assert!(plain.contains("git-ref:refs/heads/f1"), "{plain}");
+    assert!(plain.contains("git-ref:refs/heads/f4"), "{plain}");
+    assert!(plain.contains("conflict git-ref:refs/heads/f1 + git-ref:refs/heads/f4"));
+    assert!(plain.contains("clean-overlap git-ref:refs/heads/f1 + git-ref:refs/heads/f2"));
+    assert!(plain.contains("X"), "{plain}");
+    assert!(plain.contains("~"), "{plain}");
+    assert!(plain.contains("."), "{plain}");
+    assert!(plain.contains("-"), "{plain}");
+
+    // Deterministic across runs.
+    let repeat_out = ord_command(
+        &ord,
+        &[
+            "--color=never",
+            "rehearse",
+            "pairs",
+            "--base",
+            &base,
+            "--format",
+            "matrix",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(plain_out.stdout, repeat_out.stdout);
+
+    // Colored mode emits ANSI codes and strips back to byte-identical plain text.
+    let colored_out = ord_command(
+        &ord,
+        &[
+            "--color=always",
+            "rehearse",
+            "pairs",
+            "--base",
+            &base,
+            "--format",
+            "matrix",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(colored_out.status.success(), "{colored_out:?}");
+    assert!(colored_out.stdout.contains(&0x1b));
+    assert_eq!(strip_ansi(&stdout(&colored_out)), plain);
+}
+
+#[test]
+fn m9_rehearse_pairs_format_dot_and_mermaid_emit_valid_graphs_without_ansi_or_pager() {
+    let (ord, base) = base_repo("m9-pairs-graphs");
+    four_branches(&ord, &base);
+
+    for format in ["dot", "mermaid"] {
+        let plain_out = ord_command(
+            &ord,
+            &["rehearse", "pairs", "--base", &base, "--format", format],
+        )
+        .output()
+        .unwrap();
+        assert!(plain_out.status.success(), "{plain_out:?}");
+        assert!(!plain_out.stdout.contains(&0x1b));
+
+        // Even with --color=always, CLICOLOR_FORCE=1, and a bogus pager, output is clean and identical.
+        let mut forced_cmd = ord_command(
+            &ord,
+            &[
+                "--color=always",
+                "rehearse",
+                "pairs",
+                "--base",
+                &base,
+                "--format",
+                format,
+            ],
+        );
+        forced_cmd
+            .env("CLICOLOR_FORCE", "1")
+            .env("ORD_PAGER", "/nonexistent-ord-pager")
+            .env_remove("NO_COLOR");
+        let forced_out = forced_cmd.output().unwrap();
+        assert!(forced_out.status.success(), "{forced_out:?}");
+        assert!(!forced_out.stdout.contains(&0x1b));
+        assert_eq!(forced_out.stdout, plain_out.stdout);
+
+        let text = stdout(&plain_out);
+        assert!(text.contains("git-ref:refs/heads/f1"), "{text}");
+        assert!(text.contains("git-ref:refs/heads/f4"), "{text}");
+        assert!(text.contains("conflict"), "{text}");
+        assert!(text.contains("clean-overlap"), "{text}");
+        assert!(!text.contains("clean-disjoint"), "{text}");
+        if format == "dot" {
+            assert!(text.starts_with("graph ord_rehearse_pairs {\n"), "{text}");
+            assert!(text.ends_with("}\n"), "{text}");
+            assert!(text.contains(" -- "), "{text}");
+        } else {
+            assert!(text.starts_with("flowchart LR\n"), "{text}");
+            assert!(text.contains("classDef rehearsed"), "{text}");
+            assert!(text.contains("==="), "{text}");
+            assert!(text.contains("-.-"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn m9_rehearse_pairs_format_conflicts_with_json() {
+    let (ord, base) = base_repo("m9-pairs-format-conflict");
+    for format in ["text", "matrix", "dot", "mermaid"] {
+        let out = ord_command(
+            &ord,
+            &[
+                "rehearse", "pairs", "--base", &base, "--format", format, "--json",
+            ],
+        )
+        .output()
+        .unwrap();
+        assert!(
+            !out.status.success(),
+            "expected conflict for --format {format} --json"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("--format") && err.contains("--json"),
+            "expected clap conflict error, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn m9_rehearse_pairs_text_styling_color_always_and_never() {
+    let (ord, base) = base_repo("m9-pairs-color");
+    four_branches(&ord, &base);
+
+    let piped = ord_command(&ord, &["rehearse", "pairs", "--base", &base])
+        .output()
+        .unwrap();
+    assert!(piped.status.success(), "{piped:?}");
+    assert!(!piped.stdout.contains(&0x1b));
+
+    let never = ord_command(
+        &ord,
+        &["--color=never", "rehearse", "pairs", "--base", &base],
+    )
+    .output()
+    .unwrap();
+    assert!(never.status.success(), "{never:?}");
+    assert!(!never.stdout.contains(&0x1b));
+    assert_eq!(piped.stdout, never.stdout);
+
+    let always = ord_command(
+        &ord,
+        &["--color=always", "rehearse", "pairs", "--base", &base],
+    )
+    .output()
+    .unwrap();
+    assert!(always.status.success(), "{always:?}");
+    assert!(always.stdout.contains(&0x1b));
+    assert_eq!(strip_ansi(&stdout(&always)), stdout(&never));
+}

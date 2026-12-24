@@ -558,6 +558,28 @@ fn recovery_from_wedged_export_pending_on_files_backend() {
 }
 
 #[test]
+fn recovery_from_wedged_export_pending_on_ignorecase_files_backend() {
+    let ord = colocated_with_backend("tag-recover-ignorecase-files", "files");
+    append_git_config(&ord, "\n[core]\n\tignorecase = true\n");
+    crate::common::git::ok_ord_in_process(&ord, &["tag", "set", "v1"]);
+    seed_colliding_tag_export_pending(&ord, "v1", "v1/rc1");
+
+    let undo_out = crate::common::git::ok_ord_in_process(&ord, &["undo"]);
+    assert!(
+        stderr(&undo_out).contains("deferred blocked pending Git export"),
+        "ignorecase files: {}",
+        stderr(&undo_out)
+    );
+    assert!(
+        !ord.work().join(".ord/git/export-pending").exists(),
+        "ignorecase files: export-pending must be cleared after undo recovery"
+    );
+    crate::common::git::ok_ord_in_process(&ord, &["status"]);
+    crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
+    crate::common::git::ok_ord_in_process(&ord, &["verify"]);
+}
+
+#[test]
 fn recovery_from_wedged_export_pending_on_reftable_backend() {
     if !git_supports_reftable() {
         eprintln!("skipping reftable tag recovery test: installed git is older than 2.45");

@@ -300,6 +300,11 @@ impl Style {
         self.paint("32", text)
     }
 
+    /// Intraline emphasis for changed tokens on added diff lines (bold reverse green).
+    pub fn added_emphasis(self, text: &str) -> String {
+        self.paint("1;7;32", text)
+    }
+
     /// Modified file status marker (yellow).
     pub fn modified(self, text: &str) -> String {
         self.paint("33", text)
@@ -308,6 +313,11 @@ impl Style {
     /// Deleted file status marker (red).
     pub fn deleted(self, text: &str) -> String {
         self.paint("31", text)
+    }
+
+    /// Intraline emphasis for changed tokens on deleted diff lines (bold reverse red).
+    pub fn deleted_emphasis(self, text: &str) -> String {
+        self.paint("1;7;31", text)
     }
 
     /// Kind-changed file status marker (magenta).

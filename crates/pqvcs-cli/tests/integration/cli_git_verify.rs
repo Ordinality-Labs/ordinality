@@ -44,7 +44,8 @@ mod tests {
     fn observed_commit(ord: &OrdHarness) -> (usize, ObjectId) {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
-        for (op, stored) in index.ops().iter().zip(index.records()) {
+        let records = index.read_all_records().unwrap();
+        for (op, stored) in index.ops().iter().zip(&records) {
             let record = stored
                 .to_signed::<LocalOperationRecord>()
                 .unwrap()
@@ -132,7 +133,7 @@ mod tests {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         let mut found_boundary = false;
-        for stored in index.records() {
+        for stored in index.read_all_records().unwrap() {
             let record = stored
                 .to_signed::<LocalOperationRecord>()
                 .unwrap()

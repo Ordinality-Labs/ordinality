@@ -180,6 +180,84 @@ mod tests {
         assert!(text.contains("refs/ord/parked/main/1"), "{text}");
     }
 
+    fn make_drift_named(ord: &OrdHarness, tag: &str) {
+        let ord_file = format!("ord-side-{tag}.txt");
+        let git_file = format!("git-side-{tag}.txt");
+        fs::write(ord.work().join(&ord_file), format!("ord side {tag}\n")).unwrap();
+        let mut save = ord_command(ord, &["save", "-m", &format!("ord side {tag}")]);
+        save.env("ORD_GIT", ord.dir().join("missing-git"));
+        ok(save);
+        fs::write(ord.work().join(&git_file), format!("git side {tag}\n")).unwrap();
+        let add = git(ord, ["add", &git_file]);
+        assert!(add.status.success(), "{add:?}");
+        let commit = git(
+            ord,
+            ["commit", "-q", "-m", &format!("losing git commit {tag}")],
+        );
+        assert!(commit.status.success(), "{commit:?}");
+        ok(ord_command(ord, &["git", "sync"]));
+    }
+
+    #[test]
+    fn status_text_and_json_resolve_percent_encoded_parked_refs() {
+        let ord = colocated_with_save_repo("git-status-parked-encoded");
+        let cases = [
+            (
+                "slash",
+                "feature/sub",
+                "parked:feature/sub:1",
+                "refs/ord/parked/feature%2Fsub/1",
+            ),
+            (
+                "percent",
+                "100%done",
+                "parked:100%done:1",
+                "refs/ord/parked/100%25done/1",
+            ),
+            (
+                "both",
+                "team/50%off",
+                "parked:team/50%off:1",
+                "refs/ord/parked/team%2F50%25off/1",
+            ),
+        ];
+
+        for (tag, branch, _, _) in cases {
+            let checkout = git(&ord, ["checkout", "-q", "-b", branch]);
+            assert!(checkout.status.success(), "{checkout:?}");
+            ok(ord_command(&ord, &["git", "sync"]));
+            make_drift_named(&ord, tag);
+        }
+
+        let text_out = ok(ord_command(&ord, &["status"]));
+        let text = stdout(&text_out);
+        assert!(!text.contains("(no Git ref yet)"), "{text}");
+
+        let json_out = ok(ord_command(&ord, &["status", "--json"]));
+        let json = stdout(&json_out);
+
+        for (_, _, parked_branch, expected_ref) in cases {
+            let full_oid = String::from_utf8(git_ok(&ord, &["rev-parse", expected_ref]))
+                .unwrap()
+                .trim()
+                .to_owned();
+            let prefix: String = full_oid.chars().take(12).collect();
+
+            assert!(
+                text.contains(&format!(
+                    "  parked branch {parked_branch}: {expected_ref} {prefix}\n"
+                )),
+                "missing text parked entry for {parked_branch}:\n{text}"
+            );
+            assert!(
+                json.contains(&format!(
+                    "{{\"name\":\"{parked_branch}\",\"git_ref\":\"{expected_ref}\",\"git_oid\":\"{full_oid}\",\"git_oid_prefix\":\"{prefix}\","
+                )),
+                "missing JSON parked entry for {parked_branch}:\n{json}"
+            );
+        }
+    }
+
     #[test]
     fn log_and_who_show_git_ids_and_unverified_git_identities_escaped() {
         let ord = colocated_with_save_repo("git-log-unverified");

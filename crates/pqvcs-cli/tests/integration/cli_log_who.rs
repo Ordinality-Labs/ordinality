@@ -1150,6 +1150,7 @@ fn log_and_who_reject_conflicting_or_missing_arguments() {
         &["log", "--ops", "--graph-style", "unicode"],
         &["log", "--ops", "--format", "dot"],
         &["log", "--ops", "--format", "mermaid"],
+        &["log", "--ops", "--format", "html"],
         &["log", "--ops", "--grep", "fix"],
         &["log", "--ops", "--stat"],
         &["log", "--ops", "--name-status"],
