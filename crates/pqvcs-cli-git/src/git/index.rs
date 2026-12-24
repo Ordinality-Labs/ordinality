@@ -39,11 +39,11 @@ static TEMP_INDEX_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// not exist. Used as the compare-and-swap precondition under `.git/index.lock`
 /// so an index reset never overwrites staging written after capture.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IndexSnapshot(Option<Vec<u8>>);
+pub(crate) struct IndexSnapshot(Option<Vec<u8>>);
 
 /// The staged tree and raw `.git/index` snapshot captured together.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CapturedIndex {
+pub(crate) struct CapturedIndex {
     /// The tree ID produced by `git write-tree` on `snapshot`.
     pub staged: GitId,
     /// The exact `.git/index` bytes that `staged` was computed from.
@@ -51,7 +51,7 @@ pub struct CapturedIndex {
 }
 
 /// Reads the current `.git/index` bytes, or `None` if `.git/index` is absent.
-pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
+pub(crate) fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
     let path = git_dir.join("index");
     match fs::read(&path) {
         Ok(bytes) => Ok(IndexSnapshot(Some(bytes))),
@@ -69,7 +69,7 @@ use lock::{
 
 /// The state file remembering which paths the Bridge marked skip-worktree:
 /// `.ord/git/skip-worktree`, NUL-separated sorted paths.
-pub const SKIP_WORKTREE_FILE: &str = "skip-worktree";
+pub(crate) const SKIP_WORKTREE_FILE: &str = "skip-worktree";
 
 /// The state file remembering which index bytes the Bridge last installed and
 /// the Git tree those bytes represent: `.ord/git/last-index-state`.
@@ -140,7 +140,7 @@ impl IndexSession {
 
 /// The outcome of [`capture_staged_once`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CaptureOutcome {
+pub(crate) enum CaptureOutcome {
     /// The staged tree equals the old `HEAD` tree or the working copy's
     /// Clean_Conversion: nothing in the index needs rescuing. Carries the
     /// staged tree and index snapshot so the subsequent reset verifies that
@@ -179,7 +179,9 @@ pub enum CaptureOutcome {
 /// makes `write-tree` fail. While a Git operation is in progress the whole
 /// index update is skipped (Requirement 11.4); the capture reports it as
 /// well so a caller that forgot still gets a clean outcome.
-pub fn capture_staged_once(
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn capture_staged_once(
     git: &Git,
     old_head_tree: Option<&GitId>,
     working_copy_tree: Option<&GitId>,
@@ -254,7 +256,8 @@ pub enum ResetOutcome {
 /// leaves it untouched and returns [`ResetOutcome::Changed`]. A crashed
 /// attempt leaves an owned textual lock or recognisable temporary files, both
 /// of which the next bridge command removes before retrying.
-pub fn reset_to_head(
+#[cfg(test)]
+pub(crate) fn reset_to_head(
     git: &Git,
     cfg: &GitConfig,
     target: &ResetTarget,
@@ -286,7 +289,8 @@ pub(crate) fn reset_to_head_in_session(
 /// Retries a pending index reset, preserving the sparse paths captured before
 /// the first attempt, only if `.git/index` still matches `expected` under
 /// `.git/index.lock` (Requirement 8.9).
-pub fn retry_pending_reset(
+#[cfg(test)]
+pub(crate) fn retry_pending_reset(
     git: &Git,
     cfg: &GitConfig,
     pending: &PendingReset,
@@ -440,6 +444,7 @@ enum CaptureRead {
     Written(Vec<u8>),
 }
 
+#[cfg(test)]
 fn capture_staged_with(
     git: &Git,
     old_head_tree: Option<&GitId>,
@@ -516,6 +521,7 @@ fn capture_staged_with_session(
     Ok(CaptureOutcome::Rescue(captured))
 }
 
+#[cfg(test)]
 fn reset_with(
     git: &Git,
     cfg: &GitConfig,

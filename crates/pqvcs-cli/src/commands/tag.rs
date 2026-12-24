@@ -29,7 +29,7 @@ use crate::wc::scan::SnapshotReport;
 
 /// Subcommands of `ord tag`.
 #[derive(Debug, Subcommand)]
-pub enum TagCommand {
+pub(crate) enum TagCommand {
     /// List lightweight tags in the current view.
     List(TagListArgs),
     /// Create or move a lightweight tag pointing to a saved revision.
@@ -40,7 +40,7 @@ pub enum TagCommand {
 
 /// Arguments of `ord tag list`.
 #[derive(Debug, Args)]
-pub struct TagListArgs {
+pub(crate) struct TagListArgs {
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
     pub json: bool,
@@ -48,7 +48,7 @@ pub struct TagListArgs {
 
 /// Arguments of `ord tag set`.
 #[derive(Debug, Args)]
-pub struct TagSetArgs {
+pub(crate) struct TagSetArgs {
     /// Tag name (must be a valid Git tag ref name).
     pub name: String,
     /// Target revision (defaults to `@-`).
@@ -61,13 +61,13 @@ pub struct TagSetArgs {
 
 /// Arguments of `ord tag delete`.
 #[derive(Debug, Args)]
-pub struct TagDeleteArgs {
+pub(crate) struct TagDeleteArgs {
     /// Name of the tag to delete.
     pub name: String,
 }
 
 /// Dispatches an `ord tag` subcommand.
-pub fn tag(command: &TagCommand, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn tag(command: &TagCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         TagCommand::List(args) => list(args, ctx),
         TagCommand::Set(args) => set(args, ctx),
