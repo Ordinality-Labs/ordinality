@@ -9,6 +9,7 @@ use pqvcs_wire::offline_bundle::{read_change_proof_bundle, OfflineBundleBudget, 
 
 use crate::common::{binary, TestDir};
 
+#[cfg(unix)]
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
 
 fn snapshot(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
