@@ -521,7 +521,9 @@ fn op_show_and_op_diff_inspect_init_branches_undone_and_stats() {
     assert!(init_json.contains("\"input_view\":null"), "{init_json}");
     assert!(init_json.contains("\"before\":null"), "{init_json}");
     assert!(
-        init_json.contains("{\"status\":\"added\",\"path\":\"init.txt\"}"),
+        init_json.contains(
+            "{\"status\":\"added\",\"path\":\"init.txt\",\"insertions\":1,\"deletions\":0,\"binary\":false}"
+        ),
         "{init_json}"
     );
 
@@ -714,7 +716,7 @@ fn op_show_and_op_diff_refuse_ambiguous_op_id_prefixes() {
 
     let log_path = ord.work().join(".ord").join("oplog");
     let (mut log, _) = OpLogFile::open(&log_path).unwrap();
-    let duplicate = log.records().last().unwrap().clone();
+    let duplicate = log.get(log.len() - 1).unwrap();
     log.append(&duplicate).unwrap();
     drop(log);
 

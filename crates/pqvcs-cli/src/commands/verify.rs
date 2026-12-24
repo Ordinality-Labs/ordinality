@@ -28,7 +28,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, IsTerminal};
-use std::path::{Path, PathBuf};
 
 use clap::Args;
 
@@ -41,10 +40,10 @@ use pqvcs_kernel::identity::delegation_covers;
 use pqvcs_kernel::log::{OpLogFile, ReadReport};
 use pqvcs_kernel::record::{
     op_id, op_type, ActionRecord, ActionScope, ActionType, DelegationRecord, LocalOperationRecord,
-    PublicKeyFile, SignedRecord, StoredRecord,
+    PublicKeyFile, SignedHeader, SignedRecord, StoredRecord,
 };
 use pqvcs_kernel::store::{FsStore, ObjectStore};
-use pqvcs_kernel::verify::Verifier;
+use pqvcs_kernel::verify::{BorrowedLocalOp, Verifier};
 use pqvcs_kernel::{DelegationError, KernelError};
 use pqvcs_keystore::KeyStore;
 
@@ -149,8 +148,8 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
             eprintln!("ord: {step}");
         }
     })?;
-    if let Some(warning) = tail_warning(&summary.report) {
-        eprintln!("ord: warning: {warning}");
+    if let Some(w) = tail_warning(&summary.report).filter(|_| !args.json) {
+        eprintln!("ord: warning: {w}");
     }
     if args.trusted_only {
         enforce_trusted_only(&summary)?;
@@ -158,7 +157,8 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.json {
         print_stdout(&json::success("verify", summary_json(&summary)))?;
     } else {
-        print_stdout(&render_styled(&summary, ctx.presentation().style()))?;
+        let p = ctx.presentation();
+        crate::term::print_human(&render_styled(&summary, p.style()), p)?;
     }
     Ok(())
 }
@@ -306,6 +306,7 @@ fn verify_repo_with_progress(
 /// One decoded Operation.
 struct Op {
     signed: SignedRecord<LocalOperationRecord>,
+    header: SignedHeader,
     rec: LocalOperationRecord,
     id: ObjectId,
 }
@@ -374,42 +375,35 @@ impl<'a> Verify<'a> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Err(verify_err(0, "the operation log is missing"))
             }
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(path.as_path(), e)),
         }
-        let scan = OpLogFile::scan_read_only_prefix(&path)?;
+        let scan = OpLogFile::scan_read_only_prefix_decoded(&path)?;
+        let report = scan.report().clone();
+        let corruption = scan.corruption();
+        let corruption_info = corruption.map(|idx| (idx, scan.valid_prefix_bytes()));
         let alg = self.repo.config().hash;
-        let mut ops = Vec::with_capacity(scan.records().len());
-        for (position, stored) in scan.records().iter().enumerate() {
-            let decoded = stored
-                .to_signed::<LocalOperationRecord>()
-                .and_then(|signed| Ok((signed.decode_record()?, signed)));
-            match decoded {
-                Ok((rec, signed)) => {
-                    let id = op_id(&signed, alg);
-                    ops.push(Op { signed, rec, id });
-                }
-                Err(e) => {
-                    return Err(verify_err(
-                        position,
-                        format!("the operation doesn't decode: {e}"),
-                    ))
-                }
-            }
+        let entries = scan.into_entries();
+        let mut ops = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let id = op_id(&entry.signed, alg);
+            ops.push(Op {
+                signed: entry.signed,
+                header: entry.payload.header,
+                rec: entry.payload.record,
+                id,
+            });
         }
-        let corruption_info = scan
-            .corruption()
-            .map(|idx| (idx, scan.valid_prefix_bytes()));
-        if let Some(index) = scan.corruption() {
+        if let Some(index) = corruption {
             self.fail(
                 usize::try_from(index).unwrap_or(usize::MAX),
                 "the operation log frame is damaged or holds no operation",
             );
-        } else if scan.records().is_empty() {
+        } else if ops.is_empty() {
             self.fail(0, "the operation log has no init operation");
         }
         Ok(OpenedLog {
             ops,
-            report: scan.report().clone(),
+            report,
             corruption: corruption_info,
         })
     }
@@ -429,11 +423,11 @@ impl<'a> Verify<'a> {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(SignerKeys::default()),
-            Err(e) => return Err(io_err(&dir, e)),
+            Err(e) => return Err(CliError::io(dir.as_path(), e)),
         };
         let mut signers = SignerKeys::default();
         for entry in entries {
-            let entry = entry.map_err(|e| io_err(&dir, e))?;
+            let entry = entry.map_err(|e| CliError::io(dir.as_path(), e))?;
             let name = entry.file_name();
             let shown = escape(name.as_encoded_bytes());
             let id = name
@@ -619,15 +613,15 @@ impl<'a> Verify<'a> {
             .into_iter();
 
         // Pass 1c: run post-delegation scope/window checks and collect surviving chains in order.
-        struct SurvivingChain {
+        struct SurvivingChain<'o> {
             signer: KeyId,
             key: PublicKey,
-            signed_ops: Vec<SignedRecord<LocalOperationRecord>>,
+            borrowed_ops: Vec<BorrowedLocalOp<'o>>,
         }
 
         let mut signers = Vec::with_capacity(slots.len());
         let mut agent_delegations = HashMap::new();
-        let mut surviving_chains: Vec<SurvivingChain> = Vec::with_capacity(slots.len());
+        let mut surviving_chains: Vec<SurvivingChain<'_>> = Vec::with_capacity(slots.len());
 
         for slot in slots {
             match slot {
@@ -635,14 +629,20 @@ impl<'a> Verify<'a> {
                     let Some(group) = groups.get(&signer) else {
                         continue;
                     };
-                    let signed_ops = group
+                    let borrowed_ops = group
                         .iter()
-                        .filter_map(|&p| ops.get(p).map(|op| op.signed.clone()))
+                        .filter_map(|&p| {
+                            ops.get(p).map(|op| BorrowedLocalOp {
+                                signed: &op.signed,
+                                header: &op.header,
+                                record: &op.rec,
+                            })
+                        })
                         .collect();
                     surviving_chains.push(SurvivingChain {
                         signer,
                         key,
-                        signed_ops,
+                        borrowed_ops,
                     });
                     signers.push(VerifiedSigner {
                         key_id: signer,
@@ -682,14 +682,20 @@ impl<'a> Verify<'a> {
                     };
                     let delegator = record.delegator;
                     agent_delegations.insert(signer, record);
-                    let signed_ops = group
+                    let borrowed_ops = group
                         .iter()
-                        .filter_map(|&p| ops.get(p).map(|op| op.signed.clone()))
+                        .filter_map(|&p| {
+                            ops.get(p).map(|op| BorrowedLocalOp {
+                                signed: &op.signed,
+                                header: &op.header,
+                                record: &op.rec,
+                            })
+                        })
                         .collect();
                     surviving_chains.push(SurvivingChain {
                         signer,
                         key,
-                        signed_ops,
+                        borrowed_ops,
                     });
                     signers.push(VerifiedSigner {
                         key_id: signer,
@@ -703,11 +709,11 @@ impl<'a> Verify<'a> {
         }
 
         // Pass 2: verify all surviving device and agent signer chains in one batched call.
-        let op_batches: Vec<(&[SignedRecord<LocalOperationRecord>], &PublicKey)> = surviving_chains
+        let op_batches: Vec<(&[BorrowedLocalOp<'_>], &PublicKey)> = surviving_chains
             .iter()
-            .map(|chain| (chain.signed_ops.as_slice(), &chain.key))
+            .map(|chain| (chain.borrowed_ops.as_slice(), &chain.key))
             .collect();
-        let batch_results = verifier.verify_local_ops_batches(&op_batches);
+        let batch_results = verifier.verify_local_ops_batches_decoded(&op_batches);
 
         for (chain, result) in surviving_chains.iter().zip(batch_results) {
             if let Err((position, err)) = result {
@@ -1026,7 +1032,7 @@ impl<'a> Verify<'a> {
                             expected_origin,
                             change,
                             &mapping,
-                            &claims,
+                            Some(&claims),
                             Some(&sync_git_ids),
                         ) {
                             self.fail(k, violation.to_string());
@@ -1057,7 +1063,7 @@ impl<'a> Verify<'a> {
                         None,
                         change,
                         &mapping,
-                        &claims,
+                        Some(&claims),
                         None,
                     ) {
                         self.fail(k, violation.to_string());
@@ -1098,7 +1104,7 @@ fn decode_stored<T: Canonical>(
         Err(KernelError::Integrity(_)) => {
             return Ok(Err(format!("object {shown} doesn't hash to its ID")))
         }
-        Err(KernelError::Io(e)) => return Err(io_err(&store.object_path(id), e)),
+        Err(KernelError::Io(e)) => return Err(CliError::io(store.object_path(id), e)),
         Err(e) => return Err(e.into()),
     };
     Ok(T::decode(&bytes).map_err(|e| format!("object {shown} doesn't decode: {e}")))
@@ -1198,13 +1204,6 @@ fn verify_err(position: usize, reason: impl Into<String>) -> CliError {
     CliError::Verify {
         position: to_u64(position),
         reason: reason.into(),
-    }
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: PathBuf::from(path),
-        source,
     }
 }
 

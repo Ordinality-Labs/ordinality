@@ -1,11 +1,13 @@
+#[cfg(windows)]
+use super::owner_tests::{current_token_is_admin_member, owner_sid_is};
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A temporary directory, removed on drop (no `tempfile` crate is pinned).
-struct TestDir(PathBuf);
+pub(super) struct TestDir(pub(super) PathBuf);
 
 impl TestDir {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let p =
             crate::test_tmp::temp_root().join(format!("pqvcs-cli-repo-{}-{n}", std::process::id()));
@@ -33,10 +35,15 @@ fn sample() -> Config {
         git_provenance_trailers: DEFAULT_GIT_PROVENANCE_TRAILERS,
         mergetool: None,
         pre_save_hook: None,
+        commit_msg_hook: None,
+        post_save_hook: None,
+        pre_push_hook: None,
         allow_tracked_pre_save_hook: false,
+        allow_tracked_hooks: false,
         git_pre_commit_hook: false,
         git_hooks: false,
         git_pre_push_hook: false,
+        hook_timeout_seconds: DEFAULT_HOOK_TIMEOUT_SECONDS,
     }
 }
 
@@ -236,7 +243,7 @@ fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
         ord.join("oplog"),
     ];
     for path in &paths {
-        if let Err(error) = set_owner(path, &administrators) {
+        if let Err(error) = set_owner(path, administrators) {
             println!(
                 "SKIP administrators ownership: cannot assign BUILTIN\\Administrators to {} without elevation: {error}",
                 path.display()
@@ -246,7 +253,7 @@ fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
     }
     for path in &paths {
         assert!(
-            owner_sid_is(path, &administrators).unwrap(),
+            owner_sid_is(path, administrators).unwrap(),
             "{} is not Administrators-owned",
             path.display()
         );
@@ -892,4 +899,48 @@ fn discover_dir_windows_ignores_reparse_point_repo_dir() {
 
     assert_eq!(discovered, None);
     assert!(matches!(opened, Err(CliError::NoRepository)));
+}
+
+struct LazyAdminCache<S> {
+    administrators: Option<S>,
+    is_admin_member: Option<bool>,
+}
+
+impl<S: PartialEq> LazyAdminCache<S> {
+    fn new() -> Self {
+        Self {
+            administrators: None,
+            is_admin_member: None,
+        }
+    }
+
+    fn is_trusted(
+        &mut self,
+        owner: &S,
+        user: &S,
+        get_administrators: impl FnOnce() -> io::Result<S>,
+        get_admin_member: impl FnOnce(&S) -> io::Result<bool>,
+    ) -> io::Result<bool> {
+        if owner == user {
+            return Ok(true);
+        }
+        let administrators = match &self.administrators {
+            Some(sid) => sid,
+            None => self.administrators.insert(get_administrators()?),
+        };
+        let is_admin = owner == administrators;
+        if let Some(cached) = self.is_admin_member {
+            return owner_is_trusted(false, is_admin, || Ok(cached));
+        }
+        let mut queried = None;
+        let trusted = owner_is_trusted(false, is_admin, || {
+            let member = get_admin_member(administrators)?;
+            queried = Some(member);
+            Ok(member)
+        })?;
+        if let Some(member) = queried {
+            self.is_admin_member = Some(member);
+        }
+        Ok(trusted)
+    }
 }
