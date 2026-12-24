@@ -1620,13 +1620,16 @@ fn link_names_dir_ignores_case_clash_loser_directories() {
     let mut cache = TreeCache::new(f.repo.store());
     let to_root = cache.load(&to).unwrap();
     let mut plan = Plan::default();
-    plan_tree(
+    plan_and_diff_trees(
         &mut cache,
-        &to_root,
         None,
+        &to_root,
         b"",
+        0,
         NTFS,
         &BTreeSet::new(),
+        false,
+        false,
         false,
         &mut plan,
     )
@@ -1658,13 +1661,16 @@ fn link_names_dir_ignores_case_clash_loser_directories() {
     let mut cache2 = TreeCache::new(f.repo.store());
     let to_root2 = cache2.load(&to2).unwrap();
     let mut plan2 = Plan::default();
-    plan_tree(
+    plan_and_diff_trees(
         &mut cache2,
-        &to_root2,
         None,
+        &to_root2,
         b"",
+        0,
         NTFS,
         &BTreeSet::new(),
+        false,
+        false,
         false,
         &mut plan2,
     )
@@ -1745,22 +1751,22 @@ fn plan_tree_reads_each_changed_directory_once_and_skips_unchanged_subtrees() {
     let to_root = cache.load(&to_id).unwrap();
     let from_root = cache.load(&from_id).unwrap();
     let mut plan = Plan::default();
-    plan_tree(
+    plan_and_diff_trees(
         &mut cache,
-        &to_root,
         Some(&from_root),
+        &to_root,
         b"",
+        0,
         NameFolding::default(),
         &BTreeSet::new(),
+        false,
+        false,
         false,
         &mut plan,
     )
     .unwrap();
-    let diff = cache
-        .diff_trees_with(&from_id, &to_id, EmptyDirs::Omit)
-        .unwrap();
     assert_eq!(plan.wanted.len(), 1);
-    assert_eq!(diff.len(), 1);
+    assert_eq!(plan.diff.len(), 1);
 
     let gets = counting.gets.borrow();
     let unique: HashSet<ObjectId> = gets.iter().cloned().collect();
@@ -2602,11 +2608,11 @@ fn stage_link_fallback_queues_pending_sync_and_commits_in_batch() {
     ctx.write_same_depth(&batch, &actions).unwrap();
 
     assert!(matches!(
-        ctx.next.records.get(b"link_a".as_slice()).map(|r| &r.state),
+        ctx.next_record(b"link_a").map(|r| &r.state),
         Some(PathState::SymlinkAsFile { target }) if target == &sym_a.target
     ));
     assert!(matches!(
-        ctx.next.records.get(b"link_b".as_slice()).map(|r| &r.state),
+        ctx.next_record(b"link_b").map(|r| &r.state),
         Some(PathState::SymlinkAsFile { target }) if target == &sym_b.target
     ));
     drop(ctx);
