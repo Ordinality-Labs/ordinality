@@ -1,0 +1,136 @@
+//! Helper methods for batched signature and delegation verification in `ord verify`.
+
+use std::collections::HashSet;
+use std::io;
+
+use pqvcs_kernel::crypto::{KeyId, PublicKey};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::record::{DelegationRecord, SignedRecord, StoredRecord};
+use pqvcs_kernel::KernelError;
+
+use super::{io_err, read_bounded, Op, SignerKeys, Verify, MAX_DELEGATION_FILE_LEN};
+use crate::error::CliError;
+
+impl Verify<'_> {
+    /// Maps a failing result from [`pqvcs_kernel::verify::Verifier::verify_local_ops_batches`]
+    /// back to its log position with the exact error wording used by `ord verify`.
+    pub(super) fn report_chain_failure(
+        &mut self,
+        ops: &[Op],
+        group: &[usize],
+        key: &PublicKey,
+        position: u64,
+        err: KernelError,
+    ) {
+        let at = usize::try_from(position)
+            .ok()
+            .and_then(|i| group.get(i).copied());
+        if let KernelError::BrokenChain { .. } = err {
+            if let Some(at) = at {
+                self.fail(
+                    at,
+                    "the previous-operation hash doesn't match the signer's previous operation",
+                );
+                return;
+            }
+        }
+        if let Some(p) = at {
+            if let Some(op) = ops.get(p) {
+                if op.rec.signer != key.key_id() {
+                    self.fail(p, "the operation's signer is not the key that verifies it");
+                    return;
+                }
+                self.fail(p, format!("the signature doesn't verify: {err}"));
+                return;
+            }
+        }
+        if let Some(&p) = group.first() {
+            self.fail(p, format!("the signer's operations don't verify: {err}"));
+        }
+    }
+
+    /// Step 4 (Pass 1a) for one agent signer: validates its Run_ID, reads and
+    /// decodes its Delegation file, and resolves its delegator key.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn load_agent_delegation_candidate<'k>(
+        &mut self,
+        first: usize,
+        first_op: &Op,
+        keys: &'k SignerKeys,
+        agent_signers: &HashSet<KeyId>,
+    ) -> Result<
+        Option<(
+            Vec<u8>,
+            String,
+            SignedRecord<DelegationRecord>,
+            &'k PublicKey,
+        )>,
+        CliError,
+    > {
+        let Some(run) = first_op.rec.agent_run.clone() else {
+            self.fail(first, "an operation names a delegation but no agent run");
+            return Ok(None);
+        };
+        let Ok(run16) = <[u8; 16]>::try_from(run.as_slice()) else {
+            self.fail(first, "the agent run ID is not 16 bytes");
+            return Ok(None);
+        };
+        let path = self
+            .repo
+            .dir()
+            .join("runs")
+            .join(hex::encode(run16))
+            .join("delegation");
+        let shown = hex::encode(run16);
+        let bytes = match read_bounded(&path, MAX_DELEGATION_FILE_LEN) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.fail(first, format!("agent run {shown} has no delegation file"));
+                return Ok(None);
+            }
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                self.fail(
+                    first,
+                    format!("the delegation of agent run {shown} is too long"),
+                );
+                return Ok(None);
+            }
+            Err(e) => return Err(io_err(&path, e)),
+        };
+        let (record, signed) = match StoredRecord::decode(&bytes)
+            .and_then(|s| s.to_signed::<DelegationRecord>())
+            .and_then(|s| Ok((s.decode_record()?, s)))
+        {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.fail(
+                    first,
+                    format!("the delegation of agent run {shown} doesn't decode: {e}"),
+                );
+                return Ok(None);
+            }
+        };
+        // A key that signs as an agent is never a device key: otherwise an
+        // agent could delegate to a new key and outlive its own window.
+        if agent_signers.contains(&record.delegator) {
+            self.fail(
+                first,
+                format!("the delegation of agent run {shown} is from an agent key"),
+            );
+            return Ok(None);
+        }
+        let Some(delegator) = keys.keys.get(&record.delegator) else {
+            let reason = match keys.rejected.get(&record.delegator) {
+                Some(reason) => {
+                    format!("the delegation of agent run {shown} is from a key whose {reason}")
+                }
+                None => {
+                    format!("the delegation of agent run {shown} is from a key with no signer file")
+                }
+            };
+            self.fail(first, reason);
+            return Ok(None);
+        };
+        Ok(Some((run, shown, signed, delegator)))
+    }
+}
