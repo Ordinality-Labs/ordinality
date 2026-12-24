@@ -3,9 +3,9 @@
 
 use std::fs;
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
-use crate::common::{binary, Tool};
+use crate::common::Tool;
 
 fn extract_key_id(keygen_stdout: &str) -> String {
     keygen_stdout
@@ -360,6 +360,9 @@ fn git_signer_direct_sign_and_verify_emits_gpg_status_lines() {
 #[test]
 fn git_commit_s_and_verify_commit_succeed_for_default_and_strict_profiles() {
     use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    use crate::common::binary;
 
     if Command::new("git").arg("--version").output().is_err() {
         return;

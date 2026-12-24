@@ -24,7 +24,7 @@ inputs:
     description: Glob patterns of the files to sign, one per line, relative to the workspace. `**` is allowed.
     required: true
   key:
-    description: The signing key's Secret_Key_Text, normally secrets.PQVCS_SIGNING_KEY (made by `pqvcs-sign setup-ci`). Omit when using keyless GitHub OIDC (`permissions: id-token: write`).
+    description: "The signing key's Secret_Key_Text, normally secrets.PQVCS_SIGNING_KEY (made by `pqvcs-sign setup-ci`). Omit when using keyless GitHub OIDC (`permissions: id-token: write`)."
     required: false
     default: ""
   profile:

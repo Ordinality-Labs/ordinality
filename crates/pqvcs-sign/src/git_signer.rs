@@ -5,7 +5,7 @@
 //! commits and tags with post-quantum `pqvcs-sign` keys (both `default` and
 //! `strict` profiles) and see GPG-compatible verification status in Git.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -101,6 +101,7 @@ enum StatusSink {
     None,
     Stdout,
     Stderr,
+    #[cfg(unix)]
     File(File),
 }
 
@@ -129,6 +130,7 @@ impl StatusSink {
                 let _ = err.write_all(b"\n");
                 let _ = err.flush();
             }
+            #[cfg(unix)]
             Self::File(file) => {
                 let _ = file.write_all(line.as_bytes());
                 let _ = file.write_all(b"\n");
@@ -141,7 +143,7 @@ impl StatusSink {
 #[cfg(unix)]
 fn open_extra_fd(fd: u32) -> Result<StatusSink, ToolError> {
     let path = PathBuf::from(format!("/dev/fd/{fd}"));
-    let file = OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .write(true)
         .open(&path)
         .map_err(|source| ToolError::Io { path, source })?;
