@@ -170,7 +170,7 @@ class CiScopeTest(unittest.TestCase):
         git(cls._template_repo, "init")
         (cls._template_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         with (cls._template_repo / ".git" / "config").open("a", encoding="utf-8") as cfg:
-            cfg.write("\n[user]\n\tname = Scope Test\n\temail = scope-test@example.invalid\n[commit]\n\tgpgsign = false\n")
+            cfg.write("\n[user]\n\tname = Scope Test\n\temail = scope-test@example.invalid\n[commit]\n\tgpgsign = false\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n")
         (cls._template_repo / "README.md").write_text("init\n", encoding="utf-8")
         git(cls._template_repo, "add", "README.md")
         git(cls._template_repo, "commit", "-m", "initial")
@@ -179,7 +179,7 @@ class CiScopeTest(unittest.TestCase):
         # Read-only workspace git fixture with representative PR commits initialized once per class.
         ws_repo = Path(cls._template_tmp.name) / "workspace_repo"
         cls._workspace_template_repo = ws_repo
-        shutil.copytree(cls._template_repo, ws_repo)
+        shutil.copytree(cls._template_repo, ws_repo, ignore=shutil.ignore_patterns("*.lock"))
         root_cargo = ROOT.joinpath("Cargo.toml").read_text(encoding="utf-8")
         (ws_repo / "Cargo.toml").write_text(root_cargo, encoding="utf-8")
         for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
