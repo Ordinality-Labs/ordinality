@@ -9,15 +9,17 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
-use pqvcs_cli_core::keys::{delegation_path, device_signer, Signer};
+use pqvcs_cli_core::keys::{delegation_path, device_signer, Signer, SignerProvider};
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::chunk::{read_file, ChunkerParams, CHUNKER_ID};
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::{default_composite_algorithm, KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -29,13 +31,73 @@ use pqvcs_kernel::record::{
     op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord, StoredRecord,
 };
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
+use pqvcs_keystore::{device_entry_name, KeyStore};
 
 mod built;
 
 pub use built::{Built, By};
 
-use super::{join, snapshot_with, OrdHarness};
+use super::{join, key_store, shared_keys, snapshot_with, OrdHarness};
+
+static CACHED_DEFAULT_SIGNER: LazyLock<Signer> =
+    LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()));
+static CACHED_STRICT_SIGNER: LazyLock<Signer> =
+    LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Strict).unwrap()));
+static CACHED_OTHER_DEFAULT_SIGNER: LazyLock<Signer> =
+    LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()));
+static CACHED_OTHER_STRICT_SIGNER: LazyLock<Signer> =
+    LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Strict).unwrap()));
+pub(super) static SHARED_ORD_SIGNER: LazyLock<Signer> = LazyLock::new(|| {
+    let alg = default_composite_algorithm();
+    let (secret, _) = key_store(shared_keys())
+        .load_or_create(device_entry_name(alg), Profile::Default)
+        .unwrap();
+    Signer::Device(secret.key_pair().unwrap())
+});
+
+pub(super) fn cached_signer(profile: Profile) -> &'static Signer {
+    match profile {
+        Profile::Default => &CACHED_DEFAULT_SIGNER,
+        Profile::Strict => &CACHED_STRICT_SIGNER,
+    }
+}
+
+pub(super) fn cached_other_signer(profile: Profile) -> &'static Signer {
+    match profile {
+        Profile::Default => &CACHED_OTHER_DEFAULT_SIGNER,
+        Profile::Strict => &CACHED_OTHER_STRICT_SIGNER,
+    }
+}
+
+/// Either a process-wide cached [`Signer`] or an owned [`Signer`] for tests
+/// that need to move or take ownership of the key.
+pub enum HistSigner {
+    Shared(&'static Signer),
+    Owned(Box<Signer>),
+}
+
+impl Deref for HistSigner {
+    type Target = Signer;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Shared(signer) => signer,
+            Self::Owned(signer) => signer,
+        }
+    }
+}
+
+impl From<Signer> for HistSigner {
+    fn from(signer: Signer) -> Self {
+        Self::Owned(Box::new(signer))
+    }
+}
+
+impl SignerProvider for HistSigner {
+    fn resolve(&self) -> Result<&Signer, CliError> {
+        Ok(self)
+    }
+}
 
 /// What a snapshot puts in its Tree.
 #[derive(Debug, Clone)]
@@ -63,19 +125,19 @@ pub struct Hist {
     pub root: PathBuf,
     pub repo: Option<Repo>,
     pub idx: Option<OpIndex>,
-    pub device: Signer,
+    pub device: HistSigner,
     pub profile: Profile,
 }
 
 impl Hist {
-    /// `Repo::init` in `root` (which must exist) and a new Device_Key;
-    /// nothing recorded yet.
+    /// `Repo::init` in `root` (which must exist) using a cached per-profile
+    /// Device_Key; nothing recorded yet.
     pub fn new(root: &Path, hash: HashAlgorithm, profile: Profile) -> Self {
-        Self::new_with_signer(
+        Self::new_with_hist_signer(
             root,
             hash,
             profile,
-            Signer::Device(KeyPair::generate(profile).unwrap()),
+            HistSigner::Shared(cached_signer(profile)),
         )
     }
 
@@ -86,6 +148,15 @@ impl Hist {
         hash: HashAlgorithm,
         profile: Profile,
         device: Signer,
+    ) -> Self {
+        Self::new_with_hist_signer(root, hash, profile, HistSigner::from(device))
+    }
+
+    fn new_with_hist_signer(
+        root: &Path,
+        hash: HashAlgorithm,
+        profile: Profile,
+        device: HistSigner,
     ) -> Self {
         let repo = Repo::init(root, hash, profile).unwrap();
         let (idx, _) = OpIndex::open(&repo).unwrap();
@@ -100,7 +171,10 @@ impl Hist {
 
     /// Consumes the fixture and returns its Device_Key for reuse across cases.
     pub fn into_signer(self) -> Signer {
-        self.device
+        match self.device {
+            HistSigner::Owned(signer) => *signer,
+            HistSigner::Shared(_) => panic!("into_signer requires an owned signer"),
+        }
     }
 
     /// `Repo::init` in `ord.work()` using `ord`'s device key store, so
@@ -114,7 +188,7 @@ impl Hist {
         let repo = Repo::init(&ord.work(), hash, profile).unwrap();
         let (idx, _) = OpIndex::open(&repo).unwrap();
         let keys = KeyStore::file(ord.key_dir());
-        let device = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+        let device = HistSigner::from(device_signer(&repo, &keys, &mut Vec::new()).unwrap());
         Self {
             root: ord.work(),
             repo: Some(repo),
@@ -131,7 +205,7 @@ impl Hist {
         let profile = repo.config().profile;
         let (idx, _) = OpIndex::open(&repo).unwrap();
         let keys = KeyStore::file(ord.key_dir());
-        let device = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+        let device = HistSigner::from(device_signer(&repo, &keys, &mut Vec::new()).unwrap());
         Self {
             root: ord.work(),
             repo: Some(repo),

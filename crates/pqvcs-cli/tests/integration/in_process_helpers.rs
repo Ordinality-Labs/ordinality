@@ -3,7 +3,7 @@
 //! Kept in `pqvcs-cli` rather than `pqvcs-cli-test-support` to avoid a
 //! dependency cycle with `pqvcs_cli::commands`.
 
-use pqvcs_cli::commands::git::{git, GitCommand};
+use pqvcs_cli::commands::git::{git, GitCommand, SyncArgs};
 use pqvcs_cli::commands::RunContext;
 use pqvcs_cli::CliError;
 use pqvcs_cli_test_support::common::git::isolate_git_env;
@@ -22,7 +22,7 @@ pub(crate) fn run_context(ord: &OrdHarness) -> RunContext {
 pub(crate) fn try_git_sync_in_process(ord: &OrdHarness) -> Result<(), CliError> {
     let _env = isolate_git_env(ord);
     let ctx = run_context(ord);
-    git(&GitCommand::Sync, &ctx)
+    git(&GitCommand::Sync(SyncArgs::default()), &ctx)
 }
 
 /// Runs `ord git sync` in-process with isolated Git environment overrides and
