@@ -1597,6 +1597,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                     "test_ci_scope",
                     "test_configure_windows_lld_link",
                     "test_docs_static_scope",
+                    "test_gha_sccache_and_scoped_caches",
                     "test_required_checks",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
@@ -1628,12 +1629,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_githooks"]),
             (
                 ["scripts/check.sh"],
-                [
-                    "test_check_static_workers",
-                    "test_generate_firewall_graph",
-                    "test_githooks",
-                    "test_sparse_registry_config",
-                ],
+                ["test_check_static_workers", "test_generate_firewall_graph", "test_gha_sccache_and_scoped_caches", "test_githooks", "test_sparse_registry_config"],
             ),
             (
                 ["scripts/check.ps1"],
@@ -1655,7 +1651,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (["scripts/privacy-guard.py"], ["test_githooks", "test_privacy_guard"]),
             (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_prune_target_cache"]),
             (["scripts/prune_target_cache_units.py"], ["test_check_ps1", "test_prune_target_cache"]),
-            (["scripts/prune-gha-target-caches.py"], ["test_prune_gha_target_caches"]),
+            (["scripts/prune-gha-target-caches.py"], ["test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary"]),
             (["scripts/automation/pr_brief.py"], ["test_preflight"]),
             (["scripts/automation/review_check.py"], ["test_preflight"]),
@@ -1664,7 +1660,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (["scripts/automation/resolve_registry.py"], ["test_resolve_registry"]),
             (["scripts/automation/stitch_snapshot.py"], ["test_stitch_snapshot"]),
             (["scripts/automation/test_diff_pe_summary.py"], ["test_diff_pe_summary"]),
-            (["scripts/sccache-probe.sh"], ["test_ci_runner"]),
+            (["scripts/sccache-probe.sh"], ["test_ci_runner", "test_gha_sccache_and_scoped_caches"]),
             (["actions/setup-rust-toolchain/action.yml"], ["test_ci_scope", "test_workflow_cache_keys"]),
             (["actions/cargo-registry-cache/action.yml"], ["test_ci_scope", "test_workflow_cache_keys"]),
             (["actions/configure-windows-lld-link/action.yml"], ["test_configure_windows_lld_link"]),
@@ -4953,6 +4949,38 @@ elif "files" in payload:
             sys.path.insert(0, automation_dir)
         import test_workflow_cache_keys  # noqa: E402
         test_workflow_cache_keys.assert_cargo_registry_cache_contract(self)
+
+    def test_ignore_and_spannercgignore_route_to_navigation_hygiene_without_rust(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts" / "automation"))
+        import run_tests
+
+        for path in (".ignore", ".spannercgignore"):
+            with self.subTest(path=path):
+                for mode in ("check", "codeql"):
+                    parsed = self.run_classify_stdin(
+                        f"{path}\n", mode=mode, include_metadata=True
+                    )
+                    self.assertEqual(parsed["rust"], "false")
+                    self.assertEqual(parsed["linux_rust"], "false")
+                    self.assertEqual(parsed["windows_rust"], "false")
+                    self.assertEqual(parsed["deps"], "false")
+                    self.assertEqual(parsed["automation"], "true")
+                    self.assertEqual(parsed["tier"], "automation")
+
+                selected = run_tests.select_modules_for_paths([path])
+                self.assertEqual(selected, ["test_agent_navigation_hygiene"])
+
+                graph_proc = subprocess.run(
+                    [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
+                    input=f"{path}\n",
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(
+                    parse_kv(graph_proc.stdout),
+                    {"fault": "false", "no_default": "false", "e5": "false"},
+                )
 
 
 if __name__ == "__main__":
