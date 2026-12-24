@@ -111,7 +111,7 @@ fn stderr_color_enabled() -> bool {
 
 /// Formats an `ord: <text>` error line, highlighting the `ord:` prefix in bold
 /// red (`\x1b[1;31m`, matching `Style::conflict`) when `color` is true.
-pub fn format_error_line(text: &str, color: bool) -> String {
+fn format_error_line(text: &str, color: bool) -> String {
     if color {
         format!("\x1b[1;31mord:\x1b[0m {text}")
     } else {
@@ -122,7 +122,7 @@ pub fn format_error_line(text: &str, color: bool) -> String {
 /// Formats an `ord: warning: <text>` line, highlighting the `ord: warning:`
 /// prefix in bold yellow (`\x1b[1;33m`, matching `Style::warning`) when `color`
 /// is true.
-pub fn format_warning_line(text: &str, color: bool) -> String {
+fn format_warning_line(text: &str, color: bool) -> String {
     if color {
         format!("\x1b[1;33mord: warning:\x1b[0m {text}")
     } else {

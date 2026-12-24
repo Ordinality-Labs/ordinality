@@ -9,7 +9,7 @@ use crate::error::CliError;
 
 /// Target shell for `ord completions`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum Shell {
+pub(crate) enum Shell {
     /// Generate a Bourne Again SHell (bash) completion script.
     Bash,
     /// Generate a Z shell (zsh) completion script.
@@ -22,14 +22,14 @@ pub enum Shell {
 
 /// Arguments of `ord completions`.
 #[derive(Debug, Args)]
-pub struct CompletionsArgs {
+pub(crate) struct CompletionsArgs {
     /// Shell to generate a completion script for.
     #[arg(value_enum)]
-    pub shell: Shell,
+    pub(crate) shell: Shell,
 }
 
 /// Generates and writes the requested shell completion script to stdout.
-pub fn completions(args: &CompletionsArgs) -> Result<(), CliError> {
+pub(crate) fn completions(args: &CompletionsArgs) -> Result<(), CliError> {
     let mut cmd = crate::cli::build_cli_command();
     cmd.build();
     let script = generate_for_command(&cmd, args.shell);

@@ -176,6 +176,7 @@ The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 - `ord config <list|get|set|unset|path> --json`: repository configuration values and updates;
 - `ord evolog --json` and `ord op <log|show|diff> --json`: change evolution history, signed operation listing, operation details, and repository state diffs between operations;
 - `ord tag list --json`: lightweight tags in the current view (`name`, `revision`, and `change_id` under `data.tags`);
+- `ord shelve <push|list|show|apply|pop|drop> --json`: local shelf creation, listing, diff inspection, 3-way merge reapplication, and deletion;
 - `ord key list --json`: active device key, repository signers, and local label/trust store entries (`data.keys`);
 - `ord git mapping --json`: the recorded Git-commit/Revision mapping;
 - `ord file <annotate|list|search> --json` and `ord blame --json` (which emits `"command":"file annotate"`): read-only line attribution, tree listing, and text search results;
@@ -388,6 +389,21 @@ ord restore --from <Change_ID prefix> <path>
 ```
 
 Restore can also print `unmaterialized <path>` and `pending <path>` lines when checkout cannot write a path now.
+
+### `ord shelve <push | list | show | apply | pop | drop>`
+
+Parks and reapplies uncommitted working-copy edits as named local shelves under `.ord/shelves/<name>.json` without creating a saved revision or running `pre-save` hooks.
+
+Subcommands:
+
+- `ord shelve push <name> [-m <message>] [--force] [--dry-run | -n] [--json] [<path>...]`: snapshots uncommitted edits into `.ord/shelves/<name>.json` (`pqvcs/shelf/v1`) and restores the shelved paths (or whole tree) to `@-`.
+- `ord shelve list [--json]`: lists active local shelves with names, timestamps, and messages in deterministic order.
+- `ord shelve show <name> [--stat] [-U <N>] [--json]`: displays the diff between the shelf's `base_tree` and `shelf_tree`.
+- `ord shelve apply <name> [--force] [--dry-run | -n] [--json]`: reapplies the shelf onto the working copy using 3-way merge while keeping the shelf manifest. Overlapping edits are recorded as `EntryKind::Conflict` entries resolvable via `ord resolve`.
+- `ord shelve pop <name> [--force] [--dry-run | -n] [--json]`: reapplies the shelf using 3-way merge and deletes `.ord/shelves/<name>.json` only when the merge is conflict-free; if conflicts occur, the shelf manifest is preserved for recovery.
+- `ord shelve drop <name> [--force] [--dry-run | -n] [--json]`: removes the local shelf manifest so subsequent `ord gc` runs can reclaim unreferenced shelf objects.
+
+Active shelves are local-only (never synced or exported to Git) and are treated as reachability roots by `ord gc`. Mutating `ord shelve` operations refuse to run during an active Git operation unless `--force` is passed.
 
 ### `ord apply [-p <N>] [--reverse] [--check] [--dry-run | -n] [--3way] [--save [-m <message>] [--no-verify]] [--force] [--json] [<patch>...]`
 

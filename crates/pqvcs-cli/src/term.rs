@@ -126,7 +126,7 @@ impl Presentation {
     /// Resolves presentation settings with independent `stdout_is_tty` and
     /// `stderr_is_tty` flags for testing.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn resolve_with_ttys(
+    pub(crate) fn resolve_with_ttys(
         color: ColorChoice,
         no_pager: bool,
         time: Option<TimeChoice>,
@@ -251,7 +251,7 @@ impl Presentation {
 
     /// Resolves whether ANSI styling is enabled on standard error independently
     /// of standard output.
-    pub fn resolve_stderr_color(color: ColorChoice, is_json: bool) -> bool {
+    pub(crate) fn resolve_stderr_color(color: ColorChoice, is_json: bool) -> bool {
         if is_json {
             return false;
         }
@@ -285,7 +285,7 @@ impl Presentation {
 
     /// Returns a [`Style`] handle matching this presentation's stderr color setting.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const fn stderr_style(self) -> Style {
+    pub(crate) const fn stderr_style(self) -> Style {
         Style {
             enabled: self.stderr_color,
         }
@@ -395,6 +395,11 @@ impl Style {
         self.paint("32", text)
     }
 
+    /// Intraline emphasis for changed tokens on added diff lines (bold reverse green).
+    pub fn added_emphasis(self, text: &str) -> String {
+        self.paint("1;7;32", text)
+    }
+
     /// Modified file status marker (yellow).
     pub fn modified(self, text: &str) -> String {
         self.paint("33", text)
@@ -403,6 +408,11 @@ impl Style {
     /// Deleted file status marker (red).
     pub fn deleted(self, text: &str) -> String {
         self.paint("31", text)
+    }
+
+    /// Intraline emphasis for changed tokens on deleted diff lines (bold reverse red).
+    pub fn deleted_emphasis(self, text: &str) -> String {
+        self.paint("1;7;31", text)
     }
 
     /// Kind-changed file status marker (magenta).
@@ -423,14 +433,14 @@ impl Style {
     /// Formats a standard error `ord: <message>` line using [`Style::conflict`]
     /// on the `ord:` prefix when enabled.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn format_error(self, message: &str) -> String {
+    pub(crate) fn format_error(self, message: &str) -> String {
         format!("{} {message}", self.conflict("ord:"))
     }
 
     /// Formats a standard error `ord: warning: <message>` line using
     /// [`Style::warning`] on the `ord: warning:` prefix when enabled.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn format_warning(self, message: &str) -> String {
+    pub(crate) fn format_warning(self, message: &str) -> String {
         format!("{} {message}", self.warning("ord: warning:"))
     }
 
