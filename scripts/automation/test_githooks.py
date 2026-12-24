@@ -326,26 +326,16 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
         real_m8_lab=False,
     ):
         shutil.copytree(self._template_hook_repo, self.repo, dirs_exist_ok=True)
-        if real_privacy_guard:
-            shutil.copy2(
-                ROOT / "scripts" / "privacy-guard.py",
-                self.repo / "scripts" / "privacy-guard.py",
-            )
-        if real_naming_guard:
-            shutil.copy2(
-                ROOT / "scripts" / "naming-guard.py",
-                self.repo / "scripts" / "naming-guard.py",
-            )
-        if real_action_pins:
-            shutil.copy2(
-                ROOT / "scripts" / "check-action-pins.py",
-                self.repo / "scripts" / "check-action-pins.py",
-            )
-        if real_automation_runner:
-            shutil.copy2(
-                ROOT / "scripts" / "automation" / "run_tests.py",
-                self.repo / "scripts" / "automation" / "run_tests.py",
-            )
+        if real_privacy_guard or real_naming_guard:
+            shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
+        for relative, use_real in (
+            ("scripts/privacy-guard.py", real_privacy_guard),
+            ("scripts/naming-guard.py", real_naming_guard),
+            ("scripts/check-action-pins.py", real_action_pins),
+            ("scripts/automation/run_tests.py", real_automation_runner),
+        ):
+            if use_real:
+                shutil.copy2(ROOT / relative, self.repo / relative)
         if real_m8_lab:
             write_text(
                 self.repo / "scripts" / "m8-lab" / "test_sample.py",
@@ -485,6 +475,10 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
         )
         self.assertEqual(
             classify("scripts/ci-scope.sh\n")["automation"],
+            "true",
+        )
+        self.assertEqual(
+            classify("scripts/guard_git.py\n")["automation"],
             "true",
         )
         self.assertEqual(
@@ -1026,18 +1020,17 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
             HOOK_TEST_CHECK_LOG=check_log,
         )
 
-        write_text(
-            self.repo / "scripts" / "automation" / "test_required_checks.py",
-            "import unittest\n\n\nclass RequiredChecksStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
+        ok_stubs = (
+            ("test_required_checks.py", "RequiredChecksStub"),
+            ("test_workflow_concurrency.py", "WorkflowConcurrencyStub"),
+            ("test_ci_scope.py", "CiScopeStub"),
+            ("test_repro_paths.py", "ReproPathsStub"),
         )
-        write_text(
-            self.repo / "scripts" / "automation" / "test_workflow_concurrency.py",
-            "import unittest\n\n\nclass WorkflowConcurrencyStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
-        )
-        write_text(
-            self.repo / "scripts" / "automation" / "test_ci_scope.py",
-            "import unittest\n\n\nclass CiScopeStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(3 + 3, 6)\n",
-        )
+        for filename, cls_name in ok_stubs:
+            write_text(
+                self.repo / "scripts" / "automation" / filename,
+                f"import unittest\n\n\nclass {cls_name}(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+            )
         write_text(
             self.repo / "scripts" / "automation" / "test_other.py",
             "import unittest\n\n\nclass OtherStub(unittest.TestCase):\n    def test_fails_when_run(self):\n        self.fail('should not run for targeted push')\n",
@@ -1045,9 +1038,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
         git(
             self.repo,
             "add",
-            "scripts/automation/test_required_checks.py",
-            "scripts/automation/test_workflow_concurrency.py",
-            "scripts/automation/test_ci_scope.py",
+            *(f"scripts/automation/{name}" for name, _ in ok_stubs),
             "scripts/automation/test_other.py",
         )
         git(self.repo, "commit", "-m", "add targeted and failing stubs")
@@ -1101,7 +1092,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
         self.assertEqual(multi_ref.returncode, 0, multi_ref.stdout + multi_ref.stderr)
         self.assertIn("GitHub Actions SHA pinning", multi_ref.stdout)
         self.assertIn("automation unit tests", multi_ref.stdout)
-        self.assertRegex(multi_ref.stderr, r"Ran 3 tests in [\d.]+s \(\d+ workers?\)")
+        self.assertRegex(multi_ref.stderr, r"Ran 4 tests in [\d.]+s \(\d+ workers?\)")
         self.assertIn("OK", multi_ref.stderr)
         self.assertNotIn("test_other", multi_ref.stderr)
         self.assertFalse(cargo_log.exists())
@@ -2660,6 +2651,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
 
         # 3. Real privacy-guard.py passes on merged branch (ignores main's BAD_EMAIL commit)
         #    and catches a privacy leak introduced on the branch itself.
+        shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
         shutil.copy2(ROOT / "scripts" / "privacy-guard.py", self.repo / "scripts" / "privacy-guard.py")
         real_merge_res = self.run_hook(
             ".githooks/pre-push",
