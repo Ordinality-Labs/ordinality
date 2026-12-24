@@ -133,4 +133,61 @@ impl Verify<'_> {
         };
         Ok(Some((run, shown, signed, delegator)))
     }
+
+    /// Step 4 (Pass 1c) for one agent signer whose Delegation signature has
+    /// verified: checks run ID, repository scope, and each Operation's signer,
+    /// delegation ID, run ID, and time window.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_verified_agent_delegation(
+        &mut self,
+        ops: &[Op],
+        group: &[usize],
+        first: usize,
+        run: &[u8],
+        shown: &str,
+        signed: &SignedRecord<DelegationRecord>,
+        record: &DelegationRecord,
+    ) -> Option<PublicKey> {
+        let config = self.repo.config();
+        if record.agent_run != run {
+            self.fail(
+                first,
+                format!("the delegation in agent run {shown} is for another run"),
+            );
+            return None;
+        }
+        if !record
+            .scopes
+            .iter()
+            .any(|s| s.repository == config.repository)
+        {
+            self.fail(
+                first,
+                format!("the delegation of agent run {shown} is for another repository"),
+            );
+            return None;
+        }
+        let key = record.agent_public_key.clone();
+        let delegation_id = signed.entry_id(config.hash);
+        for &p in group {
+            let Some(op) = ops.get(p) else { continue };
+            let reason = if op.rec.signer != key.key_id() {
+                Some("the signer is not the delegation's agent key")
+            } else if op.rec.delegation.as_ref() != Some(&delegation_id) {
+                Some("the operation doesn't name its run's delegation")
+            } else if op.rec.agent_run.as_deref() != Some(run) {
+                Some("the operation doesn't name its agent run")
+            } else if op.rec.client_time < record.not_before || op.rec.client_time >= record.expiry
+            {
+                Some("the operation's time is outside its delegation's window")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                self.fail(p, reason);
+                break;
+            }
+        }
+        Some(key)
+    }
 }

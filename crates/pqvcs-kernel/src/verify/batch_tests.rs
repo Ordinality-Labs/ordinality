@@ -1,8 +1,8 @@
 use super::*;
 use crate::crypto::{KeyPair, Signature};
-use crate::error::DelegationError;
+use crate::error::{DelegationError, SigError};
 use crate::identity::{verify_delegation, MAX_DELEGATION_MS};
-use crate::record::{ActionType, DelegationScope, Signable};
+use crate::record::{ActionType, DelegationRecord, DelegationScope, Signable};
 
 const P: Profile = Profile::Default;
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;

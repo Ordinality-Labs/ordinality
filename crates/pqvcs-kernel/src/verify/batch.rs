@@ -9,7 +9,7 @@ use crate::error::{DelegationError, KernelError, SigError};
 use crate::identity::MAX_DELEGATION_MS;
 use crate::record::{DelegationRecord, LocalOperationRecord, SignedRecord};
 
-use super::{check_header_binding, previous_operation_hash, Verifier, VERIFY_BATCH_SIZE};
+use super::{check_header_binding, previous_operation_hash, verify_batch_size, Verifier};
 
 impl Verifier {
     /// Checks a batch of signed delegations (Requirements 11.6, 11.8) in
@@ -123,9 +123,8 @@ impl Verifier {
     }
 
     /// Checks multiple signers' local operation chains in parallel, pooling
-    /// signature verifications across signers in bounded chunks of
-    /// [`VERIFY_BATCH_SIZE`] and caching each distinct signer's parsed
-    /// verification key.
+    /// signature verifications across signers in bounded chunks and caching
+    /// each distinct signer's parsed verification key.
     ///
     /// Returns one result per input batch in input order. A failing batch
     /// reports `(position, error)` for its earliest failing record, preserving
@@ -172,10 +171,11 @@ impl Verifier {
             }
         }
 
+        let batch_size = verify_batch_size();
         let mut results: Vec<Result<(), (u64, KernelError)>> = Vec::with_capacity(batches.len());
         results.resize_with(batches.len(), || Ok(()));
         let mut key_cache: HashMap<KeyId, Arc<ParsedVerifyKey>> = HashMap::new();
-        let mut pending: Vec<PendingLocalOp<'_>> = Vec::with_capacity(VERIFY_BATCH_SIZE);
+        let mut pending: Vec<PendingLocalOp<'_>> = Vec::with_capacity(batch_size);
         let mut phase1_errs: Vec<(usize, u64, KernelError)> = Vec::new();
 
         for (batch_idx, &(ops, signer_key)) in batches.iter().enumerate() {
@@ -232,7 +232,7 @@ impl Verifier {
                 previous = Some(op);
                 position = position.saturating_add(1);
 
-                if pending.len() >= VERIFY_BATCH_SIZE {
+                if pending.len() >= batch_size {
                     flush_pending(&mut pending, &mut results);
                     if results.get(batch_idx).is_some_and(Result::is_err) {
                         break;
