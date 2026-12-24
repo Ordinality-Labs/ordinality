@@ -37,8 +37,17 @@ class PrototypeAuditTest(unittest.TestCase):
     def test_core_workflow_prototype_suite_passes_audit(self) -> None:
         report = audit()
         self.assertTrue(report["passed"], report)
-        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 5)
-        self.assertEqual(report["core_view_prototype_coverage"]["total"], 5)
+        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 10)
+        self.assertEqual(report["core_view_prototype_coverage"]["total"], 10)
+        self.assertEqual(report["core_view_prototype_coverage"]["percent"], 100.0)
+        for expected_view in (
+            "rehearsal-matrix",
+            "agent-guardrails",
+            "op-diff-evolog",
+            "key-trust-blame",
+            "hosted-policy-gates",
+        ):
+            self.assertIn(expected_view, report["core_view_prototype_coverage"]["views"])
         self.assertEqual(report["legacy_naming_count"], 0)
         self.assertEqual(report["honesty_violation_count"], 0)
         self.assertEqual(report["decorative_clutter_count"], 0)
