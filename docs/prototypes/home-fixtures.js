@@ -35,13 +35,12 @@
       parents: [],
       changedFilesLabel: '1 changed file',
       tooltipStatus: 'verified',
-      proofDigest: 'b3:9a1c4f02e8d1a7b6',
+      proofDigest: 'sha384:9a1c4f02e8d1a7b6',
       reverted: false,
       defaultFile: 'Cargo.toml',
       files: {
         'src/auth/token.rs': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 1, text: '//! Token verification module (initialized).' },
@@ -50,7 +49,6 @@
         },
         'src/auth/session.rs': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 1, text: '//! Session rotation module (initialized).' },
@@ -59,12 +57,11 @@
         },
         'Cargo.toml': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-4089-cargo-1',
               header: '@@ -1,3 +1,6 @@ [package]',
-              status: 'unstaged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 1, newLine: 1, text: '  [package]' },
                 { type: 'add', oldLine: null, newLine: 2, text: '+ name = "app-repo"' },
@@ -86,18 +83,17 @@
       parents: ['#4089'],
       changedFilesLabel: '3 changed files',
       tooltipStatus: 'verified',
-      proofDigest: 'b3:4d8e2c71f9a03b12',
+      proofDigest: 'sha384:4d8e2c71f9a03b12',
       reverted: false,
       defaultFile: 'src/auth/token.rs',
       files: {
         'src/auth/token.rs': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-4090-token-1',
               header: '@@ -10,5 +10,7 @@ impl TokenValidator {',
-              status: 'staged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 10, newLine: 10, text: '  pub fn new(decoding_key: DecodingKey) -> Self {' },
                 { type: 'del', oldLine: 11, newLine: null, text: '-     Self { decoding_key }' },
@@ -111,12 +107,11 @@
         },
         'src/auth/session.rs': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-4090-session-1',
               header: '@@ -38,4 +38,5 @@ impl SessionStore {',
-              status: 'staged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 38, newLine: 38, text: '  pub fn default_ttl() -> Duration {' },
                 { type: 'add', oldLine: null, newLine: 39, text: '+     Duration::hours(24)' },
@@ -128,12 +123,11 @@
         },
         'Cargo.toml': {
           status: 'M',
-          staged: false,
           hunks: [
             {
               id: 'hunk-4090-cargo-1',
               header: '@@ -1,4 +1,4 @@ [package]',
-              status: 'unstaged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 1, newLine: 1, text: '  [package]' },
                 { type: 'ctx', oldLine: 2, newLine: 2, text: '  name = "app-repo"' },
@@ -155,18 +149,17 @@
       parents: ['#4090'],
       changedFilesLabel: '2 changed files',
       tooltipStatus: 'verified',
-      proofDigest: 'b3:8f2a9c41d0e76a55',
+      proofDigest: 'sha384:8f2a9c41d0e76a55',
       reverted: false,
       defaultFile: 'src/auth/token.rs',
       files: {
         'src/auth/token.rs': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-4091-token-1',
               header: '@@ -14,7 +14,9 @@ impl TokenValidator {',
-              status: 'unstaged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 14, newLine: 14, text: '  pub fn verify(&self, token: &str) -> Result<Claims, AuthError> {' },
                 { type: 'del', oldLine: 15, newLine: null, text: '-     let leeway = Duration::seconds(60);' },
@@ -183,12 +176,11 @@
         },
         'src/auth/session.rs': {
           status: 'M',
-          staged: false,
           hunks: [
             {
               id: 'hunk-4091-session-1',
               header: '@@ -42,4 +42,4 @@ impl SessionStore {',
-              status: 'unstaged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 42, newLine: 42, text: '  pub fn rotate(&mut self) -> SessionId {' },
                 { type: 'del', oldLine: 43, newLine: null, text: '-     self.ttl = Duration::hours(24);' },
@@ -201,7 +193,6 @@
         },
         'Cargo.toml': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 1, text: '  [package]' },
@@ -220,13 +211,12 @@
       parents: ['#4091'],
       changedFilesLabel: '1 changed file',
       tooltipStatus: 'verified',
-      proofDigest: 'b3:c71e30ab55f29d04',
+      proofDigest: 'sha384:c71e30ab55f29d04',
       reverted: false,
       defaultFile: 'src/auth/session.rs',
       files: {
         'src/auth/token.rs': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 14, text: '  pub fn verify(&self, token: &str) -> Result<Claims, AuthError> {' },
@@ -239,12 +229,11 @@
         },
         'src/auth/session.rs': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-4092-session-1',
               header: '@@ -41,5 +41,7 @@ impl SessionStore {',
-              status: 'unstaged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 41, newLine: 41, text: '  pub fn rotate(&mut self) -> SessionId {' },
                 { type: 'ctx', oldLine: 42, newLine: 42, text: '      self.ttl = Duration::hours(12);' },
@@ -258,7 +247,6 @@
         },
         'Cargo.toml': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 1, text: '  [package]' },

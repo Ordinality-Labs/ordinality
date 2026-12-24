@@ -465,8 +465,8 @@
 
     /* Right Offline Proof & Receipt Pane */
     document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
-    document.getElementById('resolver-proof-sig').textContent = file.proof.ed25519Check;
-    document.getElementById('resolver-proof-hash').textContent = file.proof.blake3TreeMatch;
+    document.getElementById('resolver-proof-sig').textContent = file.proof.compositeSigCheck;
+    document.getElementById('resolver-proof-hash').textContent = file.proof.sha384TreeMatch;
     document.getElementById('resolver-proof-scope').textContent = file.proof.warrantScope;
     document.getElementById('resolver-proof-signer').textContent = file.proof.signer;
     document.getElementById('resolver-proof-parent').textContent = file.proof.parent;
@@ -1120,7 +1120,7 @@
     var sigFailed = Boolean(faults.signer || !trusted);
     checks.push({
       key: 'signature',
-      name: 'Ed25519 signature check',
+      name: 'ML-DSA-87 + ECDSA P-384 signature check',
       status: sigFailed ? 'REFUSED' : 'PASS',
       detail: !trusted
         ? 'signer ' + bundle.signer + ' untrusted (run ord key trust ' + bundle.signer + ')'
@@ -1140,18 +1140,18 @@
     var digestFailed = Boolean(faults.digest);
     checks.push({
       key: 'treeHash',
-      name: 'BLAKE3 tree hash match',
+      name: 'SHA-384 tree hash match',
       status: digestFailed ? 'REFUSED' : 'PASS',
       detail: digestFailed
-        ? 'digest mismatch: got ' + (bundle.corruptedDigest || 'blake3:deadbeef')
+        ? 'digest mismatch: got ' + (bundle.corruptedDigest || 'sha384:deadbeef')
         : 'matches working-copy snapshot',
       refusal: digestFailed
         ? {
             source: 'offline_verifier',
-            code: 'BLAKE3_TREE_HASH_MISMATCH',
+            code: 'SHA384_TREE_HASH_MISMATCH',
             field: 'treeHash',
             expected: bundle.treeDigest,
-            actual: bundle.corruptedDigest || 'blake3:deadbeef'
+            actual: bundle.corruptedDigest || 'sha384:deadbeef'
           }
         : null
     });
@@ -1202,7 +1202,7 @@
         missingObjects: missingObjects,
         failingKey: firstRefusedCheck.key,
         evaluatedTreeHash: digestFailed
-          ? bundle.corruptedDigest || 'blake3:deadbeef'
+          ? bundle.corruptedDigest || 'sha384:deadbeef'
           : bundle.treeDigest
       };
     }
@@ -1471,7 +1471,7 @@
       if (isDirty) {
         banner.innerHTML =
           '<span class="mono">diagnosticOnly: true</span>' +
-          '<span>Pending re-verification — run <code class="mono">ord proof verify --offline</code></span>';
+          '<span>Pending re-verification — run <code class="mono">ord proof verify</code></span>';
       } else {
         banner.innerHTML =
           '<span class="mono">diagnosticOnly: true</span>' +
@@ -1586,7 +1586,7 @@
       cliOut =
         'ACCEPTED (exit 0) for ' +
         bundle.bundleId +
-        ' (Ed25519 + BLAKE3 + ACW ' +
+        ' (ML-DSA-87 + ECDSA P-384 + SHA-384 + ACW ' +
         bundle.warrantScope +
         ').';
     } else if (verification.verdict === 'refused') {
@@ -1613,7 +1613,7 @@
     }
 
     if (!options || options.log !== false) {
-      appendCliLog('$ ord proof verify --offline ' + bundle.filePath, cliOut);
+      appendCliLog('$ ord proof verify ' + bundle.filePath, cliOut);
       if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
         window.OrdLiveAnnouncer.announceStatus(cliOut);
       }
@@ -2948,8 +2948,12 @@
         hunk.choice = choice;
         hunk.status = 'resolved';
         hunk.resolvedText = hunk.snippets[choice];
+        var resolveCmd =
+          choice === 'both'
+            ? '$ ord resolve --mark-resolved ' + file.path + ' # combined hunk ' + hunk.index
+            : '$ ord resolve --take ' + choice + ' ' + file.path + ' # hunk ' + hunk.index;
         appendCliLog(
-          '$ ord resolve --take ' + choice + ' ' + file.path + ' # hunk ' + hunk.index,
+          resolveCmd,
           'Applied ' + choice + ' to ' + file.path + ' (Hunk ' + hunk.index + ')'
         );
         renderConflictResolver();
@@ -3244,14 +3248,14 @@
       });
       if (!op) return;
       var msg =
-        'Dry-run: ord undo ' +
+        'Dry-run: ord undo --op ' +
         op.opId +
-        ' would restore ' +
+        ' --dry-run would restore ' +
         op.paths.join(', ') +
         ' without rewriting history.';
       document.getElementById('log-undo-feedback').textContent = msg;
       announceStatus(msg);
-      appendCliLog('$ ord undo --dry-run ' + op.opId, msg);
+      appendCliLog('$ ord undo --op ' + op.opId + ' --dry-run', msg);
     });
 
     /* View 5: Rehearsal Matrix Events */

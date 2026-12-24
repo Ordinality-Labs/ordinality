@@ -17,7 +17,9 @@ from prototype_audit import (
     ASSET_FILES,
     StructuralA11yParser,
     audit,
+    audit_cli_snippets,
     audit_core_suite_structure,
+    audit_forbidden_crypto,
     audit_home_workbench,
     audit_html_icon_and_wordmark_a11y,
     audit_html_text,
@@ -33,8 +35,17 @@ from prototype_audit import (
 class PrototypeAuditTest(unittest.TestCase):
     def test_shipped_1280px_prototypes_have_zero_clutter_and_zero_legacy_naming(self) -> None:
         results, total_clutter, total_legacy_naming, total_unshipped = run_audit([PROTOTYPES_DIR])
-        names = [res.path.name for res in results]
-        self.assertEqual(names, ["Home.html", "HowItWorks.html", "TryIt.html", "index.html"])
+        rel_paths = [res.path.relative_to(PROTOTYPES_DIR).as_posix() for res in results]
+        self.assertEqual(
+            rel_paths,
+            [
+                "Home.html",
+                "HowItWorks.html",
+                "TryIt.html",
+                "action-log-workbench/index.html",
+                "index.html",
+            ],
+        )
         self.assertEqual(total_clutter, 0)
         self.assertEqual(total_legacy_naming, 0)
         self.assertEqual(total_unshipped, 0)
@@ -59,6 +70,8 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertEqual(report["decorative_clutter_count"], 0)
         self.assertEqual(report["a11y_error_count"], 0)
         self.assertEqual(report["contrast_error_count"], 0)
+        self.assertEqual(report["forbidden_crypto_count"], 0)
+        self.assertEqual(report["cli_snippet_error_count"], 0)
         self.assertIn("tokens.css", ASSET_FILES)
         self.assertEqual(main(["--json"]), 0)
 
@@ -397,6 +410,59 @@ class PrototypeAuditTest(unittest.TestCase):
             html = (PROTOTYPES_DIR / non_sticky_page).read_text(encoding="utf-8")
             self.assertIn('<html lang="en">', html)
             self.assertNotIn("has-sticky-header", html)
+
+    def test_rejects_forbidden_secondary_crypto_recursively(self) -> None:
+        shipped = audit_forbidden_crypto(PROTOTYPES_DIR)
+        self.assertTrue(shipped["passed"], shipped)
+        self.assertEqual(shipped["hit_count"], 0)
+
+        tok_ed = "Ed" + "25519"
+        tok_b3 = "BLAKE" + "3"
+        tok_dalek = "ed" + "25519-dalek"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            nested = tmp / "sub-workbench"
+            nested.mkdir()
+            (tmp / "index.html").write_text(f"<p>{tok_ed} and {tok_b3}</p>", encoding="utf-8")
+            (nested / "fixtures.js").write_text(f"// {tok_dalek}\n", encoding="utf-8")
+            report = audit_forbidden_crypto(tmp)
+            self.assertFalse(report["passed"])
+            self.assertGreaterEqual(report["hit_count"], 3)
+
+    def test_rejects_invalid_ord_cli_snippets(self) -> None:
+        shipped = audit_cli_snippets(PROTOTYPES_DIR)
+        self.assertTrue(shipped["passed"], shipped)
+        self.assertEqual(shipped["error_count"], 0)
+
+        invalid_samples = [
+            "<code>ord resolve --3way</code>",
+            "<code>ord proof verify --offline bundle.ocp</code>",
+            "<code>ord git sync --dry-run</code>",
+            "<code>ord git sync ord-change-7c1b</code>",
+            "<code>ord git park ord-change-7c1b</code>",
+            "<code>ord diff --bridge ord-change-7c1b</code>",
+            "<code>ord log --bridge</code>",
+            "<code>ord log --limit 20</code>",
+            "<code>ord agent run --warrant acw_1</code>",
+            "$ ord undo --dry-run op_91f4c2",
+            "<code>ord undo --run</code>",
+            "$ ord nonexistent-cmd",
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "bad.html").write_text("\n".join(invalid_samples), encoding="utf-8")
+            report = audit_cli_snippets(tmp)
+            self.assertFalse(report["passed"])
+            self.assertGreaterEqual(report["error_count"], len(invalid_samples))
+
+    def test_try_it_states_hardware_keys_unsupported_and_no_staging_in_home(self) -> None:
+        try_it = (PROTOTYPES_DIR / "TryIt.html").read_text(encoding="utf-8")
+        self.assertIn("not supported in this preview", try_it.lower())
+        home_html = (PROTOTYPES_DIR / "Home.html").read_text(encoding="utf-8")
+        self.assertNotIn("1/3 staged", home_html)
+        self.assertNotIn("stage-checkbox", home_html)
+        home_js = (PROTOTYPES_DIR / "home-workbench.js").read_text(encoding="utf-8")
+        self.assertNotIn("Stage Hunk", home_js)
 
 
 if __name__ == "__main__":

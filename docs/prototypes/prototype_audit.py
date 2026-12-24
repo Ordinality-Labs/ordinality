@@ -157,10 +157,101 @@ CLUTTER_PATTERNS: dict[str, re.Pattern[str]] = {
 _LEGACY_TOKEN = "s" + "or"
 _LEGACY_BRAND_A = "successor-" + "ordinal"
 _LEGACY_BRAND_B = "ordinality" + "labs"
+_FORBIDDEN_ED25519 = "ed" + "25519"
+_FORBIDDEN_BLAKE3 = "blake" + "3"
 LEGACY_NAMING_PATTERN = re.compile(
     rf"(?:\b{_LEGACY_TOKEN}\b|\.{_LEGACY_TOKEN}\b|refs/{_LEGACY_TOKEN}/|{_LEGACY_TOKEN}-change|{re.escape(_LEGACY_BRAND_A)}|{re.escape(_LEGACY_BRAND_B)})",
     re.IGNORECASE,
 )
+
+FORBIDDEN_CRYPTO_PATTERNS = (
+    (
+        "forbidden_ed25519_dalek",
+        re.compile(rf"\b{_FORBIDDEN_ED25519}-dalek\b", re.IGNORECASE),
+    ),
+    (
+        "forbidden_ed25519",
+        re.compile(rf"\b{_FORBIDDEN_ED25519}\b", re.IGNORECASE),
+    ),
+    (
+        "forbidden_blake3",
+        re.compile(rf"\b{_FORBIDDEN_BLAKE3}\b", re.IGNORECASE),
+    ),
+)
+
+VALID_ORD_SUBCOMMANDS = frozenset(
+    {
+        "init",
+        "status",
+        "diff",
+        "show",
+        "range-diff",
+        "save",
+        "rebase",
+        "merge",
+        "duplicate",
+        "resolve",
+        "restore",
+        "apply",
+        "undo",
+        "redo",
+        "log",
+        "evolog",
+        "op",
+        "who",
+        "verify",
+        "provenance",
+        "gc",
+        "config",
+        "proof",
+        "version",
+        "agent",
+        "hosted",
+        "git",
+        "file",
+        "blame",
+        "tag",
+        "key",
+        "rehearse",
+        "bugreport",
+    }
+)
+
+INVALID_CLI_PATTERNS = (
+    ("ord_resolve_3way", re.compile(r"\bord\s+resolve\b[^\n`\"'<]*--3way\b")),
+    ("ord_proof_verify_offline", re.compile(r"\bord\s+proof\s+verify\b[^\n`\"'<]*--offline\b")),
+    (
+        "ord_git_sync_args",
+        re.compile(
+            r"\bord\s+git\s+sync\s+(?:--[a-z0-9-]+|ord-change-[a-z0-9-]+|<[^>]+>)|(?:\$\s*|`|data-ord-cmd=[\"'])\s*ord\s+git\s+sync\s+(?!--\s*$)[a-z0-9_.-]+"
+        ),
+    ),
+    ("ord_git_park", re.compile(r"\bord\s+git\s+park\b")),
+    ("ord_diff_bridge", re.compile(r"\bord\s+diff\b[^\n`\"'<]*--bridge\b")),
+    ("ord_log_bridge", re.compile(r"\bord\s+log\b[^\n`\"'<]*--bridge\b")),
+    ("ord_log_limit", re.compile(r"\bord\s+log\b[^\n`\"'<]*--limit\b")),
+    ("ord_agent_run", re.compile(r"\bord\s+agent\s+run\b")),
+    ("ord_agent_warrant", re.compile(r"\bord\s+agent\b[^\n`\"'<]*--warrant\b")),
+    (
+        "ord_undo_dry_run_positional",
+        re.compile(
+            r"\bord\s+undo\s+--dry-run\s+(?!--(?:op|run|yes|force)\b)[a-zA-Z0-9_.-]+"
+        ),
+    ),
+    (
+        "ord_undo_bare_run",
+        re.compile(
+            r"\bord\s+undo\s+--run(?=\s*(?:$|</|[\"'`)\],.;]|--dry-run\b|--yes\b|--force\b))"
+        ),
+    ),
+    ("ord_resolve_take_both", re.compile(r"\bord\s+resolve\b[^\n`\"'<]*--take\s+both\b")),
+)
+
+_ORD_SNIPPET_SUBCMD_RE = re.compile(
+    r"(?:(?:\$\s*|`|data-ord-cmd=[\"']|<code\b[^>]*>|<span\s+class=[\"']code-chip[\"'][^>]*>)\s*ord\s+)([a-z][a-z0-9-]*)\b"
+)
+
+CONTENT_EXTENSIONS = frozenset({".html", ".js", ".css", ".md"})
 
 UNSHIPPED_PATTERNS: dict[str, re.Pattern[str]] = {
     "forge-server": re.compile(r"\bforge\s+--port\b", re.IGNORECASE),
@@ -266,12 +357,78 @@ def collect_html_files(targets: list[Path]) -> list[Path]:
     files: list[Path] = []
     for target in targets:
         if target.is_dir():
-            files.extend(sorted(target.glob("*.html"), key=lambda path: path.name))
+            files.extend(
+                sorted(
+                    target.rglob("*.html"),
+                    key=lambda path: path.relative_to(target).as_posix(),
+                )
+            )
         elif target.is_file():
             files.append(target)
         else:
             raise FileNotFoundError(f"Prototype path not found: {target}")
     return files
+
+
+def collect_prototype_content_files(prototype_dir: Path = PROTOTYPE_DIR) -> list[Path]:
+    """Recursively collect all HTML, JS, CSS, and Markdown files under prototype_dir."""
+    return sorted(
+        (
+            path
+            for path in prototype_dir.rglob("*")
+            if path.is_file() and path.suffix.lower() in CONTENT_EXTENSIONS
+        ),
+        key=lambda path: path.relative_to(prototype_dir).as_posix(),
+    )
+
+
+def audit_forbidden_crypto(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
+    """Ensure zero forbidden secondary-crypto references exist in prototype content files."""
+    hits: list[dict[str, object]] = []
+    files = collect_prototype_content_files(prototype_dir)
+    for path in files:
+        rel_name = path.relative_to(prototype_dir).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in FORBIDDEN_CRYPTO_PATTERNS:
+                if pattern.search(line):
+                    hits.append({"file": rel_name, "line": line_no, "rule": rule})
+    return {
+        "passed": len(hits) == 0,
+        "files_checked": len(files),
+        "hit_count": len(hits),
+        "hits": hits,
+    }
+
+
+def audit_cli_snippets(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
+    """Validate `ord` CLI snippets in prototype HTML, JS, and Markdown files."""
+    errors: list[str] = []
+    files = [
+        path
+        for path in collect_prototype_content_files(prototype_dir)
+        if path.suffix.lower() in {".html", ".js", ".md"}
+    ]
+    for path in files:
+        rel_name = path.relative_to(prototype_dir).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in INVALID_CLI_PATTERNS:
+                match = pattern.search(line)
+                if match:
+                    errors.append(f"{rel_name}:{line_no}: invalid_cli[{rule}]: {match.group(0)}")
+            for match in _ORD_SNIPPET_SUBCMD_RE.finditer(line):
+                subcmd = match.group(1)
+                if subcmd not in VALID_ORD_SUBCOMMANDS:
+                    errors.append(
+                        f"{rel_name}:{line_no}: unknown_ord_subcommand: 'ord {subcmd}'"
+                    )
+    return {
+        "passed": len(errors) == 0,
+        "files_checked": len(files),
+        "error_count": len(errors),
+        "errors": errors,
+    }
 
 
 def run_audit(targets: list[Path]) -> tuple[list[FileAudit], int, int, int]:
@@ -492,7 +649,9 @@ def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, ob
         "../TryIt.html",
     )
 
+    checked_rel_names: set[str] = set()
     for rel_name in WALKTHROUGH_PAGES:
+        checked_rel_names.add(rel_name)
         path = prototype_dir / rel_name
         if not path.exists():
             missing_files.append(rel_name)
@@ -528,6 +687,29 @@ def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, ob
 
         # 4. Standard clutter / legacy / unshipped checks across nested pages as well
         file_audit = audit_html_text(path, text)
+        if file_audit.findings:
+            html_errors.extend(file_audit.findings)
+
+    # Also check any additional recursively discovered HTML pages for zero external assets and disclosure
+    for extra_path in collect_html_files([prototype_dir]):
+        rel_name = extra_path.relative_to(prototype_dir).as_posix()
+        if rel_name in checked_rel_names:
+            continue
+        text = extra_path.read_text(encoding="utf-8")
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in EXTERNAL_CDN_PATTERNS:
+                if pattern.search(line):
+                    cdn_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+        lower_text = text.lower()
+        if _DISCLOSURE_MARKER not in text:
+            disclosure_errors.append(
+                f"{rel_name}: missing static-preview disclosure marker ({_DISCLOSURE_MARKER})"
+            )
+        if "static prototype" not in lower_text or "simulated" not in lower_text:
+            disclosure_errors.append(
+                f"{rel_name}: disclosure must state static prototype with simulated fixtures"
+            )
+        file_audit = audit_html_text(extra_path, text)
         if file_audit.findings:
             html_errors.extend(file_audit.findings)
 
@@ -568,12 +750,6 @@ def audit() -> dict[str, object]:
             continue
         text = path.read_text(encoding="utf-8")
         for line_no, line in enumerate(text.splitlines(), start=1):
-            for rule, pattern in LEGACY_PATTERNS:
-                if pattern.search(line):
-                    legacy_hits.append({"file": rel_name, "line": line_no, "rule": rule})
-            for rule, pattern in HONESTY_PATTERNS:
-                if pattern.search(line):
-                    honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
             if rel_name in (
                 "index.html",
                 "styles.css",
@@ -584,6 +760,17 @@ def audit() -> dict[str, object]:
                 for rule, pattern in SUITE_CLUTTER_PATTERNS:
                     if pattern.search(line):
                         clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+
+    for content_path in collect_prototype_content_files(PROTOTYPE_DIR):
+        rel_name = content_path.relative_to(PROTOTYPE_DIR).as_posix()
+        text = content_path.read_text(encoding="utf-8")
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in LEGACY_PATTERNS:
+                if pattern.search(line):
+                    legacy_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+            for rule, pattern in HONESTY_PATTERNS:
+                if pattern.search(line):
+                    honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
 
     html_path = PROTOTYPE_DIR / "index.html"
     html_text = html_path.read_text(encoding="utf-8") if html_path.exists() else ""
@@ -674,6 +861,8 @@ def audit() -> dict[str, object]:
     home_report = audit_home_workbench(PROTOTYPE_DIR)
     contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
     walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
+    crypto_report = audit_forbidden_crypto(PROTOTYPE_DIR)
+    cli_report = audit_cli_snippets(PROTOTYPE_DIR)
 
     passed = (
         len(legacy_hits) == 0
@@ -684,6 +873,8 @@ def audit() -> dict[str, object]:
         and bool(home_report["passed"])
         and bool(contrast_report["passed"])
         and bool(walkthrough_report["passed"])
+        and bool(crypto_report["passed"])
+        and bool(cli_report["passed"])
     )
 
     return {
@@ -698,6 +889,8 @@ def audit() -> dict[str, object]:
         "home_workbench": home_report,
         "token_contrast": contrast_report,
         "walkthrough": walkthrough_report,
+        "forbidden_crypto": crypto_report,
+        "cli_snippets": cli_report,
         "legacy_naming_count": len(legacy_hits),
         "legacy_naming_hits": legacy_hits,
         "honesty_violation_count": len(honesty_hits),
@@ -710,6 +903,10 @@ def audit() -> dict[str, object]:
         "contrast_errors": contrast_report["errors"],
         "walkthrough_error_count": walkthrough_report["error_count"],
         "walkthrough_errors": walkthrough_report["errors"],
+        "forbidden_crypto_count": crypto_report["hit_count"],
+        "forbidden_crypto_hits": crypto_report["hits"],
+        "cli_snippet_error_count": cli_report["error_count"],
+        "cli_snippet_errors": cli_report["errors"],
     }
 
 
@@ -767,7 +964,9 @@ def main(argv: list[str] | None = None) -> int:
             f"clutter={report['decorative_clutter_count']}, "
             f"a11y={report['a11y_error_count']}, "
             f"contrast={report['contrast_error_count']}, "
-            f"walkthrough={report['walkthrough_error_count']}"
+            f"walkthrough={report['walkthrough_error_count']}, "
+            f"crypto={report['forbidden_crypto_count']}, "
+            f"cli={report['cli_snippet_error_count']}"
         )
         assert report["passed"], f"Core workflow prototype suite audit failed: {json.dumps(report)}"
 
