@@ -1,9 +1,9 @@
 //! Git attributes used at the import and export boundary.
 
 use std::borrow::Cow;
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::io::{self, ErrorKind};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use pqvcs_kernel::chunk::read_file;
@@ -15,6 +15,7 @@ use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, 
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::binary::Git;
 use super::config::{Eol, GitConfig};
 use super::objects::{parse_tree, CatFile};
 use super::MAX_ATTRIBUTES_FILE_BYTES;
@@ -492,6 +493,60 @@ impl Attributes {
         Ok(attrs)
     }
 
+    /// Loads working-tree attribute rules from `core.attributesFile`, root
+    /// `.gitattributes`, ancestor `.gitattributes` files for `dirs`, and
+    /// `$GIT_DIR/info/attributes`.
+    ///
+    /// Returns an error if `core.attributesFile` requires Git path expansion
+    /// (`~` or `%(prefix)/`), if any attribute file fails to read or exceeds
+    /// [`MAX_ATTRIBUTES_FILE_BYTES`], or if a directory in `tracked_attr_dirs`
+    /// is missing its working-tree `.gitattributes`.
+    pub(crate) fn from_work_tree<'a>(
+        git: &Git,
+        cfg: &GitConfig,
+        dirs: impl IntoIterator<Item = &'a [u8]>,
+        tracked_attr_dirs: &HashSet<Vec<u8>>,
+    ) -> Result<Self, CliError> {
+        let mut attrs = Self::new(cfg.ignorecase);
+        let work_tree = git.work_tree();
+        if let Some(file) = &cfg.attributes_file {
+            if needs_git_path_expansion(file) {
+                return Err(CliError::GitData(
+                    "core.attributesFile requires Git path expansion",
+                ));
+            }
+            let global = read_optional(&work_tree.join(file), true)?;
+            if !global.is_empty() {
+                attrs.add_file(b"", &global);
+            }
+        }
+        let root_tracked = tracked_attr_dirs.contains(b"".as_slice());
+        if let Some(contents) =
+            read_work_tree_attr_file(&work_tree.join(".gitattributes"), root_tracked)?
+        {
+            attrs.add_file(b"", &contents);
+        }
+        let mut seen = HashSet::new();
+        for dir in dirs {
+            if dir.is_empty() || !seen.insert(dir) {
+                continue;
+            }
+            let rel = relative_attr_dir(dir)?;
+            let tracked = if cfg.ignorecase {
+                tracked_attr_dirs.contains(&dir.to_ascii_lowercase())
+            } else {
+                tracked_attr_dirs.contains(dir)
+            };
+            let attr_path = work_tree.join(rel).join(".gitattributes");
+            if let Some(contents) = read_work_tree_attr_file(&attr_path, tracked)? {
+                attrs.add_file(dir, &contents);
+            }
+        }
+        let info = read_optional(&git.git_dir().join("info").join("attributes"), false)?;
+        attrs.info = attrs.parse(&info, true);
+        Ok(attrs)
+    }
+
     /// The raw `.gitattributes` files of the tree, keyed by their directory
     /// (empty for the root, otherwise `/`-separated without a trailing `/`).
     pub fn tree_files(&self) -> &[(Vec<u8>, Vec<u8>)] {
@@ -648,6 +703,71 @@ fn read_optional(path: &Path, follow_symlinks: bool) -> Result<Vec<u8>, CliError
             source,
         }),
     }
+}
+
+fn needs_git_path_expansion(file: &Path) -> bool {
+    let bytes = file.as_os_str().as_encoded_bytes();
+    bytes.first() == Some(&b'~') || bytes.starts_with(b"%(prefix)/")
+}
+
+fn read_work_tree_attr_file(path: &Path, must_exist: bool) -> Result<Option<Vec<u8>>, CliError> {
+    #[cfg(test)]
+    record_disk_attribute_read();
+    match read_bounded(path, MAX_ATTRIBUTES_FILE_BYTES) {
+        Ok(BoundedFile::Bytes(bytes)) => Ok(Some(bytes)),
+        Ok(BoundedFile::NotFound) if !must_exist => Ok(None),
+        Ok(BoundedFile::NotFound) => Err(CliError::Io {
+            path: path.to_owned(),
+            source: io::Error::new(
+                ErrorKind::NotFound,
+                "tracked .gitattributes is missing from working tree",
+            ),
+        }),
+        Ok(BoundedFile::NotRegular) => Err(CliError::Io {
+            path: path.to_owned(),
+            source: io::Error::new(ErrorKind::InvalidData, "expected a regular file"),
+        }),
+        Ok(BoundedFile::TooLarge) => Err(CliError::Io {
+            path: path.to_owned(),
+            source: io::Error::new(
+                ErrorKind::InvalidData,
+                "Git attributes file exceeds size limit",
+            ),
+        }),
+        Err(source) => Err(CliError::Io {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+fn relative_attr_dir(bytes: &[u8]) -> Result<PathBuf, CliError> {
+    #[cfg(unix)]
+    let path = {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        Path::new(OsStr::from_bytes(bytes))
+    };
+    #[cfg(not(unix))]
+    let path = Path::new(
+        std::str::from_utf8(bytes)
+            .map_err(|_| CliError::GitData("attribute directory path is not valid UTF-8"))?,
+    );
+
+    if path.as_os_str().is_empty() {
+        return Err(CliError::GitData("attribute directory path is empty"));
+    }
+    for component in path.components() {
+        match component {
+            Component::Normal(_) => {}
+            _ => {
+                return Err(CliError::GitData(
+                    "attribute directory path contains non-normal component",
+                ));
+            }
+        }
+    }
+    Ok(path.to_path_buf())
 }
 
 fn blank(byte: u8) -> bool {

@@ -3,27 +3,25 @@
 //! After `git read-tree --reset`, entries unchanged since the previous index
 //! already carry valid stat metadata, while newly added or modified entries
 //! have zeroed stat fields. When the index uses DIRC v2/v3 without split-index
-//! and no Git clean/smudge filters or CRLF conversions can apply, we can
-//! refresh only the zeroed entries in process and recompute the trailing index
-//! checksum instead of spawning a full-tree `git update-index -q --refresh`.
+//! and no delegated Git filters (`filter`, `ident`, `working-tree-encoding`)
+//! apply to the zeroed paths, we can verify CRLF/text conversions and refresh
+//! only the zeroed entries in process, recomputing the trailing index checksum
+//! instead of spawning a full-tree `git update-index -q --refresh`.
 
 use std::collections::HashSet;
 use std::fs;
-use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use pqvcs_kernel::git::{git_index_checksum, git_object_id, GitObjectType, ObjectFormat};
 
+use crate::git::attributes::Attributes;
 use crate::git::binary::Git;
-use crate::git::config::{AutoCrlf, GitConfig};
+use crate::git::config::GitConfig;
+use crate::git::convert::{self, Cleaned};
 
 /// Upper bound on file size read in process for blob-OID verification.
 /// Larger files are left with zeroed stat fields so Git checks them on demand.
 const MAX_IN_PROCESS_REFRESH_BYTES: u64 = 64 * 1024 * 1024;
-
-/// Maximum attribute file size scanned for active rules; larger files fall back
-/// to Git.
-const MAX_ATTR_SCAN_BYTES: u64 = 1024 * 1024;
 
 /// Outcome of attempting an in-process targeted stat refresh on a temporary
 /// Git index buffer.
@@ -129,25 +127,14 @@ fn write_u32_be(buf: &mut [u8], offset: usize, value: u32) -> Option<()> {
 
 /// Attempts to refresh zeroed stat entries in a DIRC v2/v3 index buffer in
 /// place. Returns [`TargetedRefresh::FallbackToGit`] whenever DIRC v4,
-/// split-index, malformed data, `core.autocrlf`, or active attribute rules
-/// could affect conversion or index layout.
+/// split-index, malformed data, unreadable/missing tracked attribute files, or
+/// delegated Git filters (`filter`, `ident`, `working-tree-encoding`) apply to
+/// a zeroed path.
 pub(super) fn refresh_zeroed_entries(
     git: &Git,
     cfg: &GitConfig,
     buf: &mut [u8],
 ) -> TargetedRefresh {
-    if !matches!(cfg.autocrlf, AutoCrlf::False) {
-        return TargetedRefresh::FallbackToGit;
-    }
-    if let Some(attr_file) = &cfg.attributes_file {
-        if file_has_attribute_rules(&git.work_tree().join(attr_file)) {
-            return TargetedRefresh::FallbackToGit;
-        }
-    }
-    if file_has_attribute_rules(&git.git_dir().join("info").join("attributes")) {
-        return TargetedRefresh::FallbackToGit;
-    }
-
     let oid_len = match cfg.object_format {
         ObjectFormat::Sha1 => 20usize,
         ObjectFormat::Sha256 => 32usize,
@@ -189,6 +176,7 @@ pub(super) fn refresh_zeroed_entries(
     };
     let mut pos = 12usize;
     let mut zeroed = Vec::new();
+    let mut tracked_attr_dirs = HashSet::new();
     for _ in 0..num_entries {
         let entry_start = pos;
         let Some(flags_offset) = entry_start.checked_add(oid_and_fixed) else {
@@ -251,8 +239,8 @@ pub(super) fn refresh_zeroed_entries(
         if name.is_empty() || name.starts_with(b"/") {
             return TargetedRefresh::FallbackToGit;
         }
-        if name == b".gitattributes" || name.ends_with(b"/.gitattributes") {
-            return TargetedRefresh::FallbackToGit;
+        if let Some(dir) = tracked_gitattributes_dir(name, cfg.ignorecase) {
+            tracked_attr_dirs.insert(dir);
         }
         let Some(raw_len) = name_end.checked_sub(entry_start) else {
             return TargetedRefresh::FallbackToGit;
@@ -341,37 +329,52 @@ pub(super) fn refresh_zeroed_entries(
         return TargetedRefresh::Unchanged;
     }
 
-    // Check for untracked `.gitattributes` files in ancestor directories of
-    // any zeroed entry before trusting raw working-tree bytes.
-    let mut checked_dirs = HashSet::new();
-    let root = git.work_tree();
-    if dir_has_gitattributes(root, &mut checked_dirs) {
-        return TargetedRefresh::FallbackToGit;
-    }
+    // Collect ancestor directories of all zeroed entries and load working-tree
+    // attributes (core.attributesFile, root/ancestor .gitattributes, and
+    // $GIT_DIR/info/attributes).
+    let mut ancestor_dirs: Vec<&[u8]> = Vec::new();
     for entry in &zeroed {
-        let Some(rel) = relative_index_path(&entry.path) else {
-            return TargetedRefresh::FallbackToGit;
-        };
-        let mut cur = rel.parent();
-        while let Some(dir) = cur {
-            if dir.as_os_str().is_empty() {
-                break;
+        for (offset, &byte) in entry.path.iter().enumerate() {
+            if byte == b'/' {
+                if let Some(dir) = entry.path.get(..offset) {
+                    ancestor_dirs.push(dir);
+                }
             }
-            if dir_has_gitattributes(&root.join(dir), &mut checked_dirs) {
+        }
+    }
+    let Ok(attrs) = Attributes::from_work_tree(git, cfg, ancestor_dirs, &tracked_attr_dirs) else {
+        return TargetedRefresh::FallbackToGit;
+    };
+
+    // Resolve attributes for every zeroed regular file before mutating `buf`,
+    // falling back to Git if any zeroed path activates a delegated conversion.
+    let mut regular_attrs = Vec::with_capacity(zeroed.len());
+    for entry in &zeroed {
+        if matches!(entry.mode, 0o100644 | 0o100755) {
+            let Ok(path_attrs) = attrs.for_path(&entry.path) else {
+                return TargetedRefresh::FallbackToGit;
+            };
+            if convert::asks_git(&path_attrs) {
                 return TargetedRefresh::FallbackToGit;
             }
-            cur = dir.parent();
+            regular_attrs.push(Some(path_attrs));
+        } else {
+            regular_attrs.push(None);
         }
     }
 
+    let root = git.work_tree();
     let mut updated = false;
-    for entry in &zeroed {
+    for (entry, path_attrs) in zeroed.iter().zip(regular_attrs.iter()) {
         let Some(rel) = relative_index_path(&entry.path) else {
             continue;
         };
         let wt_path = root.join(rel);
         match entry.mode {
             0o100644 | 0o100755 => {
+                let Some(path_attrs) = path_attrs.as_ref() else {
+                    continue;
+                };
                 let Ok(meta) = fs::symlink_metadata(&wt_path) else {
                     continue;
                 };
@@ -389,8 +392,17 @@ pub(super) fn refresh_zeroed_entries(
                 let Ok(contents) = fs::read(&wt_path) else {
                     continue;
                 };
-                let actual = git_object_id(cfg.object_format, GitObjectType::Blob, &contents);
-                if actual.bytes() != entry.oid.as_slice() {
+                let cleaned = match convert::clean(path_attrs, cfg, &contents, None) {
+                    Ok(Cleaned::Bytes(bytes)) => bytes,
+                    Ok(Cleaned::AskGit) | Err(_) => return TargetedRefresh::FallbackToGit,
+                };
+                let actual = git_object_id(cfg.object_format, GitObjectType::Blob, &cleaned);
+                let mut matches_index = actual.bytes() == entry.oid.as_slice();
+                if !matches_index && convert::needs_parent(path_attrs, cfg, &contents) {
+                    let raw = git_object_id(cfg.object_format, GitObjectType::Blob, &contents);
+                    matches_index = raw.bytes() == entry.oid.as_slice();
+                }
+                if !matches_index {
                     continue;
                 }
                 if let Some(stat) = StatFields::from_metadata(&meta) {
@@ -447,36 +459,22 @@ pub(super) fn refresh_zeroed_entries(
     }
 }
 
-fn dir_has_gitattributes(dir: &Path, checked: &mut HashSet<PathBuf>) -> bool {
-    if !checked.insert(dir.to_path_buf()) {
-        return false;
+fn tracked_gitattributes_dir(name: &[u8], ignore_case: bool) -> Option<Vec<u8>> {
+    if ignore_case {
+        if name.eq_ignore_ascii_case(b".gitattributes") {
+            return Some(Vec::new());
+        }
+        let slash = name.iter().rposition(|&b| b == b'/')?;
+        let base = name.get(slash.checked_add(1)?..)?;
+        if base.eq_ignore_ascii_case(b".gitattributes") {
+            return Some(name.get(..slash)?.to_ascii_lowercase());
+        }
+        return None;
     }
-    file_has_attribute_rules(&dir.join(".gitattributes"))
-}
-
-/// Returns `true` if `path` exists and may contain Git attribute rules (or
-/// cannot be inspected safely, erring on the side of falling back to Git).
-fn file_has_attribute_rules(path: &Path) -> bool {
-    let meta = match fs::metadata(path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
-        Err(_) => return true,
-    };
-    if !meta.is_file() || meta.len() > MAX_ATTR_SCAN_BYTES {
-        return true;
+    if name == b".gitattributes" {
+        return Some(Vec::new());
     }
-    if meta.len() == 0 {
-        return false;
-    }
-    let Ok(bytes) = fs::read(path) else {
-        return true;
-    };
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    bytes.split(|&b| b == b'\n').any(|line| {
-        let trimmed = line.strip_suffix(b"\r").unwrap_or(line);
-        let first = trimmed.iter().find(|&&b| b != b' ' && b != b'\t');
-        matches!(first, Some(&b) if b != b'#')
-    })
+    name.strip_suffix(b"/.gitattributes").map(<[u8]>::to_vec)
 }
 
 fn relative_index_path(bytes: &[u8]) -> Option<PathBuf> {
@@ -500,3 +498,6 @@ fn relative_index_path(bytes: &[u8]) -> Option<PathBuf> {
     }
     Some(path.to_path_buf())
 }
+
+#[cfg(test)]
+mod tests;

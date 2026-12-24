@@ -1365,10 +1365,12 @@ fn reset_falls_back_to_git_refresh_for_dirc_v4_and_filtered_repos() {
     let status = run_git(&scratch, &["status", "--porcelain"]);
     assert!(status.stdout.is_empty(), "{status:?}");
 
-    // Case 2: DIRC v2 index with .gitattributes must fall back to git update-index -q --refresh.
+    // Case 2: DIRC v2 index with `*.txt text` in `.gitattributes` refreshes in
+    // process without spawning `git update-index -q --refresh`.
     let v2 = run_git(&scratch, &["update-index", "--index-version", "2"]);
     assert!(v2.status.success(), "{v2:?}");
     commit_file(&scratch, ".gitattributes", "*.txt text\n");
+    commit_file(&scratch, "a.txt", "three\n");
     let third_head = head_id(&scratch);
     let reset = run_git(
         &scratch,
@@ -1380,7 +1382,41 @@ fn reset_falls_back_to_git_refresh_for_dirc_v4_and_filtered_repos() {
     let outcome = reset_with(
         &git,
         &test_config(false),
-        &ResetTarget::Commit(third_head),
+        &ResetTarget::Commit(third_head.clone()),
+        &expected,
+        ResetPlan::Fresh,
+        None,
+    )
+    .unwrap();
+    assert_eq!(outcome, ResetOutcome::Updated);
+    let spawns = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        !spawns.contains("update-index"),
+        "non-delegated .gitattributes repo should refresh in process: {spawns}"
+    );
+    let status = run_git(&scratch, &["status", "--porcelain"]);
+    assert!(status.stdout.is_empty(), "{status:?}");
+
+    // Case 3: DIRC v2 index with a delegated filter on a zeroed path must fall
+    // back to `git update-index -q --refresh`.
+    commit_file(
+        &scratch,
+        ".gitattributes",
+        "*.txt text\n*.filt filter=custom\n",
+    );
+    commit_file(&scratch, "f.filt", "filtered\n");
+    let fourth_head = head_id(&scratch);
+    let reset = run_git(
+        &scratch,
+        &["read-tree", "--reset", &hex::encode(third_head.bytes())],
+    );
+    assert!(reset.status.success(), "{reset:?}");
+    fs::write(&log_path, b"").unwrap();
+    let expected = snapshot_index(&scratch.git_dir()).unwrap();
+    let outcome = reset_with(
+        &git,
+        &test_config(false),
+        &ResetTarget::Commit(fourth_head),
         &expected,
         ResetPlan::Fresh,
         None,
@@ -1390,7 +1426,7 @@ fn reset_falls_back_to_git_refresh_for_dirc_v4_and_filtered_repos() {
     let spawns = fs::read_to_string(&log_path).unwrap();
     assert!(
         spawns.contains("update-index -q --refresh"),
-        "filtered/.gitattributes repo must fall back to git update-index -q --refresh: {spawns}"
+        "delegated filter repo must fall back to git update-index -q --refresh: {spawns}"
     );
     let status = run_git(&scratch, &["status", "--porcelain"]);
     assert!(status.stdout.is_empty(), "{status:?}");
