@@ -150,9 +150,9 @@
             <div class="hunk-toolbar">
               <span class="section-label" id="hunk-toolbar-label">Hunk 1 Resolution:</span>
               <div class="hunk-toolbar-actions" id="hunk-actions">
-                <button type="button" class="btn btn-primary" data-choice="ours">Keep Ours</button>
-                <button type="button" class="btn" data-choice="theirs">Keep Theirs</button>
-                <button type="button" class="btn" data-choice="both">Combine Both</button>
+                <button type="button" class="btn btn-primary" data-choice="ours" aria-pressed="true">Keep Ours</button>
+                <button type="button" class="btn" data-choice="theirs" aria-pressed="false">Keep Theirs</button>
+                <button type="button" class="btn" data-choice="both" aria-pressed="false">Combine Both</button>
               </div>
             </div>
 
@@ -901,6 +901,7 @@
   </div>
 
   <script src="./live-announcer.js"></script>
+  <script src="./aria-state.js"></script>
   <script src="./keyboard-widgets.js"></script>
   <script src="./fixtures.js"></script>
   <script src="./app.js"></script>
