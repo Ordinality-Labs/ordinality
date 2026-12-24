@@ -29,11 +29,21 @@ use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 
+/// Top-level arguments of `ord branch` (and `ord bookmark`).
+#[derive(Debug, Args)]
+pub struct BranchArgs {
+    /// Branch subcommand (defaults to `list` when omitted).
+    #[command(subcommand)]
+    pub subcommand: Option<BranchCommand>,
+}
+
 /// Subcommands of `ord branch`.
 #[derive(Debug, Subcommand)]
 pub enum BranchCommand {
     /// List local branches in the current view.
     List(BranchListArgs),
+    /// Create a new local branch pointing to a saved revision.
+    Create(BranchCreateArgs),
     /// Create or move a local branch pointing to a saved revision.
     Set(BranchSetArgs),
     /// Delete a local branch from the current view.
@@ -43,6 +53,19 @@ pub enum BranchCommand {
 /// Arguments of `ord branch list`.
 #[derive(Debug, Args)]
 pub struct BranchListArgs {
+    /// Emit machine-readable JSON (`ordinality.cli.v1`).
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments of `ord branch create`.
+#[derive(Debug, Args)]
+pub struct BranchCreateArgs {
+    /// Branch name (must be a valid Git branch ref name).
+    pub name: String,
+    /// Target revision (defaults to `@-`).
+    #[arg(short = 'r', long = "revision", value_name = "REV")]
+    pub revision: Option<String>,
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
     pub json: bool,
@@ -77,12 +100,28 @@ pub struct BranchDeleteArgs {
     pub json: bool,
 }
 
-/// Dispatches an `ord branch` subcommand.
-pub fn branch(command: &BranchCommand, ctx: &RunContext) -> Result<(), CliError> {
-    match command {
-        BranchCommand::List(args) => list(args, ctx),
-        BranchCommand::Set(args) => set(args, ctx),
-        BranchCommand::Delete(args) => delete(args, ctx),
+/// Dispatches an `ord branch` invocation.
+pub fn branch(args: &BranchArgs, ctx: &RunContext) -> Result<(), CliError> {
+    match &args.subcommand {
+        None => list(&BranchListArgs { json: false }, ctx),
+        Some(BranchCommand::List(list_args)) => list(list_args, ctx),
+        Some(BranchCommand::Create(create_args)) => set_branch(
+            &create_args.name,
+            create_args.revision.as_deref(),
+            false,
+            create_args.json,
+            "branch create",
+            ctx,
+        ),
+        Some(BranchCommand::Set(set_args)) => set_branch(
+            &set_args.name,
+            set_args.revision.as_deref(),
+            set_args.force,
+            set_args.json,
+            "branch set",
+            ctx,
+        ),
+        Some(BranchCommand::Delete(del_args)) => delete(del_args, ctx),
     }
 }
 
@@ -154,7 +193,7 @@ pub(crate) fn effective_active_branch(
             return Ok(None);
         }
     }
-    let wc = load_change(store, &view.working_copy)?;
+    let wc = load_change(store, repo.workspace_working_copy(view)?)?;
     if !wc.parents.is_empty() && view.branch(b"main") == wc.parents.first() {
         return Ok(Some(b"main".to_vec()));
     }
@@ -162,7 +201,7 @@ pub(crate) fn effective_active_branch(
 }
 
 fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let view = match idx.current_view() {
         Some(view_id) => Some(load_view(repo.store(), view_id)?),
@@ -231,10 +270,17 @@ fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
     write_stdout(&out)
 }
 
-fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
-    validate_branch_name(&args.name)?;
+fn set_branch(
+    name: &str,
+    revision: Option<&str>,
+    force: bool,
+    as_json: bool,
+    json_cmd: &'static str,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
+    validate_branch_name(name)?;
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
@@ -250,16 +296,16 @@ fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ))?;
         let view = load_view(repo.store(), &view_id)?;
 
-        let rev_expr = args.revision.as_deref().unwrap_or("@-");
+        let rev_expr = revision.unwrap_or("@-");
         let target = revset::resolve(&repo, &idx, rev_expr)?;
-        if target == view.working_copy {
+        if target == *repo.workspace_working_copy(&view)? {
             return Err(CliError::Branch(
                 "cannot point a branch at the working-copy change '@'; save it first or target a saved revision such as '@-'"
                     .to_owned(),
             ));
         }
 
-        let name_bytes = args.name.as_bytes();
+        let name_bytes = name.as_bytes();
         if let Some(conflict) = find_branch_conflict(view.branches(), name_bytes) {
             return Err(CliError::Branch(format!(
                 "cannot create branch '{}': conflicts with existing branch '{}'; delete '{}' or choose a different name",
@@ -269,7 +315,7 @@ fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             )));
         }
         let previous = view.branch(name_bytes).cloned();
-        if previous.is_some() && !args.force {
+        if previous.is_some() && !force {
             return Err(CliError::Branch(format!(
                 "branch '{}' already exists; pass --force to move it",
                 escape(name_bytes)
@@ -279,10 +325,11 @@ fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         let mut branches = view.branches().to_vec();
         branches.retain(|(existing, _)| existing.as_slice() != name_bytes);
         branches.push((name_bytes.to_vec(), target.clone()));
-        let next_view = View::new_with_tags(
+        let next_view = View::new_with_workspaces(
             view.working_copy.clone(),
             branches,
             view.tags().to_vec(),
+            view.workspaces().to_vec(),
         )?;
         let target_change = load_change(repo.store(), &target)?;
         Ok((target, target_change, previous, next_view))
@@ -293,17 +340,17 @@ fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         &repo,
         &mut idx,
         signer.resolve()?,
-        op_type::RESTORE,
+        op_type::BRANCH,
         &next_view,
-        std::slice::from_ref(&next_view.working_copy),
+        &[],
         None,
     )?;
 
-    let name_bytes = args.name.as_bytes();
+    let name_bytes = name.as_bytes();
     let created = previous.is_none();
-    let output = if args.json {
+    let output = if as_json {
         json::success(
-            "branch set",
+            json_cmd,
             Json::Object(vec![
                 ("name", Json::text(escape(name_bytes))),
                 ("revision", Json::text(format_object_id(&target))),
@@ -337,7 +384,7 @@ fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
@@ -374,10 +421,11 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
 
         let mut branches = view.branches().to_vec();
         branches.retain(|(existing, _)| existing.as_slice() != name_bytes);
-        let next_view = View::new_with_tags(
+        let next_view = View::new_with_workspaces(
             view.working_copy.clone(),
             branches,
             view.tags().to_vec(),
+            view.workspaces().to_vec(),
         )?;
         Ok((previous, was_active, before_head, next_view))
     })()
@@ -387,9 +435,9 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
         &repo,
         &mut idx,
         signer.resolve()?,
-        op_type::RESTORE,
+        op_type::BRANCH,
         &next_view,
-        std::slice::from_ref(&next_view.working_copy),
+        &[],
         None,
     )?;
 

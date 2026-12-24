@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use clap::Args;
+use pqvcs_cli_core::wc::portable::portability_warnings;
 use pqvcs_cli_git::git::lfs;
 use pqvcs_kernel::chunk::{open_file, read_file};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -27,16 +28,15 @@ use crate::git::binary::Git;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::refs::{self, GitState};
 use crate::git::{index, submodule, MAX_EXPORT_MARKER_BYTES};
-use crate::helpers::{load_view, write_warning};
+use crate::helpers::load_view;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
 use crate::wc::conflict;
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::portable::portability_warnings;
 use crate::wc::scan::{self, Warning};
 use crate::wc::state::{Entry, PathState, WcState};
-use crate::wc::tree::{EmptyDirs, TreeCache, TreeDiffEntry};
+use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Arguments of `ord status`.
 #[derive(Debug, Default, Args)]
@@ -85,7 +85,7 @@ fn status_with_output(
     if args.no_snapshot {
         return status_read_only(args, ctx, emit);
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let (mut idx, open_report) = OpIndex::open(&repo)?;
     let mut warnings = Vec::new();
     if open_report.discarded_tail_bytes != 0 {
@@ -96,13 +96,13 @@ fn status_with_output(
         if args.json {
             warnings.push(warning);
         } else {
-            write_warning(&warning);
+            ctx.presentation().warn(&warning);
         }
     }
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let ops_before = idx.ops().len();
-    let snapshot = super::prepare(&repo, &mut idx, &signer, &key_store, &[]);
+    let snapshot = super::prepare_for_status(&repo, &mut idx, &signer, &key_store);
     let snapshot_op = if idx.ops().len() == ops_before {
         None
     } else {
@@ -121,7 +121,7 @@ fn status_with_output(
         }
     };
     let result = (|| {
-        emit_scan_warnings(&report, args.json, &mut warnings);
+        emit_scan_warnings(&report, args.json, ctx, &mut warnings);
         if bridge.wc_state().is_none() {
             bridge.set_wc_state(WcState::load(&repo)?);
         }
@@ -147,12 +147,12 @@ fn status_read_only(
     ctx: &RunContext,
     mut emit: impl FnMut(&str) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let scan = scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?;
     let mut warnings = Vec::new();
-    emit_scan_warnings(&scan.report, args.json, &mut warnings);
+    emit_scan_warnings(&scan.report, args.json, ctx, &mut warnings);
     let mut bridge = BridgeContext::default();
     bridge.set_wc_state(scan.state);
     let status_report = collect_status_with_store_and_view(
@@ -167,14 +167,19 @@ fn status_read_only(
     status_render::emit_status(&status_report, args.json, ctx, &mut emit)
 }
 
-fn emit_scan_warnings(report: &scan::SnapshotReport, json: bool, warnings: &mut Vec<String>) {
+fn emit_scan_warnings(
+    report: &scan::SnapshotReport,
+    json: bool,
+    ctx: &RunContext,
+    warnings: &mut Vec<String>,
+) {
     for warning in &report.warnings {
         if !matches!(warning, Warning::Portability { .. }) {
             let message = warning.to_string();
             if json {
                 warnings.push(message);
             } else {
-                write_warning(&message);
+                ctx.presentation().warn(&message);
             }
         }
     }
@@ -288,16 +293,12 @@ fn collect_status_with_store_and_view(
     bridge: &mut BridgeContext,
     warnings: Vec<String>,
 ) -> Result<StatusReport, CliError> {
-    let view = match view_override {
-        Some(view) => view,
-        None => {
-            let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
-                "status needs the init operation first",
-            ))?;
-            load_view(store, view_id)?
-        }
-    };
-    let change = load_change(store, &view.working_copy)?;
+    let snapshot::ResolvedStatusSnapshot {
+        view,
+        change,
+        mut cache,
+        current_entries,
+    } = snapshot::resolve_status_snapshot(repo, store, idx, view_override, bridge)?;
     let (parent_revision, parent_tree_id) = match change.parents.first() {
         Some(parent) => {
             let parent_change = load_change(store, parent)?;
@@ -305,9 +306,6 @@ fn collect_status_with_store_and_view(
         }
         None => (None, None),
     };
-    let mut cache = TreeCache::new(store);
-    let mut current_entries = BTreeMap::new();
-    cache.flatten(&change.tree, &mut current_entries, None, EmptyDirs::Omit)?;
     let git = observe_git(repo, idx, bridge)?;
     let mut lazy_attrs = match &git {
         Some(GitObservation::Active { config, .. }) => {
@@ -369,7 +367,7 @@ fn collect_status_with_store_and_view(
             reason: problem.reason(),
         })
         .collect();
-    let rescues = rescue_items(store, idx, &mut cache)?;
+    let rescues = rescue_items(repo, store, idx, &mut cache)?;
     let unmaterialized = state
         .records
         .iter()
@@ -413,11 +411,11 @@ fn collect_status_with_store_and_view(
     let lfs_missing = if let Some(lazy) = lazy_attrs.as_mut() {
         if let Some((attrs, config)) = lazy.get(&mut cache)? {
             if attrs.has_lfs_filter() {
-                let storage_dir = lfs::storage_dir(
-                    &repo.root().join(".git"),
-                    repo.root(),
-                    config.lfs_storage.as_deref(),
-                );
+                let lfs_git_dir = crate::git::colocate::resolve_git_dirs(repo.root())
+                    .map(|d| d.common_dir)
+                    .unwrap_or_else(|_| repo.root().join(".git"));
+                let storage_dir =
+                    lfs::storage_dir(&lfs_git_dir, repo.root(), config.lfs_storage.as_deref());
                 lfs::missing_objects_in(store, &storage_dir, &current_entries, attrs)?
                     .into_iter()
                     .map(|item| LfsMissingItem {
@@ -1114,6 +1112,7 @@ fn kind_name(kind: EntryKind) -> &'static str {
 }
 
 fn rescue_items(
+    repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
     cache: &mut TreeCache<'_>,
@@ -1125,7 +1124,10 @@ fn rescue_items(
             let count = match &op.input_view {
                 Some(input_view) => {
                     let before_view = load_view(store, input_view)?;
-                    let before_change = load_change(store, &before_view.working_copy)?;
+                    let before_wc = repo
+                        .workspace_working_copy(&before_view)
+                        .unwrap_or(&before_view.working_copy);
+                    let before_change = load_change(store, before_wc)?;
                     let mut changed = BTreeSet::new();
                     cache.diff_paths_into(&before_change.tree, &change.tree, &mut changed)?;
                     changed.len()
@@ -1164,6 +1166,9 @@ fn line(out: &mut String, text: &str) {
 mod crlf;
 #[cfg(test)]
 mod lfs_tests;
+mod snapshot;
+#[cfg(test)]
+mod snapshot_reuse_tests;
 mod status_json;
 mod status_render;
 #[cfg(test)]

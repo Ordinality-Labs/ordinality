@@ -82,7 +82,7 @@ Every hashed or signed record starts with a tag of the form
 Tags are ASCII, contain no `0x00` before the terminator, and are permanent:
 a new layout gets a new version number, never a reused tag.
 
-The kernel defines 31 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encoding.rs`):
+The kernel defines 32 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encoding.rs`):
 
 | Tag (then `0x00`) | Hex of tag bytes, terminator included | Used for |
 | --- | --- | --- |
@@ -106,6 +106,7 @@ The kernel defines 31 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encodin
 | `pqvcs/change/v1` | `70717663732f6368616e67652f763100` | [Change](../m2/format.md) revision object (M2) |
 | `pqvcs/view/v1` | `70717663732f766965772f763100` | [View](../m2/format.md) without lightweight tags (M2) |
 | `pqvcs/view/v2` | `70717663732f766965772f763200` | View with lightweight tags (`crates/pqvcs-kernel/src/history.rs`) |
+| `pqvcs/view/v3` | `70717663732f766965772f763300` | [View](../m2/format.md) with named secondary workspaces (`crates/pqvcs-kernel/src/history.rs`) |
 | `pqvcs/conflict/v1` | `70717663732f636f6e666c6963742f763100` | [Conflict](../m2/format.md) (M2) |
 | `pqvcs/conflict/v2` | `70717663732f636f6e666c6963742f763200` | Multi-sided conflict (`crates/pqvcs-kernel/src/history.rs`) |
 | `pqvcs/storedrecord/v1` | `70717663732f73746f7265647265636f72642f763100` | [Stored_Record](../m2/format.md) container (M2) |
@@ -114,9 +115,9 @@ The kernel defines 31 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encodin
 | `pqvcs/gitcommit/v1` | `70717663732f676974636f6d6d69742f763100` | [Git_Commit_Record](../m3/format.md) (M3) |
 | `pqvcs/gitsync/v1` | `70717663732f67697473796e632f763100` | [Git_Sync_Record](../m3/format.md) (M3) |
 | `pqvcs/gitlink/v1` | `70717663732f6769746c696e6b2f763100` | [Git_Link](../m3/format.md) (M3) |
-| `pqvcs/agent-change-warrant/v1` | `70717663732f6167656e742d6368616e67652d77617272616e742f763100` | Agent_Change_Warrant signed payload (`crates/pqvcs-kernel/src/record/agent_change_warrant.rs`) |
-| `pqvcs/hosted-policy-release/v2` | `70717663732f686f737465642d706f6c6963792d72656c656173652f763200` | HostedPolicyRelease signed payload (`crates/pqvcs-kernel/src/record/hosted_policy.rs`) |
-| `pqvcs/hosted-policy-decision/v1` | `70717663732f686f737465642d706f6c6963792d6465636973696f6e2f763100` | HostedPolicyDecision signed payload (`crates/pqvcs-kernel/src/record/hosted_policy.rs`) |
+| `pqvcs/agent-change-warrant/v1` | `70717663732f6167656e742d6368616e67652d77617272616e742f763100` | [Agent change warrant](04-signed-records.md#410-agent-change-warrant) (M5) |
+| `pqvcs/hosted-policy-release/v2` | `70717663732f686f737465642d706f6c6963792d72656c656173652f763200` | [Hosted policy release](04-signed-records.md#411-hosted-policy-release) (M5) |
+| `pqvcs/hosted-policy-decision/v1` | `70717663732f686f737465642d706f6c6963792d6465636973696f6e2f763100` | [Hosted policy decision](04-signed-records.md#412-hosted-policy-decision) (M5) |
 
 Because every hash input starts with a distinct tag, an encoding of one record
 type can never be read as, or collide by construction with, another record

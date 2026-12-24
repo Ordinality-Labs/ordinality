@@ -122,7 +122,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
     if args.dry_run {
         return repair_dry_run(args, ctx);
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let diagnosis = diagnose_repo(&repo, args.local_trust_only)?;
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
@@ -206,7 +206,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
 }
 
 fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let diagnosis = diagnose_repo(&repo, args.local_trust_only)?;
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
@@ -413,7 +413,7 @@ fn truncate_oplog(repo: &Repo, valid_prefix_bytes: u64) -> Result<(), CliError> 
 
 fn sync_working_copy_to_view(repo: &Repo, target_view_id: &ObjectId) -> Result<(), CliError> {
     let target_view = load_view(repo.store(), target_view_id)?;
-    let target_tree = working_copy_tree(repo.store(), &target_view)?;
+    let target_tree = working_copy_tree(repo, repo.store(), &target_view)?;
 
     // Clear any stale checkout marker from discarded operations before syncing.
     let marker = checkout::marker_path(repo);

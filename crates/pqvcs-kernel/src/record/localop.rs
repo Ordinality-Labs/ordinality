@@ -128,6 +128,18 @@ pub mod op_type {
     pub const OP_RESTORE: u64 = 17;
     /// 18: `ord undo --op <OP> --selective`.
     pub const UNDO_SELECTIVE: u64 = 18;
+    /// 19: `ord workspace`.
+    pub const WORKSPACE: u64 = 19;
+    /// 20: `ord branch`.
+    pub const BRANCH: u64 = 20;
+    /// 21: `ord switch`.
+    pub const SWITCH: u64 = 21;
+    /// 22: `ord stash push`.
+    pub const STASH_PUSH: u64 = 22;
+    /// 23: `ord stash pop`.
+    pub const STASH_POP: u64 = 23;
+    /// 24: `ord stash drop`.
+    pub const STASH_DROP: u64 = 24;
 }
 
 /// The Op_ID of `op`: `alg` applied to its signed payload only, written as an

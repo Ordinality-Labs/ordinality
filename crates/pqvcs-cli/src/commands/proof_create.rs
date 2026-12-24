@@ -186,7 +186,7 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
             "proof warrant must be run outside an active agent run".to_owned(),
         ));
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let run = resolve_warrant_run(&idx, args)?;
     let delegation = crate::keys::read_delegation(&repo, &run)?;
@@ -491,7 +491,7 @@ fn capture_working_copy_for_proof<'a>(
 /// newly scanned object is still memory-only, so a refusal cannot mutate the log,
 /// object store or Git publication state.
 pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = crate::keys::current_signer(&repo, &key_store, SystemClock.now())?;
@@ -760,8 +760,10 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         .unwrap_or(0);
 
     let post_record = (|| -> Result<String, CliError> {
+        let mut bridge = super::BridgeContext::default();
         captured.scan.state.save(&repo)?;
-        super::finish(&repo, &mut idx, &signer)?;
+        bridge.set_wc_state(captured.scan.state);
+        super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
 
         let integrated_tree = scan_change.tree.digest().to_vec();
         let unsigned_integration = integration_record(IntegrationRecordFields {

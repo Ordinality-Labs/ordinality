@@ -74,7 +74,7 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
     if args.dry_run {
         return duplicate_dry_run(args, ctx);
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
@@ -388,8 +388,7 @@ fn compute_duplicate(
     // Leave all existing branches untouched; point working_copy at the last
     // duplicated revision so conflicts appear in `ord resolve --list` and
     // `ord undo` restores the prior working copy and View in one step.
-    let next_view =
-        View::new_with_tags(last_created, view.branches().to_vec(), view.tags().to_vec())?;
+    let next_view = view.with_workspace_revision(repo.workspace_name().as_bytes(), last_created)?;
 
     Ok(DuplicatePlan {
         old_wc_tree: old_wc_change.tree,

@@ -24,6 +24,7 @@ use super::objects::{
     CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
 };
 use super::refs::{self, GitState, RefUpdate};
+use crate::bridge_context::DesiredHead;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
@@ -54,6 +55,7 @@ pub fn export(
 /// Keeping the read there ensures a refused ownership check turns the bridge
 /// off before any export object is written, never after the command's own
 /// Operation was recorded.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn export_with_config(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -62,6 +64,21 @@ pub(crate) fn export_with_config(
     git: &Git,
     cfg: &GitConfig,
     observed: Option<GitState>,
+) -> Result<ExportReport, CliError> {
+    export_with_config_and_head(repo, idx, signer, mapping, git, cfg, observed, None)
+}
+
+/// Plans an export with an optional explicit `HEAD` attachment preference.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn export_with_config_and_head(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    mapping: &Mapping,
+    git: &Git,
+    cfg: &GitConfig,
+    observed: Option<GitState>,
+    desired_head: Option<&DesiredHead>,
 ) -> Result<ExportReport, CliError> {
     let observed = match observed {
         Some(state) => state,
@@ -80,14 +97,15 @@ pub(crate) fn export_with_config(
     };
     let batch = repo.store().batch();
     let view: View = load_from(&batch, view_id)?;
-    let wc: Change = load_from(&batch, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(&view)?;
+    let wc: Change = load_from(&batch, active_wc)?;
     let mut exporter = Exporter {
         objects: Objects {
             repo,
             store: &batch,
             git,
             cfg,
-            writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
+            writer: LooseWriter::new(git.common_dir().join("objects"), cfg.object_format),
             reader: None,
             checker: None,
         },
@@ -107,7 +125,7 @@ pub(crate) fn export_with_config(
         .chain(view.branches().iter().map(|(_, id)| id))
         .chain(view.tags().iter().map(|(_, id)| id))
     {
-        exporter.resolve(revision, &view.working_copy)?;
+        exporter.resolve(revision, active_wc)?;
     }
     plan_refs(
         repo,
@@ -117,6 +135,7 @@ pub(crate) fn export_with_config(
         &view,
         wc.parents.first(),
         &exporter.resolved,
+        desired_head,
         &mut report,
     )?;
     for revision in wc.parents.iter().skip(1) {
@@ -613,7 +632,6 @@ struct TreeBuilder<'a, 'repo> {
     attrs: &'a Attributes,
     parent_attrs: Option<&'a Attributes>,
     same_tree_attrs: bool,
-    reusable_subtrees: bool,
     scratch: &'a mut AttributeScratch,
     inherited: &'a [ForeignEntry],
     kept: Vec<ForeignEntry>,
@@ -631,20 +649,14 @@ impl<'a, 'repo> TreeBuilder<'a, 'repo> {
         scratch: &'a mut AttributeScratch,
         inherited: &'a [ForeignEntry],
     ) -> Self {
-        let same_tree_attrs = parent_attrs.is_some_and(|parent| {
-            std::ptr::eq(parent, attrs) || parent.tree_files() == attrs.tree_files()
-        });
-        let reusable_subtrees = same_tree_attrs
-            && !attrs.has_delegated_rules()
-            && parent_attrs
-                .is_some_and(|parent| std::ptr::eq(parent, attrs) || !parent.has_delegated_rules());
+        let same_tree_attrs = parent_attrs
+            .is_some_and(|parent| std::ptr::eq(parent, attrs) || parent.same_attr_sources(attrs));
         Self {
             objects,
             attrs_loader,
             attrs,
             parent_attrs,
             same_tree_attrs,
-            reusable_subtrees,
             scratch,
             inherited,
             kept: Vec::new(),
@@ -652,6 +664,17 @@ impl<'a, 'repo> TreeBuilder<'a, 'repo> {
             pending_clean: Vec::new(),
             pending_trees: Vec::new(),
         }
+    }
+
+    fn can_reuse_subtree(&self, path: &[u8]) -> bool {
+        self.same_tree_attrs
+            && !self
+                .attrs
+                .has_opaque_delegated_rules_in_subtree(path, self.objects.cfg)
+            && self.parent_attrs.is_some_and(|parent| {
+                std::ptr::eq(parent, self.attrs)
+                    || !parent.has_opaque_delegated_rules_in_subtree(path, self.objects.cfg)
+            })
     }
 }
 
@@ -692,7 +715,7 @@ impl TreeBuilder<'_, '_> {
         let parent_git = if let Some(parent) = &parent {
             if ord == parent.ord.as_ref()
                 && foreign == below(self.inherited, &prefix)
-                && self.reusable_subtrees
+                && self.can_reuse_subtree(&path)
             {
                 if self.objects.exists(&parent.git, GitObjectType::Tree)? {
                     for entry in foreign {
@@ -1033,7 +1056,11 @@ impl TreeBuilder<'_, '_> {
         let body = match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let attrs = self.attrs.for_path(path)?;
-                if attrs.filter.is_none() {
+                let filter_reusable = match attrs.filter.as_deref() {
+                    None => true,
+                    Some(name) => convert::is_deterministic_clean_filter(name, self.objects.cfg),
+                };
+                if filter_reusable {
                     if let (Some(prev), Some(had), Some(parent_attrs)) =
                         (parent_ord, parent, self.parent_attrs)
                     {
@@ -1233,6 +1260,7 @@ fn plan_refs(
     view: &View,
     head_parent: Option<&ObjectId>,
     resolved: &Resolved,
+    desired_head: Option<&DesiredHead>,
     report: &mut ExportReport,
 ) -> Result<(), CliError> {
     let mut branches = BTreeMap::new();
@@ -1321,6 +1349,7 @@ fn plan_refs(
                     mapping,
                     &branches,
                     git,
+                    desired_head,
                     local_head.as_ref(),
                     ignorecase,
                 )),
@@ -1353,5 +1382,7 @@ fn warn_unchanged(report: &mut ExportReport, name: &[u8], reason: &str) {
     ));
 }
 
+#[cfg(test)]
+mod reuse_tests;
 #[cfg(test)]
 mod tests;

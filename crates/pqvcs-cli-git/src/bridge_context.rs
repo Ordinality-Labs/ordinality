@@ -8,6 +8,7 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::ignore::ExcludeSource;
 use pqvcs_cli_core::wc::state::WcState;
+use pqvcs_cli_core::wc::tree::SnapshotTreeState;
 use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::hash::ObjectId;
 
@@ -29,6 +30,17 @@ struct ColocatedProbes {
     export_pending: Option<bool>,
 }
 
+/// Explicit `HEAD` attachment preference for a colocated Git export (e.g. from
+/// `ord switch` or `ord undo` reversing a switch).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DesiredHead {
+    /// Attach `HEAD` to this full ref name (e.g. `refs/heads/feat/login`) when
+    /// it points to the exported working-copy parent commit.
+    Attached(Vec<u8>),
+    /// Detach `HEAD` at the exported working-copy parent commit.
+    Detached,
+}
+
 /// Cached per-invocation Git bridge and working-copy state shared across
 /// command preparation, rendering, and completion so routine colocated
 /// commands avoid repeating Git discovery, config reads, ref scans, mapping
@@ -41,7 +53,9 @@ pub struct BridgeContext {
     config: Option<GitConfig>,
     git_state: Option<GitState>,
     wc_state: Option<WcState>,
+    snapshot_tree: Option<SnapshotTreeState>,
     bridge_marked: Option<BTreeSet<Vec<u8>>>,
+    desired_head: Option<DesiredHead>,
 }
 
 impl BridgeContext {
@@ -211,6 +225,26 @@ impl BridgeContext {
         self.wc_state = Some(state);
     }
 
+    /// Returns the cached [`SnapshotTreeState`], if any.
+    pub fn snapshot_tree(&self) -> Option<&SnapshotTreeState> {
+        self.snapshot_tree.as_ref()
+    }
+
+    /// Takes the cached [`SnapshotTreeState`], if any.
+    pub fn take_snapshot_tree(&mut self) -> Option<SnapshotTreeState> {
+        self.snapshot_tree.take()
+    }
+
+    /// Stores a [`SnapshotTreeState`] for downstream reuse in this command.
+    pub fn set_snapshot_tree(&mut self, snapshot: SnapshotTreeState) {
+        self.snapshot_tree = Some(snapshot);
+    }
+
+    /// Clears the cached [`SnapshotTreeState`].
+    pub fn invalidate_snapshot_tree(&mut self) {
+        self.snapshot_tree = None;
+    }
+
     /// Returns the cached bridge-marked paths, if any.
     pub fn bridge_marked(&self) -> Option<&BTreeSet<Vec<u8>>> {
         self.bridge_marked.as_ref()
@@ -219,6 +253,21 @@ impl BridgeContext {
     /// Stores bridge-marked paths for reuse in this command.
     pub fn set_bridge_marked(&mut self, marked: BTreeSet<Vec<u8>>) {
         self.bridge_marked = Some(marked);
+    }
+
+    /// Returns the explicit `HEAD` attachment preference for the next export, if any.
+    pub fn desired_head(&self) -> Option<&DesiredHead> {
+        self.desired_head.as_ref()
+    }
+
+    /// Takes the explicit `HEAD` attachment preference for the next export, if any.
+    pub fn take_desired_head(&mut self) -> Option<DesiredHead> {
+        self.desired_head.take()
+    }
+
+    /// Sets an explicit `HEAD` attachment preference for the next colocated Git export.
+    pub fn set_desired_head(&mut self, head: DesiredHead) {
+        self.desired_head = Some(head);
     }
 
     /// Clears the cached [`Mapping`].
@@ -236,6 +285,7 @@ impl BridgeContext {
     pub fn invalidate_after_export(&mut self) {
         self.mapping = None;
         self.git_state = None;
+        self.snapshot_tree = None;
         self.bridge_marked = None;
         self.probes.export_pending = None;
     }

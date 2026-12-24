@@ -78,7 +78,7 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
         return switch_dry_run(args, ctx);
     }
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
@@ -106,11 +106,13 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
             time: SystemClock.now(),
         };
         let next_wc_id = repo.store().put(&next_wc.encode()?)?;
-        let next_view = View::new_with_tags(
-            next_wc_id.clone(),
+        let next_view = View::new_with_workspaces(
+            view.working_copy.clone(),
             plan.next_branches.clone(),
             view.tags().to_vec(),
+            view.workspaces().to_vec(),
         )?;
+        let next_view = repo.with_workspace_revision(&next_view, next_wc_id.clone())?;
         checkout::begin(&repo, &plan.current.tree, &plan.target_change.tree)?;
         Ok((plan, before_head, next_wc_id, next_view))
     })()
@@ -120,7 +122,7 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
         &repo,
         &mut idx,
         signer.resolve()?,
-        op_type::RESTORE,
+        op_type::SWITCH,
         &next_view,
         std::slice::from_ref(&next_wc_id),
         None,
@@ -199,12 +201,13 @@ fn plan_switch(
     view: &View,
     args: &SwitchArgs,
 ) -> Result<SwitchPlan, CliError> {
-    let current = load_change(store, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let current = load_change(store, active_wc)?;
 
     if args.detach {
         let rev_expr = args.target.as_deref().unwrap_or("@-");
         let target_rev = revset::resolve_with(repo, store, idx, Some(view), rev_expr)?;
-        if target_rev == view.working_copy {
+        if target_rev == *active_wc {
             return Err(CliError::Switch(
                 "cannot switch to the working-copy change '@'; save it first or target a saved revision such as '@-'"
                     .to_owned(),
@@ -246,7 +249,7 @@ fn plan_switch(
         }
         let start_expr = args.revision.as_deref().unwrap_or("@-");
         let target_rev = revset::resolve_with(repo, store, idx, Some(view), start_expr)?;
-        if target_rev == view.working_copy {
+        if target_rev == *active_wc {
             return Err(CliError::Switch(
                 "cannot create a branch at the working-copy change '@'; save it first or pass '-r @-'"
                     .to_owned(),

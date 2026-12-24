@@ -26,8 +26,8 @@ use super::dry_run::{render_wc_diff, run_dry_run};
 use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::integrate::after_snapshot;
 use super::log::{
-    format_time, hex_prefix, prefix, print, render_git_operation, type_name, warn_unreadable_key,
-    Listing, OpsQuery, CHANGE_PREFIX, HEX_PREFIX,
+    format_time, hex_prefix, prefix, print, print_paged, render_git_operation, type_name,
+    warn_unreadable_key, Listing, OpsQuery, CHANGE_PREFIX, HEX_PREFIX,
 };
 use super::save::id_prefix;
 use super::undo::{refuse_git_in_progress, working_copy_tree};
@@ -38,8 +38,8 @@ use crate::json::{self, JsonArray, JsonObject};
 use crate::keys::LazySigner;
 use crate::op_resolve::resolve_op_or_latest;
 use crate::ops::{record, IndexedOp};
-use crate::repo::{LockMode, Repo};
-use crate::term::{print_paged, Style};
+use crate::repo::LockMode;
+use crate::term::{format_timestamp, Style};
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 
@@ -154,9 +154,10 @@ struct BranchDelta {
 }
 
 fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
-    let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
+    let mut listing =
+        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -185,13 +186,14 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
         until_ms: None,
         reverse: false,
     })?;
-    print(&text)
+    print_paged(&text, ctx)
 }
 
 fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
-    let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
+    let mut listing =
+        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
 
     let target = resolve_op_or_latest(&idx, &args.op)?;
     let before_view = match &target.input_view {
@@ -263,39 +265,77 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         .git_operation_info(&target)?
         .map(|info| render_git_operation(target.op_type, info));
 
+    let style = listing.presentation().style();
+    let time_mode = listing.presentation().time;
+    let now_ms = listing.now_ms();
     let mut out = String::new();
-    let _ = writeln!(out, "op:           {}", target.op_id.render());
-    let _ = writeln!(out, "time:         {}", format_time(time));
-    let _ = writeln!(out, "type:         {}", type_name(target.op_type));
-    let _ = writeln!(out, "signer:       {signer}");
     let _ = writeln!(
         out,
-        "undone:       {}",
-        if target.undone { "yes" } else { "no" }
+        "{}           {}",
+        style.header("op:"),
+        style.revision_id_unique(&target.op_id.render()),
     );
+    let _ = writeln!(
+        out,
+        "{}         {}",
+        style.header("time:"),
+        style.timestamp(&format_timestamp(time, time_mode, now_ms)),
+    );
+    let _ = writeln!(
+        out,
+        "{}         {}",
+        style.header("type:"),
+        style.header(&type_name(target.op_type)),
+    );
+    let _ = writeln!(
+        out,
+        "{}       {}",
+        style.header("signer:"),
+        style.signer(&signer),
+    );
+    let undone_value = if target.undone {
+        style.warning("yes")
+    } else {
+        style.dim("no")
+    };
+    let _ = writeln!(out, "{}       {undone_value}", style.header("undone:"));
     if let Some(second) = &target.second_input {
-        let label = match target.op_type {
-            op_type::UNDO | op_type::UNDO_SELECTIVE => "undo target:",
-            op_type::OP_RESTORE => "restored op:",
-            op_type::UNDO_RUN | op_type::RUN_CLOSED => "run start:  ",
-            _ => "target:     ",
+        let (label, pad) = match target.op_type {
+            op_type::UNDO | op_type::UNDO_SELECTIVE => ("undo target:", "  "),
+            op_type::OP_RESTORE => ("restored op:", "  "),
+            op_type::UNDO_RUN | op_type::RUN_CLOSED => ("run start:", "    "),
+            _ => ("target:", "       "),
         };
-        let _ = writeln!(out, "{label}  {}", second.render());
+        let _ = writeln!(
+            out,
+            "{}{pad}{}",
+            style.header(label),
+            style.revision_id_unique(&second.render()),
+        );
     }
     if let Some(summary) = git_summary {
-        let _ = writeln!(out, "git sync:     {summary}");
+        let _ = writeln!(out, "{}     {summary}", style.header("git sync:"));
     }
 
     if target.created.is_empty() {
-        let _ = writeln!(out, "created:      (none)");
+        let _ = writeln!(
+            out,
+            "{}      {}",
+            style.header("created:"),
+            style.dim("(none)"),
+        );
     } else {
-        let _ = writeln!(out, "created ({}):", target.created.len());
+        let _ = writeln!(
+            out,
+            "{}",
+            style.header(&format!("created ({}):", target.created.len())),
+        );
         for rev_id in &target.created {
             let change = listing.change(rev_id)?;
             let mut line = format!(
                 "  {} {}",
-                prefix(&change.id.render(), CHANGE_PREFIX),
-                hex_prefix(rev_id.digest(), HEX_PREFIX),
+                style.change_id_unique(prefix(&change.id.render(), CHANGE_PREFIX)),
+                style.revision_id_unique(&hex_prefix(rev_id.digest(), HEX_PREFIX)),
             );
             if !change.description.is_empty() {
                 line.push_str("  ");
@@ -305,9 +345,8 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
 
-    let style = ctx.presentation().style();
-    write_working_copy_delta(&mut out, &listing, before_wc.as_ref(), &after_wc)?;
-    write_branch_deltas(&mut out, &branches);
+    write_working_copy_delta(&mut out, &listing, before_wc.as_ref(), &after_wc, style)?;
+    write_branch_deltas(&mut out, &branches, style);
     if let Some(files) = &diffs {
         if args.stat {
             write_stat_changes(&mut out, files, style);
@@ -318,13 +357,14 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
 
-    print_paged(&out, ctx.presentation())
+    print_paged(&out, ctx)
 }
 
 fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
-    let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
+    let mut listing =
+        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
 
     let from_op = resolve_op_or_latest(&idx, &args.from)?;
     let to_spec = args.to.as_deref().unwrap_or("@");
@@ -382,30 +422,35 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let from_time = listing.time(&from_op);
     let to_time = listing.time(&to_op);
+    let style = listing.presentation().style();
+    let time_mode = listing.presentation().time;
+    let now_ms = listing.now_ms();
 
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "from:         {} ({}, {})",
-        from_op.op_id.render(),
-        format_time(from_time),
-        type_name(from_op.op_type),
+        "{}         {} ({}, {})",
+        style.header("from:"),
+        style.revision_id_unique(&from_op.op_id.render()),
+        style.timestamp(&format_timestamp(from_time, time_mode, now_ms)),
+        style.dim(&type_name(from_op.op_type)),
     );
     let _ = writeln!(
         out,
-        "to:           {} ({}, {})",
-        to_op.op_id.render(),
-        format_time(to_time),
-        type_name(to_op.op_type),
+        "{}           {} ({}, {})",
+        style.header("to:"),
+        style.revision_id_unique(&to_op.op_id.render()),
+        style.timestamp(&format_timestamp(to_time, time_mode, now_ms)),
+        style.dim(&type_name(to_op.op_type)),
     );
-    let style = ctx.presentation().style();
     write_working_copy_delta(
         &mut out,
         &listing,
         Some(&from_view.working_copy),
         &to_view.working_copy,
+        style,
     )?;
-    write_branch_deltas(&mut out, &branches);
+    write_branch_deltas(&mut out, &branches, style);
     if let Some(files) = &diffs {
         if args.stat {
             write_stat_changes(&mut out, files, style);
@@ -416,14 +461,14 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
 
-    print_paged(&out, ctx.presentation())
+    print_paged(&out, ctx)
 }
 
 fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return op_restore_dry_run(args, ctx);
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
@@ -444,8 +489,8 @@ fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "op restore needs the init operation first",
             ))?;
         let current_view = load_view(repo.store(), &current)?;
-        let from = working_copy_tree(repo.store(), &current_view)?;
-        let to = working_copy_tree(repo.store(), &view)?;
+        let from = working_copy_tree(&repo, repo.store(), &current_view)?;
+        let to = working_copy_tree(&repo, repo.store(), &view)?;
         checkout::begin(&repo, &from, &to)?;
         Ok((target, view, from, to))
     })()
@@ -485,8 +530,8 @@ fn op_restore_dry_run(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliE
         let target = resolve_op_or_latest(state.idx, &args.op)?;
         let target_view = load_view(state.overlay, &target.output_view)?;
         let current_view = state.effective_view()?;
-        let from = working_copy_tree(state.overlay, &current_view)?;
-        let to = working_copy_tree(state.overlay, &target_view)?;
+        let from = working_copy_tree(state.repo, state.overlay, &current_view)?;
+        let to = working_copy_tree(state.repo, state.overlay, &target_view)?;
         let branches = diff_branches(Some(&current_view), &target_view);
 
         let mut out = String::new();
@@ -502,7 +547,7 @@ fn op_restore_dry_run(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliE
             &to,
             ctx.presentation().style(),
         )?);
-        write_branch_deltas(&mut out, &branches);
+        write_branch_deltas(&mut out, &branches, Style::plain());
         print(&out)
     })
 }
@@ -595,12 +640,16 @@ fn diff_working_copy_files(
     Ok(out)
 }
 
-fn format_short_rev(listing: &Listing<'_>, id: &ObjectId) -> Result<String, CliError> {
+fn format_short_rev(
+    listing: &Listing<'_>,
+    id: &ObjectId,
+    style: Style,
+) -> Result<String, CliError> {
     let change = listing.change(id)?;
     Ok(format!(
         "{} {}",
-        prefix(&change.id.render(), CHANGE_PREFIX),
-        hex_prefix(id.digest(), HEX_PREFIX),
+        style.change_id_unique(prefix(&change.id.render(), CHANGE_PREFIX)),
+        style.revision_id_unique(&hex_prefix(id.digest(), HEX_PREFIX)),
     ))
 }
 
@@ -609,38 +658,50 @@ fn write_working_copy_delta(
     listing: &Listing<'_>,
     before: Option<&ObjectId>,
     after: &ObjectId,
+    style: Style,
 ) -> Result<(), CliError> {
-    let after_label = format_short_rev(listing, after)?;
+    let after_label = format_short_rev(listing, after, style)?;
+    let label = style.header("working copy:");
     match before {
         None => {
-            let _ = writeln!(out, "working copy: (none) -> {after_label}");
+            let _ = writeln!(out, "{label} {} -> {after_label}", style.dim("(none)"));
         }
         Some(prev) if prev == after => {
-            let _ = writeln!(out, "working copy: unchanged ({after_label})");
+            let _ = writeln!(out, "{label} {} ({after_label})", style.dim("unchanged"));
         }
         Some(prev) => {
-            let before_label = format_short_rev(listing, prev)?;
-            let _ = writeln!(out, "working copy: {before_label} -> {after_label}");
+            let before_label = format_short_rev(listing, prev, style)?;
+            let _ = writeln!(out, "{label} {before_label} -> {after_label}");
         }
     }
     Ok(())
 }
 
-fn write_branch_deltas(out: &mut String, deltas: &[BranchDelta]) {
+fn write_branch_deltas(out: &mut String, deltas: &[BranchDelta], style: Style) {
     if deltas.is_empty() {
-        let _ = writeln!(out, "branches:     (no changes)");
+        let _ = writeln!(
+            out,
+            "{}     {}",
+            style.header("branches:"),
+            style.dim("(no changes)"),
+        );
         return;
     }
-    let _ = writeln!(out, "branches ({}):", deltas.len());
+    let _ = writeln!(
+        out,
+        "{}",
+        style.header(&format!("branches ({}):", deltas.len())),
+    );
     for delta in deltas {
-        let name = escape(&delta.name);
+        let name = style.branch_badge(&escape(&delta.name));
         match delta.kind {
             BranchDeltaKind::Added => {
                 if let Some(after) = &delta.after {
                     let _ = writeln!(
                         out,
-                        "  added   {name} -> {}",
-                        hex_prefix(after.digest(), HEX_PREFIX),
+                        "  {}   {name} -> {}",
+                        style.added("added"),
+                        style.revision_id_unique(&hex_prefix(after.digest(), HEX_PREFIX)),
                     );
                 }
             }
@@ -648,9 +709,10 @@ fn write_branch_deltas(out: &mut String, deltas: &[BranchDelta]) {
                 if let (Some(before), Some(after)) = (&delta.before, &delta.after) {
                     let _ = writeln!(
                         out,
-                        "  moved   {name}: {} -> {}",
-                        hex_prefix(before.digest(), HEX_PREFIX),
-                        hex_prefix(after.digest(), HEX_PREFIX),
+                        "  {}   {name}: {} -> {}",
+                        style.modified("moved"),
+                        style.revision_id_unique(&hex_prefix(before.digest(), HEX_PREFIX)),
+                        style.revision_id_unique(&hex_prefix(after.digest(), HEX_PREFIX)),
                     );
                 }
             }
@@ -658,8 +720,9 @@ fn write_branch_deltas(out: &mut String, deltas: &[BranchDelta]) {
                 if let Some(before) = &delta.before {
                     let _ = writeln!(
                         out,
-                        "  deleted {name} (was {})",
-                        hex_prefix(before.digest(), HEX_PREFIX),
+                        "  {} {name} (was {})",
+                        style.deleted("deleted"),
+                        style.revision_id_unique(&hex_prefix(before.digest(), HEX_PREFIX)),
                     );
                 }
             }
@@ -669,10 +732,19 @@ fn write_branch_deltas(out: &mut String, deltas: &[BranchDelta]) {
 
 fn write_stat_changes(out: &mut String, diffs: &[FileDiff], style: Style) {
     if diffs.is_empty() {
-        let _ = writeln!(out, "changed paths: (none)");
+        let _ = writeln!(
+            out,
+            "{} {}",
+            style.header("changed paths:"),
+            style.dim("(none)"),
+        );
         return;
     }
-    let _ = writeln!(out, "changed paths ({}):", diffs.len());
+    let _ = writeln!(
+        out,
+        "{}",
+        style.header(&format!("changed paths ({}):", diffs.len())),
+    );
     render_stat_entries_styled(out, diffs, "  ", style);
     render_stat_summary_styled(out, diffs, style);
 }

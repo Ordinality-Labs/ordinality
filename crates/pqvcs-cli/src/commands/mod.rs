@@ -5,8 +5,9 @@ pub mod abandon;
 pub mod agent;
 pub mod apply;
 pub(crate) mod auto_pack;
-pub mod branch;
+pub(crate) mod branch;
 pub(crate) mod bugreport;
+pub(crate) mod completions;
 pub(crate) mod config;
 pub mod describe;
 pub mod diff;
@@ -53,8 +54,9 @@ pub(crate) mod shelve;
 pub mod show;
 pub mod split;
 pub mod squash;
+pub(crate) mod stash;
 pub mod status;
-pub mod switch;
+pub(crate) mod switch;
 pub mod tag;
 pub(crate) use crate::tree_path;
 pub mod undo;
@@ -67,6 +69,7 @@ pub(crate) mod verify_output;
 pub(crate) mod verify_repair;
 pub mod version;
 pub mod who;
+pub(crate) mod workspace;
 
 use std::collections::HashSet;
 use std::fs;
@@ -93,7 +96,9 @@ use crate::git::sync::ExportSummary;
 use crate::git::GitUnavailablePolicy;
 use crate::ops::OpIndex;
 pub(crate) use crate::ops::{open_index_read_only, open_index_write};
-use crate::repo::Repo;
+use std::time::Duration;
+
+use crate::repo::{LockMode, Repo};
 use crate::term::Presentation;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
@@ -124,6 +129,8 @@ pub struct RunContext {
     external_dir: PathBuf,
     child_dir: Option<PathBuf>,
     presentation: Presentation,
+    lock_timeout: Option<Duration>,
+    command_label: Option<&'static str>,
     key_store_dir: Option<PathBuf>,
     agent_credentials: Option<AgentCredentials>,
     git_executable: Option<PathBuf>,
@@ -181,6 +188,8 @@ impl RunContext {
                 external_dir: effective.clone(),
                 child_dir: Some(effective),
                 presentation: Presentation::plain(),
+                lock_timeout: None,
+                command_label: None,
                 key_store_dir: None,
                 agent_credentials: None,
                 git_executable: None,
@@ -202,6 +211,8 @@ impl RunContext {
                 external_dir: caller_abs,
                 child_dir: None,
                 presentation: Presentation::plain(),
+                lock_timeout: None,
+                command_label: None,
                 key_store_dir: None,
                 agent_credentials: None,
                 git_executable: None,
@@ -212,6 +223,8 @@ impl RunContext {
             external_dir: caller_abs,
             child_dir: None,
             presentation: Presentation::plain(),
+            lock_timeout: None,
+            command_label: None,
             key_store_dir: None,
             agent_credentials: None,
             git_executable: None,
@@ -258,6 +271,34 @@ impl RunContext {
     /// Resolved terminal presentation settings (color, pager, and timestamp format).
     pub const fn presentation(&self) -> Presentation {
         self.presentation
+    }
+
+    /// Attaches an optional CLI `--lock-timeout` override to this run context.
+    pub const fn with_lock_timeout(mut self, lock_timeout: Option<Duration>) -> Self {
+        self.lock_timeout = lock_timeout;
+        self
+    }
+
+    /// CLI `--lock-timeout` override, if provided.
+    pub const fn lock_timeout(&self) -> Option<Duration> {
+        self.lock_timeout
+    }
+
+    /// Attaches the invoked CLI command label (recorded in `.ord/lock.info` on write locks).
+    pub const fn with_command_label(mut self, label: &'static str) -> Self {
+        self.command_label = Some(label);
+        self
+    }
+
+    /// Invoked CLI command label, if attached.
+    pub const fn command_label(&self) -> Option<&'static str> {
+        self.command_label
+    }
+
+    /// Opens the repository at [`Self::repo_dir`] using this context's lock
+    /// timeout override and command label.
+    pub fn open_repo(&self, mode: LockMode) -> Result<Repo, CliError> {
+        Repo::open_with_options(self.repo_dir(), mode, self.lock_timeout, self.command_label)
     }
 
     /// Attaches an explicit device key-store directory, bypassing
@@ -485,6 +526,21 @@ pub fn prepare(
     Ok((report, ctx))
 }
 
+/// Same pre-command preparation as [`prepare`], tailored for `ord status`:
+/// skips the snapshot's `portability_warnings` pass because `collect_status`
+/// computes full-repository portability warnings once over the working-copy
+/// tree.
+pub(crate) fn prepare_for_status(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    key_store: &KeyStore,
+) -> Result<(SnapshotReport, BridgeContext), CliError> {
+    let mut ctx = prepare_before_snapshot(repo, idx, signer, key_store)?;
+    let report = wc::scan::snapshot_with_context_options(repo, idx, signer, &[], &mut ctx, false)?;
+    Ok((report, ctx))
+}
+
 /// Same pre-command preparation as [`prepare`], but allows recovery commands
 /// (`ord undo`, `ord tag delete`) to proceed when a pending Git export is
 /// blocked by an unexportable reference conflict so their replacement export
@@ -547,7 +603,7 @@ fn mapping_lacks_exportable_revision(
     mapping: &Mapping,
     view: &View,
 ) -> Result<bool, CliError> {
-    let working: Change = load_object(repo, &view.working_copy)?;
+    let working: Change = load_object(repo, repo.workspace_working_copy(view)?)?;
     let mut work: Vec<ObjectId> = working.parents.clone();
     work.extend(view.branches().iter().map(|(_, revision)| revision.clone()));
     work.extend(view.tags().iter().map(|(_, revision)| revision.clone()));
@@ -603,6 +659,13 @@ fn export_needed(
     if crate::git::sync::marks_need_update_with_cache(repo, wc_state, bridge_marked)? {
         return Ok(true);
     }
+    if ctx
+        .as_deref()
+        .and_then(BridgeContext::desired_head)
+        .is_some()
+    {
+        return Ok(true);
+    }
     let view: View = load_object(repo, current_id)?;
     mapping_lacks_exportable_revision(repo, idx, mapping, &view)
 }
@@ -642,8 +705,7 @@ pub(crate) fn finish_with_context(
         if let Some(ctx) = ctx.as_deref_mut() {
             ctx.invalidate_export_pending();
         }
-        let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
-        crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
+        crate::git::sync::export_with_context(repo, idx, signer, &mapping, ctx.as_deref_mut())?;
         if let Some(ctx) = ctx {
             ctx.invalidate_after_export();
         }
@@ -655,7 +717,7 @@ pub(crate) fn finish_with_context(
 
 /// Runs an explicit Git export for `ord git sync`, bypassing the fast-path
 /// View/mapping gate so deferred ref updates retry once a blocking Git
-/// operation finishes, reusing a cached [`Mapping`] from `ctx` when valid.
+/// operation finishes, reusing cached [`BridgeContext`] state when valid.
 pub(crate) fn finish_sync_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -678,13 +740,12 @@ pub(crate) fn finish_sync_with_context(
     if let Some(ctx) = ctx.as_deref_mut() {
         ctx.invalidate_export_pending();
     }
-    let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
-    let summary = crate::git::sync::export_with_observed_and_policy(
+    let summary = crate::git::sync::export_with_context_and_policy(
         repo,
         idx,
         signer,
         &mapping,
-        observed,
+        ctx.as_deref_mut(),
         unavailable_policy,
     )?;
     if let Some(ctx) = ctx {

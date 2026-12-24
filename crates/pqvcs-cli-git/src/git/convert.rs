@@ -30,7 +30,7 @@ pub enum Cleaned {
 
 /// The result of deciding how to convert a Git blob to working-tree bytes.
 #[derive(Debug)]
-pub enum Smudged {
+pub(crate) enum Smudged {
     /// The bytes to write to a working file.
     Bytes(Vec<u8>),
     /// Git must perform the conversion.
@@ -124,6 +124,96 @@ pub(crate) fn asks_git(attrs: &PathAttrs) -> bool {
     attrs.filter.is_some() || attrs.ident || attrs.encoding.is_some()
 }
 
+fn is_git_lfs_clean_command(cmd: &[u8]) -> bool {
+    let tokens: Vec<&[u8]> = cmd
+        .split(|b| b.is_ascii_whitespace())
+        .filter(|tok| !tok.is_empty())
+        .collect();
+    matches!(
+        tokens.as_slice(),
+        [b"git-lfs", b"clean", b"--", b"%f"]
+            | [b"git-lfs", b"clean", b"%f"]
+            | [b"git", b"lfs", b"clean", b"--", b"%f"]
+            | [b"git", b"lfs", b"clean", b"%f"]
+    )
+}
+
+fn is_git_lfs_process_command(cmd: &[u8]) -> bool {
+    let tokens: Vec<&[u8]> = cmd
+        .split(|b| b.is_ascii_whitespace())
+        .filter(|tok| !tok.is_empty())
+        .collect();
+    matches!(
+        tokens.as_slice(),
+        [b"git-lfs", b"filter-process"] | [b"git", b"lfs", b"filter-process"]
+    )
+}
+
+/// Reports whether the named Git filter is classified as a deterministic clean
+/// filter (currently standard Git LFS) under `cfg.filters`, so unchanged blobs
+/// can be reused on export without invoking `git hash-object`.
+pub(crate) fn is_deterministic_clean_filter(name: &[u8], cfg: &GitConfig) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let mut clean_key = Vec::with_capacity(
+        b"filter."
+            .len()
+            .saturating_add(name.len())
+            .saturating_add(b".clean".len()),
+    );
+    clean_key.extend_from_slice(b"filter.");
+    clean_key.extend_from_slice(name);
+    clean_key.extend_from_slice(b".clean");
+
+    let mut process_key = Vec::with_capacity(
+        b"filter."
+            .len()
+            .saturating_add(name.len())
+            .saturating_add(b".process".len()),
+    );
+    process_key.extend_from_slice(b"filter.");
+    process_key.extend_from_slice(name);
+    process_key.extend_from_slice(b".process");
+
+    let clean = cfg.filters.get(&clean_key);
+    let process = cfg.filters.get(&process_key);
+    match (process, clean) {
+        (Some(proc_cmd), Some(clean_cmd)) => {
+            is_git_lfs_process_command(proc_cmd) && is_git_lfs_clean_command(clean_cmd)
+        }
+        (Some(proc_cmd), None) => is_git_lfs_process_command(proc_cmd),
+        (None, Some(clean_cmd)) => is_git_lfs_clean_command(clean_cmd),
+        (None, None) => false,
+    }
+}
+
+#[cfg(all(test, unix))]
+std::thread_local! {
+    static CLEAN_WITH_GIT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CLEAN_SCRATCH_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, unix))]
+fn record_clean_with_git_call() {
+    CLEAN_WITH_GIT_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(all(test, unix))]
+pub(super) fn take_clean_with_git_calls() -> usize {
+    CLEAN_WITH_GIT_CALLS.with(|count| count.replace(0))
+}
+
+#[cfg(all(test, unix))]
+fn record_clean_scratch_write() {
+    CLEAN_SCRATCH_WRITES.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(all(test, unix))]
+pub(super) fn take_clean_scratch_writes() -> usize {
+    CLEAN_SCRATCH_WRITES.with(|count| count.replace(0))
+}
+
 /// Whether [`clean`] would consult the parent's blob for these bytes: only
 /// automatic treatment of a text candidate containing CRLF does. Callers use
 /// this to read the parent's blob lazily, so an unchanged binary (or `-text`)
@@ -176,7 +266,7 @@ fn has_text_crlf(blob: &[u8]) -> bool {
 }
 
 /// Converts bytes for the working tree, never doubling existing CRLFs.
-pub fn smudge(attrs: &PathAttrs, cfg: &GitConfig, blob: &[u8]) -> Result<Smudged, CliError> {
+pub(crate) fn smudge(attrs: &PathAttrs, cfg: &GitConfig, blob: &[u8]) -> Result<Smudged, CliError> {
     if asks_git(attrs) {
         return Ok(Smudged::AskGit);
     }
@@ -569,6 +659,14 @@ static FILTER_PREFIX: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// Whether a file path's final segment names `.gitattributes` under ASCII
+/// case folding (at root or any nested directory).
+fn is_gitattributes_path(path: &[u8]) -> bool {
+    path.rsplit(|&byte| byte == b'/')
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case(b".gitattributes"))
+}
+
 /// Whether a file path is safe to stage under the scratch work tree and pass
 /// line-delimited to `git hash-object -w --stdin-paths`.
 fn stage_path_is_safe(path: &[u8]) -> bool {
@@ -576,8 +674,7 @@ fn stage_path_is_safe(path: &[u8]) -> bool {
         && !path.contains(&b'\n')
         && !path.contains(&b'\r')
         && !path.starts_with(b"\"")
-        && path != b".gitattributes"
-        && !path.ends_with(b"/.gitattributes")
+        && !is_gitattributes_path(path)
         && attribute_dir_is_safe(path)
 }
 
@@ -627,6 +724,8 @@ pub(crate) fn clean_with_git(
     path: &[u8],
     bytes: &[u8],
 ) -> Result<GitId, CliError> {
+    #[cfg(all(test, unix))]
+    record_clean_with_git_call();
     scratch.sync_attributes(attrs)?;
     let mut args = scratch.common_args()?;
     args.extend(["hash-object", "-w", "--stdin"].map(OsString::from));
@@ -661,8 +760,8 @@ impl Drop for StagedCleanup {
 /// Batches multiple [`Cleaned::AskGit`] conversions for one commit through a
 /// single `git hash-object -w --stdin-paths` call using staged files under the
 /// scratch work tree. Paths that are unsafe for the host filesystem, name
-/// `.gitattributes`, or cannot be staged cleanly fall back to per-file
-/// [`clean_with_git`].
+/// `.gitattributes` (case-insensitively), or cannot be staged cleanly fall
+/// back to per-file [`clean_with_git`].
 pub(crate) fn clean_batch_with_git(
     git: &Git,
     scratch: &mut AttributeScratch,
@@ -711,6 +810,8 @@ pub(crate) fn clean_batch_with_git(
         {
             Ok(mut file) => {
                 cleanup.files.push(target.clone());
+                #[cfg(all(test, unix))]
+                record_clean_scratch_write();
                 file.write_all(bytes)
                     .map_err(|source| CliError::io(target.as_path(), source))?;
                 staged_indices.push(index);
@@ -725,6 +826,8 @@ pub(crate) fn clean_batch_with_git(
     }
 
     if !staged_indices.is_empty() {
+        #[cfg(all(test, unix))]
+        record_clean_with_git_call();
         let mut args = scratch.common_args()?;
         args.extend(["hash-object", "-w", "--stdin-paths"].map(OsString::from));
         let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();

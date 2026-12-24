@@ -104,9 +104,26 @@ pub enum FoundGitConfig {
     Unavailable(Unavailable),
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static FIND_AND_READ_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_find_and_read_count() {
+    FIND_AND_READ_CALLS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn find_and_read_count() -> usize {
+    FIND_AND_READ_CALLS.with(std::cell::Cell::get)
+}
+
 /// Finds a supported Git binary and reads the repository's effective Git
 /// configuration while validating `config-cache` at most once.
 pub fn find_and_read(repo: &Repo) -> Result<FoundGitConfig, CliError> {
+    #[cfg(test)]
+    FIND_AND_READ_CALLS.with(|count| count.set(count.get().saturating_add(1)));
     find_and_read_inner(repo, true)
 }
 
@@ -223,7 +240,7 @@ fn probe_uncached_with_binary(
 ) -> Result<ProbedConfig, CliError> {
     // Refuse non-regular or oversized `.git/config` before invoking Git, which
     // would otherwise block indefinitely on a FIFO or read unbounded config.
-    check_repo_config_regular(git.git_dir(), super::colocate::is_colocated_at(root))?;
+    check_repo_config_regular(git.common_dir(), super::colocate::is_colocated_at(root))?;
     // A fresh reading first lets Git discover the repository itself, so its
     // ownership check can refuse a repository owned by someone else.
     if check_discovery {
@@ -407,7 +424,7 @@ fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
 /// configuration is processed.
 pub fn read_uncached(git: &Git) -> Result<GitConfig, CliError> {
     check_repo_config_regular(
-        git.git_dir(),
+        git.common_dir(),
         super::colocate::is_colocated_at(git.work_tree()),
     )?;
     git.check_discovery()?;

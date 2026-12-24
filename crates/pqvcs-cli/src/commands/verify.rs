@@ -144,7 +144,7 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.repair {
         return super::verify_repair::repair(args, ctx);
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let show_progress = !args.json && io::stderr().is_terminal();
     let summary = verify_repo_with_progress(&repo, args.local_trust_only, &mut |step| {
         if show_progress {
@@ -791,7 +791,7 @@ impl<'a> Verify<'a> {
             };
 
             let mut changed = BTreeSet::new();
-            crate::ops::collect_operation_changed_paths(
+            pqvcs_cli_core::ops::collect_operation_changed_paths(
                 store,
                 &mut tree_cache,
                 Some(&before_view),
@@ -898,6 +898,12 @@ impl<'a> Verify<'a> {
             match rec.operation_type {
                 op_type::UNDO_RUN if target_run.is_none() => {
                     self.fail(k, "undo by agent run doesn't name a run start operation");
+                    return;
+                }
+                op_type::STASH_POP | op_type::STASH_DROP
+                    if !target.is_some_and(|t| t.rec.operation_type == op_type::STASH_PUSH) =>
+                {
+                    self.fail(k, "stash operation doesn't name an earlier stash push");
                     return;
                 }
                 op_type::RUN_CLOSED => {
@@ -1138,41 +1144,30 @@ fn load_cached_view(
 /// The type's inputs, outputs and signer kind (design.md, Data Models,
 /// "Operation"). Init is first and only first.
 fn shape(op: &Op, position: usize) -> Result<(), String> {
-    enum CreatedCount {
-        Exact(&'static [usize]),
-        AtLeast(usize),
-    }
-    impl CreatedCount {
-        fn allows(&self, n: usize) -> bool {
-            match self {
-                Self::Exact(allowed) => allowed.contains(&n),
-                Self::AtLeast(min) => n >= *min,
-            }
-        }
-    }
-
     let rec = &op.rec;
     let t = rec.operation_type;
-    // (inputs, allowed created Revisions, signer: Some(true) agent only, Some(false) device only)
-    let (inputs, created, agent): (usize, CreatedCount, Option<bool>) = match t {
-        op_type::INIT => (0, CreatedCount::Exact(&[1]), Some(false)),
-        op_type::SNAPSHOT | op_type::RESTORE | op_type::RESCUE => {
-            (1, CreatedCount::Exact(&[1]), None)
-        }
-        op_type::SAVE => (1, CreatedCount::Exact(&[2]), None),
-        op_type::UNDO => (2, CreatedCount::Exact(&[0]), None),
-        op_type::RUN_START | op_type::RUN_END => (1, CreatedCount::Exact(&[0]), Some(true)),
-        op_type::UNDO_RUN => (2, CreatedCount::Exact(&[1]), None),
-        op_type::RUN_CLOSED => (2, CreatedCount::Exact(&[0, 1]), Some(false)),
-        op_type::GIT_IMPORT | op_type::GIT_EXPORT => (1, CreatedCount::Exact(&[1]), None),
-        op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => {
-            (1, CreatedCount::AtLeast(1), None)
-        }
-        op_type::TAG => (1, CreatedCount::Exact(&[0]), None),
-        op_type::OP_RESTORE => (2, CreatedCount::Exact(&[0]), None),
-        op_type::UNDO_SELECTIVE => (2, CreatedCount::Exact(&[1]), None),
-        _ => return Err(format!("unknown operation type {t}")),
-    };
+    // (inputs, (min_created, max_created), signer: Some(true) agent only, Some(false) device only)
+    let (inputs, (min_created, max_created), agent): (usize, (usize, Option<usize>), Option<bool>) =
+        match t {
+            op_type::INIT => (0, (1, Some(1)), Some(false)),
+            op_type::SNAPSHOT
+            | op_type::RESTORE
+            | op_type::RESCUE
+            | op_type::GIT_IMPORT
+            | op_type::GIT_EXPORT
+            | op_type::SWITCH => (1, (1, Some(1)), None),
+            op_type::SAVE | op_type::STASH_PUSH => (1, (2, Some(2)), None),
+            op_type::UNDO | op_type::OP_RESTORE | op_type::STASH_DROP => (2, (0, Some(0)), None),
+            op_type::RUN_START | op_type::RUN_END => (1, (0, Some(0)), Some(true)),
+            op_type::UNDO_RUN | op_type::UNDO_SELECTIVE | op_type::STASH_POP => {
+                (2, (1, Some(1)), None)
+            }
+            op_type::RUN_CLOSED => (2, (0, Some(1)), Some(false)),
+            op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => (1, (1, None), None),
+            op_type::TAG | op_type::BRANCH => (1, (0, Some(0)), None),
+            op_type::WORKSPACE => (1, (0, Some(1)), None),
+            _ => return Err(format!("unknown operation type {t}")),
+        };
     if (position == 0) != (t == op_type::INIT) {
         return Err("init must be the first operation, and only the first".into());
     }
@@ -1180,7 +1175,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
         return Err(format!("operation type {t} has the wrong number of inputs"));
     }
     let n_created = rec.outputs.len().checked_sub(1);
-    if !n_created.is_some_and(|n| created.allows(n)) {
+    if !n_created.is_some_and(|n| n >= min_created && max_created.is_none_or(|m| n <= m)) {
         return Err(format!(
             "operation type {t} has the wrong number of outputs"
         ));
@@ -1195,7 +1190,11 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
     }
     let same_view = matches!(
         t,
-        op_type::RUN_START | op_type::RUN_END | op_type::RESCUE | op_type::GIT_EXPORT
+        op_type::RUN_START
+            | op_type::RUN_END
+            | op_type::RESCUE
+            | op_type::GIT_EXPORT
+            | op_type::STASH_DROP
     );
     if same_view && rec.inputs.first() != rec.outputs.first() {
         return Err(format!("operation type {t} must keep the view unchanged"));

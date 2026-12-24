@@ -15,7 +15,7 @@
 //! Op_IDs and head hashes are hashes of signed payloads only, never of
 //! signature bytes (Requirement 5.7; E1).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyId;
@@ -69,7 +69,7 @@ pub struct IndexedOp {
 /// The index built by replaying Operations, before the open log that owns
 /// their stored bytes is attached.
 #[derive(Debug, Default)]
-struct IndexData {
+pub(crate) struct IndexData {
     ops: Vec<IndexedOp>,
     /// Op_Log_Head_Hash per signer.
     heads: HashMap<KeyId, Vec<u8>>,
@@ -94,8 +94,10 @@ struct IndexData {
 /// shortcut: O(n) per command, add a cached index if logs grow past ~100k operations.
 #[derive(Debug)]
 pub struct OpIndex {
-    log: OpLogFile,
-    index: IndexData,
+    pub(crate) log: OpLogFile,
+    pub(crate) index: IndexData,
+    /// Byte length of `.ord/oplog` when this index was last synced.
+    pub(crate) log_file_len: u64,
     /// Process-local notice that export recovery just preserved Git-side
     /// interference. Never persisted; a crash or a new command clears it.
     git_recovery_interference: bool,
@@ -104,7 +106,7 @@ pub struct OpIndex {
 impl IndexData {
     /// Adds the next Operation to the index, using its decoded Git_Sync_Record
     /// for the created Revisions of a git import or git export.
-    fn apply(
+    pub(crate) fn apply(
         &mut self,
         id: ObjectId,
         op: LocalOperationRecord,
@@ -215,19 +217,23 @@ impl OpIndex {
             )
             .into());
         }
+        let _oplog_lock = repo.lock_oplog(LockMode::Write)?;
+        let path = repo.dir().join("oplog");
         let mut index = IndexData::default();
         let alg = repo.config().hash;
         let (log, report, replay_err) =
-            OpLogFile::open_and_stream(repo.dir().join("oplog"), |position, payload, op| {
-                apply_streamed_op(repo, alg, &mut index, position, payload, op)
+            OpLogFile::open_and_stream(&path, |position, payload, op| {
+                crate::ops_rebase::apply_streamed_op(repo, alg, &mut index, position, payload, op)
             })?;
         if let Some(err) = replay_err {
             return Err(err);
         }
+        let log_file_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         Ok((
             Self {
                 log,
                 index,
+                log_file_len,
                 git_recovery_interference: false,
             },
             report,
@@ -239,24 +245,30 @@ impl OpIndex {
     /// torn tail is left in place and reported, a missing log is
     /// [`CliError::Io`], and [`record`] on the result fails without writing.
     pub fn open_read_only(repo: &Repo) -> Result<(Self, ReadReport), CliError> {
+        let _oplog_lock = repo.lock_oplog(LockMode::Read)?;
         let path = repo.dir().join("oplog");
         let mut index = IndexData::default();
         let alg = repo.config().hash;
         let (log, report, replay_err) =
             OpLogFile::open_read_only_and_stream(&path, |position, payload, op| {
-                apply_streamed_op(repo, alg, &mut index, position, payload, op)
+                crate::ops_rebase::apply_streamed_op(repo, alg, &mut index, position, payload, op)
             })
             .map_err(|e| match e {
-                KernelError::Io(source) => CliError::Io { path, source },
+                KernelError::Io(source) => CliError::Io {
+                    path: path.clone(),
+                    source,
+                },
                 other => other.into(),
             })?;
         if let Some(err) = replay_err {
             return Err(err);
         }
+        let log_file_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         Ok((
             Self {
                 log,
                 index,
+                log_file_len,
                 git_recovery_interference: false,
             },
             report,
@@ -396,32 +408,6 @@ impl OpIndex {
     }
 }
 
-fn apply_streamed_op(
-    repo: &Repo,
-    alg: pqvcs_kernel::hash::HashAlgorithm,
-    index: &mut IndexData,
-    position: usize,
-    payload: &[u8],
-    op: LocalOperationRecord,
-) -> Result<(), CliError> {
-    let corrupt = || KernelError::Corrupt {
-        index: u64::try_from(position).unwrap_or(u64::MAX),
-    };
-    if op.outputs.is_empty() {
-        return Err(corrupt().into());
-    }
-    let id = ObjectId::of_encoded(alg, payload);
-    let git_sync = read_git_sync(repo, &op).map_err(|e| match e {
-        KernelError::Decode(_)
-        | KernelError::NotFound(_)
-        | KernelError::Integrity(_)
-        | KernelError::InvalidParams(_) => corrupt(),
-        other => other,
-    })?;
-    index.apply(id, op, git_sync);
-    Ok(())
-}
-
 /// Whether `op` is a view-changing non-undo Operation that `ord undo` can
 /// target and that supersedes earlier undos for `ord redo`.
 fn is_undoable_op(op: &IndexedOp) -> bool {
@@ -435,14 +421,20 @@ fn is_undoable_op(op: &IndexedOp) -> bool {
         | op_type::DUPLICATE
         | op_type::TAG
         | op_type::OP_RESTORE
-        | op_type::UNDO_SELECTIVE => true,
+        | op_type::UNDO_SELECTIVE
+        | op_type::WORKSPACE
+        | op_type::BRANCH
+        | op_type::SWITCH
+        | op_type::STASH_PUSH
+        | op_type::STASH_POP
+        | op_type::STASH_DROP => true,
         op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
         _ => false,
     }
 }
 
 /// Reads a Git sync output before applying the Operation or appending it.
-fn read_git_sync(
+pub(crate) fn read_git_sync(
     repo: &Repo,
     op: &LocalOperationRecord,
 ) -> Result<Option<(ObjectId, GitSyncRecord)>, KernelError> {
@@ -500,23 +492,25 @@ fn shape(t: u64) -> Option<Shape> {
     };
     Some(match t {
         op_type::INIT => s(OutputCount::Exact(&[1]), false, false, Some(false)),
-        op_type::SNAPSHOT | op_type::RESTORE => s(OutputCount::Exact(&[1]), false, false, None),
-        op_type::SAVE => s(OutputCount::Exact(&[2]), false, false, None),
-        op_type::UNDO => s(OutputCount::Exact(&[0]), true, false, None),
+        op_type::SNAPSHOT | op_type::RESTORE | op_type::GIT_IMPORT | op_type::SWITCH => {
+            s(OutputCount::Exact(&[1]), false, false, None)
+        }
+        op_type::SAVE | op_type::STASH_PUSH => s(OutputCount::Exact(&[2]), false, false, None),
+        op_type::UNDO | op_type::OP_RESTORE => s(OutputCount::Exact(&[0]), true, false, None),
         op_type::RUN_START | op_type::RUN_END => {
             s(OutputCount::Exact(&[0]), false, true, Some(true))
         }
-        op_type::UNDO_RUN => s(OutputCount::Exact(&[1]), true, false, None),
-        op_type::RESCUE => s(OutputCount::Exact(&[1]), false, true, None),
+        op_type::UNDO_RUN | op_type::UNDO_SELECTIVE | op_type::STASH_POP => {
+            s(OutputCount::Exact(&[1]), true, false, None)
+        }
+        op_type::RESCUE | op_type::GIT_EXPORT => s(OutputCount::Exact(&[1]), false, true, None),
         op_type::RUN_CLOSED => s(OutputCount::Exact(&[0, 1]), true, false, Some(false)),
-        op_type::GIT_IMPORT => s(OutputCount::Exact(&[1]), false, false, None),
-        op_type::GIT_EXPORT => s(OutputCount::Exact(&[1]), false, true, None),
         op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => {
             s(OutputCount::AtLeast(1), false, false, None)
         }
-        op_type::TAG => s(OutputCount::Exact(&[0]), false, false, None),
-        op_type::OP_RESTORE => s(OutputCount::Exact(&[0]), true, false, None),
-        op_type::UNDO_SELECTIVE => s(OutputCount::Exact(&[1]), true, false, None),
+        op_type::TAG | op_type::BRANCH => s(OutputCount::Exact(&[0]), false, false, None),
+        op_type::WORKSPACE => s(OutputCount::Exact(&[0, 1]), false, false, None),
+        op_type::STASH_DROP => s(OutputCount::Exact(&[0]), true, true, None),
         _ => return None,
     })
 }
@@ -590,6 +584,10 @@ pub fn record_batch(
     if ops.is_empty() {
         return Ok(Vec::new());
     }
+    let _oplog_lock = repo.lock_oplog(LockMode::Write)?;
+    let stale_base_view_id = idx.current_view().cloned();
+    let refreshed = idx.refresh_under_lock(repo)?;
+
     let bad = |m| CliError::Kernel(KernelError::InvalidParams(m));
     let config = repo.config();
     let store = repo.store();
@@ -609,6 +607,20 @@ pub fn record_batch(
         }
     };
 
+    // Rebase each pending View delta onto the latest View if another workspace appended concurrently.
+    let rebased_views = crate::ops_rebase::rebase_if_refreshed(
+        refreshed,
+        store,
+        stale_base_view_id.as_ref(),
+        idx.current_view(),
+        ops,
+        |t| {
+            shape(t)
+                .map(|s| s.same_view)
+                .ok_or(bad("unknown operation type"))
+        },
+    )?;
+
     struct ValidatedOp {
         op_type: u64,
         inputs: Vec<ObjectId>,
@@ -618,18 +630,18 @@ pub fn record_batch(
 
     // Step 1: validate every operation and ensure all referenced objects exist.
     let mut previous_view = idx.current_view().cloned();
-    let mut previous_view_obj = if is_agent {
-        match previous_view.as_ref() {
-            Some(id) => Some(View::decode(&store.get(id)?).map_err(KernelError::from)?),
-            None => None,
-        }
-    } else {
-        None
+    let mut previous_view_obj = match (is_agent, previous_view.as_ref()) {
+        (true, Some(id)) => Some(View::decode(&store.get(id)?).map_err(KernelError::from)?),
+        _ => None,
     };
     let mut tree_cache = is_agent.then(|| TreeCache::new(store));
     let mut validated = Vec::with_capacity(ops.len());
     let mut unstored_views: Vec<Vec<u8>> = Vec::new();
-    for spec in ops {
+    for (i, spec) in ops.iter().enumerate() {
+        let effective_view = rebased_views
+            .as_ref()
+            .and_then(|v| v.get(i))
+            .unwrap_or(spec.view);
         let shape = shape(spec.op_type).ok_or(bad("unknown operation type"))?;
         if !shape.extra_outputs.allows(spec.created.len()) {
             return Err(bad("wrong number of outputs for the operation type"));
@@ -656,14 +668,15 @@ pub fn record_batch(
             }
         }
 
-        let encoded_view = spec.view.encode()?;
+        let encoded_view = effective_view.encode()?;
         let view_id = ObjectId::of_encoded(config.hash, &encoded_view);
         if shape.same_view && previous_view.as_ref() != Some(&view_id) {
             return Err(bad("this operation type keeps the view unchanged"));
         }
-        let named = std::iter::once(&spec.view.working_copy)
-            .chain(spec.view.branches().iter().map(|(_, id)| id))
-            .chain(spec.view.tags().iter().map(|(_, id)| id))
+        let named = std::iter::once(&effective_view.working_copy)
+            .chain(effective_view.branches().iter().map(|(_, id)| id))
+            .chain(effective_view.tags().iter().map(|(_, id)| id))
+            .chain(effective_view.workspaces().iter().map(|(_, id)| id))
             .chain(spec.created);
         for id in named {
             if !store.contains(id)? {
@@ -702,30 +715,23 @@ pub fn record_batch(
             }
         }
 
-        if let (Some((not_before, expiry)), Some(cache)) = (agent_window, tree_cache.as_mut()) {
-            let now = SystemClock.now();
-            if now < not_before || now >= expiry {
-                return Err(CliError::AgentWindow);
-            }
-            let created_changes = match &git_sync {
-                Some((_, sync)) => sync.revisions.as_slice(),
-                None => spec.created,
-            };
-            let mut changed_paths = BTreeSet::new();
-            collect_operation_changed_paths(
-                store,
+        if let (Some(window), Some(cache)) = (agent_window, tree_cache.as_mut()) {
+            let created = git_sync
+                .as_ref()
+                .map_or(spec.created, |(_, s)| s.revisions.as_slice());
+            scope::enforce_pending_op_scope(
+                repo,
+                signer,
+                window,
                 cache,
                 previous_view_obj.as_ref(),
-                spec.view,
-                created_changes,
-                &mut changed_paths,
+                effective_view,
+                created,
             )?;
-            let paths: Vec<Vec<u8>> = changed_paths.into_iter().collect();
-            enforce_agent_scope(repo, signer, &paths, now)?;
         }
 
         if is_agent {
-            previous_view_obj = Some(spec.view.clone());
+            previous_view_obj = Some(effective_view.clone());
         }
         previous_view = Some(view_id);
         validated.push(ValidatedOp {
@@ -787,11 +793,15 @@ pub fn record_batch(
     }
 
     idx.log.append_batch(&stored_records)?;
+    idx.log_file_len = std::fs::metadata(repo.dir().join("oplog"))
+        .map(|m| m.len())
+        .unwrap_or(idx.log_file_len);
     let mut ids = Vec::with_capacity(prepared.len());
     for (id, op, git_sync) in prepared {
         idx.apply(id.clone(), op, git_sync);
         ids.push(id);
     }
+    crate::ops_rebase::sync_workspace_wc_rev(repo, store, idx.current_view());
     Ok(ids)
 }
 

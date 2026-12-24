@@ -1,11 +1,111 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
 
-use super::{Interference, Marker};
+use super::{print_git_ownership_refused, print_git_unavailable, Interference, Marker};
+use crate::bridge_context::BridgeContext;
+use crate::git::binary::Git;
+use crate::git::colocate;
+use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::index::ResetTarget;
-use crate::git::refs::GitState;
+use crate::git::refs::{GitState, RefError, RefUpdate};
+use crate::git::{git_unavailable_error, GitUnavailablePolicy};
 use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::repo::Repo;
+
+pub(super) fn resolve_git_and_config(
+    repo: &Repo,
+    ctx: Option<&mut BridgeContext>,
+    policy: GitUnavailablePolicy,
+) -> Result<Option<(Git, GitConfig)>, CliError> {
+    let (cached_git, cached_cfg) = match ctx {
+        Some(ctx) => (ctx.take_git(), ctx.take_config()),
+        None => (None, None),
+    };
+    match (cached_git, cached_cfg) {
+        (Some(git), Some(cfg)) => {
+            colocate::validate_git_dir(git.git_dir())?;
+            colocate::validate_supported_layout(&cfg)?;
+            Ok(Some((git, cfg)))
+        }
+        (Some(git), None) => match config::read(&git, repo) {
+            Ok(cfg) => Ok(Some((git, cfg))),
+            Err(CliError::GitOwnershipRefused(message)) => {
+                if matches!(policy, GitUnavailablePolicy::Fail) {
+                    return Err(CliError::GitOwnershipRefused(message));
+                }
+                print_git_ownership_refused(&message);
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        },
+        (None, Some(cfg)) => {
+            let git = match Git::find(repo.root()) {
+                Ok(git) => git,
+                Err(unavailable) => {
+                    if matches!(policy, GitUnavailablePolicy::Fail) {
+                        return Err(git_unavailable_error(unavailable.0));
+                    }
+                    print_git_unavailable(unavailable.0);
+                    return Ok(None);
+                }
+            };
+            colocate::validate_git_dir(git.git_dir())?;
+            colocate::validate_supported_layout(&cfg)?;
+            Ok(Some((git, cfg)))
+        }
+        (None, None) => match config::find_and_read(repo) {
+            Ok(FoundGitConfig::Ready(git, cfg)) => Ok(Some((git, *cfg))),
+            Ok(FoundGitConfig::Unavailable(unavailable)) => {
+                if matches!(policy, GitUnavailablePolicy::Fail) {
+                    return Err(git_unavailable_error(unavailable.0));
+                }
+                print_git_unavailable(unavailable.0);
+                Ok(None)
+            }
+            Err(CliError::GitOwnershipRefused(message)) => {
+                if matches!(policy, GitUnavailablePolicy::Fail) {
+                    return Err(CliError::GitOwnershipRefused(message));
+                }
+                print_git_ownership_refused(&message);
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        },
+    }
+}
+
+pub(super) fn derive_post_export_state(
+    observed: &GitState,
+    updates: &[RefUpdate],
+    planned_head: &HeadState,
+) -> GitState {
+    let mut refs = observed.refs.clone();
+    let mut raw_tag_oids = observed.raw_tag_oids.clone();
+    for update in updates {
+        raw_tag_oids.remove(&update.name);
+        match &update.new {
+            Some(new) => {
+                refs.insert(update.name.clone(), new.clone());
+            }
+            None => {
+                refs.remove(&update.name);
+            }
+        }
+    }
+    let head_commit = match planned_head {
+        HeadState::Attached(name) if !refs.contains_key(name) && *planned_head == observed.head => {
+            observed.head_commit.clone()
+        }
+        _ => None,
+    };
+    GitState {
+        head: planned_head.clone(),
+        head_commit,
+        refs,
+        raw_tag_oids,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PendingStage {
@@ -136,6 +236,159 @@ pub(super) fn marker_observed_state(marker: &Marker) -> Option<GitState> {
         refs,
         raw_tag_oids: BTreeMap::new(),
     })
+}
+
+pub(super) fn sync_ref_map(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
+    sync.refs().iter().cloned().collect()
+}
+
+pub(super) fn head_commit(head: &HeadState, refs: &BTreeMap<Vec<u8>, GitId>) -> Option<GitId> {
+    match head {
+        HeadState::Attached(name) => refs.get(name).cloned(),
+        HeadState::Detached(id) => Some(id.clone()),
+        HeadState::Unborn(_) => None,
+    }
+}
+
+pub(super) fn copy_updates(updates: &[RefUpdate]) -> Vec<RefUpdate> {
+    updates
+        .iter()
+        .map(|update| RefUpdate {
+            name: update.name.clone(),
+            old: update.old.clone(),
+            new: update.new.clone(),
+        })
+        .collect()
+}
+
+pub(super) fn planned_refs(observed: &GitState, updates: &[RefUpdate]) -> BTreeMap<Vec<u8>, GitId> {
+    let mut refs = observed.refs.clone();
+    for update in updates {
+        match &update.new {
+            Some(new) => {
+                refs.insert(update.name.clone(), new.clone());
+            }
+            None => {
+                refs.remove(&update.name);
+            }
+        }
+    }
+    refs
+}
+
+fn ref_error(error: RefError) -> CliError {
+    match error {
+        RefError::Moved => CliError::GitBusy,
+        RefError::Cli(error) => error,
+    }
+}
+
+pub(super) enum ApplyRefsError {
+    Refs(RefError),
+    Head(RefError),
+    Cli(CliError),
+}
+
+impl ApplyRefsError {
+    pub(super) fn into_cli(self) -> CliError {
+        match self {
+            Self::Refs(error) | Self::Head(error) => ref_error(error),
+            Self::Cli(error) => error,
+        }
+    }
+}
+
+fn recovery_ref_keys(
+    previous: Option<&GitSyncRecord>,
+    marker: &Marker,
+    planned: &GitSyncRecord,
+) -> BTreeSet<Vec<u8>> {
+    let mut keys = BTreeSet::new();
+    if let Some(before_refs) = &marker.before_refs {
+        keys.extend(before_refs.keys().cloned());
+    } else {
+        if let Some(previous) = previous {
+            keys.extend(previous.refs().iter().map(|(name, _)| name.clone()));
+        }
+        keys.extend(planned.refs().iter().map(|(name, _)| name.clone()));
+    }
+    keys
+}
+
+fn recovery_before_ref(
+    previous: Option<&GitSyncRecord>,
+    marker: &Marker,
+    name: &[u8],
+) -> Option<GitId> {
+    if let Some(before_refs) = &marker.before_refs {
+        before_refs.get(name).cloned().flatten()
+    } else {
+        previous.and_then(|sync| sync_ref_map(sync).get(name).cloned())
+    }
+}
+
+/// Values at neither their pre-export value nor the plan are Git-side
+/// interference. They stay in Git, and the recorded Sync_Point uses their
+/// previous values so Import applies the ordinary drift rule to them.
+pub(super) fn head_matches_before_during_recovery(
+    current: &HeadState,
+    before: &HeadState,
+    planned_refs: &BTreeMap<Vec<u8>, GitId>,
+) -> bool {
+    if current == before {
+        return true;
+    }
+    matches!(
+        (current, before),
+        (HeadState::Unborn(now), HeadState::Attached(prev))
+            if now == prev && !planned_refs.contains_key(prev)
+    )
+}
+
+pub(super) fn detect_interference(
+    current: &GitState,
+    previous: Option<&GitSyncRecord>,
+    marker: &Marker,
+    planned: &GitSyncRecord,
+) -> Interference {
+    let planned_refs = sync_ref_map(planned);
+    let mut keys = recovery_ref_keys(previous, marker, planned);
+    keys.extend(current.refs.keys().cloned());
+    let mut interference = Interference::default();
+    for name in keys {
+        let before = recovery_before_ref(previous, marker, &name);
+        let target = planned_refs.get(&name).cloned();
+        let now = current.refs.get(&name).cloned();
+        if now != target && now != before {
+            interference.refs.insert(name);
+        }
+    }
+    let before_head = marker
+        .before_head
+        .clone()
+        .or_else(|| previous.map(|sync| sync.head.clone()));
+    if current.head != planned.head
+        && before_head.is_some_and(|before| {
+            !head_matches_before_during_recovery(&current.head, &before, &planned_refs)
+        })
+    {
+        interference.head = true;
+    }
+    interference
+}
+
+pub(super) fn planned_interference(planned: &GitSyncRecord, actual: &GitState) -> Interference {
+    let planned_refs = sync_ref_map(planned);
+    let mut names: BTreeSet<Vec<u8>> = planned_refs.keys().cloned().collect();
+    names.extend(actual.refs.keys().cloned());
+    let mut interference = Interference::default();
+    for name in names {
+        if planned_refs.get(&name) != actual.refs.get(&name) {
+            interference.refs.insert(name);
+        }
+    }
+    interference.head = planned.head != actual.head;
+    interference
 }
 
 pub(super) fn render_head(head: &HeadState) -> String {

@@ -20,7 +20,7 @@
 //! This command reads; it does not verify. A tampered Operation_Log can name
 //! a signer it was not signed by, and `ord verify` is what finds that.
 
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
@@ -67,12 +67,14 @@ mod topo;
 use template::LOG_AFTER_HELP;
 
 pub(crate) use format::format_stat_bar;
-use format::{
-    classify_node, collect_conflicts, empty_format_output, load_git_operations, normalize_op_type,
-    render_export_format, render_local_operation, resolve_render_options, CachedReadStore,
-    ExportInput, ObservedIdentity,
+pub(super) use format::{
+    classify_node, collect_conflicts, empty_format_output, render_export_format,
+    render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
 };
-pub(super) use format::{render_git_operation, GitOperationInfo};
+use format::{
+    load_git_operations, normalize_op_type, render_local_operation, revision_patch_lines,
+    CachedReadStore, ObservedIdentity,
+};
 pub use format::{GraphStyleArg, LogFormat};
 
 use topo::{
@@ -186,8 +188,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
     }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let prefs = LayeredPreferences::load(Some(repo.dir()))?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let paths: Vec<Vec<Vec<u8>>> = args
         .paths
         .iter()
@@ -237,6 +238,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             listing.operations(&query)?
         }
     } else {
+        let prefs = LayeredPreferences::load(Some(repo.dir()))?;
         let is_terminal = io::stdout().is_terminal();
         let no_color_unset = crate::env::var_os("NO_COLOR").is_none();
         let render_options = resolve_render_options(
@@ -253,6 +255,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             None if !args.all => configured_revset.as_deref(),
             None => None,
         };
+        let revset_aliases = effective_revision.is_some().then(|| prefs.revset_aliases());
         let template = if args.json {
             None
         } else {
@@ -270,6 +273,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         let query = RevisionQuery {
             limit,
             revision: effective_revision,
+            revset_aliases: revset_aliases.as_ref(),
             all: args.all,
             no_graph: args.no_graph,
             format: args.format,
@@ -295,6 +299,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
 struct RevisionQuery<'a> {
     limit: usize,
     revision: Option<&'a str>,
+    revset_aliases: Option<&'a BTreeMap<String, String>>,
     all: bool,
     no_graph: bool,
     format: LogFormat,
@@ -322,31 +327,8 @@ pub(super) struct OpsQuery<'a> {
     pub(super) reverse: bool,
 }
 
-/// What an Operation type is called in listings.
-pub(crate) fn type_name(t: u64) -> String {
-    match t {
-        op_type::INIT => "init",
-        op_type::SNAPSHOT => "snapshot",
-        op_type::SAVE => "save",
-        op_type::UNDO => "undo",
-        op_type::RESTORE => "restore",
-        op_type::RUN_START => "run start",
-        op_type::RUN_END => "run end",
-        op_type::UNDO_RUN => "undo run",
-        op_type::RESCUE => "rescue",
-        op_type::RUN_CLOSED => "run closed",
-        op_type::GIT_IMPORT => "git import",
-        op_type::GIT_EXPORT => "git export",
-        op_type::REBASE => "rebase",
-        op_type::MERGE => "merge",
-        op_type::DUPLICATE => "duplicate",
-        op_type::TAG => "tag",
-        op_type::OP_RESTORE => "op restore",
-        op_type::UNDO_SELECTIVE => "undo selective",
-        other => return format!("type {other}"),
-    }
-    .to_owned()
-}
+mod op_names;
+pub(crate) use op_names::type_name;
 
 /// Escaped branch, remote-tracking, tag, and conflict badges attached to a revision row.
 #[derive(Default, Clone, Copy)]
@@ -543,6 +525,11 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         self.presentation
     }
 
+    /// Reference timestamp in milliseconds since Unix epoch for relative times.
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.now_ms
+    }
+
     fn get_git_object(&mut self, id: &ObjectId) -> Result<Vec<u8>, CliError> {
         if let Some(bytes) = self.git_object_cache.get(id) {
             return Ok(bytes.clone());
@@ -672,17 +659,34 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         let (repo, store, idx) = (self.repo, self.store, self.idx);
+        let empty_aliases = BTreeMap::new();
+        let revset_aliases = query.revset_aliases.unwrap_or(&empty_aliases);
         let mut changes: HashMap<ObjectId, Change> = HashMap::new();
         let mut selected = if query.all {
             let mut set = revset::all_reachable_cached(repo, store, idx, &mut changes)?;
             if let Some(expr) = query.revision {
-                let extra =
-                    revset::resolve_log_set_cached(repo, store, idx, expr, self, &mut changes)?;
+                let extra = revset::resolve_log_set_cached(
+                    repo,
+                    store,
+                    idx,
+                    expr,
+                    revset_aliases,
+                    self,
+                    &mut changes,
+                )?;
                 set.extend(extra);
             }
             set
         } else if let Some(expr) = query.revision {
-            revset::resolve_log_set_cached(repo, store, idx, expr, self, &mut changes)?
+            revset::resolve_log_set_cached(
+                repo,
+                store,
+                idx,
+                expr,
+                revset_aliases,
+                self,
+                &mut changes,
+            )?
         } else {
             match &view {
                 Some(view) => {
@@ -806,16 +810,22 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         view: &View,
         query: &RevisionQuery<'_>,
     ) -> Result<String, CliError> {
+        let active_wc = self.repo.workspace_working_copy(view)?;
         let mut roots = Vec::with_capacity(if query.all {
             view.branches()
                 .len()
                 .saturating_add(view.tags().len())
+                .saturating_add(view.workspaces().len())
                 .saturating_add(1)
         } else {
             1
         });
-        roots.push(view.working_copy.clone());
+        roots.push(active_wc.clone());
         if query.all {
+            roots.push(view.working_copy.clone());
+            for (_, rev) in view.workspaces() {
+                roots.push(rev.clone());
+            }
             for (_, rev) in view.branches() {
                 roots.push(rev.clone());
             }
@@ -839,12 +849,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         for root in roots {
             if discovered.insert(root.clone()) {
                 ensure_change_cached(self.store, &root, &mut changes)?;
-                heap.push(make_topo_key(
-                    &root,
-                    &changes,
-                    self.idx,
-                    Some(&view.working_copy),
-                ));
+                heap.push(make_topo_key(&root, &changes, self.idx, Some(active_wc)));
             }
         }
 
@@ -1027,7 +1032,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             rev_hex_strings.values().map(String::as_str),
             MIN_UNIQUE_PREFIX,
         );
-        let working_copy = view.map(|v| &v.working_copy);
+        let working_copy = view.and_then(|v| self.repo.workspace_working_copy(v).ok());
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
@@ -1754,51 +1759,6 @@ fn revision_file_details(
     }
 
     Ok(lines)
-}
-
-/// Computes read-only unified diff lines for `change` compared against its
-/// first parent (or an empty tree for root revisions), optionally filtered by
-/// `path_filters`.
-fn revision_patch_lines(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    change: &Change,
-    changes: &mut HashMap<ObjectId, Change>,
-    path_filters: &[Vec<u8>],
-    style: Style,
-) -> Result<Vec<String>, CliError> {
-    let parent_tree = if let Some(parent_id) = change.parents.first() {
-        let tree = if let Some(parent) = changes.get(parent_id) {
-            parent.tree.clone()
-        } else {
-            let bytes = store.get(parent_id)?;
-            let parent = Change::decode(&bytes).map_err(KernelError::from)?;
-            let tree = parent.tree.clone();
-            changes.insert(parent_id.clone(), parent);
-            tree
-        };
-        if tree == change.tree {
-            return Ok(Vec::new());
-        }
-        Some(tree)
-    } else {
-        None
-    };
-
-    let diffs = super::diff::compute_tree_diffs(
-        store,
-        parent_tree.as_ref(),
-        &change.tree,
-        path_filters,
-        repo.config().case_insensitive,
-        super::diff::DiffOptions::default(),
-    )?;
-    if diffs.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut rendered = String::new();
-    super::diff::render_patches_styled(&mut rendered, &diffs, style);
-    Ok(rendered.lines().map(str::to_owned).collect())
 }
 
 /// The decoded [`DelegationRecord`] in `.ord/runs/<run>/delegation`, only if

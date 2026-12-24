@@ -4,6 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand};
@@ -15,8 +16,9 @@ mod tests;
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
-use crate::commands::branch::{self, BranchCommand};
+use crate::commands::branch::{self, BranchArgs, BranchCommand};
 use crate::commands::bugreport::{self, BugreportArgs};
+use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::describe::{self, DescribeArgs};
 use crate::commands::diff::{self, DiffArgs};
@@ -45,6 +47,7 @@ use crate::commands::shelve::{self, ShelveCommand};
 use crate::commands::show::{self, ShowArgs};
 use crate::commands::split::{self, SplitArgs};
 use crate::commands::squash::{self, SquashArgs};
+use crate::commands::stash::{self, StashArgs, StashCommand};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::switch::{self, SwitchArgs};
 use crate::commands::tag::{self, TagCommand};
@@ -52,16 +55,20 @@ use crate::commands::undo::{self, UndoArgs};
 use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
+use crate::commands::workspace::{self, WorkspaceCommand};
 use crate::commands::{undo_revision, undo_run, verify, RunContext};
 use crate::prefs::{self, LayeredPreferences};
 use crate::repo::Repo;
-use crate::term::{ColorChoice, Presentation, TimeChoice};
+use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 
 const CLI_AFTER_HELP: &str = "\
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 17 functions
-  ord help templates   Complete log template placeholders, escapes, and styling rules";
+  ord help templates   Complete log template placeholders, escapes, and styling rules
+
+Experimental preview commands (hidden from the default list):
+  Run `ord hosted --help` (local-only offline pins/policies; no remote server) or `ord rehearse --help` (unstable candidate rehearsal preview) to opt in.";
 
 const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide
@@ -203,9 +210,54 @@ struct GlobalArgs {
         help_heading = "Global Options"
     )]
     time: Option<TimeChoice>,
-    /// Suppress human-readable output on success.
-    #[arg(short = 'q', long = "quiet", global = true)]
+    /// Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds).
+    #[arg(
+        long = "lock-timeout",
+        value_name = "DURATION",
+        value_parser = parse_lock_timeout,
+        global = true
+    )]
+    lock_timeout: Option<Duration>,
+    /// Suppress human-readable output on success and non-error warnings.
+    #[arg(short = 'q', long = "quiet", global = true, conflicts_with = "verbose")]
     quiet: bool,
+    /// Emit additional diagnostic context on standard error.
+    #[arg(short = 'v', long = "verbose", global = true, conflicts_with = "quiet")]
+    verbose: bool,
+}
+
+fn parse_lock_timeout(raw: &str) -> Result<Duration, String> {
+    if raw.is_empty() {
+        return Err("lock timeout cannot be empty".to_owned());
+    }
+    if let Some(ms_str) = raw.strip_suffix("ms") {
+        let ms = parse_unsigned_digits(ms_str, raw)?;
+        return Ok(Duration::from_millis(ms));
+    }
+    if let Some(sec_str) = raw.strip_suffix('s') {
+        let secs = parse_unsigned_digits(sec_str, raw)?;
+        return Ok(Duration::from_secs(secs));
+    }
+    if let Some(min_str) = raw.strip_suffix('m') {
+        let mins = parse_unsigned_digits(min_str, raw)?;
+        let secs = mins
+            .checked_mul(60)
+            .ok_or_else(|| format!("lock timeout '{raw}' is too large"))?;
+        return Ok(Duration::from_secs(secs));
+    }
+    let ms = parse_unsigned_digits(raw, raw)?;
+    Ok(Duration::from_millis(ms))
+}
+
+fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "invalid lock timeout '{raw}': expected milliseconds or a duration like 500ms, 10s, or 2m"
+        ));
+    }
+    digits
+        .parse::<u64>()
+        .map_err(|_| format!("lock timeout '{raw}' is too large"))
 }
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -244,6 +296,14 @@ enum Command {
     RangeDiff(RangeDiffArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
+    /// List, create, move, or delete named branches.
+    #[command(visible_alias = "bookmark")]
+    Branch(BranchArgs),
+    /// Switch the working copy onto a branch or revision.
+    #[command(visible_alias = "checkout")]
+    Switch(SwitchArgs),
+    /// Stash, list, pop, or drop uncommitted working-copy edits.
+    Stash(StashArgs),
     /// Update the description of a revision.
     Describe(DescribeArgs),
     /// Fold changes from one revision into another.
@@ -286,7 +346,7 @@ enum Command {
     Provenance(ProvenanceArgs),
     /// Pack loose objects into compressed packfiles and clean up stale files.
     Gc(GcArgs),
-    /// Inspect stranded local work, interrupted operations, and stale locks (read-only).
+    /// Check local environment, repository health, stranded work, and stale locks (read-only).
     Doctor(DoctorArgs),
     /// Inspect or update repository configuration in `.ord/config`.
     #[command(subcommand)]
@@ -301,7 +361,7 @@ enum Command {
     /// Manage local-only enrollment pins, signed policies, and sync gates (no remote server).
     ///
     /// These subcommands manage local pins and policy state and never contact a remote host.
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
@@ -311,11 +371,6 @@ enum Command {
     File(FileCommand),
     /// Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`).
     Blame(FileAnnotateArgs),
-    /// Create, list, move, or delete local branches.
-    #[command(subcommand)]
-    Branch(BranchCommand),
-    /// Switch branches or detach HEAD at a revision.
-    Switch(SwitchArgs),
     /// Create, list, or delete lightweight tags.
     #[command(subcommand)]
     Tag(TagCommand),
@@ -323,10 +378,20 @@ enum Command {
     #[command(subcommand)]
     Key(KeyCommand),
     /// Rehearse integrating several candidates without changing anything.
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Rehearse(RehearseCommand),
+    /// Add, list, forget, or update linked workspaces sharing this repository.
+    #[command(subcommand)]
+    Workspace(WorkspaceCommand),
+    /// Generate shell completion scripts for bash, zsh, fish, or powershell.
+    Completions(CompletionsArgs),
     /// Generate a sanitized diagnostic bundle for bug reports (read-only).
     Bugreport(BugreportArgs),
+}
+
+/// Builds the full `clap::Command` definition for `ord` (used by `ord completions`).
+pub(crate) fn build_cli_command() -> clap::Command {
+    Cli::command()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -383,8 +448,13 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
         ),
         FastPath::Status => (
             RunContext::current().and_then(|ctx| {
-                let presentation = Presentation::resolve(ColorChoice::Auto, false, None, false);
-                status::status(&StatusArgs::default(), &ctx.with_presentation(presentation))
+                let presentation =
+                    Presentation::resolve(ColorChoice::Auto, false, None, false, Verbosity::Normal);
+                status::status(
+                    &StatusArgs::default(),
+                    &ctx.with_presentation(presentation)
+                        .with_command_label("status"),
+                )
             }),
             None,
         ),
@@ -396,7 +466,7 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
                         local: false,
                         json,
                     }),
-                    &ctx,
+                    &ctx.with_command_label("config list"),
                 )
             }),
             json.then_some("config list"),
@@ -409,7 +479,7 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
                         local: false,
                         json,
                     }),
-                    &ctx,
+                    &ctx.with_command_label("config path"),
                 )
             }),
             json.then_some("config path"),
@@ -419,22 +489,39 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
 
 fn run(cli: &Cli) -> Result<(), CliError> {
     if let Command::Version(a) = &cli.command {
+        let presentation = Presentation {
+            verbosity: Verbosity::from_flags(cli.global.quiet && !a.json, cli.global.verbose),
+            ..Presentation::plain()
+        };
         if !cli.global.change_dir.is_empty() || cli.global.repository.is_some() {
-            let _ctx =
+            let ctx =
                 RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?;
+            presentation.verbose(&format!(
+                "working directory: {}",
+                crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
+            ));
+        } else {
+            presentation.verbose("running command: version");
         }
         return version::version_with_quiet(a, cli.global.quiet && !a.json);
     }
     let is_json = json_command(&cli.command).is_some();
+    let verbosity = Verbosity::from_flags(cli.global.quiet && !is_json, cli.global.verbose);
     let presentation = Presentation::resolve(
         cli.global.color,
         cli.global.no_pager,
         cli.global.time,
         is_json,
-    )
-    .with_quiet(cli.global.quiet && !is_json);
+        verbosity,
+    );
     let ctx = RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
-        .with_presentation(presentation);
+        .with_presentation(presentation)
+        .with_lock_timeout(cli.global.lock_timeout)
+        .with_command_label(command_label(&cli.command));
+    presentation.verbose(&format!(
+        "working directory: {}",
+        crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
+    ));
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
@@ -442,6 +529,9 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Show(a) => show::show(a, &ctx),
         Command::RangeDiff(a) => range_diff::range_diff(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
+        Command::Branch(a) => branch::branch(a, &ctx),
+        Command::Switch(a) => switch::switch(a, &ctx),
+        Command::Stash(a) => stash::stash(a, &ctx),
         Command::Describe(a) => describe::describe(a, &ctx),
         Command::Squash(a) => squash::squash(a, &ctx),
         Command::Split(a) => split::split(a, &ctx),
@@ -473,12 +563,61 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Git(command) => git::git(command, &ctx),
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
-        Command::Branch(command) => branch::branch(command, &ctx),
-        Command::Switch(a) => switch::switch(a, &ctx),
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
+        Command::Workspace(command) => workspace::workspace(command, &ctx),
+        Command::Completions(a) => completions::completions(a, &ctx),
         Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
+    }
+}
+
+fn command_label(command: &Command) -> &'static str {
+    match command {
+        Command::Init(_) => "init",
+        Command::Status(_) => "status",
+        Command::Diff(_) => "diff",
+        Command::Show(_) => "show",
+        Command::RangeDiff(_) => "range-diff",
+        Command::Save(_) => "save",
+        Command::Describe(_) => "describe",
+        Command::Squash(_) => "squash",
+        Command::Split(_) => "split",
+        Command::Abandon(_) => "abandon",
+        Command::Rebase(_) => "rebase",
+        Command::Merge(_) => "merge",
+        Command::Duplicate(_) => "duplicate",
+        Command::Resolve(_) => "resolve",
+        Command::Restore(_) => "restore",
+        Command::Apply(_) => "apply",
+        Command::Undo(_) => "undo",
+        Command::Redo(_) => "redo",
+        Command::Log(_) => "log",
+        Command::Evolog(_) => "evolog",
+        Command::Op(_) => "op",
+        Command::Who(_) => "who",
+        Command::Verify(_) => "verify",
+        Command::Provenance(_) => "provenance",
+        Command::Gc(_) => "gc",
+        Command::Config(_) => "config",
+        Command::Proof(_) => "proof",
+        Command::Version(_) => "version",
+        Command::Agent(_) => "agent",
+        Command::Hosted(_) => "hosted",
+        Command::Git(_) => "git",
+        Command::File(_) => "file",
+        Command::Blame(_) => "blame",
+        Command::Branch(_) => "branch",
+        Command::Switch(_) => "switch",
+        Command::Stash(_) => "stash",
+        Command::Tag(_) => "tag",
+        Command::Key(_) => "key",
+        Command::Rehearse(_) => "rehearse",
+        Command::Workspace(_) => "workspace",
+        Command::Shelve(_) => "shelve",
+        Command::Doctor(_) => "doctor",
+        Command::Completions(_) => "completions",
+        Command::Bugreport(_) => "bugreport",
     }
 }
 
@@ -546,13 +685,18 @@ fn json_command(command: &Command) -> Option<&'static str> {
             _ => None,
         },
         Command::Blame(args) if args.json => Some("file annotate"),
-        Command::Branch(command) => match command {
-            BranchCommand::List(args) if args.json => Some("branch list"),
-            BranchCommand::Set(args) if args.json => Some("branch set"),
-            BranchCommand::Delete(args) if args.json => Some("branch delete"),
+        Command::Branch(args) => match &args.subcommand {
+            Some(BranchCommand::List(list_args)) if list_args.json => Some("branch list"),
+            Some(BranchCommand::Create(create_args)) if create_args.json => Some("branch create"),
+            Some(BranchCommand::Set(set_args)) if set_args.json => Some("branch set"),
+            Some(BranchCommand::Delete(del_args)) if del_args.json => Some("branch delete"),
             _ => None,
         },
         Command::Switch(args) if args.json => Some("switch"),
+        Command::Stash(args) => match &args.subcommand {
+            Some(StashCommand::List(list_args)) if list_args.json => Some("stash list"),
+            _ => None,
+        },
         Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
         Command::Shelve(command) => match command {
             ShelveCommand::Push(args) if args.json => Some("shelve push"),
@@ -571,6 +715,13 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Rehearse(RehearseCommand::Plan(args)) if args.json => Some("rehearse plan"),
         Command::Rehearse(RehearseCommand::Package(args)) if args.json => Some("rehearse package"),
         Command::Rehearse(RehearseCommand::Pr(args)) if args.json => Some("rehearse pr"),
+        Command::Workspace(command) => match command {
+            WorkspaceCommand::Add(args) if args.json => Some("workspace add"),
+            WorkspaceCommand::List(args) if args.json => Some("workspace list"),
+            WorkspaceCommand::Forget(args) if args.json => Some("workspace forget"),
+            WorkspaceCommand::UpdateStale(args) if args.json => Some("workspace update-stale"),
+            _ => None,
+        },
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),
@@ -583,17 +734,22 @@ fn json_command(command: &Command) -> Option<&'static str> {
     }
 }
 
-fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
+#[derive(Debug, PartialEq, Eq)]
+struct AliasScan {
+    candidate_idx: usize,
+    change_dir: Vec<PathBuf>,
+    repository: Option<PathBuf>,
+}
+
+fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan> {
     let mut change_dir: Vec<PathBuf> = Vec::new();
     let mut repository: Option<PathBuf> = None;
     let mut idx: usize = 1;
 
     while let Some(arg) = raw_args.get(idx) {
-        let Some(text) = arg.to_str() else {
-            break;
-        };
+        let text = arg.to_str()?;
         if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
-            return Ok(raw_args);
+            return None;
         }
         if text == "-C" {
             if let Some(dir) = raw_args.get(idx.saturating_add(1)) {
@@ -601,7 +757,7 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 idx = idx.saturating_add(2);
                 continue;
             }
-            return Ok(raw_args);
+            return None;
         }
         if let Some(rest) = text.strip_prefix("-C") {
             if !rest.is_empty() {
@@ -616,7 +772,7 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 idx = idx.saturating_add(2);
                 continue;
             }
-            return Ok(raw_args);
+            return None;
         }
         if let Some(rest) = text.strip_prefix("--repository=") {
             repository = Some(PathBuf::from(rest));
@@ -630,60 +786,78 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 continue;
             }
         }
-        if text == "--no-pager" {
+        if matches!(text, "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose") {
             idx = idx.saturating_add(1);
             continue;
         }
-        if text == "--color" || text == "--time" {
+        if text == "--color" || text == "--time" || text == "--lock-timeout" {
             if raw_args.get(idx.saturating_add(1)).is_some() {
                 idx = idx.saturating_add(2);
                 continue;
             }
-            return Ok(raw_args);
+            return None;
         }
-        if text.starts_with("--color=") || text.starts_with("--time=") {
+        if text.starts_with("--color=")
+            || text.starts_with("--time=")
+            || text.starts_with("--lock-timeout=")
+        {
             idx = idx.saturating_add(1);
             continue;
         }
         if text.starts_with('-') {
-            return Ok(raw_args);
+            return None;
         }
-        // Found candidate subcommand token at `idx`.
-        if prefs::is_builtin_command(text) {
-            return Ok(raw_args);
-        }
-        let repo_dir = if !change_dir.is_empty() && repository.is_some() {
-            // Let clap report the conflict between -C and -R.
-            return Ok(raw_args);
-        } else {
-            match RunContext::resolve(&change_dir, repository.as_deref()) {
-                Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
-                Err(_) => None,
-            }
-        };
-        let layered = LayeredPreferences::load(repo_dir.as_deref())?;
-        let aliases = layered.command_aliases();
-        let Some(expanded) = prefs::expand_command_alias(text, &aliases)? else {
-            return Ok(raw_args);
-        };
-
-        let mut out = Vec::with_capacity(
-            raw_args
-                .len()
-                .saturating_sub(1)
-                .saturating_add(expanded.len()),
-        );
-        if let Some(head) = raw_args.get(..idx) {
-            out.extend_from_slice(head);
-        }
-        out.extend(expanded.into_iter().map(OsString::from));
-        if let Some(tail) = raw_args.get(idx.saturating_add(1)..) {
-            out.extend_from_slice(tail);
-        }
-        return Ok(out);
+        return Some(AliasScan {
+            candidate_idx: idx,
+            change_dir,
+            repository,
+        });
     }
 
-    Ok(raw_args)
+    None
+}
+
+fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
+    let Some(scan) = scan_leading_for_alias(&raw_args) else {
+        return Ok(raw_args);
+    };
+    let idx = scan.candidate_idx;
+    let Some(text) = raw_args.get(idx).and_then(|arg| arg.to_str()) else {
+        return Ok(raw_args);
+    };
+    // Found candidate subcommand token at `idx`.
+    if prefs::is_builtin_command(text) {
+        return Ok(raw_args);
+    }
+    let repo_dir = if !scan.change_dir.is_empty() && scan.repository.is_some() {
+        // Let clap report the conflict between -C and -R.
+        return Ok(raw_args);
+    } else {
+        match RunContext::resolve(&scan.change_dir, scan.repository.as_deref()) {
+            Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
+            Err(_) => None,
+        }
+    };
+    let layered = LayeredPreferences::load(repo_dir.as_deref())?;
+    let aliases = layered.command_aliases();
+    let Some(expanded) = prefs::expand_command_alias(text, &aliases)? else {
+        return Ok(raw_args);
+    };
+
+    let mut out = Vec::with_capacity(
+        raw_args
+            .len()
+            .saturating_sub(1)
+            .saturating_add(expanded.len()),
+    );
+    if let Some(head) = raw_args.get(..idx) {
+        out.extend_from_slice(head);
+    }
+    out.extend(expanded.into_iter().map(OsString::from));
+    if let Some(tail) = raw_args.get(idx.saturating_add(1)..) {
+        out.extend_from_slice(tail);
+    }
+    Ok(out)
 }
 
 fn finish_exit(
@@ -705,13 +879,13 @@ fn finish_exit(
                 return ExitCode::from(*exit_code);
             }
             if is_proof_verify && matches!(e, CliError::Io { .. }) {
-                eprintln!("ord: {e}");
+                eprintln!("{}", e.diagnostic().render_terminal());
                 return ExitCode::from(74);
             }
             if let Some(command) = json_cmd {
                 eprintln!("{}", crate::json::error(command, &e).trim_end());
             } else {
-                eprintln!("ord: {e}");
+                eprintln!("{}", e.diagnostic().render_terminal());
             }
             ExitCode::FAILURE
         }
@@ -752,7 +926,7 @@ pub fn run_binary() -> ExitCode {
     let expanded_args = match expand_cli_aliases(raw_args) {
         Ok(args) => args,
         Err(e) => {
-            eprintln!("ord: {e}");
+            eprintln!("{}", e.diagnostic().render_terminal());
             return ExitCode::FAILURE;
         }
     };

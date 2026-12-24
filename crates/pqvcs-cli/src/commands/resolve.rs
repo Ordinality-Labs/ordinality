@@ -379,7 +379,7 @@ fn render_conflict_list(
     rev_expr: Option<&str>,
     raw_paths: &[PathBuf],
 ) -> Result<String, CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let target = load_target_revision(&repo, &idx, rev_expr)?;
     let conflicts = conflict_entries(&target.flat);
@@ -427,7 +427,7 @@ fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>, as_json: bool) -> Re
         let out = render_conflict_list(ctx, rev_expr, &[])?;
         return write_stdout(&out);
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let target = load_target_revision(&repo, &idx, rev_expr)?;
     let conflicts = conflict_entries(&target.flat);
@@ -534,7 +534,7 @@ fn extract_side(
             "--extract requires exactly one conflicted path".to_owned(),
         ));
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
     let Some(req_path) = paths.first() else {
@@ -633,7 +633,7 @@ fn apply_resolution(
             "{flag} requires at least one conflicted path (or pass --all)"
         )));
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
@@ -701,18 +701,15 @@ fn apply_resolution(
         } => {}
     }
 
-    // Snapshot unrelated working-copy edits while preserving targeted
-    // `EntryKind::Conflict` entries intact for resolution.
-    let preserve_paths = if pre_target.is_wc {
-        resolved_paths.as_slice()
-    } else {
-        &[]
-    };
     let report = scan::snapshot_preserving_conflicts_with_context(
         &repo,
         &mut idx,
         &signer,
-        preserve_paths,
+        if pre_target.is_wc {
+            &resolved_paths
+        } else {
+            &[]
+        },
         &mut bridge,
     )?;
     print_snapshot_warnings(&report);
@@ -725,9 +722,10 @@ fn apply_resolution(
             load_revision_by_id(&repo, &idx, &pre_target.rev_id)?
         };
         let conflicts = conflict_entries(&target.flat);
-        let wc_state = match mode {
-            ResolutionMode::MarkResolved { .. } => WcState::load(&repo)?,
-            ResolutionMode::Take(_) => WcState::default(),
+        let wc_state = match (mode, bridge.wc_state()) {
+            (ResolutionMode::MarkResolved { .. }, Some(state)) => state.clone(),
+            (ResolutionMode::MarkResolved { .. }, None) => WcState::load(&repo)?,
+            (ResolutionMode::Take(_), _) => WcState::default(),
         };
 
         let mut target_flat = target.flat;
@@ -865,7 +863,7 @@ fn resolve_configured_tool(
     }
 
     let config_mergetool = {
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let repo = ctx.open_repo(LockMode::Read)?;
         repo.config().mergetool.clone()
     };
     if let Some(name) = config_mergetool
@@ -922,7 +920,7 @@ fn apply_tool_workflow(
 
     let key_store = KeyStore::device_default()?;
     let (mut current_target_rev, is_wc, resolved_paths, snapshot_op) = {
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let repo = ctx.open_repo(LockMode::Write)?;
         super::undo::refuse_git_in_progress(&repo, force)?;
         let mut idx = super::open_index_write(&repo)?;
         let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
@@ -932,7 +930,7 @@ fn apply_tool_workflow(
             paths_for_repo(&repo, ctx.work_dir(), raw_paths)?
         };
 
-        super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+        let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
 
         let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
         let pre_conflicts = conflict_entries(&pre_target.flat);
@@ -966,12 +964,17 @@ fn apply_tool_workflow(
             validate_tool_conflict(repo.store(), path, &conflict)?;
         }
 
-        let preserve_paths = if pre_target.is_wc {
-            resolved_paths.as_slice()
-        } else {
-            &[]
-        };
-        let report = scan::snapshot_preserving_conflicts(&repo, &mut idx, &signer, preserve_paths)?;
+        let report = scan::snapshot_preserving_conflicts_with_context(
+            &repo,
+            &mut idx,
+            &signer,
+            if pre_target.is_wc {
+                &resolved_paths
+            } else {
+                &[]
+            },
+            &mut bridge,
+        )?;
         print_snapshot_warnings(&report);
         let target_rev = if pre_target.is_wc {
             load_target_revision(&repo, &idx, None)?.rev_id
@@ -1052,7 +1055,7 @@ fn prepare_tool_file(
     is_wc: bool,
     path: &[u8],
 ) -> Result<PreparedToolFile, CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let target = load_revision_by_id(&repo, &idx, target_rev)?;
     let entry = target
@@ -1131,7 +1134,7 @@ fn commit_tool_resolution(
     resolved_kind: EntryKind,
     merged_bytes: &[u8],
 ) -> Result<(ObjectId, Option<CheckoutReport>), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
@@ -1291,21 +1294,22 @@ fn rewrite_and_replay_in(
         created.push(new_id);
     }
 
-    let next_wc = rewritten
-        .get(&view.working_copy)
-        .cloned()
-        .unwrap_or_else(|| view.working_copy.clone());
-    let next_branches: Vec<(Vec<u8>, ObjectId)> = view
-        .branches()
-        .iter()
-        .map(|(name, tip)| {
-            let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
+    let remap = |id: &ObjectId| rewritten.get(id).cloned().unwrap_or_else(|| id.clone());
+    let remap_entries = |entries: &[(Vec<u8>, ObjectId)]| {
+        entries
+            .iter()
+            .map(|(n, id)| (n.clone(), remap(id)))
+            .collect()
+    };
+    let next_view = View::new_with_workspaces(
+        remap(&view.working_copy),
+        remap_entries(view.branches()),
+        view.tags().to_vec(),
+        remap_entries(view.workspaces()),
+    )?;
     store.put(&next_view.encode()?)?;
-    let new_wc_tree = super::integrate::load_change(store, &next_wc)?.tree;
+    let new_wc_tree =
+        super::integrate::load_change(store, repo.workspace_working_copy(&next_view)?)?.tree;
 
     Ok(RewritePlan {
         resolved_id,

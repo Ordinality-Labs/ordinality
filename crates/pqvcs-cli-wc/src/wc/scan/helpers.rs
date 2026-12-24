@@ -1,6 +1,6 @@
 //! Warning/report types and directory helpers for working-copy snapshot scanning.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -8,18 +8,23 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::View;
+use pqvcs_kernel::history::{EntryKind, View};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
+use pqvcs_kernel::store::ObjectStore;
 
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::Problem;
-use crate::wc::state::{WcRecord, WcState, WcStateDelta};
+use crate::wc::state::{Entry, PathState, WcRecord, WcState, WcStateDelta};
+use crate::wc::tree::SnapshotTreeState;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::keys::SignerProvider;
+use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
+use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
 
-use super::os_bytes;
+use super::{os_bytes, scan_revision_with_store_and_rules_inner};
 
 /// Something a Snapshot skipped or kept, named for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +136,10 @@ pub struct RevisionScan {
     pub(crate) state_delta: Option<WcStateDelta>,
     /// Warnings and too-large files; `op` is `None`.
     pub report: SnapshotReport,
+    /// Loaded `View`, working-copy `Change`, flattened entries, and decoded
+    /// tree cache retained from this scan for downstream reuse in the same
+    /// command invocation.
+    pub(crate) snapshot_tree: Option<SnapshotTreeState>,
 }
 
 impl RevisionScan {
@@ -167,20 +176,53 @@ impl RevisionScan {
             save_state: true,
             state_delta: None,
             report,
+            snapshot_tree: None,
         }
+    }
+}
+
+/// One entry returned by [`list_dir`], retaining the cached file type (and
+/// cached metadata on Windows, where `FindNextFile` already provides it).
+pub(super) struct DirListingEntry {
+    pub(super) name: Option<Vec<u8>>,
+    pub(super) os: OsString,
+    pub(super) file_type: Option<fs::FileType>,
+    #[cfg(windows)]
+    pub(super) metadata: Option<fs::Metadata>,
+}
+
+impl DirListingEntry {
+    #[cfg(windows)]
+    pub(super) fn take_metadata(&mut self) -> Option<fs::Metadata> {
+        self.metadata.take()
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn take_metadata(&mut self) -> Option<fs::Metadata> {
+        None
     }
 }
 
 /// The entries of `dir`, sorted by name bytes; a name is `None` where it
 /// isn't valid Unicode on Windows. Any error listing it is returned.
-pub(super) fn list_dir(dir: &Path) -> io::Result<Vec<(Option<Vec<u8>>, OsString)>> {
-    let mut names = Vec::new();
+pub(super) fn list_dir(dir: &Path) -> io::Result<Vec<DirListingEntry>> {
+    let mut entries = Vec::new();
     for e in fs::read_dir(dir)? {
-        let os = e?.file_name();
-        names.push((os_bytes(&os), os));
+        let e = e?;
+        let os = e.file_name();
+        let file_type = e.file_type().ok();
+        #[cfg(windows)]
+        let metadata = e.metadata().ok();
+        entries.push(DirListingEntry {
+            name: os_bytes(&os),
+            os,
+            file_type,
+            #[cfg(windows)]
+            metadata,
+        });
     }
-    names.sort();
-    Ok(names)
+    entries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.os.cmp(&b.os)));
+    Ok(entries)
 }
 
 /// Whether the directory `dir` holds a `.ord` or `.git` entry of any kind.
@@ -195,15 +237,126 @@ pub(super) fn nested_repository(dir: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+pub(super) const READ_BUF_CAPACITY: usize = 256 << 10;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SYMLINK_METADATA_LOG: std::cell::RefCell<Option<Vec<std::path::PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn symlink_metadata(path: &Path) -> io::Result<fs::Metadata> {
+    #[cfg(test)]
+    SYMLINK_METADATA_LOG.with(|log| {
+        if let Some(paths) = log.borrow_mut().as_mut() {
+            paths.push(path.to_path_buf());
+        }
+    });
+    fs::symlink_metadata(path)
+}
+
+pub(super) struct ReusableBufReader<'a, R> {
+    inner: R,
+    buf: &'a mut [u8],
+    pos: usize,
+    cap: usize,
+    pub(super) read_err: Option<io::Error>,
+}
+
+impl<'a, R> ReusableBufReader<'a, R> {
+    pub(super) fn new(inner: R, buf: &'a mut [u8]) -> Self {
+        Self {
+            inner,
+            buf,
+            pos: 0,
+            cap: 0,
+            read_err: None,
+        }
+    }
+}
+
+impl<R: io::Read> io::Read for ReusableBufReader<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if let Some(avail) = self.buf.get(self.pos..self.cap) {
+            if !avail.is_empty() {
+                let n = avail.len().min(out.len());
+                if let (Some(dst), Some(src)) = (out.get_mut(..n), avail.get(..n)) {
+                    dst.copy_from_slice(src);
+                }
+                self.pos = self.pos.saturating_add(n);
+                return Ok(n);
+            }
+        }
+        if out.len() >= self.buf.len() {
+            return match self.inner.read(out) {
+                Ok(n) => Ok(n),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
+                Err(e) => {
+                    let kind = e.kind();
+                    let msg = e.to_string();
+                    self.read_err = Some(e);
+                    Err(io::Error::new(kind, msg))
+                }
+            };
+        }
+        match self.inner.read(self.buf) {
+            Ok(0) => Ok(0),
+            Ok(n) => {
+                let to_copy = n.min(out.len());
+                if let (Some(dst), Some(src)) = (out.get_mut(..to_copy), self.buf.get(..to_copy)) {
+                    dst.copy_from_slice(src);
+                }
+                self.pos = to_copy;
+                self.cap = n;
+                Ok(to_copy)
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
+            Err(e) => {
+                let kind = e.kind();
+                let msg = e.to_string();
+                self.read_err = Some(e);
+                Err(io::Error::new(kind, msg))
+            }
+        }
+    }
+}
+
+pub(super) fn build_watch_seen<'a>(
+    opaque: &'a [Vec<u8>],
+    old: &'a BTreeMap<Vec<u8>, Entry>,
+    old_state: &'a WcState,
+) -> HashSet<&'a [u8]> {
+    let mut watch_seen: HashSet<&'a [u8]> = HashSet::new();
+    for path in opaque {
+        if old
+            .get(path)
+            .is_some_and(|entry| entry.kind == EntryKind::Submodule)
+        {
+            watch_seen.insert(path.as_slice());
+        }
+    }
+    for (path, rec) in old_state.records.as_slice() {
+        if matches!(
+            rec.state,
+            PathState::Unmaterialized { .. }
+                | PathState::Pending { .. }
+                | PathState::ConflictWritten { written: None, .. }
+        ) {
+            watch_seen.insert(path.as_slice());
+        }
+    }
+    watch_seen
+}
+
 /// Whether a directory with listing `names` at `abs` holds a `.ord` or `.git`
 /// entry, using `names` to skip `symlink_metadata` probes on the common path.
-pub(super) fn has_nested_repository(
-    abs: &Path,
-    names: &[(Option<Vec<u8>>, OsString)],
-) -> io::Result<bool> {
+pub(super) fn has_nested_repository(abs: &Path, names: &[DirListingEntry]) -> io::Result<bool> {
     let mut case_variant_marker = false;
-    for (name, _) in names {
-        let Some(n) = name.as_deref() else {
+    for entry in names {
+        let Some(n) = entry.name.as_deref() else {
             continue;
         };
         if n == b".ord" || n == b".git" {
@@ -267,6 +420,283 @@ pub(super) fn finalize_state_delta(
         None
     };
     (save_state, state_delta)
+}
+
+/// Reads the working copy and records a snapshot Operation if it changed
+/// (design.md, "CLI: snapshot"). Returns the Op_ID, or `None` when nothing
+/// changed. Warnings go to standard error.
+pub fn snapshot(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+) -> Result<Option<ObjectId>, CliError> {
+    let report = snapshot_with(repo, idx, signer, &[])?;
+    for w in &report.warnings {
+        eprintln!("ord: warning: {w}");
+    }
+    Ok(report.op)
+}
+
+/// [`snapshot`], adding the untracked paths in `include` (and below them)
+/// whatever their size (`ord save --include`, Requirement 8.11), and
+/// returning the warnings and too-large files instead of printing them.
+/// Paths are relative to the root, `/`-separated.
+pub fn snapshot_with(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    include: &[Vec<u8>],
+) -> Result<SnapshotReport, CliError> {
+    let (report, _) =
+        snapshot_with_rules(repo, idx, signer, include, &[], GitWcRules::default(), None)?;
+    Ok(report)
+}
+
+/// Same as [`snapshot_with`], using caller-supplied [`GitWcRules`] and optional
+/// cached [`WcState`], returning the saved [`WcState`] alongside the report.
+pub fn snapshot_with_rules(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    include: &[Vec<u8>],
+    preserve_conflicts: &[Vec<u8>],
+    git_rules: GitWcRules,
+    cached_wc_state: Option<WcState>,
+) -> Result<(SnapshotReport, WcState), CliError> {
+    let (report, state, _) = snapshot_with_rules_and_options(
+        repo,
+        idx,
+        signer,
+        include,
+        preserve_conflicts,
+        git_rules,
+        cached_wc_state,
+        true,
+    )?;
+    Ok((report, state))
+}
+
+/// Same as [`snapshot_with_rules`], also returning the retained
+/// [`SnapshotTreeState`] and allowing callers (such as `ord status`) that
+/// perform their own full-repository portability pass to skip Step 6's
+/// duplicate `portability_warnings` scan.
+#[allow(clippy::too_many_arguments)]
+pub fn snapshot_with_rules_and_options(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    include: &[Vec<u8>],
+    preserve_conflicts: &[Vec<u8>],
+    git_rules: GitWcRules,
+    cached_wc_state: Option<WcState>,
+    check_portability: bool,
+) -> Result<(SnapshotReport, WcState, Option<SnapshotTreeState>), CliError> {
+    let scan = scan_revision_with_rules_options(
+        repo,
+        idx,
+        include,
+        preserve_conflicts,
+        git_rules,
+        cached_wc_state,
+        check_portability,
+    )?;
+    record_scan_returning_context(repo, idx, signer, scan)
+}
+
+/// [`snapshot_with`] that preserves the existing `EntryKind::Conflict` entries
+/// and `WC_State` records for `preserve_conflicts` instead of auto-resolving
+/// them if edited on disk.
+pub fn snapshot_preserving_conflicts(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    preserve_conflicts: &[Vec<u8>],
+) -> Result<SnapshotReport, CliError> {
+    let (report, _) = snapshot_with_rules(
+        repo,
+        idx,
+        signer,
+        &[],
+        preserve_conflicts,
+        GitWcRules::default(),
+        None,
+    )?;
+    Ok(report)
+}
+
+/// Commits a [`RevisionScan`]: records `op_type::SNAPSHOT` when the working
+/// copy changed, saves `WC_State` when needed, and returns the resulting
+/// [`SnapshotReport`].
+pub fn record_scan(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    scan: RevisionScan,
+) -> Result<SnapshotReport, CliError> {
+    let (report, _) = record_scan_returning_state(repo, idx, signer, scan)?;
+    Ok(report)
+}
+
+/// Same as [`record_scan`], also returning the resulting [`WcState`] for
+/// callers that cache it across a command invocation.
+pub fn record_scan_returning_state(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    scan: RevisionScan,
+) -> Result<(SnapshotReport, WcState), CliError> {
+    let (report, state, _) = record_scan_returning_context(repo, idx, signer, scan)?;
+    Ok((report, state))
+}
+
+fn record_scan_returning_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    scan: RevisionScan,
+) -> Result<(SnapshotReport, WcState, Option<SnapshotTreeState>), CliError> {
+    let RevisionScan {
+        changed,
+        mut state,
+        save_state,
+        state_delta,
+        mut report,
+        snapshot_tree,
+    } = scan;
+    let did_change = changed.is_some();
+    if let Some((view, rev)) = changed {
+        report.op = Some(record(
+            repo,
+            idx,
+            signer.resolve()?,
+            op_type::SNAPSHOT,
+            &view,
+            std::slice::from_ref(&rev),
+            None,
+        )?);
+    }
+    if did_change || save_state {
+        state.save_with_delta(repo, state_delta.as_ref())?;
+    }
+    Ok((report, state, snapshot_tree))
+}
+
+/// Steps 1 to 6 of [`snapshot_with`] without recording an Operation or
+/// saving WC_State, for callers that record another Operation type with
+/// the new Revision (a run closed Operation, Requirement 13.10).
+pub fn scan_revision(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_rules(repo, idx, include, &[], GitWcRules::default(), None)
+}
+
+/// [`scan_revision`] with caller-supplied [`GitWcRules`], preserved conflicts,
+/// and optional cached [`WcState`].
+pub fn scan_revision_with_rules(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    preserve_conflicts: &[Vec<u8>],
+    git_rules: GitWcRules,
+    cached_wc_state: Option<WcState>,
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_rules_options(
+        repo,
+        idx,
+        include,
+        preserve_conflicts,
+        git_rules,
+        cached_wc_state,
+        true,
+    )
+}
+
+fn scan_revision_with_rules_options(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    preserve_conflicts: &[Vec<u8>],
+    git_rules: GitWcRules,
+    cached_wc_state: Option<WcState>,
+    check_portability: bool,
+) -> Result<RevisionScan, CliError> {
+    let batch = repo.store().batch();
+    let scan = scan_revision_with_store_and_rules_inner(
+        repo,
+        idx,
+        include,
+        preserve_conflicts,
+        &batch,
+        None,
+        git_rules,
+        cached_wc_state,
+        check_portability,
+    )?;
+    batch.finish()?;
+    Ok(scan)
+}
+
+/// [`scan_revision`] over a caller-supplied object store. Objects written
+/// while scanning remain the caller's responsibility; no batch is finished
+/// here.
+pub fn scan_revision_with_store(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+    git_rules: GitWcRules,
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_at(repo, idx, include, scan_store, None, git_rules)
+}
+
+/// [`scan_revision`] over a caller-supplied object store with an optional
+/// explicit revision timestamp. Objects written while scanning remain the
+/// caller's responsibility; no batch is finished here.
+pub fn scan_revision_with_store_at(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+    change_time: Option<u64>,
+    git_rules: GitWcRules,
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_and_rules(
+        repo,
+        idx,
+        include,
+        &[],
+        scan_store,
+        change_time,
+        git_rules,
+        None,
+    )
+}
+
+/// Full working-copy scan over a caller-supplied object store and [`GitWcRules`].
+#[allow(clippy::too_many_arguments)]
+pub fn scan_revision_with_store_and_rules(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    preserve_conflicts: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+    change_time: Option<u64>,
+    git_rules: GitWcRules,
+    cached_wc_state: Option<WcState>,
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_and_rules_inner(
+        repo,
+        idx,
+        include,
+        preserve_conflicts,
+        scan_store,
+        change_time,
+        git_rules,
+        cached_wc_state,
+        true,
+    )
 }
 
 #[cfg(any(test, debug_assertions))]

@@ -48,7 +48,7 @@ pub enum LogFormat {
     Html,
 }
 
-pub(super) fn resolve_render_options(
+pub(in crate::commands) fn resolve_render_options(
     graph_style: GraphStyleArg,
     use_color: bool,
     is_terminal: bool,
@@ -69,7 +69,7 @@ pub(super) fn resolve_render_options(
     RenderOptions { style, use_color }
 }
 
-pub(super) fn empty_format_output(format: LogFormat) -> String {
+pub(in crate::commands) fn empty_format_output(format: LogFormat) -> String {
     match format {
         LogFormat::Text => String::new(),
         LogFormat::Dot => log_export::render_dot(&[]),
@@ -78,7 +78,11 @@ pub(super) fn empty_format_output(format: LogFormat) -> String {
     }
 }
 
-pub(super) fn classify_node(is_working_copy: bool, has_conflict: bool, is_agent: bool) -> NodeKind {
+pub(in crate::commands) fn classify_node(
+    is_working_copy: bool,
+    has_conflict: bool,
+    is_agent: bool,
+) -> NodeKind {
     if is_working_copy {
         NodeKind::WorkingCopy
     } else if has_conflict {
@@ -90,7 +94,7 @@ pub(super) fn classify_node(is_working_copy: bool, has_conflict: bool, is_agent:
     }
 }
 
-pub(super) fn collect_conflicts(
+pub(in crate::commands) fn collect_conflicts(
     tree_cache: &mut TreeCache<'_>,
     ordered: &[ObjectId],
     changes: &HashMap<ObjectId, Change>,
@@ -106,7 +110,7 @@ pub(super) fn collect_conflicts(
     conflict_by_rev
 }
 
-pub(super) struct ExportInput<'a> {
+pub(in crate::commands) struct ExportInput<'a> {
     pub format: LogFormat,
     pub ordered: &'a [ObjectId],
     pub displayed_set: &'a HashSet<&'a ObjectId>,
@@ -120,7 +124,7 @@ pub(super) struct ExportInput<'a> {
     pub idx: &'a OpIndex,
 }
 
-pub(super) fn render_export_format(input: &ExportInput<'_>) -> String {
+pub(in crate::commands) fn render_export_format(input: &ExportInput<'_>) -> String {
     let mut export_nodes = Vec::with_capacity(input.ordered.len());
     for id in input.ordered {
         let Some(change) = input.changes.get(id) else {
@@ -405,6 +409,51 @@ impl<S: ObjectStore> ObjectStore for CachedReadStore<'_, S> {
         }
         self.inner.contains(id)
     }
+}
+
+/// Computes read-only unified diff lines for `change` compared against its
+/// first parent (or an empty tree for root revisions), optionally filtered by
+/// `path_filters`.
+pub(super) fn revision_patch_lines(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    change: &Change,
+    changes: &mut HashMap<ObjectId, Change>,
+    path_filters: &[Vec<u8>],
+    style: Style,
+) -> Result<Vec<String>, CliError> {
+    let parent_tree = if let Some(parent_id) = change.parents.first() {
+        let tree = if let Some(parent) = changes.get(parent_id) {
+            parent.tree.clone()
+        } else {
+            let bytes = store.get(parent_id)?;
+            let parent = Change::decode(&bytes).map_err(KernelError::from)?;
+            let tree = parent.tree.clone();
+            changes.insert(parent_id.clone(), parent);
+            tree
+        };
+        if tree == change.tree {
+            return Ok(Vec::new());
+        }
+        Some(tree)
+    } else {
+        None
+    };
+
+    let diffs = super::super::diff::compute_tree_diffs(
+        store,
+        parent_tree.as_ref(),
+        &change.tree,
+        path_filters,
+        repo.config().case_insensitive,
+        super::super::diff::DiffOptions::default(),
+    )?;
+    if diffs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rendered = String::new();
+    super::super::diff::render_patches_styled(&mut rendered, &diffs, style);
+    Ok(rendered.lines().map(str::to_owned).collect())
 }
 
 #[cfg(test)]

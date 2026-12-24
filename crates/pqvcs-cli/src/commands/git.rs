@@ -22,6 +22,9 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::tree::{flatten, EmptyDirs};
 use crate::CliError;
 
+mod clone_pull;
+use clone_pull::validate_git_arg;
+pub use clone_pull::{CloneArgs, PullArgs};
 use format::{format_fetch_summary, format_push_dry_run, format_push_summary, format_sync_summary};
 
 /// Commands for the colocated Git bridge.
@@ -31,8 +34,12 @@ pub enum GitCommand {
     Colocate(ColocateArgs),
     /// Import from and export to colocated Git.
     Sync(SyncArgs),
+    /// Clone a Git repository and initialize Ordinality colocation in one step.
+    Clone(CloneArgs),
     /// Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality.
     Fetch(FetchArgs),
+    /// Fetch from a Git remote and fast-forward or rebase the active branch onto its upstream.
+    Pull(PullArgs),
     /// Export local changes, push to a Git remote, and sync updated remote-tracking refs.
     Push(PushArgs),
     /// Delegate Git LFS operations and keep Ordinality synchronized.
@@ -178,7 +185,9 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         GitCommand::Colocate(args) => colocate(args, ctx),
         GitCommand::Sync(args) => sync(args, ctx),
+        GitCommand::Clone(args) => clone_pull::clone_repo(args, ctx),
         GitCommand::Fetch(args) => fetch(args, ctx),
+        GitCommand::Pull(args) => clone_pull::pull(args, ctx),
         GitCommand::Push(args) => push(args, ctx),
         GitCommand::Lfs(args) => git_lfs(args, ctx),
         GitCommand::Submodule(args) => git_submodule(args, ctx),
@@ -188,7 +197,7 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Opens the repository with its writing lock and locates the key store.
 fn open_write(ctx: &RunContext) -> Result<(Repo, OpIndex, KeyStore), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
     Ok((repo, idx, key_store))
@@ -199,7 +208,7 @@ fn open_write(ctx: &RunContext) -> Result<(Repo, OpIndex, KeyStore), CliError> {
 /// Reads under the shared lock, like `ord log`, and warns on stderr if `.git`
 /// has moved ahead of the last sync without mutating the repository.
 fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let mapping = crate::git::mapping::load_read_only(&repo, &idx)?;
     pqvcs_cli_git::git::import::warn_if_git_stale_with_mapping(&repo, &idx, &mapping);
@@ -276,13 +285,6 @@ fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
     super::save::write_stdout(&output)
 }
 
-fn validate_git_arg(value: &str, label: &'static str) -> Result<(), CliError> {
-    if value.is_empty() || value.starts_with('-') {
-        return Err(KernelError::InvalidParams(label).into());
-    }
-    Ok(())
-}
-
 fn find_checked_git(repo: &Repo, command: &str) -> Result<Git, CliError> {
     if repo.lock_mode() == LockMode::Read {
         return match crate::git::config::find_and_read_read_only(repo)? {
@@ -345,7 +347,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
         git.run_interactive(&git_args)?;
     }
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let mut post_bridge = super::BridgeContext::default();
@@ -404,7 +406,7 @@ fn resolve_push_plan(repo: &Repo, idx: &OpIndex, args: &PushArgs) -> Result<Push
 }
 
 fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
@@ -542,7 +544,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         git.run_interactive(&git_args)?;
     }
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let mut post_bridge = super::BridgeContext::default();
@@ -601,7 +603,7 @@ fn run_delegated_git_subcommand(
     } else {
         LockMode::Read
     };
-    let repo = Repo::open(ctx.repo_dir(), lock_mode)?;
+    let repo = ctx.open_repo(lock_mode)?;
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }

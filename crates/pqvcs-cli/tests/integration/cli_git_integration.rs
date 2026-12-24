@@ -1,6 +1,7 @@
 //! Git bridge, resolution, and proof integration tests for `pqvcs-cli`.
 
 mod cli_branch_switch;
+mod cli_daily_vcs;
 mod cli_git_colocate;
 mod cli_git_export;
 mod cli_git_import;
@@ -20,6 +21,7 @@ mod cli_resolve_parity;
 mod cli_resolve_symlink;
 mod cli_submodule;
 mod cli_tag;
+mod cli_workspace;
 #[allow(dead_code)]
 mod common;
 mod git_commands;
