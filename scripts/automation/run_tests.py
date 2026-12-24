@@ -36,6 +36,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/hooks/entire.json": ("test_agent_navigation_hygiene",),
     ".agents/hooks.json": ("test_agent_navigation_hygiene",),
     ".claude/settings.json": ("test_agent_navigation_hygiene",),
+    ".factory/settings.json": ("test_agent_navigation_hygiene",),
+    ".cursor/hooks.json": ("test_agent_navigation_hygiene",),
     ".ignore": ("test_agent_navigation_hygiene",),
     ".github/workflows/gitleaks.yml": (
         "test_required_checks",
@@ -46,15 +48,23 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/workflows/ruleset-drift.yml": ("test_required_checks",),
-    ".github/workflows/repro.yml": ("test_workflow_concurrency",),
-    ".github/workflows/bencher.yml": ("test_workflow_concurrency",),
+    ".github/workflows/repro.yml": (
+        "test_workflow_cache_keys",
+        "test_workflow_concurrency",
+    ),
+    ".github/workflows/bencher.yml": (
+        "test_workflow_cache_keys",
+        "test_workflow_concurrency",
+    ),
+    ".github/workflows/nightly.yml": ("test_workflow_cache_keys",),
     "scripts/automation/ruleset_sync.py": ("test_required_checks",),
-    ".github/workflows/codeql.yml": ("test_ci_scope",),
+    ".github/workflows/codeql.yml": ("test_ci_scope", "test_workflow_cache_keys"),
     ".github/codeql/codeql-config.yml": ("test_ci_scope",),
     ".github/workflows/check.yml": (
         "test_ci_scope",
         "test_required_checks",
         "test_windows_secondary_sharding",
+        "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
     "scripts/ci-scope.sh": (
@@ -88,7 +98,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/prune-target-cache.py": ("test_check_ps1", "test_prune_target_cache"),
     "scripts/prune-gha-target-caches.py": ("test_prune_gha_target_caches",),
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
-    "actions/setup-rust-toolchain/action.yml": ("test_ci_scope",),
+    "actions/setup-rust-toolchain/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),
+    "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),
+    "actions/sign/action.yml": ("test_workflow_cache_keys",),
+    "actions/verify-proof/action.yml": ("test_workflow_cache_keys",),
     "Cargo.toml": (
         "test_ci_scope",
         "test_stitch_snapshot",
