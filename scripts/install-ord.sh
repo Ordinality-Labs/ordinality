@@ -3,7 +3,7 @@
 #
 # Usage: scripts/install-ord.sh [--bin PATH] [--prefix DIR] [--alias-only] [--upgrade]
 #
-# The default builds target/release/ord and installs it as both <prefix>/ord
+# The default builds target/release-dist/ord and installs it as both <prefix>/ord
 # and <prefix>/ordinality. `ordinality` is the explicit, collision-free way to
 # invoke Ordinality's CLI. If another ord already wins PATH resolution, the
 # default mode refuses before writing anything; --alias-only installs only
@@ -85,9 +85,16 @@ resolve_file() {
 if [ -z "$source_bin" ]; then
     (
         cd "$root"
-        CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" cargo build --release --locked -p pqvcs-cli --target-dir "$root/target"
+        if [ "$(uname -s)" = "Linux" ] && [ -z "${CARGO_ENCODED_RUSTFLAGS:-}" ] && command -v cc >/dev/null 2>&1; then
+            relr_probe="$(mktemp "${TMPDIR:-/tmp}/ord-relr-probe.XXXXXX")"
+            if printf 'int main(void) { return 0; }\n' | cc -x c - -Wl,-z,pack-relative-relocs -o "$relr_probe" >/dev/null 2>&1 && "$relr_probe" >/dev/null 2>&1; then
+                export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-arg=-Wl,-z,pack-relative-relocs"
+            fi
+            rm -f "$relr_probe"
+        fi
+        CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" cargo build --profile release-dist --locked -p pqvcs-cli --target-dir "$root/target"
     )
-    source_bin="$root/target/release/ord"
+    source_bin="$root/target/release-dist/ord"
     if [ ! -x "$source_bin" ] && [ -x "$source_bin.exe" ]; then
         source_bin="$source_bin.exe"
     fi

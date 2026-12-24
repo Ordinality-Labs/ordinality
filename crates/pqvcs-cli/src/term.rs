@@ -87,7 +87,9 @@ impl Presentation {
         time: Option<TimeChoice>,
         is_json: bool,
     ) -> Self {
-        Self::resolve_with_tty(color, no_pager, time, is_json, io::stdout().is_terminal())
+        Self::resolve_with_tty_probe(color, no_pager, time, is_json, || {
+            io::stdout().is_terminal()
+        })
     }
 
     /// Resolves presentation settings with an explicit `stdout_is_tty` flag for testing.
@@ -98,15 +100,39 @@ impl Presentation {
         is_json: bool,
         stdout_is_tty: bool,
     ) -> Self {
+        Self::resolve_with_tty_probe(color, no_pager, time, is_json, || stdout_is_tty)
+    }
+
+    /// Resolves presentation settings while calling `probe_tty` at most once
+    /// and only when `--json`, explicit flags, and environment variables do not
+    /// already determine every setting.
+    fn resolve_with_tty_probe(
+        color: ColorChoice,
+        no_pager: bool,
+        time: Option<TimeChoice>,
+        is_json: bool,
+        probe_tty: impl FnOnce() -> bool,
+    ) -> Self {
         if is_json {
             return Self::plain();
         }
-        let color_enabled = resolve_color(color, stdout_is_tty);
-        let pager_enabled = stdout_is_tty && !no_pager;
+        let mut probe = Some(probe_tty);
+        let mut cached_tty: Option<bool> = None;
+        let mut stdout_is_tty = || -> bool {
+            if let Some(tty) = cached_tty {
+                return tty;
+            }
+            let tty = probe.take().is_some_and(|f| f());
+            cached_tty = Some(tty);
+            tty
+        };
+
+        let color_enabled = resolve_color(color, &mut stdout_is_tty);
+        let pager_enabled = !no_pager && stdout_is_tty();
         let time_format = match time {
             Some(TimeChoice::Relative) => TimeFormat::Relative,
             Some(TimeChoice::Utc) => TimeFormat::Utc,
-            None if stdout_is_tty => TimeFormat::Relative,
+            None if stdout_is_tty() => TimeFormat::Relative,
             None => TimeFormat::Utc,
         };
         Self {
@@ -127,7 +153,7 @@ impl Presentation {
 /// Resolves color enablement for non-JSON commands using standard precedence:
 /// explicit `--color`, then non-empty `NO_COLOR` or `TERM=dumb`, then non-empty
 /// `CLICOLOR_FORCE`, and finally `stdout_is_tty`.
-fn resolve_color(choice: ColorChoice, stdout_is_tty: bool) -> bool {
+fn resolve_color(choice: ColorChoice, stdout_is_tty: &mut impl FnMut() -> bool) -> bool {
     match choice {
         ColorChoice::Always => return true,
         ColorChoice::Never => return false,
@@ -142,7 +168,7 @@ fn resolve_color(choice: ColorChoice, stdout_is_tty: bool) -> bool {
     if crate::env::var_os("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty()) {
         return true;
     }
-    stdout_is_tty
+    stdout_is_tty()
 }
 
 /// Zero-dependency semantic ANSI SGR styler.
@@ -761,5 +787,60 @@ mod tests {
 
         // Unavailable pager returns Ok(false) so caller falls back cleanly.
         assert!(!try_run_pager("/nonexistent-ord-pager-binary-for-test", &[], "hello\n").unwrap());
+    }
+
+    #[test]
+    fn resolve_skips_tty_probe_when_json_or_settings_are_fixed() {
+        use std::cell::Cell;
+
+        let mut env = EnvGuard::new();
+        env.remove("NO_COLOR");
+        env.remove("TERM");
+        env.remove("CLICOLOR_FORCE");
+
+        let probe = |color, no_pager, time, is_json, tty_val| {
+            let calls = Cell::new(0usize);
+            let pres = Presentation::resolve_with_tty_probe(color, no_pager, time, is_json, || {
+                calls.set(calls.get() + 1);
+                tty_val
+            });
+            (pres, calls.get())
+        };
+
+        // JSON mode never probes TTY, even when flags would otherwise ask for it.
+        let (pres, calls) = probe(ColorChoice::Auto, false, None, true, true);
+        assert_eq!(pres, Presentation::plain());
+        assert_eq!(calls, 0);
+
+        // Explicit flags fixing color, pager, and time never probe TTY.
+        let (pres, calls) = probe(ColorChoice::Never, true, Some(TimeChoice::Utc), false, true);
+        assert_eq!(pres, Presentation::plain());
+        assert_eq!(calls, 0);
+
+        let (pres, calls) = probe(
+            ColorChoice::Always,
+            true,
+            Some(TimeChoice::Relative),
+            false,
+            false,
+        );
+        assert!(pres.color);
+        assert!(!pres.pager);
+        assert_eq!(pres.time, TimeFormat::Relative);
+        assert_eq!(calls, 0);
+
+        // NO_COLOR with --no-pager and explicit --time also skips TTY probe.
+        env.set("NO_COLOR", "1");
+        let (pres, calls) = probe(ColorChoice::Auto, true, Some(TimeChoice::Utc), false, true);
+        assert_eq!(pres, Presentation::plain());
+        assert_eq!(calls, 0);
+
+        // When TTY is needed by multiple settings, probe runs at most once.
+        env.remove("NO_COLOR");
+        let (pres, calls) = probe(ColorChoice::Auto, false, None, false, true);
+        assert!(pres.color);
+        assert!(pres.pager);
+        assert_eq!(pres.time, TimeFormat::Relative);
+        assert_eq!(calls, 1);
     }
 }

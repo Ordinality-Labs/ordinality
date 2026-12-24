@@ -843,12 +843,12 @@ fn store_file_pipelined_matches_serial_and_single_chunk_manifests() {
 
     // Build reference manifest via the direct serial path.
     let serial_store = MemoryStore::new(HashAlgorithm::Sha384);
-    let cdc = FastCDC::with_level(
+    let cdc = v2020::FastCDC::with_level(
         &data,
         params.min as usize,
         params.avg as usize,
         params.max as usize,
-        params.level().unwrap(),
+        v2020::Normalization::Level1,
     );
     let serial_chunks = store_chunks_serial(
         &serial_store,
@@ -1357,4 +1357,32 @@ fn store_file_reader_and_read_file_to_writer_batch_error_paths() {
         read_file_to_writer(&fs_store, &fs_id, &mut out),
         Err(KernelError::Integrity(ref bad)) if *bad == corrupt_low
     ));
+}
+
+#[test]
+fn integer_mask_selection_matches_fastcdc_across_all_average_sizes() {
+    use fastcdc::v2020::Normalization;
+
+    let levels = [
+        (0u8, Normalization::Level0),
+        (1u8, Normalization::Level1),
+        (2u8, Normalization::Level2),
+        (3u8, Normalization::Level3),
+    ];
+
+    for avg in v2020::AVERAGE_MIN..=v2020::AVERAGE_MAX {
+        let expected_bits = (avg as f64).log2().round() as u32;
+        assert_eq!(
+            rounded_log2(avg).unwrap(),
+            expected_bits,
+            "rounded_log2 mismatch at avg={avg}"
+        );
+        for (norm_u8, norm_enum) in levels {
+            assert_eq!(
+                select_masks(avg, norm_u8).unwrap(),
+                v2020::select_masks(avg, norm_enum),
+                "select_masks mismatch at avg={avg}, level={norm_u8}"
+            );
+        }
+    }
 }

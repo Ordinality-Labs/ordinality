@@ -67,9 +67,10 @@ pqvcs-hosted-store = { path = "crates/pqvcs-hosted-store", default-features = fa
 # default panic = "unwind" because pqvcs-hosted-net and integration tests rely
 # on std::panic::catch_unwind. Use `--profile release-debug` for local
 # profiling or symbolized crash analysis (inherits fast relinking from
-# `release`), and use `--profile release-dist` for packaging builds (such as
-# Dockerfile) that want thin LTO and a single codegen unit for maximum binary
-# compaction.
+# `release`), and use `--profile release-dist` for standalone CLI distribution
+# builds (`ord`, `pqvcs-sign`, Dockerfile, and install scripts) that never call
+# `std::panic::catch_unwind` and want thin LTO, a single codegen unit, and
+# `panic = "abort"` for maximum binary compaction.
 [profile.release]
 strip = "symbols"
 
@@ -82,6 +83,7 @@ strip = "none"
 inherits = "release"
 lto = "thin"
 codegen-units = 1
+panic = "abort"
 
 # Workspace dev builds keep debug assertions and overflow checks active while
 # keeping pqvcs-cli and pqvcs-build-firewall at opt-level = 0 for fast dev and

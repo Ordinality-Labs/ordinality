@@ -11,7 +11,7 @@
 use std::fmt;
 use std::io::{self, Read as _};
 
-use fastcdc::v2020::{self, FastCDC, Normalization, StreamCDC};
+use fastcdc::v2020;
 
 use crate::encoding::{Canonical, DomainTag};
 use crate::error::KernelError;
@@ -102,19 +102,218 @@ impl ChunkerParams {
                 "chunker sizes must satisfy min <= avg <= max",
             ));
         }
-        self.level().map(|_| ())
+        if self.normalization > 3 {
+            return Err(KernelError::InvalidParams(
+                "chunker normalization level must be 0 to 3",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Computes `(value as f64).log2().round() as u32` with pure integer arithmetic
+/// for any valid FastCDC average size in `v2020::AVERAGE_MIN..=v2020::AVERAGE_MAX`.
+///
+/// For `k = floor(log2(value))`, `log2(value) >= k + 0.5` iff
+/// `value >= 2^(k + 0.5)` iff `value^2 >= 2^(2k + 1)`. Because `value <= 2^22`,
+/// both `value^2` and `1u64 << (2k + 1)` fit within `u64`, and because
+/// `sqrt(2)` is irrational there are no half-way ties.
+fn rounded_log2(value: usize) -> Result<u32, KernelError> {
+    let v = u64::try_from(value)
+        .map_err(|_| KernelError::InvalidParams("chunker avg outside u64 range"))?;
+    let k = v
+        .checked_ilog2()
+        .ok_or(KernelError::InvalidParams("chunker avg must be positive"))?;
+    let v_sq = v
+        .checked_mul(v)
+        .ok_or(KernelError::InvalidParams("chunker avg square overflow"))?;
+    let shift = k
+        .checked_mul(2)
+        .and_then(|two_k| two_k.checked_add(1))
+        .ok_or(KernelError::InvalidParams(
+            "chunker avg log2 shift overflow",
+        ))?;
+    let half_pow_sq = 1_u64
+        .checked_shl(shift)
+        .ok_or(KernelError::InvalidParams("chunker avg threshold overflow"))?;
+    if v_sq >= half_pow_sq {
+        k.checked_add(1)
+            .ok_or(KernelError::InvalidParams("chunker avg log2 overflow"))
+    } else {
+        Ok(k)
+    }
+}
+
+/// Selects the strict (`mask_s`) and relaxed (`mask_l`) masks from
+/// [`v2020::MASKS`] without calling `f64::log2` (avoiding `libm.so.6`).
+fn select_masks(avg_size: usize, normalization: u8) -> Result<(u64, u64), KernelError> {
+    if normalization > 3 {
+        return Err(KernelError::InvalidParams(
+            "chunker normalization level must be 0 to 3",
+        ));
+    }
+    let bits = rounded_log2(avg_size)?;
+    let norm = u32::from(normalization);
+    let strict_idx = bits
+        .checked_add(norm)
+        .and_then(|i| usize::try_from(i).ok())
+        .ok_or(KernelError::InvalidParams(
+            "chunker strict mask index overflow",
+        ))?;
+    let loose_idx = bits
+        .checked_sub(norm)
+        .and_then(|i| usize::try_from(i).ok())
+        .ok_or(KernelError::InvalidParams(
+            "chunker loose mask index underflow",
+        ))?;
+    let mask_s = *v2020::MASKS
+        .get(strict_idx)
+        .ok_or(KernelError::InvalidParams(
+            "chunker strict mask out of range",
+        ))?;
+    let mask_l = *v2020::MASKS
+        .get(loose_idx)
+        .ok_or(KernelError::InvalidParams(
+            "chunker loose mask out of range",
+        ))?;
+    Ok((mask_s, mask_l))
+}
+
+/// Precomputed integer FastCDC v2020 cut configuration.
+#[derive(Clone, Copy)]
+struct CdcConfig {
+    min_size: usize,
+    avg_size: usize,
+    max_size: usize,
+    mask_s: u64,
+    mask_l: u64,
+    mask_s_ls: u64,
+    mask_l_ls: u64,
+}
+
+impl CdcConfig {
+    fn from_params(params: &ChunkerParams) -> Result<Self, KernelError> {
+        let size =
+            |v: u32| usize::try_from(v).map_err(|_| KernelError::InvalidParams("chunker size"));
+        let min_size = size(params.min)?;
+        let avg_size = size(params.avg)?;
+        let max_size = size(params.max)?;
+        let (mask_s, mask_l) = select_masks(avg_size, params.normalization)?;
+        Ok(Self {
+            min_size,
+            avg_size,
+            max_size,
+            mask_s,
+            mask_l,
+            mask_s_ls: mask_s.wrapping_shl(1),
+            mask_l_ls: mask_l.wrapping_shl(1),
+        })
     }
 
-    fn level(&self) -> Result<Normalization, KernelError> {
-        match self.normalization {
-            0 => Ok(Normalization::Level0),
-            1 => Ok(Normalization::Level1),
-            2 => Ok(Normalization::Level2),
-            3 => Ok(Normalization::Level3),
-            _ => Err(KernelError::InvalidParams(
-                "chunker normalization level must be 0 to 3",
-            )),
+    fn cut(&self, source: &[u8]) -> usize {
+        let (_hash, length) = v2020::cut(
+            source,
+            self.min_size,
+            self.avg_size,
+            self.max_size,
+            self.mask_s,
+            self.mask_l,
+            self.mask_s_ls,
+            self.mask_l_ls,
+        );
+        length
+    }
+}
+
+/// In-memory FastCDC v2020 iterator driven directly by [`v2020::cut`].
+struct SliceCdc<'a> {
+    source: &'a [u8],
+    processed: usize,
+    config: CdcConfig,
+}
+
+impl<'a> SliceCdc<'a> {
+    fn new(source: &'a [u8], config: CdcConfig) -> Self {
+        Self {
+            source,
+            processed: 0,
+            config,
         }
+    }
+}
+
+impl Iterator for SliceCdc<'_> {
+    type Item = (usize, usize);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let remaining = self.source.get(self.processed..)?;
+        if remaining.is_empty() {
+            return None;
+        }
+        let length = self.config.cut(remaining);
+        if length == 0 {
+            return None;
+        }
+        let offset = self.processed;
+        self.processed = self.processed.saturating_add(length);
+        Some((offset, length))
+    }
+}
+
+/// Streaming FastCDC v2020 chunker driven directly by [`v2020::cut`].
+struct ReaderCdc<R: io::Read> {
+    buffer: Vec<u8>,
+    length: usize,
+    source: R,
+    eof: bool,
+    config: CdcConfig,
+}
+
+impl<R: io::Read> ReaderCdc<R> {
+    fn new(source: R, config: CdcConfig) -> Self {
+        Self {
+            buffer: vec![0_u8; config.max_size],
+            length: 0,
+            source,
+            eof: false,
+            config,
+        }
+    }
+
+    fn fill_buffer(&mut self) -> io::Result<()> {
+        while !self.eof && self.length < self.buffer.len() {
+            let Some(dst) = self.buffer.get_mut(self.length..) else {
+                break;
+            };
+            match self.source.read(dst) {
+                Ok(0) => self.eof = true,
+                Ok(n) => self.length = self.length.saturating_add(n),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    fn next_chunk(&mut self) -> io::Result<Option<Vec<u8>>> {
+        self.fill_buffer()?;
+        if self.length == 0 {
+            return Ok(None);
+        }
+        let window = self.buffer.get(..self.length).unwrap_or_default();
+        let count = self.config.cut(window);
+        if count == 0 {
+            return Ok(None);
+        }
+        let chunk_slice = self
+            .buffer
+            .get(..count)
+            .ok_or_else(|| io::Error::other("fastcdc cut exceeded buffered length"))?;
+        let mut data = Vec::with_capacity(count);
+        data.extend_from_slice(chunk_slice);
+        self.buffer.copy_within(count..self.length, 0);
+        self.length = self.length.saturating_sub(count);
+        Ok(Some(data))
     }
 }
 
@@ -216,29 +415,22 @@ pub fn store_file(
     params: &ChunkerParams,
 ) -> Result<ObjectId, KernelError> {
     params.validate()?;
-    let level = params.level()?;
     let total_length = u64::try_from(data.len())
         .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))?;
     if total_length < CHUNK_THRESHOLD {
         return put_with(store, alg, &encode_content(Blob::TAG, data)?);
     }
     // validate() checked every size fits the crate's usize limits.
-    let size = |v: u32| usize::try_from(v).map_err(|_| KernelError::InvalidParams("chunker size"));
-    let mut cdc = FastCDC::with_level(
-        data,
-        size(params.min)?,
-        size(params.avg)?,
-        size(params.max)?,
-        level,
-    );
-    let chunks = if let Some(first) = cdc.next() {
-        let first_slice = slice_chunk(data, first.offset, first.length)?;
-        if first.offset == 0 && first.length == data.len() {
+    let config = CdcConfig::from_params(params)?;
+    let mut cdc = SliceCdc::new(data, config);
+    let chunks = if let Some((offset, length)) = cdc.next() {
+        let first_slice = slice_chunk(data, offset, length)?;
+        if offset == 0 && length == data.len() {
             let id = put_with(store, alg, &encode_chunk(first_slice.0)?)?;
             vec![(id, first_slice.1)]
         } else {
             let iter = std::iter::once(Ok(first_slice))
-                .chain(cdc.map(|c| slice_chunk(data, c.offset, c.length)));
+                .chain(cdc.map(|(off, len)| slice_chunk(data, off, len)));
             let available = available_parallel_workers();
             if available <= 1 {
                 store_chunks_serial(store, alg, iter)?
@@ -291,27 +483,12 @@ fn read_up_to<R: io::Read>(reader: &mut R, limit: usize) -> io::Result<Vec<u8>> 
     Ok(out)
 }
 
-/// Retries `io::Read::read` when the underlying reader returns `Interrupted`,
-/// since `fastcdc::v2020::StreamCDC` surfaces `EINTR` as an I/O error.
-struct RetryInterrupted<R>(R);
-
-impl<R: io::Read> io::Read for RetryInterrupted<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        loop {
-            match self.0.read(buf) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                other => return other,
-            }
-        }
-    }
-}
-
 /// Streams a file from `reader` into `store` and returns its Object_ID and
 /// total byte length.
 ///
 /// Buffers at most [`CHUNK_THRESHOLD`] (1 MiB) bytes to decide between storing
 /// one [`Blob`] (for files strictly under [`CHUNK_THRESHOLD`]) and streaming
-/// [`Chunk`] objects through [`StreamCDC`] followed by a [`FileManifest`].
+/// [`Chunk`] objects through FastCDC followed by a [`FileManifest`].
 /// Produces bit-identical chunk boundaries, manifests, and Object_IDs as
 /// [`store_file`].
 pub fn store_file_reader<R: io::Read>(
@@ -321,7 +498,6 @@ pub fn store_file_reader<R: io::Read>(
     params: &ChunkerParams,
 ) -> Result<(ObjectId, u64), KernelError> {
     params.validate()?;
-    let level = params.level()?;
     let threshold = usize::try_from(CHUNK_THRESHOLD)
         .map_err(|_| KernelError::InvalidParams("chunk threshold does not fit in usize"))?;
     let prefix = read_up_to(&mut reader, threshold)?;
@@ -331,22 +507,15 @@ pub fn store_file_reader<R: io::Read>(
         let id = put_with(store, alg, &encode_content(Blob::TAG, &prefix)?)?;
         return Ok((id, total_length));
     }
-    let size = |v: u32| usize::try_from(v).map_err(|_| KernelError::InvalidParams("chunker size"));
-    let chained = io::Cursor::new(prefix).chain(RetryInterrupted(reader));
-    let cdc = StreamCDC::with_level(
-        chained,
-        size(params.min)?,
-        size(params.avg)?,
-        size(params.max)?,
-        level,
-    );
+    let config = CdcConfig::from_params(params)?;
+    let chained = io::Cursor::new(prefix).chain(reader);
+    let mut cdc = ReaderCdc::new(chained, config);
     let mut chunks = Vec::new();
     let mut total_length: u64 = 0;
     let mut window: Vec<(Vec<u8>, u64)> = Vec::with_capacity(MAX_BATCH_CHUNKS);
     let mut window_bytes: u64 = 0;
-    for chunk_res in cdc {
-        let c = chunk_res.map_err(|e| KernelError::Io(io::Error::from(e)))?;
-        let len = u64::try_from(c.length)
+    while let Some(chunk_data) = cdc.next_chunk()? {
+        let len = u64::try_from(chunk_data.len())
             .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
         total_length = total_length
             .checked_add(len)
@@ -360,7 +529,7 @@ pub fn store_file_reader<R: io::Read>(
             flush_chunk_window(store, alg, &mut window, &mut chunks)?;
             window_bytes = 0;
         }
-        window.push((c.data, len));
+        window.push((chunk_data, len));
         window_bytes = window_bytes.saturating_add(len);
         if window.len() >= MAX_BATCH_CHUNKS {
             flush_chunk_window(store, alg, &mut window, &mut chunks)?;

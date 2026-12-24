@@ -4,7 +4,7 @@
   Installs Ordinality's ord without overwriting or shadowing an unrelated ord.
 
 .DESCRIPTION
-  The default builds target/release/ord(.exe) and installs it as both
+  The default builds target/release-dist/ord(.exe) and installs it as both
   <prefix>/ord(.exe) and <prefix>/ordinality(.exe). `ordinality` is the
   explicit, collision-free way to invoke Ordinality's CLI. If another ord
   already wins PATH resolution, the default mode refuses before writing
@@ -183,7 +183,7 @@ if ([string]::IsNullOrWhiteSpace($sourceBin)) {
             $env:CARGO_BUILD_JOBS = '3'
         }
         $targetDir = Join-Path $repoRoot 'target'
-        & cargo build --release --locked -p pqvcs-cli --target-dir $targetDir
+        & cargo build --profile release-dist --locked -p pqvcs-cli --target-dir $targetDir
         if ($LASTEXITCODE -ne 0) {
             Exit-InstallFailure "cargo build failed with exit code $LASTEXITCODE"
         }
@@ -196,7 +196,7 @@ if ([string]::IsNullOrWhiteSpace($sourceBin)) {
         }
     }
 
-    $releaseDir = Join-Path (Join-Path $repoRoot 'target') 'release'
+    $releaseDir = Join-Path (Join-Path $repoRoot 'target') 'release-dist'
     $candidateExe = Join-Path $releaseDir 'ord.exe'
     $candidatePlain = Join-Path $releaseDir 'ord'
     if (Test-Path -LiteralPath $candidateExe -PathType Leaf) {
