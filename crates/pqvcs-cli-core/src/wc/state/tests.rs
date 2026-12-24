@@ -379,7 +379,7 @@ fn fingerprints_round_trip_and_reject_malformed_trailers() {
             state: PathState::Normal(entry(EntryKind::File, 1)),
             size: 42,
             mtime_ns: 1_000_000_000,
-            fingerprint: Some(WcFingerprint {
+            fingerprint: Some(WcFingerprint::Unix {
                 dev: 7,
                 ino: 99,
                 ctime_ns: 2_000_000_000,
@@ -523,7 +523,7 @@ fn populated_state(count: usize, written_ms: u64) -> WcState {
                 state: PathState::Normal(entry(EntryKind::File, (i % 250) as u8)),
                 size: 100 + i as u64,
                 mtime_ns: 1_000_000_000,
-                fingerprint: Some(WcFingerprint {
+                fingerprint: Some(WcFingerprint::Unix {
                     dev: 1,
                     ino: i as u64 + 10,
                     ctime_ns: 1_000_000_000,
@@ -558,21 +558,38 @@ fn journal_appends_deltas_and_timestamp_only_without_flushing_dir_on_existing_jo
         },
         size: 55,
         mtime_ns: 2_000_000_000,
-        fingerprint: Some(WcFingerprint {
+        fingerprint: Some(WcFingerprint::Unix {
             dev: 3,
             ino: 44,
             ctime_ns: 2_000_000_000,
             mode: 0o100444,
         }),
     };
+    let win_rec = WcRecord {
+        state: PathState::Normal(entry(EntryKind::File, 79)),
+        size: 66,
+        mtime_ns: 2_500_000_000,
+        fingerprint: Some(WcFingerprint::Windows {
+            volume_serial: 0x1234_5678,
+            file_index: 0x0001_0002_0003_0004,
+            creation_time_ns: 2_400_000_000,
+            file_attributes: 0x20,
+        }),
+    };
     let delta1 = WcStateDelta::Records {
         written_ms: 11_000,
-        upserts: vec![(b"src/mod_0000/file_0000.rs".to_vec(), upsert_rec.clone())],
+        upserts: vec![
+            (b"src/mod_0000/file_0000.rs".to_vec(), upsert_rec.clone()),
+            (b"src/mod_0000/file_win.rs".to_vec(), win_rec.clone()),
+        ],
         deletes: vec![b"src/mod_0000/file_0001.rs".to_vec()],
     };
     loaded.written_ms = 11_000;
     loaded.records.apply_delta(
-        &[(b"src/mod_0000/file_0000.rs".to_vec(), upsert_rec)],
+        &[
+            (b"src/mod_0000/file_0000.rs".to_vec(), upsert_rec),
+            (b"src/mod_0000/file_win.rs".to_vec(), win_rec),
+        ],
         &[b"src/mod_0000/file_0001.rs".to_vec()],
     );
     let _ = crate::repo::dir_flush_log::take();
@@ -807,5 +824,104 @@ fn corrupt_base_or_journal_returns_invalid_data_never_empty_state() {
     assert!(
         matches!(&err, CliError::Io { source, .. } if source.kind() == io::ErrorKind::InvalidData),
         "corrupt base must return InvalidData, got {err:?}"
+    );
+}
+
+#[test]
+fn windows_and_mixed_fingerprint_tags_round_trip_and_validate() {
+    let mut s = WcState::new(12_000);
+    s.records.insert(
+        b"a_absent.txt".to_vec(),
+        WcRecord {
+            state: PathState::Normal(entry(EntryKind::File, 1)),
+            size: 10,
+            mtime_ns: 1_000_000_000,
+            fingerprint: None,
+        },
+    );
+    s.records.insert(
+        b"b_unix.txt".to_vec(),
+        WcRecord {
+            state: PathState::Normal(entry(EntryKind::File, 2)),
+            size: 20,
+            mtime_ns: 2_000_000_000,
+            fingerprint: Some(WcFingerprint::Unix {
+                dev: 11,
+                ino: 22,
+                ctime_ns: 3_000_000_000,
+                mode: 0o100755,
+            }),
+        },
+    );
+    s.records.insert(
+        b"c_windows.txt".to_vec(),
+        WcRecord {
+            state: PathState::Normal(entry(EntryKind::File, 3)),
+            size: 30,
+            mtime_ns: 4_000_000_000,
+            fingerprint: Some(WcFingerprint::Windows {
+                volume_serial: 0xDEAD_BEEF,
+                file_index: 0x0001_0002_0003_0004,
+                creation_time_ns: 3_500_000_000,
+                file_attributes: 0x20,
+            }),
+        },
+    );
+
+    let encoded = s.encode().unwrap();
+    assert_eq!(WcState::decode(&encoded).unwrap(), s);
+
+    let mut legacy = s.clone();
+    for rec in legacy.records.values_mut() {
+        rec.fingerprint = None;
+    }
+    let legacy_bytes = legacy.encode().unwrap();
+    assert_eq!(WcState::decode(&legacy_bytes).unwrap(), legacy);
+
+    // Every strict prefix except the exact v1 boundary must fail.
+    for n in 0..encoded.len() {
+        if n == legacy_bytes.len() {
+            assert_eq!(WcState::decode(&encoded[..n]).unwrap(), legacy);
+        } else {
+            assert!(WcState::decode(&encoded[..n]).is_err(), "prefix {n}");
+        }
+    }
+
+    // Unknown fingerprint tag (3) is rejected.
+    let mut bad_tag = legacy_bytes.clone();
+    bad_tag.extend(3u32.to_be_bytes());
+    bad_tag.extend(3u64.to_be_bytes());
+    bad_tag.extend(0u64.to_be_bytes());
+    bad_tag.extend(0u64.to_be_bytes());
+    assert_eq!(invalid_field(&bad_tag), "wc-state fingerprint");
+
+    // Out-of-range u32 volume_serial for Windows tag 2 is rejected.
+    let mut bad_vol = legacy_bytes.clone();
+    bad_vol.extend(3u32.to_be_bytes());
+    bad_vol.extend(0u64.to_be_bytes());
+    bad_vol.extend(0u64.to_be_bytes());
+    bad_vol.extend(2u64.to_be_bytes());
+    bad_vol.extend((u64::from(u32::MAX) + 1).to_be_bytes());
+    bad_vol.extend(1u64.to_be_bytes());
+    bad_vol.extend(1u64.to_be_bytes());
+    bad_vol.extend(0x20u64.to_be_bytes());
+    assert_eq!(
+        invalid_field(&bad_vol),
+        "wc-state fingerprint volume_serial"
+    );
+
+    // Out-of-range u32 file_attributes for Windows tag 2 is rejected.
+    let mut bad_attrs = legacy_bytes;
+    bad_attrs.extend(3u32.to_be_bytes());
+    bad_attrs.extend(0u64.to_be_bytes());
+    bad_attrs.extend(0u64.to_be_bytes());
+    bad_attrs.extend(2u64.to_be_bytes());
+    bad_attrs.extend(1u64.to_be_bytes());
+    bad_attrs.extend(1u64.to_be_bytes());
+    bad_attrs.extend(1u64.to_be_bytes());
+    bad_attrs.extend((u64::from(u32::MAX) + 1).to_be_bytes());
+    assert_eq!(
+        invalid_field(&bad_attrs),
+        "wc-state fingerprint file_attributes"
     );
 }

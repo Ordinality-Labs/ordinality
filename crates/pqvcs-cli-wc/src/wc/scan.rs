@@ -23,9 +23,10 @@ use pqvcs_kernel::KernelError;
 use crate::wc::file_kind;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
+#[cfg(not(windows))]
+use crate::wc::state::fingerprint_of_metadata;
 use crate::wc::state::{
-    fingerprint_of_metadata, mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState,
-    WcStateDelta,
+    mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState, WcStateDelta,
 };
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
 use pqvcs_cli_core::error::CliError;
@@ -1040,6 +1041,21 @@ impl Scan<'_> {
             Read::Stored(id, size) => (id, size),
             Read::Gone | Read::Failed => return Ok(()),
         };
+        #[cfg(unix)]
+        let fp = (size == meta.len())
+            .then(|| fingerprint_of_metadata(meta))
+            .flatten();
+        #[cfg(windows)]
+        let fp = (size == meta.len())
+            .then(|| {
+                pqvcs_cli_core::windows_file_info::regular_file_info_for_path(abs)
+                    .ok()
+                    .flatten()
+                    .filter(|info| info.size == size && info.mtime_ns == mtime)
+                    .map(|info| info.wc_fingerprint())
+            })
+            .flatten();
+        #[cfg(not(any(unix, windows)))]
         let fp = (size == meta.len())
             .then(|| fingerprint_of_metadata(meta))
             .flatten();

@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, Metadata};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli::keys::Signer;
@@ -246,14 +246,15 @@ fn symlink_unsupported(e: &io::Error) -> bool {
 }
 
 #[cfg(unix)]
-fn set_initial_mode(path: &Path, executable: bool) {
+fn set_initial_mode(file: &fs::File, executable: bool) {
     use std::os::unix::fs::PermissionsExt;
     let mode = if executable { 0o755 } else { 0o644 };
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    file.set_permissions(fs::Permissions::from_mode(mode))
+        .unwrap();
 }
 
 #[cfg(not(unix))]
-fn set_initial_mode(_path: &Path, _executable: bool) {}
+fn set_initial_mode(_file: &fs::File, _executable: bool) {}
 
 #[cfg(unix)]
 fn owner_execute(m: &Metadata) -> bool {
@@ -292,8 +293,9 @@ fn write_working_copy(root: &Path, case: &RoundtripCase) -> LogicalTree {
                 executable,
             } => {
                 let bytes = content(*seed, *size);
-                fs::write(&abs, &bytes).unwrap();
-                set_initial_mode(&abs, *executable);
+                let mut handle = fs::File::create(&abs).unwrap();
+                handle.write_all(&bytes).unwrap();
+                set_initial_mode(&handle, *executable);
                 // Keep the original input files comfortably outside WC_State's
                 // two-second freshness margin so the repeat scan exercises the
                 // cache rather than merely rereading every file.
@@ -301,12 +303,7 @@ fn write_working_copy(root: &Path, case: &RoundtripCase) -> LogicalTree {
                     std::time::SystemTime::UNIX_EPOCH
                         + std::time::Duration::from_secs(1_600_000_000),
                 );
-                fs::File::options()
-                    .write(true)
-                    .open(&abs)
-                    .unwrap()
-                    .set_times(times)
-                    .unwrap();
+                handle.set_times(times).unwrap();
                 let kind = if cfg!(unix) && *executable {
                     EntryKind::Executable
                 } else {
@@ -445,57 +442,56 @@ struct ObservedEntry {
     bytes: Vec<u8>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct ObservedTree {
     dirs: BTreeMap<Vec<u8>, ObjectId>,
     files: BTreeMap<Vec<u8>, ObservedEntry>,
 }
 
-fn flatten_tree(store: &dyn ObjectStore, root: &ObjectId) -> ObservedTree {
-    fn recurse(store: &dyn ObjectStore, tree: &Tree, prefix: &mut Vec<u8>, out: &mut ObservedTree) {
-        for entry in tree.entries() {
-            let old_len = prefix.len();
-            if !prefix.is_empty() {
-                prefix.push(b'/');
-            }
-            prefix.extend_from_slice(&entry.name);
-            match entry.kind {
-                EntryKind::Directory => {
-                    let sub = Tree::decode(&store.get(&entry.target).unwrap()).unwrap();
-                    out.dirs.insert(prefix.clone(), entry.target.clone());
-                    recurse(store, &sub, prefix, out);
-                }
-                kind => {
-                    let bytes = read_file(store, &entry.target).unwrap();
-                    out.files.insert(
-                        prefix.clone(),
-                        ObservedEntry {
-                            kind,
-                            target: entry.target.clone(),
-                            bytes,
-                        },
-                    );
-                }
-            }
-            prefix.truncate(old_len);
+fn walk_tree(
+    store: &dyn ObjectStore,
+    tree: &Tree,
+    prefix: &mut Vec<u8>,
+    visit: &mut impl FnMut(&[u8], EntryKind, &ObjectId),
+) {
+    for entry in tree.entries() {
+        let old_len = prefix.len();
+        if !prefix.is_empty() {
+            prefix.push(b'/');
         }
+        prefix.extend_from_slice(&entry.name);
+        visit(prefix, entry.kind, &entry.target);
+        if entry.kind == EntryKind::Directory {
+            let sub = Tree::decode(&store.get(&entry.target).unwrap()).unwrap();
+            walk_tree(store, &sub, prefix, visit);
+        }
+        prefix.truncate(old_len);
     }
-
-    let root_tree = Tree::decode(&store.get(root).unwrap()).unwrap();
-    let mut out = ObservedTree {
-        dirs: BTreeMap::new(),
-        files: BTreeMap::new(),
-    };
-    recurse(store, &root_tree, &mut Vec::new(), &mut out);
-    out
 }
 
-fn logical(observed: &ObservedTree) -> LogicalTree {
-    observed
-        .files
-        .iter()
-        .map(|(p, e)| (p.clone(), (e.kind, e.bytes.clone())))
-        .collect()
+fn flatten_tree(store: &dyn ObjectStore, root: &ObjectId) -> ObservedTree {
+    let root_tree = Tree::decode(&store.get(root).unwrap()).unwrap();
+    let mut out = ObservedTree::default();
+    walk_tree(
+        store,
+        &root_tree,
+        &mut Vec::new(),
+        &mut |path, kind, target| {
+            let target = target.clone();
+            if kind == EntryKind::Directory {
+                out.dirs.insert(path.to_vec(), target);
+            } else {
+                let bytes = read_file(store, &target).unwrap();
+                let entry = ObservedEntry {
+                    kind,
+                    target,
+                    bytes,
+                };
+                out.files.insert(path.to_vec(), entry);
+            }
+        },
+    );
+    out
 }
 
 fn expected_dirs(files: &LogicalTree) -> BTreeSet<Vec<u8>> {
@@ -511,15 +507,18 @@ fn expected_dirs(files: &LogicalTree) -> BTreeSet<Vec<u8>> {
 }
 
 fn assert_tree_matches(observed: &ObservedTree, expected: &LogicalTree, empty_dirs: &[Vec<u8>]) {
-    assert_eq!(&logical(observed), expected, "file entries");
+    assert_eq!(observed.files.len(), expected.len(), "file entry count");
+    for (path, entry) in &observed.files {
+        let name = String::from_utf8_lossy(path);
+        let (exp_kind, exp_bytes) = expected.get(path).unwrap_or_else(|| panic!("extra {name}"));
+        assert_eq!(entry.kind, *exp_kind, "kind at {name}");
+        assert_eq!(entry.bytes, *exp_bytes, "bytes at {name}");
+    }
     let dirs: BTreeSet<Vec<u8>> = observed.dirs.keys().cloned().collect();
     assert_eq!(dirs, expected_dirs(expected), "directory entries");
     for dir in empty_dirs {
-        assert!(
-            !observed.dirs.contains_key(dir),
-            "empty directory {} was recorded",
-            String::from_utf8_lossy(dir)
-        );
+        let name = String::from_utf8_lossy(dir);
+        assert!(!observed.dirs.contains_key(dir), "empty dir {name}");
     }
 }
 
@@ -529,21 +528,56 @@ fn assert_large_files_read_back(store: &dyn ObjectStore, observed: &ObservedTree
         if entry.bytes.len() >= chunk_threshold() {
             count += 1;
             let encoded = store.get(&entry.target).unwrap();
-            assert_eq!(
-                check_object(&encoded).unwrap(),
-                ObjectKind::FileManifest,
-                "{} is not stored as a manifest",
-                String::from_utf8_lossy(path)
-            );
-            assert_eq!(
-                read_file(store, &entry.target).unwrap(),
-                entry.bytes,
-                "manifest bytes differ at {}",
-                String::from_utf8_lossy(path)
-            );
+            let kind = check_object(&encoded).unwrap();
+            let name = String::from_utf8_lossy(path);
+            assert_eq!(kind, ObjectKind::FileManifest, "{name} not manifest");
         }
     }
     count
+}
+
+fn assert_mutated_tree_matches(
+    store: &dyn ObjectStore,
+    root: &ObjectId,
+    initial: &ObservedTree,
+    expected: &LogicalTree,
+    mutation_path: &[u8],
+) {
+    let root_tree = Tree::decode(&store.get(root).unwrap()).unwrap();
+    let (mut seen, mut changed) = (BTreeSet::new(), BTreeSet::new());
+    walk_tree(
+        store,
+        &root_tree,
+        &mut Vec::new(),
+        &mut |path, kind, target| {
+            if kind == EntryKind::Directory {
+                return;
+            }
+            let name = String::from_utf8_lossy(path);
+            assert!(seen.insert(path.to_vec()), "duplicate path {name}");
+            let (exp_kind, exp_bytes) =
+                expected.get(path).unwrap_or_else(|| panic!("extra {name}"));
+            assert_eq!(kind, *exp_kind, "kind at {name}");
+            let prev = initial.files.get(path);
+            if path != mutation_path && prev.is_some_and(|p| p.kind == kind && p.target == *target)
+            {
+                assert_eq!(prev.unwrap().bytes, *exp_bytes, "bytes at {name}");
+                return;
+            }
+            let bytes = read_file(store, target).unwrap();
+            assert_eq!(bytes, *exp_bytes, "bytes at {name}");
+            if prev.is_none_or(|p| p.kind != kind || p.bytes != bytes) {
+                changed.insert(path.to_vec());
+            }
+        },
+    );
+    assert_eq!(seen.len(), expected.len(), "mutated Tree missing paths");
+    changed.extend(initial.files.keys().filter(|p| !seen.contains(*p)).cloned());
+    assert_eq!(
+        changed,
+        BTreeSet::from([mutation_path.to_vec()]),
+        "Snapshot changed more than the mutated path"
+    );
 }
 
 fn assert_disk_matches(root: &Path, expected: &LogicalTree) {
@@ -603,15 +637,6 @@ fn assert_no_checkout_problems(report: &CheckoutReport) {
     assert!(report.left.is_empty(), "left: {:?}", report.left);
 }
 
-fn changed_paths(before: &LogicalTree, after: &LogicalTree) -> BTreeSet<Vec<u8>> {
-    before
-        .keys()
-        .chain(after.keys())
-        .filter(|p| before.get(*p) != after.get(*p))
-        .cloned()
-        .collect()
-}
-
 fn mutated_bytes(bytes: &[u8], seed: u64) -> Vec<u8> {
     let mut out = bytes.to_vec();
     if out.is_empty() {
@@ -664,8 +689,9 @@ fn apply_mutation(root: &Path, expected: &mut LogicalTree, spec: MutationSpec) -
             let text = unique_added_path(expected);
             let size = 1 + usize::try_from(seed % 4096).unwrap();
             let bytes = content(seed, size);
-            fs::write(disk_path(root, &text), &bytes).unwrap();
-            set_initial_mode(&disk_path(root, &text), false);
+            let mut handle = fs::File::create(disk_path(root, &text)).unwrap();
+            handle.write_all(&bytes).unwrap();
+            set_initial_mode(&handle, false);
             let path = text.into_bytes();
             expected.insert(path.clone(), (EntryKind::File, bytes));
             path
@@ -836,9 +862,6 @@ fn run_roundtrip_case(case: RoundtripCase, device: &Signer, coverage: &Coverage)
     let wanted: BTreeSet<Vec<u8>> = expected.keys().cloned().collect();
     assert_eq!(written, wanted, "checkout wrote the wrong path set");
     assert_disk_matches(&root, &expected);
-    let checked_out = flatten_tree(f.repo.store(), &target_tree);
-    assert_eq!(checked_out, initial_observed, "checked-out tree differs");
-    assert_large_files_read_back(f.repo.store(), &checked_out);
     for dir in &empty_dirs {
         let text = String::from_utf8(dir.clone()).unwrap();
         assert!(
@@ -867,7 +890,6 @@ fn run_roundtrip_case(case: RoundtripCase, device: &Signer, coverage: &Coverage)
 
     // Change, add or remove exactly one file. The Snapshot is exactly one
     // Operation and the logical Tree differs only at that path.
-    let before_logical = logical(&initial_observed);
     let mutation_path = apply_mutation(&root, &mut expected, case.mutation);
     let ops_before = f.idx.ops().len();
     let changed = snapshot_with(&f.repo, &mut f.idx, f.device, &[]).unwrap();
@@ -884,17 +906,12 @@ fn run_roundtrip_case(case: RoundtripCase, device: &Signer, coverage: &Coverage)
     );
     assert_eq!(f.idx.ops().last().unwrap().op_type, op_type::SNAPSHOT);
     let mutated_tree = current_tree(&f);
-    let mutated_observed = flatten_tree(f.repo.store(), &mutated_tree);
-    assert_eq!(
-        &logical(&mutated_observed),
+    assert_mutated_tree_matches(
+        f.repo.store(),
+        &mutated_tree,
+        &initial_observed,
         &expected,
-        "mutated Tree differs"
-    );
-    let changed_set = changed_paths(&before_logical, &logical(&mutated_observed));
-    assert_eq!(
-        changed_set,
-        BTreeSet::from([mutation_path.clone()]),
-        "Snapshot changed more than the mutated path"
+        &mutation_path,
     );
 
     // Checking the original Tree back out changes only that same path.
@@ -958,43 +975,25 @@ fn snapshot_and_checkout_round_trip_shard(shard: usize) {
     }
 }
 
+macro_rules! roundtrip_shards {
+    ($($name:ident => $shard:expr),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                snapshot_and_checkout_round_trip_shard($shard);
+            }
+        )+
+    };
+}
+
 // Feature: m2-local-daily-driver, Property 10: Snapshot and checkout round trip
-#[test]
-fn snapshot_and_checkout_round_trip_shard_0() {
-    snapshot_and_checkout_round_trip_shard(0);
-}
-
-#[test]
-fn snapshot_and_checkout_round_trip_shard_1() {
-    snapshot_and_checkout_round_trip_shard(1);
-}
-
-#[test]
-fn snapshot_and_checkout_round_trip_shard_2() {
-    snapshot_and_checkout_round_trip_shard(2);
-}
-
-#[test]
-fn snapshot_and_checkout_round_trip_shard_3() {
-    snapshot_and_checkout_round_trip_shard(3);
-}
-
-#[test]
-fn snapshot_and_checkout_round_trip_shard_4() {
-    snapshot_and_checkout_round_trip_shard(4);
-}
-
-#[test]
-fn snapshot_and_checkout_round_trip_shard_5() {
-    snapshot_and_checkout_round_trip_shard(5);
-}
-
-#[test]
-fn snapshot_and_checkout_round_trip_shard_6() {
-    snapshot_and_checkout_round_trip_shard(6);
-}
-
-#[test]
-fn snapshot_and_checkout_round_trip_shard_7() {
-    snapshot_and_checkout_round_trip_shard(7);
-}
+roundtrip_shards!(
+    snapshot_and_checkout_round_trip_shard_0 => 0,
+    snapshot_and_checkout_round_trip_shard_1 => 1,
+    snapshot_and_checkout_round_trip_shard_2 => 2,
+    snapshot_and_checkout_round_trip_shard_3 => 3,
+    snapshot_and_checkout_round_trip_shard_4 => 4,
+    snapshot_and_checkout_round_trip_shard_5 => 5,
+    snapshot_and_checkout_round_trip_shard_6 => 6,
+    snapshot_and_checkout_round_trip_shard_7 => 7,
+);

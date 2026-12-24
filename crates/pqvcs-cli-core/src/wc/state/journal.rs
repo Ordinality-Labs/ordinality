@@ -152,12 +152,29 @@ pub(super) fn encode_frame(delta: &WcStateDelta) -> Result<Vec<u8>, KernelError>
                     _ => put_bytes(&mut payload, b"")?,
                 }
                 match rec.fingerprint {
-                    Some(fp) => {
+                    Some(WcFingerprint::Unix {
+                        dev,
+                        ino,
+                        ctime_ns,
+                        mode,
+                    }) => {
                         payload.push(1);
-                        payload.extend_from_slice(&fp.dev.to_be_bytes());
-                        payload.extend_from_slice(&fp.ino.to_be_bytes());
-                        payload.extend_from_slice(&fp.ctime_ns.to_be_bytes());
-                        payload.extend_from_slice(&fp.mode.to_be_bytes());
+                        payload.extend_from_slice(&dev.to_be_bytes());
+                        payload.extend_from_slice(&ino.to_be_bytes());
+                        payload.extend_from_slice(&ctime_ns.to_be_bytes());
+                        payload.extend_from_slice(&mode.to_be_bytes());
+                    }
+                    Some(WcFingerprint::Windows {
+                        volume_serial,
+                        file_index,
+                        creation_time_ns,
+                        file_attributes,
+                    }) => {
+                        payload.push(2);
+                        payload.extend_from_slice(&volume_serial.to_be_bytes());
+                        payload.extend_from_slice(&file_index.to_be_bytes());
+                        payload.extend_from_slice(&creation_time_ns.to_be_bytes());
+                        payload.extend_from_slice(&file_attributes.to_be_bytes());
                     }
                     None => payload.push(0),
                 }
@@ -287,11 +304,17 @@ fn apply_frame_payload(state: &mut WcState, payload: &[u8]) -> Result<(), Decode
                 let path_state = decode_state(code, entry, disk, reason)?;
                 let fingerprint = match r.u8()? {
                     0 => None,
-                    1 => Some(WcFingerprint {
+                    1 => Some(WcFingerprint::Unix {
                         dev: r.u64()?,
                         ino: r.u64()?,
                         ctime_ns: r.u64()?,
                         mode: r.u32()?,
+                    }),
+                    2 => Some(WcFingerprint::Windows {
+                        volume_serial: r.u32()?,
+                        file_index: r.u64()?,
+                        creation_time_ns: r.u64()?,
+                        file_attributes: r.u32()?,
                     }),
                     _ => return Err(invalid("wc-state fingerprint")),
                 };

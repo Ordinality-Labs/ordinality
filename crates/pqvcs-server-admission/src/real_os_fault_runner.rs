@@ -8,11 +8,9 @@
 //! complete recovered record is checked by the task-6.2 history checker. It performs no
 //! filesystem, process, clock or network I/O.
 
-use std::error::Error;
-use std::fmt;
-
 use crate::history_checker::{check_real_process_record, HistoryCheckOutcome};
 use crate::real_process_recorder::{decode_real_process_history, RealProcessCompletion};
+use pqvcs_server_error::define_positioned_error;
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::storage::StorageObjectMetadata;
 
@@ -171,25 +169,14 @@ pub struct RealOsFaultRunInput {
     pub fence: Option<RealOsFenceEvidence>,
 }
 
-/// Borrowed real-OS fault-run evidence used by matrix verifiers inside this crate.
-///
-/// The borrowed form avoids quadratic copies when one canonical version sequence is
-/// shared by every row of a closed crash matrix.
+/// Borrowed per-row observation evaluated against a validated canonical sequence.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RealOsFaultRunParts<'a> {
-    /// Canonical versions in exact write order.
-    pub versions: &'a [RealOsCanonicalVersion],
-    /// Version targeted by the write containing the selected crash boundary.
+pub(crate) struct RealOsFaultObservation<'a> {
     pub target_version: usize,
-    /// Selected write boundary.
     pub stage: RealOsWriteStage,
-    /// Volatile-process or durable-crash oracle view.
     pub view: RealOsRecoveryView,
-    /// Logical object recovered after the process exit, if any.
     pub recovered: Option<&'a RealOsRecoveredObject>,
-    /// Read-only recovery evidence.
     pub read_only: RealOsReadOnlyEvidence,
-    /// Direct fence evidence when this run exercises the fence lane.
     pub fence: Option<RealOsFenceEvidence>,
 }
 
@@ -233,15 +220,36 @@ pub enum RealOsFaultErrorKind {
     HistoryContradiction,
 }
 
-/// Exact real-OS fault-runner refusal with stable field and position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RealOsFaultError {
-    /// Failure family.
-    pub kind: RealOsFaultErrorKind,
-    /// Responsible evidence field.
-    pub field: &'static str,
-    /// Version index, event position, or zero for run-level evidence.
-    pub position: usize,
+impl RealOsFaultErrorKind {
+    /// Stable machine-readable refusal code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::MalformedInput => "real-os-fault/malformed-input",
+            Self::NonCanonicalSequence => "real-os-fault/non-canonical-sequence",
+            Self::MissingObject => "real-os-fault/missing-object",
+            Self::UnexpectedObject => "real-os-fault/unexpected-object",
+            Self::OracleVersionMismatch => "real-os-fault/oracle-version-mismatch",
+            Self::MetadataMismatch => "real-os-fault/metadata-mismatch",
+            Self::ReadOnlyViolation => "real-os-fault/read-only-violation",
+            Self::ArtifactViolation => "real-os-fault/artifact-violation",
+            Self::FenceViolation => "real-os-fault/fence-violation",
+            Self::HistoryContradiction => "real-os-fault/history-contradiction",
+        }
+    }
+}
+
+define_positioned_error! {
+    /// Exact real-OS fault-runner refusal with stable field and position.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct RealOsFaultError {
+        /// Failure family.
+        pub kind: RealOsFaultErrorKind,
+        /// Responsible evidence field.
+        pub field: &'static str,
+        /// Version index, event position, or zero for run-level evidence.
+        pub position: usize,
+    }
+    format: "{} at {} position {}",
 }
 
 impl RealOsFaultError {
@@ -252,37 +260,7 @@ impl RealOsFaultError {
             position,
         }
     }
-
-    /// Stable machine-readable refusal code.
-    pub const fn code(&self) -> &'static str {
-        match self.kind {
-            RealOsFaultErrorKind::MalformedInput => "real-os-fault/malformed-input",
-            RealOsFaultErrorKind::NonCanonicalSequence => "real-os-fault/non-canonical-sequence",
-            RealOsFaultErrorKind::MissingObject => "real-os-fault/missing-object",
-            RealOsFaultErrorKind::UnexpectedObject => "real-os-fault/unexpected-object",
-            RealOsFaultErrorKind::OracleVersionMismatch => "real-os-fault/oracle-version-mismatch",
-            RealOsFaultErrorKind::MetadataMismatch => "real-os-fault/metadata-mismatch",
-            RealOsFaultErrorKind::ReadOnlyViolation => "real-os-fault/read-only-violation",
-            RealOsFaultErrorKind::ArtifactViolation => "real-os-fault/artifact-violation",
-            RealOsFaultErrorKind::FenceViolation => "real-os-fault/fence-violation",
-            RealOsFaultErrorKind::HistoryContradiction => "real-os-fault/history-contradiction",
-        }
-    }
 }
-
-impl fmt::Display for RealOsFaultError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} at {} position {}",
-            self.code(),
-            self.field,
-            self.position
-        )
-    }
-}
-
-impl Error for RealOsFaultError {}
 
 fn malformed(field: &'static str, position: usize) -> RealOsFaultError {
     RealOsFaultError::new(RealOsFaultErrorKind::MalformedInput, field, position)
@@ -442,6 +420,19 @@ fn target_visibility(stage: RealOsWriteStage, view: RealOsRecoveryView) -> (bool
     }
 }
 
+impl<'a> RealOsFaultObservation<'a> {
+    fn from_input(input: &'a RealOsFaultRunInput) -> Self {
+        Self {
+            target_version: input.target_version,
+            stage: input.stage,
+            view: input.view,
+            recovered: input.recovered.as_ref(),
+            read_only: input.read_only,
+            fence: input.fence,
+        }
+    }
+}
+
 /// Compares one real-OS recovery observation with the §5.1 atomic-publication oracle.
 ///
 /// In process-volatile view the atomic rename is deterministic: before it only the prior
@@ -452,132 +443,168 @@ fn target_visibility(stage: RealOsWriteStage, view: RealOsRecoveryView) -> (bool
 pub fn evaluate_real_os_fault_run(
     input: &RealOsFaultRunInput,
 ) -> Result<RealOsCrashOracleReport, RealOsFaultError> {
-    evaluate_real_os_fault_run_parts(&RealOsFaultRunParts {
-        versions: input.versions.as_slice(),
-        target_version: input.target_version,
-        stage: input.stage,
-        view: input.view,
-        recovered: input.recovered.as_ref(),
-        read_only: input.read_only,
-        fence: input.fence,
-    })
+    evaluate_real_os_fault_run_parts(
+        input.versions.as_slice(),
+        &RealOsFaultObservation::from_input(input),
+    )
+}
+
+/// Validated canonical sequence with per-version cached history checker outcomes.
+#[derive(Debug)]
+pub(crate) struct RealOsCanonicalOracle<'a> {
+    versions: &'a [RealOsCanonicalVersion],
+    records: Vec<crate::real_process_recorder::RealProcessHistory>,
+    history_outcomes: Vec<Option<Result<HistoryCheckOutcome, RealOsFaultError>>>,
+}
+
+impl<'a> RealOsCanonicalOracle<'a> {
+    /// Validates and decodes the canonical sequence once for repeated row checks.
+    pub(crate) fn new(versions: &'a [RealOsCanonicalVersion]) -> Result<Self, RealOsFaultError> {
+        let records = validate_canonical_sequence(versions)?;
+        let history_outcomes = vec![None; records.len()];
+        Ok(Self {
+            versions,
+            records,
+            history_outcomes,
+        })
+    }
+
+    /// Evaluates one recovery observation reusing decoded records and cached history checks.
+    pub(crate) fn evaluate(
+        &mut self,
+        input: &RealOsFaultObservation<'_>,
+    ) -> Result<RealOsCrashOracleReport, RealOsFaultError> {
+        if input.target_version >= self.versions.len() {
+            return Err(malformed("target_version", input.target_version));
+        }
+        validate_read_only(input.read_only)?;
+        if let Some(fence) = input.fence {
+            validate_fence(fence)?;
+        }
+
+        let (minimum_target_visible, maximum_target_visible) =
+            target_visibility(input.stage, input.view);
+        let mut allowed = Vec::new();
+        if minimum_target_visible {
+            allowed.push(input.target_version);
+        } else if input.target_version == 0 {
+            allowed.push(usize::MAX);
+        } else {
+            allowed.push(input.target_version.wrapping_sub(1));
+        }
+        if maximum_target_visible && !allowed.contains(&input.target_version) {
+            allowed.push(input.target_version);
+        }
+
+        let absence_allowed = allowed.contains(&usize::MAX);
+        let object_version_allowed = allowed.iter().any(|index| *index != usize::MAX);
+        let recovered_version = match input.recovered {
+            None if absence_allowed => usize::MAX,
+            None => {
+                return Err(RealOsFaultError::new(
+                    RealOsFaultErrorKind::MissingObject,
+                    "recovered",
+                    input.target_version,
+                ))
+            }
+            Some(_) if !object_version_allowed => {
+                return Err(RealOsFaultError::new(
+                    RealOsFaultErrorKind::UnexpectedObject,
+                    "recovered",
+                    input.target_version,
+                ))
+            }
+            Some(recovered) => {
+                let mut matched = None;
+                for version_index in allowed.iter().copied().filter(|index| *index != usize::MAX) {
+                    let Some(version) = self.versions.get(version_index) else {
+                        return Err(malformed("versions", version_index));
+                    };
+                    if recovered.bytes == version.bytes {
+                        matched = Some(version_index);
+                        if recovered.metadata != version.metadata {
+                            return Err(RealOsFaultError::new(
+                                RealOsFaultErrorKind::MetadataMismatch,
+                                "recovered.metadata",
+                                version_index,
+                            ));
+                        }
+                        break;
+                    }
+                }
+                matched.ok_or_else(|| {
+                    RealOsFaultError::new(
+                        RealOsFaultErrorKind::OracleVersionMismatch,
+                        "recovered.bytes",
+                        input.target_version,
+                    )
+                })?
+            }
+        };
+
+        if recovered_version == usize::MAX {
+            return Ok(RealOsCrashOracleReport {
+                schema: REAL_OS_FAULT_RUNNER_SCHEMA,
+                recovered_version,
+                recovered_events: 0,
+                completion: None,
+                history_outcome: HistoryCheckOutcome::Inconclusive(
+                    crate::history_checker::HistoryInconclusive {
+                        dimension:
+                            crate::history_checker::HistoryInconclusiveDimension::CaptureIncomplete,
+                        domain: None,
+                        detail: "history object absent at crash boundary",
+                        events_checked: 0,
+                        operations_checked: 0,
+                        pending_unknowns: Vec::new(),
+                    },
+                ),
+            });
+        }
+
+        let record = self
+            .records
+            .get(recovered_version)
+            .ok_or_else(|| malformed("versions", recovered_version))?;
+        let slot = self
+            .history_outcomes
+            .get_mut(recovered_version)
+            .ok_or_else(|| malformed("versions", recovered_version))?;
+        let history_outcome = match slot {
+            Some(cached) => cached.clone()?,
+            None => {
+                let computed = match check_real_process_record(
+                    record,
+                    crate::history_checker::HistoryCheckerLimits::interface_default(),
+                ) {
+                    Ok(HistoryCheckOutcome::Contradiction(_)) => Err(RealOsFaultError::new(
+                        RealOsFaultErrorKind::HistoryContradiction,
+                        "recovered.record",
+                        recovered_version,
+                    )),
+                    Ok(outcome) => Ok(outcome),
+                    Err(_) => Err(malformed("recovered.record", recovered_version)),
+                };
+                *slot = Some(computed.clone());
+                computed?
+            }
+        };
+        Ok(RealOsCrashOracleReport {
+            schema: REAL_OS_FAULT_RUNNER_SCHEMA,
+            recovered_version,
+            recovered_events: record.events.len(),
+            completion: record.completion,
+            history_outcome,
+        })
+    }
 }
 
 /// Compares borrowed real-OS recovery evidence with the atomic-publication oracle.
 pub(crate) fn evaluate_real_os_fault_run_parts(
-    input: &RealOsFaultRunParts<'_>,
+    versions: &[RealOsCanonicalVersion],
+    observation: &RealOsFaultObservation<'_>,
 ) -> Result<RealOsCrashOracleReport, RealOsFaultError> {
-    let records = validate_canonical_sequence(input.versions)?;
-    if input.target_version >= input.versions.len() {
-        return Err(malformed("target_version", input.target_version));
-    }
-    validate_read_only(input.read_only)?;
-    if let Some(fence) = input.fence {
-        validate_fence(fence)?;
-    }
-
-    let (minimum_target_visible, maximum_target_visible) =
-        target_visibility(input.stage, input.view);
-    let mut allowed = Vec::new();
-    if minimum_target_visible {
-        allowed.push(input.target_version);
-    } else if input.target_version == 0 {
-        allowed.push(usize::MAX);
-    } else {
-        allowed.push(input.target_version.wrapping_sub(1));
-    }
-    if maximum_target_visible && !allowed.contains(&input.target_version) {
-        allowed.push(input.target_version);
-    }
-
-    let absence_allowed = allowed.contains(&usize::MAX);
-    let object_version_allowed = allowed.iter().any(|index| *index != usize::MAX);
-    let recovered_version = match input.recovered {
-        None if absence_allowed => usize::MAX,
-        None => {
-            return Err(RealOsFaultError::new(
-                RealOsFaultErrorKind::MissingObject,
-                "recovered",
-                input.target_version,
-            ))
-        }
-        Some(_) if !object_version_allowed => {
-            return Err(RealOsFaultError::new(
-                RealOsFaultErrorKind::UnexpectedObject,
-                "recovered",
-                input.target_version,
-            ))
-        }
-        Some(recovered) => {
-            let mut matched = None;
-            for version_index in allowed.iter().copied().filter(|index| *index != usize::MAX) {
-                let Some(version) = input.versions.get(version_index) else {
-                    return Err(malformed("versions", version_index));
-                };
-                if recovered.bytes == version.bytes {
-                    matched = Some(version_index);
-                    if recovered.metadata != version.metadata {
-                        return Err(RealOsFaultError::new(
-                            RealOsFaultErrorKind::MetadataMismatch,
-                            "recovered.metadata",
-                            version_index,
-                        ));
-                    }
-                    break;
-                }
-            }
-            matched.ok_or_else(|| {
-                RealOsFaultError::new(
-                    RealOsFaultErrorKind::OracleVersionMismatch,
-                    "recovered.bytes",
-                    input.target_version,
-                )
-            })?
-        }
-    };
-
-    if recovered_version == usize::MAX {
-        return Ok(RealOsCrashOracleReport {
-            schema: REAL_OS_FAULT_RUNNER_SCHEMA,
-            recovered_version,
-            recovered_events: 0,
-            completion: None,
-            history_outcome: HistoryCheckOutcome::Inconclusive(
-                crate::history_checker::HistoryInconclusive {
-                    dimension:
-                        crate::history_checker::HistoryInconclusiveDimension::CaptureIncomplete,
-                    domain: None,
-                    detail: "history object absent at crash boundary",
-                    events_checked: 0,
-                    operations_checked: 0,
-                    pending_unknowns: Vec::new(),
-                },
-            ),
-        });
-    }
-
-    let record = records
-        .get(recovered_version)
-        .ok_or_else(|| malformed("versions", recovered_version))?;
-    let history_outcome = check_real_process_record(
-        record,
-        crate::history_checker::HistoryCheckerLimits::interface_default(),
-    )
-    .map_err(|_| malformed("recovered.record", recovered_version))?;
-    if matches!(history_outcome, HistoryCheckOutcome::Contradiction(_)) {
-        return Err(RealOsFaultError::new(
-            RealOsFaultErrorKind::HistoryContradiction,
-            "recovered.record",
-            recovered_version,
-        ));
-    }
-    Ok(RealOsCrashOracleReport {
-        schema: REAL_OS_FAULT_RUNNER_SCHEMA,
-        recovered_version,
-        recovered_events: record.events.len(),
-        completion: record.completion,
-        history_outcome,
-    })
+    RealOsCanonicalOracle::new(versions)?.evaluate(observation)
 }
 
 #[cfg(test)]
@@ -1089,5 +1116,64 @@ mod tests {
             wrong_fence_state_unchanged: true,
         });
         evaluate_real_os_fault_run(&input).expect("valid fence evidence");
+    }
+
+    #[test]
+    fn cached_oracle_matches_uncached_evaluation_and_caches_contradictions() {
+        let versions = canonical_versions();
+        let mut oracle = RealOsCanonicalOracle::new(&versions).expect("valid canonical versions");
+        let view = RealOsRecoveryView::DurableCrash;
+        for (target, stage, recovered) in [
+            (0, RealOsWriteStage::BeforeLock, None),
+            (0, RealOsWriteStage::DirectorySynced, Some(0)),
+            (1, RealOsWriteStage::Renamed, Some(0)),
+            (7, RealOsWriteStage::DirectorySynced, Some(7)),
+            (7, RealOsWriteStage::OperationReturned, Some(7)),
+        ] {
+            let input = input_at(&versions, target, stage, view, recovered);
+            let obs = RealOsFaultObservation::from_input(&input);
+            assert_eq!(
+                oracle.evaluate(&obs).expect("cached"),
+                evaluate_real_os_fault_run(&input).expect("uncached")
+            );
+        }
+
+        let mut fs = MemoryFs::default();
+        let limits = RealProcessRecorderLimits::interface_default();
+        let mut rec = RealProcessRecorder::create(&mut fs, paths(), metadata(), limits).expect("c");
+        let mut bad = Vec::new();
+        let snap = |bad: &mut Vec<RealOsCanonicalVersion>, fs: &MemoryFs| {
+            let i = bad.len() as u64;
+            let metadata = StorageObjectMetadata {
+                generation: i,
+                fence: FenceToken::new(i),
+            };
+            bad.push(RealOsCanonicalVersion {
+                bytes: fs.bytes(&paths().history),
+                metadata,
+            });
+        };
+        snap(&mut bad, &fs);
+        for (id, fill) in [(1, 0x31), (2, 0x32)] {
+            let inv = invocation(id, id * 10, Some(HeadPosition::genesis()));
+            rec.capture_invocation(&mut fs, inv).expect("inv");
+            snap(&mut bad, &fs);
+            rec.capture_response(&mut fs, response(id, id * 20, head(1, fill)))
+                .expect("resp");
+            snap(&mut bad, &fs);
+        }
+        rec.seal(&mut fs, RealProcessCompletion::Complete)
+            .expect("seal");
+        snap(&mut bad, &fs);
+        let mut bad_oracle = RealOsCanonicalOracle::new(&bad).expect("valid sequence");
+        let input = input_at(&bad, 5, RealOsWriteStage::DirectorySynced, view, Some(5));
+        let obs = RealOsFaultObservation::from_input(&input);
+        for _ in 0..2 {
+            let err = bad_oracle
+                .evaluate(&obs)
+                .expect_err("contradiction refuses");
+            assert_eq!(err.kind, RealOsFaultErrorKind::HistoryContradiction);
+            assert_eq!(err.position, 5);
+        }
     }
 }

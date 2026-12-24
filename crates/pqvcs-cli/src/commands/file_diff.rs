@@ -177,6 +177,317 @@ pub(crate) fn diff_text_lines(before: &[u8], after: &[u8], context: usize) -> Te
     }
 }
 
+/// Computes token-level inline word diffs (`[-removed-]` and `{+added+}`) on
+/// top of Myers line matches between `before` and `after`.
+pub(crate) fn diff_text_words(before: &[u8], after: &[u8], context: usize) -> TextDiff {
+    let old_lines = split_lines(before);
+    let new_lines = split_lines(after);
+    let matches = match_lines(&old_lines, &new_lines);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum EditOp {
+        Equal(usize, usize),
+        Delete(usize),
+        Insert(usize),
+    }
+
+    let mut ops = Vec::with_capacity(old_lines.len().saturating_add(new_lines.len()));
+    let mut old_pos = 0usize;
+    let mut new_pos = 0usize;
+    let mut insertions = 0usize;
+    let mut deletions = 0usize;
+
+    for (m_old, m_new) in matches {
+        while old_pos < m_old {
+            ops.push(EditOp::Delete(old_pos));
+            old_pos = old_pos.saturating_add(1);
+            deletions = deletions.saturating_add(1);
+        }
+        while new_pos < m_new {
+            ops.push(EditOp::Insert(new_pos));
+            new_pos = new_pos.saturating_add(1);
+            insertions = insertions.saturating_add(1);
+        }
+        ops.push(EditOp::Equal(m_old, m_new));
+        old_pos = m_old.saturating_add(1);
+        new_pos = m_new.saturating_add(1);
+    }
+    while old_pos < old_lines.len() {
+        ops.push(EditOp::Delete(old_pos));
+        old_pos = old_pos.saturating_add(1);
+        deletions = deletions.saturating_add(1);
+    }
+    while new_pos < new_lines.len() {
+        ops.push(EditOp::Insert(new_pos));
+        new_pos = new_pos.saturating_add(1);
+        insertions = insertions.saturating_add(1);
+    }
+
+    let mut windows: Vec<(usize, usize)> = Vec::new();
+    let mut idx = 0usize;
+    while let Some(op) = ops.get(idx) {
+        if matches!(op, EditOp::Equal(_, _)) {
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        let change_start = idx;
+        while ops
+            .get(idx)
+            .is_some_and(|item| !matches!(item, EditOp::Equal(_, _)))
+        {
+            idx = idx.saturating_add(1);
+        }
+        let change_end = idx;
+        let win_start = change_start.saturating_sub(context);
+        let win_end = change_end.saturating_add(context).min(ops.len());
+        if let Some(last) = windows.last_mut() {
+            if win_start <= last.1 {
+                last.1 = last.1.max(win_end);
+                continue;
+            }
+        }
+        windows.push((win_start, win_end));
+    }
+
+    let mut hunks = String::new();
+    for (win_start, win_end) in windows {
+        let Some(slice) = ops.get(win_start..win_end) else {
+            continue;
+        };
+        let mut old_count = 0usize;
+        let mut new_count = 0usize;
+        let mut first_old: Option<usize> = None;
+        let mut first_new: Option<usize> = None;
+
+        for op in slice {
+            match *op {
+                EditOp::Equal(oi, ni) => {
+                    if first_old.is_none() {
+                        first_old = Some(oi);
+                    }
+                    if first_new.is_none() {
+                        first_new = Some(ni);
+                    }
+                    old_count = old_count.saturating_add(1);
+                    new_count = new_count.saturating_add(1);
+                }
+                EditOp::Delete(oi) => {
+                    if first_old.is_none() {
+                        first_old = Some(oi);
+                    }
+                    old_count = old_count.saturating_add(1);
+                }
+                EditOp::Insert(ni) => {
+                    if first_new.is_none() {
+                        first_new = Some(ni);
+                    }
+                    new_count = new_count.saturating_add(1);
+                }
+            }
+        }
+
+        let old_start = match first_old {
+            Some(oi) => oi.saturating_add(1),
+            None => 0,
+        };
+        let new_start = match first_new {
+            Some(ni) => ni.saturating_add(1),
+            None => 0,
+        };
+        let _ = writeln!(
+            hunks,
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@"
+        );
+
+        let mut pos = 0usize;
+        while let Some(op) = slice.get(pos) {
+            match *op {
+                EditOp::Equal(oi, _) => {
+                    if let Some(line) = old_lines.get(oi) {
+                        push_diff_line(&mut hunks, ' ', line);
+                    }
+                    pos = pos.saturating_add(1);
+                }
+                EditOp::Delete(_) | EditOp::Insert(_) => {
+                    let mut dels: Vec<&[u8]> = Vec::new();
+                    let mut ins: Vec<&[u8]> = Vec::new();
+                    while let Some(next_op) = slice.get(pos) {
+                        match *next_op {
+                            EditOp::Delete(oi) => {
+                                if let Some(line) = old_lines.get(oi) {
+                                    dels.push(line);
+                                }
+                                pos = pos.saturating_add(1);
+                            }
+                            EditOp::Insert(ni) => {
+                                if let Some(line) = new_lines.get(ni) {
+                                    ins.push(line);
+                                }
+                                pos = pos.saturating_add(1);
+                            }
+                            EditOp::Equal(_, _) => break,
+                        }
+                    }
+
+                    let paired = dels.len().min(ins.len());
+                    for i in 0..paired {
+                        if let (Some(&old_line), Some(&new_line)) = (dels.get(i), ins.get(i)) {
+                            push_word_diff_line(&mut hunks, old_line, new_line);
+                        }
+                    }
+                    for &old_line in dels.get(paired..).unwrap_or_default() {
+                        push_whole_word_line(&mut hunks, "[-", "-]", old_line);
+                    }
+                    for &new_line in ins.get(paired..).unwrap_or_default() {
+                        push_whole_word_line(&mut hunks, "{+", "+}", new_line);
+                    }
+                }
+            }
+        }
+    }
+
+    TextDiff {
+        insertions,
+        deletions,
+        hunks,
+    }
+}
+
+fn push_whole_word_line(out: &mut String, open: &str, close: &str, line: &[u8]) {
+    let text = String::from_utf8_lossy(line);
+    let (body, has_nl) = match text.strip_suffix('\n') {
+        Some(stripped) => (stripped, true),
+        None => (text.as_ref(), false),
+    };
+    out.push_str(open);
+    out.push_str(body);
+    out.push_str(close);
+    out.push('\n');
+    if !has_nl {
+        out.push_str("\\ No newline at end of file\n");
+    }
+}
+
+fn push_word_diff_line(out: &mut String, old_line: &[u8], new_line: &[u8]) {
+    let old_body = old_line.strip_suffix(b"\n").unwrap_or(old_line);
+    let new_body = new_line.strip_suffix(b"\n").unwrap_or(new_line);
+    let old_tokens = tokenize_words(old_body);
+    let new_tokens = tokenize_words(new_body);
+    let matches = match_lines(&old_tokens, &new_tokens);
+
+    let mut old_pos = 0usize;
+    let mut new_pos = 0usize;
+    for (m_old, m_new) in matches {
+        if old_pos < m_old {
+            out.push_str("[-");
+            for &tok in old_tokens.get(old_pos..m_old).unwrap_or_default() {
+                out.push_str(&String::from_utf8_lossy(tok));
+            }
+            out.push_str("-]");
+        }
+        if new_pos < m_new {
+            out.push_str("{+");
+            for &tok in new_tokens.get(new_pos..m_new).unwrap_or_default() {
+                out.push_str(&String::from_utf8_lossy(tok));
+            }
+            out.push_str("+}");
+        }
+        if let Some(&tok) = old_tokens.get(m_old) {
+            out.push_str(&String::from_utf8_lossy(tok));
+        }
+        old_pos = m_old.saturating_add(1);
+        new_pos = m_new.saturating_add(1);
+    }
+    if old_pos < old_tokens.len() {
+        out.push_str("[-");
+        for &tok in old_tokens.get(old_pos..).unwrap_or_default() {
+            out.push_str(&String::from_utf8_lossy(tok));
+        }
+        out.push_str("-]");
+    }
+    if new_pos < new_tokens.len() {
+        out.push_str("{+");
+        for &tok in new_tokens.get(new_pos..).unwrap_or_default() {
+            out.push_str(&String::from_utf8_lossy(tok));
+        }
+        out.push_str("+}");
+    }
+    out.push('\n');
+    if !new_line.ends_with(b"\n") {
+        out.push_str("\\ No newline at end of file\n");
+    }
+}
+
+/// Splits a single UTF-8 (or byte) line into alternating word, whitespace, and
+/// punctuation tokens so Myers matching highlights word-level edits.
+fn tokenize_words(line: &[u8]) -> Vec<&[u8]> {
+    let mut tokens = Vec::new();
+    let mut idx = 0usize;
+    while let Some(&b) = line.get(idx) {
+        let start = idx;
+        if b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80 {
+            idx = idx.saturating_add(1);
+            while let Some(&next) = line.get(idx) {
+                if next.is_ascii_alphanumeric() || next == b'_' || next >= 0x80 {
+                    idx = idx.saturating_add(1);
+                } else {
+                    break;
+                }
+            }
+        } else if b.is_ascii_whitespace() {
+            idx = idx.saturating_add(1);
+            while let Some(&next) = line.get(idx) {
+                if next.is_ascii_whitespace() {
+                    idx = idx.saturating_add(1);
+                } else {
+                    break;
+                }
+            }
+        } else {
+            idx = idx.saturating_add(1);
+        }
+        if let Some(tok) = line.get(start..idx) {
+            tokens.push(tok);
+        }
+    }
+    tokens
+}
+
+/// Computes a bounded similarity score (`0..=100`) between two file byte slices
+/// for rename and copy detection.
+pub(crate) fn compute_similarity(before: &[u8], after: &[u8]) -> u8 {
+    if before == after {
+        return 100;
+    }
+    let max_len = before.len().max(after.len());
+    if max_len == 0 {
+        return 100;
+    }
+    let min_len = before.len().min(after.len());
+    // Fast upper-bound: if size ratio alone is tiny, skip heavy diffing.
+    let size_bound = min_len
+        .saturating_mul(100)
+        .checked_div(max_len)
+        .unwrap_or(0);
+    if size_bound == 0 {
+        return 0;
+    }
+
+    let old_lines = split_lines(before);
+    let new_lines = split_lines(after);
+    let matches = match_lines(&old_lines, &new_lines);
+    let matched_bytes: usize = matches
+        .iter()
+        .filter_map(|&(oi, _)| old_lines.get(oi).map(|line| line.len()))
+        .fold(0usize, usize::saturating_add);
+    let pct = matched_bytes
+        .saturating_mul(100)
+        .checked_div(max_len)
+        .unwrap_or(0)
+        .min(100);
+    u8::try_from(pct).unwrap_or(100)
+}
+
 fn push_diff_line(out: &mut String, prefix: char, line: &[u8]) {
     out.push(prefix);
     let text = String::from_utf8_lossy(line);
@@ -312,5 +623,31 @@ mod tests {
             match_lines(&big_old_refs, &big_new_refs),
             vec![(0, 0), (4_201, 4_201)]
         );
+    }
+
+    #[test]
+    fn diff_text_words_highlights_inline_token_changes() {
+        let diff = diff_text_words(
+            b"the quick brown fox\njumps over the lazy dog\n",
+            b"the fast brown fox\njumps over the sleepy dog\n",
+            DEFAULT_CONTEXT_LINES,
+        );
+        assert_eq!(diff.insertions, 2);
+        assert_eq!(diff.deletions, 2);
+        assert!(diff.hunks.contains("the [-quick-]{+fast+} brown fox\n"));
+        assert!(diff
+            .hunks
+            .contains("jumps over the [-lazy-]{+sleepy+} dog\n"));
+    }
+
+    #[test]
+    fn compute_similarity_scores_identical_similar_and_disjoint_files() {
+        assert_eq!(compute_similarity(b"a\nb\nc\n", b"a\nb\nc\n"), 100);
+        let sim = compute_similarity(
+            b"line1\nline2\nline3\nline4\n",
+            b"line1\nline2\nline3\nLINE4\n",
+        );
+        assert!((70..100).contains(&sim), "sim={sim}");
+        assert_eq!(compute_similarity(b"aaa\nbbb\n", b"xxx\nyyy\n"), 0);
     }
 }

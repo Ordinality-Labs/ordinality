@@ -13,7 +13,10 @@ if _AUTOMATION_DIR not in sys.path:
 
 from githooks_binary_replay_test import BinaryReplayHooksMixin  # noqa: E402
 from githooks_test_support import (  # noqa: E402
+    assert_shared_deps_metadata,
+    cleanup_template_cache as _cleanup_template_cache,
     copy_hook_support_into,
+    get_template_fixture,
     git,
     link_tool,
     shell_path,
@@ -32,6 +35,10 @@ LEGACY_DOT = "." + LEGACY_WORD
 LEGACY_BRAND = "successor-" + "ordinal"
 
 
+def _get_template_fixture():
+    return get_template_fixture(NOREPLY_EMAIL, PINNED_SHA)
+
+
 @unittest.skipUnless(
     shutil.which("git") and shutil.which("sh") and shutil.which("bash"),
     "hook regression tests need git, sh, and bash",
@@ -41,59 +48,13 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls._template_tmp = tempfile.TemporaryDirectory()
-        template_root = Path(cls._template_tmp.name)
-
-        rename_repo = template_root / "rename_repo"
-        rename_repo.mkdir()
-        git(rename_repo, "init")
-        git(rename_repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(rename_repo, "config", "user.name", "Hook Test")
-        git(rename_repo, "config", "user.email", NOREPLY_EMAIL)
-        git(rename_repo, "config", "commit.gpgsign", "false")
-        git(rename_repo, "config", "diff.renames", "true")
-        with open(rename_repo / "deny.toml", "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("[graph]\nall-features = true\n")
-        git(rename_repo, "add", "deny.toml")
-        git(rename_repo, "commit", "-m", "initial policy")
-        cls._template_rename_old_sha = git(rename_repo, "rev-parse", "HEAD")
-        (rename_repo / "docs").mkdir()
-        git(rename_repo, "mv", "deny.toml", "docs/deny.md")
-        cls._template_rename_repo = rename_repo
-
-        hook_repo = template_root / "hook_repo"
-        hook_repo.mkdir()
-        git(hook_repo, "init")
-        git(hook_repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(hook_repo, "config", "user.name", "Hook Test")
-        git(hook_repo, "config", "user.email", NOREPLY_EMAIL)
-        git(hook_repo, "config", "commit.gpgsign", "false")
-        cls._copy_hook_support_into(hook_repo)
-        write_text(
-            hook_repo / ".github" / "workflows" / "sample.yml",
-            f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
-        )
-        write_text(
-            hook_repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
-        )
-        write_executable(
-            hook_repo / "scripts" / "check.sh",
-            "#!/usr/bin/env bash\n"
-            "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
-            "  printf 'git environment leaked\\n' >&2\n"
-            "  exit 99\n"
-            "fi\n"
-            "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
-        )
-        git(hook_repo, "add", ".")
-        git(hook_repo, "commit", "-m", "initial")
-        cls._template_hook_head_sha = git(hook_repo, "rev-parse", "HEAD")
-        cls._template_hook_repo = hook_repo
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._template_tmp.cleanup()
+        (
+            cls._template_tmp,
+            cls._template_rename_repo,
+            cls._template_rename_old_sha,
+            cls._template_hook_repo,
+            cls._template_hook_head_sha,
+        ) = _get_template_fixture()
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -209,8 +170,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("skipping remaining checks", result.stdout)
         log_text = cargo_log.read_text(encoding="utf-8")
-        self.assertIn("run -q --locked -p pqvcs-build-firewall", log_text)
-        self.assertIn("deny --locked --all-features check", log_text)
+        assert_shared_deps_metadata(self, log_text, "ord-pre-commit-metadata-")
         self.assertNotIn("fmt --all -- --check", log_text)
         self.assertNotIn("clippy", log_text)
 
@@ -248,8 +208,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
         self.assertIn("skipping full check suite", result.stdout)
         self.assertFalse(check_log.exists())
         log_text = cargo_log.read_text(encoding="utf-8")
-        self.assertIn("run -q --locked -p pqvcs-build-firewall", log_text)
-        self.assertIn("deny --locked --all-features check", log_text)
+        assert_shared_deps_metadata(self, log_text, "ord-pre-push-metadata-")
 
     def test_pre_push_classifies_the_source_path_of_a_rename_for_an_existing_ref(self):
         old_sha, new_sha = self.commit_staged_rename()
@@ -326,26 +285,16 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
         real_m8_lab=False,
     ):
         shutil.copytree(self._template_hook_repo, self.repo, dirs_exist_ok=True)
-        if real_privacy_guard:
-            shutil.copy2(
-                ROOT / "scripts" / "privacy-guard.py",
-                self.repo / "scripts" / "privacy-guard.py",
-            )
-        if real_naming_guard:
-            shutil.copy2(
-                ROOT / "scripts" / "naming-guard.py",
-                self.repo / "scripts" / "naming-guard.py",
-            )
-        if real_action_pins:
-            shutil.copy2(
-                ROOT / "scripts" / "check-action-pins.py",
-                self.repo / "scripts" / "check-action-pins.py",
-            )
-        if real_automation_runner:
-            shutil.copy2(
-                ROOT / "scripts" / "automation" / "run_tests.py",
-                self.repo / "scripts" / "automation" / "run_tests.py",
-            )
+        if real_privacy_guard or real_naming_guard:
+            shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
+        for relative, use_real in (
+            ("scripts/privacy-guard.py", real_privacy_guard),
+            ("scripts/naming-guard.py", real_naming_guard),
+            ("scripts/check-action-pins.py", real_action_pins),
+            ("scripts/automation/run_tests.py", real_automation_runner),
+        ):
+            if use_real:
+                shutil.copy2(ROOT / relative, self.repo / relative)
         if real_m8_lab:
             write_text(
                 self.repo / "scripts" / "m8-lab" / "test_sample.py",
@@ -485,6 +434,10 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
         )
         self.assertEqual(
             classify("scripts/ci-scope.sh\n")["automation"],
+            "true",
+        )
+        self.assertEqual(
+            classify("scripts/guard_git.py\n")["automation"],
             "true",
         )
         self.assertEqual(
@@ -1876,8 +1829,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
                 pc_res = self.run_hook(".githooks/pre-commit", pre_commit_env)
                 self.assertEqual(pc_res.returncode, 0, pc_res.stdout + pc_res.stderr)
                 pc_log = cargo_log.read_text(encoding="utf-8")
-                self.assertIn("run -q --locked -p pqvcs-build-firewall", pc_log)
-                self.assertIn("deny --locked --all-features check", pc_log)
+                assert_shared_deps_metadata(self, pc_log, "ord-pre-commit-metadata-")
                 self.assertNotIn("fmt --all -- --check", pc_log)
                 self.assertNotIn("clippy", pc_log)
 
@@ -1903,8 +1855,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
                 self.assertIn("skipping full check suite", pp_res.stdout)
                 self.assertFalse(check_log.exists())
                 pp_log = cargo_log.read_text(encoding="utf-8")
-                self.assertIn("run -q --locked -p pqvcs-build-firewall", pp_log)
-                self.assertIn("deny --locked --all-features check", pp_log)
+                assert_shared_deps_metadata(self, pp_log, "ord-pre-push-metadata-")
                 prev_sha = new_sha
 
         # Missing cargo-deny on PATH fails pre-push cleanly on policy-only pushes.
@@ -2657,6 +2608,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
 
         # 3. Real privacy-guard.py passes on merged branch (ignores main's BAD_EMAIL commit)
         #    and catches a privacy leak introduced on the branch itself.
+        shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
         shutil.copy2(ROOT / "scripts" / "privacy-guard.py", self.repo / "scripts" / "privacy-guard.py")
         real_merge_res = self.run_hook(
             ".githooks/pre-push",
@@ -2790,7 +2742,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
             "origin",
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("skipping remaining checks", res.stdout)
+        self.assertIn("no new commits or file changes in pushed refs; skipping checks", res.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", res.stdout)
         self.assertNotIn("automation unit tests", res.stdout)
         self.assertFalse(check_log.exists())

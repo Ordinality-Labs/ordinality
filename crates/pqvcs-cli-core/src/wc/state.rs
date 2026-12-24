@@ -165,19 +165,35 @@ impl PathState {
     }
 }
 
-/// Strong Unix file fingerprint metadata recorded alongside `size` and
+/// Strong platform file fingerprint metadata recorded alongside `size` and
 /// `mtime_ns` in local `.ord/wc-state` records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WcFingerprint {
-    /// Device ID (`st_dev`).
-    pub dev: u64,
-    /// Inode number (`st_ino`).
-    pub ino: u64,
-    /// Status-change time in ns since the Unix epoch (`st_ctime` /
-    /// `st_ctime_nsec`), or 0 when unknown or before the epoch.
-    pub ctime_ns: u64,
-    /// Raw file mode bits (`st_mode`).
-    pub mode: u32,
+pub enum WcFingerprint {
+    /// Strong Unix file fingerprint metadata (`stat` / `fstat`, tag `1`).
+    Unix {
+        /// Device ID (`st_dev`).
+        dev: u64,
+        /// Inode number (`st_ino`).
+        ino: u64,
+        /// Status-change time in ns since the Unix epoch (`st_ctime` /
+        /// `st_ctime_nsec`), or 0 when unknown or before the epoch.
+        ctime_ns: u64,
+        /// Raw file mode bits (`st_mode`).
+        mode: u32,
+    },
+    /// Strong Windows file fingerprint metadata (`GetFileInformationByHandle`,
+    /// tag `2`).
+    Windows {
+        /// Volume serial number (`dwVolumeSerialNumber`).
+        volume_serial: u32,
+        /// 64-bit file index (`(nFileIndexHigh << 32) | nFileIndexLow`).
+        file_index: u64,
+        /// Creation time in ns since the Unix epoch (`ftCreationTime`), or 0
+        /// when unknown or before the epoch.
+        creation_time_ns: u64,
+        /// Raw non-reparse regular file attributes (`dwFileAttributes`).
+        file_attributes: u32,
+    },
 }
 
 /// One path's record.
@@ -190,9 +206,9 @@ pub struct WcRecord {
     /// The disk file's modification time in ns since the Unix epoch when
     /// recorded; 0 when unknown, which never matches (see [`mtime_ns`]).
     pub mtime_ns: u64,
-    /// Strong Unix file fingerprint metadata (`dev`, `ino`, `ctime_ns`, `mode`)
-    /// when captured on Unix, or `None` on non-Unix platforms or when decoded
-    /// from records without fingerprint metadata.
+    /// Strong platform file fingerprint metadata (`Unix` or `Windows`) when
+    /// captured, or `None` when unavailable or decoded from records without
+    /// fingerprint metadata.
     pub fingerprint: Option<WcFingerprint>,
 }
 
@@ -244,7 +260,7 @@ pub fn fingerprint_of_metadata(meta: &Metadata) -> Option<WcFingerprint> {
             .and_then(|s| s.checked_add(ctime_nsec as u64))
             .unwrap_or(0)
     };
-    Some(WcFingerprint {
+    Some(WcFingerprint::Unix {
         dev: meta.dev(),
         ino: meta.ino(),
         ctime_ns,
@@ -253,10 +269,36 @@ pub fn fingerprint_of_metadata(meta: &Metadata) -> Option<WcFingerprint> {
 }
 
 /// Strong Unix file fingerprint metadata from `meta`, or `None` on non-Unix
-/// platforms.
+/// platforms (use [`fingerprint_of_path`] on Windows, where `Metadata` does
+/// not expose `GetFileInformationByHandle` volume serial or file index).
 #[cfg(not(unix))]
 pub fn fingerprint_of_metadata(_meta: &Metadata) -> Option<WcFingerprint> {
     None
+}
+
+/// Captures a strong platform file fingerprint for a regular file at `path`
+/// without following symlinks or Windows reparse points.
+pub fn fingerprint_of_path(path: &Path) -> Option<WcFingerprint> {
+    #[cfg(unix)]
+    {
+        let meta = fs::symlink_metadata(path).ok()?;
+        meta.file_type()
+            .is_file()
+            .then(|| fingerprint_of_metadata(&meta))
+            .flatten()
+    }
+    #[cfg(windows)]
+    {
+        crate::windows_file_info::regular_file_info_for_path(path)
+            .ok()
+            .flatten()
+            .map(|info| info.wc_fingerprint())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 /// The path of `.ord/wc-state`.
@@ -573,12 +615,29 @@ impl Canonical for WcState {
         });
         if self.records.values().any(|rec| rec.fingerprint.is_some()) {
             e.list_iter(self.records.values(), |e, rec| match rec.fingerprint {
-                Some(fp) => {
+                Some(WcFingerprint::Unix {
+                    dev,
+                    ino,
+                    ctime_ns,
+                    mode,
+                }) => {
                     e.u64(1);
-                    e.u64(fp.dev);
-                    e.u64(fp.ino);
-                    e.u64(fp.ctime_ns);
-                    e.u64(u64::from(fp.mode));
+                    e.u64(dev);
+                    e.u64(ino);
+                    e.u64(ctime_ns);
+                    e.u64(u64::from(mode));
+                }
+                Some(WcFingerprint::Windows {
+                    volume_serial,
+                    file_index,
+                    creation_time_ns,
+                    file_attributes,
+                }) => {
+                    e.u64(2);
+                    e.u64(u64::from(volume_serial));
+                    e.u64(file_index);
+                    e.u64(creation_time_ns);
+                    e.u64(u64::from(file_attributes));
                 }
                 None => e.u64(0),
             });
@@ -634,11 +693,26 @@ impl Canonical for WcState {
                         let mode = u32::try_from(d.u64()?)
                             .map_err(|_| invalid("wc-state fingerprint mode"))?;
                         any_some = true;
-                        Some(WcFingerprint {
+                        Some(WcFingerprint::Unix {
                             dev,
                             ino,
                             ctime_ns,
                             mode,
+                        })
+                    }
+                    2 => {
+                        let volume_serial = u32::try_from(d.u64()?)
+                            .map_err(|_| invalid("wc-state fingerprint volume_serial"))?;
+                        let file_index = d.u64()?;
+                        let creation_time_ns = d.u64()?;
+                        let file_attributes = u32::try_from(d.u64()?)
+                            .map_err(|_| invalid("wc-state fingerprint file_attributes"))?;
+                        any_some = true;
+                        Some(WcFingerprint::Windows {
+                            volume_serial,
+                            file_index,
+                            creation_time_ns,
+                            file_attributes,
                         })
                     }
                     _ => return Err(invalid("wc-state fingerprint")),
