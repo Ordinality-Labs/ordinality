@@ -139,10 +139,13 @@ class CheckPs1ActiveUnitsTest(CheckPs1FaultWorkersMixin, unittest.TestCase):
         )
         self.assertIn("$env:ORD_M8_REPLAY_BIN = $ordCandidate", text)
 
-    @unittest.skipUnless(
-        shutil.which("pwsh"),
-        "pwsh is required to execute scripts/check.ps1",
-    )
+    def test_check_ps1_decouples_doctests_from_e5_via_ci_doctests(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        for needle in ("[switch]$CiDoctests", 'DocTests = "doctests"', 'if ($CiDoctests) { return ($owner -eq "doctests") }', '} elseif ($CiDoctests) {'):
+            self.assertIn(needle, text)
+        self.assertNotIn('DocTests = "lane:E5"', text)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
     def test_ci_build_with_active_units_file_records_json_units(self) -> None:
         bin_dir, log_path = self._install_cargo_stubs()
         archive_path = self.tmp_root / "out" / "archive.tar.zst"
