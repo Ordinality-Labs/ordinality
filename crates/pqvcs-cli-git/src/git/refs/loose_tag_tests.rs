@@ -202,7 +202,8 @@ fn loose_annotated_tag_to_packed_commit_uses_mapping_or_falls_back() {
 
     // Without Mapping, the unmapped packed commit target must fall back cleanly.
     let without_mapping =
-        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None).unwrap();
+        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None, None)
+            .unwrap();
     assert!(
         matches!(without_mapping, FastRead::Fallback),
         "loose annotated tag to unmapped packed commit must fall back, got {without_mapping:?}"
@@ -229,6 +230,7 @@ fn loose_annotated_tag_to_packed_commit_uses_mapping_or_falls_back() {
         ObjectFormat::Sha1,
         false,
         Some(&mapping),
+        None,
     )
     .unwrap();
     let FastRead::State(state) = with_mapping else {
@@ -248,6 +250,7 @@ fn loose_annotated_tag_to_packed_commit_uses_mapping_or_falls_back() {
         ObjectFormat::Sha1,
         false,
         Some(&mapping),
+        None,
     )
     .unwrap();
     assert!(

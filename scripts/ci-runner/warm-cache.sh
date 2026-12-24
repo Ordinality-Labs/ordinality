@@ -25,5 +25,4 @@ cargo build --locked -p pqvcs-feature-qualification-adapter
 cargo build --locked -p pqvcs-sign
 cargo build --locked -p pqvcs-cli --bin ord
 cargo nextest run --locked --no-run --profile ci -p pqvcs-cli --features fault-injection --test fault_integration
-cargo test --locked --no-run -p pqvcs-hosted-client --lib
 sccache --show-stats
