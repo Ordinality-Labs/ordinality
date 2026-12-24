@@ -28,7 +28,7 @@ fn short(id: &str) -> &str {
 
 /// Human-readable full-stage rehearsal report.
 pub(crate) fn text(result: &Rehearsal) -> String {
-    let mut out = pairs_render::text(result);
+    let mut out = pairs_render::text(result, crate::term::Style::plain());
 
     if let Some(groups) = &result.groups {
         let _ = writeln!(
