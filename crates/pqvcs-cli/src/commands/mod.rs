@@ -3,21 +3,21 @@
 
 pub mod agent;
 pub mod apply;
-pub mod bugreport;
+pub(crate) mod bugreport;
 pub mod config;
 pub mod diff;
 pub(crate) mod difftool;
 pub(crate) mod dry_run;
 pub mod duplicate;
 pub(crate) mod editor;
-pub mod evolog;
+pub(crate) mod evolog;
 pub(crate) mod ext_tool;
 pub mod file;
 pub(crate) mod file_diff;
 pub(crate) mod file_search;
 pub mod gc;
 pub mod git;
-pub mod hosted;
+pub(crate) mod hosted;
 pub mod init;
 pub(crate) mod integrate;
 pub mod key;
@@ -27,16 +27,16 @@ pub(crate) mod log_graph;
 pub mod merge;
 pub(crate) mod mergetool;
 pub mod op;
-pub mod proof_create;
+pub(crate) mod proof_create;
 pub(crate) mod proof_output;
-pub mod proof_protect;
-pub mod proof_show;
-pub mod proof_verify;
+pub(crate) mod proof_protect;
+pub(crate) mod proof_show;
+pub(crate) mod proof_verify;
 pub(crate) mod proof_verify_decode;
 pub mod provenance;
 pub mod rebase;
 pub mod redo;
-pub mod rehearse;
+pub(crate) mod rehearse;
 pub mod resolve;
 pub mod restore;
 pub mod save;
@@ -51,7 +51,7 @@ pub mod verify;
 pub(crate) mod verify_output;
 pub(crate) mod verify_repair;
 pub mod version;
-pub mod who;
+pub(crate) mod who;
 
 use std::collections::HashSet;
 use std::fs;
@@ -83,7 +83,7 @@ use crate::wc::scan::SnapshotReport;
 /// Shared in-memory byte buffer used by [`RunContext`] to capture stdout or
 /// stderr during in-process execution.
 #[derive(Debug, Clone, Default)]
-pub struct OutputBuffer {
+pub(crate) struct OutputBuffer {
     bytes: Arc<Mutex<Vec<u8>>>,
 }
 
@@ -95,14 +95,6 @@ impl OutputBuffer {
 
     pub(crate) fn shared_buffer(&self) -> Arc<Mutex<Vec<u8>>> {
         Arc::clone(&self.bytes)
-    }
-
-    /// Returns a copy of all captured bytes so far.
-    pub fn bytes(&self) -> Vec<u8> {
-        match self.bytes.lock() {
-            Ok(guard) => guard.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
     }
 
     /// Drains and returns all captured bytes.
@@ -157,7 +149,7 @@ impl OutputSink {
 
 /// [`io::Write`] adapter targeting a [`RunContext`] stdout or stderr sink.
 #[derive(Debug, Clone)]
-pub struct SinkWriter {
+pub(crate) struct SinkWriter {
     sink: OutputSink,
 }
 
@@ -334,17 +326,12 @@ impl RunContext {
         self.presentation
     }
 
-    /// Replaces stdout and stderr with fresh in-memory capture buffers and
-    /// returns the updated context alongside both buffers.
-    pub fn with_captured_output(self) -> (Self, OutputBuffer, OutputBuffer) {
-        let stdout = OutputBuffer::new();
-        let stderr = OutputBuffer::new();
-        let ctx = self.with_output_buffers(stdout.clone(), stderr.clone());
-        (ctx, stdout, stderr)
-    }
-
     /// Attaches explicit in-memory capture buffers for stdout and stderr.
-    pub fn with_output_buffers(mut self, stdout: OutputBuffer, stderr: OutputBuffer) -> Self {
+    pub(crate) fn with_output_buffers(
+        mut self,
+        stdout: OutputBuffer,
+        stderr: OutputBuffer,
+    ) -> Self {
         self.stdout = OutputSink::Buffer(stdout);
         self.stderr = OutputSink::Buffer(stderr);
         self
@@ -363,14 +350,14 @@ impl RunContext {
     }
 
     /// Returns a [`Write`] handle targeting this context's stdout sink.
-    pub fn stdout_writer(&self) -> SinkWriter {
+    pub(crate) fn stdout_writer(&self) -> SinkWriter {
         SinkWriter {
             sink: self.stdout.clone(),
         }
     }
 
     /// Returns a [`Write`] handle targeting this context's stderr sink.
-    pub fn stderr_writer(&self) -> SinkWriter {
+    pub(crate) fn stderr_writer(&self) -> SinkWriter {
         SinkWriter {
             sink: self.stderr.clone(),
         }
