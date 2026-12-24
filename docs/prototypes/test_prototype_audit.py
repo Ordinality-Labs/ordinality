@@ -14,7 +14,9 @@ if str(PROTOTYPES_DIR) not in sys.path:
 
 from prototype_audit import (
     ASSET_FILES,
+    StructuralA11yParser,
     audit,
+    audit_core_suite_structure,
     audit_home_workbench,
     audit_html_icon_and_wordmark_a11y,
     audit_html_text,
@@ -118,7 +120,13 @@ class PrototypeAuditTest(unittest.TestCase):
 
     def test_live_announcer_wired_across_all_four_prototypes(self) -> None:
         self.assertTrue((PROTOTYPES_DIR / "live-announcer.js").exists())
-        for name in ("Home.html", "HowItWorks.html", "TryIt.html", "index.html"):
+        for name in (
+            "Home.html",
+            "HowItWorks.html",
+            "TryIt.html",
+            "index.html",
+            "action-log-workbench/index.html",
+        ):
             html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
             self.assertIn("live-announcer.js", html, f"{name} must include live-announcer.js")
         report = audit()
@@ -249,6 +257,57 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertGreaterEqual(report["external_cdn_count"], 1)
             self.assertGreaterEqual(report["nav_error_count"], 1)
             self.assertGreaterEqual(report["disclosure_error_count"], 1)
+
+    def test_core_suite_structural_a11y_checks_pass_on_shipped_files(self) -> None:
+        html_text = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")
+        app_js_text = (PROTOTYPES_DIR / "app.js").read_text(encoding="utf-8")
+        layout_css_text = (PROTOTYPES_DIR / "workbench-layout.css").read_text(encoding="utf-8")
+        errors = audit_core_suite_structure(html_text, app_js_text, layout_css_text)
+        self.assertEqual(errors, [], errors)
+
+    def test_core_suite_structural_a11y_rejects_regressions(self) -> None:
+        bad_html = """<!DOCTYPE html>
+        <html lang="en"><body>
+          <header><a href="#top">Brand</a><nav aria-label="Empty"><span>crumb</span></nav></header>
+          <main>
+            <section class="view-panel" data-view-panel="demo">
+              <h2 class="section-label">Heading without H1</h2>
+              <div class="section-label">Fake Heading</div>
+              <span class="section-label">Fake Span Heading</span>
+              <h4>Skipped Level</h4>
+            </section>
+          </main>
+        </body></html>
+        """
+        bad_js = """
+        function switchView(name) {
+          state.activeView = name;
+        }
+        var dynamic = '<div class="section-label">DYNAMIC</div>';
+        """
+        bad_css = ".other { display: block; }"
+        errors = audit_core_suite_structure(bad_html, bad_js, bad_css)
+        joined = "\n".join(errors)
+        self.assertIn("skip-link", joined)
+        self.assertIn('id="main-content"', joined)
+        self.assertIn("linkless <nav>", joined)
+        self.assertIn("non-heading .section-label", joined)
+        self.assertIn("must contain exactly 1 <h1>", joined)
+        self.assertIn("skips heading level", joined)
+        self.assertIn("document.title", joined)
+        self.assertIn("dynamic .section-label", joined)
+        self.assertIn(".sr-only", joined)
+
+    def test_structural_parser_detects_nested_aside_and_div_in_button(self) -> None:
+        bad_html = """<html><body>
+          <main id="main-content" tabindex="-1">
+            <aside><button type="button"><div>Bad</div></button></aside>
+          </main>
+        </body></html>"""
+        parser = StructuralA11yParser()
+        parser.feed(bad_html)
+        self.assertEqual(parser.aside_in_main_count, 1)
+        self.assertEqual(parser.div_in_button_count, 1)
 
     def test_shipped_prototypes_pass_icon_ligature_and_wordmark_a11y(self) -> None:
         self.assertEqual(audit_prototype_html_a11y(PROTOTYPES_DIR), [])
