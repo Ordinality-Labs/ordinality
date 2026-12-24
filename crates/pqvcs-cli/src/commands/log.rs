@@ -856,7 +856,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         query: &RevisionQuery<'_>,
     ) -> Result<String, CliError> {
         let want_details = query.stat || query.name_status;
-        let mut tree_cache = TreeCache::new(self.repo.store());
+        let mut tree_cache = TreeCache::new(self.store);
         let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         if want_details {
             for id in ordered {
@@ -875,7 +875,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             }
         }
 
-        let conflict_by_rev = collect_conflicts(self.store, ordered, changes);
+        let conflict_by_rev = collect_conflicts(&mut tree_cache, ordered, changes);
         let change_id_strings: HashMap<&ObjectId, String> = ordered
             .iter()
             .filter_map(|id| changes.get(id).map(|c| (id, c.id.render())))
