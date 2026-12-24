@@ -5,6 +5,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 
 use clap::Args;
+use pqvcs_cli_core::keys::{existing_device_signer_verified, VerifiedKeyStore};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::KernelError;
@@ -17,10 +18,7 @@ use crate::helpers::corrupt;
 use crate::json::{self, Json};
 #[cfg(test)]
 use crate::keys::existing_device_signer;
-use crate::keys::{
-    device_signer, existing_device_signer_verified, Signer, SignerProvider, VerifiedKeyStore,
-    AGENT_KEY_VAR, AGENT_RUN_VAR,
-};
+use crate::keys::{device_signer, Signer, SignerProvider, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc;

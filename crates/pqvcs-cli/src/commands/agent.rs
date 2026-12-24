@@ -37,8 +37,6 @@ mod metadata;
 mod policy;
 mod scope;
 use close::agent_close;
-#[cfg(test)]
-use close::close_dead_runs;
 pub(crate) use close::{close_dead_runs_verified, AgentCloseArgs};
 use metadata::{
     append_metadata_json, exit_code_for_metadata, format_list_summary, format_run_status_label,
@@ -59,8 +57,6 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::corrupt;
 use crate::json::{self, Json};
-#[cfg(test)]
-use crate::keys::device_signer;
 use crate::keys::{
     device_signer_verified, ensure_key_store_outside_repo, publish_delegation, Signer,
     VerifiedKeyStore, AGENT_KEY_VAR, AGENT_RUN_VAR,
@@ -1655,14 +1651,22 @@ fn compute_line_diffstat(
         None => None,
     };
 
-    if old_bytes.as_deref().is_some_and(is_binary_or_non_utf8)
-        || new_bytes.as_deref().is_some_and(is_binary_or_non_utf8)
+    if old_bytes
+        .as_deref()
+        .is_some_and(diff::is_binary_or_non_utf8)
+        || new_bytes
+            .as_deref()
+            .is_some_and(diff::is_binary_or_non_utf8)
     {
         return Ok(DiffStat::Binary);
     }
 
-    let old_lines = old_bytes.as_deref().map_or_else(Vec::new, split_lines);
-    let new_lines = new_bytes.as_deref().map_or_else(Vec::new, split_lines);
+    let old_lines = old_bytes
+        .as_deref()
+        .map_or_else(Vec::new, diff::split_lines);
+    let new_lines = new_bytes
+        .as_deref()
+        .map_or_else(Vec::new, diff::split_lines);
     let matched = if old_lines.is_empty() || new_lines.is_empty() {
         0
     } else {
@@ -1696,21 +1700,6 @@ fn read_blob_for_diffstat(
         }
         _ => Ok(None),
     }
-}
-
-fn is_binary_or_non_utf8(bytes: &[u8]) -> bool {
-    super::file_search::is_binary_content(bytes) || std::str::from_utf8(bytes).is_err()
-}
-
-fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
-    if bytes.is_empty() {
-        return Vec::new();
-    }
-    let trimmed = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-    trimmed
-        .split(|&b| b == b'\n')
-        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-        .collect()
 }
 
 /// Collects chronological operations belonging to an agent run for `ord agent show`.

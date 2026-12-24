@@ -427,14 +427,14 @@ fn status_json_and_save_allow_empty_validate_key_store_once() {
 
         // 1. Dirty repo through LazySigner + prepare (forces LazySigner::resolve during snapshot).
         fs::write(root.join("dirty.txt"), b"changed").unwrap();
-        crate::keys::reset_key_store_check_count();
+        pqvcs_cli_core::keys::reset_key_store_check_count();
         let signer = crate::keys::LazySigner::new(&repo, &key_store, 1_700_000_000_000).unwrap();
         let (report, mut bridge) =
             prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[]).unwrap();
         finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).unwrap();
         assert!(report.op.is_some());
         assert_eq!(
-            crate::keys::key_store_check_count(),
+            pqvcs_cli_core::keys::key_store_check_count(),
             1,
             "LazySigner + prepare + resolve + finish must validate the key store once"
         );
@@ -443,16 +443,16 @@ fn status_json_and_save_allow_empty_validate_key_store_once() {
     let ctx = RunContext::resolve_from(&root, &[], None).unwrap();
 
     // 2. `ord status --json` validates the key store once.
-    crate::keys::reset_key_store_check_count();
+    pqvcs_cli_core::keys::reset_key_store_check_count();
     status::status(&status::StatusArgs { json: true }, &ctx).unwrap();
     assert_eq!(
-        crate::keys::key_store_check_count(),
+        pqvcs_cli_core::keys::key_store_check_count(),
         1,
         "ord status --json must invoke ensure_key_store_outside_repo once"
     );
 
     // 3. `ord save -m x --allow-empty` validates the key store once.
-    crate::keys::reset_key_store_check_count();
+    pqvcs_cli_core::keys::reset_key_store_check_count();
     save::save_with_terminal_for_test(
         &save::SaveArgs {
             message: Some("x".to_owned()),
@@ -467,7 +467,7 @@ fn status_json_and_save_allow_empty_validate_key_store_once() {
     )
     .unwrap();
     assert_eq!(
-        crate::keys::key_store_check_count(),
+        pqvcs_cli_core::keys::key_store_check_count(),
         1,
         "ord save -m x --allow-empty must invoke ensure_key_store_outside_repo once"
     );

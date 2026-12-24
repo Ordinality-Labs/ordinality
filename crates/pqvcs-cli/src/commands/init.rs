@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use pqvcs_cli_core::keys::{device_signer_for_profile, VerifiedKeyStore};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::encoding::Canonical;
@@ -21,9 +22,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::write_warning;
-use crate::keys::{
-    device_signer_for_profile, ensure_key_store_outside_repo, Signer, VerifiedKeyStore,
-};
+use crate::keys::{ensure_key_store_outside_repo, Signer};
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
 use crate::temp_name;
