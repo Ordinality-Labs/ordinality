@@ -18,6 +18,7 @@ import sys
 import tomllib
 from collections.abc import Iterable
 from pathlib import Path
+from typing import NamedTuple
 
 FAULT_ROOTS = frozenset({"pqvcs-cli", "pqvcs-cli-wc", "pqvcs-cli-git"})
 NO_DEFAULT_ROOTS = frozenset(
@@ -94,10 +95,17 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".ignore",
     ".mergify.yml",
     ".githooks/*",
+    "scripts/guard_git.py",
     "scripts/privacy-guard.py",
+    "scripts/naming-guard.py",
+    "scripts/naming-guard-baseline.json",
     "scripts/check-action-pins.py",
+    "scripts/diff-pe-summary.py",
     "scripts/install-hooks.*",
     "scripts/install-ord.sh",
+    "scripts/prune-gha-target-caches.py",
+    "scripts/stitch_loop_sync.py",
+    "scripts/update-windows-shard-weights.py",
     "scripts/m5-*",
     "scripts/m6-*",
     "scripts/m7-*",
@@ -114,9 +122,9 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/repro-record.ps1",
     "scripts/update-third-party-notice.py",
     "scripts/verifier-admission-checkpoint.*",
-    ".github/codeql/codeql-config.yml",
+    ".github/codeql/*",
     ".github/dependabot.yml",
-    ".github/hooks/entire.json",
+    ".github/hooks/*",
     ".github/ISSUE_TEMPLATE/*",
     ".github/badges/*",
     ".gitleaks.toml",
@@ -355,8 +363,21 @@ def load_workspace_closures(
     return member_dir_to_pkg, closures
 
 
-def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, bool]:
+class WorkspaceGraph(NamedTuple):
+    member_dir_to_pkg: dict[str, str]
+    closures: dict[str, tuple[frozenset[str], frozenset[str]]]
+
+
+def load_workspace_graph(repo_root: Path) -> WorkspaceGraph:
     member_dir_to_pkg, closures = load_workspace_closures(repo_root)
+    return WorkspaceGraph(member_dir_to_pkg=member_dir_to_pkg, closures=closures)
+
+
+def classify_secondary_lanes_for_graph(
+    graph: WorkspaceGraph, paths: list[str]
+) -> dict[str, bool]:
+    member_dir_to_pkg = graph.member_dir_to_pkg
+    closures = graph.closures
 
     cleaned: list[str] = []
     for raw in paths:
@@ -402,6 +423,16 @@ def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, boo
         return {"fault": True, "no_default": True, "e5": True}
 
     return lanes
+
+
+def classify_secondary_lanes(
+    repo_root: Path,
+    paths: list[str],
+    *,
+    graph: WorkspaceGraph | None = None,
+) -> dict[str, bool]:
+    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
+    return classify_secondary_lanes_for_graph(resolved_graph, paths)
 
 
 def main(argv: list[str] | None = None) -> int:
