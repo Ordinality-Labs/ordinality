@@ -16,13 +16,6 @@ const ACCOUNT: [u8; 16] = [2; 16];
 const LINEAGE: [u8; 16] = [6; 16];
 const OPERATOR: [u8; 16] = [7; 16];
 
-fn typed(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
-
 fn native_sha384(_algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
     Some(digest::digest(&digest::SHA384, bytes).as_ref().to_vec())
 }
@@ -71,9 +64,9 @@ fn leaf(serial: u64) -> IntakeLeaf {
     IntakeLeaf {
         serial,
         lineage: LINEAGE,
-        stop_payload: typed(0x20),
-        issue_j_head: typed(0x21),
-        policy: typed(0x22),
+        stop_payload: TypedId::sha384_filled(0x20),
+        issue_j_head: TypedId::sha384_filled(0x21),
+        policy: TypedId::sha384_filled(0x22),
     }
 }
 
@@ -114,10 +107,10 @@ fn response(intake_size: u64, intake_root: TypedId) -> IntakeResponse {
         intake_size,
         intake_root,
         note_digest32: [10; 32],
-        j_head: typed(0x11),
+        j_head: TypedId::sha384_filled(0x11),
         cut_size: 41,
-        cut_root: typed(0x12),
-        policy: typed(0x13),
+        cut_root: TypedId::sha384_filled(0x12),
+        policy: TypedId::sha384_filled(0x13),
         lo_ms: 100,
         hi_ms: 200,
     }
@@ -128,10 +121,10 @@ fn challenge() -> IntakeChallenge {
         lineage: LINEAGE,
         nonce: [9; 16],
         note_digest32: [10; 32],
-        j_head: typed(0x11),
+        j_head: TypedId::sha384_filled(0x11),
         cut_size: 41,
-        cut_root: typed(0x12),
-        policy: typed(0x13),
+        cut_root: TypedId::sha384_filled(0x12),
+        policy: TypedId::sha384_filled(0x13),
         expires_ms: 1_000,
     }
 }
@@ -163,10 +156,10 @@ fn check_quorum() -> MonitorCheckQuorum {
         roster_hash: [4; 48],
         roster_epoch: 0,
         note_digest32: [10; 32],
-        j_head: typed(0x11),
+        j_head: TypedId::sha384_filled(0x11),
         cut_size: 41,
-        cut_root: typed(0x12),
-        policy: typed(0x13),
+        cut_root: TypedId::sha384_filled(0x12),
+        policy: TypedId::sha384_filled(0x13),
         interval: TimeIntervalMs::new(100, 200).expect("valid interval"),
         operators: BTreeSet::from([OPERATOR]),
     }
@@ -238,7 +231,7 @@ fn at02_observed_stop_ticket_must_be_complete_and_cryptographically_valid() {
 fn atc18_reconciled_cut_must_bind_exact_response_operators_and_interval() {
     let roster = roster();
     let profiles = ProfileSet::all();
-    let responses = [response(0, typed(0x30))];
+    let responses = [response(0, TypedId::sha384_filled(0x30))];
     let challenge = challenge();
     let mut quorum = check_quorum();
     let allowed = evaluation(true);
@@ -276,7 +269,7 @@ fn atc18_reconciled_cut_must_bind_exact_response_operators_and_interval() {
 fn at08_unknown_reconciliation_and_nonconsensus_intake_are_refusals() {
     let roster = roster();
     let profiles = ProfileSet::all();
-    let responses = [response(0, typed(0x30))];
+    let responses = [response(0, TypedId::sha384_filled(0x30))];
     let challenge = challenge();
     let quorum = check_quorum();
     let refused = evaluation(false);

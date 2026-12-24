@@ -1,4 +1,5 @@
-use crate::common::{fill_id as typed_id, FoldHasher};
+use crate::common::FoldHasher;
+use pqvcs_server_foundation::rec_codec::TypedId;
 // Feature: m4-server-core, Property AT-13: malformed/oversized object-transfer input fails exactly at its first budget position without allocation, staging or lookup side effects.
 // Feature: m4-server-core, Property AT-C10: object transfer authorizes before lookup, conceals unauthorized/absent targets uniformly, applies tree/object/concurrency budgets, and never stages on an unsupported capability.
 
@@ -498,7 +499,7 @@ fn at13_concurrency_and_memory_budgets_are_exact_and_released_deterministically(
 fn at13_tree_closure_counts_repeated_expansion_bounds_paths_and_detects_cycles() {
     let transfer = manager(TRANSFER_CAPABILITY_ALL);
     let mut budget = transfer.tree_closure_budget().expect("tree capability");
-    let root = typed_id(1);
+    let root = TypedId::sha384_filled(1);
 
     budget.enter(root.clone(), b"src").expect("first expansion");
     budget.leave(&root).expect("leave first");
@@ -521,16 +522,32 @@ fn at13_tree_closure_counts_repeated_expansion_bounds_paths_and_detects_cycles()
     budget.leave(&root).expect("leave root prefix");
 
     let mut entries_budget = TreeClosureBudget::new(limits()).expect("valid tree limits");
-    entries_budget.enter(typed_id(1), b"a").expect("one");
-    entries_budget.leave(&typed_id(1)).expect("leave one");
-    entries_budget.enter(typed_id(2), b"b").expect("two");
-    entries_budget.leave(&typed_id(2)).expect("leave two");
-    entries_budget.enter(typed_id(3), b"c").expect("three");
-    entries_budget.leave(&typed_id(3)).expect("leave three");
-    entries_budget.enter(typed_id(4), b"d").expect("four");
-    entries_budget.leave(&typed_id(4)).expect("leave four");
+    entries_budget
+        .enter(TypedId::sha384_filled(1), b"a")
+        .expect("one");
+    entries_budget
+        .leave(&TypedId::sha384_filled(1))
+        .expect("leave one");
+    entries_budget
+        .enter(TypedId::sha384_filled(2), b"b")
+        .expect("two");
+    entries_budget
+        .leave(&TypedId::sha384_filled(2))
+        .expect("leave two");
+    entries_budget
+        .enter(TypedId::sha384_filled(3), b"c")
+        .expect("three");
+    entries_budget
+        .leave(&TypedId::sha384_filled(3))
+        .expect("leave three");
+    entries_budget
+        .enter(TypedId::sha384_filled(4), b"d")
+        .expect("four");
+    entries_budget
+        .leave(&TypedId::sha384_filled(4))
+        .expect("leave four");
     let entries = entries_budget
-        .enter(typed_id(5), b"e")
+        .enter(TypedId::sha384_filled(5), b"e")
         .expect_err("fifth expansion exceeds configured entry budget");
     assert_eq!(
         resource_dimension(entries),
@@ -540,7 +557,7 @@ fn at13_tree_closure_counts_repeated_expansion_bounds_paths_and_detects_cycles()
     let component_path = b"a/b/c/d";
     let mut component_budget = TreeClosureBudget::new(limits()).expect("valid component limits");
     let components = component_budget
-        .enter(typed_id(9), component_path)
+        .enter(TypedId::sha384_filled(9), component_path)
         .expect_err("deep path");
     assert_eq!(
         resource_dimension(components),

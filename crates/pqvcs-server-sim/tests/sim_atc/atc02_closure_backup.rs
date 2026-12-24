@@ -1,7 +1,7 @@
 //! AT-C02 closure-and-backup verification coverage (M4 task 3.5).
 
 use crate::common::closure_backup::*;
-use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_hosted::closure_backup::{
     verify_backup_closure, ClosureBackupError, ClosureVerificationInput, ReceiptSignatureVerifier,
     RedactionFence,
@@ -164,7 +164,7 @@ fn atc02_pin_must_match_independently_verified_boundary_and_projection_facts() {
 #[test]
 fn atc02_missing_and_unused_closure_inputs_are_exact_failures() {
     let mut missing = fixture();
-    missing.census.objects.insert(fill_id(0x77));
+    missing.census.objects.insert(TypedId::sha384_filled(0x77));
     let receipts = receipt_verifier(&missing, true);
     let error = verify_with(&missing, &AcceptMarkers, &receipts, &[]).unwrap_err();
     assert_eq!(preimage_kind(&error), PreimageErrorKind::RegistryIncomplete);

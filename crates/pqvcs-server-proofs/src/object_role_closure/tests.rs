@@ -112,13 +112,6 @@ fn typed_id(bytes: &[u8]) -> TypedId {
     }
 }
 
-fn fill_id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
-
 fn capsule_id(id: &TypedId) -> pqvcs_wire::capsule::Id {
     (id.alg.name().to_vec(), id.digest.clone())
 }
@@ -217,8 +210,8 @@ fn marker_payload_with(
         ctx,
         enc_id(original),
         e::u(ORIGINAL_JSEQ),
-        enc_id(&fill_id(7)),
-        enc_id(&fill_id(8)),
+        enc_id(&TypedId::sha384_filled(7)),
+        enc_id(&TypedId::sha384_filled(8)),
         e::u(generation),
         e::u(status),
         e::u(reason),
@@ -283,8 +276,8 @@ fn facts_for(original: &TypedId) -> MarkerProofFacts {
     MarkerProofFacts {
         original: original.clone(),
         original_jseq: ORIGINAL_JSEQ,
-        original_header: fill_id(7),
-        redaction_authorization: fill_id(8),
+        original_header: TypedId::sha384_filled(7),
+        redaction_authorization: TypedId::sha384_filled(8),
         tombstone_generation: GENERATION,
         status: STATUS,
         reason_code: REASON,
@@ -310,7 +303,7 @@ struct MarkerFixture {
 }
 
 fn marker_fixture() -> MarkerFixture {
-    let original = fill_id(0x42);
+    let original = TypedId::sha384_filled(0x42);
     MarkerFixture {
         item: marker_item(&original),
         facts: vec![facts_for(&original)],
@@ -325,7 +318,7 @@ fn marker_fixture() -> MarkerFixture {
 fn inclusion(index: u64, leaf: &[u8]) -> HistoricalPathNeed<'_> {
     HistoricalPathNeed::Inclusion(HistoricalInclusionNeed {
         log: JOURNAL_LOG,
-        head_payload: fill_id(JOURNAL_CHECKPOINT_FILL),
+        head_payload: TypedId::sha384_filled(JOURNAL_CHECKPOINT_FILL),
         index,
         size: JOURNAL_CUT,
         leaf,
@@ -348,7 +341,7 @@ fn pins() -> ObjectClosurePins<'static> {
         region: REGION,
         regional_markers_enabled: true,
         journal_cut_size: JOURNAL_CUT,
-        journal_checkpoint: fill_id(JOURNAL_CHECKPOINT_FILL),
+        journal_checkpoint: TypedId::sha384_filled(JOURNAL_CHECKPOINT_FILL),
     }
 }
 
@@ -459,7 +452,7 @@ fn positive_raw_and_marker_roles_close_the_exact_manifest_set() {
 #[test]
 fn manifest_id_set_is_exact_missing_is_incomplete_and_extra_is_unused() {
     let raw = raw_item(b"only-section-object");
-    let extra = fill_id(0x71);
+    let extra = TypedId::sha384_filled(0x71);
     let items = vec![raw.clone()];
     let raw_items = encode_items(&items);
     let mut manifest = manifest_for(&items);
@@ -501,7 +494,7 @@ fn section12_must_be_present() {
 #[test]
 fn raw_content_must_hash_exactly_to_the_manifest_object_id() {
     let wrong = CapsuleItem {
-        original: fill_id(9),
+        original: TypedId::sha384_filled(9),
         variant: CapsuleVariant::CasBytes(b"not-the-preimage".to_vec()),
     };
     let raw = encode_items(std::slice::from_ref(&wrong));
@@ -579,7 +572,7 @@ fn regional_marker_capability_and_region_pin_are_enforced() {
         "regionalMarker",
     );
 
-    let original = fill_id(0x42);
+    let original = TypedId::sha384_filled(0x42);
     let wrong_region_payload = marker_payload_with(
         &original,
         e::ctx(POLICY_EPOCH),
@@ -606,7 +599,7 @@ fn regional_marker_capability_and_region_pin_are_enforced() {
 
 #[test]
 fn marker_scope_is_bound_to_manifest_journal_and_target() {
-    let original = fill_id(0x42);
+    let original = TypedId::sha384_filled(0x42);
     let cases = [
         ([9; 16], JOURNAL_LOG, REPO, TARGET_LOG, "marker.domain"),
         (DOMAIN, [9; 16], REPO, TARGET_LOG, "marker.journal"),
@@ -650,7 +643,7 @@ fn inactive_marker_profile_is_not_enabled() {
 
 #[test]
 fn signature_algorithm_detached_algorithm_and_signature_are_authenticated() {
-    let original = fill_id(0x42);
+    let original = TypedId::sha384_filled(0x42);
     let wrong_outer_alg = marker_item_with(
         &original,
         marker_payload(&original),
@@ -713,7 +706,7 @@ fn missing_duplicate_and_extra_marker_facts_are_refused() {
     );
 
     let mut extra = fixture.facts.clone();
-    extra.push(facts_for(&fill_id(0x99)));
+    extra.push(facts_for(&TypedId::sha384_filled(0x99)));
     expect_error(
         verify(&capsule, &extra, &paths),
         ObjectClosureErrorKind::UnusedInput,
@@ -734,7 +727,7 @@ fn marker_facts_must_match_the_exact_marker_and_sequence_links() {
     );
     assert_eq!(error.kind, ObjectClosureErrorKind::ScopeMismatch);
     let error = expect_fact_failure(
-        |fact| fact.original_header = fill_id(0x77),
+        |fact| fact.original_header = TypedId::sha384_filled(0x77),
         "markerFacts.originalHeader",
     );
     assert_eq!(error.kind, ObjectClosureErrorKind::ScopeMismatch);
@@ -838,7 +831,7 @@ fn marker_witness_under_another_signed_checkpoint_does_not_cover_the_cut() {
     let capsule = capsule_for(manifest, &raw);
     let mut paths = witnesses(&fixture.leaves);
     if let HistoricalPathNeed::Inclusion(inclusion) = &mut paths[0] {
-        inclusion.head_payload = fill_id(0x91);
+        inclusion.head_payload = TypedId::sha384_filled(0x91);
     }
     expect_error(
         verify(&capsule, &fixture.facts, &paths),
@@ -864,11 +857,11 @@ fn debug_summary_does_not_render_capsule_bytes_or_historical_leaves() {
 #[test]
 fn section12_items_must_be_in_canonical_object_id_order() {
     let low = CapsuleItem {
-        original: fill_id(0x10),
+        original: TypedId::sha384_filled(0x10),
         variant: CapsuleVariant::CasBytes(b"low".to_vec()),
     };
     let high = CapsuleItem {
-        original: fill_id(0x20),
+        original: TypedId::sha384_filled(0x20),
         variant: CapsuleVariant::CasBytes(b"high".to_vec()),
     };
     let reversed = vec![high.encode().unwrap(), low.encode().unwrap()];

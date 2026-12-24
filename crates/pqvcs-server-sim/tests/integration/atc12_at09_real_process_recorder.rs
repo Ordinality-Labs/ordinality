@@ -5,12 +5,12 @@ use pqvcs_server_admission::real_process_recorder::{
     ResponseCapture, ResponseObservation, RestartCapture, RestartCause, WitnessBoundDimension,
 };
 use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::rec_codec::TypedId;
 use pqvcs_server_foundation::storage::StoragePath;
 use pqvcs_server_governance::request_index::RequestToken;
 use pqvcs_server_ops::envelope_v2::NativeHash;
 use pqvcs_server_sim::SimFs;
 
-use crate::common::fill_id as typed_id;
 fn metadata() -> pqvcs_server_admission::real_process_recorder::RealProcessRunMetadata {
     pqvcs_server_admission::real_process_recorder::RealProcessRunMetadata {
         run_id: [0x61; 16],
@@ -20,7 +20,7 @@ fn metadata() -> pqvcs_server_admission::real_process_recorder::RealProcessRunMe
         client_version: b"pqvcs-client-test".to_vec(),
         recorder_version: b"real-process-recorder-v1".to_vec(),
         platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH).into_bytes(),
-        fixture_digest: typed_id(0x62),
+        fixture_digest: TypedId::sha384_filled(0x62),
         native_hash: NativeHash::Sha384,
     }
 }

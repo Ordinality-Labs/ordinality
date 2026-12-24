@@ -9,13 +9,6 @@ const JOURNAL: [u8; 16] = [0x33; 16];
 const TARGET: [u8; 16] = [0x44; 16];
 const NOTE: [u8; 32] = [0x77; 32];
 
-fn typed(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
-
 fn pin() -> ProofSubjectPin {
     ProofSubjectPin {
         kind: SubjectKind::Land,
@@ -23,12 +16,14 @@ fn pin() -> ProofSubjectPin {
         repo: REPO,
         journal_log: JOURNAL,
         target_log: TARGET,
-        subject: typed(0x41),
-        result: typed(0x42),
+        subject: TypedId::sha384_filled(0x41),
+        result: TypedId::sha384_filled(0x42),
         seq: 7,
         index: 12,
-        objects: [typed(0x51), typed(0x52)].into_iter().collect(),
-        statements: [typed(0x61)].into_iter().collect(),
+        objects: [TypedId::sha384_filled(0x51), TypedId::sha384_filled(0x52)]
+            .into_iter()
+            .collect(),
+        statements: [TypedId::sha384_filled(0x61)].into_iter().collect(),
     }
 }
 
@@ -169,8 +164,10 @@ impl ValidatedProofSection for Facts {
 }
 
 fn valid_facts(pin: &ProofSubjectPin) -> Vec<Facts> {
-    let binding = typed(0x70);
-    let native_payloads: BTreeSet<_> = [typed(0x81), typed(0x82)].into_iter().collect();
+    let binding = TypedId::sha384_filled(0x70);
+    let native_payloads: BTreeSet<_> = [TypedId::sha384_filled(0x81), TypedId::sha384_filled(0x82)]
+        .into_iter()
+        .collect();
     let mut subject = Facts::new(ProofSection::SubjectReplay);
     subject.domain = Some(pin.domain);
     subject.journal_log = Some(pin.journal_log);
@@ -181,8 +178,8 @@ fn valid_facts(pin: &ProofSubjectPin) -> Vec<Facts> {
     native.journal_log = Some(pin.journal_log);
     native.target_log = Some(pin.target_log);
     native.capsule_binding = Some(binding.clone());
-    native.target_cover_payload = Some(typed(0x81));
-    native.journal_cover_payload = Some(typed(0x82));
+    native.target_cover_payload = Some(TypedId::sha384_filled(0x81));
+    native.journal_cover_payload = Some(TypedId::sha384_filled(0x82));
     native.native_head_payloads = Some(native_payloads.clone());
 
     let mut history = Facts::new(ProofSection::History);
@@ -212,8 +209,8 @@ fn valid_facts(pin: &ProofSubjectPin) -> Vec<Facts> {
     let mut strict = Facts::new(ProofSection::StrictHeads);
     strict.strict = Some(StrictWitnessStatus::Verified);
     strict.capsule_binding = Some(binding);
-    strict.target_cover_payload = Some(typed(0x81));
-    strict.journal_cover_payload = Some(typed(0x82));
+    strict.target_cover_payload = Some(TypedId::sha384_filled(0x81));
+    strict.journal_cover_payload = Some(TypedId::sha384_filled(0x82));
 
     let mut objects = Facts::new(ProofSection::ObjectClosure);
     objects.raw_objects = pin.objects.len();
@@ -355,7 +352,8 @@ fn at06_mutant_substituted_journal_root_scope_is_refused() {
 fn at18_mutant_cross_capsule_note_substitution_is_refused() {
     let pin = pin();
     let mut facts = valid_facts(&pin);
-    fact_mut(&mut facts, ProofSection::NoteTime).capsule_binding = Some(typed(0x99));
+    fact_mut(&mut facts, ProofSection::NoteTime).capsule_binding =
+        Some(TypedId::sha384_filled(0x99));
 
     let failure = compose(&pin, &facts, ProofCompositionRequirements::structural())
         .expect_err("a valid note for another capsule is not evidence for this one");
@@ -417,7 +415,7 @@ fn at18_mutant_publication_head_coverage_mismatch_is_refused() {
     let pin = pin();
     let mut facts = valid_facts(&pin);
     fact_mut(&mut facts, ProofSection::PublicationRoles).native_head_payloads =
-        Some([typed(0x81)].into_iter().collect());
+        Some([TypedId::sha384_filled(0x81)].into_iter().collect());
 
     let failure = compose(&pin, &facts, ProofCompositionRequirements::structural())
         .expect_err("publication evidence must cover the supplied native heads");
@@ -431,7 +429,8 @@ fn at18_mutant_publication_head_coverage_mismatch_is_refused() {
 fn at18_mutant_strict_capsule_binding_mismatch_is_refused() {
     let pin = pin();
     let mut facts = valid_facts(&pin);
-    fact_mut(&mut facts, ProofSection::StrictHeads).capsule_binding = Some(typed(0x99));
+    fact_mut(&mut facts, ProofSection::StrictHeads).capsule_binding =
+        Some(TypedId::sha384_filled(0x99));
 
     let failure = compose(&pin, &facts, ProofCompositionRequirements::structural())
         .expect_err("strict evidence must bind the same capsule, note and roster context");
@@ -587,7 +586,8 @@ fn missing_time_material_witness_and_strict_quorum_are_first_class_gaps() {
 fn at18_mutant_strict_head_payload_substitution_is_refused() {
     let pin = pin();
     let mut facts = valid_facts(&pin);
-    fact_mut(&mut facts, ProofSection::StrictHeads).target_cover_payload = Some(typed(0x99));
+    fact_mut(&mut facts, ProofSection::StrictHeads).target_cover_payload =
+        Some(TypedId::sha384_filled(0x99));
 
     let failure = compose(&pin, &facts, ProofCompositionRequirements::structural())
         .expect_err("strict evidence must witness the same native checkpoint");
@@ -765,15 +765,15 @@ fn concrete_object_closure_output_exposes_registry_and_redaction_counts() {
     assert_eq!(closure.redacted_object_count(), 0);
 
     let mut wrong = pin.clone();
-    wrong.objects.insert(typed(0x99));
+    wrong.objects.insert(TypedId::sha384_filled(0x99));
     assert!(!closure.registry_matches(&wrong));
 }
 
 #[test]
 fn concrete_strict_output_exposes_exact_native_head_payload() {
-    let payload = typed(0x81);
+    let payload = TypedId::sha384_filled(0x81);
     let strict = crate::strict_heads::VerifiedStrictHeads {
-        capsule_binding: Some(typed(0x70)),
+        capsule_binding: Some(TypedId::sha384_filled(0x70)),
         status: StrictWitnessStatus::Verified,
         heads: vec![crate::strict_heads::VerifiedStrictHead {
             role: NativeHeadRole::TargetCover,

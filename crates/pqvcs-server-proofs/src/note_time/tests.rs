@@ -30,20 +30,6 @@ fn sha384_array(bytes: &[u8]) -> [u8; 48] {
     out
 }
 
-fn typed_id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
-
-fn typed_id_digest(digest: Vec<u8>) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest,
-    }
-}
-
 fn strict_pk(fill: u8) -> Vec<u8> {
     [e::b(b"ML-DSA-87"), e::b(&vec![fill; 2_592])].concat()
 }
@@ -177,7 +163,7 @@ impl PublicationCoverageVerifier for PublicationCoverage {
 fn pin(roster_bytes: &[u8]) -> PinFile {
     PinFile {
         domain: [0xd0; 16],
-        genesis: typed_id(0x10),
+        genesis: TypedId::sha384_filled(0x10),
         root_profile: PROFILE_DEFAULT_ID.to_vec(),
         root_alg: b"root-alg".to_vec(),
         root_public: b"root-public".to_vec(),
@@ -349,9 +335,9 @@ fn ticket_fixture_with_payload(
     let leaf = IntakeLeaf {
         serial: 0,
         lineage,
-        stop_payload: typed_id_digest(sha384(&stop_payload)),
-        issue_j_head: typed_id(0x31),
-        policy: typed_id(0x32),
+        stop_payload: TypedId::sha384(sha384(&stop_payload)),
+        issue_j_head: TypedId::sha384_filled(0x31),
+        policy: TypedId::sha384_filled(0x32),
     };
     let leaf_bytes = leaf.encode().unwrap();
     let mut leaf_hash_input = vec![0u8];
@@ -365,7 +351,7 @@ fn ticket_fixture_with_payload(
         roster_epoch: 0,
         leaf: leaf.clone(),
         new_size: 1,
-        new_root: typed_id_digest(intake_root.clone()),
+        new_root: TypedId::sha384(intake_root.clone()),
     };
     let signed_ticket = ticket.encode_signed(b"ok").unwrap();
     let path = encode_path(account, 0, 1, &[]);
@@ -445,11 +431,11 @@ fn intake_response_with_window(
         roster_epoch: 0,
         nonce,
         intake_size: 1,
-        intake_root: typed_id_digest(intake_root),
+        intake_root: TypedId::sha384(intake_root),
         note_digest32,
-        j_head: typed_id(0x41),
+        j_head: TypedId::sha384_filled(0x41),
         cut_size: 9,
-        cut_root: typed_id(0x42),
+        cut_root: TypedId::sha384_filled(0x42),
         policy,
         lo_ms,
         hi_ms,
@@ -495,7 +481,7 @@ impl Fixture {
         let covering_note = signed_note(ORIGIN, 12);
         let covering_item = item(VARIANT_COVERING_NOTE, &note_body(ORIGIN, &covering_note));
         let roster_item = item(VARIANT_ROSTER, &roster_bytes);
-        let policy = typed_id(0x60);
+        let policy = TypedId::sha384_filled(0x60);
         let time_body = time_body(100, 200, 7, &policy);
         let time_ref = sha384(&time_body);
         let time_binding = time_binding(time_ref.clone(), policy.clone());
@@ -503,25 +489,25 @@ impl Fixture {
             account: [0xa1; 16],
             lineage: [0xb1; 16],
             nonce: std::array::from_fn(|index| 0xc0u8.wrapping_add(index as u8)),
-            j_head: typed_id(0x41),
+            j_head: TypedId::sha384_filled(0x41),
             cut_size: 9,
-            cut_root: typed_id(0x42),
+            cut_root: TypedId::sha384_filled(0x42),
             policy: policy.clone(),
             expires_ms: 1_000,
             now_lo_ms: 500,
             now_hi_ms: 500,
             max_age_ms: 400,
             trusted_intake_size: 1,
-            trusted_intake_root: typed_id_digest(
+            trusted_intake_root: TypedId::sha384(
                 ticket_fixture(pin.domain, [0xa1; 16], [0xb1; 16], 1).intake_root,
             ),
             stop: StopEvidenceNeed {
                 identity_log: [0x1d; 16],
-                stop_payload: typed_id_digest(sha384(&stop_payload_bytes(
+                stop_payload: TypedId::sha384(sha384(&stop_payload_bytes(
                     pin.domain, [0xa1; 16], [0xb1; 16],
                 ))),
-                issue_j_head: typed_id(0x31),
-                issue_policy: typed_id(0x32),
+                issue_j_head: TypedId::sha384_filled(0x31),
+                issue_policy: TypedId::sha384_filled(0x32),
                 expected_generation: 7,
                 target_key: [0x22; 48],
             },
@@ -850,7 +836,7 @@ fn policy_epoch_and_signed_close_bracket_are_enforced() {
 #[test]
 fn extra_time_material_is_rejected_as_unused_evidence() {
     let fixture = Fixture::new();
-    let extra_body = time_body(100, 200, 7, &typed_id(0x61));
+    let extra_body = time_body(100, 200, 7, &TypedId::sha384_filled(0x61));
     let extra = item(VARIANT_TIME_MATERIAL, &extra_body);
     let mut items = vec![
         fixture.covering_item.clone(),

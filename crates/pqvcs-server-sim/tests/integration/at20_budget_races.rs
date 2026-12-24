@@ -1,3 +1,4 @@
+use pqvcs_server_foundation::rec_codec::TypedId;
 use pqvcs_server_foundation::storage::StoragePath;
 use pqvcs_server_ops::quota::{
     CasObjectMeasurement, GroupCharge, ProofIoCharge, QuotaError, QuotaGenerationDimension,
@@ -6,7 +7,6 @@ use pqvcs_server_ops::quota::{
 };
 use pqvcs_server_sim::SimFs;
 
-use crate::common::fill_id as typed_id;
 fn ledger_event_path(sequence: u64) -> StoragePath {
     StoragePath::parse(format!("quota/ledger/{sequence:016x}").as_bytes())
         .expect("valid ledger path")
@@ -20,7 +20,7 @@ fn scope(account: u8, org: u8) -> QuotaScope {
 use crate::common::prepare::quota_limits as limits;
 
 fn charge(work: u64, object_len: u64) -> GroupCharge {
-    let object = typed_id(2);
+    let object = TypedId::sha384_filled(2);
     GroupCharge {
         encoded_work_bytes: work,
         operation_count: 1,

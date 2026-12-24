@@ -2,7 +2,7 @@
 //! channel succession, release-root purpose separation, and rollback refusal.
 
 use pqvcs_server_foundation::config::{Profile, ProfileSet};
-use pqvcs_server_foundation::rec_codec::{put_b, HashAlg, RecordErrorKind};
+use pqvcs_server_foundation::rec_codec::{put_b, HashAlg, RecordErrorKind, TypedId};
 use pqvcs_server_hosted::release_monotonicity::{
     decode_release_root_package, promotion_signing_input, ReleaseEvidenceInput, ReleaseKeyFacts,
     ReleaseMonotonicity, ReleaseMonotonicityError,
@@ -14,7 +14,6 @@ use pqvcs_server_identity::rootdigest_v2::{self, RootPurpose};
 use pqvcs_server_identity::sign::{SignPurpose, VerifiedPackage, VerifiedPackageParts};
 use pqvcs_server_ops::release_manifest::ReleaseManifest;
 
-use crate::common::fill_id as id;
 const ALG: &[u8] = b"ML-DSA-87";
 
 use crate::common::encoding::native_digest as native;
@@ -93,7 +92,7 @@ fn atc13_rollback_repeat_gap_missing_and_wrong_predecessor_refuse_without_mutati
     for (seq_no, previous, name) in [
         (2, Some(first.manifest_id.clone()), b"other".as_slice()),
         (3, Some(first.manifest_id.clone()), b"stable".as_slice()),
-        (2, Some(id(0x77)), b"stable".as_slice()),
+        (2, Some(TypedId::sha384_filled(0x77)), b"stable".as_slice()),
     ] {
         let bytes = manifest_bytes(&f.key, name, seq_no, previous.as_ref());
         let proof = proof(&f.key, &f.prestate, &f.root, &bytes);

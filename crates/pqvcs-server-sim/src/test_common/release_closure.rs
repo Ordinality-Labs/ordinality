@@ -24,8 +24,6 @@ use pqvcs_server_identity::sign::{
 };
 use pqvcs_server_ops::release_manifest::{ReleaseManifest, TAG};
 
-use super::fill_id;
-
 pub const ALG: &[u8] = b"ML-DSA-87";
 pub const SIG_LEN: usize = 4_627;
 
@@ -171,12 +169,12 @@ pub fn manifest_bytes(
         }
     }
     put_b(&mut out, &[9; 16]).unwrap();
-    put_id(&mut out, &fill_id(10)).unwrap();
+    put_id(&mut out, &TypedId::sha384_filled(10)).unwrap();
     put_b(&mut out, &[]).unwrap();
-    put_id_list(&mut out, &[fill_id(11)]).unwrap();
+    put_id_list(&mut out, &[TypedId::sha384_filled(11)]).unwrap();
     put_n(&mut out, 1).unwrap();
     put_b(&mut out, b"a.tar").unwrap();
-    put_id(&mut out, &fill_id(12)).unwrap();
+    put_id(&mut out, &TypedId::sha384_filled(12)).unwrap();
     out
 }
 

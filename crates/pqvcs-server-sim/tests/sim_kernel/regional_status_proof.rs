@@ -249,13 +249,6 @@ fn action_payload(header: &SignedHeader, original: &TypedId) -> Vec<u8> {
     .unwrap()
 }
 
-fn typed_digest(digest: Vec<u8>) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest,
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn marker_and_item(
     header: &SignedHeader,
@@ -274,7 +267,7 @@ fn marker_and_item(
         original: original.clone(),
         original_jseq: ORIGINAL_JSEQ,
         original_header: original_header.clone(),
-        redaction_authorization: typed_digest(authorization_digest.to_vec()),
+        redaction_authorization: TypedId::sha384(authorization_digest.to_vec()),
         tombstone_generation: generation,
         status,
         reason_code: reason,

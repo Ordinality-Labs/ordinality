@@ -4,11 +4,11 @@
 //! refusal.
 
 use crate::common::stop_observation::{
-    bootstrap, id, input, native_digest, path, paths, sha384, CorruptRead, MonitorFixture,
-    TestKeys, ACCOUNT, DOMAIN, LINEAGE,
+    bootstrap, input, native_digest, path, paths, sha384, CorruptRead, MonitorFixture, TestKeys,
+    ACCOUNT, DOMAIN, LINEAGE,
 };
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
-use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_foundation::storage::{BoundedStorageFs, StorageBounds};
 use pqvcs_server_hosted::stop_observation::{
     ExactCutRequest, IndependentStopObservation, StopObservationError, StopObservationSignFailure,
@@ -24,10 +24,10 @@ fn cut_request(lo: u64, hi: u64, expires: u64) -> ExactCutRequest {
         lineage: LINEAGE,
         nonce,
         note_digest32: [0x44; 32],
-        j_head: id(0x31),
+        j_head: TypedId::sha384_filled(0x31),
         cut_size: 40,
-        cut_root: id(0x33),
-        policy: id(0x32),
+        cut_root: TypedId::sha384_filled(0x33),
+        policy: TypedId::sha384_filled(0x32),
         lo_ms: lo,
         hi_ms: hi,
         expires_ms: expires,
@@ -75,7 +75,7 @@ fn at19_exact_cut_response_is_nonce_current_verifiable_and_retained_across_resta
         assert!(retry.replayed);
         assert_eq!(retry.signed_bytes, first.signed_bytes);
         let mut changed_cut = request.clone();
-        changed_cut.cut_root = id(0x55);
+        changed_cut.cut_root = TypedId::sha384_filled(0x55);
         assert!(matches!(
             monitor.respond_exact_cut(
                 &changed_cut,

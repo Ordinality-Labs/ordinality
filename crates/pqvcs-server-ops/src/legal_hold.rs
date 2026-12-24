@@ -323,7 +323,6 @@ impl OpenHolds {
 mod tests {
     use super::*;
     use pqvcs_server_foundation::config::Profile;
-    use pqvcs_server_foundation::rec_codec::HashAlg;
     use pqvcs_wire_test_support::rec_codec::{self as e, Parts};
 
     // Feature: m4-server-core, Property AT-13/AT-C11: legalhold/v1 positive and single-field negatives
@@ -354,13 +353,6 @@ mod tests {
 
     fn list_count(count: u32, items: &[Vec<u8>]) -> Vec<u8> {
         [count.to_be_bytes().to_vec(), items.concat()].concat()
-    }
-
-    fn typed_id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
     }
 
     fn fail(kind: RecordErrorKind, offset: usize) -> Result<LegalHold, RecordError> {
@@ -592,12 +584,12 @@ mod tests {
         let digest = vec![0x5a; 48];
         let mut holds = OpenHolds::default();
         assert_eq!(holds.apply(&acquire, &digest), Ok(()));
-        assert!(holds.is_held(&typed_id(1)));
-        assert!(holds.is_held(&typed_id(2)));
-        assert!(!holds.is_held(&typed_id(3)));
-        assert!(holds.is_held_version(&typed_id(1), 7));
-        assert!(!holds.is_held_version(&typed_id(1), 8));
-        assert!(holds.is_held_version(&typed_id(2), 8));
+        assert!(holds.is_held(&TypedId::sha384_filled(1)));
+        assert!(holds.is_held(&TypedId::sha384_filled(2)));
+        assert!(!holds.is_held(&TypedId::sha384_filled(3)));
+        assert!(holds.is_held_version(&TypedId::sha384_filled(1), 7));
+        assert!(!holds.is_held_version(&TypedId::sha384_filled(1), 8));
+        assert!(holds.is_held_version(&TypedId::sha384_filled(2), 8));
 
         // an existing open holdID is never last-writer-wins
         let before = holds.clone();
@@ -656,8 +648,8 @@ mod tests {
         // a later policy epoch alone is not a scope change
         let release = dec(&rp.with("ctx", e::ctx(5))).unwrap();
         assert_eq!(holds.apply(&release, &digest), Ok(()));
-        assert!(!holds.is_held(&typed_id(1)));
-        assert!(!holds.is_held(&typed_id(2)));
+        assert!(!holds.is_held(&TypedId::sha384_filled(1)));
+        assert!(!holds.is_held(&TypedId::sha384_filled(2)));
 
         // with no open holdID the same digest is unknown; the empty set is unchanged
         let empty = holds.clone();
@@ -687,23 +679,23 @@ mod tests {
         let mut holds = OpenHolds::default();
         holds.apply(&first_acquire, &first_digest).unwrap();
         holds.apply(&second_acquire, &second_digest).unwrap();
-        assert!(holds.is_held(&typed_id(2)));
+        assert!(holds.is_held(&TypedId::sha384_filled(2)));
 
         let first_release_parts = first_parts
             .with("op", e::u(2))
             .with("acquireDigest", e::b(&first_digest));
         let first_release = dec(&first_release_parts).unwrap();
         assert_eq!(holds.apply(&first_release, &first_digest), Ok(()));
-        assert!(!holds.is_held(&typed_id(1)));
-        assert!(holds.is_held(&typed_id(2)));
-        assert!(holds.is_held(&typed_id(3)));
+        assert!(!holds.is_held(&TypedId::sha384_filled(1)));
+        assert!(holds.is_held(&TypedId::sha384_filled(2)));
+        assert!(holds.is_held(&TypedId::sha384_filled(3)));
 
         let second_release_parts = second_parts
             .with("op", e::u(2))
             .with("acquireDigest", e::b(&second_digest));
         let second_release = dec(&second_release_parts).unwrap();
         assert_eq!(holds.apply(&second_release, &second_digest), Ok(()));
-        assert!(!holds.is_held(&typed_id(2)));
-        assert!(!holds.is_held(&typed_id(3)));
+        assert!(!holds.is_held(&TypedId::sha384_filled(2)));
+        assert!(!holds.is_held(&TypedId::sha384_filled(3)));
     }
 }

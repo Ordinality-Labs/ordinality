@@ -1619,13 +1619,6 @@ mod tests {
         }
     }
 
-    fn id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
     #[derive(Debug)]
     struct MemoryFile {
         bytes: Vec<u8>,
@@ -1806,7 +1799,7 @@ mod tests {
             subject: native_id(&test_digest, pin.native_hash, &evidence).expect("subject id"),
             unexpected_key: [fill; 48],
             algorithm: b"ML-DSA-87".to_vec(),
-            expected_keys: id(fill.wrapping_add(1)),
+            expected_keys: TypedId::sha384_filled(fill.wrapping_add(1)),
             evidence,
         }
     }
@@ -1823,7 +1816,7 @@ mod tests {
             .create_exclusive(&paths.alert(&alert_id).expect("alert path"), &alert_bytes)
             .expect("write alert");
 
-        let other_alert = id(0x77);
+        let other_alert = TypedId::sha384_filled(0x77);
         let ack = F3Ack {
             header: header(8),
             domain: pin.domain,
@@ -1930,7 +1923,7 @@ mod tests {
         let ack = F3Ack {
             header: header(1),
             domain: [2; 16],
-            alert: id(3),
+            alert: TypedId::sha384_filled(3),
             unexpected_key: [4; 48],
         };
         let signed = ack.encode_signed(b"signature").unwrap();
@@ -1951,7 +1944,7 @@ mod tests {
         let ack = F3Ack {
             header: header(1),
             domain: [2; 16],
-            alert: id(3),
+            alert: TypedId::sha384_filled(3),
             unexpected_key: [4; 48],
         };
         let mut bytes = ack.encode().unwrap();
@@ -1970,10 +1963,10 @@ mod tests {
             account: [2; 16],
             operator: [3; 16],
             roster_epoch: 4,
-            subject: id(5),
+            subject: TypedId::sha384_filled(5),
             unexpected_key: [6; 48],
             algorithm: b"ML-DSA-87".to_vec(),
-            expected_keys: id(7),
+            expected_keys: TypedId::sha384_filled(7),
             evidence: b"signed evidence".to_vec(),
         };
         let bytes = alert.encode().unwrap();
@@ -2009,10 +2002,10 @@ mod tests {
             account: [2; 16],
             operator: [3; 16],
             roster_epoch: 0,
-            subject: id(4),
+            subject: TypedId::sha384_filled(4),
             unexpected_key: [5; 48],
             algorithm: b"ML-DSA-87".to_vec(),
-            expected_keys: id(6),
+            expected_keys: TypedId::sha384_filled(6),
             evidence: e::b(b"not the production encoder"),
         };
         assert!(alert.encode().unwrap().starts_with(ALERT_TAG));

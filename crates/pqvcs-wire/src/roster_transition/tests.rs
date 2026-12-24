@@ -83,13 +83,6 @@ fn header() -> SignedHeader {
     }
 }
 
-fn root(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
-
 fn valid_transition(
     prior: &VerifiedRosterEpoch,
     next_roster_bytes: &[u8],
@@ -117,7 +110,7 @@ fn valid_transition(
         to_roster: sha384(next_roster_bytes),
         next_roster_bytes: next_roster_bytes.to_vec(),
         last_old_size: cut_size,
-        last_old_root: root(90u8.saturating_add(prior.roster.epoch as u8)),
+        last_old_root: TypedId::sha384_filled(90u8.saturating_add(prior.roster.epoch as u8)),
         last_old_receipt: [80u8.saturating_add(prior.roster.epoch as u8); 48],
     }
 }

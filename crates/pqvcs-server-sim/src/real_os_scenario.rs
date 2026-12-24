@@ -22,13 +22,6 @@ pub const REAL_OS_SCENARIO_EVENTS: usize = 6;
 /// Canonical versions including initial creation and the sealing replacement.
 pub const REAL_OS_SCENARIO_VERSIONS: usize = 8;
 
-fn typed_id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; HashAlg::Sha384.width()],
-    }
-}
-
 fn head(index: u64, fill: u8) -> HeadPosition {
     HeadPosition {
         index,
@@ -65,7 +58,7 @@ pub fn scenario_metadata() -> pqvcs_server_admission::real_process_recorder::Rea
         client_version: b"pqvcs-real-os-client-v1".to_vec(),
         recorder_version: b"real-process-recorder-v1".to_vec(),
         platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH).into_bytes(),
-        fixture_digest: typed_id(0x64),
+        fixture_digest: TypedId::sha384_filled(0x64),
         native_hash: NativeHash::Sha384,
     }
 }
@@ -81,7 +74,7 @@ fn domain() -> [u8; 16] {
 fn success(head_position: HeadPosition, receipt_fill: u8) -> ResponseObservation {
     let mut outcome = ResponseObservation::accepted(200);
     outcome.head = Some(head_position);
-    outcome.receipt = Some(typed_id(receipt_fill));
+    outcome.receipt = Some(TypedId::sha384_filled(receipt_fill));
     outcome
 }
 

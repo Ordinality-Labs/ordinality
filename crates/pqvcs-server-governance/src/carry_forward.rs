@@ -268,7 +268,6 @@ pub fn replay_carry_forward(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pqvcs_server_foundation::rec_codec::HashAlg;
     use pqvcs_server_identity::approval_basis::AssuranceLevel;
     use pqvcs_server_ops::merge::TreeObjectMode;
     use pqvcs_wire::policy::Voter;
@@ -277,13 +276,6 @@ mod tests {
 
     const DOMAIN: [u8; 16] = [0xd0; 16];
     const REPO: [u8; 16] = [0x20; 16];
-
-    fn id(seed: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![seed; 48],
-        }
-    }
 
     fn object(seed: u8, bytes: &[u8]) -> TreeEntry {
         TreeEntry::new(TreeObjectMode::Blob, vec![seed; 48], bytes.to_vec()).unwrap()
@@ -342,7 +334,7 @@ mod tests {
 
     fn candidate(seed: u8, base: TreeSnapshot, result: TreeSnapshot) -> ReplayedCandidate {
         ReplayedCandidate {
-            candidate: id(seed),
+            candidate: TypedId::sha384_filled(seed),
             base,
             result,
         }
@@ -487,7 +479,7 @@ mod tests {
         let source = candidate(0xc1, source_base.clone(), changed_result(&source_base));
         let target = candidate(0xc2, target_base.clone(), changed_result(&target_base));
         let carry = replay_carry_forward(&input(&source, &target, &policy)).unwrap();
-        assert_eq!(carry.source_candidate(), &id(0xc1));
+        assert_eq!(carry.source_candidate(), &TypedId::sha384_filled(0xc1));
         assert_eq!(carry.relation(), Relation::TrivialRebase);
 
         let source_base = base_tree();

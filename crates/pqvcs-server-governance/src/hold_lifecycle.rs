@@ -727,7 +727,7 @@ mod tests {
     // Feature: m4-server-core, Property AT-C03/AT-14/AT-15/AT-A-HUM: hold lifecycle
     use super::*;
     use pqvcs_server_foundation::config::Profile;
-    use pqvcs_server_foundation::rec_codec::{Ctx, HashAlg, SignedHeader};
+    use pqvcs_server_foundation::rec_codec::{Ctx, SignedHeader};
     use pqvcs_server_identity::endorsement::Role;
     use pqvcs_server_identity::governance_test_fixtures::{
         account, key, prestate, voter, DOMAIN, JLOG, PROPOSER, REPO, SERVICE, VOTER1, VOTER2,
@@ -802,13 +802,6 @@ mod tests {
         }
     }
 
-    fn id(seed: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![seed; 48],
-        }
-    }
-
     fn ctx() -> Ctx {
         Ctx {
             domain: DOMAIN,
@@ -823,14 +816,14 @@ mod tests {
         HoldSubject {
             ctx: ctx(),
             request: account(0xee),
-            candidate: id(0xc1),
-            main: id(0xa0),
-            result_tree: id(0xa1),
-            policy: id(0x77),
+            candidate: TypedId::sha384_filled(0xc1),
+            main: TypedId::sha384_filled(0xa0),
+            result_tree: TypedId::sha384_filled(0xa1),
+            policy: TypedId::sha384_filled(0x77),
             generation: 7,
             reason: 2,
             deadline_ms: 500,
-            evidence: vec![id(0xe1)],
+            evidence: vec![TypedId::sha384_filled(0xe1)],
         }
     }
 
@@ -870,7 +863,7 @@ mod tests {
 
     fn open_with_requirements(requirements: Vec<HoldRequirement>) -> OpenedHold {
         let subject = subject();
-        let subject_id = id(0x5b);
+        let subject_id = TypedId::sha384_filled(0x5b);
         HoldLifecycle::open(OpenHoldInput {
             subject,
             subject_id: subject_id.clone(),
@@ -956,7 +949,7 @@ mod tests {
             scope: scope(3),
             involvement: involvement(),
             window: window(),
-            candidate: id(0xc1),
+            candidate: TypedId::sha384_filled(0xc1),
             witnesses,
             assurance_evidence: &[],
             safety_denied: false,
@@ -972,7 +965,7 @@ mod tests {
                 role: Role::OriginalSubject,
                 attribution: DecisionAttribution::Human,
                 decision_id: vote_id.clone(),
-                subject_id: id(0x5b),
+                subject_id: TypedId::sha384_filled(0x5b),
             },
         }
     }
@@ -993,7 +986,7 @@ mod tests {
         let policy = policy();
         let mut lifecycle = open().lifecycle;
         let vote = approval(VOTER1, Vote::Approve);
-        let vote_id = id(0x71);
+        let vote_id = TypedId::sha384_filled(0x71);
         lifecycle.apply_vote(&vote, vote_id.clone()).expect("vote");
         let witnesses = vec![witness_pair(VOTER1, &vote_id)];
         let transition = lifecycle
@@ -1024,7 +1017,7 @@ mod tests {
         assert!(again.duplicate);
         assert_eq!(again.receipt, first.receipt);
         assert_eq!(
-            lifecycle.supersede(&id(0xc2)),
+            lifecycle.supersede(&TypedId::sha384_filled(0xc2)),
             Err(HoldError::TerminalAlready {
                 existing: TerminalOutcome::Canceled,
                 requested: TerminalOutcome::Superseded,
@@ -1036,21 +1029,21 @@ mod tests {
     fn exact_subject_and_generation_binding_reject_substituted_vote() {
         let mut lifecycle = open().lifecycle;
         let mut wrong_subject = approval(VOTER1, Vote::Approve);
-        wrong_subject.subject = id(0x99);
+        wrong_subject.subject = TypedId::sha384_filled(0x99);
         assert_eq!(
-            lifecycle.apply_vote(&wrong_subject, id(0x71)),
+            lifecycle.apply_vote(&wrong_subject, TypedId::sha384_filled(0x71)),
             Err(HoldError::SubjectMismatch)
         );
         let mut wrong_generation = approval(VOTER1, Vote::Approve);
         wrong_generation.generation = 8;
         assert_eq!(
-            lifecycle.apply_vote(&wrong_generation, id(0x71)),
+            lifecycle.apply_vote(&wrong_generation, TypedId::sha384_filled(0x71)),
             Err(HoldError::StaleGeneration)
         );
         let mut wrong_ctx = approval(VOTER1, Vote::Approve);
         wrong_ctx.ctx.policy_epoch = 4;
         assert_eq!(
-            lifecycle.apply_vote(&wrong_ctx, id(0x71)),
+            lifecycle.apply_vote(&wrong_ctx, TypedId::sha384_filled(0x71)),
             Err(HoldError::SubjectMismatch)
         );
     }
@@ -1059,7 +1052,10 @@ mod tests {
     fn subject_author_or_proposer_cannot_approve_own_release() {
         let mut lifecycle = open().lifecycle;
         assert_eq!(
-            lifecycle.apply_vote(&approval(PROPOSER, Vote::Approve), id(0x71)),
+            lifecycle.apply_vote(
+                &approval(PROPOSER, Vote::Approve),
+                TypedId::sha384_filled(0x71)
+            ),
             Err(HoldError::IneligibleVoter)
         );
     }
@@ -1068,17 +1064,26 @@ mod tests {
     fn latest_vote_controls_withdraw_and_veto_terminal() {
         let mut lifecycle = open().lifecycle;
         lifecycle
-            .apply_vote(&approval(VOTER1, Vote::Approve), id(0x71))
+            .apply_vote(
+                &approval(VOTER1, Vote::Approve),
+                TypedId::sha384_filled(0x71),
+            )
             .expect("approve");
         lifecycle
-            .apply_vote(&approval(VOTER1, Vote::Withdraw), id(0x72))
+            .apply_vote(
+                &approval(VOTER1, Vote::Withdraw),
+                TypedId::sha384_filled(0x72),
+            )
             .expect("withdraw replaces approve");
         assert_eq!(
-            lifecycle.apply_vote(&approval(VOTER1, Vote::Withdraw), id(0x73)),
+            lifecycle.apply_vote(
+                &approval(VOTER1, Vote::Withdraw),
+                TypedId::sha384_filled(0x73)
+            ),
             Err(HoldError::NoExistingVote)
         );
         lifecycle
-            .apply_vote(&approval(VOTER1, Vote::Veto), id(0x74))
+            .apply_vote(&approval(VOTER1, Vote::Veto), TypedId::sha384_filled(0x74))
             .expect("veto");
         let transition = lifecycle.decide_veto().expect("veto outcome");
         assert_eq!(transition.outcome, TerminalOutcome::Vetoed);
@@ -1093,11 +1098,15 @@ mod tests {
         let policy = policy();
         let mut lifecycle = open().lifecycle;
         let vote = approval(VOTER1, Vote::Approve);
-        lifecycle.apply_vote(&vote, id(0x71)).expect("vote");
-        let transition = lifecycle.supersede(&id(0xc2)).expect("supersede");
+        lifecycle
+            .apply_vote(&vote, TypedId::sha384_filled(0x71))
+            .expect("vote");
+        let transition = lifecycle
+            .supersede(&TypedId::sha384_filled(0xc2))
+            .expect("supersede");
         assert_eq!(transition.outcome, TerminalOutcome::Superseded);
         assert_eq!(transition.receipt.decision.reason, 8);
-        let witnesses = vec![witness_pair(VOTER1, &id(0x71))];
+        let witnesses = vec![witness_pair(VOTER1, &TypedId::sha384_filled(0x71))];
         assert!(matches!(
             lifecycle.release(release_input(&prestate, &policy, &witnesses)),
             Err(HoldError::TerminalAlready { .. })
@@ -1110,7 +1119,7 @@ mod tests {
         let policy = policy();
         let mut lifecycle = open().lifecycle;
         let vote = approval(VOTER1, Vote::Approve);
-        let vote_id = id(0x71);
+        let vote_id = TypedId::sha384_filled(0x71);
         lifecycle.apply_vote(&vote, vote_id.clone()).expect("vote");
         let witnesses = [witness_pair(VOTER1, &vote_id)];
         let mut input = release_input(&prestate, &policy, &witnesses);
@@ -1134,7 +1143,7 @@ mod tests {
         ))
         .lifecycle;
         let vote = approval(VOTER1, Vote::Approve);
-        let vote_id = id(0x71);
+        let vote_id = TypedId::sha384_filled(0x71);
         lifecycle.apply_vote(&vote, vote_id.clone()).expect("vote");
         let witnesses = vec![witness_pair(VOTER1, &vote_id)];
         let before = lifecycle.clone();
@@ -1170,9 +1179,9 @@ mod tests {
         let policy = independent_pair_policy();
         let mut lifecycle = open_with_requirement(independent_pair_requirement()).lifecycle;
         let vote1 = approval(VOTER1, Vote::Approve);
-        let vote1_id = id(0x71);
+        let vote1_id = TypedId::sha384_filled(0x71);
         let vote2 = approval(VOTER2, Vote::Approve);
-        let vote2_id = id(0x72);
+        let vote2_id = TypedId::sha384_filled(0x72);
         lifecycle
             .apply_vote(&vote1, vote1_id.clone())
             .expect("vote one");
@@ -1233,9 +1242,9 @@ mod tests {
             open_with_requirements(vec![cooperative_requirement, independent_requirement])
                 .lifecycle;
         let vote1 = approval(VOTER1, Vote::Approve);
-        let vote1_id = id(0x71);
+        let vote1_id = TypedId::sha384_filled(0x71);
         let vote2 = approval(VOTER2, Vote::Approve);
-        let vote2_id = id(0x72);
+        let vote2_id = TypedId::sha384_filled(0x72);
         lifecycle
             .apply_vote(&vote1, vote1_id.clone())
             .expect("vote one");
@@ -1264,7 +1273,7 @@ mod tests {
             open_with_requirement(requirement_with_assurance(AssuranceLevel::IsolatedHuman))
                 .lifecycle;
         let vote = approval(VOTER1, Vote::Approve);
-        let vote_id = id(0x71);
+        let vote_id = TypedId::sha384_filled(0x71);
         lifecycle.apply_vote(&vote, vote_id.clone()).expect("vote");
         let witnesses = vec![witness_pair(VOTER1, &vote_id)];
         let witness = &witnesses[0].witness;
@@ -1280,11 +1289,11 @@ mod tests {
         wrong_epoch.policy_epoch = 4;
         let wrong_evidence = vec![
             AssuranceEvidence::IsolatedKeyProvisioning {
-                evidence_id: id(0xe3),
+                evidence_id: TypedId::sha384_filled(0xe3),
                 binding: wrong_epoch.clone(),
             },
             AssuranceEvidence::TrustedConfirmation {
-                evidence_id: id(0xe4),
+                evidence_id: TypedId::sha384_filled(0xe4),
                 binding: wrong_epoch,
             },
         ];
@@ -1306,11 +1315,11 @@ mod tests {
 
         let evidence = vec![
             AssuranceEvidence::IsolatedKeyProvisioning {
-                evidence_id: id(0xe3),
+                evidence_id: TypedId::sha384_filled(0xe3),
                 binding: binding.clone(),
             },
             AssuranceEvidence::TrustedConfirmation {
-                evidence_id: id(0xe4),
+                evidence_id: TypedId::sha384_filled(0xe4),
                 binding,
             },
         ];
@@ -1353,7 +1362,7 @@ mod tests {
         let policy = policy();
         let mut lifecycle = open().lifecycle;
         let vote = approval(VOTER1, Vote::Approve);
-        let vote_id = id(0x71);
+        let vote_id = TypedId::sha384_filled(0x71);
         lifecycle.apply_vote(&vote, vote_id.clone()).expect("vote");
         let witnesses = vec![witness_pair(VOTER1, &vote_id)];
         let mut input = release_input(&prestate, &policy, &witnesses);
@@ -1376,14 +1385,14 @@ mod tests {
         let policy = policy();
         let mut lifecycle = open().lifecycle;
         let vote = approval(VOTER1, Vote::Approve);
-        let vote_id = id(0x71);
+        let vote_id = TypedId::sha384_filled(0x71);
         lifecycle.apply_vote(&vote, vote_id.clone()).expect("vote");
         assert_eq!(
             lifecycle.release(release_input(&prestate, &policy, &[])),
             Err(HoldError::VoteWitnessMismatch)
         );
         let service_vote = approval(SERVICE, Vote::Approve);
-        let service_vote_id = id(0x81);
+        let service_vote_id = TypedId::sha384_filled(0x81);
         lifecycle
             .apply_vote(&service_vote, service_vote_id.clone())
             .expect("service-shaped vote is exact but not authoritative");
@@ -1437,7 +1446,7 @@ mod tests {
     #[test]
     fn client_supplied_subject_and_digest_substitution_refuse_open() {
         let subject = subject();
-        let subject_id = id(0x5b);
+        let subject_id = TypedId::sha384_filled(0x5b);
         let mut input = OpenHoldInput {
             subject,
             subject_id: subject_id.clone(),

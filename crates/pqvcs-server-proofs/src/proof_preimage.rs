@@ -1071,13 +1071,6 @@ mod tests {
         }
     }
 
-    fn fill_id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
     fn cid(id: &TypedId) -> CapsuleId {
         (id.alg.name().to_vec(), id.digest.clone())
     }
@@ -1210,13 +1203,13 @@ mod tests {
             original: object_id,
             variant: CapsuleVariant::CasBytes(object_bytes),
         }];
-        let statement = fill_id(0x51);
+        let statement = TypedId::sha384_filled(0x51);
         let manifest = Manifest {
             subject_kind: SubjectKind::Artifact,
             domain: [0xd0; 16],
             repo: [0xa0; 16],
-            subject: cid(&fill_id(0x10)),
-            result: cid(&fill_id(0x11)),
+            subject: cid(&TypedId::sha384_filled(0x10)),
+            result: cid(&TypedId::sha384_filled(0x11)),
             seq: 41,
             index: 6,
             objects: objects.iter().map(|item| cid(&item.original)).collect(),
@@ -1348,7 +1341,15 @@ mod tests {
             PreimageErrorKind::InvalidValue
         );
 
-        let evidence_in_form3 = item_wire(7, 3, &subject, payload, b"", &[], &[fill_id(1)]);
+        let evidence_in_form3 = item_wire(
+            7,
+            3,
+            &subject,
+            payload,
+            b"",
+            &[],
+            &[TypedId::sha384_filled(1)],
+        );
         assert_eq!(
             PreimageItem::decode(&evidence_in_form3).unwrap_err().kind,
             PreimageErrorKind::InvalidValue
@@ -1375,7 +1376,7 @@ mod tests {
             payload,
             b"env",
             &[],
-            &[fill_id(2), fill_id(1)],
+            &[TypedId::sha384_filled(2), TypedId::sha384_filled(1)],
         );
         assert_eq!(
             PreimageItem::decode(&unsorted_evidence).unwrap_err().kind,
@@ -1506,7 +1507,9 @@ mod tests {
         assert!(matches!(err.reference, Some(InputRef::Preimage(_))));
 
         let mut extra_manifest = f.manifest.clone();
-        extra_manifest.objects.push(cid(&fill_id(0x7f)));
+        extra_manifest
+            .objects
+            .push(cid(&TypedId::sha384_filled(0x7f)));
         let err = verify_err(&dictionary(&f), &extra_manifest, &f.census);
         assert_eq!(err.kind, PreimageErrorKind::UnusedInput);
     }
@@ -1515,7 +1518,7 @@ mod tests {
     fn raw_hash_mismatch_is_scope_mismatch() {
         let f = fixture();
         let wrong = CapsuleItem {
-            original: fill_id(0x99),
+            original: TypedId::sha384_filled(0x99),
             variant: CapsuleVariant::CasBytes(b"different bytes".to_vec()),
         };
         let bad = ProofPreimageDictionary {
@@ -1528,15 +1531,15 @@ mod tests {
 
     #[test]
     fn redacted_marker_section12_item_roundtrips() {
-        let original = fill_id(0x44);
+        let original = TypedId::sha384_filled(0x44);
         let marker_payload = [
             pqvcs_server_ops::redacted::TAG.to_vec(),
             e::sh_strict(),
             e::ctx(3),
             enc_id(&original),
             e::u(42),
-            enc_id(&fill_id(7)),
-            enc_id(&fill_id(8)),
+            enc_id(&TypedId::sha384_filled(7)),
+            enc_id(&TypedId::sha384_filled(8)),
             e::u(9),
             e::u(1),
             e::u(0),

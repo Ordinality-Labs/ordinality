@@ -30,13 +30,6 @@ impl NativeHasher for TestHasher {
 
 static HASHER: TestHasher = TestHasher;
 
-fn object(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
-
 fn row(copy: u8, outcome: u64, ack: &[u8]) -> Vec<u8> {
     [e::d(copy), e::k(copy), e::u(outcome), e::b(ack)].concat()
 }
@@ -174,7 +167,7 @@ fn positive_replay_chains_lifecycle_and_exposes_fences() {
     let replayed = replay(&payloads);
     assert_eq!(replayed.entries().len(), 4);
     assert_eq!(replayed.pin().entry_count, 4);
-    let state = replayed.state(&object(6)).unwrap();
+    let state = replayed.state(&TypedId::sha384_filled(6)).unwrap();
     assert_eq!(state.phase, 5);
     assert_eq!(state.status, TombstoneStatus::CompleteAtCut);
     assert!(state.status.is_complete_at_cut());
@@ -190,7 +183,7 @@ fn positive_replay_chains_lifecycle_and_exposes_fences() {
 fn access_gate_blocks_reintroduction_and_permits_only_proven_canceled_survivor_reads() {
     let canceled = chained(6, &[(6, 5, 11, 3, b"held-ack")]);
     let replayed = replay(&canceled);
-    let id = object(6);
+    let id = TypedId::sha384_filled(6);
     for operation in [
         TombstoneAccessOperation::Upload,
         TombstoneAccessOperation::CopyOrImport,
@@ -222,7 +215,7 @@ fn access_gate_blocks_reintroduction_and_permits_only_proven_canceled_survivor_r
     );
     assert_eq!(
         replayed.check_access(
-            &object(7),
+            &TypedId::sha384_filled(7),
             TombstoneAccessOperation::Upload,
             RetentionEvidence::default(),
         ),
@@ -235,7 +228,7 @@ fn active_tombstone_blocks_even_surviving_reads_without_cancellation() {
     let replayed = replay(&[phase1(6)]);
     let error = replayed
         .check_access(
-            &object(6),
+            &TypedId::sha384_filled(6),
             TombstoneAccessOperation::ReadSurvivingCopy,
             RetentionEvidence {
                 continuous_retention_proven: true,
@@ -387,7 +380,7 @@ fn replacement_generation_requires_superseded_terminal_predecessor() {
         &rows(0, b""),
     );
     let replayed = replay(&[first.clone(), superseded.clone(), replacement.clone()]);
-    let state = replayed.state(&object(6)).unwrap();
+    let state = replayed.state(&TypedId::sha384_filled(6)).unwrap();
     assert_eq!(state.generation, GENERATION + 1);
     assert_eq!(state.phase, 1);
     assert_eq!(state.status, TombstoneStatus::LogicallyTombstoned);

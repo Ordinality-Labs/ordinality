@@ -4,22 +4,15 @@ use aws_lc_rs::digest::{digest, SHA384};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 
 use super::*;
-use pqvcs_server_foundation::rec_codec::{HashAlg, RecordErrorKind};
+use pqvcs_server_foundation::rec_codec::RecordErrorKind;
 use pqvcs_server_foundation::wire::ALG_STRICT;
 use pqvcs_server_proofs::external_pin::PinFile;
 use pqvcs_wire_test_support::rec_codec as e;
 
-fn id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
-
 fn pin(seed: u8) -> PinFile {
     PinFile {
         domain: [seed; 16],
-        genesis: id(seed.wrapping_add(1)),
+        genesis: TypedId::sha384_filled(seed.wrapping_add(1)),
         root_profile: b"pqvcs-profile-strict-v1".to_vec(),
         root_alg: ALG_STRICT.to_vec(),
         root_public: vec![seed; 64],
@@ -46,7 +39,7 @@ fn head(log: u8, size: u64, root: u8) -> VerifiedHead {
     VerifiedHead {
         log: [log; 16],
         size,
-        root: id(root),
+        root: TypedId::sha384_filled(root),
     }
 }
 
@@ -150,7 +143,7 @@ fn positive_pin_record_roundtrip_and_advance_are_complete_and_monotone() {
 
     let mut advanced_heads = heads();
     advanced_heads[0].size = 4;
-    advanced_heads[0].root = id(0x41);
+    advanced_heads[0].root = TypedId::sha384_filled(0x41);
     advanced_heads.push(head(3, 1, 0x33));
     let advanced = original
         .advance(PinAdvance {
@@ -246,7 +239,7 @@ fn mutant_pin_rollbacks_and_same_size_root_changes_are_refused_before_mutation()
     );
 
     let mut changed = heads();
-    changed[0].root = id(0x7f);
+    changed[0].root = TypedId::sha384_filled(0x7f);
     assert_eq!(
         original.advance(PinAdvance {
             policy_epoch: 0,
@@ -579,7 +572,7 @@ fn at_a_gen_policy_succession_must_be_atomic_with_head_and_floor_progress() {
     assert_eq!(successor.policy_digest(), [0x99; 48]);
 
     let mut conflicting_heads = heads();
-    conflicting_heads[1].root = id(0xaa);
+    conflicting_heads[1].root = TypedId::sha384_filled(0xaa);
     assert_eq!(
         original.advance(PinAdvance {
             policy_epoch: 1,

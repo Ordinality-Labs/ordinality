@@ -2366,13 +2366,6 @@ mod tests {
         NativeHash::Sha384
     }
 
-    fn fixture_id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; HashAlg::Sha384.width()],
-        }
-    }
-
     fn metadata() -> RealProcessRunMetadata {
         RealProcessRunMetadata {
             run_id: [7; FIXED_BYTES],
@@ -2382,7 +2375,7 @@ mod tests {
             client_version: b"client-test".to_vec(),
             recorder_version: b"recorder-test".to_vec(),
             platform: b"test-platform".to_vec(),
-            fixture_digest: fixture_id(9),
+            fixture_digest: TypedId::sha384_filled(9),
             native_hash: native(),
         }
     }
@@ -2528,7 +2521,7 @@ mod tests {
         );
 
         let mut mismatched = land_operation();
-        mismatched.hold = Some(fixture_id(8));
+        mismatched.hold = Some(TypedId::sha384_filled(8));
         assert_eq!(
             validate_operation(&mismatched, native(), limits(), 0)
                 .expect_err("mismatched hold")
@@ -2553,7 +2546,7 @@ mod tests {
             .expect("valid accepted");
 
         let mut accepted_with_hold = ResponseObservation::accepted(200);
-        accepted_with_hold.hold = Some(fixture_id(8));
+        accepted_with_hold.hold = Some(TypedId::sha384_filled(8));
         assert_eq!(
             validate_response(&accepted_with_hold, native(), limits(), 0)
                 .expect_err("accepted hold")

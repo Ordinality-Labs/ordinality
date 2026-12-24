@@ -744,13 +744,6 @@ mod tests {
     const ENGINE: [u8; 48] = [0x41; 48];
     const MANIFEST_DIGEST: [u8; 48] = [0x52; 48];
 
-    fn typed(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
     fn scan_ctx() -> Ctx {
         Ctx {
             domain: [0xd0; 16],
@@ -806,7 +799,7 @@ mod tests {
     fn scan(verdict: Verdict, findings: Vec<Finding>, scanned: u64, skipped: u64) -> ScanEvidence {
         ScanEvidence {
             ctx: scan_ctx(),
-            candidate: typed(9),
+            candidate: TypedId::sha384_filled(9),
             rule_manifest: TypedId {
                 alg: HashAlg::Sha384,
                 digest: MANIFEST_DIGEST.to_vec(),
@@ -849,7 +842,7 @@ mod tests {
         let prestate = auth::prestate();
         let input = QuarantineInput {
             land: auth::land_input(&prestate, policy, delta),
-            candidate: typed(9),
+            candidate: TypedId::sha384_filled(9),
             scan_context: scan_ctx(),
             inline_items: &[],
             detector_evidence: evidence_items,
@@ -1011,7 +1004,7 @@ mod tests {
         context.policy_epoch = 4;
         let input = QuarantineInput {
             land: auth::land_input(&prestate, &policy, &delta),
-            candidate: typed(9),
+            candidate: TypedId::sha384_filled(9),
             scan_context: context,
             inline_items: &[],
             detector_evidence: &[],
@@ -1086,7 +1079,7 @@ mod tests {
             items[0] = kind;
             let input = QuarantineInput {
                 land: auth::land_input(&prestate, &policy, &delta),
-                candidate: typed(9),
+                candidate: TypedId::sha384_filled(9),
                 scan_context: scan_ctx(),
                 inline_items: &items,
                 detector_evidence: &[],
@@ -1253,7 +1246,7 @@ mod tests {
             let mut scan = scan(Verdict::Clean, Vec::new(), 100, 0);
             let mut manifest_digest = MANIFEST_DIGEST;
             match mutate {
-                0 => scan.candidate = typed(8),
+                0 => scan.candidate = TypedId::sha384_filled(8),
                 1 => scan.ctx.policy_epoch = 4,
                 2 => scan.rule_manifest.digest = vec![0x99; 48],
                 _ => manifest_digest = [0x99; 48],

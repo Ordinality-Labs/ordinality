@@ -11,7 +11,7 @@ use crate::common::closure_backup::{
 use crate::common::stop_observation as stop;
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_foundation::storage::{
     PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
 };
@@ -46,7 +46,7 @@ use pqvcs_server_proofs::offline_bundle::{
 };
 use pqvcs_server_sim::{SimFs, SimStorageFs};
 
-use crate::common::{b, charge, fill_id as typed_id, list, AcceptMarkers};
+use crate::common::{b, charge, list, AcceptMarkers};
 fn fact(case: HorizonCase, observation: HorizonObservation) -> HorizonCaseFact {
     HorizonCaseFact { case, observation }
 }
@@ -383,10 +383,10 @@ fn cut_request(nonce_byte: u8) -> ExactCutRequest {
         lineage: stop::LINEAGE,
         nonce: [nonce_byte; 16],
         note_digest32: [0x44; 32],
-        j_head: stop::id(0x31),
+        j_head: TypedId::sha384_filled(0x31),
         cut_size: 40,
-        cut_root: stop::id(0x33),
-        policy: stop::id(0x32),
+        cut_root: TypedId::sha384_filled(0x33),
+        policy: TypedId::sha384_filled(0x32),
         lo_ms: 10,
         hi_ms: 20,
         expires_ms: 30,
@@ -604,7 +604,7 @@ fn quota_limits(cap: u64) -> QuotaLimits {
 }
 
 fn backup_charge() -> GroupCharge {
-    let object = typed_id(1);
+    let object = TypedId::sha384_filled(1);
     GroupCharge {
         encoded_work_bytes: 100,
         operation_count: 2,

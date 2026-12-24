@@ -84,13 +84,6 @@ fn required_witness_reconciliation_missing_and_stale_mutants_fail_closed() {
     );
 }
 
-fn typed_id(digest: Vec<u8>) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest,
-    }
-}
-
 #[test]
 fn constructed_proposal_digest_is_canonical_and_excludes_the_digest_field() {
     let fields = ProposalRecordFields {
@@ -697,14 +690,14 @@ fn capsule_parts(
     put_u64(&mut manifest, 1);
     put_b(&mut manifest, domain).unwrap();
     put_b(&mut manifest, repo).unwrap();
-    put_id(&mut manifest, &typed_id(subject.to_vec())).unwrap();
-    put_id(&mut manifest, &typed_id(result.to_vec())).unwrap();
+    put_id(&mut manifest, &TypedId::sha384(subject.to_vec())).unwrap();
+    put_id(&mut manifest, &TypedId::sha384(result.to_vec())).unwrap();
     put_u64(&mut manifest, 41);
     put_u64(&mut manifest, 6);
     put_n(&mut manifest, 1).unwrap();
-    put_id(&mut manifest, &typed_id(id48(0x61))).unwrap();
+    put_id(&mut manifest, &TypedId::sha384(id48(0x61))).unwrap();
     put_n(&mut manifest, 1).unwrap();
-    put_id(&mut manifest, &typed_id(id48(0x62))).unwrap();
+    put_id(&mut manifest, &TypedId::sha384(id48(0x62))).unwrap();
     let manifest_hash = sha384(&manifest);
 
     let mut capsule = Vec::new();
@@ -2288,12 +2281,12 @@ fn sha512_capsule_objects_are_refused_by_verifier_and_archive_closure() {
     put_b(&mut mixed_manifest, &repo).unwrap();
     put_id(
         &mut mixed_manifest,
-        &typed_id(record_bytes(&envelope, RecordKind::Proposal, P_CHANGE_ID)),
+        &TypedId::sha384(record_bytes(&envelope, RecordKind::Proposal, P_CHANGE_ID)),
     )
     .unwrap();
     put_id(
         &mut mixed_manifest,
-        &typed_id(record_bytes(
+        &TypedId::sha384(record_bytes(
             &envelope,
             RecordKind::Integration,
             I_INTEGRATED_TREE,
@@ -2305,7 +2298,7 @@ fn sha512_capsule_objects_are_refused_by_verifier_and_archive_closure() {
     put_n(&mut mixed_manifest, 1).unwrap();
     put_id(&mut mixed_manifest, &sha512_id(0x71)).unwrap();
     put_n(&mut mixed_manifest, 1).unwrap();
-    put_id(&mut mixed_manifest, &typed_id(id48(0x62))).unwrap();
+    put_id(&mut mixed_manifest, &TypedId::sha384(id48(0x62))).unwrap();
     let mixed_hash = sha384(&mixed_manifest);
     let mut mixed_capsule = Vec::new();
     mixed_capsule.extend_from_slice(pqvcs_wire::capsule::TAG);

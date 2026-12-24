@@ -116,7 +116,7 @@ pub mod storage;
 pub mod tombstones;
 pub mod unpublished_work;
 
-pub use closure_backup::{b, fill_id, list};
+pub use closure_backup::{b, list};
 pub use helpers::{
     charge, root_of, scope, AcceptMarkers, FoldHasher, RingNativeHasher, SharedStorage,
 };

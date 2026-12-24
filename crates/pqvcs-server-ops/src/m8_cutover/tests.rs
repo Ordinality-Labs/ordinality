@@ -99,13 +99,6 @@ fn header() -> SignedHeader {
     }
 }
 
-fn root(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
-
 fn build_transition(path: &TransitionPathState) -> RosterTransition {
     let from_epoch = path.current_roster_epoch();
     let to_epoch = from_epoch + 1;
@@ -132,7 +125,7 @@ fn build_transition(path: &TransitionPathState) -> RosterTransition {
         to_roster: sha384(&next_roster_bytes),
         next_roster_bytes,
         last_old_size: cut_size,
-        last_old_root: root(90 + u8::try_from(from_epoch % 20).unwrap()),
+        last_old_root: TypedId::sha384_filled(90 + u8::try_from(from_epoch % 20).unwrap()),
         last_old_receipt: [80 + u8::try_from(from_epoch % 20).unwrap(); 48],
     }
 }

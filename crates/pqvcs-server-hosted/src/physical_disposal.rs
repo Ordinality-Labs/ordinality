@@ -1405,21 +1405,13 @@ impl<S: PhysicalDisposalFs> PhysicalDisposalStore<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pqvcs_server_foundation::rec_codec::HashAlg;
-
-    fn typed(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
 
     fn intent(payload_fill: u8, witness_entry_index: u64, attempt: u64) -> DisposalRecord {
         DisposalRecord {
             kind: KIND_INTENT,
-            original: typed(0x06),
+            original: TypedId::sha384_filled(0x06),
             original_seq: 42,
-            intent_payload: typed(payload_fill),
+            intent_payload: TypedId::sha384_filled(payload_fill),
             witness_entry_index,
             generation: 9,
             copy_id: [0x10; 16],

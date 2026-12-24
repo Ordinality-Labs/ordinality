@@ -93,15 +93,8 @@ pub fn quota_limits(cap: u64) -> QuotaLimits {
     }
 }
 
-fn typed_id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
-
 fn minimal_charge() -> GroupCharge {
-    let object = typed_id(0x44);
+    let object = TypedId::sha384_filled(0x44);
     GroupCharge {
         encoded_work_bytes: 100,
         operation_count: 1,

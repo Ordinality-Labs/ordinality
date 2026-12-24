@@ -1,7 +1,7 @@
 // Feature: m4-server-core, Property AT-14/AT-15/AT-A-HUM: review admission
 use super::*;
 use pqvcs_server_foundation::config::{Profile, ProfileSet};
-use pqvcs_server_foundation::rec_codec::{HashAlg, RecordErrorKind, SignedHeader};
+use pqvcs_server_foundation::rec_codec::{RecordErrorKind, SignedHeader};
 use pqvcs_server_identity::governance_test_fixtures::{
     account, header_digest, identity_event, key, merkle, prestate, replay_fixture, roster_fixture,
     roster_fixture_with_voter1_expiry, voter, DOMAIN, JLOG, PROPOSER, REPO, SERVICE, VOTER1,
@@ -123,13 +123,6 @@ fn involvement() -> Involvement {
     }
 }
 
-fn id(seed: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![seed; 48],
-    }
-}
-
 fn ctx() -> Ctx {
     Ctx {
         domain: DOMAIN,
@@ -153,7 +146,7 @@ fn verdict(seed: u8, action: Verdict) -> ReviewVerdict {
     ReviewVerdict {
         header: header(seed),
         ctx: ctx(),
-        candidate: id(0xc1),
+        candidate: TypedId::sha384_filled(0xc1),
         generation: 7,
         account: account(seed),
         verdict: action,
@@ -169,7 +162,7 @@ fn verified(seed: u8) -> VerifiedReview {
         role: Role::OriginalSubject,
         signer_class: SignerClass::HumanDevice,
         attribution: DecisionAttribution::Human,
-        decision_id: id(seed.wrapping_add(0x40)),
+        decision_id: TypedId::sha384_filled(seed.wrapping_add(0x40)),
     }
 }
 
@@ -238,7 +231,7 @@ fn approve_veto_withdraw_and_veto_history_are_journal_derived() {
     assert_eq!(outcome.effect, ReviewEffect::ApproveInstalled);
     assert!(!outcome.duplicate);
     assert_eq!(
-        reviews.current_verdict_id(&ctx(), &id(0xc1), 7, &account(VOTER1)),
+        reviews.current_verdict_id(&ctx(), &TypedId::sha384_filled(0xc1), 7, &account(VOTER1)),
         Some(&approve_facts.decision_id)
     );
 
@@ -247,7 +240,9 @@ fn approve_veto_withdraw_and_veto_history_are_journal_derived() {
         .expect("byte-identical retry");
     assert!(duplicate.duplicate);
     assert_eq!(
-        reviews.history(&ctx(), &id(0xc1), 7).map(<[_]>::len),
+        reviews
+            .history(&ctx(), &TypedId::sha384_filled(0xc1), 7)
+            .map(<[_]>::len),
         Some(1)
     );
 
@@ -258,28 +253,28 @@ fn approve_veto_withdraw_and_veto_history_are_journal_derived() {
         .expect("eligible human veto");
     let evaluation_input = evaluation_input(&prestate, &policy, &requirement);
     let vetoed = reviews
-        .evaluate(&evaluation_input, &id(0xc1), 7, &[])
+        .evaluate(&evaluation_input, &TypedId::sha384_filled(0xc1), 7, &[])
         .expect("veto evaluation");
     assert_eq!(vetoed.status, ReviewEvaluationStatus::Vetoed);
     assert_eq!(vetoed.current_vetoes, vec![veto_facts.decision_id.clone()]);
 
     let withdraw = verdict(VOTER2, Verdict::Withdraw);
     let mut withdraw_facts = verified(VOTER2);
-    withdraw_facts.decision_id = id(0x92);
+    withdraw_facts.decision_id = TypedId::sha384_filled(0x92);
     let outcome = reviews
         .admit(&input, &withdraw, &withdraw_facts)
         .expect("same-account withdrawal");
     assert_eq!(outcome.effect, ReviewEffect::Withdrawn);
     assert_eq!(
-        reviews.current_verdict_id(&ctx(), &id(0xc1), 7, &account(VOTER2)),
+        reviews.current_verdict_id(&ctx(), &TypedId::sha384_filled(0xc1), 7, &account(VOTER2)),
         None
     );
     let pending = reviews
-        .evaluate(&evaluation_input, &id(0xc1), 7, &[])
+        .evaluate(&evaluation_input, &TypedId::sha384_filled(0xc1), 7, &[])
         .expect("post-withdrawal evaluation");
     assert_eq!(pending.status, ReviewEvaluationStatus::Pending);
     let history = reviews
-        .history(&ctx(), &id(0xc1), 7)
+        .history(&ctx(), &TypedId::sha384_filled(0xc1), 7)
         .expect("journal history");
     assert_eq!(
         history
@@ -347,7 +342,10 @@ fn nonhuman_ineligible_involved_and_capability_fail_closed_without_mutation() {
         reviews.admit(&input, &ineligible, &verified(VOTER2)),
         Err(ReviewAdmissionError::IneligibleReviewer)
     );
-    assert_eq!(reviews.history(&ctx(), &id(0xc1), 7), None);
+    assert_eq!(
+        reviews.history(&ctx(), &TypedId::sha384_filled(0xc1), 7),
+        None
+    );
 
     let self_eligible = vec![account(PROPOSER)];
     let self_policy = review_policy(1, &self_eligible, AssuranceLevel::Cooperative);
@@ -358,7 +356,10 @@ fn nonhuman_ineligible_involved_and_capability_fail_closed_without_mutation() {
         reviews.admit(&self_input, &self_verdict, &verified(PROPOSER)),
         Err(ReviewAdmissionError::SelfReview)
     );
-    assert_eq!(reviews.history(&ctx(), &id(0xc1), 7), None);
+    assert_eq!(
+        reviews.history(&ctx(), &TypedId::sha384_filled(0xc1), 7),
+        None
+    );
 }
 
 #[test]
@@ -429,7 +430,9 @@ fn generation_carry_context_expiry_and_fd09_validity_are_exact() {
         .admit(&no_code_input, &carry, &facts)
         .expect("policy-permitted NO_CODE_CHANGE carry");
     assert_eq!(
-        reviews.history(&ctx(), &id(0xc1), 7).map(<[_]>::len),
+        reviews
+            .history(&ctx(), &TypedId::sha384_filled(0xc1), 7)
+            .map(<[_]>::len),
         Some(1)
     );
 }
@@ -454,18 +457,18 @@ fn independent_account_quorum_is_counted_by_distinct_accounts() {
         .expect("first approval");
     let evaluation_input = evaluation_input(&prestate, &policy, &requirement);
     let pending = reviews
-        .evaluate(&evaluation_input, &id(0xc1), 7, &[])
+        .evaluate(&evaluation_input, &TypedId::sha384_filled(0xc1), 7, &[])
         .expect("one approval cannot meet a two-account floor");
     assert_eq!(pending.status, ReviewEvaluationStatus::Pending);
     assert_eq!(pending.counted_accounts, vec![account(VOTER1)]);
 
     let mut second_facts = verified(VOTER1);
-    second_facts.decision_id = id(0x91);
+    second_facts.decision_id = TypedId::sha384_filled(0x91);
     reviews
         .admit(&input, &verdict(VOTER1, Verdict::Approve), &second_facts)
         .expect("same-account replacement");
     let still_pending = reviews
-        .evaluate(&evaluation_input, &id(0xc1), 7, &[])
+        .evaluate(&evaluation_input, &TypedId::sha384_filled(0xc1), 7, &[])
         .expect("same account is not a second account");
     assert_eq!(still_pending.status, ReviewEvaluationStatus::Pending);
 
@@ -477,7 +480,7 @@ fn independent_account_quorum_is_counted_by_distinct_accounts() {
         )
         .expect("second distinct approval");
     let approved = reviews
-        .evaluate(&evaluation_input, &id(0xc1), 7, &[])
+        .evaluate(&evaluation_input, &TypedId::sha384_filled(0xc1), 7, &[])
         .expect("two distinct eligible accounts");
     assert_eq!(approved.status, ReviewEvaluationStatus::Approved);
     assert_eq!(
@@ -511,7 +514,7 @@ fn stronger_assurance_fails_without_independent_evidence() {
     let error = reviews
         .evaluate(
             &evaluation_input(&prestate, &policy, &requirement),
-            &id(0xc1),
+            &TypedId::sha384_filled(0xc1),
             7,
             &[],
         )
@@ -548,7 +551,10 @@ fn signed_nonzero_involvement_is_not_counted_and_team_policy_refuses_it() {
         team_reviews.admit(&input, &involved, &facts),
         Err(ReviewAdmissionError::Codec(_))
     ));
-    assert_eq!(team_reviews.history(&ctx(), &id(0xc1), 7), None);
+    assert_eq!(
+        team_reviews.history(&ctx(), &TypedId::sha384_filled(0xc1), 7),
+        None
+    );
 
     let mut solo_input = input.clone();
     solo_input.team_policy = false;
@@ -559,7 +565,7 @@ fn signed_nonzero_involvement_is_not_counted_and_team_policy_refuses_it() {
     let evaluation = solo_reviews
         .evaluate(
             &evaluation_input(&prestate, &policy, &requirement),
-            &id(0xc1),
+            &TypedId::sha384_filled(0xc1),
             7,
             &[],
         )
@@ -584,7 +590,10 @@ fn withdraw_requires_same_accounts_existing_current_verdict() {
         reviews.admit(&input, &withdraw, &withdraw_facts),
         Err(ReviewAdmissionError::NoExistingVerdict)
     );
-    assert_eq!(reviews.history(&ctx(), &id(0xc1), 7), None);
+    assert_eq!(
+        reviews.history(&ctx(), &TypedId::sha384_filled(0xc1), 7),
+        None
+    );
 
     reviews
         .admit(
@@ -594,14 +603,14 @@ fn withdraw_requires_same_accounts_existing_current_verdict() {
         )
         .expect("approval");
     let mut distinct_withdraw_facts = verified(VOTER1);
-    distinct_withdraw_facts.decision_id = id(0x93);
+    distinct_withdraw_facts.decision_id = TypedId::sha384_filled(0x93);
     reviews
         .admit(&input, &withdraw, &distinct_withdraw_facts)
         .expect("withdraw own current verdict");
     let evaluation = reviews
         .evaluate(
             &evaluation_input(&prestate, &policy, &requirement),
-            &id(0xc1),
+            &TypedId::sha384_filled(0xc1),
             7,
             &[],
         )
@@ -622,11 +631,11 @@ fn isolation_evidence(seed: u8, subject_id: TypedId) -> Vec<AssuranceEvidence> {
     };
     vec![
         AssuranceEvidence::IsolatedKeyProvisioning {
-            evidence_id: id(seed.wrapping_add(0x30)),
+            evidence_id: TypedId::sha384_filled(seed.wrapping_add(0x30)),
             binding: binding.clone(),
         },
         AssuranceEvidence::TrustedConfirmation {
-            evidence_id: id(seed.wrapping_add(0x20)),
+            evidence_id: TypedId::sha384_filled(seed.wrapping_add(0x20)),
             binding,
         },
     ]
@@ -675,7 +684,7 @@ fn signed_context_is_immutable_across_admission_evaluation_and_retries() {
             changed_eval.policy = &changed_policy;
             changed_eval.scope = changed_scope;
             assert_eq!(
-                reviews.evaluate(&changed_eval, &id(0xc1), 7, &[]),
+                reviews.evaluate(&changed_eval, &TypedId::sha384_filled(0xc1), 7, &[]),
                 Err(ReviewAdmissionError::ScopeMismatch)
             );
             let mut changed_input = input.clone();
@@ -689,7 +698,7 @@ fn signed_context_is_immutable_across_admission_evaluation_and_retries() {
             let mut changed_vote = vote.clone();
             changed_vote.ctx = changed_ctx;
             let mut changed_facts = facts.clone();
-            changed_facts.decision_id = id(0x99);
+            changed_facts.decision_id = TypedId::sha384_filled(0x99);
             assert_eq!(
                 reviews.admit(&changed_input, &changed_vote, &changed_facts),
                 Err(ReviewAdmissionError::ScopeMismatch)
@@ -697,12 +706,17 @@ fn signed_context_is_immutable_across_admission_evaluation_and_retries() {
         }
         assert_eq!(reviews, original);
         assert_eq!(
-            reviews.history(&ctx(), &id(0xc1), 7).map(<[_]>::len),
+            reviews
+                .history(&ctx(), &TypedId::sha384_filled(0xc1), 7)
+                .map(<[_]>::len),
             Some(1)
         );
         let mut other_log = ctx();
         other_log.target_log = [0x55; 16];
-        assert_eq!(reviews.history(&other_log, &id(0xc1), 7), None);
+        assert_eq!(
+            reviews.history(&other_log, &TypedId::sha384_filled(0xc1), 7),
+            None
+        );
         // Retries remain idempotent even when their old generation/expiry is no longer live.
         let mut retry = input.clone();
         retry.open_generation += 1;
@@ -737,7 +751,7 @@ fn carried_reviews_apply_to_distinct_targets_with_original_evidence_binding() {
             reviews.admit(&input, &vote, &verified(VOTER1)).unwrap();
             let relations = [ReviewCarryRelation::from_replay(
                 vote.candidate.clone(),
-                id(0xc2),
+                TypedId::sha384_filled(0xc2),
                 scope(),
                 relation,
             )];
@@ -757,31 +771,40 @@ fn carried_reviews_apply_to_distinct_targets_with_original_evidence_binding() {
             };
             assert_eq!(
                 reviews
-                    .evaluate(&eval, &id(0xc2), 7, &evidence)
+                    .evaluate(&eval, &TypedId::sha384_filled(0xc2), 7, &evidence)
                     .unwrap()
                     .status,
                 expected
             );
             if action == Verdict::Approve {
-                let wrong_evidence = isolation_evidence(VOTER1, id(0xc2));
+                let wrong_evidence = isolation_evidence(VOTER1, TypedId::sha384_filled(0xc2));
                 assert!(
-                    matches!(reviews.evaluate(&eval, &id(0xc2), 7, &wrong_evidence), Err(ReviewAdmissionError::Authorization(error)) if error.kind() == AuthorizationErrorKind::InvalidAssuranceEvidence)
+                    matches!(reviews.evaluate(&eval, &TypedId::sha384_filled(0xc2), 7, &wrong_evidence), Err(ReviewAdmissionError::Authorization(error)) if error.kind() == AuthorizationErrorKind::InvalidAssuranceEvidence)
                 );
             }
             assert_eq!(
-                reviews.evaluate(&eval, &id(0xc2), 8, &[]).unwrap().status,
+                reviews
+                    .evaluate(&eval, &TypedId::sha384_filled(0xc2), 8, &[])
+                    .unwrap()
+                    .status,
                 ReviewEvaluationStatus::Pending
             );
             eval.carry_relations = &[];
             assert_eq!(
-                reviews.evaluate(&eval, &id(0xc2), 7, &[]).unwrap().status,
+                reviews
+                    .evaluate(&eval, &TypedId::sha384_filled(0xc2), 7, &[])
+                    .unwrap()
+                    .status,
                 ReviewEvaluationStatus::Pending
             );
             eval.carry_relations = &relations;
             eval.no_code_change_enabled = false;
             eval.trivial_rebase_enabled = false;
             assert_eq!(
-                reviews.evaluate(&eval, &id(0xc2), 7, &[]).unwrap().status,
+                reviews
+                    .evaluate(&eval, &TypedId::sha384_filled(0xc2), 7, &[])
+                    .unwrap()
+                    .status,
                 ReviewEvaluationStatus::Pending
             );
         }
@@ -809,8 +832,8 @@ fn exact_carry_and_changed_relations_never_authorize_replacements() {
         Relation::Changed,
     ] {
         let relations = [ReviewCarryRelation::from_replay(
-            id(0xc1),
-            id(0xc2),
+            TypedId::sha384_filled(0xc1),
+            TypedId::sha384_filled(0xc2),
             scope(),
             relation,
         )];
@@ -819,7 +842,10 @@ fn exact_carry_and_changed_relations_never_authorize_replacements() {
         eval.no_code_change_enabled = true;
         eval.trivial_rebase_enabled = true;
         assert_eq!(
-            reviews.evaluate(&eval, &id(0xc2), 7, &[]).unwrap().status,
+            reviews
+                .evaluate(&eval, &TypedId::sha384_filled(0xc2), 7, &[])
+                .unwrap()
+                .status,
             ReviewEvaluationStatus::Pending
         );
     }
@@ -842,7 +868,7 @@ fn expired_carried_approval_cannot_release_a_distinct_target() {
 
     let relations = [ReviewCarryRelation::from_replay(
         vote.candidate.clone(),
-        id(0xc2),
+        TypedId::sha384_filled(0xc2),
         scope(),
         Relation::NoCodeChange,
     )];
@@ -850,12 +876,12 @@ fn expired_carried_approval_cannot_release_a_distinct_target() {
     eval.carry_relations = &relations;
     eval.no_code_change_enabled = true;
     assert_eq!(
-        reviews.evaluate(&eval, &id(0xc3), 7, &[]),
+        reviews.evaluate(&eval, &TypedId::sha384_filled(0xc3), 7, &[]),
         Err(ReviewAdmissionError::CarryNotPermitted)
     );
     let wrong_scope = [ReviewCarryRelation::from_replay(
         vote.candidate.clone(),
-        id(0xc2),
+        TypedId::sha384_filled(0xc2),
         PolicyScope {
             epoch: 4,
             ..scope()
@@ -864,7 +890,7 @@ fn expired_carried_approval_cannot_release_a_distinct_target() {
     )];
     eval.carry_relations = &wrong_scope;
     assert_eq!(
-        reviews.evaluate(&eval, &id(0xc2), 7, &[]),
+        reviews.evaluate(&eval, &TypedId::sha384_filled(0xc2), 7, &[]),
         Err(ReviewAdmissionError::CarryNotPermitted)
     );
     eval.carry_relations = &relations;
@@ -873,12 +899,17 @@ fn expired_carried_approval_cannot_release_a_distinct_target() {
         upper_ms: 30,
     };
     assert_eq!(
-        reviews.evaluate(&eval, &id(0xc2), 7, &[]).unwrap().status,
+        reviews
+            .evaluate(&eval, &TypedId::sha384_filled(0xc2), 7, &[])
+            .unwrap()
+            .status,
         ReviewEvaluationStatus::Approved
     );
 
     eval.window.upper_ms = 31;
-    let expired = reviews.evaluate(&eval, &id(0xc2), 7, &[]).unwrap();
+    let expired = reviews
+        .evaluate(&eval, &TypedId::sha384_filled(0xc2), 7, &[])
+        .unwrap();
     assert_eq!(expired.status, ReviewEvaluationStatus::Pending);
     assert_eq!(expired.counted_accounts, Vec::<[u8; 16]>::new());
 }
@@ -895,7 +926,7 @@ fn public_decision_evaluators_cannot_bypass_mandatory_review_gate() {
         role: Role::OriginalSubject,
         attribution: DecisionAttribution::Human,
         decision_id: verified(VOTER1).decision_id,
-        subject_id: id(0xc1),
+        subject_id: TypedId::sha384_filled(0xc1),
     };
     let decisions = [decision];
     let input = DecisionEvaluationInput {
@@ -905,7 +936,7 @@ fn public_decision_evaluators_cannot_bypass_mandatory_review_gate() {
         requirement: &requirement,
         involvement: involvement(),
         window: window(),
-        subject_id: id(0xc1),
+        subject_id: TypedId::sha384_filled(0xc1),
         decisions: &decisions,
         assurance_evidence: &[],
     };
@@ -932,12 +963,15 @@ fn public_decision_evaluators_cannot_bypass_mandatory_review_gate() {
         .unwrap();
     let mut eval = evaluation_input(&prestate, &policy, &requirement);
     assert_eq!(
-        reviews.evaluate(&eval, &id(0xc1), 7, &[]).unwrap().status,
+        reviews
+            .evaluate(&eval, &TypedId::sha384_filled(0xc1), 7, &[])
+            .unwrap()
+            .status,
         ReviewEvaluationStatus::Approved
     );
     eval.capability_enabled = false;
     assert!(
-        matches!(reviews.evaluate(&eval, &id(0xc1), 7, &[]), Err(ReviewAdmissionError::Codec(error)) if error.kind == RecordErrorKind::NotEnabled)
+        matches!(reviews.evaluate(&eval, &TypedId::sha384_filled(0xc1), 7, &[]), Err(ReviewAdmissionError::Codec(error)) if error.kind == RecordErrorKind::NotEnabled)
     );
 }
 
@@ -963,13 +997,19 @@ fn veto_expiry_must_precede_the_entire_acceptance_interval() {
             upper_ms: 40,
         };
         assert_eq!(
-            reviews.evaluate(&eval, &id(0xc1), 7, &[]).unwrap().status,
+            reviews
+                .evaluate(&eval, &TypedId::sha384_filled(0xc1), 7, &[])
+                .unwrap()
+                .status,
             ReviewEvaluationStatus::Vetoed
         );
     }
     eval.window.lower_ms = 31;
     assert_eq!(
-        reviews.evaluate(&eval, &id(0xc1), 7, &[]).unwrap().status,
+        reviews
+            .evaluate(&eval, &TypedId::sha384_filled(0xc1), 7, &[])
+            .unwrap()
+            .status,
         ReviewEvaluationStatus::Approved
     );
 }
@@ -1006,7 +1046,7 @@ fn ordinary_hold_cannot_supply_a_mandatory_review_requirement() {
     assert_eq!(
         reviews.evaluate(
             &evaluation_input(&prestate, &policy, &wrong_requirement),
-            &id(0xc1),
+            &TypedId::sha384_filled(0xc1),
             7,
             &[]
         ),
@@ -1023,7 +1063,7 @@ fn ordinary_hold_cannot_supply_a_mandatory_review_requirement() {
         reviews
             .evaluate(
                 &evaluation_input(&prestate, &policy, &requirement),
-                &id(0xc1),
+                &TypedId::sha384_filled(0xc1),
                 7,
                 &[]
             )
@@ -1055,15 +1095,23 @@ fn stale_authority_does_not_block_fresh_quorum_and_malformed_evidence_is_refused
                 &verified(VOTER2),
             )
             .unwrap();
-        let mut evidence = isolation_evidence(VOTER2, id(0xc1));
+        let mut evidence = isolation_evidence(VOTER2, TypedId::sha384_filled(0xc1));
         if action == Verdict::Approve {
-            evidence.extend(isolation_evidence(VOTER1, id(0xc1)));
+            evidence.extend(isolation_evidence(VOTER1, TypedId::sha384_filled(0xc1)));
         }
         let eval = evaluation_input(&revoked, &policy, &requirement);
-        let result = reviews.evaluate(&eval, &id(0xc1), 7, &evidence).unwrap();
+        let result = reviews
+            .evaluate(&eval, &TypedId::sha384_filled(0xc1), 7, &evidence)
+            .unwrap();
         assert_eq!(result.status, ReviewEvaluationStatus::Approved);
         assert_eq!(result.counted_accounts, vec![account(VOTER2)]);
-        assert_eq!(reviews.history(&ctx(), &id(0xc1), 7).unwrap().len(), 2);
+        assert_eq!(
+            reviews
+                .history(&ctx(), &TypedId::sha384_filled(0xc1), 7)
+                .unwrap()
+                .len(),
+            2
+        );
         let mut policy = policy.clone();
         if let Rule::Hold { eligible, .. } = &mut policy.rules[1] {
             *eligible = vec![account(VOTER2)];
@@ -1073,7 +1121,7 @@ fn stale_authority_does_not_block_fresh_quorum_and_malformed_evidence_is_refused
         let mut eval = evaluation_input(&prestate, &policy, &requirement);
         assert_eq!(
             reviews
-                .evaluate(&eval, &id(0xc1), 7, &evidence)
+                .evaluate(&eval, &TypedId::sha384_filled(0xc1), 7, &evidence)
                 .unwrap()
                 .status,
             ReviewEvaluationStatus::Approved
@@ -1081,7 +1129,7 @@ fn stale_authority_does_not_block_fresh_quorum_and_malformed_evidence_is_refused
         eval.involvement.delegator_account = Some(account(VOTER1));
         assert_eq!(
             reviews
-                .evaluate(&eval, &id(0xc1), 7, &evidence)
+                .evaluate(&eval, &TypedId::sha384_filled(0xc1), 7, &evidence)
                 .unwrap()
                 .status,
             ReviewEvaluationStatus::Approved
@@ -1093,7 +1141,7 @@ fn stale_authority_does_not_block_fresh_quorum_and_malformed_evidence_is_refused
                 binding.policy_epoch += 1;
             }
             assert!(
-                matches!(reviews.evaluate(&eval, &id(0xc1), 7, &evidence), Err(ReviewAdmissionError::Authorization(error)) if error.kind() == AuthorizationErrorKind::InvalidAssuranceEvidence)
+                matches!(reviews.evaluate(&eval, &TypedId::sha384_filled(0xc1), 7, &evidence), Err(ReviewAdmissionError::Authorization(error)) if error.kind() == AuthorizationErrorKind::InvalidAssuranceEvidence)
             );
         }
     }
@@ -1127,7 +1175,7 @@ fn reversed_windows_fail_before_any_admission_or_evaluation_result() {
         let mut eval = evaluation_input(&prestate, &policy, &requirement);
         eval.window = invalid;
         assert!(
-            matches!(reviews.evaluate(&eval, &id(0xc1), 7, &[]), Err(ReviewAdmissionError::Authorization(error)) if error.kind() == AuthorizationErrorKind::InvalidWindow)
+            matches!(reviews.evaluate(&eval, &TypedId::sha384_filled(0xc1), 7, &[]), Err(ReviewAdmissionError::Authorization(error)) if error.kind() == AuthorizationErrorKind::InvalidWindow)
         );
     }
 }
@@ -1149,52 +1197,65 @@ fn carried_and_target_reviews_share_quorum_and_latest_withdrawals_win() {
         .admit(&carry_input, &source, &verified(VOTER1))
         .unwrap();
     let mut target = verdict(VOTER2, Verdict::Approve);
-    target.candidate = id(0xc2);
+    target.candidate = TypedId::sha384_filled(0xc2);
     reviews.admit(&input, &target, &verified(VOTER2)).unwrap();
     let relations = [ReviewCarryRelation::from_replay(
-        id(0xc1),
-        id(0xc2),
+        TypedId::sha384_filled(0xc1),
+        TypedId::sha384_filled(0xc2),
         scope(),
         Relation::NoCodeChange,
     )];
     let mut eval = evaluation_input(&prestate, &policy, &requirement);
     eval.carry_relations = &relations;
     eval.no_code_change_enabled = true;
-    let result = reviews.evaluate(&eval, &id(0xc2), 7, &[]).unwrap();
+    let result = reviews
+        .evaluate(&eval, &TypedId::sha384_filled(0xc2), 7, &[])
+        .unwrap();
     assert_eq!(result.status, ReviewEvaluationStatus::Approved);
     assert_eq!(result.counted_accounts, eligible);
     // A direct target verdict supersedes the carried verdict by journal order.
     let mut replacement = source.clone();
-    replacement.candidate = id(0xc2);
+    replacement.candidate = TypedId::sha384_filled(0xc2);
     replacement.carry = Carry::Exact;
     replacement.verdict = Verdict::Veto;
     let mut facts = verified(VOTER1);
-    facts.decision_id = id(0x81);
+    facts.decision_id = TypedId::sha384_filled(0x81);
     reviews.admit(&input, &replacement, &facts).unwrap();
     assert_eq!(
-        reviews.evaluate(&eval, &id(0xc2), 7, &[]).unwrap().status,
+        reviews
+            .evaluate(&eval, &TypedId::sha384_filled(0xc2), 7, &[])
+            .unwrap()
+            .status,
         ReviewEvaluationStatus::Vetoed
     );
     replacement.verdict = Verdict::Withdraw;
-    facts.decision_id = id(0x82);
+    facts.decision_id = TypedId::sha384_filled(0x82);
     reviews.admit(&input, &replacement, &facts).unwrap();
-    let result = reviews.evaluate(&eval, &id(0xc2), 7, &[]).unwrap();
+    let result = reviews
+        .evaluate(&eval, &TypedId::sha384_filled(0xc2), 7, &[])
+        .unwrap();
     assert_eq!(result.status, ReviewEvaluationStatus::Pending);
     assert_eq!(result.counted_accounts, vec![account(VOTER2)]);
     assert_eq!(
-        reviews.current_verdict_id(&ctx(), &id(0xc2), 7, &account(VOTER1)),
+        reviews.current_verdict_id(&ctx(), &TypedId::sha384_filled(0xc2), 7, &account(VOTER1)),
         None
     );
     // A withdrawal of the original subject also invalidates carry from it.
     let mut withdrawn = source;
     withdrawn.verdict = Verdict::Withdraw;
-    facts.decision_id = id(0x83);
+    facts.decision_id = TypedId::sha384_filled(0x83);
     reviews.admit(&carry_input, &withdrawn, &facts).unwrap();
     assert_eq!(
-        reviews.evaluate(&eval, &id(0xc3), 7, &[]),
+        reviews.evaluate(&eval, &TypedId::sha384_filled(0xc3), 7, &[]),
         Err(ReviewAdmissionError::CarryNotPermitted)
     );
-    assert_eq!(reviews.history(&ctx(), &id(0xc1), 7).unwrap().len(), 2);
+    assert_eq!(
+        reviews
+            .history(&ctx(), &TypedId::sha384_filled(0xc1), 7)
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[test]
@@ -1218,7 +1279,9 @@ fn expired_signing_keys_invalidate_vetoes_and_do_not_poison_approval_quorum() {
             lower_ms: 190,
             upper_ms: 210,
         };
-        let result = reviews.evaluate(&eval, &id(0xc1), 7, &[]).unwrap();
+        let result = reviews
+            .evaluate(&eval, &TypedId::sha384_filled(0xc1), 7, &[])
+            .unwrap();
         assert_eq!(result.status, ReviewEvaluationStatus::Approved);
         assert_eq!(result.counted_accounts, vec![account(VOTER2)]);
         assert_eq!(result.journal_entries, 2);

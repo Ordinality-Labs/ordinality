@@ -84,12 +84,6 @@ fn b(x: &[u8]) -> Vec<u8> {
 fn u64be(x: u64) -> Vec<u8> {
     x.to_be_bytes().to_vec()
 }
-fn typed(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
 fn sha384(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
 }
@@ -1180,10 +1174,10 @@ fn m7_rotation_carries_obligations_but_not_predecessor_live_check_freshness() {
         roster_hash: pin0.roster_hash,
         roster_epoch: 0,
         note_digest32: head.publication_note_digest32,
-        j_head: typed(0x70),
+        j_head: TypedId::sha384_filled(0x70),
         cut_size: head.native_size,
         cut_root: head.native_root.clone(),
-        policy: typed(0x71),
+        policy: TypedId::sha384_filled(0x71),
         interval: TimeIntervalMs::new(980, 990).expect("interval"),
         operators: BTreeSet::from([[1; 16], [2; 16], [3; 16]]),
     };

@@ -24,7 +24,7 @@ use pqvcs_wire::change_proof::{
     PccRefusal, ProofEnvelope, ProofRecord, RecordKind, RefusalCode,
 };
 use pqvcs_wire::merge::{MERGE_ENGINE_ID, MERGE_ENGINE_VERSION};
-use pqvcs_wire::rec_codec::{put_b, put_id, put_id_list, put_n, put_u64, HashAlg, TypedId};
+use pqvcs_wire::rec_codec::{put_b, put_id, put_id_list, put_n, put_u64, TypedId};
 
 use super::proof_output;
 use super::RunContext;
@@ -264,13 +264,6 @@ fn list_field(id: u64, value: Vec<Vec<u8>>) -> change_proof::PccField {
     }
 }
 
-fn typed_id(digest: Vec<u8>) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest,
-    }
-}
-
 type CapsuleParts = (Vec<u8>, Vec<u8>, [u8; 48]);
 
 fn capsule_bytes(
@@ -283,15 +276,15 @@ fn capsule_bytes(
     put_u64(&mut manifest, 1);
     put_b(&mut manifest, domain).map_err(|e| CliError::Proof(e.to_string()))?;
     put_b(&mut manifest, repo).map_err(|e| CliError::Proof(e.to_string()))?;
-    put_id(&mut manifest, &typed_id(subject.to_vec()))
+    put_id(&mut manifest, &TypedId::sha384(subject.to_vec()))
         .map_err(|e| CliError::Proof(e.to_string()))?;
-    put_id(&mut manifest, &typed_id(result.to_vec()))
+    put_id(&mut manifest, &TypedId::sha384(result.to_vec()))
         .map_err(|e| CliError::Proof(e.to_string()))?;
     put_u64(&mut manifest, 1);
     put_u64(&mut manifest, 0);
-    put_id_list(&mut manifest, &[typed_id(subject.to_vec())])
+    put_id_list(&mut manifest, &[TypedId::sha384(subject.to_vec())])
         .map_err(|e| CliError::Proof(e.to_string()))?;
-    put_id_list(&mut manifest, &[typed_id(result.to_vec())])
+    put_id_list(&mut manifest, &[TypedId::sha384(result.to_vec())])
         .map_err(|e| CliError::Proof(e.to_string()))?;
     let manifest_hash = change_proof::sha384(&manifest);
     let mut out = Vec::new();

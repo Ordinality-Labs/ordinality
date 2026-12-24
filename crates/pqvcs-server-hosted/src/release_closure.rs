@@ -656,13 +656,6 @@ mod tests {
     use pqvcs_server_foundation::rec_codec::SignedHeader;
     use pqvcs_server_ops::release_manifest::Artifact;
 
-    fn id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
     fn ctx() -> Ctx {
         Ctx {
             domain: [1; 16],
@@ -702,17 +695,21 @@ mod tests {
             channel_seq: 1,
             previous: None,
             source_repo: [9; 16],
-            source_revision: id(10),
+            source_revision: TypedId::sha384_filled(10),
             tag_entry: None,
-            evidence: vec![id(11), id(21), id(31)],
+            evidence: vec![
+                TypedId::sha384_filled(11),
+                TypedId::sha384_filled(21),
+                TypedId::sha384_filled(31),
+            ],
             artifacts: vec![
                 Artifact {
                     name: b"a.tar".to_vec(),
-                    digest: id(12),
+                    digest: TypedId::sha384_filled(12),
                 },
                 Artifact {
                     name: b"b.tar".to_vec(),
-                    digest: id(22),
+                    digest: TypedId::sha384_filled(22),
                 },
             ],
         }
@@ -721,7 +718,7 @@ mod tests {
     fn source_current() -> NativeSourceResolution {
         NativeSourceResolution::Current(NativeRevisionFacts {
             repo: [9; 16],
-            revision: id(10),
+            revision: TypedId::sha384_filled(10),
         })
     }
 
@@ -784,7 +781,7 @@ mod tests {
 
     #[test]
     fn native_partition_requires_exact_algorithm_and_width() {
-        let mut wrong_algorithm = id(1);
+        let mut wrong_algorithm = TypedId::sha384_filled(1);
         wrong_algorithm.alg = HashAlg::Sha512;
         wrong_algorithm.digest = vec![1; 64];
         let error = require_native_id(&wrong_algorithm, HashAlg::Sha384, "test", 2).unwrap_err();
@@ -815,9 +812,11 @@ mod tests {
         let manifest = manifest();
         let source = source_current();
         let evidence = vec![
-            ReleaseEvidenceResolution::Other(OtherEvidence { id: id(31) }),
-            promoted(id(21), id(22)),
-            promoted(id(11), id(12)),
+            ReleaseEvidenceResolution::Other(OtherEvidence {
+                id: TypedId::sha384_filled(31),
+            }),
+            promoted(TypedId::sha384_filled(21), TypedId::sha384_filled(22)),
+            promoted(TypedId::sha384_filled(11), TypedId::sha384_filled(12)),
         ];
         let input = input(&source, &evidence);
         let validated = validate_closure(&manifest, &input, &prestate()).unwrap();
@@ -825,11 +824,11 @@ mod tests {
         assert_eq!(validated.artifacts.len(), 2);
         assert_eq!(
             validated.artifacts.first().unwrap().promoted_evidence,
-            vec![id(11)]
+            vec![TypedId::sha384_filled(11)]
         );
         assert_eq!(
             validated.artifacts.get(1).unwrap().promoted_evidence,
-            vec![id(21)]
+            vec![TypedId::sha384_filled(21)]
         );
     }
 
@@ -838,9 +837,11 @@ mod tests {
         let manifest = manifest();
         let source = source_current();
         let evidence = vec![
-            promoted(id(11), id(0x99)),
-            promoted(id(21), id(22)),
-            ReleaseEvidenceResolution::Other(OtherEvidence { id: id(31) }),
+            promoted(TypedId::sha384_filled(11), TypedId::sha384_filled(0x99)),
+            promoted(TypedId::sha384_filled(21), TypedId::sha384_filled(22)),
+            ReleaseEvidenceResolution::Other(OtherEvidence {
+                id: TypedId::sha384_filled(31),
+            }),
         ];
         let input = input(&source, &evidence);
         let error = validate_closure(&manifest, &input, &prestate()).unwrap_err();
@@ -856,16 +857,19 @@ mod tests {
     #[test]
     fn historical_artifact_evidence_labels_legacy_backfill() {
         let mut manifest = manifest();
-        manifest.evidence = vec![id(11)];
+        manifest.evidence = vec![TypedId::sha384_filled(11)];
         manifest.artifacts.truncate(1);
         let source = source_current();
-        let evidence = vec![historical(id(11), id(12))];
+        let evidence = vec![historical(
+            TypedId::sha384_filled(11),
+            TypedId::sha384_filled(12),
+        )];
         let input = input(&source, &evidence);
         let validated = validate_closure(&manifest, &input, &prestate()).unwrap();
         assert_eq!(validated.provenance, ReleaseProvenance::LegacyBackfill);
         assert_eq!(
             validated.artifacts.first().unwrap().historical_evidence,
-            vec![id(11)]
+            vec![TypedId::sha384_filled(11)]
         );
     }
 }

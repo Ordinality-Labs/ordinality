@@ -2339,19 +2339,11 @@ fn read_required_object<S: StorageFs>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pqvcs_server_foundation::rec_codec::HashAlg;
-
-    fn id(byte: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![byte; 48],
-        }
-    }
 
     #[test]
     fn closure_derivation_is_exact_and_conservative() {
-        let first = id(1);
-        let second = id(2);
+        let first = TypedId::sha384_filled(1);
+        let second = TypedId::sha384_filled(2);
         let charge = GroupCharge {
             encoded_work_bytes: 10,
             operation_count: 2,
@@ -2393,7 +2385,7 @@ mod tests {
 
     #[test]
     fn missing_closure_measurement_refuses_before_accounting() {
-        let object = id(7);
+        let object = TypedId::sha384_filled(7);
         let charge = GroupCharge {
             encoded_work_bytes: 0,
             operation_count: 0,

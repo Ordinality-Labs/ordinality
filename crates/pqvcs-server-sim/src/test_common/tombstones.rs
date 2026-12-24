@@ -19,13 +19,6 @@ pub fn tombstone_path() -> StoragePath {
     StoragePath::parse(b"authority/tombstones.log").expect("tombstone path")
 }
 
-pub fn object(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
-
 pub fn row(copy: u8, outcome: u64, ack: &[u8]) -> Vec<u8> {
     [b(&[copy; 16]), b(&[copy; 48]), u(outcome), b(ack)].concat()
 }

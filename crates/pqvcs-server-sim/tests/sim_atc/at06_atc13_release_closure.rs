@@ -12,8 +12,6 @@ use pqvcs_server_hosted::release_closure::{
 use pqvcs_server_hosted::release_monotonicity::ReleaseEvidenceInput;
 use pqvcs_server_ops::release_manifest::ReleaseManifest;
 
-use crate::common::fill_id as id;
-
 use crate::common::encoding::native_digest as native;
 use crate::common::release_closure::{
     ctx, fixture, manifest_bytes, proof, ReleaseFixture as Fixture, ReleaseKey as Key,
@@ -38,14 +36,14 @@ fn release_evidence<'a>(
 fn source_current() -> NativeSourceResolution {
     NativeSourceResolution::Current(NativeRevisionFacts {
         repo: [9; 16],
-        revision: id(10),
+        revision: TypedId::sha384_filled(10),
     })
 }
 
 fn source_legacy() -> NativeSourceResolution {
     NativeSourceResolution::LegacyBackfill(NativeRevisionFacts {
         repo: [9; 16],
-        revision: id(10),
+        revision: TypedId::sha384_filled(10),
     })
 }
 
@@ -80,7 +78,7 @@ fn tag_current(entry: TypedId) -> ReleaseTagResolution {
     ReleaseTagResolution::Current(ReleaseTagFacts {
         entry,
         repo: [9; 16],
-        target_revision: id(10),
+        target_revision: TypedId::sha384_filled(10),
     })
 }
 
@@ -164,7 +162,10 @@ fn at06_positive_current_closure_binds_source_artifacts_and_optional_tag() {
     let f = fixture();
     let mut closure = ReleaseClosure::new();
     let source = source_current();
-    let resolutions = vec![promoted(id(11), id(12))];
+    let resolutions = vec![promoted(
+        TypedId::sha384_filled(11),
+        TypedId::sha384_filled(12),
+    )];
     let first = admit_closure(
         &mut closure,
         &f,
@@ -177,29 +178,29 @@ fn at06_positive_current_closure_binds_source_artifacts_and_optional_tag() {
     .unwrap();
     assert_eq!(first.provenance, ReleaseProvenance::Current);
     assert_eq!(first.source_repo, [9; 16]);
-    assert_eq!(first.source_revision, id(10));
+    assert_eq!(first.source_revision, TypedId::sha384_filled(10));
     assert_eq!(first.tag_entry, None);
     assert_eq!(first.acceptance_upper_ms, f.prestate.acceptance_upper_ms);
     assert_eq!(first.release.channel_seq, 1);
     assert_eq!(first.artifacts.len(), 1);
     let binding = first.artifacts.first().unwrap();
-    assert_eq!(binding.artifact, id(12));
-    assert_eq!(binding.promoted_evidence, vec![id(11)]);
+    assert_eq!(binding.artifact, TypedId::sha384_filled(12));
+    assert_eq!(binding.promoted_evidence, vec![TypedId::sha384_filled(11)]);
     assert!(binding.historical_evidence.is_empty());
 
     let tagged = variant_manifest(
         &f.key,
         2,
         Some(&first.release.manifest_id),
-        Some(id(13)),
-        vec![id(11)],
+        Some(TypedId::sha384_filled(13)),
+        vec![TypedId::sha384_filled(11)],
         vec![pqvcs_server_ops::release_manifest::Artifact {
             name: b"a.tar".to_vec(),
-            digest: id(12),
+            digest: TypedId::sha384_filled(12),
         }],
     );
     let tagged_proof = variant_proof(&f, &tagged);
-    let tag = tag_current(id(13));
+    let tag = tag_current(TypedId::sha384_filled(13));
     let second = admit_closure(
         &mut closure,
         &f,
@@ -211,7 +212,7 @@ fn at06_positive_current_closure_binds_source_artifacts_and_optional_tag() {
     )
     .unwrap();
     assert_eq!(second.release.channel_seq, 2);
-    assert_eq!(second.tag_entry, Some(id(13)));
+    assert_eq!(second.tag_entry, Some(TypedId::sha384_filled(13)));
     assert_eq!(second.provenance, ReleaseProvenance::Current);
     assert_eq!(channel_seq(&closure, b"stable"), Some(2));
 }
@@ -221,7 +222,10 @@ fn atc13_legacy_backfill_is_labelled_without_promotion_or_backdating() {
     let f = fixture();
     let mut closure = ReleaseClosure::new();
     let source = source_legacy();
-    let resolutions = vec![historical(id(11), id(12))];
+    let resolutions = vec![historical(
+        TypedId::sha384_filled(11),
+        TypedId::sha384_filled(12),
+    )];
     let accepted = admit_closure(
         &mut closure,
         &f,
@@ -236,7 +240,10 @@ fn atc13_legacy_backfill_is_labelled_without_promotion_or_backdating() {
     assert_eq!(accepted.acceptance_upper_ms, 1_000);
     let binding = accepted.artifacts.first().unwrap();
     assert!(binding.promoted_evidence.is_empty());
-    assert_eq!(binding.historical_evidence, vec![id(11)]);
+    assert_eq!(
+        binding.historical_evidence,
+        vec![TypedId::sha384_filled(11)]
+    );
     assert_eq!(channel_seq(&closure, b"stable"), Some(1));
 
     // Historical evidence is not an artifact-log promotion claim even though
@@ -247,16 +254,19 @@ fn atc13_legacy_backfill_is_labelled_without_promotion_or_backdating() {
 #[test]
 fn atc13_source_revision_repository_and_partition_mismatch_refuse_without_mutation() {
     let f = fixture();
-    let resolutions = vec![promoted(id(11), id(12))];
+    let resolutions = vec![promoted(
+        TypedId::sha384_filled(11),
+        TypedId::sha384_filled(12),
+    )];
 
     for source in [
         NativeSourceResolution::Current(NativeRevisionFacts {
             repo: [0xee; 16],
-            revision: id(10),
+            revision: TypedId::sha384_filled(10),
         }),
         NativeSourceResolution::Current(NativeRevisionFacts {
             repo: [9; 16],
-            revision: id(0xee),
+            revision: TypedId::sha384_filled(0xee),
         }),
     ] {
         let (closure, result) = attempt_variant(&f, &f.manifest, &source, None, &resolutions);
@@ -276,10 +286,10 @@ fn atc13_source_revision_repository_and_partition_mismatch_refuse_without_mutati
         1,
         None,
         None,
-        vec![id(11)],
+        vec![TypedId::sha384_filled(11)],
         vec![pqvcs_server_ops::release_manifest::Artifact {
             name: b"a.tar".to_vec(),
-            digest: id(12),
+            digest: TypedId::sha384_filled(12),
         }],
     );
     let mut decoded = ReleaseManifest::decode(&manifest).unwrap();
@@ -313,16 +323,19 @@ fn atc13_source_revision_repository_and_partition_mismatch_refuse_without_mutati
 #[test]
 fn atc13_tag_resolution_is_optional_but_exact_when_present() {
     let f = fixture();
-    let resolutions = vec![promoted(id(11), id(12))];
+    let resolutions = vec![promoted(
+        TypedId::sha384_filled(11),
+        TypedId::sha384_filled(12),
+    )];
     let tagged = variant_manifest(
         &f.key,
         1,
         None,
-        Some(id(13)),
-        vec![id(11)],
+        Some(TypedId::sha384_filled(13)),
+        vec![TypedId::sha384_filled(11)],
         vec![pqvcs_server_ops::release_manifest::Artifact {
             name: b"a.tar".to_vec(),
-            digest: id(12),
+            digest: TypedId::sha384_filled(12),
         }],
     );
 
@@ -336,7 +349,7 @@ fn atc13_tag_resolution_is_optional_but_exact_when_present() {
     ));
     assert_eq!(channel_seq(&closure, b"stable"), None);
 
-    let unused_tag = tag_current(id(13));
+    let unused_tag = tag_current(TypedId::sha384_filled(13));
     let (closure, result) = attempt_variant(
         &f,
         &f.manifest,
@@ -354,9 +367,24 @@ fn atc13_tag_resolution_is_optional_but_exact_when_present() {
     assert_eq!(channel_seq(&closure, b"stable"), None);
 
     for (entry, repo, target, field) in [
-        (id(0xee), [9; 16], id(10), "tagEntry.id"),
-        (id(13), [0xee; 16], id(10), "tagEntry.repo"),
-        (id(13), [9; 16], id(0xee), "tagEntry.target"),
+        (
+            TypedId::sha384_filled(0xee),
+            [9; 16],
+            TypedId::sha384_filled(10),
+            "tagEntry.id",
+        ),
+        (
+            TypedId::sha384_filled(13),
+            [0xee; 16],
+            TypedId::sha384_filled(10),
+            "tagEntry.repo",
+        ),
+        (
+            TypedId::sha384_filled(13),
+            [9; 16],
+            TypedId::sha384_filled(0xee),
+            "tagEntry.target",
+        ),
     ] {
         let tag = ReleaseTagResolution::Current(ReleaseTagFacts {
             entry,
@@ -389,7 +417,10 @@ fn atc13_every_evidence_digest_must_have_exactly_one_in_scope_resolution() {
     ));
     assert_eq!(channel_seq(&closure, b"stable"), None);
 
-    let extra = vec![promoted(id(11), id(12)), other(id(0x99))];
+    let extra = vec![
+        promoted(TypedId::sha384_filled(11), TypedId::sha384_filled(12)),
+        other(TypedId::sha384_filled(0x99)),
+    ];
     let (closure, result) = attempt_variant(&f, &f.manifest, &source, None, &extra);
     assert!(matches!(
         result,
@@ -400,7 +431,10 @@ fn atc13_every_evidence_digest_must_have_exactly_one_in_scope_resolution() {
     ));
     assert_eq!(channel_seq(&closure, b"stable"), None);
 
-    let duplicate = vec![promoted(id(11), id(12)), promoted(id(11), id(12))];
+    let duplicate = vec![
+        promoted(TypedId::sha384_filled(11), TypedId::sha384_filled(12)),
+        promoted(TypedId::sha384_filled(11), TypedId::sha384_filled(12)),
+    ];
     let (closure, result) = attempt_variant(&f, &f.manifest, &source, None, &duplicate);
     assert!(matches!(
         result,
@@ -416,7 +450,7 @@ fn atc13_every_evidence_digest_must_have_exactly_one_in_scope_resolution() {
             alg: HashAlg::Sha512,
             digest: vec![11; 64],
         },
-        id(12),
+        TypedId::sha384_filled(12),
     )];
     let (closure, result) = attempt_variant(&f, &f.manifest, &source, None, &wrong_partition);
     assert!(matches!(
@@ -434,7 +468,10 @@ fn atc13_artifact_closure_requires_matching_promoted_or_historical_evidence() {
     let f = fixture();
     let source = source_current();
 
-    let unrelated = vec![promoted(id(11), id(0x99))];
+    let unrelated = vec![promoted(
+        TypedId::sha384_filled(11),
+        TypedId::sha384_filled(0x99),
+    )];
     let (closure, result) = attempt_variant(&f, &f.manifest, &source, None, &unrelated);
     assert!(matches!(
         result,
@@ -445,7 +482,7 @@ fn atc13_artifact_closure_requires_matching_promoted_or_historical_evidence() {
     ));
     assert_eq!(channel_seq(&closure, b"stable"), None);
 
-    let not_artifact = vec![other(id(11))];
+    let not_artifact = vec![other(TypedId::sha384_filled(11))];
     let (closure, result) = attempt_variant(&f, &f.manifest, &source, None, &not_artifact);
     assert!(matches!(
         result,
@@ -458,9 +495,9 @@ fn atc13_artifact_closure_requires_matching_promoted_or_historical_evidence() {
 
     let zero_seq = vec![ReleaseEvidenceResolution::ArtifactPromoted(
         PromotedArtifactEvidence {
-            statement: id(11),
-            entry: id(11),
-            artifact: id(12),
+            statement: TypedId::sha384_filled(11),
+            entry: TypedId::sha384_filled(11),
+            artifact: TypedId::sha384_filled(12),
             ctx: ctx(),
             profile: Profile::Strict,
             seq: 0,
@@ -478,9 +515,9 @@ fn atc13_artifact_closure_requires_matching_promoted_or_historical_evidence() {
 
     let mismatched_entry = vec![ReleaseEvidenceResolution::ArtifactPromoted(
         PromotedArtifactEvidence {
-            statement: id(11),
-            entry: id(0xee),
-            artifact: id(12),
+            statement: TypedId::sha384_filled(11),
+            entry: TypedId::sha384_filled(0xee),
+            artifact: TypedId::sha384_filled(12),
             ctx: ctx(),
             profile: Profile::Strict,
             seq: 7,
@@ -500,9 +537,9 @@ fn atc13_artifact_closure_requires_matching_promoted_or_historical_evidence() {
     wrong_ctx.target_log = [0xee; 16];
     let wrong_scope = vec![ReleaseEvidenceResolution::ArtifactPromoted(
         PromotedArtifactEvidence {
-            statement: id(11),
-            entry: id(11),
-            artifact: id(12),
+            statement: TypedId::sha384_filled(11),
+            entry: TypedId::sha384_filled(11),
+            artifact: TypedId::sha384_filled(12),
             ctx: wrong_ctx,
             profile: Profile::Strict,
             seq: 7,
@@ -520,9 +557,9 @@ fn atc13_artifact_closure_requires_matching_promoted_or_historical_evidence() {
 
     let wrong_profile = vec![ReleaseEvidenceResolution::ArtifactPromoted(
         PromotedArtifactEvidence {
-            statement: id(11),
-            entry: id(11),
-            artifact: id(12),
+            statement: TypedId::sha384_filled(11),
+            entry: TypedId::sha384_filled(11),
+            artifact: TypedId::sha384_filled(12),
             ctx: ctx(),
             profile: Profile::Default,
             seq: 7,
@@ -547,30 +584,33 @@ fn atc13_mixed_current_and_historical_artifact_closure_labels_backfill() {
         1,
         None,
         None,
-        vec![id(11), id(21)],
+        vec![TypedId::sha384_filled(11), TypedId::sha384_filled(21)],
         vec![
             pqvcs_server_ops::release_manifest::Artifact {
                 name: b"a.tar".to_vec(),
-                digest: id(12),
+                digest: TypedId::sha384_filled(12),
             },
             pqvcs_server_ops::release_manifest::Artifact {
                 name: b"b.tar".to_vec(),
-                digest: id(22),
+                digest: TypedId::sha384_filled(22),
             },
         ],
     );
-    let resolutions = vec![promoted(id(11), id(12)), historical(id(21), id(22))];
+    let resolutions = vec![
+        promoted(TypedId::sha384_filled(11), TypedId::sha384_filled(12)),
+        historical(TypedId::sha384_filled(21), TypedId::sha384_filled(22)),
+    ];
     let (closure, result) = attempt_variant(&f, &manifest, &source_current(), None, &resolutions);
     let accepted = result.unwrap();
     assert_eq!(accepted.provenance, ReleaseProvenance::LegacyBackfill);
     assert_eq!(accepted.artifacts.len(), 2);
     assert_eq!(
         accepted.artifacts.first().unwrap().promoted_evidence,
-        vec![id(11)]
+        vec![TypedId::sha384_filled(11)]
     );
     assert_eq!(
         accepted.artifacts.get(1).unwrap().historical_evidence,
-        vec![id(21)]
+        vec![TypedId::sha384_filled(21)]
     );
     assert_eq!(channel_seq(&closure, b"stable"), Some(1));
 }
@@ -580,7 +620,10 @@ fn atc13_post_write_retry_does_not_reconsume_closure_and_exact_successor_advance
     let f = fixture();
     let mut closure = ReleaseClosure::new();
     let source = source_current();
-    let resolutions = vec![promoted(id(11), id(12))];
+    let resolutions = vec![promoted(
+        TypedId::sha384_filled(11),
+        TypedId::sha384_filled(12),
+    )];
     let first = admit_closure(
         &mut closure,
         &f,
@@ -610,10 +653,10 @@ fn atc13_post_write_retry_does_not_reconsume_closure_and_exact_successor_advance
         2,
         Some(&first.release.manifest_id),
         None,
-        vec![id(11)],
+        vec![TypedId::sha384_filled(11)],
         vec![pqvcs_server_ops::release_manifest::Artifact {
             name: b"a.tar".to_vec(),
-            digest: id(12),
+            digest: TypedId::sha384_filled(12),
         }],
     );
     let second_proof = variant_proof(&f, &second_bytes);
@@ -634,7 +677,8 @@ fn atc13_post_write_retry_does_not_reconsume_closure_and_exact_successor_advance
 #[test]
 fn atc13_closure_resolution_capacity_is_bounded_before_admission() {
     let f = fixture();
-    let resolutions = vec![promoted(id(11), id(12)); 65_537];
+    let resolutions =
+        vec![promoted(TypedId::sha384_filled(11), TypedId::sha384_filled(12)); 65_537];
     let (closure, result) = attempt_variant(&f, &f.manifest, &source_current(), None, &resolutions);
     assert!(matches!(
         result,

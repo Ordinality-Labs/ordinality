@@ -1,4 +1,5 @@
 use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::rec_codec::TypedId;
 use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
 use pqvcs_server_ops::quota::{
     derive_closure_accounting, BudgetDimension, CasObjectMeasurement, GroupCharge, ProofIoCharge,
@@ -7,7 +8,6 @@ use pqvcs_server_ops::quota::{
 };
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
-use crate::common::fill_id as typed_id;
 fn path(text: &str) -> StoragePath {
     StoragePath::parse(text.as_bytes()).expect("valid test path")
 }
@@ -55,8 +55,8 @@ enum RetentionMode {
 }
 
 fn two_object_charge(shared_len: u64, new_len: u64, mode: RetentionMode) -> GroupCharge {
-    let shared = typed_id(1);
-    let new = typed_id(2);
+    let shared = TypedId::sha384_filled(1);
+    let new = TypedId::sha384_filled(2);
     let verified_retained = match mode {
         RetentionMode::Omitted => Vec::new(),
         RetentionMode::Authorized => vec![RetentionVerification {
@@ -110,8 +110,14 @@ fn at20_positive_reservation_derives_authorized_new_reuse_and_persists_before_st
         )
         .expect("reservation admitted");
 
-    assert_eq!(reservation.closure().new_objects, vec![typed_id(2)]);
-    assert_eq!(reservation.closure().reused_objects, vec![typed_id(1)]);
+    assert_eq!(
+        reservation.closure().new_objects,
+        vec![TypedId::sha384_filled(2)]
+    );
+    assert_eq!(
+        reservation.closure().reused_objects,
+        vec![TypedId::sha384_filled(1)]
+    );
     assert_eq!(reservation.totals().new_cas_bytes, 200);
     assert_eq!(reservation.totals().reused_cas_bytes, 100);
     assert_eq!(reservation.totals().encoded_work_bytes, 100);
@@ -385,7 +391,7 @@ fn at20_negative_budget_exceeded_refuses_before_storage_mutation() {
 fn at20_negative_object_over_256_mib_ceiling_refuses_before_storage_mutation() {
     let mut ledger = open_ledger(u64::MAX);
     let operations_before = ledger.storage().operation_count();
-    let object = typed_id(8);
+    let object = TypedId::sha384_filled(8);
     let limit = pqvcs_server_ops::quota::MAX_ENCODED_OBJECT_BYTES;
     let charge = GroupCharge {
         encoded_work_bytes: 100,
@@ -417,7 +423,7 @@ fn at20_negative_object_over_256_mib_ceiling_refuses_before_storage_mutation() {
 fn at20_negative_incomplete_closure_measurement_refuses_before_storage_mutation() {
     let mut ledger = open_ledger(10_000_000);
     let operations_before = ledger.storage().operation_count();
-    let object = typed_id(9);
+    let object = TypedId::sha384_filled(9);
     let charge = GroupCharge {
         encoded_work_bytes: 100,
         operation_count: 1,
@@ -459,7 +465,7 @@ fn at20_negative_omitted_closure_retention_is_charged_new_and_exceeds_budget() {
     .expect("unverified closure derivation");
     assert_eq!(
         derived_unverified.new_objects,
-        vec![typed_id(1), typed_id(2)]
+        vec![TypedId::sha384_filled(1), TypedId::sha384_filled(2)]
     );
     assert!(derived_unverified.reused_objects.is_empty());
     let derived_unauthorized = derive_closure_accounting(&two_object_charge(
@@ -470,7 +476,7 @@ fn at20_negative_omitted_closure_retention_is_charged_new_and_exceeds_budget() {
     .expect("unauthorized closure derivation");
     assert_eq!(
         derived_unauthorized.new_objects,
-        vec![typed_id(1), typed_id(2)]
+        vec![TypedId::sha384_filled(1), TypedId::sha384_filled(2)]
     );
     assert!(derived_unauthorized.reused_objects.is_empty());
 

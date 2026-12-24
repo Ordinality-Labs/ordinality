@@ -950,13 +950,6 @@ pub(crate) mod tests {
         TimeIntervalMs::new(lo, hi).expect("test interval")
     }
 
-    fn id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
     fn test_pin() -> WitnessIntakeReconciliationPin {
         WitnessIntakeReconciliationPin {
             domain: [0xd0; 16],
@@ -978,17 +971,17 @@ pub(crate) mod tests {
         let dependent_position = anchor_position.saturating_add(1);
         let checkpoint_ms = serial.saturating_mul(1_000);
         WitnessedPairHead {
-            head: id(fill),
+            head: TypedId::sha384_filled(fill),
             heartbeat_serial: serial,
             publication_size: dependent_position.saturating_add(1),
             publication_root: [fill; 32],
             publication_note_digest32: [fill.wrapping_add(9); 32],
             native_size: serial.saturating_mul(10),
-            native_root: id(fill.wrapping_add(1)),
+            native_root: TypedId::sha384_filled(fill.wrapping_add(1)),
             anchor_position,
-            anchor_payload: id(fill.wrapping_add(2)),
+            anchor_payload: TypedId::sha384_filled(fill.wrapping_add(2)),
             dependent_position,
-            dependent_payload: id(fill.wrapping_add(3)),
+            dependent_payload: TypedId::sha384_filled(fill.wrapping_add(3)),
             checkpoint_ms,
             covered_through_ms: checkpoint_ms.saturating_sub(10),
         }
@@ -1022,10 +1015,10 @@ pub(crate) mod tests {
             roster_hash: [0x44; 48],
             roster_epoch: 7,
             note_digest32: head.publication_note_digest32,
-            j_head: id(0x70),
+            j_head: TypedId::sha384_filled(0x70),
             cut_size: head.native_size,
             cut_root: head.native_root.clone(),
-            policy: id(0x71),
+            policy: TypedId::sha384_filled(0x71),
             interval: interval(980, 990),
             operators: operators(3),
         }
@@ -1034,7 +1027,10 @@ pub(crate) mod tests {
     fn evidence(head: &WitnessedPairHead) -> HeadEvidence {
         let mut objects = BTreeMap::new();
         for operator in operators(3) {
-            objects.insert(id(operator[0].wrapping_add(0x20)), operator);
+            objects.insert(
+                TypedId::sha384_filled(operator[0].wrapping_add(0x20)),
+                operator,
+            );
         }
         HeadEvidence {
             head: head.clone(),
@@ -1049,9 +1045,9 @@ pub(crate) mod tests {
             account: [0xa0; 16],
             lineage: [0xbb; 16],
             serial: 3,
-            stop_payload: id(0x51),
-            issue_j_head: id(0x52),
-            policy: id(0x53),
+            stop_payload: TypedId::sha384_filled(0x51),
+            issue_j_head: TypedId::sha384_filled(0x52),
+            policy: TypedId::sha384_filled(0x53),
             first_observation: interval(950, 960),
             coverage_deadline_ms: 2_000,
         }

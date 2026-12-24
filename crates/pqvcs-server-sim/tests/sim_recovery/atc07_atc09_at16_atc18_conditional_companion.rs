@@ -5,7 +5,7 @@
 //! wall-clock state.
 
 use pqvcs_server_foundation::config::{Profile, ProfileSet};
-use pqvcs_server_foundation::rec_codec::{Ctx, SignedHeader};
+use pqvcs_server_foundation::rec_codec::{Ctx, SignedHeader, TypedId};
 use pqvcs_server_ops::check_stmt::{CheckStatement, Expected, Outcome};
 use pqvcs_server_ops::conditional_companion::{
     evaluate_conditional_companion_checkpoint, ActivationFacts, CapabilityDecision,
@@ -14,7 +14,6 @@ use pqvcs_server_ops::conditional_companion::{
     SignedFd00eManifest, CONDITIONAL_COMPANION_SCHEMA_VERSION, FD00E_MANIFEST_SCHEMA_VERSION,
 };
 
-use crate::common::fill_id as typed_id;
 fn digest(fill: u8) -> [u8; 32] {
     [fill; 32]
 }
@@ -145,14 +144,14 @@ fn evaluate(
 
 fn check_statement() -> CheckStatement {
     let inputs = Expected {
-        candidate: typed_id(0x41),
-        source_tree: typed_id(0x42),
-        base_tree: typed_id(0x43),
-        result_tree: typed_id(0x44),
-        policy: typed_id(0x45),
-        toolchain: typed_id(0x46),
-        dependencies: typed_id(0x47),
-        test_plan: typed_id(0x48),
+        candidate: TypedId::sha384_filled(0x41),
+        source_tree: TypedId::sha384_filled(0x42),
+        base_tree: TypedId::sha384_filled(0x43),
+        result_tree: TypedId::sha384_filled(0x44),
+        policy: TypedId::sha384_filled(0x45),
+        toolchain: TypedId::sha384_filled(0x46),
+        dependencies: TypedId::sha384_filled(0x47),
+        test_plan: TypedId::sha384_filled(0x48),
     };
     let statement = CheckStatement {
         header: SignedHeader {

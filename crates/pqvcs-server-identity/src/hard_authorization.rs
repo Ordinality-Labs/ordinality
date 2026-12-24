@@ -1528,21 +1528,14 @@ pub(crate) mod tests {
         }
     }
 
-    fn typed_id(seed: u8) -> TypedId {
-        TypedId {
-            alg: pqvcs_server_foundation::rec_codec::HashAlg::Sha384,
-            digest: vec![seed; 48],
-        }
-    }
-
     fn witness_role(seed: u8, role: Role) -> DecisionWitness {
         DecisionWitness {
             account: account(seed),
             key: key(seed),
             role,
             attribution: DecisionAttribution::Human,
-            decision_id: typed_id(seed),
-            subject_id: typed_id(0x90),
+            decision_id: TypedId::sha384_filled(seed),
+            subject_id: TypedId::sha384_filled(0x90),
         }
     }
 
@@ -1783,7 +1776,7 @@ pub(crate) mod tests {
             candidate,
             prior_policy_digest: &[0x88; 48],
             window: window(),
-            subject_id: typed_id(0x90),
+            subject_id: TypedId::sha384_filled(0x90),
             decisions,
         }
     }
@@ -2062,7 +2055,7 @@ pub(crate) mod tests {
                 delegator_account: None,
             },
             window: window(),
-            subject_id: typed_id(0x90),
+            subject_id: TypedId::sha384_filled(0x90),
             decisions,
             assurance_evidence: &[],
         }
@@ -2195,7 +2188,7 @@ pub(crate) mod tests {
         let requirement = hold_requirement(1, AssuranceLevel::Cooperative);
         let policy = decision_policy(&requirement);
         let mut decision = witness(VOTER1);
-        decision.subject_id = typed_id(0x99);
+        decision.subject_id = TypedId::sha384_filled(0x99);
         let decisions = vec![decision];
         assert_eq!(
             error_kind(evaluate_human_decisions(decision_input(
