@@ -84,7 +84,6 @@
     "crates/pqvcs-server-hosted/src/monitor_f3.rs": 2120,
     "crates/pqvcs-server-hosted/src/operations_guide.rs": 1205,
     "crates/pqvcs-server-hosted/src/physical_disposal.rs": 1584,
-    "crates/pqvcs-server-hosted/src/root_operation_recovery.rs": 1368,
     "crates/pqvcs-server-hosted/src/stop_observation.rs": 1803,
     "crates/pqvcs-server-hosted/src/stop_priority.rs": 1240,
     "crates/pqvcs-server-hosted/src/tombstones.rs": 1275,
