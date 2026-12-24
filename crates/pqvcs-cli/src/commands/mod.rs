@@ -314,7 +314,10 @@ fn prepare_before_snapshot_with_policy(
     resume_policy: ExportResumePolicy,
     unavailable_policy: GitUnavailablePolicy,
 ) -> Result<(ImportSummary, BridgeContext), CliError> {
-    crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
+    let verified: Option<pqvcs_cli_core::keys::VerifiedKeyStore<'_>> = signer.verified_key_store();
+    if !verified.is_some_and(|verified| verified.matches(repo.root(), key_store)) {
+        crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
+    }
     let (_, mut cached_state) = wc::checkout::retry_pending_with_state(repo, idx, signer)?;
     if wc::checkout::resume_report(repo, idx, signer)?.is_some() {
         cached_state = None;
