@@ -21,8 +21,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::log::{
-    hex_prefix, prefix, print, read_workload, warn_unreadable_key, Listing, CHANGE_PREFIX,
-    HEX_PREFIX, RUN_PREFIX,
+    hex_prefix, prefix, read_workload, warn_unreadable_key, Listing, CHANGE_PREFIX, HEX_PREFIX,
+    RUN_PREFIX,
 };
 use super::verify::{self, Summary as VerifySummary};
 use super::RunContext;
@@ -125,10 +125,10 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let verification = verify::verify_repo(&repo)?;
     if let Some(warning) = verify::tail_warning(&verification.report) {
-        eprintln!("ord: warning: {warning}");
+        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
     }
     let idx = super::open_index_read_only(&repo)?;
-    let you = warn_unreadable_key(&repo);
+    let you = warn_unreadable_key(&repo, ctx);
     let mut listing = Listing::open(&repo, &idx, |_| you)?;
     let selected = revset::resolve_set(&repo, &idx, &args.revset, &mut listing)?;
 
@@ -139,7 +139,7 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
         ProvenanceFormat::Markdown => render_markdown(&report),
         ProvenanceFormat::Json => json::success("provenance", report_json(&report)),
     };
-    print(&output)
+    ctx.print_stdout(&output)
 }
 
 fn collect_report(

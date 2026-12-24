@@ -325,9 +325,9 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                     ("entries", Json::Array(entries)),
                     ("scope", Json::text(PrefScope::Global.as_str())),
                 ]);
-                super::log::print(&json::success("config list", data))
+                super::log::print(&json::success("config list", data), ctx)
             } else {
-                super::log::print(&prefs.render())
+                super::log::print(&prefs.render(), ctx)
             }
         }
         ConfigScope::Local => {
@@ -383,11 +383,11 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                     ("entries", Json::Array(entries)),
                     ("scope", Json::text(PrefScope::Local.as_str())),
                 ]);
-                super::log::print(&json::success("config list", data))
+                super::log::print(&json::success("config list", data), ctx)
             } else {
                 let mut out = cfg.render();
                 out.push_str(&local_prefs.render());
-                super::log::print(&out)
+                super::log::print(&out, ctx)
             }
         }
         ConfigScope::Auto => {
@@ -444,7 +444,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                     ("entries", Json::Array(entries)),
                     ("scope", Json::text("merged")),
                 ]);
-                super::log::print(&json::success("config list", data))
+                super::log::print(&json::success("config list", data), ctx)
             } else {
                 let mut out = cfg.render();
                 for (key, value, _) in pref_entries {
@@ -453,7 +453,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                     out.push_str(&value);
                     out.push('\n');
                 }
-                super::log::print(&out)
+                super::log::print(&out, ctx)
             }
         }
     }
@@ -485,10 +485,10 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
                     ("mutable", Json::Bool(key.is_mutable())),
                 ])
             };
-            return super::log::print(&json::success("config get", data));
+            return super::log::print(&json::success("config get", data), ctx);
         }
         let line = format!("{}\n", key.format_value(cfg));
-        return super::log::print(&line);
+        return super::log::print(&line, ctx);
     }
 
     let pref_key = PrefKey::parse(&args.key)?;
@@ -527,10 +527,10 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ("mutable", Json::Bool(true)),
             ("scope", Json::text(active_scope.as_str())),
         ]);
-        super::log::print(&json::success("config get", data))
+        super::log::print(&json::success("config get", data), ctx)
     } else {
         let line = format!("{value}\n");
-        super::log::print(&line)
+        super::log::print(&line, ctx)
     }
 }
 
@@ -650,10 +650,10 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 ("mutable", Json::Bool(true)),
                 ("scope", Json::text(PrefScope::Repo.as_str())),
             ]);
-            return super::log::print(&json::success("config set", data));
+            return super::log::print(&json::success("config set", data), ctx);
         }
         let line = format!("{} = {}\n", key.as_str(), key.format_value(repo.config()));
-        return super::log::print(&line);
+        return super::log::print(&line, ctx);
     }
 
     let pref_key = PrefKey::parse(&args.key)?;
@@ -689,10 +689,10 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ("mutable", Json::Bool(true)),
             ("scope", Json::text(target_scope.as_str())),
         ]);
-        super::log::print(&json::success("config set", data))
+        super::log::print(&json::success("config set", data), ctx)
     } else {
         let line = format!("{} = {}\n", pref_key.as_key_string(), saved_value);
-        super::log::print(&line)
+        super::log::print(&line, ctx)
     }
 }
 
@@ -734,10 +734,10 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 ("mutable", Json::Bool(true)),
                 ("scope", Json::text(PrefScope::Repo.as_str())),
             ]);
-            return super::log::print(&json::success("config unset", data));
+            return super::log::print(&json::success("config unset", data), ctx);
         }
         let line = format!("{} = {}\n", key.as_str(), key.format_value(repo.config()));
-        return super::log::print(&line);
+        return super::log::print(&line, ctx);
     }
 
     let pref_key = PrefKey::parse(&args.key)?;
@@ -768,10 +768,10 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ("mutable", Json::Bool(true)),
             ("scope", Json::text(target_scope.as_str())),
         ]);
-        super::log::print(&json::success("config unset", data))
+        super::log::print(&json::success("config unset", data), ctx)
     } else {
         let line = format!("unset {}\n", pref_key.as_key_string());
-        super::log::print(&line)
+        super::log::print(&line, ctx)
     }
 }
 
@@ -794,9 +794,9 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
             ("path", Json::text(display)),
             ("scope", Json::text(active_scope.as_str())),
         ]);
-        super::log::print(&json::success("config path", data))
+        super::log::print(&json::success("config path", data), ctx)
     } else {
         let line = format!("{display}\n");
-        super::log::print(&line)
+        super::log::print(&line, ctx)
     }
 }

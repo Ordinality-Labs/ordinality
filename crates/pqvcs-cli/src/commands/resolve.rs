@@ -247,7 +247,7 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     if rev_expr.is_some() {
         let out = render_conflict_list(ctx, rev_expr, &args.paths)?;
-        return write_stdout(&out);
+        return write_stdout(ctx, &out);
     }
     resolve_interactive(ctx, args.force, &args.paths)
 }
@@ -407,7 +407,7 @@ fn render_conflict_list(
 
 fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>) -> Result<(), CliError> {
     let out = render_conflict_list(ctx, rev_expr, &[])?;
-    write_stdout(&out)
+    write_stdout(ctx, &out)
 }
 
 fn load_working_copy(repo: &Repo, idx: &OpIndex) -> Result<TargetRevision, CliError> {
@@ -547,7 +547,7 @@ fn extract_side(
         escape(&resolved),
         escape(dest.as_os_str().as_encoded_bytes())
     );
-    write_stdout(&text)
+    write_stdout(ctx, &text)
 }
 
 fn apply_resolution(
@@ -575,8 +575,9 @@ fn apply_resolution(
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     let paths = if all {
         Vec::new()
     } else {
@@ -648,7 +649,7 @@ fn apply_resolution(
         &[]
     };
     let report = scan::snapshot_preserving_conflicts(&repo, &mut idx, &signer, preserve_paths)?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     let result = (|| -> Result<PreparedResolution, CliError> {
@@ -755,7 +756,7 @@ fn apply_resolution(
     };
 
     let text = render_resolved(&resolved_details, checkout_report.as_ref());
-    write_stdout(&text)
+    write_stdout(ctx, &text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -833,12 +834,13 @@ fn apply_tool_workflow(
     let (tool, configured_cmd) = resolve_configured_tool(ctx, explicit_tool)?;
     mergetool::validate_tool(&tool, configured_cmd.as_deref())?;
 
-    let key_store = KeyStore::device_default()?;
+    let key_store = crate::keys::device_key_store()?;
     let (mut current_target_rev, is_wc, resolved_paths, snapshot_op) = {
         let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
         super::undo::refuse_git_in_progress(&repo, force)?;
         let mut idx = super::open_index_write(&repo)?;
-        let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+        let signer =
+            LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
         let paths = if all {
             Vec::new()
         } else {
@@ -885,7 +887,7 @@ fn apply_tool_workflow(
             &[]
         };
         let report = scan::snapshot_preserving_conflicts(&repo, &mut idx, &signer, preserve_paths)?;
-        print_snapshot_warnings(&report);
+        print_snapshot_warnings(ctx, &report);
         let target_rev = if pre_target.is_wc {
             load_target_revision(&repo, &idx, None)?.rev_id
         } else {
@@ -910,7 +912,7 @@ fn apply_tool_workflow(
                 escape(path),
                 escape(tool.as_bytes()),
             );
-            write_stdout(&progress)?;
+            write_stdout(ctx, &progress)?;
 
             let merged_bytes = mergetool::run_merge_tool(
                 &tool,
@@ -935,7 +937,7 @@ fn apply_tool_workflow(
             )?;
 
             let text = render_resolved(&[(path.clone(), how.clone())], checkout_report.as_ref());
-            write_stdout(&text)?;
+            write_stdout(ctx, &text)?;
             Ok(new_target_rev)
         })();
 
@@ -948,7 +950,7 @@ fn apply_tool_workflow(
                 if !committed_paths.is_empty() {
                     let remaining = resolved_paths.get(index..).unwrap_or(&[]);
                     let summary = render_partial_tool_summary(&committed_paths, remaining);
-                    let _ = write_stdout(&summary);
+                    let _ = write_stdout(ctx, &summary);
                     return Err(err);
                 }
                 return Err(after_snapshot(snapshot_op.as_ref(), err));
@@ -1051,7 +1053,8 @@ fn commit_tool_resolution(
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
+    let signer =
+        LazySigner::new(&repo, key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
 
     let target = if is_wc {

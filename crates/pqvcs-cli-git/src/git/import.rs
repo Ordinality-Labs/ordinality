@@ -1,7 +1,6 @@
 //! Importing Git commits and managed refs before the working-copy snapshot.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::io::Write as _;
 use std::rc::Rc;
 
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
@@ -59,7 +58,7 @@ const IMPORT_LIMIT: usize = 10_000;
 const IMPORT_LIMIT_ENV: &str = "ORD_TEST_IMPORT_LIMIT";
 
 fn print_warning(message: &str) {
-    eprintln!("ord: warning: {message}");
+    pqvcs_cli_core::stderr::write_line(&format!("ord: warning: {message}"));
 }
 
 mod fast_files;
@@ -1621,7 +1620,7 @@ fn print_parked(repo: &Repo, parked: &Parked) -> Result<(), CliError> {
         &change.description,
         &prefix,
     );
-    let _ = writeln!(std::io::stderr(), "{message}");
+    pqvcs_cli_core::stderr::write_line(&message);
     Ok(())
 }
 

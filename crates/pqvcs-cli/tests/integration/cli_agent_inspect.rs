@@ -98,7 +98,7 @@ fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     // Unfiltered list: newest first, all four statuses present.
-    let list = ord.run(["agent", "list"]);
+    let list = ord.run_in_process(["agent", "list"]);
     assert_eq!(
         list.status.code(),
         Some(0),
@@ -146,7 +146,7 @@ fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
         ("closed", "22222222"),
         ("ended", "11111111"),
     ] {
-        let filtered = ord.run(["agent", "list", "--status", status]);
+        let filtered = ord.run_in_process(["agent", "list", "--status", status]);
         assert_eq!(filtered.status.code(), Some(0));
         let text = String::from_utf8(filtered.stdout).unwrap();
         let filtered_lines: Vec<&str> = text.lines().collect();
@@ -157,7 +157,7 @@ fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
         );
     }
 
-    let limited = ord.run(["agent", "list", "-n", "2"]);
+    let limited = ord.run_in_process(["agent", "list", "-n", "2"]);
     assert_eq!(limited.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(limited.stdout).unwrap().lines().count(),
@@ -165,7 +165,7 @@ fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
     );
 
     // JSON output.
-    let json = ord.run(["agent", "list", "--json"]);
+    let json = ord.run_in_process(["agent", "list", "--json"]);
     assert_eq!(
         json.status.code(),
         Some(0),
@@ -236,7 +236,7 @@ fn agent_show_displays_metadata_changed_files_and_errors() {
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     // Human output.
-    let show = ord.run(["agent", "show", "aa01"]);
+    let show = ord.run_in_process(["agent", "show", "aa01"]);
     assert_eq!(
         show.status.code(),
         Some(0),
@@ -259,7 +259,7 @@ fn agent_show_displays_metadata_changed_files_and_errors() {
     assert!(!text.contains("device_only.txt"), "{text}");
 
     // JSON output.
-    let json = ord.run(["agent", "show", "aa01", "--json"]);
+    let json = ord.run_in_process(["agent", "show", "aa01", "--json"]);
     assert_eq!(
         json.status.code(),
         Some(0),
@@ -288,11 +288,11 @@ fn agent_show_displays_metadata_changed_files_and_errors() {
     }
 
     // Unknown prefix (human + JSON).
-    let unknown = ord.run(["agent", "show", "deadbeef"]);
+    let unknown = ord.run_in_process(["agent", "show", "deadbeef"]);
     assert_eq!(unknown.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("unknown agent run deadbeef"));
 
-    let unknown_json = ord.run(["agent", "show", "deadbeef", "--json"]);
+    let unknown_json = ord.run_in_process(["agent", "show", "deadbeef", "--json"]);
     assert_eq!(unknown_json.status.code(), Some(1));
     assert!(unknown_json.stdout.is_empty());
     let err_text = String::from_utf8(unknown_json.stderr).unwrap();
@@ -304,11 +304,11 @@ fn agent_show_displays_metadata_changed_files_and_errors() {
     );
 
     // Ambiguous prefix (human + JSON).
-    let ambiguous = ord.run(["agent", "show", "aa"]);
+    let ambiguous = ord.run_in_process(["agent", "show", "aa"]);
     assert_eq!(ambiguous.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("ambiguous agent run prefix"));
 
-    let ambiguous_json = ord.run(["agent", "show", "aa", "--json"]);
+    let ambiguous_json = ord.run_in_process(["agent", "show", "aa", "--json"]);
     assert_eq!(ambiguous_json.status.code(), Some(1));
     assert!(ambiguous_json.stdout.is_empty());
     let amb_err = String::from_utf8(ambiguous_json.stderr).unwrap();
@@ -373,7 +373,7 @@ fn agent_list_and_show_escape_untrusted_workload_and_paths() {
         record(repo, idx, &agent, op_type::RUN_END, &next_view, &[], None).unwrap();
     });
 
-    let list = ord.run(["agent", "list"]);
+    let list = ord.run_in_process(["agent", "list"]);
     assert_eq!(list.status.code(), Some(0));
     let list_text = String::from_utf8(list.stdout).unwrap();
     assert!(!list_text.contains('\x1b'), "{list_text}");
@@ -382,7 +382,7 @@ fn agent_list_and_show_escape_untrusted_workload_and_paths() {
         "{list_text}"
     );
 
-    let show = ord.run(["agent", "show", "55555555"]);
+    let show = ord.run_in_process(["agent", "show", "55555555"]);
     assert_eq!(show.status.code(), Some(0));
     let show_text = String::from_utf8(show.stdout).unwrap();
     assert!(!show_text.contains('\x1b'), "{show_text}");
@@ -400,7 +400,7 @@ fn agent_list_and_show_outside_repo_emit_json_error_envelope() {
         (&["agent", "list", "--json"][..], "agent list"),
         (&["agent", "show", "abcd", "--json"][..], "agent show"),
     ] {
-        let out = ord.run(args);
+        let out = ord.run_in_process(args);
         assert_eq!(out.status.code(), Some(1), "ord {args:?}");
         assert!(out.stdout.is_empty(), "ord {args:?}");
         let err = String::from_utf8(out.stderr).unwrap();
@@ -425,7 +425,7 @@ fn agent_wrapper_invocation_and_usage_errors_still_work() {
         &["agent", "--name", "test", "list"][..],
         &["agent", "--hours", "2", "show", "abcd"][..],
     ] {
-        let out = ord.run(bad);
+        let out = ord.run_in_process(bad);
         assert_eq!(out.status.code(), Some(2), "ord {bad:?}");
     }
 
@@ -439,7 +439,7 @@ fn agent_wrapper_invocation_and_usage_errors_still_work() {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let list = ord.run(["agent", "list"]);
+        let list = ord.run_in_process(["agent", "list"]);
         assert_eq!(list.status.code(), Some(0));
         let text = String::from_utf8(list.stdout).unwrap();
         assert!(
@@ -494,7 +494,7 @@ fn agent_show_displays_active_scope_and_deny_patterns_in_text_and_json() {
         record(repo, idx, &agent, op_type::RUN_END, &v, &[], None).unwrap();
     });
 
-    let show = ord.run(["agent", "show", "bcbcbcbc"]);
+    let show = ord.run_in_process(["agent", "show", "bcbcbcbc"]);
     assert_eq!(
         show.status.code(),
         Some(0),
@@ -508,7 +508,7 @@ fn agent_show_displays_active_scope_and_deny_patterns_in_text_and_json() {
         "{text}"
     );
 
-    let json = ord.run(["agent", "show", "bcbcbcbc", "--json"]);
+    let json = ord.run_in_process(["agent", "show", "bcbcbcbc", "--json"]);
     assert_eq!(
         json.status.code(),
         Some(0),
@@ -543,13 +543,13 @@ fn agent_list_and_show_display_undone_badge_after_undo_run_and_clear_on_redo() {
     });
 
     // Before undo: no [undone] badge.
-    let list_before = ord.run(["agent", "list"]);
+    let list_before = ord.run_in_process(["agent", "list"]);
     assert_eq!(list_before.status.code(), Some(0));
     let list_before_text = String::from_utf8(list_before.stdout).unwrap();
     assert!(!list_before_text.contains("[undone]"), "{list_before_text}");
 
     // Undo the run via `ord undo --run`.
-    let undo = ord.run(["undo", "--run", "bbbbbbbb", "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", "bbbbbbbb", "--yes"]);
     assert_eq!(
         undo.status.code(),
         Some(0),
@@ -558,7 +558,7 @@ fn agent_list_and_show_display_undone_badge_after_undo_run_and_clear_on_redo() {
     );
 
     // After undo: [undone] appears in both list and show, and JSON has undone:true.
-    let list_after = ord.run(["agent", "list"]);
+    let list_after = ord.run_in_process(["agent", "list"]);
     assert_eq!(list_after.status.code(), Some(0));
     let list_after_text = String::from_utf8(list_after.stdout).unwrap();
     assert!(
@@ -566,7 +566,7 @@ fn agent_list_and_show_display_undone_badge_after_undo_run_and_clear_on_redo() {
         "{list_after_text}"
     );
 
-    let list_json = ord.run(["agent", "list", "--json"]);
+    let list_json = ord.run_in_process(["agent", "list", "--json"]);
     assert_eq!(list_json.status.code(), Some(0));
     let list_json_text = String::from_utf8(list_json.stdout).unwrap();
     assert!(
@@ -574,7 +574,7 @@ fn agent_list_and_show_display_undone_badge_after_undo_run_and_clear_on_redo() {
         "{list_json_text}"
     );
 
-    let show_after = ord.run(["agent", "show", "bbbbbbbb"]);
+    let show_after = ord.run_in_process(["agent", "show", "bbbbbbbb"]);
     assert_eq!(show_after.status.code(), Some(0));
     let show_after_text = String::from_utf8(show_after.stdout).unwrap();
     assert!(
@@ -582,7 +582,7 @@ fn agent_list_and_show_display_undone_badge_after_undo_run_and_clear_on_redo() {
         "{show_after_text}"
     );
 
-    let show_json = ord.run(["agent", "show", "bbbbbbbb", "--json"]);
+    let show_json = ord.run_in_process(["agent", "show", "bbbbbbbb", "--json"]);
     assert_eq!(show_json.status.code(), Some(0));
     let show_json_text = String::from_utf8(show_json.stdout).unwrap();
     assert!(
@@ -591,7 +591,7 @@ fn agent_list_and_show_display_undone_badge_after_undo_run_and_clear_on_redo() {
     );
 
     // Undoing the `undo --run` operation (redo) clears the [undone] badge.
-    let redo = ord.run(["undo"]);
+    let redo = ord.run_in_process(["undo"]);
     assert_eq!(
         redo.status.code(),
         Some(0),
@@ -599,12 +599,12 @@ fn agent_list_and_show_display_undone_badge_after_undo_run_and_clear_on_redo() {
         String::from_utf8_lossy(&redo.stderr)
     );
 
-    let list_redo = ord.run(["agent", "list"]);
+    let list_redo = ord.run_in_process(["agent", "list"]);
     assert_eq!(list_redo.status.code(), Some(0));
     let list_redo_text = String::from_utf8(list_redo.stdout).unwrap();
     assert!(!list_redo_text.contains("[undone]"), "{list_redo_text}");
 
-    let show_redo = ord.run(["agent", "show", "bbbbbbbb"]);
+    let show_redo = ord.run_in_process(["agent", "show", "bbbbbbbb"]);
     assert_eq!(show_redo.status.code(), Some(0));
     let show_redo_text = String::from_utf8(show_redo.stdout).unwrap();
     assert!(
@@ -669,7 +669,7 @@ fn agent_show_renders_binary_symlink_and_escaped_timeline_descriptions() {
         record(repo, idx, &agent, op_type::RUN_END, &next_view, &[], None).unwrap();
     });
 
-    let show = ord.run(["agent", "show", "cccccccc"]);
+    let show = ord.run_in_process(["agent", "show", "cccccccc"]);
     assert_eq!(show.status.code(), Some(0));
     let text = String::from_utf8(show.stdout).unwrap();
     assert!(!text.contains('\x1b'), "{text}");
@@ -677,7 +677,7 @@ fn agent_show_renders_binary_symlink_and_escaped_timeline_descriptions() {
     assert!(text.contains("  A  link.sym\n"), "{text}");
     assert!(text.contains(r"add assets\x1b[31m\x0anext"), "{text}");
 
-    let json = ord.run(["agent", "show", "cccccccc", "--json"]);
+    let json = ord.run_in_process(["agent", "show", "cccccccc", "--json"]);
     assert_eq!(json.status.code(), Some(0));
     let json_text = String::from_utf8(json.stdout).unwrap();
     for needle in [
@@ -883,7 +883,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     // 1. `ord agent diff c101 --stat`
-    let stat = sor.run(["agent", "diff", "c101", "--stat"]);
+    let stat = sor.run_in_process(["agent", "diff", "c101", "--stat"]);
     assert_eq!(
         stat.status.code(),
         Some(0),
@@ -910,7 +910,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     );
 
     // 2. `ord agent diff c101` (full unified diff + non-text markers)
-    let diff = sor.run(["agent", "diff", "c101"]);
+    let diff = sor.run_in_process(["agent", "diff", "c101"]);
     assert_eq!(
         diff.status.code(),
         Some(0),
@@ -951,14 +951,14 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     );
 
     // 3. Path-filtered `ord agent diff c101 src/app.rs` and directory prefix `src`
-    let single = sor.run(["agent", "diff", "c101", "src/app.rs"]);
+    let single = sor.run_in_process(["agent", "diff", "c101", "src/app.rs"]);
     assert_eq!(single.status.code(), Some(0));
     let single_text = String::from_utf8(single.stdout).unwrap();
     assert!(single_text.contains("src/app.rs"), "{single_text}");
     assert!(!single_text.contains("src/new.rs"), "{single_text}");
     assert!(!single_text.contains("bin.dat"), "{single_text}");
 
-    let dir_json = sor.run(["agent", "diff", "c101", "--stat", "--json", "src"]);
+    let dir_json = sor.run_in_process(["agent", "diff", "c101", "--stat", "--json", "src"]);
     assert_eq!(
         dir_json.status.code(),
         Some(0),
@@ -987,7 +987,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     );
 
     // Untouched path returns a clear error (human + JSON).
-    let missing = sor.run(["agent", "diff", "c101", "untouched.rs", "--json"]);
+    let missing = sor.run_in_process(["agent", "diff", "c101", "untouched.rs", "--json"]);
     assert_eq!(missing.status.code(), Some(1));
     let missing_err = String::from_utf8(missing.stderr).unwrap();
     assert!(
@@ -997,7 +997,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     );
 
     // 4. `ord agent show c101 --stat --patch` (human + JSON)
-    let show = sor.run(["agent", "show", "c101", "--stat", "--patch"]);
+    let show = sor.run_in_process(["agent", "show", "c101", "--stat", "--patch"]);
     assert_eq!(
         show.status.code(),
         Some(0),
@@ -1015,7 +1015,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
         "{show_text}"
     );
 
-    let show_json = sor.run(["agent", "show", "c101", "--stat", "--patch", "--json"]);
+    let show_json = sor.run_in_process(["agent", "show", "c101", "--stat", "--patch", "--json"]);
     assert_eq!(show_json.status.code(), Some(0));
     let show_json_text = String::from_utf8(show_json.stdout).unwrap();
     assert!(
@@ -1033,7 +1033,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     );
 
     // 5. `run:<prefix>` revset works across `ord log` and `ord file` commands.
-    let log_out = sor.run(["log", "-r", "run:c101"]);
+    let log_out = sor.run_in_process(["log", "-r", "run:c101"]);
     assert_eq!(
         log_out.status.code(),
         Some(0),
@@ -1043,7 +1043,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     let log_text = String::from_utf8(log_out.stdout).unwrap();
     assert!(log_text.contains("agent work"), "{log_text}");
 
-    let file_list = sor.run(["file", "list", "-r", "run:c101"]);
+    let file_list = sor.run_in_process(["file", "list", "-r", "run:c101"]);
     assert_eq!(
         file_list.status.code(),
         Some(0),
@@ -1054,7 +1054,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     assert!(list_text.contains("src/new.rs"), "{list_text}");
     assert!(!list_text.contains("old.txt"), "{list_text}");
 
-    let file_before = sor.run(["file", "show", "-r", "run:c101:before", "old.txt"]);
+    let file_before = sor.run_in_process(["file", "show", "-r", "run:c101:before", "old.txt"]);
     assert_eq!(
         file_before.status.code(),
         Some(0),
@@ -1066,11 +1066,11 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
         "remove me\n"
     );
 
-    let unknown_run = sor.run(["log", "-r", "run:deadbeef"]);
+    let unknown_run = sor.run_in_process(["log", "-r", "run:deadbeef"]);
     assert_eq!(unknown_run.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&unknown_run.stderr).contains("unknown agent run deadbeef"));
 
-    let amb_run = sor.run(["file", "list", "-r", "run:c1"]);
+    let amb_run = sor.run_in_process(["file", "list", "-r", "run:c1"]);
     assert_eq!(amb_run.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&amb_run.stderr).contains("ambiguous agent run prefix"));
 
@@ -1094,7 +1094,7 @@ fn agent_close_records_zero_revision_run_closed_and_passes_verify() {
     // Uncommitted human edit made after the wrapper died.
     fs::write(ord.work().join("human-later.txt"), b"human edit\n").unwrap();
 
-    let close = ord.run(["agent", "close", "aaaaaaaa"]);
+    let close = ord.run_in_process(["agent", "close", "aaaaaaaa"]);
     assert_eq!(
         close.status.code(),
         Some(0),
@@ -1120,13 +1120,13 @@ fn agent_close_records_zero_revision_run_closed_and_passes_verify() {
     }
 
     // Run is now closed with no attributed file changes.
-    let show = ord.run(["agent", "show", "aaaaaaaa", "--json"]);
+    let show = ord.run_in_process(["agent", "show", "aaaaaaaa", "--json"]);
     assert_eq!(show.status.code(), Some(0));
     let show_json = String::from_utf8(show.stdout).unwrap();
     assert!(show_json.contains("\"status\":\"closed\""), "{show_json}");
     assert!(show_json.contains("\"changed_paths\":[]"), "{show_json}");
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -1156,7 +1156,7 @@ fn agent_close_snapshot_attributes_working_copy_to_run_closed() {
 
     fs::write(ord.work().join("dead-agent-edit.txt"), b"agent work\n").unwrap();
 
-    let close = ord.run(["agent", "close", "bbbbbbbb", "--snapshot"]);
+    let close = ord.run_in_process(["agent", "close", "bbbbbbbb", "--snapshot"]);
     assert_eq!(
         close.status.code(),
         Some(0),
@@ -1183,7 +1183,7 @@ fn agent_close_snapshot_attributes_working_copy_to_run_closed() {
         );
     }
 
-    let show = ord.run(["agent", "show", "bbbbbbbb", "--json"]);
+    let show = ord.run_in_process(["agent", "show", "bbbbbbbb", "--json"]);
     assert_eq!(show.status.code(), Some(0));
     let show_json = String::from_utf8(show.stdout).unwrap();
     assert!(show_json.contains("\"status\":\"closed\""), "{show_json}");
@@ -1192,7 +1192,7 @@ fn agent_close_snapshot_attributes_working_copy_to_run_closed() {
         "expected dead-agent-edit.txt attributed to run: {show_json}"
     );
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -1233,7 +1233,7 @@ fn agent_close_all_skips_active_and_refuses_active_or_closed_prefix() {
     let _active_lock = create_active_file(&ord, &active, true);
 
     // Refuses active run by prefix.
-    let err_active = ord.run(["agent", "close", "d3d3d3d3"]);
+    let err_active = ord.run_in_process(["agent", "close", "d3d3d3d3"]);
     assert_eq!(err_active.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&err_active.stderr).contains("still active"),
@@ -1242,7 +1242,7 @@ fn agent_close_all_skips_active_and_refuses_active_or_closed_prefix() {
     );
 
     // Refuses already-ended run by prefix.
-    let err_ended = ord.run(["agent", "close", "d4d4d4d4"]);
+    let err_ended = ord.run_in_process(["agent", "close", "d4d4d4d4"]);
     assert_eq!(err_ended.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&err_ended.stderr).contains("already closed"),
@@ -1251,7 +1251,7 @@ fn agent_close_all_skips_active_and_refuses_active_or_closed_prefix() {
     );
 
     // Closes both dead runs with --all --json while leaving the active run open.
-    let close_all = ord.run(["agent", "close", "--all", "--json"]);
+    let close_all = ord.run_in_process(["agent", "close", "--all", "--json"]);
     assert_eq!(
         close_all.status.code(),
         Some(0),
@@ -1269,7 +1269,7 @@ fn agent_close_all_skips_active_and_refuses_active_or_closed_prefix() {
     assert!(json_text.contains("\"snapshot\":false"), "{json_text}");
 
     // Second --all finds no dead runs.
-    let close_again = ord.run(["agent", "close", "--all"]);
+    let close_again = ord.run_in_process(["agent", "close", "--all"]);
     assert_eq!(close_again.status.code(), Some(0));
     assert!(
         String::from_utf8_lossy(&close_again.stdout).contains("no dead agent runs"),
@@ -1277,7 +1277,7 @@ fn agent_close_all_skips_active_and_refuses_active_or_closed_prefix() {
         String::from_utf8_lossy(&close_again.stdout)
     );
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -1352,7 +1352,7 @@ fn agent_metadata_records_label_command_exit_status_and_failed_filter() {
     assert_eq!(meta_count, 3);
 
     // Human `agent list`: newest first, failed(7) badge, label, and fallback command.
-    let list = ord.run(["agent", "list"]);
+    let list = ord.run_in_process(["agent", "list"]);
     assert_eq!(list.status.code(), Some(0));
     let list_text = String::from_utf8(list.stdout).unwrap();
     let lines: Vec<&str> = list_text.lines().collect();
@@ -1380,7 +1380,7 @@ fn agent_metadata_records_label_command_exit_status_and_failed_filter() {
     );
 
     // Colored `agent list`: failed(7) must be bold red (\x1b[1;31m), NOT bold green (\x1b[1;32m).
-    let colored = ord.run(["--color", "always", "agent", "list"]);
+    let colored = ord.run_in_process(["--color", "always", "agent", "list"]);
     assert_eq!(colored.status.code(), Some(0));
     let colored_text = String::from_utf8(colored.stdout).unwrap();
     let colored_lines: Vec<&str> = colored_text.lines().collect();
@@ -1401,7 +1401,7 @@ fn agent_metadata_records_label_command_exit_status_and_failed_filter() {
     );
 
     // `--failed` filter isolates only the non-zero exit run.
-    let failed_only = ord.run(["agent", "list", "--failed"]);
+    let failed_only = ord.run_in_process(["agent", "list", "--failed"]);
     assert_eq!(failed_only.status.code(), Some(0));
     let failed_text = String::from_utf8(failed_only.stdout).unwrap();
     let failed_lines: Vec<&str> = failed_text.lines().collect();
@@ -1418,7 +1418,7 @@ fn agent_metadata_records_label_command_exit_status_and_failed_filter() {
     let plain_prefix = lines[0].split_whitespace().next().unwrap();
 
     // `agent show` on failed run (human + JSON).
-    let show_fail = ord.run(["agent", "show", fail_prefix]);
+    let show_fail = ord.run_in_process(["agent", "show", fail_prefix]);
     assert_eq!(show_fail.status.code(), Some(0));
     let show_fail_text = String::from_utf8(show_fail.stdout).unwrap();
     assert!(
@@ -1438,7 +1438,7 @@ fn agent_metadata_records_label_command_exit_status_and_failed_filter() {
         "{show_fail_text}"
     );
 
-    let show_fail_json = ord.run(["agent", "show", fail_prefix, "--json"]);
+    let show_fail_json = ord.run_in_process(["agent", "show", fail_prefix, "--json"]);
     assert_eq!(show_fail_json.status.code(), Some(0));
     assert!(show_fail_json.stderr.is_empty());
     let show_fail_json_text = String::from_utf8(show_fail_json.stdout).unwrap();
@@ -1454,7 +1454,7 @@ fn agent_metadata_records_label_command_exit_status_and_failed_filter() {
     }
 
     // `agent show` on unlabeled run omits `message:` line and emits `"description":null` in JSON.
-    let show_plain = ord.run(["agent", "show", plain_prefix]);
+    let show_plain = ord.run_in_process(["agent", "show", plain_prefix]);
     assert_eq!(show_plain.status.code(), Some(0));
     let show_plain_text = String::from_utf8(show_plain.stdout).unwrap();
     assert!(!show_plain_text.contains("message:"), "{show_plain_text}");
@@ -1467,7 +1467,7 @@ fn agent_metadata_records_label_command_exit_status_and_failed_filter() {
         "{show_plain_text}"
     );
 
-    let show_plain_json = ord.run(["agent", "show", plain_prefix, "--json"]);
+    let show_plain_json = ord.run_in_process(["agent", "show", plain_prefix, "--json"]);
     assert_eq!(show_plain_json.status.code(), Some(0));
     let show_plain_json_text = String::from_utf8(show_plain_json.stdout).unwrap();
     assert!(
@@ -1480,7 +1480,7 @@ fn agent_metadata_records_label_command_exit_status_and_failed_filter() {
     );
 
     // `agent list --json` and `agent list --failed --json`.
-    let list_json = ord.run(["agent", "list", "--json"]);
+    let list_json = ord.run_in_process(["agent", "list", "--json"]);
     assert_eq!(list_json.status.code(), Some(0));
     let list_json_text = String::from_utf8(list_json.stdout).unwrap();
     for needle in [
@@ -1496,7 +1496,7 @@ fn agent_metadata_records_label_command_exit_status_and_failed_filter() {
         );
     }
 
-    let failed_json = ord.run(["agent", "list", "--failed", "--json"]);
+    let failed_json = ord.run_in_process(["agent", "list", "--failed", "--json"]);
     assert_eq!(failed_json.status.code(), Some(0));
     let failed_json_text = String::from_utf8(failed_json.stdout).unwrap();
     assert!(failed_json_text.contains("\"exit_code\":7"));
@@ -1504,7 +1504,7 @@ fn agent_metadata_records_label_command_exit_status_and_failed_filter() {
     assert!(!failed_json_text.contains(ok_prefix));
 
     // `ord verify` must pass cleanly.
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -1533,7 +1533,7 @@ fn agent_metadata_records_signal_termination_and_escapes_control_chars() {
     // Requirement 13.8: signal termination exits the wrapper with status 1.
     assert_eq!(out.status.code(), Some(1));
 
-    let list = ord.run(["agent", "list"]);
+    let list = ord.run_in_process(["agent", "list"]);
     assert_eq!(list.status.code(), Some(0));
     let list_text = String::from_utf8(list.stdout).unwrap();
     assert!(!list_text.contains('\x1b'), "{list_text}");
@@ -1541,7 +1541,7 @@ fn agent_metadata_records_signal_termination_and_escapes_control_chars() {
     assert!(list_text.contains(r"Bad\x1b[31m\x0alabel"), "{list_text}");
 
     let prefix = list_text.split_whitespace().next().unwrap();
-    let show = ord.run(["agent", "show", prefix]);
+    let show = ord.run_in_process(["agent", "show", prefix]);
     assert_eq!(show.status.code(), Some(0));
     let show_text = String::from_utf8(show.stdout).unwrap();
     assert!(!show_text.contains('\x1b'), "{show_text}");
@@ -1555,7 +1555,7 @@ fn agent_metadata_records_signal_termination_and_escapes_control_chars() {
     );
     assert!(show_text.contains("exit_code:  137\n"), "{show_text}");
 
-    let show_json = ord.run(["agent", "show", prefix, "--json"]);
+    let show_json = ord.run_in_process(["agent", "show", prefix, "--json"]);
     assert_eq!(show_json.status.code(), Some(0));
     let show_json_text = String::from_utf8(show_json.stdout).unwrap();
     assert!(
@@ -1563,7 +1563,7 @@ fn agent_metadata_records_signal_termination_and_escapes_control_chars() {
         "{show_json_text}"
     );
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -1613,13 +1613,13 @@ fn agent_metadata_handles_historical_missing_and_malformed_files() {
     .unwrap();
 
     // `agent list` and `agent list --json` succeed cleanly.
-    let list = ord.run(["agent", "list"]);
+    let list = ord.run_in_process(["agent", "list"]);
     assert_eq!(list.status.code(), Some(0));
     assert!(list.stderr.is_empty());
     let list_text = String::from_utf8(list.stdout).unwrap();
     assert_eq!(list_text.lines().count(), 3, "{list_text}");
 
-    let list_json = ord.run(["agent", "list", "--json"]);
+    let list_json = ord.run_in_process(["agent", "list", "--json"]);
     assert_eq!(list_json.status.code(), Some(0));
     assert!(list_json.stderr.is_empty());
     let list_json_text = String::from_utf8(list_json.stdout).unwrap();
@@ -1633,7 +1633,7 @@ fn agent_metadata_handles_historical_missing_and_malformed_files() {
 
     // `agent show` on each omits missing metadata lines and emits nulls in JSON.
     for prefix in ["e1e1e1e1", "e2e2e2e2", "e3e3e3e3"] {
-        let show = ord.run(["agent", "show", prefix]);
+        let show = ord.run_in_process(["agent", "show", prefix]);
         assert_eq!(show.status.code(), Some(0));
         assert!(show.stderr.is_empty());
         let text = String::from_utf8(show.stdout).unwrap();
@@ -1641,7 +1641,7 @@ fn agent_metadata_handles_historical_missing_and_malformed_files() {
         assert!(!text.contains("command:"), "{prefix}: {text}");
         assert!(!text.contains("exit_code:"), "{prefix}: {text}");
 
-        let show_json = ord.run(["agent", "show", prefix, "--json"]);
+        let show_json = ord.run_in_process(["agent", "show", prefix, "--json"]);
         assert_eq!(show_json.status.code(), Some(0));
         assert!(show_json.stderr.is_empty());
         let json_text = String::from_utf8(show_json.stdout).unwrap();

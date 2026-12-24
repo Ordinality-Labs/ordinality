@@ -78,9 +78,9 @@ fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     })?;
     let projection = projection_json(&envelope);
     if args.json {
-        super::log::print(&json::success("proof show", projection))
+        super::log::print(&json::success("proof show", projection), ctx)
     } else {
-        super::log::print(&render(&envelope))
+        super::log::print(&render(&envelope), ctx)
     }
 }
 

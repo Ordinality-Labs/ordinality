@@ -11,7 +11,6 @@ use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
 use super::save::id_prefix;
@@ -74,11 +73,12 @@ pub(crate) fn warn_dry_run_preflight(
     repo: &Repo,
     idx: &OpIndex,
     command: &str,
+    ctx: &RunContext,
 ) -> Result<(), CliError> {
     if checkout::marker_path(repo).exists() {
-        eprintln!(
+        ctx.write_stderr_line(&format!(
             "ord: warning: an interrupted checkout is pending; real '{command}' will recover it before snapshotting"
-        );
+        ));
     }
     if crate::git::colocate::is_colocated(repo) {
         if repo
@@ -87,14 +87,14 @@ pub(crate) fn warn_dry_run_preflight(
             .join(crate::git::sync::MARKER)
             .exists()
         {
-            eprintln!(
+            ctx.write_stderr_line(&format!(
                 "ord: warning: an interrupted Git export is pending; real '{command}' will recover it before snapshotting"
-            );
+            ));
         }
         if crate::git::import::has_pending_import(repo, idx)? {
-            eprintln!(
+            ctx.write_stderr_line(&format!(
                 "ord: warning: colocated Git refs have changed since the last sync; real '{command}' will import them before snapshotting"
-            );
+            ));
         }
     }
     Ok(())
@@ -131,8 +131,9 @@ pub(crate) fn apply_undo_operation(
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     // Every writing command starts with `prepare`; `ord undo` uses recovery
     // preparation so an unexportable pending Git export cannot block recovery.
@@ -143,7 +144,7 @@ pub(crate) fn apply_undo_operation(
         UndoTargetKind::Redo => prepare(&repo, &mut idx, &signer, &key_store, &[])?,
     };
     for warning in &report.warnings {
-        eprintln!("ord: warning: {warning}");
+        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
     }
 
     // `prepare` may have appended a Snapshot; a failure before the undo/redo
@@ -263,7 +264,7 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let from = working_copy_tree(state.overlay, &from_view)?;
         let to = working_copy_tree(state.overlay, &to_view)?;
         let out = render_dry_run_preview(state.overlay, &header, &from, &to)?;
-        super::log::print(&out)
+        super::log::print(&out, ctx)
     })
 }
 

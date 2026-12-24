@@ -22,7 +22,7 @@ pub struct VersionArgs {
 /// Prints the CLI identity. Positive identification matters because `ord` is
 /// also the name of unrelated software; installers must not guess from the
 /// file name alone.
-pub fn version(args: &VersionArgs) -> Result<(), CliError> {
+pub fn version(args: &VersionArgs, ctx: &super::RunContext) -> Result<(), CliError> {
     let text = if args.json {
         json::success(
             "version",
@@ -36,5 +36,5 @@ pub fn version(args: &VersionArgs) -> Result<(), CliError> {
     } else {
         format!("{VERSION_BANNER}\n")
     };
-    super::save::write_stdout(&text)
+    ctx.write_stdout(&text)
 }

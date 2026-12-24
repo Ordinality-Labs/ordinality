@@ -524,7 +524,7 @@ fn wizard_tty_handles_preview_take_skip_quit_and_origin_labels() {
         b"theirs_c\n",
     );
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = KeyStore::device_default().unwrap();
+    let key_store = crate::keys::device_key_store().unwrap();
     let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
     let mut flat = BTreeMap::new();
     for (name, c) in [
@@ -632,7 +632,7 @@ fn wizard_releases_lock_during_prompt_and_detects_concurrent_conflict_change() {
         b"theirs2\n",
     );
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = KeyStore::device_default().unwrap();
+    let key_store = crate::keys::device_key_store().unwrap();
     let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
     let cid1 = repo.store().put(&c1.encode().unwrap()).unwrap();
     let cid2 = repo.store().put(&c2.encode().unwrap()).unwrap();
@@ -677,7 +677,7 @@ fn wizard_releases_lock_during_prompt_and_detects_concurrent_conflict_change() {
             let repo = Repo::open(&repo_path, LockMode::Write)
                 .expect("LockMode::Write must succeed while wizard is prompting");
             let (mut idx, _) = OpIndex::open(&repo).unwrap();
-            let ks = KeyStore::device_default().unwrap();
+            let ks = crate::keys::device_key_store().unwrap();
             let signer = current_signer(&repo, &ks, SystemClock.now()).unwrap();
             let mut flat = BTreeMap::new();
             flat.insert(
@@ -775,7 +775,7 @@ fn wizard_tty_handles_base_theirs_mark_resolved_and_quit() {
         b"theirs_d\n",
     );
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = KeyStore::device_default().unwrap();
+    let key_store = crate::keys::device_key_store().unwrap();
     let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
     let mut flat = BTreeMap::new();
     for (name, c) in [

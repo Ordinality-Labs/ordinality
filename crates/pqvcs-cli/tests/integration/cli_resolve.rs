@@ -80,7 +80,7 @@ fn binary_conflict_list_extract_take_current_undo_and_verify() {
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
     let undo_out = text(&undo.stdout);
     assert!(undo_out.contains("ord resolve"), "{undo_out}");
@@ -94,7 +94,7 @@ fn binary_conflict_list_extract_take_current_undo_and_verify() {
     );
 
     // `ord status` shows conflict kind, side kinds, and `ord resolve` hint.
-    let status = ord.run(["status"]);
+    let status = ord.run_in_process(["status"]);
     assert_eq!(status.status.code(), Some(0), "{}", text(&status.stderr));
     let status_out = text(&status.stdout);
     assert!(
@@ -104,7 +104,7 @@ fn binary_conflict_list_extract_take_current_undo_and_verify() {
     assert!(status_out.contains("ord resolve"), "{status_out}");
 
     // `ord resolve --list` displays conflict kind and side sizes.
-    let list = ord.run(["resolve", "--list"]);
+    let list = ord.run_in_process(["resolve", "--list"]);
     assert_eq!(list.status.code(), Some(0), "{}", text(&list.stderr));
     let list_out = text(&list.stdout);
     assert!(list_out.contains("blob.bin [binary]"), "{list_out}");
@@ -117,7 +117,7 @@ fn binary_conflict_list_extract_take_current_undo_and_verify() {
     let tree_before = working_tree_id(&ord);
     let out_dir = TestDir::new("resolve-extract-bin");
     let extract_path = out_dir.path().join("extracted-before.bin");
-    let extract = ord.run([
+    let extract = ord.run_in_process([
         "resolve",
         "--extract",
         extract_path.to_str().unwrap(),
@@ -131,7 +131,7 @@ fn binary_conflict_list_extract_take_current_undo_and_verify() {
     assert_eq!(working_tree_id(&ord), tree_before);
 
     // Refusing non-conflicted path lists currently conflicted paths.
-    let bad = ord.run(["resolve", "--take", "current", "clean.txt"]);
+    let bad = ord.run_in_process(["resolve", "--take", "current", "clean.txt"]);
     assert_eq!(bad.status.code(), Some(1));
     let bad_err = text(&bad.stderr);
     assert!(bad_err.contains("clean.txt is not conflicted"), "{bad_err}");
@@ -139,7 +139,7 @@ fn binary_conflict_list_extract_take_current_undo_and_verify() {
 
     // `ord resolve blob.bin --take current` clears EntryKind::Conflict and ConflictWritten
     // without altering disk bytes.
-    let take = ord.run(["resolve", "blob.bin", "--take", "current"]);
+    let take = ord.run_in_process(["resolve", "blob.bin", "--take", "current"]);
     assert_eq!(take.status.code(), Some(0), "{}", text(&take.stderr));
     assert_eq!(
         fs::read(ord.work().join("blob.bin")).unwrap(),
@@ -155,11 +155,11 @@ fn binary_conflict_list_extract_take_current_undo_and_verify() {
     });
 
     // `ord verify` passes with zero errors.
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 
     // `ord undo` immediately restores the prior EntryKind::Conflict state.
-    let undo_res = ord.run(["undo"]);
+    let undo_res = ord.run_in_process(["undo"]);
     assert_eq!(
         undo_res.status.code(),
         Some(0),
@@ -179,7 +179,7 @@ fn binary_conflict_list_extract_take_current_undo_and_verify() {
     });
 
     // Taking `before` writes the before bytes and passes `ord verify`.
-    let take_before = ord.run(["resolve", "--take", "before", "blob.bin"]);
+    let take_before = ord.run_in_process(["resolve", "--take", "before", "blob.bin"]);
     assert_eq!(
         take_before.status.code(),
         Some(0),
@@ -190,7 +190,7 @@ fn binary_conflict_list_extract_take_current_undo_and_verify() {
         fs::read(ord.work().join("blob.bin")).unwrap(),
         b"\x00before"
     );
-    let verify2 = ord.run(["verify"]);
+    let verify2 = ord.run_in_process(["verify"]);
     assert_eq!(verify2.status.code(), Some(0), "{}", text(&verify2.stderr));
 }
 
@@ -218,7 +218,7 @@ fn absent_binary_conflict_mark_resolved_and_unblocks_undo_run() {
         write_work(&ord, "other.txt", b"agent2\n");
     });
 
-    let undo1 = ord.run(["undo", "--run", &run1_hex, "--yes"]);
+    let undo1 = ord.run_in_process(["undo", "--run", &run1_hex, "--yes"]);
     assert_eq!(undo1.status.code(), Some(0), "{}", text(&undo1.stderr));
     let undo1_out = text(&undo1.stdout);
     assert!(undo1_out.contains("ord resolve"), "{undo1_out}");
@@ -228,7 +228,7 @@ fn absent_binary_conflict_mark_resolved_and_unblocks_undo_run() {
         Some(EntryKind::Conflict)
     );
 
-    let list = ord.run(["resolve", "--list"]);
+    let list = ord.run_in_process(["resolve", "--list"]);
     assert_eq!(list.status.code(), Some(0), "{}", text(&list.stderr));
     let list_out = text(&list.stdout);
     assert!(list_out.contains("gone.bin [absent]"), "{list_out}");
@@ -236,7 +236,7 @@ fn absent_binary_conflict_mark_resolved_and_unblocks_undo_run() {
 
     // Extracting an absent side returns a clear error.
     let out_dir = TestDir::new("resolve-extract-absent");
-    let extract_absent = ord.run([
+    let extract_absent = ord.run_in_process([
         "resolve",
         "--extract",
         out_dir.path().join("nope").to_str().unwrap(),
@@ -248,7 +248,7 @@ fn absent_binary_conflict_mark_resolved_and_unblocks_undo_run() {
     assert!(text(&extract_absent.stderr).contains("absent"));
 
     // `--mark-resolved` keeps the path absent and removes ConflictWritten.
-    let mark = ord.run(["resolve", "--mark-resolved", "gone.bin"]);
+    let mark = ord.run_in_process(["resolve", "--mark-resolved", "gone.bin"]);
     assert_eq!(mark.status.code(), Some(0), "{}", text(&mark.stderr));
     assert!(!ord.work().join("gone.bin").exists());
     assert_eq!(root_entry_kind(&ord, b"gone.bin"), None);
@@ -258,7 +258,7 @@ fn absent_binary_conflict_mark_resolved_and_unblocks_undo_run() {
     });
 
     // `ord undo` restores the absent conflict; `--take current` clears it again.
-    let undo_mark = ord.run(["undo"]);
+    let undo_mark = ord.run_in_process(["undo"]);
     assert_eq!(
         undo_mark.status.code(),
         Some(0),
@@ -270,19 +270,19 @@ fn absent_binary_conflict_mark_resolved_and_unblocks_undo_run() {
         Some(EntryKind::Conflict)
     );
 
-    let take = ord.run(["resolve", "--take", "current", "gone.bin"]);
+    let take = ord.run_in_process(["resolve", "--take", "current", "gone.bin"]);
     assert_eq!(take.status.code(), Some(0), "{}", text(&take.stderr));
     assert_eq!(root_entry_kind(&ord, b"gone.bin"), None);
 
     // Subsequent `ord undo --run` succeeds cleanly after resolution.
-    let undo2 = ord.run(["undo", "--run", &run2_hex, "--yes"]);
+    let undo2 = ord.run_in_process(["undo", "--run", &run2_hex, "--yes"]);
     assert_eq!(undo2.status.code(), Some(0), "{}", text(&undo2.stderr));
     assert_eq!(
         fs::read(ord.work().join("other.txt")).unwrap(),
         b"initial\n"
     );
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -306,12 +306,12 @@ fn directory_conflict_inspect_extract_take_and_undo() {
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
     assert!(text(&undo.stdout).contains("ord resolve"));
     assert_eq!(root_entry_kind(&ord, b"item"), Some(EntryKind::Conflict));
 
-    let status = ord.run(["status"]);
+    let status = ord.run_in_process(["status"]);
     assert_eq!(status.status.code(), Some(0), "{}", text(&status.stderr));
     let status_out = text(&status.stdout);
     assert!(
@@ -319,7 +319,7 @@ fn directory_conflict_inspect_extract_take_and_undo() {
         "{status_out}"
     );
 
-    let list = ord.run(["resolve", "--list"]);
+    let list = ord.run_in_process(["resolve", "--list"]);
     assert_eq!(list.status.code(), Some(0), "{}", text(&list.stderr));
     let list_out = text(&list.stdout);
     assert!(list_out.contains("item [directory]"), "{list_out}");
@@ -337,7 +337,7 @@ fn directory_conflict_inspect_extract_take_and_undo() {
     let tree_before = working_tree_id(&ord);
     let out_dir = TestDir::new("resolve-extract-dir");
     let extract_dir = out_dir.path().join("extracted-dir");
-    let extract = ord.run([
+    let extract = ord.run_in_process([
         "resolve",
         "--extract",
         extract_dir.to_str().unwrap(),
@@ -357,7 +357,7 @@ fn directory_conflict_inspect_extract_take_and_undo() {
     assert_eq!(working_tree_id(&ord), tree_before);
 
     // Take `current` expands the directory Tree into the working copy.
-    let take_cur = ord.run(["resolve", "--take", "current", "item"]);
+    let take_cur = ord.run_in_process(["resolve", "--take", "current", "item"]);
     assert_eq!(
         take_cur.status.code(),
         Some(0),
@@ -375,7 +375,7 @@ fn directory_conflict_inspect_extract_take_and_undo() {
     assert_eq!(root_entry_kind(&ord, b"item"), Some(EntryKind::Directory));
 
     // `ord undo` restores the directory conflict, then `--take before` restores the file.
-    let undo_take = ord.run(["undo"]);
+    let undo_take = ord.run_in_process(["undo"]);
     assert_eq!(
         undo_take.status.code(),
         Some(0),
@@ -384,7 +384,7 @@ fn directory_conflict_inspect_extract_take_and_undo() {
     );
     assert_eq!(root_entry_kind(&ord, b"item"), Some(EntryKind::Conflict));
 
-    let take_before = ord.run(["resolve", "--take", "before", "item"]);
+    let take_before = ord.run_in_process(["resolve", "--take", "before", "item"]);
     assert_eq!(
         take_before.status.code(),
         Some(0),
@@ -394,7 +394,7 @@ fn directory_conflict_inspect_extract_take_and_undo() {
     assert_eq!(fs::read(ord.work().join("item")).unwrap(), b"before file\n");
     assert_eq!(root_entry_kind(&ord, b"item"), Some(EntryKind::File));
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -402,7 +402,7 @@ fn directory_conflict_inspect_extract_take_and_undo() {
 fn resolve_list_reports_no_conflicts_when_clean() {
     let ord = OrdHarness::shared("resolve-clean");
     init_repo(&ord);
-    let list = ord.run(["resolve", "--list"]);
+    let list = ord.run_in_process(["resolve", "--list"]);
     assert_eq!(list.status.code(), Some(0), "{}", text(&list.stderr));
     assert_eq!(text(&list.stdout), "no conflicts\n");
 }
@@ -421,7 +421,7 @@ fn resolve_refuses_while_colocated_git_operation_is_in_progress_without_force() 
     with_write_repo(&ord, |repo, idx, device| {
         scan::snapshot(repo, idx, device).unwrap();
     });
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
     // Simulate a colocated Git merge in progress.
@@ -431,14 +431,14 @@ fn resolve_refuses_while_colocated_git_operation_is_in_progress_without_force() 
     )
     .unwrap();
 
-    let refused = ord.run(["resolve", "--take", "current", "blob.bin"]);
+    let refused = ord.run_in_process(["resolve", "--take", "current", "blob.bin"]);
     assert_eq!(refused.status.code(), Some(1));
     let err = text(&refused.stderr);
     assert!(err.contains("Git merge is in progress"), "{err}");
     assert!(err.contains("--force"), "{err}");
 
     // `--force` allows resolving during an in-progress Git operation.
-    let forced = ord.run(["resolve", "--force", "--take", "current", "blob.bin"]);
+    let forced = ord.run_in_process(["resolve", "--force", "--take", "current", "blob.bin"]);
     assert_eq!(forced.status.code(), Some(0), "{}", text(&forced.stderr));
     assert_eq!(root_entry_kind(&ord, b"blob.bin"), Some(EntryKind::File));
 }
@@ -464,10 +464,10 @@ fn symlink_conflict_inspect_extract_and_take() {
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
-    let list = ord.run(["resolve", "--list"]);
+    let list = ord.run_in_process(["resolve", "--list"]);
     assert_eq!(list.status.code(), Some(0), "{}", text(&list.stderr));
     let list_out = text(&list.stdout);
     assert!(list_out.contains("link [text]"), "{list_out}");
@@ -486,7 +486,7 @@ fn symlink_conflict_inspect_extract_and_take() {
 
     let out_dir = TestDir::new("resolve-extract-link");
     let extract_link = out_dir.path().join("extracted-link");
-    let extract = ord.run([
+    let extract = ord.run_in_process([
         "resolve",
         "--extract",
         extract_link.to_str().unwrap(),
@@ -500,7 +500,7 @@ fn symlink_conflict_inspect_extract_and_take() {
         "target-before"
     );
 
-    let take = ord.run(["resolve", "--take", "before", "link"]);
+    let take = ord.run_in_process(["resolve", "--take", "before", "link"]);
     assert_eq!(take.status.code(), Some(0), "{}", text(&take.stderr));
     assert_eq!(
         fs::read_link(ord.work().join("link"))
@@ -511,7 +511,7 @@ fn symlink_conflict_inspect_extract_and_take() {
     );
     assert_eq!(root_entry_kind(&ord, b"link"), Some(EntryKind::Symlink));
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -541,7 +541,7 @@ fn resolve_extract_rejects_file_side_onto_existing_symlink() {
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
     let outside = TestDir::new("resolve-extract-file-outside");
@@ -553,7 +553,7 @@ fn resolve_extract_rejects_file_side_onto_existing_symlink() {
     let dest_link = out_dir.path().join("target-link");
     symlink(&canary, &dest_link).unwrap();
 
-    let extract = ord.run([
+    let extract = ord.run_in_process([
         "resolve",
         "--extract",
         dest_link.to_str().unwrap(),
@@ -613,14 +613,14 @@ fn resolve_extract_rejects_directory_side_when_dest_root_is_symlink() {
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
     let extract_dest = ord.work().join("extract_dest");
     let sub_dest = extract_dest.join("sub");
 
     // Step 1: Extracting `after` creates symlink `extract_dest/sub -> outside`.
-    let extract_after = ord.run([
+    let extract_after = ord.run_in_process([
         "resolve",
         "--extract",
         sub_dest.to_str().unwrap(),
@@ -640,7 +640,7 @@ fn resolve_extract_rejects_directory_side_when_dest_root_is_symlink() {
         .is_symlink());
 
     // Step 2: Extracting directory `before` onto `extract_dest/sub` must fail.
-    let extract_before = ord.run([
+    let extract_before = ord.run_in_process([
         "resolve",
         "--extract",
         sub_dest.to_str().unwrap(),
@@ -662,7 +662,7 @@ fn resolve_extract_rejects_directory_side_when_dest_root_is_symlink() {
 
     // Trailing slash on a symlink destination must also be rejected.
     let with_trailing_slash = format!("{}/", sub_dest.display());
-    let extract_trailing = ord.run([
+    let extract_trailing = ord.run_in_process([
         "resolve",
         "--extract",
         &with_trailing_slash,
@@ -710,7 +710,7 @@ fn resolve_extract_rejects_intermediate_symlink_inside_dest_directory() {
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
     let outside = TestDir::new("resolve-extract-nested-outside");
@@ -724,7 +724,7 @@ fn resolve_extract_rejects_intermediate_symlink_inside_dest_directory() {
     fs::create_dir_all(&extract_root).unwrap();
     symlink(outside.path(), extract_root.join("nested")).unwrap();
 
-    let extract = ord.run([
+    let extract = ord.run_in_process([
         "resolve",
         "--extract",
         extract_root.to_str().unwrap(),
@@ -766,7 +766,7 @@ fn resolve_extract_symlink_side_rejects_symlink_ancestor_but_replaces_leaf_symli
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
     let outside = TestDir::new("resolve-extract-symlink-outside");
@@ -776,7 +776,7 @@ fn resolve_extract_symlink_side_rejects_symlink_ancestor_but_replaces_leaf_symli
 
     // Symlink in ancestor directory must be rejected.
     let bad_dest = parent_link.join("new-link");
-    let bad = ord.run([
+    let bad = ord.run_in_process([
         "resolve",
         "--extract",
         bad_dest.to_str().unwrap(),
@@ -796,7 +796,7 @@ fn resolve_extract_symlink_side_rejects_symlink_ancestor_but_replaces_leaf_symli
     // replaces the leaf symlink without following it.
     let leaf_link = out_dir.path().join("existing-leaf-link");
     symlink(outside.path(), &leaf_link).unwrap();
-    let ok = ord.run([
+    let ok = ord.run_in_process([
         "resolve",
         "--extract",
         leaf_link.to_str().unwrap(),
@@ -828,7 +828,7 @@ fn create_two_text_conflicts(ord: &OrdHarness) {
     with_write_repo(ord, |repo, idx, device| {
         scan::snapshot(repo, idx, device).unwrap();
     });
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
     assert_eq!(root_entry_kind(ord, b"a.txt"), Some(EntryKind::Conflict));
     assert_eq!(root_entry_kind(ord, b"b.txt"), Some(EntryKind::Conflict));
@@ -840,11 +840,11 @@ fn resolve_all_takes_side_and_marks_resolved_and_rejects_explicit_paths() {
     create_two_text_conflicts(&ord);
 
     // Combining --all with an explicit path must be rejected.
-    let bad = ord.run(["resolve", "--take", "current", "--all", "a.txt"]);
+    let bad = ord.run_in_process(["resolve", "--take", "current", "--all", "a.txt"]);
     assert_ne!(bad.status.code(), Some(0));
 
     // `--take before --all` resolves both conflicted paths in one command.
-    let take_all = ord.run(["resolve", "--take", "before", "--all"]);
+    let take_all = ord.run_in_process(["resolve", "--take", "before", "--all"]);
     assert_eq!(
         take_all.status.code(),
         Some(0),
@@ -863,7 +863,7 @@ fn resolve_all_takes_side_and_marks_resolved_and_rejects_explicit_paths() {
     assert_eq!(root_entry_kind(&ord, b"b.txt"), Some(EntryKind::File));
 
     // `--all` when no conflicts remain returns an error.
-    let empty_all = ord.run(["resolve", "--take", "current", "--all"]);
+    let empty_all = ord.run_in_process(["resolve", "--take", "current", "--all"]);
     assert_eq!(empty_all.status.code(), Some(1));
     assert!(
         text(&empty_all.stderr).contains("no conflicted paths"),
@@ -872,7 +872,7 @@ fn resolve_all_takes_side_and_marks_resolved_and_rejects_explicit_paths() {
     );
 
     // Undo restores both conflicts, then `--mark-resolved --all` resolves both from disk.
-    let undo_res = ord.run(["undo"]);
+    let undo_res = ord.run_in_process(["undo"]);
     assert_eq!(
         undo_res.status.code(),
         Some(0),
@@ -881,7 +881,7 @@ fn resolve_all_takes_side_and_marks_resolved_and_rejects_explicit_paths() {
     );
     write_work(&ord, "a.txt", b"manual a\n");
     write_work(&ord, "b.txt", b"manual b\n");
-    let mark_all = ord.run(["resolve", "--mark-resolved", "--all"]);
+    let mark_all = ord.run_in_process(["resolve", "--mark-resolved", "--all"]);
     assert_eq!(
         mark_all.status.code(),
         Some(0),
@@ -893,7 +893,7 @@ fn resolve_all_takes_side_and_marks_resolved_and_rejects_explicit_paths() {
     assert_eq!(root_entry_kind(&ord, b"a.txt"), Some(EntryKind::File));
     assert_eq!(root_entry_kind(&ord, b"b.txt"), Some(EntryKind::File));
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -955,7 +955,7 @@ fn resolve_tool_launches_custom_mergetool_records_result_and_cleans_up() {
     );
     assert_eq!(root_entry_kind(&ord, b"b.txt"), Some(EntryKind::File));
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -1094,7 +1094,7 @@ fn resolve_tool_code_preset_launches_shim_on_path() {
     assert_eq!(resolved.trim(), "merged-by-code-shim");
     assert_eq!(root_entry_kind(&sor, b"a.txt"), Some(EntryKind::File));
 
-    let verify = sor.run(["verify"]);
+    let verify = sor.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -1167,7 +1167,7 @@ fn resolve_tool_custom_extensionless_mergetool_launches_shim() {
     assert_eq!(resolved_b.trim(), "merged-by-custom-shim");
     assert_eq!(root_entry_kind(&sor, b"b.txt"), Some(EntryKind::File));
 
-    let verify = sor.run(["verify"]);
+    let verify = sor.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -1193,7 +1193,7 @@ fn resolve_tool_rejects_non_text_conflicts_with_actionable_error() {
     with_write_repo(&ord, |repo, idx, device| {
         scan::snapshot(repo, idx, device).unwrap();
     });
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
     for (path, expected_kind) in [
@@ -1201,7 +1201,7 @@ fn resolve_tool_rejects_non_text_conflicts_with_actionable_error() {
         ("gone.bin", "absent"),
         ("item", "directory"),
     ] {
-        let out = ord.run(["resolve", "--tool", "vimdiff", path]);
+        let out = ord.run_in_process(["resolve", "--tool", "vimdiff", path]);
         assert_eq!(out.status.code(), Some(1), "path={path}");
         let err = text(&out.stderr);
         assert!(err.contains(expected_kind), "path={path}: {err}");
@@ -1229,7 +1229,7 @@ fn text_conflict_edit_then_mark_resolved_and_marker_guard() {
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
     let undo_out = text(&undo.stdout);
     assert!(
@@ -1239,7 +1239,7 @@ fn text_conflict_edit_then_mark_resolved_and_marker_guard() {
     assert!(undo_out.contains("ord resolve --take"), "{undo_out}");
 
     // Untouched text conflict is not flagged as modified on disk.
-    let list_untouched = ord.run(["resolve", "--list"]);
+    let list_untouched = ord.run_in_process(["resolve", "--list"]);
     assert_eq!(
         list_untouched.status.code(),
         Some(0),
@@ -1260,7 +1260,7 @@ fn text_conflict_edit_then_mark_resolved_and_marker_guard() {
     // text conflict: must fail with actionable error and record zero operations.
     write_work(&ord, "unrelated.txt", b"unrelated edit\n");
     let ops_before_refusal = op_count(&ord);
-    let refused_untouched = ord.run(["resolve", "--mark-resolved", "notes.txt"]);
+    let refused_untouched = ord.run_in_process(["resolve", "--mark-resolved", "notes.txt"]);
     assert_eq!(refused_untouched.status.code(), Some(1));
     let err = text(&refused_untouched.stderr);
     assert!(err.contains("conflict markers"), "{err}");
@@ -1271,7 +1271,7 @@ fn text_conflict_edit_then_mark_resolved_and_marker_guard() {
 
     // Partially edit `notes.txt` leaving a single marker line: still refused with no op recorded.
     write_work(&ord, "notes.txt", b"partial\n=======\nstill conflicted\n");
-    let refused_partial = ord.run(["resolve", "--mark-resolved", "notes.txt"]);
+    let refused_partial = ord.run_in_process(["resolve", "--mark-resolved", "notes.txt"]);
     assert_eq!(refused_partial.status.code(), Some(1));
     assert!(text(&refused_partial.stderr).contains("conflict markers"));
     assert_eq!(op_count(&ord), ops_before_refusal);
@@ -1279,7 +1279,7 @@ fn text_conflict_edit_then_mark_resolved_and_marker_guard() {
     // Cleanly edit `notes.txt` to remove all markers, then run `--mark-resolved`:
     // succeeds, records edited content, and preserves unrelated edits.
     write_work(&ord, "notes.txt", b"manually resolved\n");
-    let mark = ord.run(["resolve", "--mark-resolved", "notes.txt"]);
+    let mark = ord.run_in_process(["resolve", "--mark-resolved", "notes.txt"]);
     assert_eq!(mark.status.code(), Some(0), "{}", text(&mark.stderr));
     assert_eq!(
         fs::read(ord.work().join("notes.txt")).unwrap(),
@@ -1291,7 +1291,7 @@ fn text_conflict_edit_then_mark_resolved_and_marker_guard() {
     );
     assert_eq!(root_entry_kind(&ord, b"notes.txt"), Some(EntryKind::File));
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -1313,16 +1313,16 @@ fn text_conflict_mark_resolved_allow_markers_override() {
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
     // File intentionally contains a marker-like separator line.
     write_work(&ord, "doc.md", b"example:\n=======\nend\n");
-    let refused = ord.run(["resolve", "--mark-resolved", "doc.md"]);
+    let refused = ord.run_in_process(["resolve", "--mark-resolved", "doc.md"]);
     assert_eq!(refused.status.code(), Some(1));
     assert!(text(&refused.stderr).contains("--allow-markers"));
 
-    let allowed = ord.run(["resolve", "--mark-resolved", "--allow-markers", "doc.md"]);
+    let allowed = ord.run_in_process(["resolve", "--mark-resolved", "--allow-markers", "doc.md"]);
     assert_eq!(allowed.status.code(), Some(0), "{}", text(&allowed.stderr));
     assert_eq!(
         fs::read(ord.work().join("doc.md")).unwrap(),
@@ -1330,7 +1330,7 @@ fn text_conflict_mark_resolved_allow_markers_override() {
     );
     assert_eq!(root_entry_kind(&ord, b"doc.md"), Some(EntryKind::File));
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -1353,7 +1353,7 @@ fn text_conflict_edit_then_take_restores_selected_side_and_preserves_unrelated_e
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
     // User starts editing `doc.txt`, also edits unrelated `other.txt`, then abandons
@@ -1361,7 +1361,7 @@ fn text_conflict_edit_then_take_restores_selected_side_and_preserves_unrelated_e
     write_work(&ord, "doc.txt", b"abandoned manual edit\n");
     write_work(&ord, "other.txt", b"keep this unrelated edit\n");
 
-    let take = ord.run(["resolve", "--take", "before", "doc.txt"]);
+    let take = ord.run_in_process(["resolve", "--take", "before", "doc.txt"]);
     assert_eq!(take.status.code(), Some(0), "{}", text(&take.stderr));
     assert_eq!(fs::read(ord.work().join("doc.txt")).unwrap(), b"before\n");
     assert_eq!(
@@ -1370,7 +1370,7 @@ fn text_conflict_edit_then_take_restores_selected_side_and_preserves_unrelated_e
     );
     assert_eq!(root_entry_kind(&ord, b"doc.txt"), Some(EntryKind::File));
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -1393,7 +1393,7 @@ fn resolve_non_conflicted_path_with_dirty_wc_fails_without_recording_snapshot() 
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
     // Dirty both the conflicted file and the non-conflicted file.
@@ -1406,7 +1406,7 @@ fn resolve_non_conflicted_path_with_dirty_wc_fails_without_recording_snapshot() 
         &["resolve", "--mark-resolved", "clean.txt"][..],
         &["resolve", "--take", "current", "clean.txt"][..],
     ] {
-        let bad = ord.run(args.iter().copied());
+        let bad = ord.run_in_process(args.iter().copied());
         assert_eq!(bad.status.code(), Some(1));
         let stderr = text(&bad.stderr);
         assert!(stderr.contains("clean.txt is not conflicted"), "{stderr}");
@@ -1439,7 +1439,7 @@ fn resolve_list_flags_only_edited_conflicts_and_remains_read_only() {
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
     // Edit only `first.txt` on disk.
@@ -1447,7 +1447,7 @@ fn resolve_list_flags_only_edited_conflicts_and_remains_read_only() {
     let ops_before = op_count(&ord);
     let tree_before = working_tree_id(&ord);
 
-    let list = ord.run(["resolve", "--list"]);
+    let list = ord.run_in_process(["resolve", "--list"]);
     assert_eq!(list.status.code(), Some(0), "{}", text(&list.stderr));
     let out = text(&list.stdout);
     assert!(out.contains("first.txt [text] (modified on disk)"), "{out}");
@@ -1478,10 +1478,10 @@ fn binary_conflict_mark_resolved_skips_text_marker_guard() {
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
-    let mark = ord.run(["resolve", "--mark-resolved", "bin.dat"]);
+    let mark = ord.run_in_process(["resolve", "--mark-resolved", "bin.dat"]);
     assert_eq!(mark.status.code(), Some(0), "{}", text(&mark.stderr));
     assert_eq!(
         fs::read(ord.work().join("bin.dat")).unwrap(),
@@ -1489,7 +1489,7 @@ fn binary_conflict_mark_resolved_skips_text_marker_guard() {
     );
     assert_eq!(root_entry_kind(&ord, b"bin.dat"), Some(EntryKind::File));
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -1511,20 +1511,20 @@ fn text_conflict_edit_then_save_auto_resolution_still_works() {
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
     // Edit conflict file and run `ord save` directly (Requirement 8.10).
     write_work(&ord, "auto.txt", b"resolved via save\n");
-    let save = ord.run(["save", "-m", "resolve conflict via save"]);
+    let save = ord.run_in_process(["save", "-m", "resolve conflict via save"]);
     assert_eq!(save.status.code(), Some(0), "{}", text(&save.stderr));
     assert_eq!(root_entry_kind(&ord, b"auto.txt"), Some(EntryKind::File));
 
-    let list = ord.run(["resolve", "--list"]);
+    let list = ord.run_in_process(["resolve", "--list"]);
     assert_eq!(list.status.code(), Some(0), "{}", text(&list.stderr));
     assert_eq!(text(&list.stdout), "no conflicts\n");
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -1587,7 +1587,7 @@ fn resolve_tool_releases_lock_so_concurrent_commands_succeed() {
         vec!["verify"],
         vec!["resolve", "--list"],
     ] {
-        let out = ord.run(args.clone());
+        let out = ord.run_in_process(args.clone());
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -1613,7 +1613,7 @@ fn resolve_tool_releases_lock_so_concurrent_commands_succeed() {
     assert_eq!(root_entry_kind(&ord, b"a.txt"), Some(EntryKind::File));
     assert_eq!(root_entry_kind(&ord, b"b.txt"), Some(EntryKind::Conflict));
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -1674,16 +1674,16 @@ fn resolve_tool_multi_file_abort_preserves_earlier_committed_resolutions() {
     assert_eq!(fs::read(ord.work().join("b.txt")).unwrap(), orig_b);
     assert!(op_count(&ord) > ops_before);
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 
     // Undoing the per-file commit cleanly restores the first conflict.
-    let undo = ord.run(["undo"]);
+    let undo = ord.run_in_process(["undo"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
     assert_eq!(root_entry_kind(&ord, b"a.txt"), Some(EntryKind::Conflict));
     assert_eq!(root_entry_kind(&ord, b"b.txt"), Some(EntryKind::Conflict));
 
-    let verify_after_undo = ord.run(["verify"]);
+    let verify_after_undo = ord.run_in_process(["verify"]);
     assert_eq!(
         verify_after_undo.status.code(),
         Some(0),
@@ -1711,7 +1711,7 @@ fn resolve_tool_preflight_rejects_unknown_tool_and_non_text_on_dirty_tree_withou
     with_write_repo(&ord, |repo, idx, device| {
         scan::snapshot(repo, idx, device).unwrap();
     });
-    let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
     // Dirty an unrelated file on disk before testing preflight rejections.
@@ -1748,7 +1748,7 @@ fn resolve_tool_preflight_rejects_unknown_tool_and_non_text_on_dirty_tree_withou
     }
 
     // Non-text conflict on a dirty working copy must fail before snapshotting (no RecordedThenFailed).
-    let binary = ord.run(["resolve", "--tool", "vimdiff", "blob.bin"]);
+    let binary = ord.run_in_process(["resolve", "--tool", "vimdiff", "blob.bin"]);
     assert_eq!(binary.status.code(), Some(1));
     let binary_err = text(&binary.stderr);
     assert!(binary_err.contains("binary"), "{binary_err}");
@@ -1816,7 +1816,7 @@ fn resolve_tool_preserves_prior_manual_on_disk_edits_and_includes_filename_stem(
     );
     assert_eq!(root_entry_kind(&ord, b"a.txt"), Some(EntryKind::File));
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -1864,7 +1864,7 @@ fn resolve_tool_refuses_to_overwrite_concurrent_resolution() {
     }
 
     // Concurrently resolve `a.txt` with `--take current` while the merge tool is open.
-    let take = ord.run(["resolve", "--take", "current", "a.txt"]);
+    let take = ord.run_in_process(["resolve", "--take", "current", "a.txt"]);
     assert_eq!(take.status.code(), Some(0), "{}", text(&take.stderr));
     let taken_content = fs::read(ord.work().join("a.txt")).unwrap();
 
@@ -1882,7 +1882,7 @@ fn resolve_tool_refuses_to_overwrite_concurrent_resolution() {
     assert_eq!(fs::read(ord.work().join("a.txt")).unwrap(), taken_content);
     assert_eq!(root_entry_kind(&ord, b"a.txt"), Some(EntryKind::File));
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -1908,7 +1908,7 @@ fn resolve_list_and_extract_preserve_torn_tail_and_warn() {
     };
     let before_entries = dir_entries();
 
-    let list_out = ord.run(["resolve", "--list"]);
+    let list_out = ord.run_in_process(["resolve", "--list"]);
     assert_eq!(
         list_out.status.code(),
         Some(0),
@@ -1928,7 +1928,7 @@ fn resolve_list_and_extract_preserve_torn_tail_and_warn() {
 
     let extract_dir = TestDir::new("resolve-extract-torn-tail");
     let dest = extract_dir.path().join("extracted-a.txt");
-    let extract_out = ord.run([
+    let extract_out = ord.run_in_process([
         "resolve",
         "--extract",
         dest.to_str().unwrap(),
@@ -1978,11 +1978,11 @@ fn bare_resolve_non_tty_falls_back_to_list_with_hunk_counts_and_show_previews() 
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = sor.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = sor.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
     // Bare `ord resolve` off a TTY prints the conflict list with hunk counts and exits 0.
-    let bare = sor.run(["resolve"]);
+    let bare = sor.run_in_process(["resolve"]);
     assert_eq!(bare.status.code(), Some(0), "{}", text(&bare.stderr));
     let bare_out = text(&bare.stdout);
     assert!(bare_out.contains("multi.txt [text]"), "{bare_out}");
@@ -1993,12 +1993,12 @@ fn bare_resolve_non_tty_falls_back_to_list_with_hunk_counts_and_show_previews() 
     assert!(bare_out.contains("bin.dat [binary]"), "{bare_out}");
 
     // `ord resolve --list` matches the enriched list output.
-    let list = sor.run(["resolve", "--list"]);
+    let list = sor.run_in_process(["resolve", "--list"]);
     assert_eq!(list.status.code(), Some(0), "{}", text(&list.stderr));
     assert_eq!(text(&list.stdout), bare_out);
 
     // `ord resolve --show multi.txt` prints bounded diff3 hunks with omitted distant context.
-    let show_text = sor.run(["resolve", "--show", "multi.txt"]);
+    let show_text = sor.run_in_process(["resolve", "--show", "multi.txt"]);
     assert_eq!(
         show_text.status.code(),
         Some(0),
@@ -2017,7 +2017,7 @@ fn bare_resolve_non_tty_falls_back_to_list_with_hunk_counts_and_show_previews() 
     assert!(!show_out.contains("l1\n"), "{show_out}");
 
     // `ord resolve --show bin.dat` prints a clear non-text summary.
-    let show_bin = sor.run(["resolve", "--show", "bin.dat"]);
+    let show_bin = sor.run_in_process(["resolve", "--show", "bin.dat"]);
     assert_eq!(
         show_bin.status.code(),
         Some(0),
@@ -2035,7 +2035,7 @@ fn bare_resolve_non_tty_falls_back_to_list_with_hunk_counts_and_show_previews() 
     );
 
     // `ord resolve --show --all` shows both conflicts.
-    let show_all = sor.run(["resolve", "--show", "--all"]);
+    let show_all = sor.run_in_process(["resolve", "--show", "--all"]);
     assert_eq!(
         show_all.status.code(),
         Some(0),
@@ -2069,10 +2069,10 @@ fn resolve_take_prints_origin_accurate_labels_for_merge_rebase_and_undo_run() {
     with_write_repo(&sor_undo, |repo, idx, device| {
         scan::snapshot(repo, idx, device).unwrap();
     });
-    let undo = sor_undo.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = sor_undo.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
-    let take_undo = sor_undo.run(["resolve", "--take", "ours", "u.txt"]);
+    let take_undo = sor_undo.run_in_process(["resolve", "--take", "ours", "u.txt"]);
     assert_eq!(
         take_undo.status.code(),
         Some(0),
@@ -2142,7 +2142,7 @@ fn resolve_take_prints_origin_accurate_labels_for_merge_rebase_and_undo_run() {
         pqvcs_cli::wc::checkout::checkout(repo, idx, device, &empty_tree, &tree_id).unwrap();
     });
 
-    let show_merge = sor_mr.run(["resolve", "--show", "m.txt"]);
+    let show_merge = sor_mr.run_in_process(["resolve", "--show", "m.txt"]);
     assert_eq!(
         show_merge.status.code(),
         Some(0),
@@ -2155,7 +2155,7 @@ fn resolve_take_prints_origin_accurate_labels_for_merge_rebase_and_undo_run() {
         text(&show_merge.stdout)
     );
 
-    let show_rebase = sor_mr.run(["resolve", "--show", "r.txt"]);
+    let show_rebase = sor_mr.run_in_process(["resolve", "--show", "r.txt"]);
     assert_eq!(
         show_rebase.status.code(),
         Some(0),
@@ -2168,7 +2168,7 @@ fn resolve_take_prints_origin_accurate_labels_for_merge_rebase_and_undo_run() {
         text(&show_rebase.stdout)
     );
 
-    let take_merge = sor_mr.run(["resolve", "--take", "ours", "m.txt"]);
+    let take_merge = sor_mr.run_in_process(["resolve", "--take", "ours", "m.txt"]);
     assert_eq!(
         take_merge.status.code(),
         Some(0),
@@ -2181,7 +2181,7 @@ fn resolve_take_prints_origin_accurate_labels_for_merge_rebase_and_undo_run() {
         text(&take_merge.stdout)
     );
 
-    let take_rebase = sor_mr.run(["resolve", "--take", "ours", "r.txt"]);
+    let take_rebase = sor_mr.run_in_process(["resolve", "--take", "ours", "r.txt"]);
     assert_eq!(
         take_rebase.status.code(),
         Some(0),
@@ -2222,7 +2222,7 @@ fn resolve_tool_without_name_uses_config_env_and_path_autodetect() {
         scan::snapshot(repo, idx, device).unwrap();
     });
 
-    let undo = sor.run(["undo", "--run", &run_hex, "--yes"]);
+    let undo = sor.run_in_process(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
     let tool_dir = TestDir::new("resolve-default-tools");
@@ -2246,7 +2246,7 @@ fn resolve_tool_without_name_uses_config_env_and_path_autodetect() {
     let template = format!("{} $BASE $LOCAL $REMOTE $MERGED", custom_script.display());
 
     // 1. Configured `mergetool = custom` + $ORD_MERGETOOL with omitted tool name.
-    let set = sor.run(["config", "set", "mergetool", "custom"]);
+    let set = sor.run_in_process(["config", "set", "mergetool", "custom"]);
     assert_eq!(set.status.code(), Some(0), "{}", text(&set.stderr));
     let out_a = sor
         .command(["resolve", "--tool", "a.txt"])
@@ -2260,7 +2260,7 @@ fn resolve_tool_without_name_uses_config_env_and_path_autodetect() {
     );
 
     // 2. Unset config -> falls back to $ORD_MERGETOOL.
-    let unset = sor.run(["config", "unset", "mergetool"]);
+    let unset = sor.run_in_process(["config", "unset", "mergetool"]);
     assert_eq!(unset.status.code(), Some(0), "{}", text(&unset.stderr));
     let out_b = sor
         .command(["resolve", "--tool", "b.txt"])
@@ -2286,7 +2286,7 @@ fn resolve_tool_without_name_uses_config_env_and_path_autodetect() {
         b"resolved-via-path-meld\n"
     );
 
-    let verify = sor.run(["verify"]);
+    let verify = sor.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -2306,13 +2306,13 @@ fn mark_resolved_unix_checks_owner_exec_bit_0610_and_0700() {
     fs::write(&file_b, b"resolved-b\n").unwrap();
     fs::set_permissions(&file_b, fs::Permissions::from_mode(0o700)).unwrap();
 
-    let out = ord.run(["resolve", "--mark-resolved", "--all"]);
+    let out = ord.run_in_process(["resolve", "--mark-resolved", "--all"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
 
     assert_eq!(root_entry_kind(&ord, b"a.txt"), Some(EntryKind::File));
     assert_eq!(root_entry_kind(&ord, b"b.txt"), Some(EntryKind::Executable));
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
@@ -2445,7 +2445,7 @@ fn mark_resolved_non_unix_preserves_executable_and_symlink_and_refuses_mixed() {
     write_work(&ord, "dir/nested.sh", b"#!/bin/sh\necho nested\n");
     write_work(&ord, "link", b"target-resolved");
 
-    let out = ord.run(["resolve", "--mark-resolved", "run.sh", "dir", "link"]);
+    let out = ord.run_in_process(["resolve", "--mark-resolved", "run.sh", "dir", "link"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(
         root_entry_kind(&ord, b"run.sh"),
@@ -2460,7 +2460,7 @@ fn mark_resolved_non_unix_preserves_executable_and_symlink_and_refuses_mixed() {
     });
     assert_eq!(nested_kind, Some(EntryKind::Executable));
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 
     // Isolate the mixed symlink-vs-file conflict in its own repo so the prior
@@ -2524,7 +2524,7 @@ fn mark_resolved_non_unix_preserves_executable_and_symlink_and_refuses_mixed() {
 
     write_work(&ord_mixed, "mixed", b"plain file");
 
-    let mixed_out = ord_mixed.run(["resolve", "--mark-resolved", "mixed"]);
+    let mixed_out = ord_mixed.run_in_process(["resolve", "--mark-resolved", "mixed"]);
     assert_ne!(mixed_out.status.code(), Some(0));
     let stderr = text(&mixed_out.stderr);
     assert!(

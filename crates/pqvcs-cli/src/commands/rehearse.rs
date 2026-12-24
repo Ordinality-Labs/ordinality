@@ -3,9 +3,6 @@
 //!
 //! The command name is a proposal pending decision D5.
 
-use std::io::{self, Write};
-use std::path::PathBuf;
-
 use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand};
 
@@ -104,13 +101,7 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         render::text(&listing)
     };
-    let mut out = io::stdout().lock();
-    out.write_all(body.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<stdout>"),
-            source,
-        })
+    ctx.write_stdout(&body)
 }
 
 fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -130,11 +121,5 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         pairs_render::text(&result)
     };
-    let mut out = io::stdout().lock();
-    out.write_all(body.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<stdout>"),
-            source,
-        })
+    ctx.write_stdout(&body)
 }

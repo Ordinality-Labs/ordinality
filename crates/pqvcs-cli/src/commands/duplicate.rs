@@ -10,7 +10,6 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
 use super::dry_run::{render_wc_diff, run_dry_run};
 use super::integrate::{
@@ -70,11 +69,12 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     let plan = (|| -> Result<DuplicatePlan, CliError> {
@@ -129,7 +129,7 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
         ));
     }
 
-    write_stdout(&out)
+    write_stdout(ctx, &out)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -156,7 +156,7 @@ fn duplicate_dry_run(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliEr
             &plan.old_wc_tree,
             &plan.new_wc_tree,
         )?);
-        write_stdout(&out)
+        write_stdout(ctx, &out)
     })
 }
 

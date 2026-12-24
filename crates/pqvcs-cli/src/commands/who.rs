@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
 use super::log::{device_algorithm, device_key, print_paged, warn_unreadable_key, Listing};
 use super::tree_path::{self, TreeEntry};
@@ -30,7 +29,7 @@ use crate::error::CliError;
 use crate::keys::AGENT_RUN_VAR;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
-use crate::term::{shortest_unique_prefixes, Presentation, Style, MIN_UNIQUE_PREFIX};
+use crate::term::{shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 use crate::trust::TrustStore;
 
 /// Arguments of `ord who`.
@@ -62,21 +61,14 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
             key_report(&repo, presentation.style())?
         }
-        Some(path) => path_report(
-            &repo,
-            ctx.work_dir(),
-            path,
-            args.revision.as_deref(),
-            limit,
-            presentation,
-        )?,
+        Some(path) => path_report(&repo, ctx, path, args.revision.as_deref(), limit)?,
     };
     print_paged(&text, ctx)
 }
 
 /// The Device_Key, one `name: value` line each.
 fn key_report(repo: &Repo, style: Style) -> Result<String, CliError> {
-    let store = KeyStore::device_default()?;
+    let store = crate::keys::device_key_store()?;
     let config = repo.config();
     let (key_id, alg, label) = match device_key(repo, &store)? {
         Some((id, alg)) => {
@@ -143,17 +135,25 @@ fn change_name(here: &TreeEntry, before: &TreeEntry, style: Style) -> String {
 /// Revisions where `path` changed, newest first.
 fn path_report(
     repo: &Repo,
-    cwd: &Path,
+    ctx: &RunContext,
     path: &Path,
     revision: Option<&str>,
     limit: usize,
-    presentation: Presentation,
 ) -> Result<String, CliError> {
-    let names = tree_path::repo_names(repo.root(), cwd, path, repo.config().case_insensitive)?;
+    let names = tree_path::repo_names(
+        repo.root(),
+        ctx.work_dir(),
+        path,
+        repo.config().case_insensitive,
+    )?;
     let idx = super::open_index_read_only(repo)?;
     crate::git::import::warn_if_git_stale(repo, &idx);
-    let mut listing =
-        Listing::open_with_presentation(repo, &idx, warn_unreadable_key, presentation)?;
+    let mut listing = Listing::open_with_presentation(
+        repo,
+        &idx,
+        |r| warn_unreadable_key(r, ctx),
+        ctx.presentation(),
+    )?;
     path_report_with_listing(repo, &idx, &mut listing, &names, revision, limit)
 }
 

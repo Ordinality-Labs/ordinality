@@ -27,7 +27,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::{self, IsTerminal};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -46,10 +46,8 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::verify::Verifier;
 use pqvcs_kernel::{DelegationError, KernelError};
-use pqvcs_keystore::KeyStore;
 
 use super::agent::uncovered_paths;
-use super::log::print as print_stdout;
 pub use super::verify_output::{
     render, render_styled, summary_json, tail_warning, ObjectKindCounts,
 };
@@ -130,22 +128,22 @@ pub struct VerifyArgs {
 /// lock, without a Snapshot, and prints the summary (Requirement 16).
 pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let show_progress = !args.json && io::stderr().is_terminal();
+    let show_progress = !args.json && ctx.stderr_is_terminal();
     let summary = verify_repo_with_progress(&repo, &mut |step| {
         if show_progress {
-            eprintln!("ord: {step}");
+            ctx.write_stderr_line(&format!("ord: {step}"));
         }
     })?;
     if let Some(warning) = tail_warning(&summary.report) {
-        eprintln!("ord: warning: {warning}");
+        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
     }
     if args.trusted_only {
         enforce_trusted_only(&summary)?;
     }
     if args.json {
-        print_stdout(&json::success("verify", summary_json(&summary)))?;
+        ctx.print_stdout(&json::success("verify", summary_json(&summary)))?;
     } else {
-        print_stdout(&render_styled(&summary, ctx.presentation().style()))?;
+        ctx.print_stdout(&render_styled(&summary, ctx.presentation().style()))?;
     }
     Ok(())
 }
@@ -209,7 +207,7 @@ fn verify_repo_with_progress(
             reason,
         });
     }
-    let global_store = KeyStore::device_default().ok();
+    let global_store = crate::keys::device_key_store().ok();
     let trust = TrustStore::load_merged(Some(repo), global_store.as_ref())?;
     for signer in &mut signers {
         let trust_key = match signer.kind {

@@ -186,7 +186,7 @@ pub fn colocated_repo(name: &str) -> OrdHarness {
         .get_or_init(|| {
             RepoTemplate::sharing_keys("shared-colocated-repo", super::shared_keys(), |ord| {
                 init_git(ord, "false");
-                ok(ord_command(ord, &["init"]));
+                ok_ord_in_process(ord, &["init"]);
             })
         })
         .instantiate(name)
@@ -200,9 +200,9 @@ pub fn colocated_with_save_repo(name: &str) -> OrdHarness {
         .get_or_init(|| {
             RepoTemplate::sharing_keys("shared-colocated-saved-repo", super::shared_keys(), |ord| {
                 init_git(ord, "false");
-                ok(ord_command(ord, &["init"]));
+                ok_ord_in_process(ord, &["init"]);
                 fs::write(ord.work().join("note.txt"), b"first\n").unwrap();
-                ok(ord_command(ord, &["save", "-m", "first"]));
+                ok_ord_in_process(ord, &["save", "-m", "first"]);
             })
         })
         .instantiate(name)
@@ -213,6 +213,74 @@ pub fn ord_command(ord: &OrdHarness, args: &[&str]) -> Command {
     isolate_git(&mut command, ord);
     command.env_remove("ORD_GIT");
     command
+}
+
+/// Runs `ord` in-process in `cwd` with the same Git isolation environment as
+/// [`ord_command`] plus any caller-supplied overrides.
+pub fn run_ord_in_process_with_env<I, S>(
+    ord: &OrdHarness,
+    cwd: &Path,
+    args: I,
+    extra_env: &[(&str, Option<&OsStr>)],
+) -> Output
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let xdg_config = ord.dir().join(".config");
+    let mut env_entries: Vec<(&str, Option<&OsStr>)> = vec![
+        ("HOME", Some(ord.dir().as_os_str())),
+        ("USERPROFILE", Some(ord.dir().as_os_str())),
+        ("XDG_CONFIG_HOME", Some(xdg_config.as_os_str())),
+        ("GIT_CONFIG_NOSYSTEM", Some(OsStr::new("1"))),
+        ("GIT_ATTR_NOSYSTEM", Some(OsStr::new("1"))),
+        ("LC_ALL", Some(OsStr::new("C"))),
+        ("GIT_AUTHOR_NAME", Some(OsStr::new("Ord Test Author"))),
+        ("GIT_AUTHOR_EMAIL", Some(OsStr::new("author@ord.invalid"))),
+        ("GIT_COMMITTER_NAME", Some(OsStr::new("Ord Test Committer"))),
+        (
+            "GIT_COMMITTER_EMAIL",
+            Some(OsStr::new("committer@ord.invalid")),
+        ),
+        ("GIT_DIR", None),
+        ("GIT_WORK_TREE", None),
+        ("GIT_COMMON_DIR", None),
+        ("GIT_INDEX_FILE", None),
+        ("GIT_OBJECT_DIRECTORY", None),
+        ("GIT_ALTERNATE_OBJECT_DIRECTORIES", None),
+        ("GIT_NAMESPACE", None),
+        ("GIT_CEILING_DIRECTORIES", None),
+        ("GIT_DISCOVERY_ACROSS_FILESYSTEM", None),
+        ("GIT_REPLACE_REF_BASE", None),
+        ("GIT_NO_REPLACE_OBJECTS", None),
+        ("GIT_CONFIG", None),
+        ("GIT_CONFIG_COUNT", None),
+        ("GIT_CONFIG_PARAMETERS", None),
+        ("GIT_CONFIG_GLOBAL", None),
+        ("GIT_CONFIG_SYSTEM", None),
+        ("GIT_DEFAULT_HASH", None),
+        ("GIT_DEFAULT_REF_FORMAT", None),
+        ("GIT_TEMPLATE_DIR", None),
+        ("ORD_AGENT_KEY", None),
+        ("ORD_AGENT_RUN", None),
+        ("ORD_TEST_INDEX_RETRY_MS", None),
+        ("ORD_GIT", None),
+    ];
+    env_entries.extend_from_slice(extra_env);
+    ord.run_in_process_with_env(cwd, args, &env_entries)
+}
+
+/// Runs `ord` in-process in `ord.work()` with the same Git isolation
+/// environment as [`ord_command`].
+pub fn run_ord_in_process(ord: &OrdHarness, args: &[&str]) -> Output {
+    run_ord_in_process_with_env(ord, &ord.work(), args, &[])
+}
+
+/// Runs `ord` in-process with Git isolation and asserts success.
+pub fn ok_ord_in_process(ord: &OrdHarness, args: &[&str]) -> Output {
+    let out = run_ord_in_process(ord, args);
+    assert!(out.status.success(), "ord {args:?}: {out:?}");
+    out
 }
 
 pub fn ok(mut command: Command) -> Output {

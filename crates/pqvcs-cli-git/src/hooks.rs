@@ -93,8 +93,8 @@ pub fn run_pre_save(
             run_hook_file(repo_root, &hook_path, ".ord/hooks/pre-save", signer_kind)?;
         }
     } else if has_any_hook_candidate(&native_base) {
-        eprintln!(
-            "ord: warning: skipping .ord/hooks/pre-save (run `ord config set allow_tracked_pre_save_hook true` to enable)"
+        pqvcs_cli_core::stderr::write_line(
+            "ord: warning: skipping .ord/hooks/pre-save (run `ord config set allow_tracked_pre_save_hook true` to enable)",
         );
     }
 

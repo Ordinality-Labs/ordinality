@@ -117,7 +117,7 @@ pub fn close_dead_runs(
     for run in open {
         let scan = wc::scan::scan_revision(repo, idx, &[])?;
         for warning in &scan.report.warnings {
-            eprintln!("ord: warning: {warning}");
+            pqvcs_cli_core::stderr::write_line(&format!("ord: warning: {warning}"));
         }
         let (view, created) = match scan.changed {
             Some((view, rev)) => (view, vec![rev]),
@@ -148,7 +148,7 @@ pub fn close_dead_runs(
 pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(), CliError> {
     if [AGENT_RUN_VAR, AGENT_KEY_VAR]
         .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+        .any(|name| crate::env::var_os(name).is_some_and(|value| !value.is_empty()))
     {
         return Err(CliError::BadAgentArgs(
             "ord agent close must be run outside an agent run",
@@ -169,8 +169,8 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = crate::commands::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let mut stderr = io::stderr();
+    let key_store = crate::keys::device_key_store()?;
+    let mut stderr = ctx.stderr_writer();
     let device = device_signer(&repo, &key_store, &mut stderr)?;
 
     let mut targets: Vec<DeadRunTarget> = Vec::new();
@@ -241,7 +241,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
         if args.snapshot {
             let scan = wc::scan::scan_revision(&repo, &idx, &[])?;
             for warning in &scan.report.warnings {
-                eprintln!("ord: warning: {warning}");
+                ctx.write_stderr_line(&format!("ord: warning: {warning}"));
             }
             let (view, created) = match scan.changed {
                 Some((view, rev)) => (view, vec![rev]),
@@ -308,10 +308,13 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
                 ])
             })
             .collect();
-        return crate::commands::log::print(&json::success(
-            "agent close",
-            Json::Object(vec![("closed", Json::Array(items))]),
-        ));
+        return crate::commands::log::print(
+            &json::success(
+                "agent close",
+                Json::Object(vec![("closed", Json::Array(items))]),
+            ),
+            ctx,
+        );
     }
 
     let mut out = String::new();
@@ -329,5 +332,5 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
             }
         }
     }
-    crate::commands::log::print(&out)
+    crate::commands::log::print(&out, ctx)
 }

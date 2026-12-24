@@ -9,11 +9,10 @@ pub(super) fn resolve_interactive(
     force: bool,
     raw_paths: &[PathBuf],
 ) -> Result<(), CliError> {
-    let is_tty = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let is_tty = io::stdin().is_terminal() && ctx.stdout_is_terminal();
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    let stdout = io::stdout();
-    let mut output = stdout.lock();
+    let mut output = ctx.stdout_writer();
     resolve_interactive_in(ctx, force, raw_paths, &mut input, &mut output, is_tty)
 }
 
@@ -293,7 +292,7 @@ fn run_wizard_mergetool(
             escape(path)
         )));
     }
-    let key_store = KeyStore::device_default()?;
+    let key_store = crate::keys::device_key_store()?;
     let merged_bytes = mergetool::run_merge_tool(
         &tool,
         configured_cmd.as_deref(),
@@ -330,8 +329,9 @@ fn commit_wizard_resolution(
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     crate::commands::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = crate::commands::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     crate::commands::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
 
     let pre_wc = load_working_copy(&repo, &idx)?;
@@ -347,7 +347,7 @@ fn commit_wizard_resolution(
     let all_conflict_paths: Vec<Vec<u8>> = conflict_entries(&pre_wc.flat).into_keys().collect();
     let report =
         scan::snapshot_preserving_conflicts(&repo, &mut idx, &signer, &all_conflict_paths)?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     let prepared = (|| -> Result<(String, Change, View, ObjectId, ObjectId), CliError> {
@@ -477,7 +477,7 @@ pub(super) fn show_conflicts(
     let case_insensitive = repo.config().case_insensitive;
     let target_paths = if all {
         if conflicts.is_empty() {
-            return write_stdout("no conflicts\n");
+            return write_stdout(ctx, "no conflicts\n");
         }
         conflicts.keys().cloned().collect::<Vec<_>>()
     } else {
@@ -520,5 +520,5 @@ pub(super) fn show_conflicts(
             conflict::render_preview_multi(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)?;
         out.push_str(&preview);
     }
-    write_stdout(&out)
+    write_stdout(ctx, &out)
 }

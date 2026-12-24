@@ -17,7 +17,6 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 use pqvcs_wire::capsule;
 use pqvcs_wire::change_proof::{
     self, integration_digest, integration_record, DurabilityRecordFields, IntegrationRecordFields,
@@ -143,7 +142,7 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
     let delegation = crate::keys::read_delegation(&repo, &run)?;
     let delegation_id = delegation.entry_id(repo.config().hash);
     let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
-    let key_store = KeyStore::device_default()?;
+    let key_store = crate::keys::device_key_store()?;
     let Some(Signer::Device(device_key)) = crate::keys::existing_device_signer(&repo, &key_store)?
     else {
         return Err(CliError::Proof(
@@ -229,9 +228,9 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
         ])
         .render()
             + "\n";
-        print!("{output}");
+        ctx.write_stdout(&output)?;
     } else {
-        println!("warrant {}", args.output.display());
+        ctx.write_stdout(&format!("warrant {}\n", args.output.display()))?;
     }
     Ok(())
 }
@@ -448,7 +447,7 @@ fn capture_working_copy_for_proof<'a>(
 pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
+    let key_store = crate::keys::device_key_store()?;
     let signer = crate::keys::current_signer(&repo, &key_store, SystemClock.now())?;
     let human = matches!(signer, Signer::Device(_));
     if human && args.warrant.is_some() {
@@ -537,6 +536,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             ) {
                 if error.code == RefusalCode::AcwScope {
                     return Err(proof_output::create_refused(
+                        ctx,
                         proof_output::format_create_refusal(
                             &error,
                             &warrant.fields.paths,
@@ -1126,7 +1126,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             Ok(format!("proof {}\n", proof_path.display()))
         }
     })()
-    .and_then(|rendered| super::save::write_stdout(&rendered))
+    .and_then(|rendered| super::save::write_stdout(ctx, &rendered))
     .map_err(|source| CliError::RecordedThenFailed {
         op: super::save::id_prefix(&save_op),
         source: Box::new(source),

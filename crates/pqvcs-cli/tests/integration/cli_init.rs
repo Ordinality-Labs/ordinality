@@ -27,7 +27,7 @@ fn init_builds_the_layout_init_operation_and_first_snapshot() {
     let ord = OrdHarness::new("init-basic");
     fs::write(ord.work().join("note.txt"), b"hello\n").unwrap();
 
-    let out = ord.run(["init", "--no-git"]);
+    let out = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let out_text = text(&out.stdout);
     assert!(
@@ -114,7 +114,7 @@ fn init_builds_the_layout_init_operation_and_first_snapshot() {
 #[test]
 fn init_strict_sha512_writes_those_config_values() {
     let ord = OrdHarness::new("init-strict-sha512");
-    let out = ord.run(["init", "--no-git", "--strict", "--sha512"]);
+    let out = ord.run_in_process(["init", "--no-git", "--strict", "--sha512"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let out_text = text(&out.stdout);
     assert!(out_text.contains("signing profile: strict\n"), "{out_text}");
@@ -137,7 +137,7 @@ fn init_strict_sha512_writes_those_config_values() {
 #[test]
 fn init_in_an_existing_repository_refuses_and_changes_nothing() {
     let ord = OrdHarness::new("init-twice");
-    let first = ord.run(["init", "--no-git"]);
+    let first = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(first.status.code(), Some(0), "{}", text(&first.stderr));
     let config_path = ord.work().join(".ord/config");
     let oplog_path = ord.work().join(".ord/oplog");
@@ -145,7 +145,7 @@ fn init_in_an_existing_repository_refuses_and_changes_nothing() {
     let oplog_before = fs::read(&oplog_path).unwrap();
     let root_entries_before = fs::read_dir(ord.work()).unwrap().count();
 
-    let out = ord.run(["init", "--no-git", "--strict", "--sha512"]);
+    let out = ord.run_in_process(["init", "--no-git", "--strict", "--sha512"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
         text(&out.stderr).contains("a repository already exists"),
@@ -167,7 +167,7 @@ fn a_key_failure_leaves_no_sor_or_temporary_directory() {
     fs::remove_dir(ord.key_dir()).unwrap();
     fs::write(ord.key_dir(), b"not a directory").unwrap();
 
-    let out = ord.run(["init", "--no-git"]);
+    let out = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(!ord.work().join(".ord").exists());
     assert_no_init_leftovers(&ord);
@@ -180,7 +180,7 @@ fn init_refuses_a_sor_dir_that_is_not_a_repository() {
     fs::create_dir(ord.work().join(".ord")).unwrap();
     fs::write(ord.work().join(".ord/keep"), b"keep").unwrap();
 
-    let out = ord.run(["init", "--no-git"]);
+    let out = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
         text(&out.stderr).contains("a repository already exists"),

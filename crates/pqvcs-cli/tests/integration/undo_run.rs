@@ -86,7 +86,7 @@ fn run_hex_prefix(info: &RunInfo) -> String {
 }
 
 fn undo_yes(ord: &OrdHarness, prefix: &str) -> std::process::Output {
-    ord.run(["undo", "--run", prefix, "--yes"])
+    ord.run_in_process(["undo", "--run", prefix, "--yes"])
 }
 
 fn operations(ord: &OrdHarness) -> Vec<IndexedOp> {
@@ -485,7 +485,7 @@ fn non_terminal_requires_yes_after_printing_the_preview() {
     let info = standard_run(&ord, [0x62; 16]);
     let count = operations(&ord).len();
 
-    let out = ord.run(["undo", "--run", &run_hex_prefix(&info)]);
+    let out = ord.run_in_process(["undo", "--run", &run_hex_prefix(&info)]);
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("pass --yes"));
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -856,7 +856,7 @@ fn undo_run_dry_run_previews_off_tty_without_yes_or_mutation() {
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     for flag in ["--dry-run", "-n"] {
-        let out = ord.run(["undo", "--run", &run_hex_prefix(&info), flag]);
+        let out = ord.run_in_process(["undo", "--run", &run_hex_prefix(&info), flag]);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -888,7 +888,7 @@ fn undo_run_dry_run_refuses_existing_conflict_without_mutation() {
     let info = standard_run(&ord, [0x79; 16]);
 
     // First real undo creates a conflict on conflict.txt.
-    let first = ord.run(["undo", "--run", &run_hex_prefix(&info), "--yes"]);
+    let first = ord.run_in_process(["undo", "--run", &run_hex_prefix(&info), "--yes"]);
     assert_eq!(
         first.status.code(),
         Some(0),
@@ -901,7 +901,7 @@ fn undo_run_dry_run_refuses_existing_conflict_without_mutation() {
 
     // Dry-run against the same run detects the existing conflict, prints the
     // refusal preview, exits non-zero, and leaves .ord/oplog byte-identical.
-    let dry = ord.run(["undo", "--run", &run_hex_prefix(&info), "--dry-run"]);
+    let dry = ord.run_in_process(["undo", "--run", &run_hex_prefix(&info), "--dry-run"]);
     assert_eq!(dry.status.code(), Some(1));
     let stdout = String::from_utf8(dry.stdout).unwrap();
     assert!(stdout.contains("refusing conflict.txt"), "{stdout}");
@@ -970,7 +970,7 @@ fn non_overlapping_text_edit_previews_as_merge_and_completes_without_conflict() 
     let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
 
     // Dry-run previews `merge` and writes zero objects.
-    let dry = ord.run(["undo", "--run", &run_hex_prefix(&info), "--dry-run"]);
+    let dry = ord.run_in_process(["undo", "--run", &run_hex_prefix(&info), "--dry-run"]);
     assert_eq!(
         dry.status.code(),
         Some(0),
@@ -1025,11 +1025,11 @@ fn non_overlapping_text_edit_previews_as_merge_and_completes_without_conflict() 
     let (kind, _) = root_entry(&ord, b"notes.txt").unwrap();
     assert_eq!(kind, EntryKind::File);
 
-    let list = ord.run(["resolve", "--list"]);
+    let list = ord.run_in_process(["resolve", "--list"]);
     assert_eq!(list.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&list.stdout), "no conflicts\n");
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -1093,7 +1093,7 @@ line 6\n";
     assert_eq!(read_work(&ord, "notes.txt"), expected);
 
     // `ord status` still sees the untouched conflict via WC_State.
-    let status = ord.run(["status"]);
+    let status = ord.run_in_process(["status"]);
     assert_eq!(
         status.status.code(),
         Some(0),
@@ -1105,7 +1105,7 @@ line 6\n";
     assert!(status_out.contains("notes.txt (text;"), "{status_out}");
 
     // `ord save` keeps the untouched conflict entry as EntryKind::Conflict.
-    let save = ord.run(["save", "-m", "still conflicted"]);
+    let save = ord.run_in_process(["save", "-m", "still conflicted"]);
     assert_eq!(
         save.status.code(),
         Some(0),
@@ -1208,7 +1208,7 @@ fn undo_run_dry_run_detects_unsaved_conflict_and_collision_without_mutation() {
     write_work(&ord, "revert.txt", b"unsaved human edit\n");
     let state_before = ord_store_snapshot(&ord);
 
-    let dry = ord.run(["undo", "--run", &run_hex_prefix(&info), "--dry-run"]);
+    let dry = ord.run_in_process(["undo", "--run", &run_hex_prefix(&info), "--dry-run"]);
     assert_eq!(
         dry.status.code(),
         Some(0),
@@ -1232,7 +1232,7 @@ fn undo_run_dry_run_detects_unsaved_conflict_and_collision_without_mutation() {
     fs::remove_file(ord.work().join("added.txt")).unwrap();
     write_work(&ord, "added.txt/child.txt", b"nested\n");
 
-    let dry_collision = ord.run(["undo", "--run", &run_hex_prefix(&info), "--dry-run"]);
+    let dry_collision = ord.run_in_process(["undo", "--run", &run_hex_prefix(&info), "--dry-run"]);
     assert_eq!(
         dry_collision.status.code(),
         Some(0),
@@ -1308,7 +1308,7 @@ fn undo_run_path_scoped_and_exclude_preserve_unselected_changes_and_three_way_me
 
     // 1. Dry-run with a single path previews only that path and writes nothing.
     let state_before = ord_store_snapshot(&sor);
-    let dry_one = sor.run(["undo", "--run", &prefix, "--dry-run", "revert.txt"]);
+    let dry_one = sor.run_in_process(["undo", "--run", &prefix, "--dry-run", "revert.txt"]);
     assert_eq!(
         dry_one.status.code(),
         Some(0),
@@ -1323,7 +1323,7 @@ fn undo_run_path_scoped_and_exclude_preserve_unselected_changes_and_three_way_me
     assert_eq!(ord_store_snapshot(&sor), state_before);
 
     // 2. Untouched path fails clearly without modifying the working copy.
-    let bad_path = sor.run(["undo", "--run", &prefix, "--dry-run", "keep.txt"]);
+    let bad_path = sor.run_in_process(["undo", "--run", &prefix, "--dry-run", "keep.txt"]);
     assert_eq!(bad_path.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&bad_path.stderr).contains("was not changed by agent run"),
@@ -1334,7 +1334,7 @@ fn undo_run_path_scoped_and_exclude_preserve_unselected_changes_and_three_way_me
 
     // 3. Apply path-scoped undo for `revert.txt` and directory `nested`:
     //    only those paths are reverted; `added.txt`, `removed.txt`, and `conflict.txt` stay untouched.
-    let scoped = sor.run(["undo", "--run", &prefix, "--yes", "revert.txt", "nested"]);
+    let scoped = sor.run_in_process(["undo", "--run", &prefix, "--yes", "revert.txt", "nested"]);
     assert_eq!(
         scoped.status.code(),
         Some(0),
@@ -1350,7 +1350,7 @@ fn undo_run_path_scoped_and_exclude_preserve_unselected_changes_and_three_way_me
 
     // 4. Undo the remaining run changes while excluding `conflict.txt`:
     //    `added.txt` is removed and `removed.txt` is restored, while `conflict.txt` stays untouched.
-    let excluded = sor.run([
+    let excluded = sor.run_in_process([
         "undo",
         "--run",
         &prefix,
@@ -1393,7 +1393,7 @@ fn undo_run_path_scoped_preserves_clean_three_way_merge() {
     });
 
     let prefix: String = hex::encode(run).chars().take(8).collect();
-    let out = sor.run(["undo", "--run", &prefix, "--yes", "merge.txt"]);
+    let out = sor.run_in_process(["undo", "--run", &prefix, "--yes", "merge.txt"]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -1420,7 +1420,7 @@ fn undo_rejects_paths_and_exclude_without_run() {
         &["undo", "--op", "abcdef", "file.txt"][..],
         &["undo", "--op", "abcdef", "--exclude", "file.txt"][..],
     ] {
-        let out = sor.run(bad);
+        let out = sor.run_in_process(bad);
         assert_eq!(
             out.status.code(),
             Some(2),

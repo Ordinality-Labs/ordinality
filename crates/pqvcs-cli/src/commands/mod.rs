@@ -48,8 +48,9 @@ pub mod who;
 
 use std::collections::HashSet;
 use std::fs;
-use std::io;
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -72,6 +73,108 @@ use crate::term::Presentation;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
 
+/// Shared in-memory byte buffer used by [`RunContext`] to capture stdout or
+/// stderr during in-process execution.
+#[derive(Debug, Clone, Default)]
+pub struct OutputBuffer {
+    bytes: Arc<Mutex<Vec<u8>>>,
+}
+
+impl OutputBuffer {
+    /// Creates an empty capture buffer.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn shared_buffer(&self) -> Arc<Mutex<Vec<u8>>> {
+        Arc::clone(&self.bytes)
+    }
+
+    /// Returns a copy of all captured bytes so far.
+    pub fn bytes(&self) -> Vec<u8> {
+        match self.bytes.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// Drains and returns all captured bytes.
+    pub fn take_bytes(&self) -> Vec<u8> {
+        match self.bytes.lock() {
+            Ok(mut guard) => std::mem::take(&mut *guard),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        }
+    }
+
+    fn append(&self, data: &[u8]) {
+        match self.bytes.lock() {
+            Ok(mut guard) => guard.extend_from_slice(data),
+            Err(poisoned) => poisoned.into_inner().extend_from_slice(data),
+        }
+    }
+}
+
+impl PartialEq for OutputBuffer {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.bytes, &other.bytes)
+    }
+}
+
+impl Eq for OutputBuffer {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OutputSink {
+    Stdout,
+    Stderr,
+    Buffer(OutputBuffer),
+}
+
+impl OutputSink {
+    fn write_all_and_flush(&self, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Stdout => {
+                let mut out = io::stdout().lock();
+                out.write_all(bytes).and_then(|()| out.flush())
+            }
+            Self::Stderr => {
+                let mut err = io::stderr().lock();
+                err.write_all(bytes).and_then(|()| err.flush())
+            }
+            Self::Buffer(buf) => {
+                buf.append(bytes);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// [`io::Write`] adapter targeting a [`RunContext`] stdout or stderr sink.
+#[derive(Debug, Clone)]
+pub struct SinkWriter {
+    sink: OutputSink,
+}
+
+impl Write for SinkWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match &self.sink {
+            OutputSink::Stdout => io::stdout().lock().write(buf),
+            OutputSink::Stderr => io::stderr().lock().write(buf),
+            OutputSink::Buffer(buffer) => {
+                buffer.append(buf);
+                Ok(buf.len())
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match &self.sink {
+            OutputSink::Stdout => io::stdout().lock().flush(),
+            OutputSink::Stderr => io::stderr().lock().flush(),
+            OutputSink::Buffer(_) => Ok(()),
+        }
+    }
+}
+
 /// Explicit directory context for running an `ord` command without mutating the
 /// process working directory (`std::env::set_current_dir`).
 ///
@@ -92,6 +195,8 @@ pub struct RunContext {
     external_dir: PathBuf,
     child_dir: Option<PathBuf>,
     presentation: Presentation,
+    stdout: OutputSink,
+    stderr: OutputSink,
 }
 
 impl RunContext {
@@ -146,6 +251,8 @@ impl RunContext {
                 external_dir: effective.clone(),
                 child_dir: Some(effective),
                 presentation: Presentation::plain(),
+                stdout: OutputSink::Stdout,
+                stderr: OutputSink::Stderr,
             });
         }
         if let Some(repo_path) = repository {
@@ -164,6 +271,8 @@ impl RunContext {
                 external_dir: caller_abs,
                 child_dir: None,
                 presentation: Presentation::plain(),
+                stdout: OutputSink::Stdout,
+                stderr: OutputSink::Stderr,
             });
         }
         Ok(Self {
@@ -171,6 +280,8 @@ impl RunContext {
             external_dir: caller_abs,
             child_dir: None,
             presentation: Presentation::plain(),
+            stdout: OutputSink::Stdout,
+            stderr: OutputSink::Stderr,
         })
     }
 
@@ -206,7 +317,7 @@ impl RunContext {
     }
 
     /// Attaches resolved terminal presentation settings to this run context.
-    pub const fn with_presentation(mut self, presentation: Presentation) -> Self {
+    pub fn with_presentation(mut self, presentation: Presentation) -> Self {
         self.presentation = presentation;
         self
     }
@@ -214,6 +325,97 @@ impl RunContext {
     /// Resolved terminal presentation settings (color, pager, and timestamp format).
     pub const fn presentation(&self) -> Presentation {
         self.presentation
+    }
+
+    /// Replaces stdout and stderr with fresh in-memory capture buffers and
+    /// returns the updated context alongside both buffers.
+    pub fn with_captured_output(self) -> (Self, OutputBuffer, OutputBuffer) {
+        let stdout = OutputBuffer::new();
+        let stderr = OutputBuffer::new();
+        let ctx = self.with_output_buffers(stdout.clone(), stderr.clone());
+        (ctx, stdout, stderr)
+    }
+
+    /// Attaches explicit in-memory capture buffers for stdout and stderr.
+    pub fn with_output_buffers(mut self, stdout: OutputBuffer, stderr: OutputBuffer) -> Self {
+        self.stdout = OutputSink::Buffer(stdout);
+        self.stderr = OutputSink::Buffer(stderr);
+        self
+    }
+
+    /// Returns whether the configured stdout sink is an interactive terminal.
+    /// Captured in-memory sinks always report `false` so styling matches piped output.
+    pub fn stdout_is_terminal(&self) -> bool {
+        matches!(self.stdout, OutputSink::Stdout) && io::stdout().is_terminal()
+    }
+
+    /// Returns whether the configured stderr sink is an interactive terminal.
+    /// Captured in-memory sinks always report `false` so progress output matches piped output.
+    pub fn stderr_is_terminal(&self) -> bool {
+        matches!(self.stderr, OutputSink::Stderr) && io::stderr().is_terminal()
+    }
+
+    /// Returns a [`Write`] handle targeting this context's stdout sink.
+    pub fn stdout_writer(&self) -> SinkWriter {
+        SinkWriter {
+            sink: self.stdout.clone(),
+        }
+    }
+
+    /// Returns a [`Write`] handle targeting this context's stderr sink.
+    pub fn stderr_writer(&self) -> SinkWriter {
+        SinkWriter {
+            sink: self.stderr.clone(),
+        }
+    }
+
+    /// Writes `text` to stdout as one flushed operation, returning an I/O error
+    /// if writing fails.
+    pub fn write_stdout(&self, text: &str) -> Result<(), CliError> {
+        self.write_stdout_bytes(text.as_bytes())
+    }
+
+    /// Writes raw `bytes` to stdout as one flushed operation, returning an I/O
+    /// error if writing fails.
+    pub fn write_stdout_bytes(&self, bytes: &[u8]) -> Result<(), CliError> {
+        self.stdout
+            .write_all_and_flush(bytes)
+            .map_err(|source| CliError::Io {
+                path: PathBuf::from("<standard output>"),
+                source,
+            })
+    }
+
+    /// Writes `text` directly to stdout, ignoring `BrokenPipe` quietly (matching
+    /// piped streaming commands such as `ord log | head`).
+    pub fn print_stdout(&self, text: &str) -> Result<(), CliError> {
+        match self.stdout.write_all_and_flush(text.as_bytes()) {
+            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(CliError::Io {
+                path: PathBuf::from("standard output"),
+                source: e,
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Writes `text` through a pager when enabled by [`Self::presentation`] and
+    /// writing to real process stdout; otherwise writes directly to the stdout sink.
+    pub fn print_paged(&self, text: &str) -> Result<(), CliError> {
+        if !matches!(self.stdout, OutputSink::Stdout) || !self.presentation.pager {
+            return self.print_stdout(text);
+        }
+        crate::term::print_paged(text, self.presentation)
+    }
+
+    /// Writes `text` to stderr (best-effort, matching `eprint!`).
+    pub fn write_stderr(&self, text: &str) {
+        let _ = self.stderr.write_all_and_flush(text.as_bytes());
+    }
+
+    /// Writes `line` followed by a newline to stderr (best-effort, matching `eprintln!`).
+    pub fn write_stderr_line(&self, line: &str) {
+        let _ = self.stderr.write_all_and_flush(line.as_bytes());
+        let _ = self.stderr.write_all_and_flush(b"\n");
     }
 }
 

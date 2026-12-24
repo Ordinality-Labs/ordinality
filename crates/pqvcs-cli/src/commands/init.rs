@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -20,7 +20,6 @@ use super::save::id_prefix;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::helpers::write_warning;
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
@@ -72,7 +71,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     if exists(&target)? {
         return Err(CliError::RepositoryExists(target));
     }
-    let key_store = KeyStore::device_default()?;
+    let key_store = crate::keys::device_key_store()?;
     ensure_key_store_outside_repo(&root, &key_store)?;
     let preflight = if !args.no_git {
         crate::git::colocate::preflight_init(&root)?
@@ -80,7 +79,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
     let staging = make_staging_dir(&root)?;
-    let op = match build_repository(&staging, &key_store, hash, profile) {
+    let op = match build_repository(&staging, &key_store, hash, profile, ctx) {
         Ok(op) => op,
         Err(error) => {
             let _ = fs::remove_dir_all(&staging);
@@ -104,7 +103,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
-        finish_snapshot(&root, &key_store, !args.no_git, preflight)
+        finish_snapshot(&root, &key_store, !args.no_git, preflight, ctx)
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -142,10 +141,11 @@ fn build_repository(
     key_store: &KeyStore,
     hash: HashAlgorithm,
     profile: Profile,
+    ctx: &RunContext,
 ) -> Result<ObjectId, CliError> {
     let repo = Repo::init(staging_root, hash, profile)?;
     let mut idx = super::open_index_write(&repo)?;
-    let mut stderr = io::stderr();
+    let mut stderr = ctx.stderr_writer();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
 
     let tree = Tree::empty().encode()?;
@@ -180,14 +180,15 @@ fn finish_snapshot(
     key_store: &KeyStore,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
+    ctx: &RunContext,
 ) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let mut stderr = io::stderr();
+    let mut stderr = ctx.stderr_writer();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
     let mut bridge = super::BridgeContext::default();
     if colocate {
-        if let Some((git, config)) = colocate_after_init(&repo, preflight)? {
+        if let Some((git, config)) = colocate_after_init(&repo, preflight, ctx)? {
             bridge.set_git(git);
             bridge.set_config(config);
         }
@@ -200,7 +201,7 @@ fn finish_snapshot(
     }
     let report = scan::snapshot_with_context(&repo, &mut idx, &signer, &[], &mut bridge)?;
     for warning in &report.warnings {
-        write_warning(&warning.to_string());
+        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
     }
     let git_status = if !colocate {
         "off (skipped with --no-git)"
@@ -227,7 +228,7 @@ fn finish_snapshot(
          \x20 tracked files: {tracked_files}\n\
          next: ord status, ord save -m \"<message>\", ord verify\n"
     );
-    write_stdout(&text)?;
+    ctx.write_stdout(&text)?;
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
 }
 
@@ -249,11 +250,12 @@ fn count_tracked_files(repo: &Repo, idx: &OpIndex) -> Result<usize, CliError> {
 fn colocate_after_init(
     repo: &Repo,
     preflight: Option<crate::git::colocate::PreflightGit>,
+    ctx: &RunContext,
 ) -> Result<Option<(crate::git::binary::Git, crate::git::config::GitConfig)>, CliError> {
     if preflight.is_none() {
         if let Err(unavailable) = crate::git::binary::Git::find(repo.root()) {
-            write_warning(&format!(
-                "Git colocation is off: {}; run `ord git colocate` after installing or repairing Git",
+            ctx.write_stderr_line(&format!(
+                "ord: warning: Git colocation is off: {}; run `ord git colocate` after installing or repairing Git",
                 unavailable.0
             ));
             return Ok(None);
@@ -281,14 +283,4 @@ fn io_error(path: &Path, source: io::Error) -> CliError {
         path: path.to_path_buf(),
         source,
     }
-}
-
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
 }

@@ -6,7 +6,7 @@ use std::fs;
 use std::process::Output;
 use std::sync::OnceLock;
 
-use crate::cli_git_colocate::{git_ok, ok, ord_command};
+use crate::cli_git_colocate::{git_ok, ord_command};
 use crate::common::git::{init_git, RepoTemplate};
 use crate::common::{shared_keys, OrdHarness};
 use crate::m9_support::{digest_diff, tree_digest};
@@ -42,10 +42,10 @@ fn base_repo(name: &str) -> (OrdHarness, String) {
         let mut base = String::new();
         let template = RepoTemplate::sharing_keys("m9-pairs-template", shared_keys(), |ord| {
             init_git(ord, "false");
-            ok(ord_command(ord, &["init"]));
+            crate::common::git::ok_ord_in_process(ord, &["init"]);
             fs::write(ord.work().join("a.txt"), lines(&[])).unwrap();
             fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
-            ok(ord_command(ord, &["save", "-m", "base"]));
+            crate::common::git::ok_ord_in_process(ord, &["save", "-m", "base"]);
             base = git_text(ord, &["rev-parse", "HEAD"]);
         });
         (template, base)
@@ -70,7 +70,7 @@ fn branch(ord: &OrdHarness, from: &str, name: &str, files: &[(&str, Vec<u8>)]) {
 fn pairs(ord: &OrdHarness, base: &str, extra: &[&str]) -> Output {
     let mut args = vec!["rehearse", "pairs", "--json", "--base", base];
     args.extend_from_slice(extra);
-    ord_command(ord, &args).output().unwrap()
+    crate::common::git::run_ord_in_process(ord, &args)
 }
 
 /// The JSON object text of every item of the top-level array `key`.

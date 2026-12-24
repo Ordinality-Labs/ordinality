@@ -5,11 +5,11 @@ use crate::common::{stderr, stdout, OrdHarness};
 #[test]
 fn version_identifies_ordinality_in_text_and_json() {
     let ord = OrdHarness::shared("json-version");
-    let human = ord.run(["version"]);
+    let human = ord.run_in_process(["version"]);
     assert_eq!(human.status.code(), Some(0));
     assert_eq!(stdout(&human), "ord 0.1.0 (Ordinality)\n");
 
-    let json = ord.run(["version", "--json"]);
+    let json = ord.run_in_process(["version", "--json"]);
     assert_eq!(json.status.code(), Some(0));
     assert_eq!(
         stdout(&json),
@@ -21,10 +21,10 @@ fn version_identifies_ordinality_in_text_and_json() {
 #[test]
 fn verify_json_has_the_stable_counts_schema() {
     let ord = OrdHarness::shared("json-verify");
-    let init = ord.run(["init", "--no-git"]);
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    let out = ord.run(["verify", "--json"]);
+    let out = ord.run_in_process(["verify", "--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = stdout(&out);
     assert!(
@@ -52,10 +52,10 @@ fn verify_json_has_the_stable_counts_schema() {
 #[test]
 fn git_mapping_json_is_an_empty_entries_list_before_any_bridge_sync() {
     let ord = OrdHarness::shared("json-mapping");
-    let init = ord.run(["init", "--no-git"]);
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    let out = ord.run(["git", "mapping", "--json"]);
+    let out = ord.run_in_process(["git", "mapping", "--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(
         stdout(&out),
@@ -66,7 +66,7 @@ fn git_mapping_json_is_an_empty_entries_list_before_any_bridge_sync() {
 #[test]
 fn json_runtime_errors_are_enveloped_on_stderr_with_exit_one() {
     let ord = OrdHarness::shared("json-error");
-    let out = ord.run(["verify", "--json"]);
+    let out = ord.run_in_process(["verify", "--json"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(out.stdout, b"");
     assert_eq!(
@@ -78,16 +78,16 @@ fn json_runtime_errors_are_enveloped_on_stderr_with_exit_one() {
 #[test]
 fn json_and_usage_failures_keep_their_distinct_exit_codes() {
     let ord = OrdHarness::shared("json-exit-codes");
-    let runtime = ord.run(["verify", "--json"]);
+    let runtime = ord.run_in_process(["verify", "--json"]);
     assert_eq!(runtime.status.code(), Some(1));
-    let usage = ord.run(["verify", "--json", "--no-such-flag"]);
+    let usage = ord.run_in_process(["verify", "--json", "--no-such-flag"]);
     assert_eq!(usage.status.code(), Some(2));
 }
 
 #[test]
 fn json_output_is_byte_stable_when_color_is_forced() {
     let ord = OrdHarness::shared("json-no-color");
-    let plain = ord.run(["version", "--json"]);
+    let plain = ord.run_in_process(["version", "--json"]);
     let mut forced_command = ord.command(["version", "--json"]);
     forced_command
         .env("CLICOLOR_FORCE", "1")
@@ -99,7 +99,7 @@ fn json_output_is_byte_stable_when_color_is_forced() {
     assert!(!forced.stdout.contains(&0x1b));
     assert!(forced.stderr.is_empty());
 
-    let plain_error = ord.run(["verify", "--json"]);
+    let plain_error = ord.run_in_process(["verify", "--json"]);
     let mut forced_error_command = ord.command(["verify", "--json"]);
     forced_error_command
         .env("CLICOLOR_FORCE", "1")
@@ -115,10 +115,10 @@ fn json_output_is_byte_stable_when_color_is_forced() {
 #[test]
 fn status_json_reports_clean_and_modified_working_copies() {
     let ord = OrdHarness::shared("json-status");
-    let init = ord.run(["init", "--no-git"]);
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    let clean = ord.run(["status", "--json"]);
+    let clean = ord.run_in_process(["status", "--json"]);
     assert_eq!(clean.status.code(), Some(0), "{}", stderr(&clean));
     assert!(clean.stderr.is_empty(), "{}", stderr(&clean));
     let clean_text = stdout(&clean);
@@ -145,7 +145,7 @@ fn status_json_reports_clean_and_modified_working_copies() {
     assert!(clean_text.ends_with("}}\n"), "{clean_text}");
 
     std::fs::write(ord.work().join("hello.txt"), b"hello\n").unwrap();
-    let dirty = ord.run(["status", "--json"]);
+    let dirty = ord.run_in_process(["status", "--json"]);
     assert_eq!(dirty.status.code(), Some(0), "{}", stderr(&dirty));
     assert!(dirty.stderr.is_empty(), "{}", stderr(&dirty));
     let dirty_text = stdout(&dirty);
@@ -158,7 +158,7 @@ fn status_json_reports_clean_and_modified_working_copies() {
 #[test]
 fn status_json_outside_repository_emits_error_envelope_on_stderr() {
     let ord = OrdHarness::shared("json-status-error");
-    let out = ord.run(["status", "--json"]);
+    let out = ord.run_in_process(["status", "--json"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(out.stdout, b"");
     assert_eq!(
@@ -171,7 +171,7 @@ fn status_json_outside_repository_emits_error_envelope_on_stderr() {
 fn verbs_without_stable_json_do_not_advertise_or_accept_it() {
     let ord = OrdHarness::shared("json-inactive-verbs");
     for args in [vec!["save", "--help"], vec!["log", "--help"]] {
-        let help = ord.run(args);
+        let help = ord.run_in_process(args);
         assert_eq!(help.status.code(), Some(0));
         assert!(
             !String::from_utf8_lossy(&help.stdout).contains("--json"),
@@ -180,7 +180,7 @@ fn verbs_without_stable_json_do_not_advertise_or_accept_it() {
         );
     }
 
-    let out = ord.run(["save", "--json"]);
+    let out = ord.run_in_process(["save", "--json"]);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(out.stdout, b"");
     assert!(String::from_utf8_lossy(&out.stderr).contains("--json"));

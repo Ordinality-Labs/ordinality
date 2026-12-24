@@ -59,6 +59,15 @@ const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 /// Attempts to pick an unused temporary name in the repository metadata directory.
 const TEMP_TRIES: usize = 32;
 
+/// Resolves the Device_Key_Dir using the CLI's environment overlay
+/// ([`crate::env::var_os`]), honoring thread-local test overrides in debug and
+/// test builds while delegating directly to `std::env::var_os` in release
+/// builds.
+pub fn device_key_store() -> Result<KeyStore, KeyStoreError> {
+    KeyStore::locate(DEVICE_KEY_DIR_VAR, DEVICE_KEY_DIR_NAME, crate::env::var_os)
+        .ok_or(KeyStoreError::NoLocation)
+}
+
 /// The key this process signs Operations with.
 #[derive(Debug)]
 pub enum Signer {
@@ -115,6 +124,7 @@ pub struct LazySigner<'a> {
     store: &'a KeyStore,
     now: u64,
     mode: LazySignerMode,
+    notice: Option<RefCell<Box<dyn Write + 'a>>>,
     resolved: OnceCell<Signer>,
 }
 
@@ -133,7 +143,14 @@ impl<'a> LazySigner<'a> {
     /// and valid UTF-8 if set. Does not read or create the device key file or
     /// expand any cryptographic key pair until [`Self::resolve`] is called.
     pub fn new(repo: &'a Repo, store: &'a KeyStore, now: u64) -> Result<Self, CliError> {
-        Self::from_env(repo, store, now, |name| std::env::var_os(name))
+        Self::from_env(repo, store, now, crate::env::var_os)
+    }
+
+    /// Routes the one-time device key creation notice to `notice` instead of
+    /// process `stderr`.
+    pub fn with_notice(mut self, notice: impl Write + 'a) -> Self {
+        self.notice = Some(RefCell::new(Box::new(notice)));
+        self
     }
 
     /// Like [`Self::new`], reading variables through `env`.
@@ -171,6 +188,7 @@ impl<'a> LazySigner<'a> {
             store,
             now,
             mode,
+            notice: None,
             resolved: OnceCell::new(),
         })
     }
@@ -181,9 +199,15 @@ impl<'a> LazySigner<'a> {
     }
 
     /// Resolves and caches the underlying [`Signer`], writing the one-time
-    /// device key creation notice to stderr if a new device key is created.
+    /// device key creation notice to the configured notice writer (or stderr
+    /// by default) if a new device key is created.
     pub fn resolve(&self) -> Result<&Signer, CliError> {
-        self.resolve_with_notice(&mut io::stderr())
+        if let Some(notice) = &self.notice {
+            let mut writer = notice.borrow_mut();
+            self.resolve_with_notice(&mut **writer)
+        } else {
+            self.resolve_with_notice(&mut io::stderr())
+        }
     }
 
     fn resolve_with_notice(&self, notice: &mut dyn Write) -> Result<&Signer, CliError> {
@@ -213,13 +237,18 @@ impl SignerProvider for LazySigner<'_> {
 /// [`AGENT_KEY_VAR`] are both set, else the Device_Key from `store`, created
 /// if missing. `now` is the current time in milliseconds since the Unix epoch.
 pub fn current_signer(repo: &Repo, store: &KeyStore, now: u64) -> Result<Signer, CliError> {
-    signer_from(
-        repo,
-        store,
-        now,
-        |name| std::env::var_os(name),
-        &mut io::stderr(),
-    )
+    current_signer_with_notice(repo, store, now, &mut io::stderr())
+}
+
+/// Like [`current_signer`], writing any one-time device key creation notice to
+/// `notice` instead of process `stderr`.
+pub fn current_signer_with_notice(
+    repo: &Repo,
+    store: &KeyStore,
+    now: u64,
+    notice: &mut dyn Write,
+) -> Result<Signer, CliError> {
+    signer_from(repo, store, now, crate::env::var_os, notice)
 }
 
 /// [`current_signer`], reading variables through `env` and writing the
@@ -586,7 +615,7 @@ pub fn ensure_key_store_outside_repo(repo_root: &Path, store: &KeyStore) -> Resu
         path: PathBuf::from("<current directory>"),
         source,
     })?;
-    ensure_key_store_outside_repo_in(repo_root, &cwd, store, |name| std::env::var_os(name))
+    ensure_key_store_outside_repo_in(repo_root, &cwd, store, crate::env::var_os)
 }
 
 fn ensure_key_store_outside_repo_in(
@@ -799,3 +828,67 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 /// run in both builds (the `backend_tests` marker of issue #20).
 #[cfg(test)]
 mod backend_tests;
+
+#[cfg(test)]
+mod env_tests {
+    use std::sync::{Arc, Barrier};
+
+    use super::*;
+    use crate::env::EnvGuard;
+
+    #[test]
+    fn device_key_store_and_agent_env_honor_thread_local_overrides_across_threads() {
+        const THREADS: usize = 4;
+        let barrier = Arc::new(Barrier::new(THREADS));
+        let mut handles = Vec::with_capacity(THREADS);
+
+        for idx in 0..THREADS {
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                let unique_dir = std::env::temp_dir()
+                    .join(format!("ord-test-keystore-tl-{}-{idx}", std::process::id()));
+                let mut guard = EnvGuard::new();
+                guard.set(DEVICE_KEY_DIR_VAR, &unique_dir);
+                guard.set(AGENT_RUN_VAR, format!("{idx:032x}"));
+                guard.remove(AGENT_KEY_VAR);
+
+                // Synchronize all threads while overrides are active to catch
+                // any cross-thread leakage.
+                barrier.wait();
+
+                let store = device_key_store().expect("thread-local key dir resolves");
+                assert_eq!(store.dir(), unique_dir.as_path());
+                assert_eq!(
+                    crate::env::var_os(AGENT_RUN_VAR),
+                    Some(OsString::from(format!("{idx:032x}")))
+                );
+                assert_eq!(crate::env::var_os(AGENT_KEY_VAR), None);
+
+                // Verify ensure_key_store_outside_repo uses thread-local
+                // XDG_DATA_HOME / HOME / LOCALAPPDATA when suggesting a safe default.
+                let safe_base = std::env::temp_dir()
+                    .join(format!("ord-test-safe-base-{}-{idx}", std::process::id()));
+                #[cfg(windows)]
+                guard.set("LOCALAPPDATA", &safe_base);
+                #[cfg(not(windows))]
+                guard.set("XDG_DATA_HOME", &safe_base);
+
+                let repo_root = unique_dir.clone();
+                let err = ensure_key_store_outside_repo(&repo_root, &store).unwrap_err();
+                let msg = err.to_string();
+                assert!(
+                    msg.contains(&safe_base.display().to_string()),
+                    "expected thread-local safe default {} in error: {msg}",
+                    safe_base.display()
+                );
+
+                barrier.wait();
+                drop(guard);
+            }));
+        }
+
+        for handle in handles {
+            handle.join().expect("worker thread succeeded");
+        }
+    }
+}

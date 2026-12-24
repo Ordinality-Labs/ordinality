@@ -101,7 +101,7 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
 fn open_write(ctx: &RunContext) -> Result<(Repo, OpIndex, KeyStore), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
+    let key_store = crate::keys::device_key_store()?;
     Ok((repo, idx, key_store))
 }
 
@@ -129,47 +129,53 @@ fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
                 ])
             })
             .collect();
-        super::log::print(&json::success(
-            "git mapping",
-            Json::Object(vec![("entries", Json::Array(entries))]),
-        ))
+        super::log::print(
+            &json::success(
+                "git mapping",
+                Json::Object(vec![("entries", Json::Array(entries))]),
+            ),
+            ctx,
+        )
     } else {
         let mut lines = String::new();
         for (git, revision) in entries {
             lines.push_str(&format!("{git} {revision}\n"));
         }
-        super::log::print(&lines)
+        super::log::print(&lines, ctx)
     }
 }
 
 fn colocate(ctx: &RunContext) -> Result<(), CliError> {
     let (repo, mut idx, key_store) = open_write(ctx)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     if crate::git::colocate::read_config(&repo)?.is_some() {
-        return super::save::write_stdout("already colocated with Git; nothing to do\n");
+        return super::save::write_stdout(ctx, "already colocated with Git; nothing to do\n");
     }
     crate::git::colocate::colocate(&repo)?;
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    super::save::print_snapshot_warnings(&report);
+    super::save::print_snapshot_warnings(ctx, &report);
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
     super::save::write_stdout(
+        ctx,
         "colocated with Git; use Git normally, or run 'ord git sync' for an explicit sync\n",
     )
 }
 
 fn sync(ctx: &RunContext) -> Result<(), CliError> {
     let (repo, mut idx, key_store) = open_write(ctx)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
     let (report, import_summary, mut bridge) =
         super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
-    super::save::print_snapshot_warnings(&report);
+    super::save::print_snapshot_warnings(ctx, &report);
     let export_summary =
         super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
     let output = format_sync_summary(&import_summary, &export_summary);
-    super::save::write_stdout(&output)
+    super::save::write_stdout(ctx, &output)
 }
 
 fn validate_git_arg(value: &str, label: &'static str) -> Result<(), CliError> {
@@ -200,7 +206,8 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
         validate_git_arg(refspec, "refspec must be non-empty and not start with '-'")?;
     }
     let (repo, mut idx, key_store) = open_write(ctx)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
@@ -229,7 +236,8 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     let mut post_bridge = super::BridgeContext::default();
     let imported = crate::git::sync::import_before_snapshot_with_context(
         &repo,
@@ -238,7 +246,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
         &mut post_bridge,
     )?;
     let output = format_fetch_summary(&imported);
-    super::save::write_stdout(&output)
+    super::save::write_stdout(ctx, &output)
 }
 
 fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -252,13 +260,14 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         validate_git_arg(refspec, "refspec must be non-empty and not start with '-'")?;
     }
     let (repo, mut idx, key_store) = open_write(ctx)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
     let (report, _pre_import, mut bridge) =
         super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
-    super::save::print_snapshot_warnings(&report);
+    super::save::print_snapshot_warnings(ctx, &report);
     let export_summary =
         super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
 
@@ -272,7 +281,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         use_force_with_lease = true;
         push_specs = collect_stack_branches(&repo, &idx, &git, &remote, args.include_trunk)?;
         if push_specs.is_empty() {
-            return super::save::write_stdout("Git push: stack is already up to date.\n");
+            return super::save::write_stdout(ctx, "Git push: stack is already up to date.\n");
         }
     } else {
         use_force_with_lease = args.force;
@@ -292,7 +301,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         let output =
             format_push_dry_run(&remote, &push_specs, use_force_with_lease, &export_summary);
-        return super::save::write_stdout(&output);
+        return super::save::write_stdout(ctx, &output);
     }
 
     let mut git_args: Vec<&OsStr> = vec![OsStr::new("push")];
@@ -315,7 +324,8 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     let mut post_bridge = super::BridgeContext::default();
     let _post_import = crate::git::sync::import_before_snapshot_with_context(
         &repo,
@@ -324,7 +334,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         &mut post_bridge,
     )?;
     let output = format_push_summary(&remote, &push_specs, use_force_with_lease, &export_summary);
-    super::save::write_stdout(&output)
+    super::save::write_stdout(ctx, &output)
 }
 
 fn current_attached_branch(git: &Git) -> Option<String> {

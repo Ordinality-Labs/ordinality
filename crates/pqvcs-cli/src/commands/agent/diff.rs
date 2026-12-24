@@ -41,14 +41,17 @@ pub(super) fn agent_diff(args: &AgentDiffArgs, ctx: &RunContext) -> Result<(), C
     )?;
 
     if args.json {
-        return log::print(&json::success(
-            "agent diff",
-            Json::Object(vec![
-                ("run_id", Json::text(run_id)),
-                ("files", diff_files_json(&diffs, include_patch)),
-                ("summary", diff_summary_json(&diffs)),
-            ]),
-        ));
+        return log::print(
+            &json::success(
+                "agent diff",
+                Json::Object(vec![
+                    ("run_id", Json::text(run_id)),
+                    ("files", diff_files_json(&diffs, include_patch)),
+                    ("summary", diff_summary_json(&diffs)),
+                ]),
+            ),
+            ctx,
+        );
     }
 
     let mut out = String::new();
@@ -62,7 +65,7 @@ pub(super) fn agent_diff(args: &AgentDiffArgs, ctx: &RunContext) -> Result<(), C
     } else {
         render_patches(&mut out, &diffs);
     }
-    log::print(&out)
+    log::print(&out, ctx)
 }
 
 pub(super) fn compute_run_diffs(

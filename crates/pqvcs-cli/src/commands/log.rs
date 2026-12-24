@@ -23,7 +23,7 @@
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, Read};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -57,8 +57,8 @@ use crate::prefs::{LayeredPreferences, LogPlaceholder, LogTemplate, PrefKey, Tem
 use crate::repo::{LockMode, Repo};
 use crate::revset::{self, DateBound, RevsetContext};
 use crate::term::{
-    format_timestamp, format_utc_time, print_direct, print_paged as term_print_paged,
-    shortest_unique_prefixes, Presentation, Style, MIN_UNIQUE_PREFIX,
+    format_timestamp, format_utc_time, shortest_unique_prefixes, Presentation, Style,
+    MIN_UNIQUE_PREFIX,
 };
 use crate::trust::TrustStore;
 use crate::wc::merge::split_lines;
@@ -203,8 +203,12 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         .transpose()?;
     let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
-    let mut listing =
-        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
+    let mut listing = Listing::open_with_presentation(
+        &repo,
+        &idx,
+        |r| warn_unreadable_key(r, ctx),
+        ctx.presentation(),
+    )?;
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -219,7 +223,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         };
         listing.operations(&query)?
     } else {
-        let is_terminal = io::stdout().is_terminal();
+        let is_terminal = ctx.stdout_is_terminal();
         let no_color_unset = crate::env::var_os("NO_COLOR").is_none();
         let render_options = resolve_render_options(
             args.graph_style,
@@ -360,12 +364,14 @@ pub(crate) fn device_key(
 
 /// The Device_Key's Key_ID for labels, or `None` with a warning when the key
 /// can't be read: a log is still worth showing without "you".
-pub(crate) fn warn_unreadable_key(repo: &Repo) -> Option<KeyId> {
-    let found = KeyStore::device_default().and_then(|store| device_key(repo, &store));
+pub(crate) fn warn_unreadable_key(repo: &Repo, ctx: &RunContext) -> Option<KeyId> {
+    let found = crate::keys::device_key_store().and_then(|store| device_key(repo, &store));
     match found {
         Ok(key) => key.map(|(id, _)| id),
         Err(e) => {
-            eprintln!("ord: warning: can't read the device key, so no signer is shown as you: {e}");
+            ctx.write_stderr_line(&format!(
+                "ord: warning: can't read the device key, so no signer is shown as you: {e}"
+            ));
             None
         }
     }
@@ -373,14 +379,14 @@ pub(crate) fn warn_unreadable_key(repo: &Repo) -> Option<KeyId> {
 
 /// Writes `text` directly to standard output. A closed pipe (`ord log | head`)
 /// ends the output quietly.
-pub(crate) fn print(text: &str) -> Result<(), CliError> {
-    print_direct(text)
+pub(crate) fn print(text: &str, ctx: &RunContext) -> Result<(), CliError> {
+    ctx.print_stdout(text)
 }
 
 /// Writes `text` through a pager when enabled by `ctx.presentation()`, falling
 /// back cleanly to direct standard output.
 pub(crate) fn print_paged(text: &str, ctx: &RunContext) -> Result<(), CliError> {
-    term_print_paged(text, ctx.presentation())
+    ctx.print_paged(text)
 }
 
 pub(crate) fn io_err(path: PathBuf, source: io::Error) -> CliError {

@@ -340,12 +340,12 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
     match command {
         HostedCommand::Preview(args) => preview(&repo, args, ctx),
         HostedCommand::Enroll(args) => enroll(&repo, args, ctx),
-        HostedCommand::Unenroll(args) => unenroll(&repo, args),
-        HostedCommand::Status(args) => status(&repo, args),
+        HostedCommand::Unenroll(args) => unenroll(&repo, args, ctx),
+        HostedCommand::Status(args) => status(&repo, args, ctx),
         HostedCommand::TrustPublisher(args) => trust_publisher(&repo, args, ctx),
         HostedCommand::PolicyImport(args) => policy_import(&repo, args, ctx),
-        HostedCommand::DisableSync => set_sync(&repo, false),
-        HostedCommand::EnableSync => set_sync(&repo, true),
+        HostedCommand::DisableSync => set_sync(&repo, false, ctx),
+        HostedCommand::EnableSync => set_sync(&repo, true, ctx),
     }
 }
 
@@ -362,12 +362,12 @@ fn preview(repo: &Repo, args: &PreviewArgs, ctx: &RunContext) -> Result<(), CliE
         write_atomic(&out_path, &bytes)?;
     }
     if args.json {
-        print!(
-            "{}",
-            json::success("hosted preview", preview_json(&preview, digest))
-        );
+        ctx.write_stdout(&json::success(
+            "hosted preview",
+            preview_json(&preview, digest),
+        ))?;
     } else {
-        print!("{}", preview_text(&preview, digest));
+        ctx.write_stdout(&preview_text(&preview, digest))?;
     }
     Ok(())
 }
@@ -403,12 +403,12 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
                 if existing.preview_digest == pin.preview_digest
                     && existing.preview == pin.preview =>
             {
-                println!("hosted enrollment already pinned");
+                ctx.write_stdout("hosted enrollment already pinned\n")?;
                 return Ok(());
             }
             Ok(_) if args.replace => {
                 write_atomic(&path, &bytes)?;
-                println!("hosted enrollment replaced; sync enabled");
+                ctx.write_stdout("hosted enrollment replaced; sync enabled\n")?;
                 return Ok(());
             }
             Ok(_) => {
@@ -418,7 +418,7 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
             }
             Err(_) if args.replace => {
                 write_atomic(&path, &bytes)?;
-                println!("hosted enrollment replaced; sync enabled");
+                ctx.write_stdout("hosted enrollment replaced; sync enabled\n")?;
                 return Ok(());
             }
             Err(error) => {
@@ -427,11 +427,11 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
         }
     }
     write_atomic(&path, &bytes)?;
-    println!("hosted enrollment pinned; sync enabled");
+    ctx.write_stdout("hosted enrollment pinned; sync enabled\n")?;
     Ok(())
 }
 
-fn unenroll(repo: &Repo, args: &UnenrollArgs) -> Result<(), CliError> {
+fn unenroll(repo: &Repo, args: &UnenrollArgs, ctx: &RunContext) -> Result<(), CliError> {
     let pin = read_pin(repo)?;
     if let Some(digest) = args.confirm_digest {
         if digest != pin.preview_digest {
@@ -451,27 +451,24 @@ fn unenroll(repo: &Repo, args: &UnenrollArgs) -> Result<(), CliError> {
         _ => Path::new("."),
     };
     flush_dir(parent)?;
-    println!("hosted enrollment removed; local policy and proofs unchanged");
+    ctx.write_stdout("hosted enrollment removed; local policy and proofs unchanged\n")?;
     Ok(())
 }
 
-fn status(repo: &Repo, args: &StatusArgs) -> Result<(), CliError> {
+fn status(repo: &Repo, args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
     match read_pin_optional(repo)? {
         Some(pin) => {
             if args.json {
-                print!("{}", json::success("hosted status", status_json(&pin)));
+                ctx.write_stdout(&json::success("hosted status", status_json(&pin)))?;
             } else {
-                print!("{}", status_text(&pin));
+                ctx.write_stdout(&status_text(&pin))?;
             }
         }
         None => {
             if args.json {
-                print!(
-                    "{}",
-                    json::success("hosted status", status_unenrolled_json())
-                );
+                ctx.write_stdout(&json::success("hosted status", status_unenrolled_json()))?;
             } else {
-                print!("{}", status_unenrolled_text());
+                ctx.write_stdout(&status_unenrolled_text())?;
             }
         }
     }
@@ -490,14 +487,14 @@ fn trust_publisher(
     let signers_dir = repo.dir().join("signers");
     fs::create_dir_all(&signers_dir).map_err(|source| io_error(&signers_dir, source))?;
     crate::keys::ensure_signer_file(repo, &key_file.key)?;
-    println!(
-        "trusted publisher key installed: {}",
+    ctx.write_stdout(&format!(
+        "trusted publisher key installed: {}\n",
         hex::encode(key_file.key.key_id().as_bytes())
-    );
+    ))?;
     Ok(())
 }
 
-fn set_sync(repo: &Repo, enabled: bool) -> Result<(), CliError> {
+fn set_sync(repo: &Repo, enabled: bool, ctx: &RunContext) -> Result<(), CliError> {
     let mut pin = read_pin(repo)?;
     if enabled {
         pin.enable_sync();
@@ -509,9 +506,9 @@ fn set_sync(repo: &Repo, enabled: bool) -> Result<(), CliError> {
         .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
     write_atomic(&pin_path(repo), &bytes)?;
     if enabled {
-        println!("hosted sync enabled");
+        ctx.write_stdout("hosted sync enabled\n")?;
     } else {
-        println!("hosted sync disabled; local policy and proofs unchanged");
+        ctx.write_stdout("hosted sync disabled; local policy and proofs unchanged\n")?;
     }
     Ok(())
 }
@@ -629,27 +626,24 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
     );
     if args.dry_run {
         if args.json {
-            print!(
-                "{}",
-                json::success(
-                    "hosted policy-import",
-                    policy_import_json(candidate_policy, false, true, &rule_delta)
-                )
-            );
+            ctx.write_stdout(&json::success(
+                "hosted policy-import",
+                policy_import_json(candidate_policy, false, true, &rule_delta),
+            ))?;
         } else {
-            println!("{preview_line}");
+            ctx.write_stdout(&format!("{preview_line}\n"))?;
             if matches!(decision, PolicyActivationDecision::AlreadyActive(_)) {
-                println!(
-                    "hosted policy dry-run: already active (epoch {} digest {}); no changes written",
+                ctx.write_stdout(&format!(
+                    "hosted policy dry-run: already active (epoch {} digest {}); no changes written\n",
                     candidate_policy.epoch,
                     hex::encode(candidate_policy.digest)
-                );
+                ))?;
             } else {
-                println!(
-                    "hosted policy dry-run: verified epoch {} digest {}; no changes written",
+                ctx.write_stdout(&format!(
+                    "hosted policy dry-run: verified epoch {} digest {}; no changes written\n",
                     candidate_policy.epoch,
                     hex::encode(candidate_policy.digest)
-                );
+                ))?;
             }
         }
         return Ok(());
@@ -668,27 +662,24 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
         }
     };
     if args.json {
-        print!(
-            "{}",
-            json::success(
-                "hosted policy-import",
-                policy_import_json(policy, activated, false, &rule_delta)
-            )
-        );
+        ctx.write_stdout(&json::success(
+            "hosted policy-import",
+            policy_import_json(policy, activated, false, &rule_delta),
+        ))?;
     } else {
-        println!("{preview_line}");
+        ctx.write_stdout(&format!("{preview_line}\n"))?;
         if activated {
-            println!(
-                "hosted policy activated: epoch {} digest {}",
+            ctx.write_stdout(&format!(
+                "hosted policy activated: epoch {} digest {}\n",
                 policy.epoch,
                 hex::encode(policy.digest)
-            );
+            ))?;
         } else {
-            println!(
-                "hosted policy already active: epoch {} digest {}",
+            ctx.write_stdout(&format!(
+                "hosted policy already active: epoch {} digest {}\n",
                 policy.epoch,
                 hex::encode(policy.digest)
-            );
+            ))?;
         }
     }
     Ok(())

@@ -2,7 +2,7 @@
 //!
 //! Stores human-readable signer labels and local trust flags in two scopes:
 //! - **User-global**: `<device_key_dir>/key-trust`, located beside the device
-//!   key files (`KeyStore::device_default()`, honoring `PQVCS_KEY_DIR`).
+//!   key files (`crate::keys::device_key_store()`, honoring `PQVCS_KEY_DIR`).
 //! - **Repo-local**: `<repo_dir>/key-trust`, inside the repository metadata
 //!   directory.
 //!
@@ -320,11 +320,23 @@ impl TrustStore {
     /// Loads the merged local trust store for listing labels, warning and falling
     /// back to an empty store if it cannot be read.
     pub fn load_merged_or_warn(repo: &Repo) -> Self {
-        let global_store = KeyStore::device_default().ok();
+        let mut stderr = std::io::stderr();
+        Self::load_merged_or_warn_to(repo, &mut stderr)
+    }
+
+    /// Like [`Self::load_merged_or_warn`], writing any warning through `ctx`.
+    pub fn load_merged_or_warn_ctx(repo: &Repo, ctx: &crate::commands::RunContext) -> Self {
+        let mut stderr = ctx.stderr_writer();
+        Self::load_merged_or_warn_to(repo, &mut stderr)
+    }
+
+    fn load_merged_or_warn_to(repo: &Repo, stderr: &mut dyn std::io::Write) -> Self {
+        let global_store = crate::keys::device_key_store().ok();
         match Self::load_merged(Some(repo), global_store.as_ref()) {
             Ok(store) => store,
             Err(e) => {
-                eprintln!(
+                let _ = writeln!(
+                    stderr,
                     "ord: warning: can't read the local trust store, so signer labels are not shown: {e}"
                 );
                 Self::default()

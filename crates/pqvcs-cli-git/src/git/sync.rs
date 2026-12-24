@@ -444,7 +444,7 @@ fn marker_exists(repo: &Repo) -> bool {
 }
 
 fn print_warning(message: &str) {
-    eprintln!("ord: warning: {message}");
+    pqvcs_cli_core::stderr::write_line(&format!("ord: warning: {message}"));
 }
 
 fn print_git_unavailable(reason: &str) {
@@ -872,8 +872,8 @@ fn note_index_pending(
         staged,
     });
     write_marker(repo, marker)?;
-    eprintln!(
-        "ord: Git index update is pending because .git/index.lock is held; it will retry at the start of the next command"
+    pqvcs_cli_core::stderr::write_line(
+        "ord: Git index update is pending because .git/index.lock is held; it will retry at the start of the next command",
     );
     Ok(())
 }

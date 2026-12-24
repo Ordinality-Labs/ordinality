@@ -98,9 +98,9 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), lock_mode)?;
     let summary = gc_repo(&repo, args, SystemClock.now())?;
     if args.json {
-        print!("{}", json::success("gc", summary_json(&summary)));
+        ctx.print_stdout(&json::success("gc", summary_json(&summary)))?;
     } else {
-        print!("{}", render(&summary));
+        ctx.print_stdout(&render(&summary))?;
     }
     Ok(())
 }

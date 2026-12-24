@@ -96,8 +96,8 @@ mod tests {
         fs::create_dir_all(exclude.parent().unwrap()).unwrap();
         fs::write(&exclude, b"/local-only").unwrap();
 
-        ok(ord_command(&ord, &["init"]));
-        ok(ord_command(&ord, &["git", "colocate"]));
+        crate::common::git::ok_ord_in_process(&ord, &["init"]);
+        crate::common::git::ok_ord_in_process(&ord, &["git", "colocate"]);
         assert_colocated(&ord);
         assert_eq!(fs::read(&exclude).unwrap(), b"/local-only\n/.ord/\n");
     }
@@ -106,7 +106,7 @@ mod tests {
     fn init_creates_git_by_default() {
         let ord = OrdHarness::shared("colocate-default");
         assert!(!ord.work().join(".git").exists());
-        ok(ord_command(&ord, &["init"]));
+        crate::common::git::ok_ord_in_process(&ord, &["init"]);
         assert_colocated(&ord);
     }
 
@@ -119,7 +119,7 @@ mod tests {
         for path in [".git", ".ord/.git", ".ord/git/config"] {
             assert!(!ord.work().join(path).exists(), "unexpected {path}");
         }
-        ok(ord_command(&ord, &["git", "colocate"]));
+        crate::common::git::ok_ord_in_process(&ord, &["git", "colocate"]);
         assert_colocated(&ord);
     }
 
@@ -132,10 +132,10 @@ mod tests {
         let original = b"/.ord/\r\n/local-only\r\n";
         fs::write(&exclude, original).unwrap();
 
-        ok(ord_command(&ord, &["init", "--no-git"]));
+        crate::common::git::ok_ord_in_process(&ord, &["init", "--no-git"]);
         assert!(!ord.work().join(".ord/git/config").exists());
         assert_eq!(fs::read(&exclude).unwrap(), original);
-        ok(ord_command(&ord, &["git", "colocate"]));
+        crate::common::git::ok_ord_in_process(&ord, &["git", "colocate"]);
         assert_colocated(&ord);
         assert_eq!(fs::read(&exclude).unwrap(), original);
     }
@@ -143,7 +143,7 @@ mod tests {
     fn assert_refused(ord: &OrdHarness, reason: &str) {
         let dot_git = ord.work().join(".git");
         let before = tree(&dot_git);
-        let out = ord_command(ord, &["init"]).output().unwrap();
+        let out = crate::common::git::run_ord_in_process(ord, &["init"]);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains(reason), "{stderr}");
@@ -151,9 +151,9 @@ mod tests {
         assert!(!ord.work().join(".ord").exists());
         assert_eq!(tree(&dot_git), before);
 
-        ok(ord_command(ord, &["init", "--no-git"]));
+        crate::common::git::ok_ord_in_process(ord, &["init", "--no-git"]);
         assert_eq!(tree(&dot_git), before);
-        let out = ord_command(ord, &["git", "colocate"]).output().unwrap();
+        let out = crate::common::git::run_ord_in_process(ord, &["git", "colocate"]);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         assert!(
             String::from_utf8_lossy(&out.stderr).contains(reason),
@@ -197,7 +197,7 @@ mod tests {
         let ord = OrdHarness::shared("colocate-history-import");
         init_git(&ord, "false");
         git_ok(&ord, &["commit", "--allow-empty", "-qm", "Git history"]);
-        ok(ord_command(&ord, &["init"]));
+        crate::common::git::ok_ord_in_process(&ord, &["init"]);
         assert!(ord.work().join(".ord/git/config").exists());
     }
 
@@ -227,7 +227,7 @@ mod tests {
         let side_git = std::str::from_utf8(&side_git).unwrap().trim();
         git_ok(&ord, &["update-ref", "refs/heads/side", side_git]);
 
-        ok(ord_command(&ord, &["init"]));
+        crate::common::git::ok_ord_in_process(&ord, &["init"]);
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         assert!(!index.ops().iter().any(|op| op.op_type == op_type::SNAPSHOT));
@@ -474,12 +474,12 @@ mod tests {
         }
         let before = tree(&hooks);
         let config = fs::read(dot_git.join("config")).unwrap();
-        ok(ord_command(&ord, &["init"]));
-        ok(ord_command(
+        crate::common::git::ok_ord_in_process(&ord, &["init"]);
+        crate::common::git::ok_ord_in_process(
             &ord,
             &["save", "--allow-empty", "-m", "Bridge commit"],
-        ));
-        ok(ord_command(&ord, &["git", "sync"]));
+        );
+        crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
         assert_eq!(
             git_ok(&ord, &["log", "-1", "--format=%s"]),
             b"Bridge commit\n"
@@ -565,7 +565,7 @@ mod tests {
         let exclude = ord.work().join(".git/info/exclude");
         fs::create_dir_all(exclude.parent().unwrap()).unwrap();
         fs::write(exclude, b"/ignored/\n").unwrap();
-        ok(ord_command(&ord, &["init"]));
+        crate::common::git::ok_ord_in_process(&ord, &["init"]);
         let oplog = ord.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
 
@@ -596,10 +596,10 @@ mod tests {
         git_ok(&ord, &["checkout", "-q", "main"]);
         git_ok(&ord, &["merge", "--no-commit", "--no-ff", "topic"]);
 
-        ok(ord_command(
+        crate::common::git::ok_ord_in_process(
             &ord,
             &["save", "--allow-empty", "-m", "saved-during-merge"],
-        ));
+        );
         assert_eq!(
             git_ok(&ord, &["rev-parse", "refs/heads/main"]),
             base_tip,
@@ -607,7 +607,7 @@ mod tests {
         );
 
         git_ok(&ord, &["merge", "--abort"]);
-        ok(ord_command(&ord, &["git", "sync"]));
+        crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
         assert_eq!(
             git_ok(&ord, &["log", "-1", "--format=%s", "refs/heads/main"]),
             b"saved-during-merge\n",
@@ -618,7 +618,7 @@ mod tests {
     #[test]
     fn verify_accepts_colocated_repo_with_exported_commits() {
         let ord = colocated_with_save_repo("colocate-verify-with-commits");
-        ok(ord_command(&ord, &["verify"]));
+        crate::common::git::ok_ord_in_process(&ord, &["verify"]);
     }
 
     #[test]
@@ -627,7 +627,7 @@ mod tests {
         git_ok(&ord, &["checkout", "-q", "-b", "other"]);
         git_ok(&ord, &["branch", "-D", "main"]);
 
-        ok(ord_command(&ord, &["git", "sync"]));
+        crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
         let check = std::process::Command::new("git")
             .args(["show-ref", "--verify", "--quiet", "refs/heads/main"])
             .current_dir(ord.work())
@@ -651,7 +651,7 @@ mod tests {
         let oplog_path = ord.work().join(".ord/oplog");
         let oplog_before = fs::read(&oplog_path).unwrap();
 
-        let out = ord_command(&ord, &["git", "sync"]).output().unwrap();
+        let out = crate::common::git::run_ord_in_process(&ord, &["git", "sync"]);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -674,7 +674,7 @@ mod tests {
         git_ok(&ord, &["add", "from-git.txt"]);
         git_ok(&ord, &["commit", "-q", "-m", "git commit"]);
 
-        let imported = ok(ord_command(&ord, &["git", "sync"]));
+        let imported = crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
         let imported_stdout = String::from_utf8_lossy(&imported.stdout);
         assert!(
             imported_stdout.contains("Imported 1 commit from Git."),
@@ -682,7 +682,7 @@ mod tests {
         );
 
         // 2. Report no changes when already synchronized.
-        let noop = ok(ord_command(&ord, &["git", "sync"]));
+        let noop = crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
         let noop_stdout = String::from_utf8_lossy(&noop.stdout);
         assert_eq!(noop_stdout, "Git sync: nothing changed.\n");
 
@@ -695,7 +695,7 @@ mod tests {
         let save_out = save_cmd.output().unwrap();
         assert!(save_out.status.success(), "{save_out:?}");
 
-        let exported = ok(ord_command(&ord, &["git", "sync"]));
+        let exported = crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
         let exported_stdout = String::from_utf8_lossy(&exported.stdout);
         assert!(
             exported_stdout.contains("Exported 1 commit to Git."),
@@ -711,7 +711,7 @@ mod tests {
         );
 
         // 4. Report no changes again once synchronized.
-        let noop_after = ok(ord_command(&ord, &["git", "sync"]));
+        let noop_after = crate::common::git::ok_ord_in_process(&ord, &["git", "sync"]);
         assert_eq!(
             String::from_utf8_lossy(&noop_after.stdout),
             "Git sync: nothing changed.\n"
@@ -744,7 +744,7 @@ mod tests {
             &["save", "-m", "should fail"][..],
             &["git", "sync"][..],
         ] {
-            let out = ord_command(&sor, args).output().unwrap();
+            let out = crate::common::git::run_ord_in_process(&sor, args);
             assert!(
                 !out.status.success(),
                 "expected ord {args:?} to fail on symlinked .git; stdout={} stderr={}",
@@ -772,12 +772,12 @@ mod tests {
         // 1. Missing .git/config in a colocated repository fails closed.
         let saved_config = fs::read(sor.work().join(".git/config")).unwrap();
         fs::remove_file(sor.work().join(".git/config")).unwrap();
-        let status_missing_cfg = ord_command(&sor, &["status"]).output().unwrap();
+        let status_missing_cfg = crate::common::git::run_ord_in_process(&sor, &["status"]);
         assert!(
             !status_missing_cfg.status.success(),
             "{status_missing_cfg:?}"
         );
-        let sync_missing_cfg = ord_command(&sor, &["git", "sync"]).output().unwrap();
+        let sync_missing_cfg = crate::common::git::run_ord_in_process(&sor, &["git", "sync"]);
         assert!(!sync_missing_cfg.status.success(), "{sync_missing_cfg:?}");
         fs::write(sor.work().join(".git/config"), &saved_config).unwrap();
 
@@ -795,7 +795,7 @@ mod tests {
             &["save", "-m", "fail"][..],
             &["git", "sync"][..],
         ] {
-            let out = ord_command(&sor, args).output().unwrap();
+            let out = crate::common::git::run_ord_in_process(&sor, args);
             assert!(!out.status.success(), "ord {args:?} should fail on gitfile");
         }
 
@@ -806,7 +806,7 @@ mod tests {
             &["save", "-m", "fail"][..],
             &["git", "sync"][..],
         ] {
-            let out = ord_command(&sor, args).output().unwrap();
+            let out = crate::common::git::run_ord_in_process(&sor, args);
             assert!(
                 !out.status.success(),
                 "ord {args:?} should fail on missing .git"
@@ -818,7 +818,7 @@ mod tests {
     fn runtime_commands_refuse_post_colocation_bare_and_worktree_on_fresh_and_cached_reads() {
         let sor = colocated_with_save_repo("runtime-bare-worktree");
         // Warm config-cache for this instantiated worktree before tampering it.
-        ok(ord_command(&sor, &["status"]));
+        crate::common::git::ok_ord_in_process(&sor, &["status"]);
 
         // Cache hit path: tamper config-cache to bare = true without touching .git/config.
         let cache_path = sor.work().join(".ord/git/config-cache");
@@ -830,7 +830,7 @@ mod tests {
         .unwrap();
         fs::write(sor.work().join("a.txt"), b"two\n").unwrap();
         for args in [&["save", "-m", "cached bare"][..], &["git", "sync"][..]] {
-            let out = ord_command(&sor, args).output().unwrap();
+            let out = crate::common::git::run_ord_in_process(&sor, args);
             assert!(
                 !out.status.success(),
                 "ord {args:?} should fail on cached bare = true"
@@ -843,7 +843,7 @@ mod tests {
         fs::write(&cache_path, &valid_cache).unwrap();
         git_ok(&sor, &["config", "core.bare", "true"]);
         for args in [&["save", "-m", "fresh bare"][..], &["git", "sync"][..]] {
-            let out = ord_command(&sor, args).output().unwrap();
+            let out = crate::common::git::run_ord_in_process(&sor, args);
             assert!(
                 !out.status.success(),
                 "ord {args:?} should fail on fresh core.bare = true"
@@ -861,7 +861,7 @@ mod tests {
             &["config", "core.worktree", elsewhere.to_str().unwrap()],
         );
         for args in [&["save", "-m", "fresh worktree"][..], &["git", "sync"][..]] {
-            let out = ord_command(&sor, args).output().unwrap();
+            let out = crate::common::git::run_ord_in_process(&sor, args);
             assert!(
                 !out.status.success(),
                 "ord {args:?} should fail on fresh core.worktree"
@@ -902,7 +902,7 @@ mod tests {
         use pqvcs_keystore::KeyStore;
 
         let ord = OrdHarness::new("colocate-git-core-editor");
-        ok(ord_command(&ord, &["init"]));
+        crate::common::git::ok_ord_in_process(&ord, &["init"]);
 
         // Remove any config-cache written by `ord init` so we can verify
         // read-only editor lookup does not recreate it on abort.
@@ -969,7 +969,7 @@ mod tests {
             env.remove("EDITOR");
             save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
         }
-        let log_out = ord_command(&ord, &["log"]).output().unwrap();
+        let log_out = crate::common::git::run_ord_in_process(&ord, &["log"]);
         assert!(log_out.status.success());
         let log_text = String::from_utf8_lossy(&log_out.stdout);
         assert!(

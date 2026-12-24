@@ -139,7 +139,7 @@ fn save_records_two_revisions_description_main_and_escaped_output() {
     let ord = OrdHarness::shared("save-two-revisions");
     init_repo(&ord);
     write(&ord, "a.txt", b"one");
-    let out = ok(ord.run(["save", "-m", "first\nmessage"]));
+    let out = ok(ord.run_in_process(["save", "-m", "first\nmessage"]));
     let text = stdout(&out);
     assert!(text.starts_with("saved "), "{text}");
     assert!(
@@ -173,10 +173,10 @@ fn save_moves_main_when_it_points_at_the_parent() {
     let ord = OrdHarness::shared("save-main-follows");
     init_repo(&ord);
     write(&ord, "a", b"one");
-    ok(ord.run(["save", "-m", "one"]));
+    ok(ord.run_in_process(["save", "-m", "one"]));
     let first = save_op_created(&ord)[0].clone();
     write(&ord, "a", b"two");
-    ok(ord.run(["save", "-m", "two"]));
+    ok(ord.run_in_process(["save", "-m", "two"]));
     let second = save_op_created(&ord)[0].clone();
     assert_ne!(first, second);
     inspect(&ord, |repo, idx| {
@@ -189,13 +189,13 @@ fn save_leaves_main_when_it_points_elsewhere() {
     let ord = OrdHarness::shared("save-main-stays");
     init_repo(&ord);
     write(&ord, "a", b"one");
-    ok(ord.run(["save", "-m", "one"]));
+    ok(ord.run_in_process(["save", "-m", "one"]));
     let first = save_op_created(&ord)[0].clone();
     write(&ord, "a", b"two");
-    ok(ord.run(["save", "-m", "two"]));
+    ok(ord.run_in_process(["save", "-m", "two"]));
     put_main_elsewhere(&ord, first.clone());
     write(&ord, "a", b"three");
-    ok(ord.run(["save", "-m", "three"]));
+    ok(ord.run_in_process(["save", "-m", "three"]));
     inspect(&ord, |repo, idx| {
         assert_eq!(current_view(repo, idx).branch(b"main"), Some(&first));
     });
@@ -205,12 +205,12 @@ fn save_leaves_main_when_it_points_elsewhere() {
 fn nothing_to_save_and_allow_empty() {
     let ord = OrdHarness::shared("save-empty");
     init_repo(&ord);
-    let out = ord.run(["save", "-m", "nothing"]);
+    let out = ord.run_in_process(["save", "-m", "nothing"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("nothing to save"));
     assert_eq!(op_types(&ord), [op_type::INIT]);
 
-    ok(ord.run(["save", "--allow-empty", "-m", "empty"]));
+    ok(ord.run_in_process(["save", "--allow-empty", "-m", "empty"]));
     assert_eq!(op_types(&ord), [op_type::INIT, op_type::SAVE]);
     let (described, child, _) = saved_description_and_child(&ord);
     assert_eq!(described.description, b"empty");
@@ -218,7 +218,7 @@ fn nothing_to_save_and_allow_empty() {
     assert_eq!(child.tree, described.tree);
 
     let before = op_types(&ord).len();
-    let out = ord.run(["save", "-m", "again"]);
+    let out = ord.run_in_process(["save", "-m", "again"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(op_types(&ord).len(), before);
 }
@@ -229,16 +229,16 @@ fn include_adds_a_large_file_and_tracked_growth_needs_no_include() {
     init_repo(&ord);
     let big = vec![7u8; 2 * 1024 * 1024];
     write(&ord, "big.bin", &big);
-    let out = ord.run(["save", "-m", "skipped"]);
+    let out = ord.run_in_process(["save", "-m", "skipped"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(!config_path_exists(&ord, "big.bin"));
 
-    ok(ord.run(["save", "--include", "big.bin", "-m", "big"]));
+    ok(ord.run_in_process(["save", "--include", "big.bin", "-m", "big"]));
     assert!(config_path_exists(&ord, "big.bin"));
 
     let bigger = vec![8u8; 2 * 1024 * 1024 + 1];
     write(&ord, "big.bin", &bigger);
-    ok(ord.run(["save", "-m", "bigger"]));
+    ok(ord.run_in_process(["save", "-m", "bigger"]));
     assert!(config_path_exists(&ord, "big.bin"));
 }
 
@@ -248,7 +248,7 @@ fn zero_size_limit_adds_a_large_file_without_include() {
     init_repo(&ord);
     set_size_limit_zero(&ord);
     write(&ord, "big.bin", &vec![9u8; 2 * 1024 * 1024]);
-    ok(ord.run(["save", "-m", "big"]));
+    ok(ord.run_in_process(["save", "-m", "big"]));
     assert!(config_path_exists(&ord, "big.bin"));
 }
 
@@ -274,7 +274,7 @@ fn include_case_alias_follows_repo_case_sensitivity() {
     write(&ord, "Sub/Nested.bin", &big);
 
     set_case_insensitive(&ord, false);
-    let out = ord.run([
+    let out = ord.run_in_process([
         "save",
         "--include",
         "big.bin",
@@ -288,7 +288,7 @@ fn include_case_alias_follows_repo_case_sensitivity() {
     assert!(!config_path_exists(&ord, "Sub/Nested.bin"));
 
     set_case_insensitive(&ord, true);
-    ok(ord.run([
+    ok(ord.run_in_process([
         "save",
         "--include",
         "big.bin",
@@ -310,7 +310,7 @@ fn include_case_alias_works_on_ntfs_by_default() {
     write(&ord, "Big.bin", &big);
     write(&ord, "tracked.txt", b"edit");
 
-    ok(ord.run(["save", "--include", "big.bin", "-m", "big"]));
+    ok(ord.run_in_process(["save", "--include", "big.bin", "-m", "big"]));
     assert!(config_path_exists(&ord, "Big.bin"));
     assert!(config_path_exists(&ord, "tracked.txt"));
 
@@ -321,7 +321,7 @@ fn include_case_alias_works_on_ntfs_by_default() {
         .join("other.bin")
         .to_string_lossy()
         .to_lowercase();
-    ok(ord.run(["save", "--include", &abs_other, "-m", "abs-big"]));
+    ok(ord.run_in_process(["save", "--include", &abs_other, "-m", "abs-big"]));
     assert!(config_path_exists(&ord, "Sub/Other.bin"));
 }
 
@@ -338,7 +338,7 @@ fn save_recovers_torn_tail_with_stderr_warning_and_sidecar() {
     torn.extend_from_slice(&tail);
     fs::write(&oplog_path, &torn).unwrap();
 
-    let out = ok(ord.run(["save", "-m", "recover tail"]));
+    let out = ok(ord.run_in_process(["save", "-m", "recover tail"]));
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stdout.contains("saved "), "unexpected stdout: {stdout}");
@@ -362,7 +362,7 @@ fn save_recovers_torn_tail_with_stderr_warning_and_sidecar() {
         });
     assert!(has_sidecar, "expected sidecar file in .ord/");
 
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[test]
@@ -371,7 +371,7 @@ fn save_prints_added_modified_and_deleted_counts() {
     init_repo(&ord);
     write(&ord, "keep.txt", b"v1");
     write(&ord, "remove.txt", b"gone");
-    let first = stdout(&ok(ord.run(["save", "-m", "initial"])));
+    let first = stdout(&ok(ord.run_in_process(["save", "-m", "initial"])));
     assert!(
         first.contains("(2 added, 0 modified, 0 deleted): initial\n"),
         "{first}"
@@ -380,7 +380,7 @@ fn save_prints_added_modified_and_deleted_counts() {
     write(&ord, "keep.txt", b"v2");
     write(&ord, "new.txt", b"added");
     fs::remove_file(ord.work().join("remove.txt")).unwrap();
-    let second = stdout(&ok(ord.run(["save", "-m", "mixed"])));
+    let second = stdout(&ok(ord.run_in_process(["save", "-m", "mixed"])));
     assert!(
         second.contains("(1 added, 1 modified, 1 deleted): mixed\n"),
         "{second}"
@@ -528,11 +528,11 @@ fn undo_after_save_restores_snapshot_view_with_edits_intact_and_verifies() {
     let ord = OrdHarness::shared("save-then-undo");
     init_repo(&ord);
     write(&ord, "a.txt", b"v1\n");
-    ok(ord.run(["save", "-m", "first"]));
+    ok(ord.run_in_process(["save", "-m", "first"]));
 
     write(&ord, "a.txt", b"v2\n");
     write(&ord, "b.txt", b"added\n");
-    ok(ord.run(["save", "-m", "second"]));
+    ok(ord.run_in_process(["save", "-m", "second"]));
     assert_eq!(
         op_types(&ord),
         [
@@ -546,12 +546,12 @@ fn undo_after_save_restores_snapshot_view_with_edits_intact_and_verifies() {
 
     // First undo reverts op_type::SAVE back to the op_type::SNAPSHOT view,
     // leaving working-copy edits intact on disk.
-    ok(ord.run(["undo"]));
+    ok(ord.run_in_process(["undo"]));
     assert_eq!(fs::read(ord.work().join("a.txt")).unwrap(), b"v2\n");
     assert_eq!(fs::read(ord.work().join("b.txt")).unwrap(), b"added\n");
 
     // Repository passes full verification.
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[cfg(unix)]
@@ -563,13 +563,13 @@ fn save_tty_abort_and_missing_editor_leave_oplog_unchanged_and_defer_hooks() {
     init_repo(&ord);
     write(&ord, "keep.txt", b"v1\n");
     write(&ord, "remove.txt", b"bye\n");
-    ok(ord.run(["save", "-m", "initial"]));
+    ok(ord.run_in_process(["save", "-m", "initial"]));
 
     // Configure a pre-save hook that records every invocation.
     let helper_dir = crate::common::TestDir::new("save-abort-helpers");
     let hook_marker = helper_dir.path().join("hook-ran.txt");
     let hook_cmd = format!("printf 'ran\\n' >> '{}'", hook_marker.display());
-    ok(ord.run(["config", "set", "pre_save_hook", &hook_cmd]));
+    ok(ord.run_in_process(["config", "set", "pre_save_hook", &hook_cmd]));
 
     // Stage unsaved addition, modification, and deletion.
     write(&ord, "added.txt", b"new\n");
@@ -691,7 +691,7 @@ fn save_tty_abort_and_missing_editor_leave_oplog_unchanged_and_defer_hooks() {
     assert_eq!(fs::read_to_string(&hook_marker).unwrap(), "ran\n");
     let (described, _, _) = saved_description_and_child(&ord);
     assert_eq!(described.description, b"confirmed save");
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[cfg(unix)]
@@ -746,7 +746,7 @@ fn save_tty_resolves_layered_editor_precedence_and_path_fallback() {
     assert_eq!(described.description, b"from-nano");
 
     // 2. Global `core.editor` beats OS PATH fallback.
-    ok(ord.run([
+    ok(ord.run_in_process([
         "config",
         "set",
         "--global",
@@ -766,7 +766,7 @@ fn save_tty_resolves_layered_editor_precedence_and_path_fallback() {
     assert_eq!(described.description, b"from-global");
 
     // 3. Local `core.editor` beats global `core.editor`.
-    ok(ord.run([
+    ok(ord.run_in_process([
         "config",
         "set",
         "--local",

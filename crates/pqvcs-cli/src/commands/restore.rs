@@ -12,7 +12,6 @@ use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
 use crate::display::escape;
@@ -60,8 +59,9 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let from_expr = args.from.as_deref().unwrap_or("@-");
     if let Some(view_id) = idx.current_view() {
@@ -75,7 +75,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
     let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
         .current_view()
@@ -127,7 +127,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
     let text = render_restore(&plan.resolved_paths, &report);
-    write_stdout(&text)
+    write_stdout(ctx, &text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -174,7 +174,7 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
             &plan.current.tree,
             &plan.target_tree,
         )?;
-        write_stdout(&out)
+        write_stdout(ctx, &out)
     })
 }
 

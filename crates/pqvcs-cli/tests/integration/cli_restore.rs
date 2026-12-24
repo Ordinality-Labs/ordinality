@@ -87,7 +87,7 @@ fn restore_defaults_to_parent_restores_everything_and_records_one_revision() {
 
     let target_tree = saved_revisions(&ord)[1].1.tree.clone();
     let before = inspect(&ord, |_, idx| idx.ops().len());
-    let out = ok(ord.run(["restore"]));
+    let out = ok(ord.run_in_process(["restore"]));
     assert_eq!(stdout(&out), "restored all paths\n");
     assert_eq!(read(&ord, "a"), b"two");
     assert_eq!(read(&ord, "b"), b"two");
@@ -120,7 +120,7 @@ fn restore_named_path_leaves_other_paths_alone() {
     two_save_history(&ord);
     write(&ord, "a", b"bad a");
     write(&ord, "b", b"bad b");
-    let out = ok(ord.run(["restore", "a"]));
+    let out = ok(ord.run_in_process(["restore", "a"]));
     assert_eq!(stdout(&out), "restored a\n");
     assert_eq!(read(&ord, "a"), b"two");
     assert_eq!(read(&ord, "b"), b"bad b");
@@ -141,7 +141,7 @@ fn restore_directory_from_a_change_prefix_replaces_that_subtree() {
     save(&ord, "two");
 
     let prefix: String = first.1.id.render().chars().take(8).collect();
-    ok(ord.run(["restore", "--from", &prefix, "dir"]));
+    ok(ord.run_in_process(["restore", "--from", &prefix, "dir"]));
     assert_eq!(read(&ord, "dir/a"), b"one");
     assert_eq!(read(&ord, "dir/sub/b"), b"one");
     assert!(!ord.work().join("dir/new").exists());
@@ -153,15 +153,15 @@ fn restore_accepts_at_minus_main_and_revision_digest_prefixes() {
     let ord = OrdHarness::shared("restore-revision-syntax");
     let saved = two_save_history(&ord);
     for expr in ["@-", "main"] {
-        ok(ord.run(["restore", "--from", expr, "a"]));
+        ok(ord.run_in_process(["restore", "--from", expr, "a"]));
         assert_eq!(read(&ord, "a"), b"two");
     }
 
     let hex = hex::encode(saved[0].0.digest());
     for expr in [hex[..8].to_owned(), format!("sha384:{}", &hex[..8])] {
-        ok(ord.run(["restore", "--from", &expr, "a"]));
+        ok(ord.run_in_process(["restore", "--from", &expr, "a"]));
         assert_eq!(read(&ord, "a"), b"one");
-        ok(ord.run(["restore", "--from", "main", "a"]));
+        ok(ord.run_in_process(["restore", "--from", "main", "a"]));
         assert_eq!(read(&ord, "a"), b"two");
     }
 }
@@ -172,10 +172,10 @@ fn restore_output_escapes_printed_path_names() {
     init_repo(&ord);
     write(&ord, "caf\u{e9}.txt", b"one");
     save(&ord, "one");
-    let out = ok(ord.run(["restore", "caf\u{e9}.txt"]));
+    let out = ok(ord.run_in_process(["restore", "caf\u{e9}.txt"]));
     assert_eq!(stdout(&out), "restored caf\u{e9}.txt\n");
 
-    let bidi_missing = ord.run(["restore", "spoof\u{202e}txt"]);
+    let bidi_missing = ord.run_in_process(["restore", "spoof\u{202e}txt"]);
     assert_eq!(bidi_missing.status.code(), Some(1));
     let bidi_stderr = String::from_utf8_lossy(&bidi_missing.stderr);
     assert!(
@@ -183,7 +183,7 @@ fn restore_output_escapes_printed_path_names() {
         "stderr: {bidi_stderr}"
     );
 
-    let missing = ord.run(["restore", "line\nfeed"]);
+    let missing = ord.run_in_process(["restore", "line\nfeed"]);
     assert_eq!(missing.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&missing.stderr);
     assert!(
@@ -211,7 +211,7 @@ fn restore_unknown_from_revision_is_refused_without_recording_or_checking_out() 
     two_save_history(&ord);
     let before = inspect(&ord, |_, idx| idx.ops().len());
 
-    let out = ord.run(["restore", "--from", "deadbeef0000", "a"]);
+    let out = ord.run_in_process(["restore", "--from", "deadbeef0000", "a"]);
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -231,7 +231,7 @@ fn a_restore_checkout_failure_after_recording_reports_the_operation() {
     let from = hex::encode(saved[0].0.digest());
     let from = &from[..12];
 
-    let out = ord.run(["restore", "--from", from, "a"]);
+    let out = ord.run_in_process(["restore", "--from", from, "a"]);
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -259,7 +259,7 @@ fn restore_case_ambiguity_is_refused_without_recording() {
     set_case_insensitive(&ord, true);
     let before = inspect(&ord, |_, idx| idx.ops().len());
 
-    let out = ord.run(["restore", "NOTES.txt"]);
+    let out = ord.run_in_process(["restore", "NOTES.txt"]);
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -293,7 +293,7 @@ fn restore_keeps_an_ignored_normalization_equivalent_sibling() {
     let config = fs::read_to_string(ord.work().join(".ord/config")).unwrap();
     assert!(config.contains("normalization = none"), "{config}");
 
-    let out = ok(ord.run(["restore", nfc]));
+    let out = ok(ord.run_in_process(["restore", nfc]));
 
     assert_eq!(stdout(&out), "restored caf\u{e9}.txt\n");
     assert_eq!(read(&ord, nfc), b"saved");
@@ -318,7 +318,7 @@ fn restore_case_alias_follows_repo_case_sensitivity() {
             .filter(|op| op.op_type == op_type::RESTORE)
             .count()
     });
-    let out = ord.run(["restore", "notes.txt"]);
+    let out = ord.run_in_process(["restore", "notes.txt"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -337,16 +337,16 @@ fn restore_case_alias_follows_repo_case_sensitivity() {
     assert_eq!(read(&ord, "Notes.txt"), b"edited");
 
     set_case_insensitive(&ord, true);
-    let out = ok(ord.run(["restore", "notes.txt"]));
+    let out = ok(ord.run_in_process(["restore", "notes.txt"]));
     assert_eq!(stdout(&out), "restored Notes.txt\n");
     assert_eq!(read(&ord, "Notes.txt"), b"original");
 
     fs::remove_file(ord.work().join("Notes.txt")).unwrap();
-    let out = ok(ord.run(["restore", "notes.txt"]));
+    let out = ok(ord.run_in_process(["restore", "notes.txt"]));
     assert_eq!(stdout(&out), "restored Notes.txt\n");
     assert_eq!(read(&ord, "Notes.txt"), b"original");
 
-    let out = ok(ord.run(["restore", "dir"]));
+    let out = ok(ord.run_in_process(["restore", "dir"]));
     assert_eq!(stdout(&out), "restored Dir\n");
     assert_eq!(read(&ord, "Dir/Item.txt"), b"dir-original");
 }
@@ -360,7 +360,7 @@ fn restore_case_alias_works_on_ntfs_by_default() {
     save(&ord, "initial");
 
     write(&ord, "Notes.txt", b"dirty");
-    let out = ok(ord.run(["restore", "notes.txt"]));
+    let out = ok(ord.run_in_process(["restore", "notes.txt"]));
     assert_eq!(stdout(&out), "restored Notes.txt\n");
     assert_eq!(read(&ord, "Notes.txt"), b"saved");
 }
@@ -402,16 +402,16 @@ fn restore_resolves_non_main_branches_and_ancestor_offsets() {
     }
 
     write(&ord, "a", b"dirty");
-    ok(ord.run(["restore", "--from", "topic~2", "a"]));
+    ok(ord.run_in_process(["restore", "--from", "topic~2", "a"]));
     assert_eq!(read(&ord, "a"), b"v1");
 
-    ok(ord.run(["restore", "--from", "fix-auth", "a"]));
+    ok(ord.run_in_process(["restore", "--from", "fix-auth", "a"]));
     assert_eq!(read(&ord, "a"), b"v2");
 
-    ok(ord.run(["restore", "--from", "parked:HEAD:1", "a"]));
+    ok(ord.run_in_process(["restore", "--from", "parked:HEAD:1", "a"]));
     assert_eq!(read(&ord, "a"), b"v1");
 
-    ok(ord.run(["restore", "--from", "topic", "a"]));
+    ok(ord.run_in_process(["restore", "--from", "topic", "a"]));
     assert_eq!(read(&ord, "a"), b"v3");
 }
 
@@ -420,13 +420,13 @@ fn restore_missing_path_fails_without_recording_and_preserves_undo_target() {
     let ord = OrdHarness::shared("restore-missing-preserves-undo");
     two_save_history(&ord);
     write(&ord, "a", b"edited");
-    ok(ord.run(["restore", "a"]));
+    ok(ord.run_in_process(["restore", "a"]));
     assert_eq!(read(&ord, "a"), b"two");
 
     let undo_before = inspect(&ord, |_, idx| idx.undo_target().map(|op| op.position));
     let ops_before = inspect(&ord, |_, idx| idx.ops().len());
 
-    let out = ord.run(["restore", "does-not-exist.txt"]);
+    let out = ord.run_in_process(["restore", "does-not-exist.txt"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -440,7 +440,7 @@ fn restore_missing_path_fails_without_recording_and_preserves_undo_target() {
     );
 
     // `ord undo` still undoes the real `restore a` rather than a no-op restore.
-    ok(ord.run(["undo"]));
+    ok(ord.run_in_process(["undo"]));
     assert_eq!(read(&ord, "a"), b"edited");
 }
 
@@ -451,7 +451,7 @@ fn restore_missing_path_fails_on_case_insensitive_repo_without_recording() {
     set_case_insensitive(&ord, true);
     let ops_before = inspect(&ord, |_, idx| idx.ops().len());
 
-    let out = ord.run(["restore", "missing.txt"]);
+    let out = ord.run_in_process(["restore", "missing.txt"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -473,7 +473,7 @@ fn restore_multi_path_with_missing_is_atomic() {
             .count()
     });
 
-    let out = ord.run(["restore", "a", "missing.txt"]);
+    let out = ord.run_in_process(["restore", "a", "missing.txt"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -497,7 +497,7 @@ fn restore_dot_restores_all_paths() {
     let ord = OrdHarness::shared("restore-dot");
     two_save_history(&ord);
     write(&ord, "a", b"dirty");
-    let out = ok(ord.run(["restore", "."]));
+    let out = ok(ord.run_in_process(["restore", "."]));
     assert_eq!(stdout(&out), "restored .\n");
     assert_eq!(read(&ord, "a"), b"two");
 }
@@ -555,7 +555,7 @@ fn restore_dry_run_previews_changes_without_mutation() {
     let state_before = store_snapshot(&sor);
 
     for flag in ["--dry-run", "-n"] {
-        let dry = ok(sor.run(["restore", flag]));
+        let dry = ok(sor.run_in_process(["restore", flag]));
         let out = stdout(&dry);
         assert!(out.contains("would restore all paths from @-\n"), "{out}");
         assert!(out.contains("revert a\n"), "{out}");
@@ -572,7 +572,7 @@ fn restore_dry_run_previews_changes_without_mutation() {
     }
 
     // Explicit path preview only shows that path.
-    let single = ok(sor.run(["restore", "--dry-run", "a"]));
+    let single = ok(sor.run_in_process(["restore", "--dry-run", "a"]));
     let out = stdout(&single);
     assert!(out.contains("would restore 1 path from @-\n"), "{out}");
     assert!(out.contains("revert a\n"), "{out}");
@@ -601,7 +601,7 @@ fn restore_from_working_copy_fails_early_without_mutating_oplog() {
         vec!["restore", "--dry-run", "--from", "@"],
         vec!["restore", "--dry-run", "--from", "@", "a"],
     ] {
-        let out = ord.run(&args);
+        let out = ord.run_in_process(&args);
         assert_eq!(out.status.code(), Some(1), "ord {args:?}");
         assert!(out.stdout.is_empty(), "ord {args:?}");
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -623,7 +623,7 @@ fn restore_from_working_copy_fails_early_without_mutating_oplog() {
     }
 
     // Restoring from @- still works as expected.
-    let out = ok(ord.run(["restore", "--from", "@-", "a"]));
+    let out = ok(ord.run_in_process(["restore", "--from", "@-", "a"]));
     assert_eq!(stdout(&out), "restored a\n");
     assert_eq!(read(&ord, "a"), b"two");
 }
@@ -647,7 +647,7 @@ fn restore_from_working_copy_fails_on_deleted_symlink_with_parent_hint() {
         &["restore", "--from", "@", "link.txt"][..],
         &["restore", "--dry-run", "--from", "@", "link.txt"][..],
     ] {
-        let out = ord.run(args);
+        let out = ord.run_in_process(args);
         assert_eq!(out.status.code(), Some(1), "ord {args:?}");
         assert!(out.stdout.is_empty(), "ord {args:?}");
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -663,7 +663,7 @@ fn restore_from_working_copy_fails_on_deleted_symlink_with_parent_hint() {
         assert_eq!(store_snapshot(&ord), state_before);
     }
 
-    let out = ok(ord.run(["restore", "--from", "@-", "link.txt"]));
+    let out = ok(ord.run_in_process(["restore", "--from", "@-", "link.txt"]));
     assert_eq!(stdout(&out), "restored link.txt\n");
     assert_eq!(
         fs::read_link(ord.work().join("link.txt")).unwrap(),

@@ -28,6 +28,7 @@ pub mod ops;
 pub mod prefs;
 pub mod protected_compose;
 pub mod repo;
+pub mod stderr;
 pub mod temp_name;
 pub mod tree_path;
 pub mod wc;

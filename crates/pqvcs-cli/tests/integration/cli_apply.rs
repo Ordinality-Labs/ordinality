@@ -53,7 +53,7 @@ fn apply_file_and_stdin_modify_create_delete_strip_and_reverse() {
     init_repo(&ord);
     write(&ord, "src/app.txt", b"line1\nline2\nline3\n");
     write(&ord, "obsolete.txt", b"old line\n");
-    ok(ord.run(["save", "-m", "initial"]));
+    ok(ord.run_in_process(["save", "-m", "initial"]));
 
     let patch_path = ord.dir().join("changes.patch");
     let patch = "\
@@ -83,7 +83,7 @@ deleted file mode 100644
     fs::write(&patch_path, patch).unwrap();
 
     // Apply from file.
-    let out = ok(ord.run(["apply", patch_path.to_str().unwrap()]));
+    let out = ok(ord.run_in_process(["apply", patch_path.to_str().unwrap()]));
     let text = stdout(&out);
     assert!(text.contains("applied patch to 3 files"), "{text}");
     assert_eq!(
@@ -124,7 +124,7 @@ fn apply_check_and_dry_run_leave_repo_and_working_copy_byte_identical() {
     let ord = OrdHarness::new("apply-dry-run");
     init_repo(&ord);
     write(&ord, "file.txt", b"alpha\nbeta\ngamma\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     let patch = "\
 --- a/file.txt
@@ -165,7 +165,7 @@ fn apply_exact_mismatch_fails_closed_without_mutating_repo_or_disk() {
     let ord = OrdHarness::new("apply-mismatch");
     init_repo(&ord);
     write(&ord, "doc.txt", b"one\ntwo_drifted\nthree\n");
-    ok(ord.run(["save", "-m", "drifted"]));
+    ok(ord.run_in_process(["save", "-m", "drifted"]));
 
     let patch = "\
 --- a/doc.txt
@@ -197,7 +197,7 @@ fn apply_three_way_records_conflict_entry_resolvable_by_ord_resolve() {
     let ord = OrdHarness::new("apply-3way");
     init_repo(&ord);
     write(&ord, "doc.txt", b"top\nmiddle_ours\nbottom\n");
-    ok(ord.run(["save", "-m", "ours"]));
+    ok(ord.run_in_process(["save", "-m", "ours"]));
 
     let drifted_patch = "\
 --- a/doc.txt
@@ -237,11 +237,11 @@ fn apply_three_way_records_conflict_entry_resolvable_by_ord_resolve() {
     });
 
     // `ord resolve --list` reports doc.txt and `ord resolve --theirs doc.txt` resolves it.
-    let list_out = ok(ord.run(["resolve", "--list"]));
+    let list_out = ok(ord.run_in_process(["resolve", "--list"]));
     let list_text = stdout(&list_out);
     assert!(list_text.contains("doc.txt"), "{list_text}");
 
-    ok(ord.run(["resolve", "--take", "theirs", "doc.txt"]));
+    ok(ord.run_in_process(["resolve", "--take", "theirs", "doc.txt"]));
     assert_eq!(read(&ord, "doc.txt"), b"top\nmiddle_theirs\nbottom\n");
 }
 
@@ -250,7 +250,7 @@ fn apply_rejects_unsafe_paths_before_mutation() {
     let ord = OrdHarness::new("apply-security");
     init_repo(&ord);
     write(&ord, "ok.txt", b"safe\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     let before_all = snapshot_tree_bytes(&ord.work());
 
@@ -276,7 +276,7 @@ fn apply_enforces_agent_delegation_scope_before_any_mutation() {
     init_repo(&ord);
     write(&ord, "docs/guide.md", b"hello\n");
     write(&ord, "src/secret.rs", b"secret\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     let bad_patch_path = ord.dir().join("out-of-scope.patch");
     fs::write(
@@ -344,7 +344,7 @@ fn apply_save_and_undo_restores_repo_and_working_copy() {
     let ord = OrdHarness::new("apply-save-undo");
     init_repo(&ord);
     write(&ord, "notes.txt", b"v1\n");
-    ok(ord.run(["save", "-m", "v1"]));
+    ok(ord.run_in_process(["save", "-m", "v1"]));
 
     let view_before = inspect(&ord, |repo, idx| {
         let view: View = get(repo, idx.current_view().unwrap());
@@ -377,7 +377,7 @@ fn apply_save_and_undo_restores_repo_and_working_copy() {
     });
 
     // Single `ord undo` restores both repository state and working-copy file.
-    ok(ord.run(["undo"]));
+    ok(ord.run_in_process(["undo"]));
     assert_eq!(read(&ord, "notes.txt"), b"v1\n");
     inspect(&ord, |repo, idx| {
         let view_after: View = get(repo, idx.current_view().unwrap());
@@ -393,7 +393,7 @@ fn apply_preserves_global_r_flag_and_refuses_agent_no_verify() {
     let ord = OrdHarness::new("apply-flags");
     init_repo(&ord);
     write(&ord, "a.txt", b"hello\n");
-    ok(ord.run(["save", "-m", "init"]));
+    ok(ord.run_in_process(["save", "-m", "init"]));
 
     let patch = "\
 --- a/a.txt
@@ -406,7 +406,7 @@ fn apply_preserves_global_r_flag_and_refuses_agent_no_verify() {
     fs::write(&patch_path, patch).unwrap();
 
     // Global -R targets the repository while --reverse inverts the patch.
-    ok(ord.run([
+    ok(ord.run_in_process([
         "-R",
         ord.work().to_str().unwrap(),
         "apply",
@@ -414,7 +414,7 @@ fn apply_preserves_global_r_flag_and_refuses_agent_no_verify() {
     ]));
     assert_eq!(read(&ord, "a.txt"), b"world\n");
 
-    ok(ord.run([
+    ok(ord.run_in_process([
         "-R",
         ord.work().to_str().unwrap(),
         "apply",

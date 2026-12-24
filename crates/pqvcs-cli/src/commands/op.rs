@@ -149,7 +149,7 @@ struct PathChange {
 fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
-    let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
+    let mut listing = Listing::open(&repo, &idx, |r| warn_unreadable_key(r, ctx))?;
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -159,10 +159,13 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
         for op in idx.ops().iter().rev().take(limit) {
             items.push(op_metadata_json(&mut listing, op)?);
         }
-        return print(&json::success(
-            "op log",
-            Json::Object(vec![("operations", Json::Array(items))]),
-        ));
+        return print(
+            &json::success(
+                "op log",
+                Json::Object(vec![("operations", Json::Array(items))]),
+            ),
+            ctx,
+        );
     }
 
     let text = listing.operations(&OpsQuery {
@@ -173,13 +176,13 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
         until_ms: None,
         reverse: false,
     })?;
-    print(&text)
+    print(&text, ctx)
 }
 
 fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
-    let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
+    let mut listing = Listing::open(&repo, &idx, |r| warn_unreadable_key(r, ctx))?;
 
     let target = resolve_op_or_latest(&idx, &args.op)?;
     let before_view = match &target.input_view {
@@ -231,7 +234,7 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         if let Some(paths) = &stat {
             fields.push(("stat", path_changes_json(paths)));
         }
-        return print(&json::success("op show", Json::Object(fields)));
+        return print(&json::success("op show", Json::Object(fields)), ctx);
     }
 
     let time = listing.time(&target);
@@ -287,13 +290,13 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         write_path_changes(&mut out, paths);
     }
 
-    print(&out)
+    print(&out, ctx)
 }
 
 fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
-    let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
+    let mut listing = Listing::open(&repo, &idx, |r| warn_unreadable_key(r, ctx))?;
 
     let from_op = resolve_op_or_latest(&idx, &args.from)?;
     let to_spec = args.to.as_deref().unwrap_or("@");
@@ -332,7 +335,7 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         if let Some(paths) = &stat {
             fields.push(("stat", path_changes_json(paths)));
         }
-        return print(&json::success("op diff", Json::Object(fields)));
+        return print(&json::success("op diff", Json::Object(fields)), ctx);
     }
 
     let from_time = listing.time(&from_op);
@@ -364,7 +367,7 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         write_path_changes(&mut out, paths);
     }
 
-    print(&out)
+    print(&out, ctx)
 }
 
 fn load_view(store: &dyn ObjectStore, id: &ObjectId) -> Result<View, CliError> {

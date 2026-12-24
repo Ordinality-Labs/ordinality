@@ -55,6 +55,6 @@ fn redo_dry_run(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
             super::log::type_name(target.op_type),
         );
         let out = render_dry_run_preview(state.overlay, &header, &from, &to)?;
-        super::log::print(&out)
+        super::log::print(&out, ctx)
     })
 }

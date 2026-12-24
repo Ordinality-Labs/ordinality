@@ -20,7 +20,6 @@ use pqvcs_kernel::history::{
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
 use super::save::id_prefix;
@@ -119,14 +118,15 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;
     let case_insensitive = repo.config().case_insensitive;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     // Requirement 8.1 comes first even though the undo-by-run design lists
     // run lookup first: recovery, dead-run closure and the automatic Snapshot
     // are every writing command's first repository changes.
     let (report, _) = crate::commands::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     let prepared = prepare(
@@ -141,10 +141,10 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
-        return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+        return write_stdout(ctx, &text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
     let preview = render_preview(&prepared.plans);
-    if let Err(e) = write_stdout(&preview) {
+    if let Err(e) = write_stdout(ctx, &preview) {
         return Err(after_snapshot(snapshot_op.as_ref(), e));
     }
     if let Some(plan) = prepared
@@ -159,7 +159,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             },
         ));
     }
-    let confirmed = confirm(args.yes).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let confirmed = confirm(ctx, args.yes).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if !confirmed {
         return Ok(());
     }
@@ -194,7 +194,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     })?;
 
     let text = render_done(&prepared, &target, &checkout_report);
-    write_stdout(&text)
+    write_stdout(ctx, &text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -221,10 +221,10 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         )?;
         if prepared.plans.is_empty() {
             let text = format!("nothing to undo for run {}\n", prepared.run_hex);
-            return write_stdout(&text);
+            return write_stdout(ctx, &text);
         }
         let preview = render_preview(&prepared.plans);
-        write_stdout(&preview)?;
+        write_stdout(ctx, &preview)?;
         if let Some(plan) = prepared
             .plans
             .iter()
@@ -655,12 +655,11 @@ fn render_preview(plans: &[Plan]) -> String {
 /// The confirmation rule (Requirement 14.2). On a terminal the answer must be
 /// `y` or `yes`; anything else is a safe decline. Off a terminal only `--yes`
 /// authorizes the change.
-fn confirm(yes: bool) -> Result<bool, CliError> {
-    let terminal = io::stdin().is_terminal();
+fn confirm(ctx: &RunContext, yes: bool) -> Result<bool, CliError> {
+    let terminal = io::stdin().is_terminal() && ctx.stdout_is_terminal();
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    let stdout = io::stdout();
-    let mut output = stdout.lock();
+    let mut output = ctx.stdout_writer();
     confirm_in(&mut input, &mut output, terminal, yes)
 }
 
@@ -837,14 +836,8 @@ fn render_done(prepared: &Prepared, target: &Target, report: &checkout::Checkout
     out
 }
 
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
+fn write_stdout(ctx: &RunContext, text: &str) -> Result<(), CliError> {
+    ctx.write_stdout(text)
 }
 
 #[cfg(test)]

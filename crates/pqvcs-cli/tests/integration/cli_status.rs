@@ -23,7 +23,7 @@ use pqvcs_keystore::KeyStore;
 use crate::common::{load_change, load_view, text, OrdHarness};
 
 fn init(ord: &OrdHarness) {
-    let out = ord.run(["init", "--no-git"]);
+    let out = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
 }
 
@@ -222,7 +222,7 @@ fn status_snapshots_and_shows_each_kind_of_change_against_the_parent() {
         fs::set_permissions(ord.work().join("kind.txt"), permissions).unwrap();
     }
 
-    let out = ord.run(["status"]);
+    let out = ord.run_in_process(["status"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
     assert!(stdout.contains("working copy: "), "{stdout}");
@@ -250,7 +250,7 @@ fn crlf_bytes_are_stored_exactly_and_a_crlf_only_change_is_labelled() {
     save_fixture(&ord);
     fs::write(ord.work().join("crlf.txt"), b"a\r\nb\r\n").unwrap();
 
-    let out = ord.run(["status"]);
+    let out = ord.run_in_process(["status"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
     assert!(
@@ -283,7 +283,7 @@ fn status_shows_conflicts_special_paths_large_files_rescues_and_portability() {
     fs::write(&config_path, config).unwrap();
     fs::write(ord.work().join("big.bin"), [7u8; 17]).unwrap();
 
-    let out = ord.run(["status"]);
+    let out = ord.run_in_process(["status"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
     assert!(stdout.contains("conflicts:\n  conflict.txt"), "{stdout}");
@@ -312,7 +312,7 @@ fn status_shows_conflicts_special_paths_large_files_rescues_and_portability() {
         "{stdout}"
     );
 
-    let json_out = ord.run(["status", "--json"]);
+    let json_out = ord.run_in_process(["status", "--json"]);
     assert_eq!(
         json_out.status.code(),
         Some(0),
@@ -346,7 +346,7 @@ fn status_without_changes_reports_none() {
     let ord = OrdHarness::shared("status-clean");
     init(&ord);
     save_fixture(&ord);
-    let out = ord.run(["status"]);
+    let out = ord.run_in_process(["status"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(
         text(&out.stdout).contains("changes: none"),
@@ -453,7 +453,7 @@ fn status_skips_noop_wc_state_rewrite_and_upgrades_freshness() {
     assert!(before_state.is_fresh(&rec, rec.size, rec.mtime_ns));
 
     // Clean status on an already-fresh wc-state must not rewrite wc-state.
-    let out = ord.run(["status"]);
+    let out = ord.run_in_process(["status"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let after_bytes = fs::read(&wc_state_path).unwrap();
     assert_eq!(
@@ -468,7 +468,7 @@ fn status_skips_noop_wc_state_rewrite_and_upgrades_freshness() {
     stale_state.save(&open_repo(&ord, LockMode::Write)).unwrap();
 
     // Status now upgrades written_ms so future scans can take the fast path.
-    let out = ord.run(["status"]);
+    let out = ord.run_in_process(["status"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let upgraded_state = WcState::load(&open_repo(&ord, LockMode::Read)).unwrap();
     assert!(upgraded_state.written_ms > stale_state.written_ms);

@@ -24,7 +24,7 @@ pub fn snapshot(
 ) -> Result<Option<ObjectId>, CliError> {
     let report = snapshot_with(repo, idx, signer, &[])?;
     for w in &report.warnings {
-        eprintln!("ord: warning: {w}");
+        pqvcs_cli_core::stderr::write_line(&format!("ord: warning: {w}"));
     }
     Ok(report.op)
 }

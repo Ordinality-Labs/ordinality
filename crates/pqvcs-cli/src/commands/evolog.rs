@@ -91,7 +91,7 @@ struct PathStat {
 pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
-    let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
+    let mut listing = Listing::open(&repo, &idx, |r| warn_unreadable_key(r, ctx))?;
 
     let rev_expr = args.revision.as_deref().unwrap_or("@");
     let start_id = revset::resolve(&repo, &idx, rev_expr)?;
@@ -187,11 +187,11 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
             ("revision", Json::text(start_id.render())),
             ("entries", Json::Array(entries)),
         ]);
-        return print(&json::success("evolog", data));
+        return print(&json::success("evolog", data), ctx);
     }
 
     if ordered.is_empty() {
-        return print("");
+        return print("", ctx);
     }
 
     if args.no_graph {
@@ -213,7 +213,7 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
                 }
             }
         }
-        return print(&out);
+        return print(&out, ctx);
     }
 
     let position_of: HashMap<&ObjectId, usize> =
@@ -250,7 +250,7 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
             details,
         });
     }
-    print(&log_graph::render(&nodes))
+    print(&log_graph::render(&nodes), ctx)
 }
 
 fn tag_label(op_type_value: u64) -> Option<&'static str> {

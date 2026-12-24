@@ -26,10 +26,10 @@ fn assert_no_config_temps(repo_root: &Path) {
 #[test]
 fn c_and_r_cannot_be_combined_and_exit_2() {
     let ord = OrdHarness::shared("ctx-conflict");
-    let out = ord.run(["-C", ".", "-R", ".", "status"]);
+    let out = ord.run_in_process(["-C", ".", "-R", ".", "status"]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
 
-    let out = ord.run(["-C", ".", "--repository", ".", "status"]);
+    let out = ord.run_in_process(["-C", ".", "--repository", ".", "status"]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
 }
 
@@ -42,7 +42,7 @@ fn chained_c_flags_resolve_relative_to_previous_directory() {
     let init = run_in(&ord, &target, &["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    let out = ord.run(["-C", "a", "-C", "b", "status"]);
+    let out = ord.run_in_process(["-C", "a", "-C", "b", "status"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(stdout(&out).contains("working copy"), "{}", stdout(&out));
 }
@@ -50,7 +50,7 @@ fn chained_c_flags_resolve_relative_to_previous_directory() {
 #[test]
 fn nonexistent_or_file_c_and_r_do_not_walk_up_to_ancestor_repo() {
     let ord = OrdHarness::shared("ctx-no-walk");
-    let init = ord.run(["init", "--no-git"]);
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     let file = ord.work().join("not-a-dir.txt");
@@ -62,7 +62,7 @@ fn nonexistent_or_file_c_and_r_do_not_walk_up_to_ancestor_repo() {
         ["-R", "missing-subdir", "status"],
         ["-R", "not-a-dir.txt", "status"],
     ] {
-        let out = ord.run(args);
+        let out = ord.run_in_process(args);
         assert_eq!(
             out.status.code(),
             Some(1),
@@ -77,7 +77,7 @@ fn init_with_directory_creates_parents_and_rejects_non_directory() {
     let ord = OrdHarness::shared("init-path");
     let nested = ord.work().join("nested").join("new-repo");
 
-    let out = ord.run(["init", "--no-git", "nested/new-repo"]);
+    let out = ord.run_in_process(["init", "--no-git", "nested/new-repo"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let init_out = stdout(&out);
     assert!(
@@ -100,20 +100,20 @@ fn init_with_directory_creates_parents_and_rejects_non_directory() {
         "caller directory must not be initialized"
     );
 
-    let verify = ord.run(["-R", "nested/new-repo", "verify"]);
+    let verify = ord.run_in_process(["-R", "nested/new-repo", "verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", stderr(&verify));
 
     // -C parent init child initializes parent/child.
     let parent = ord.work().join("parent");
     fs::create_dir_all(&parent).unwrap();
-    let out = ord.run(["-C", "parent", "init", "--no-git", "child"]);
+    let out = ord.run_in_process(["-C", "parent", "init", "--no-git", "child"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(parent.join("child").join(".ord").is_dir());
 
     // Reject a regular file target.
     let file = ord.work().join("blocking-file");
     fs::write(&file, b"not a directory").unwrap();
-    let fail = ord.run(["init", "--no-git", "blocking-file"]);
+    let fail = ord.run_in_process(["init", "--no-git", "blocking-file"]);
     assert_eq!(fail.status.code(), Some(1));
     assert!(!stderr(&fail).is_empty());
 }
@@ -425,11 +425,11 @@ fn relative_pqvcs_key_dir_resolves_against_caller_cwd_under_c_and_r() {
 #[test]
 fn config_list_get_set_unset_path_and_json_contract() {
     let ord = OrdHarness::shared("config-crud");
-    let init = ord.run(["init", "--no-git"]);
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     // list text matches Config::parse round-trip.
-    let list = ord.run(["config", "list"]);
+    let list = ord.run_in_process(["config", "list"]);
     assert_eq!(list.status.code(), Some(0), "{}", stderr(&list));
     let parsed = Config::parse(&list.stdout).unwrap();
     assert_eq!(parsed.format, 1);
@@ -446,15 +446,15 @@ fn config_list_get_set_unset_path_and_json_contract() {
         "max_new_file_size",
         "git_provenance_trailers",
     ] {
-        let out = ord.run(["config", "get", key]);
+        let out = ord.run_in_process(["config", "get", key]);
         assert_eq!(out.status.code(), Some(0), "get {key}: {}", stderr(&out));
         assert!(!stdout(&out).trim().is_empty(), "empty value for {key}");
     }
-    let size = ord.run(["config", "get", "max_new_file_size"]);
+    let size = ord.run_in_process(["config", "get", "max_new_file_size"]);
     assert_eq!(stdout(&size), "1048576\n");
 
     // path prints .ord/config.
-    let path_out = ord.run(["config", "path"]);
+    let path_out = ord.run_in_process(["config", "path"]);
     assert_eq!(path_out.status.code(), Some(0), "{}", stderr(&path_out));
     assert!(
         stdout(&path_out).trim().ends_with(".ord/config")
@@ -464,7 +464,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
     );
 
     // set max_new_file_size 0 and verify on disk + round-trip.
-    let set = ord.run(["config", "set", "max_new_file_size", "0"]);
+    let set = ord.run_in_process(["config", "set", "max_new_file_size", "0"]);
     assert_eq!(set.status.code(), Some(0), "{}", stderr(&set));
     assert_eq!(stdout(&set), "max_new_file_size = 0\n");
     assert_no_config_temps(&ord.work());
@@ -473,7 +473,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
     assert_eq!(parsed_after_set.max_new_file_size, 0);
 
     // unset max_new_file_size restores DEFAULT_MAX_NEW_FILE_SIZE.
-    let unset = ord.run(["config", "unset", "max_new_file_size"]);
+    let unset = ord.run_in_process(["config", "unset", "max_new_file_size"]);
     assert_eq!(unset.status.code(), Some(0), "{}", stderr(&unset));
     assert_eq!(stdout(&unset), "max_new_file_size = 1048576\n");
     assert_no_config_temps(&ord.work());
@@ -485,7 +485,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
     );
 
     // JSON envelopes for list and get.
-    let list_json = ord.run(["config", "list", "--json"]);
+    let list_json = ord.run_in_process(["config", "list", "--json"]);
     assert_eq!(list_json.status.code(), Some(0), "{}", stderr(&list_json));
     let list_text = stdout(&list_json);
     assert!(
@@ -508,7 +508,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
     }
     assert!(list_text.ends_with("}}\n"), "{list_text}");
 
-    let get_json = ord.run(["config", "get", "max_new_file_size", "--json"]);
+    let get_json = ord.run_in_process(["config", "get", "max_new_file_size", "--json"]);
     assert_eq!(get_json.status.code(), Some(0), "{}", stderr(&get_json));
     assert_eq!(
         stdout(&get_json),
@@ -519,7 +519,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
 #[test]
 fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
     let ord = OrdHarness::shared("config-reject");
-    let init = ord.run(["init", "--no-git"]);
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     let before = fs::read(ord.work().join(".ord/config")).unwrap();
@@ -532,7 +532,7 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
         ("case_insensitive", "true"),
         ("normalization", "hfs"),
     ] {
-        let out = ord.run(["config", "set", key, value]);
+        let out = ord.run_in_process(["config", "set", key, value]);
         assert_eq!(out.status.code(), Some(1), "set {key}={value}");
         assert!(
             stderr(&out).contains("cannot be changed after repository initialization"),
@@ -540,12 +540,12 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
             stderr(&out)
         );
 
-        let unset = ord.run(["config", "unset", key]);
+        let unset = ord.run_in_process(["config", "unset", key]);
         assert_eq!(unset.status.code(), Some(1), "unset {key}");
     }
 
     for bad_value in ["-1", "abc", "", "99999999999999999999999999999"] {
-        let out = ord.run(["config", "set", "max_new_file_size", bad_value]);
+        let out = ord.run_in_process(["config", "set", "max_new_file_size", bad_value]);
         assert_eq!(
             out.status.code(),
             Some(1),
@@ -555,7 +555,7 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
     }
 
     for bad_value in ["1", "0", "yes", "no", "TRUE", ""] {
-        let out = ord.run(["config", "set", "git_provenance_trailers", bad_value]);
+        let out = ord.run_in_process(["config", "set", "git_provenance_trailers", bad_value]);
         assert_eq!(
             out.status.code(),
             Some(1),
@@ -565,7 +565,7 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
     }
 
     // Unknown key in JSON mode returns ordinality.cli.v1 error envelope.
-    let unknown = ord.run(["config", "get", "does_not_exist", "--json"]);
+    let unknown = ord.run_in_process(["config", "get", "does_not_exist", "--json"]);
     assert_eq!(unknown.status.code(), Some(1));
     assert!(unknown.stdout.is_empty());
     assert!(
@@ -584,11 +584,11 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
 #[test]
 fn config_mergetool_set_get_unset_list_and_validation() {
     let sor = OrdHarness::shared("config-mergetool");
-    let init = sor.run(["init", "--no-git"]);
+    let init = sor.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     // Unset by default.
-    let get_default = sor.run(["config", "get", "mergetool"]);
+    let get_default = sor.run_in_process(["config", "get", "mergetool"]);
     assert_eq!(
         get_default.status.code(),
         Some(0),
@@ -597,7 +597,7 @@ fn config_mergetool_set_get_unset_list_and_validation() {
     );
     assert_eq!(stdout(&get_default), "\n");
 
-    let get_default_json = sor.run(["config", "get", "mergetool", "--json"]);
+    let get_default_json = sor.run_in_process(["config", "get", "mergetool", "--json"]);
     assert_eq!(get_default_json.status.code(), Some(0));
     assert_eq!(
         stdout(&get_default_json),
@@ -605,7 +605,7 @@ fn config_mergetool_set_get_unset_list_and_validation() {
     );
 
     // Setting a valid preset persists to .ord/config and shows in list/get.
-    let set = sor.run(["config", "set", "mergetool", "meld"]);
+    let set = sor.run_in_process(["config", "set", "mergetool", "meld"]);
     assert_eq!(set.status.code(), Some(0), "{}", stderr(&set));
     assert_eq!(stdout(&set), "mergetool = meld\n");
     assert_no_config_temps(&sor.work());
@@ -614,7 +614,7 @@ fn config_mergetool_set_get_unset_list_and_validation() {
     let parsed = Config::parse(&disk).unwrap();
     assert_eq!(parsed.mergetool.as_deref(), Some("meld"));
 
-    let list = sor.run(["config", "list"]);
+    let list = sor.run_in_process(["config", "list"]);
     assert_eq!(list.status.code(), Some(0));
     assert!(
         stdout(&list).contains("mergetool = meld\n"),
@@ -622,7 +622,7 @@ fn config_mergetool_set_get_unset_list_and_validation() {
         stdout(&list)
     );
 
-    let list_json = sor.run(["config", "list", "--json"]);
+    let list_json = sor.run_in_process(["config", "list", "--json"]);
     assert_eq!(list_json.status.code(), Some(0));
     assert!(
         stdout(&list_json).contains("\"mergetool\":\"meld\""),
@@ -633,7 +633,7 @@ fn config_mergetool_set_get_unset_list_and_validation() {
     // Invalid mergetool value is rejected without modifying .ord/config.
     let before_bad = fs::read(sor.work().join(".ord/config")).unwrap();
     for bad_val in ["", "not_a_tool", "meld --flag"] {
-        let bad = sor.run(["config", "set", "mergetool", bad_val]);
+        let bad = sor.run_in_process(["config", "set", "mergetool", bad_val]);
         assert_eq!(bad.status.code(), Some(1), "bad mergetool={bad_val}");
     }
     assert_eq!(
@@ -642,7 +642,7 @@ fn config_mergetool_set_get_unset_list_and_validation() {
     );
 
     // Unset clears mergetool from .ord/config.
-    let unset = sor.run(["config", "unset", "mergetool"]);
+    let unset = sor.run_in_process(["config", "unset", "mergetool"]);
     assert_eq!(unset.status.code(), Some(0), "{}", stderr(&unset));
     let disk_after = fs::read(sor.work().join(".ord/config")).unwrap();
     let parsed_after = Config::parse(&disk_after).unwrap();
@@ -657,12 +657,12 @@ fn config_mergetool_set_get_unset_list_and_validation() {
 #[test]
 fn config_supports_mutable_hook_keys_and_validates_values() {
     let ord = OrdHarness::new("config-hooks");
-    let init = ord.run(["init", "--no-git"]);
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     // Defaults: pre_save_hook is null/empty, allow_tracked_pre_save_hook and
     // git_pre_commit_hook are false.
-    let get_tracked = ord.run(["config", "get", "allow_tracked_pre_save_hook"]);
+    let get_tracked = ord.run_in_process(["config", "get", "allow_tracked_pre_save_hook"]);
     assert_eq!(
         get_tracked.status.code(),
         Some(0),
@@ -671,11 +671,11 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
     );
     assert_eq!(stdout(&get_tracked), "false\n");
 
-    let get_git = ord.run(["config", "get", "git_pre_commit_hook"]);
+    let get_git = ord.run_in_process(["config", "get", "git_pre_commit_hook"]);
     assert_eq!(get_git.status.code(), Some(0), "{}", stderr(&get_git));
     assert_eq!(stdout(&get_git), "false\n");
 
-    let get_hook_json = ord.run(["config", "get", "pre_save_hook", "--json"]);
+    let get_hook_json = ord.run_in_process(["config", "get", "pre_save_hook", "--json"]);
     assert_eq!(
         get_hook_json.status.code(),
         Some(0),
@@ -688,11 +688,11 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
     );
 
     // Set and read back hook keys.
-    let set_hook = ord.run(["config", "set", "pre_save_hook", "echo ok"]);
+    let set_hook = ord.run_in_process(["config", "set", "pre_save_hook", "echo ok"]);
     assert_eq!(set_hook.status.code(), Some(0), "{}", stderr(&set_hook));
     assert_eq!(stdout(&set_hook), "pre_save_hook = echo ok\n");
 
-    let set_tracked = ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]);
+    let set_tracked = ord.run_in_process(["config", "set", "allow_tracked_pre_save_hook", "true"]);
     assert_eq!(
         set_tracked.status.code(),
         Some(0),
@@ -701,11 +701,11 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
     );
     assert_eq!(stdout(&set_tracked), "allow_tracked_pre_save_hook = true\n");
 
-    let set_git = ord.run(["config", "set", "git_pre_commit_hook", "true"]);
+    let set_git = ord.run_in_process(["config", "set", "git_pre_commit_hook", "true"]);
     assert_eq!(set_git.status.code(), Some(0), "{}", stderr(&set_git));
     assert_eq!(stdout(&set_git), "git_pre_commit_hook = true\n");
 
-    let list_json = ord.run(["config", "list", "--json"]);
+    let list_json = ord.run_in_process(["config", "list", "--json"]);
     assert_eq!(list_json.status.code(), Some(0), "{}", stderr(&list_json));
     let list_text = stdout(&list_json);
     assert!(
@@ -722,17 +722,17 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
     );
 
     // Invalid values are rejected without corrupting config.
-    let bad_tracked = ord.run(["config", "set", "allow_tracked_pre_save_hook", "yes"]);
+    let bad_tracked = ord.run_in_process(["config", "set", "allow_tracked_pre_save_hook", "yes"]);
     assert_eq!(bad_tracked.status.code(), Some(1));
-    let bad_bool = ord.run(["config", "set", "git_pre_commit_hook", "yes"]);
+    let bad_bool = ord.run_in_process(["config", "set", "git_pre_commit_hook", "yes"]);
     assert_eq!(bad_bool.status.code(), Some(1));
-    let bad_cmd = ord.run(["config", "set", "pre_save_hook", "   "]);
+    let bad_cmd = ord.run_in_process(["config", "set", "pre_save_hook", "   "]);
     assert_eq!(bad_cmd.status.code(), Some(1));
 
     // Unset restores defaults and omits optional lines from rendered config.
-    let unset_hook = ord.run(["config", "unset", "pre_save_hook"]);
+    let unset_hook = ord.run_in_process(["config", "unset", "pre_save_hook"]);
     assert_eq!(unset_hook.status.code(), Some(0), "{}", stderr(&unset_hook));
-    let unset_tracked = ord.run(["config", "unset", "allow_tracked_pre_save_hook"]);
+    let unset_tracked = ord.run_in_process(["config", "unset", "allow_tracked_pre_save_hook"]);
     assert_eq!(
         unset_tracked.status.code(),
         Some(0),
@@ -743,7 +743,7 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
         stdout(&unset_tracked),
         "allow_tracked_pre_save_hook = false\n"
     );
-    let unset_git = ord.run(["config", "unset", "git_pre_commit_hook"]);
+    let unset_git = ord.run_in_process(["config", "unset", "git_pre_commit_hook"]);
     assert_eq!(unset_git.status.code(), Some(0), "{}", stderr(&unset_git));
     assert_eq!(stdout(&unset_git), "git_pre_commit_hook = false\n");
 

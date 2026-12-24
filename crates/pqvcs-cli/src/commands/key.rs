@@ -16,7 +16,7 @@ use clap::{Args, Subcommand};
 use pqvcs_kernel::crypto::{KeyId, Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
-use pqvcs_keystore::{device_entry_name, KeyStore};
+use pqvcs_keystore::device_entry_name;
 
 use super::log::{device_algorithm, device_key, print};
 use super::RunContext;
@@ -139,7 +139,7 @@ fn export(args: &KeyExportArgs, ctx: &RunContext) -> Result<(), CliError> {
             write_atomic(&dest, &bytes, false)?;
             Ok(())
         }
-        None => write_stdout_bytes(&bytes),
+        None => write_stdout_bytes(ctx, &bytes),
     }
 }
 
@@ -149,7 +149,7 @@ fn load_active_device_public_key(ctx: &RunContext) -> Result<PublicKey, CliError
         Err(CliError::NoRepository) => Profile::Default,
         Err(err) => return Err(err),
     };
-    let store = KeyStore::device_default()?;
+    let store = crate::keys::device_key_store()?;
     let entry = device_entry_name(device_algorithm(profile));
     let secret = store.load(entry)?.ok_or_else(|| {
         CliError::Key("no device key found; run 'ord init' or a writing command first".to_owned())
@@ -173,7 +173,7 @@ fn list(args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
         Err(CliError::NoRepository) => None,
         Err(err) => return Err(err),
     };
-    let key_store = KeyStore::device_default().ok();
+    let key_store = crate::keys::device_key_store().ok();
     let trust_store = TrustStore::load_merged(repo.as_ref(), key_store.as_ref())?;
 
     let mut items: BTreeMap<KeyId, ListedKey> = BTreeMap::new();
@@ -228,11 +228,11 @@ fn list(args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
             "key list",
             Json::Object(vec![("keys", Json::Array(keys_json))]),
         );
-        return print(&body);
+        return print(&body, ctx);
     }
 
     if items.is_empty() {
-        return print("no keys found\n");
+        return print("no keys found\n", ctx);
     }
 
     let mut out = String::new();
@@ -261,7 +261,7 @@ fn list(args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         out.push('\n');
     }
-    print(&out)
+    print(&out, ctx)
 }
 
 fn list_repo_signer_ids(repo: &Repo) -> Result<Vec<KeyId>, CliError> {
@@ -302,18 +302,21 @@ fn label(args: &KeyLabelArgs, ctx: &RunContext) -> Result<(), CliError> {
         store.save(&path, false)?;
         "local"
     } else {
-        let key_store = KeyStore::device_default()?;
+        let key_store = crate::keys::device_key_store()?;
         let path = global_store_path(&key_store);
         let mut store = ScopeStore::load(&path)?;
         store.set_label(id, args.label.clone())?;
         store.save(&path, true)?;
         "global"
     };
-    print(&format!(
-        "labeled {} as {} ({scope_name})\n",
-        hex::encode(id.as_bytes()),
-        escape(args.label.as_bytes())
-    ))
+    print(
+        &format!(
+            "labeled {} as {} ({scope_name})\n",
+            hex::encode(id.as_bytes()),
+            escape(args.label.as_bytes())
+        ),
+        ctx,
+    )
 }
 
 fn trust(args: &KeyTrustArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -354,7 +357,7 @@ fn trust(args: &KeyTrustArgs, ctx: &RunContext) -> Result<(), CliError> {
             store.save(&path, false)?;
             "local"
         } else {
-            let key_store = KeyStore::device_default()?;
+            let key_store = crate::keys::device_key_store()?;
             let path = global_store_path(&key_store);
             let mut store = ScopeStore::load(&path)?;
             store.set_trusted(id, args.label.clone())?;
@@ -362,7 +365,7 @@ fn trust(args: &KeyTrustArgs, ctx: &RunContext) -> Result<(), CliError> {
             "global"
         }
     } else {
-        let key_store = KeyStore::device_default()?;
+        let key_store = crate::keys::device_key_store()?;
         let path = global_store_path(&key_store);
         let mut store = ScopeStore::load(&path)?;
         store.set_trusted(id, args.label.clone())?;
@@ -378,7 +381,7 @@ fn trust(args: &KeyTrustArgs, ctx: &RunContext) -> Result<(), CliError> {
         ),
         None => format!("trusted {id_hex} ({scope_name})\n"),
     };
-    print(&msg)
+    print(&msg, ctx)
 }
 
 fn resolve_trust_target(
@@ -422,7 +425,7 @@ fn untrust(args: &KeyUntrustArgs, ctx: &RunContext) -> Result<(), CliError> {
         store.save(&path, false)?;
         "local"
     } else {
-        let key_store = KeyStore::device_default()?;
+        let key_store = crate::keys::device_key_store()?;
         let path = global_store_path(&key_store);
         let mut store = ScopeStore::load(&path)?;
         let changed = store.clear_trust(id, false);
@@ -431,14 +434,14 @@ fn untrust(args: &KeyUntrustArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         "global"
     };
-    print(&format!(
-        "untrusted {} ({scope_name})\n",
-        hex::encode(id.as_bytes())
-    ))
+    print(
+        &format!("untrusted {} ({scope_name})\n", hex::encode(id.as_bytes())),
+        ctx,
+    )
 }
 
-fn write_stdout_bytes(bytes: &[u8]) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
+fn write_stdout_bytes(ctx: &RunContext, bytes: &[u8]) -> Result<(), CliError> {
+    let mut out = ctx.stdout_writer();
     match out.write_all(bytes).and_then(|()| out.flush()) {
         Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(CliError::Io {
             path: PathBuf::from("standard output"),

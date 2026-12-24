@@ -313,7 +313,7 @@ pub fn protect(args: &ProofProtectArgs, ctx: &RunContext) -> Result<(), CliError
         path: output_path,
         source,
     })?;
-    println!("protected proof written");
+    ctx.write_stdout("protected proof written\n")?;
     Ok(())
 }
 

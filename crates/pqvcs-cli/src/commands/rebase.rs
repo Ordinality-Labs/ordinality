@@ -10,7 +10,6 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
 use super::dry_run::{render_wc_diff, run_dry_run};
 use super::integrate::{
@@ -82,11 +81,12 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     let Some(plan) = (|| -> Result<Option<RebasePlan>, CliError> {
@@ -95,7 +95,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
     else {
-        return write_stdout("nothing to rebase\n")
+        return write_stdout(ctx, "nothing to rebase\n")
             .map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     };
 
@@ -149,7 +149,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         ));
     }
 
-    write_stdout(&out)
+    write_stdout(ctx, &out)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -164,7 +164,7 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord rebase", |state| {
         let view = state.effective_view()?;
         let Some(plan) = compute_rebase(state.repo, state.overlay, state.idx, &view, args)? else {
-            return write_stdout("nothing to rebase\n");
+            return write_stdout(ctx, "nothing to rebase\n");
         };
 
         let mut out = format!(
@@ -182,7 +182,7 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
             &plan.old_wc_tree,
             &plan.new_wc_tree,
         )?);
-        write_stdout(&out)
+        write_stdout(ctx, &out)
     })
 }
 

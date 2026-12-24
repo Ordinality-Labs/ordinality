@@ -614,7 +614,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 version,
                 args.json,
             );
-            print!("{output}");
+            ctx.write_stdout(&output)?;
             Ok(())
         }
         ProofVerdict::Refused(refusal) => Err(proof_output::verify_error(

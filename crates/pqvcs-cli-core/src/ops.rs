@@ -707,11 +707,11 @@ pub fn record_batch(
 pub fn open_index_read_only(repo: &Repo) -> Result<OpIndex, CliError> {
     let (idx, report) = OpIndex::open_read_only(repo)?;
     if report.unrecovered_tail_bytes > 0 {
-        eprintln!(
+        crate::stderr::write_line(&format!(
             "ord: warning: the operation log ends in {} bytes of an unfinished operation, not shown; \
              the next command that writes moves them to a sidecar",
             report.unrecovered_tail_bytes
-        );
+        ));
     }
     Ok(idx)
 }
@@ -722,10 +722,10 @@ pub fn open_index_read_only(repo: &Repo) -> Result<OpIndex, CliError> {
 pub fn open_index_write(repo: &Repo) -> Result<OpIndex, CliError> {
     let (idx, report) = OpIndex::open(repo)?;
     if report.discarded_tail_bytes > 0 {
-        eprintln!(
+        crate::stderr::write_line(&format!(
             "ord: warning: discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
             report.discarded_tail_bytes
-        );
+        ));
     }
     Ok(idx)
 }

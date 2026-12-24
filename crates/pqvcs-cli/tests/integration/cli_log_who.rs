@@ -192,7 +192,7 @@ fn history() -> History {
 #[test]
 fn log_lists_revisions_with_each_signer_kind() {
     let h = history();
-    let out = ok(h.ord.run(["log"]));
+    let out = ok(h.ord.run_in_process(["log"]));
     let rows = lines(&out);
     let [x, a1, o1, d1, r0] = &h.changes[..] else {
         unreachable!()
@@ -237,7 +237,7 @@ fn log_lists_revisions_with_each_signer_kind() {
     assert_eq!(rows, expected);
 
     // `--no-graph` prints flat lines without graph characters.
-    let flat_rows = lines(&ok(h.ord.run(["log", "--no-graph"])));
+    let flat_rows = lines(&ok(h.ord.run_in_process(["log", "--no-graph"])));
     let expected_flat = [
         row(
             "@",
@@ -276,20 +276,20 @@ fn log_lists_revisions_with_each_signer_kind() {
 #[test]
 fn log_count_limits_the_revisions() {
     let h = history();
-    let all = lines(&ok(h.ord.run(["log"])));
+    let all = lines(&ok(h.ord.run_in_process(["log"])));
     assert_eq!(all.len(), 5);
     for n in 0..=7usize {
-        let shown = lines(&ok(h.ord.run(["log", "-n", &n.to_string()])));
+        let shown = lines(&ok(h.ord.run_in_process(["log", "-n", &n.to_string()])));
         assert_eq!(shown, all[..n.min(5)], "-n {n}");
     }
-    let out = h.ord.run(["log", "-n", "many"]);
+    let out = h.ord.run_in_process(["log", "-n", "many"]);
     assert_eq!(out.status.code(), Some(2));
 }
 
 #[test]
 fn log_ops_lists_operations_newest_first() {
     let h = history();
-    let out = ok(h.ord.run(["log", "--ops"]));
+    let out = ok(h.ord.run_in_process(["log", "--ops"]));
     let rows = lines(&out);
     assert_eq!(rows.len(), 9);
     let you = format!("you {}", h.you_key);
@@ -320,7 +320,7 @@ fn log_ops_lists_operations_newest_first() {
         assert_eq!(f[2], type_name, "{row}");
         assert_eq!(f[3], signer.as_str(), "{row}");
     }
-    let one = lines(&ok(h.ord.run(["log", "--ops", "-n", "2"])));
+    let one = lines(&ok(h.ord.run_in_process(["log", "--ops", "-n", "2"])));
     assert_eq!(one, rows[..2]);
 }
 
@@ -351,7 +351,7 @@ fn log_ops_marks_undone_operations() {
     let undo = b.record_view(By::You, op_type::UNDO, &view, &[], Some(&s2));
     let ord = b.finish();
 
-    let rows = lines(&ok(ord.run(["log", "--ops"])));
+    let rows = lines(&ok(ord.run_in_process(["log", "--ops"])));
     let shown: Vec<(String, String, bool)> = rows
         .iter()
         .map(|r| {
@@ -377,7 +377,7 @@ fn log_ops_marks_undone_operations() {
 fn every_listing_is_safe_utf8() {
     let h = history();
     for args in [&["log"][..], &["log", "--ops"]] {
-        let out = ok(h.ord.run(args));
+        let out = ok(h.ord.run_in_process(args));
         let rendered = String::from_utf8(out.stdout).expect("valid UTF-8");
         assert!(
             rendered.chars().all(|ch| {
@@ -397,7 +397,7 @@ fn every_listing_is_safe_utf8() {
         );
     }
     // The hostile description and workload are shown as `escape` shows them.
-    let shown = text(&ok(h.ord.run(["log"])));
+    let shown = text(&ok(h.ord.run_in_process(["log"])));
     assert!(shown.contains(HOSTILE_SHOWN));
     assert!(shown.contains(WORKLOAD_SHOWN));
 }
@@ -414,7 +414,7 @@ fn log_and_who_read_without_writing() {
         &["who"],
         &["who", "new.txt"],
     ] {
-        ok(h.ord.run(args));
+        ok(h.ord.run_in_process(args));
     }
     assert_eq!(listing(&h.ord.work().join(".ord")), before);
 }
@@ -425,7 +425,7 @@ fn log_runs_from_a_subdirectory() {
     let sub = h.ord.work().join("a").join("b");
     std::fs::create_dir_all(&sub).unwrap();
     let from_sub = ok(h.ord.command_in(&sub, ["log"]).output().unwrap());
-    assert_eq!(text(&from_sub), text(&ok(h.ord.run(["log"]))));
+    assert_eq!(text(&from_sub), text(&ok(h.ord.run_in_process(["log"]))));
 }
 
 #[test]
@@ -433,7 +433,7 @@ fn an_empty_operation_log_lists_nothing() {
     let b = Built::new("empty-log", Profile::Default, true);
     let ord = b.finish();
     for args in [&["log"][..], &["log", "--ops"]] {
-        let out = ok(ord.run(args));
+        let out = ok(ord.run_in_process(args));
         assert!(out.stdout.is_empty(), "ord {args:?}");
     }
 }
@@ -446,7 +446,7 @@ fn readers_share_the_lock_and_a_writer_excludes_them() {
         // Another reader holds the shared lock: log, log --ops and who go on.
         let _reader = Repo::open(&work, LockMode::Read).unwrap();
         for args in [&["log"][..], &["log", "--ops"], &["who"]] {
-            ok(h.ord.run(args));
+            ok(h.ord.run_in_process(args));
         }
     }
     let _writer = Repo::open(&work, LockMode::Write).unwrap();
@@ -468,7 +468,7 @@ fn who_shows_the_device_key() {
     let b = Built::new("who-key", Profile::Default, true);
     let key_id = hex::encode(b.you.key().key_id().as_bytes());
     let ord = b.finish();
-    let out = ok(ord.run(["who"]));
+    let out = ok(ord.run_in_process(["who"]));
     let alg = String::from_utf8_lossy(default_composite_algorithm().id()).into_owned();
     assert_eq!(
         lines(&out),
@@ -516,12 +516,12 @@ fn who_never_creates_a_device_key() {
     ] {
         let b = Built::new("who-nokey", profile, false);
         let ord = b.finish();
-        let out = ok(ord.run(["who"]));
+        let out = ok(ord.run_in_process(["who"]));
         let rows = lines(&out);
         assert!(rows[0].starts_with("Key_ID:    none yet"), "{rows:?}");
         assert_eq!(rows[1], name);
         assert_eq!(rows[2], format!("Algorithm: {alg}"));
-        ok(ord.run(["log"]));
+        ok(ord.run_in_process(["log"]));
         assert_eq!(std::fs::read_dir(ord.key_dir()).unwrap().count(), 0);
     }
 }
@@ -534,7 +534,7 @@ fn log_shows_every_signer_as_another_device_without_a_device_key() {
     b.record(By::You, op_type::INIT, &r0, std::slice::from_ref(&r0), None);
     let key = key12(&b.you);
     let ord = b.finish();
-    let rows = lines(&ok(ord.run(["log"])));
+    let rows = lines(&ok(ord.run_in_process(["log"])));
     assert!(rows[0].contains(&format!("other device {key}")), "{rows:?}");
     assert_eq!(std::fs::read_dir(ord.key_dir()).unwrap().count(), 0);
 }
@@ -635,7 +635,7 @@ fn who_path_lists_the_revisions_that_changed_it() {
     let other = format!("other device {}", f.other_key);
     let agent = "agent c3c3c3c3 local:helper".to_owned();
 
-    let a = rows_without_ids(&f, &ok(f.ord.run(["who", "a.txt"])));
+    let a = rows_without_ids(&f, &ok(f.ord.run_in_process(["who", "a.txt"])));
     assert_eq!(
         a,
         [
@@ -644,7 +644,7 @@ fn who_path_lists_the_revisions_that_changed_it() {
         ]
     );
 
-    let b = rows_without_ids(&f, &ok(f.ord.run(["who", "dir/b.txt"])));
+    let b = rows_without_ids(&f, &ok(f.ord.run_in_process(["who", "dir/b.txt"])));
     assert_eq!(
         b,
         [
@@ -655,18 +655,18 @@ fn who_path_lists_the_revisions_that_changed_it() {
     );
 
     // A directory changes when anything below it does.
-    let dir = rows_without_ids(&f, &ok(f.ord.run(["who", "dir"])));
+    let dir = rows_without_ids(&f, &ok(f.ord.run_in_process(["who", "dir"])));
     assert_eq!(dir, b);
 
     // The root changes with every Revision.
-    let root = rows_without_ids(&f, &ok(f.ord.run(["who", "."])));
+    let root = rows_without_ids(&f, &ok(f.ord.run_in_process(["who", "."])));
     assert_eq!(root.len(), 6);
     assert!(root[0].starts_with("V5 "));
     assert!(root[5].starts_with("V0 added "));
 
     // A path that was never there, below a file, or below nothing.
     for path in ["nothing", "a.txt/below", "dir/nested/deeper"] {
-        let out = ok(f.ord.run(["who", path]));
+        let out = ok(f.ord.run_in_process(["who", path]));
         assert_eq!(text(&out), format!("no revision changed {path}\n"));
     }
 }
@@ -676,7 +676,7 @@ fn who_path_is_read_from_the_current_directory() {
     let f = files();
     let dir = f.ord.work().join("dir");
     std::fs::create_dir_all(&dir).unwrap();
-    let from_root = text(&ok(f.ord.run(["who", "dir/b.txt"])));
+    let from_root = text(&ok(f.ord.run_in_process(["who", "dir/b.txt"])));
     let from_dir = |arg: &str| text(&ok(f.ord.command_in(&dir, ["who", arg]).output().unwrap()));
     assert_eq!(from_dir("b.txt"), from_root);
     assert_eq!(from_dir("./b.txt"), from_root);
@@ -687,7 +687,7 @@ fn who_path_is_read_from_the_current_directory() {
             .command_in(&dir, ["who", "../a.txt"])
             .output()
             .unwrap())),
-        text(&ok(f.ord.run(["who", "a.txt"])))
+        text(&ok(f.ord.run_in_process(["who", "a.txt"])))
     );
     // `who` with no argument from a subdirectory is still the device key.
     ok(f.ord.command_in(&dir, ["who"]).output().unwrap());
@@ -698,7 +698,7 @@ fn who_path_shows_hostile_names_escaped() {
     let f = files();
     // A Tree entry whose name holds an escape sequence is found by that name.
     let evil = String::from_utf8_lossy(EVIL).into_owned();
-    let out = ok(f.ord.run(["who", &format!("dir/{evil}")]));
+    let out = ok(f.ord.run_in_process(["who", &format!("dir/{evil}")]));
     assert_eq!(lines(&out).len(), 3, "added, changed, deleted");
     // A name no Revision has is shown as `escape` shows it.
     for (name, shown) in [
@@ -706,7 +706,7 @@ fn who_path_shows_hostile_names_escaped() {
         ("caf\u{e9}", "caf\u{e9}"),
         ("spoof\u{202e}txt", "spoof\\xe2\\x80\\xaetxt"),
     ] {
-        let out = ok(f.ord.run(["who", name]));
+        let out = ok(f.ord.run_in_process(["who", name]));
         assert_eq!(text(&out), format!("no revision changed {shown}\n"));
     }
 }
@@ -714,7 +714,7 @@ fn who_path_shows_hostile_names_escaped() {
 fn who_rejects_paths_outside_the_repository() {
     let f = files();
     for path in ["..", "../x", "dir/../../x"] {
-        let out = f.ord.run(["who", path]);
+        let out = f.ord.run_in_process(["who", path]);
         assert_eq!(out.status.code(), Some(1), "{path}");
         assert!(out.stdout.is_empty());
         assert!(String::from_utf8_lossy(&out.stderr).contains("outside the repository"));
@@ -757,7 +757,7 @@ fn who_reports_a_damaged_tree_instead_of_a_deletion() {
     let ord = b.finish();
 
     for path in ["notes.txt", "other", "."] {
-        let out = ord.run(["who", path]);
+        let out = ord.run_in_process(["who", path]);
         if path == "." {
             // The root is compared by Object_ID and never decoded.
             assert_eq!(out.status.code(), Some(0), "who {path}");
@@ -768,7 +768,7 @@ fn who_reports_a_damaged_tree_instead_of_a_deletion() {
         assert!(!out.stderr.is_empty());
     }
     // `log` reads no Trees.
-    ok(ord.run(["log"]));
+    ok(ord.run_in_process(["log"]));
 }
 
 #[test]
@@ -793,7 +793,7 @@ fn who_treats_a_directory_entry_that_is_not_a_tree_as_absent() {
         None,
     );
     let ord = b.finish();
-    let rows = lines(&ok(ord.run(["who", "dir/b.txt"])));
+    let rows = lines(&ok(ord.run_in_process(["who", "dir/b.txt"])));
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(rows[0].starts_with("deleted "));
     assert!(rows[1].starts_with("added "));
@@ -806,7 +806,7 @@ fn a_missing_operation_log_is_an_error_not_an_empty_listing() {
     let oplog = ord.work().join(".ord").join("oplog");
     std::fs::remove_file(&oplog).unwrap();
     for args in [&["log"][..], &["log", "--ops"], &["who", "a"]] {
-        let out = ord.run(args);
+        let out = ord.run_in_process(args);
         assert_eq!(out.status.code(), Some(1), "ord {args:?}");
         assert!(out.stdout.is_empty());
         assert!(!out.stderr.is_empty());
@@ -877,7 +877,7 @@ const READERS: [&[&str]; 4] = [&["log"], &["log", "--ops"], &["who"], &["who", "
 fn reader_outputs(ord: &OrdHarness) -> Vec<String> {
     READERS
         .iter()
-        .map(|args| text(&ok(ord.run(*args))))
+        .map(|args| text(&ok(ord.run_in_process(*args))))
         .collect()
 }
 
@@ -891,7 +891,7 @@ fn log_and_who_work_on_a_read_only_repository() {
     {
         let _read_only = ReadOnlyTree::new(&sor_dir);
         for (args, want) in READERS.iter().zip(&expected) {
-            let out = ok(h.ord.run(*args));
+            let out = ok(h.ord.run_in_process(*args));
             assert_eq!(&text(&out), want, "ord {args:?}");
             assert!(out.stderr.is_empty(), "ord {args:?}");
         }
@@ -914,7 +914,7 @@ fn a_torn_tail_is_not_shown_and_is_left_for_the_next_writer() {
     let before = listing(&sor_dir);
     let check = || {
         for (args, want) in READERS.iter().zip(&expected) {
-            let out = ok(h.ord.run(*args));
+            let out = ok(h.ord.run_in_process(*args));
             assert_eq!(&text(&out), want, "ord {args:?}");
             let stderr = String::from_utf8_lossy(&out.stderr);
             let warned = stderr.contains("warning: the operation log ends in 40 bytes");
@@ -936,7 +936,7 @@ fn a_torn_tail_is_not_shown_and_is_left_for_the_next_writer() {
         assert_eq!(report.discarded_tail_bytes, 40);
         assert!(report.sidecar.is_some());
     }
-    let out = ok(h.ord.run(["log", "--ops"]));
+    let out = ok(h.ord.run_in_process(["log", "--ops"]));
     assert_eq!(text(&out), expected[1]);
     assert!(out.stderr.is_empty());
 }
@@ -950,7 +950,7 @@ fn a_tail_longer_than_one_frame_fails_and_changes_nothing() {
     std::fs::write(&oplog, &bytes).unwrap();
     let before = listing(&h.ord.work().join(".ord"));
     for args in [&["log"][..], &["log", "--ops"], &["who", "a"]] {
-        let out = h.ord.run(args);
+        let out = h.ord.run_in_process(args);
         assert_eq!(out.status.code(), Some(1), "ord {args:?}");
         assert!(out.stdout.is_empty(), "ord {args:?}");
         assert!(!out.stderr.is_empty(), "ord {args:?}");
@@ -1019,7 +1019,7 @@ fn log_revision_starts_at_branch_or_offset_and_marks_only_working_copy() {
     b.record_view(By::You, op_type::SAVE, &v, &[t2.clone(), wc.clone()], None);
     let ord = b.finish();
 
-    let topic_rows = lines(&ok(ord.run(["log", "-r", "topic"])));
+    let topic_rows = lines(&ok(ord.run_in_process(["log", "-r", "topic"])));
     assert_eq!(topic_rows.len(), 3);
     assert!(
         topic_rows[0].starts_with("o ")
@@ -1033,17 +1033,17 @@ fn log_revision_starts_at_branch_or_offset_and_marks_only_working_copy() {
     );
     assert!(topic_rows[2].starts_with("o ") && topic_rows[2].ends_with("  r0"));
 
-    let limited = lines(&ok(ord.run(["log", "-r", "topic", "-n", "2"])));
+    let limited = lines(&ok(ord.run_in_process(["log", "-r", "topic", "-n", "2"])));
     assert_eq!(limited, topic_rows[..2]);
 
-    let offset = lines(&ok(ord.run(["log", "-r", "topic~1"])));
+    let offset = lines(&ok(ord.run_in_process(["log", "-r", "topic~1"])));
     assert_eq!(offset, topic_rows[1..]);
 
-    let parked = lines(&ok(ord.run(["log", "-r", "parked:HEAD:1"])));
+    let parked = lines(&ok(ord.run_in_process(["log", "-r", "parked:HEAD:1"])));
     assert_eq!(parked, topic_rows[1..]);
 
     // `@` appears only on view.working_copy.
-    let at_rows = lines(&ok(ord.run(["log", "-r", "@"])));
+    let at_rows = lines(&ok(ord.run_in_process(["log", "-r", "@"])));
     assert_eq!(at_rows.len(), 3);
     assert!(at_rows[0].starts_with("@ ") && at_rows[0].ends_with("  wc"));
     assert!(
@@ -1054,14 +1054,19 @@ fn log_revision_starts_at_branch_or_offset_and_marks_only_working_copy() {
     assert!(at_rows[2].starts_with("o ") && at_rows[2].ends_with("  r0"));
 
     // `--no-graph` omits graph glyphs and branch badges.
-    let flat_topic = lines(&ok(ord.run(["log", "--no-graph", "-r", "topic"])));
+    let flat_topic = lines(&ok(ord.run_in_process([
+        "log",
+        "--no-graph",
+        "-r",
+        "topic",
+    ])));
     assert_eq!(flat_topic.len(), 3);
     assert!(flat_topic[0].starts_with("  ") && flat_topic[0].ends_with("  t2"));
     assert!(flat_topic[1].starts_with("  ") && flat_topic[1].ends_with("  t1"));
     assert!(flat_topic[2].starts_with("  ") && flat_topic[2].ends_with("  r0"));
 
     // Invalid revision fails with exit status 1.
-    let bad = ord.run(["log", "-r", "topic~5"]);
+    let bad = ord.run_in_process(["log", "-r", "topic~5"]);
     assert_eq!(bad.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&bad.stderr).contains("topic~5"));
 }
@@ -1072,7 +1077,7 @@ fn log_path_filters_and_who_revision_and_count() {
     let before = listing(&f.ord.work().join(".ord"));
 
     // `ord log a.txt` lists only V4 and V1 (neither is V5 = @, so neither has '@').
-    let a_rows = lines(&ok(f.ord.run(["log", "a.txt"])));
+    let a_rows = lines(&ok(f.ord.run_in_process(["log", "a.txt"])));
     assert_eq!(a_rows.len(), 2, "{a_rows:?}");
     assert!(a_rows[0].starts_with("o "), "{a_rows:?}");
     assert!(!a_rows[0].starts_with("@ "), "{a_rows:?}");
@@ -1080,14 +1085,14 @@ fn log_path_filters_and_who_revision_and_count() {
     assert!(a_rows[1].contains(&hex12(&f.revisions[1])));
 
     // `ord log dir` lists V5 (@), V3 (agent: a), V2 (o).
-    let dir_rows = lines(&ok(f.ord.run(["log", "dir"])));
+    let dir_rows = lines(&ok(f.ord.run_in_process(["log", "dir"])));
     assert_eq!(dir_rows.len(), 3, "{dir_rows:?}");
     assert!(dir_rows[0].starts_with("@ ") && dir_rows[0].contains(&hex12(&f.revisions[5])));
     assert!(dir_rows[1].starts_with("a ") && dir_rows[1].contains(&hex12(&f.revisions[3])));
     assert!(dir_rows[2].starts_with("o ") && dir_rows[2].contains(&hex12(&f.revisions[2])));
 
     // Multiple paths match the union: V5, V4, V3, V2, V1.
-    let both = lines(&ok(f.ord.run(["log", "a.txt", "dir/b.txt"])));
+    let both = lines(&ok(f.ord.run_in_process(["log", "a.txt", "dir/b.txt"])));
     assert_eq!(both.len(), 5, "{both:?}");
     assert!(both[0].starts_with("@ ") && both[0].contains(&hex12(&f.revisions[5])));
     assert!(both[1].contains(&hex12(&f.revisions[4])));
@@ -1096,31 +1101,43 @@ fn log_path_filters_and_who_revision_and_count() {
     assert!(both[4].contains(&hex12(&f.revisions[1])));
 
     // `-r @~2` starts at V3 (agent: a), so `dir/b.txt` matches V3 and V2 only; `-n 1` caps to V3.
-    let from_v3 = lines(&ok(f.ord.run(["log", "-r", "@~2", "dir/b.txt"])));
+    let from_v3 = lines(&ok(f.ord.run_in_process(["log", "-r", "@~2", "dir/b.txt"])));
     assert_eq!(from_v3.len(), 2, "{from_v3:?}");
     assert!(from_v3[0].starts_with("a ") && from_v3[0].contains(&hex12(&f.revisions[3])));
     assert!(from_v3[1].starts_with("o ") && from_v3[1].contains(&hex12(&f.revisions[2])));
 
-    let from_v3_one = lines(&ok(f.ord.run(["log", "-r", "@~2", "-n", "1", "dir/b.txt"])));
+    let from_v3_one = lines(&ok(f.ord.run_in_process([
+        "log",
+        "-r",
+        "@~2",
+        "-n",
+        "1",
+        "dir/b.txt",
+    ])));
     assert_eq!(from_v3_one, from_v3[..1]);
 
     // Unmatched path produces empty output and exit 0.
-    let none = ok(f.ord.run(["log", "missing.txt"]));
+    let none = ok(f.ord.run_in_process(["log", "missing.txt"]));
     assert!(none.stdout.is_empty());
 
     // `ord who -r @~2 -n 1 dir/b.txt` starts at V3 and stops after 1 match.
-    let who_v3 = rows_without_ids(&f, &ok(f.ord.run(["who", "-r", "@~2", "dir/b.txt"])));
+    let who_v3 = rows_without_ids(
+        &f,
+        &ok(f.ord.run_in_process(["who", "-r", "@~2", "dir/b.txt"])),
+    );
     assert_eq!(who_v3.len(), 2);
     assert!(who_v3[0].starts_with("V3 changed "));
     assert!(who_v3[1].starts_with("V2 added "));
 
     let who_v3_one = rows_without_ids(
         &f,
-        &ok(f.ord.run(["who", "-r", "@~2", "-n", "1", "dir/b.txt"])),
+        &ok(f
+            .ord
+            .run_in_process(["who", "-r", "@~2", "-n", "1", "dir/b.txt"])),
     );
     assert_eq!(who_v3_one, who_v3[..1]);
 
-    let who_zero = ok(f.ord.run(["who", "-n", "0", "dir/b.txt"]));
+    let who_zero = ok(f.ord.run_in_process(["who", "-n", "0", "dir/b.txt"]));
     assert!(who_zero.stdout.is_empty());
 
     // Neither `ord log` nor `ord who` wrote anything to `.ord`.
@@ -1145,7 +1162,7 @@ fn log_and_who_reject_conflicting_or_missing_arguments() {
         &["who", "-n", "5"],
         &["who", "-r", "@", "-n", "5"],
     ] {
-        let out = f.ord.run(args);
+        let out = f.ord.run_in_process(args);
         assert_eq!(out.status.code(), Some(2), "ord {args:?}");
         assert!(!out.stderr.is_empty(), "ord {args:?}");
     }
@@ -1239,7 +1256,7 @@ fn log_dag_graph_all_ranges_filters_and_invalid_revsets() {
 
     // 1. Default `ord log` walks all parents of `@` (including non-first merge parent `f1`)
     //    and renders an ASCII DAG graph with `@`, `|\`, `|/`, and `[main]`.
-    let default_text = text(&ok(ord.run(["log"])));
+    let default_text = text(&ok(ord.run_in_process(["log"])));
     assert!(default_text.contains("@ "), "{default_text}");
     assert!(default_text.contains("|\\"), "{default_text}");
     assert!(default_text.contains("|/"), "{default_text}");
@@ -1251,21 +1268,26 @@ fn log_dag_graph_all_ranges_filters_and_invalid_revsets() {
     assert!(!default_text.contains("  side work"), "{default_text}");
 
     // 2. `ord log --all` and `ord log -r "all()"` produce identical output including escaped branch labels.
-    let all_flag = text(&ok(ord.run(["log", "--all"])));
-    let all_revset = text(&ok(ord.run(["log", "-r", "all()"])));
+    let all_flag = text(&ok(ord.run_in_process(["log", "--all"])));
+    let all_revset = text(&ok(ord.run_in_process(["log", "-r", "all()"])));
     assert_eq!(all_flag, all_revset);
     assert!(all_flag.contains("  side work"), "{all_flag}");
     assert!(all_flag.contains(" [side\\x1b[31m]"), "{all_flag}");
     assert!(!all_flag.contains('\x1b'), "{all_flag}");
 
     // 3. `ord log -r main..@` lists revisions reachable from `@` and not `main` (merge and non-first parent f1).
-    let range_rows = lines(&ok(ord.run(["log", "--no-graph", "-r", "main..@"])));
+    let range_rows = lines(&ok(ord.run_in_process([
+        "log",
+        "--no-graph",
+        "-r",
+        "main..@",
+    ])));
     assert_eq!(range_rows.len(), 2, "{range_rows:?}");
     assert!(range_rows[0].starts_with("@ ") && range_rows[0].ends_with("  merge fix"));
     assert!(range_rows[1].starts_with("  ") && range_rows[1].ends_with("  fix feature"));
 
     // 4. `--grep`, `--author`, and revset equivalents compose with `-r`, `-n`, and `[PATH]...`.
-    let grep_and_author = lines(&ok(ord.run([
+    let grep_and_author = lines(&ok(ord.run_in_process([
         "log",
         "--no-graph",
         "-r",
@@ -1275,7 +1297,7 @@ fn log_dag_graph_all_ranges_filters_and_invalid_revsets() {
         "--author",
         "agent",
     ])));
-    let revset_equiv = lines(&ok(ord.run([
+    let revset_equiv = lines(&ok(ord.run_in_process([
         "log",
         "--no-graph",
         "-r",
@@ -1286,7 +1308,7 @@ fn log_dag_graph_all_ranges_filters_and_invalid_revsets() {
     assert!(grep_and_author[0].ends_with("  fix feature"));
 
     // `--author` matches `other device` and `-n` caps results.
-    let other_rows = lines(&ok(ord.run([
+    let other_rows = lines(&ok(ord.run_in_process([
         "log",
         "--all",
         "--no-graph",
@@ -1297,7 +1319,7 @@ fn log_dag_graph_all_ranges_filters_and_invalid_revsets() {
     assert!(other_rows[0].ends_with("  side work"));
 
     // Path filtering composes with `--grep` and `-n`.
-    let path_and_grep = lines(&ok(ord.run([
+    let path_and_grep = lines(&ok(ord.run_in_process([
         "log",
         "--no-graph",
         "--grep",
@@ -1307,7 +1329,7 @@ fn log_dag_graph_all_ranges_filters_and_invalid_revsets() {
     assert_eq!(path_and_grep.len(), 1, "{path_and_grep:?}");
     assert!(path_and_grep[0].ends_with("  fix feature"));
 
-    let capped = lines(&ok(ord.run([
+    let capped = lines(&ok(ord.run_in_process([
         "log",
         "--no-graph",
         "-r",
@@ -1319,7 +1341,7 @@ fn log_dag_graph_all_ranges_filters_and_invalid_revsets() {
     assert!(capped[0].ends_with("  merge fix"));
 
     // 5. Invalid revset syntax returns exit status 1 with a clear error message.
-    let invalid = ord.run(["log", "-r", "main..@ & ("]);
+    let invalid = ord.run_in_process(["log", "-r", "main..@ & ("]);
     assert_eq!(invalid.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&invalid.stderr).contains("invalid revset"),
@@ -1413,7 +1435,7 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     let before = listing(&ord.work().join(".ord"));
 
     // 1. Default non-TTY and NO_COLOR=1 produce deterministic plain ASCII with zero ANSI bytes.
-    let plain = text(&ok(ord.run(["log", "--all"])));
+    let plain = text(&ok(ord.run_in_process(["log", "--all"])));
     assert!(!plain.contains('\x1b'), "{plain}");
     assert!(
         plain.contains("@ ") && plain.contains("[conflict] [main]"),
@@ -1440,7 +1462,7 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     assert!(!no_color.contains('\x1b'), "{no_color}");
 
     // 2. Explicit Unicode + no color renders Unicode box-drawing connectors and glyphs with zero ANSI.
-    let unicode = text(&ok(ord.run([
+    let unicode = text(&ok(ord.run_in_process([
         "log",
         "--all",
         "--graph-style=unicode",
@@ -1454,7 +1476,7 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     assert!(unicode.contains("○ "), "{unicode}");
 
     // 3. Explicit `--color=always` emits ANSI escape sequences.
-    let colored = text(&ok(ord.run([
+    let colored = text(&ok(ord.run_in_process([
         "log",
         "--all",
         "--graph-style=unicode",
@@ -1464,7 +1486,7 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     assert!(colored.contains("\x1b[0m"), "{colored}");
 
     // 4. `--format=dot` emits a valid DOT digraph with child->parent edges and escaped labels.
-    let dot = text(&ok(ord.run(["log", "--all", "--format=dot"])));
+    let dot = text(&ok(ord.run_in_process(["log", "--all", "--format=dot"])));
     assert!(
         dot.starts_with("digraph ord_log {\n  rankdir=TB;\n"),
         "{dot}"
@@ -1494,7 +1516,11 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     assert!(!dot.contains('\x1b'), "{dot}");
 
     // 5. `--format=mermaid` emits a valid Mermaid flowchart with child->parent edges and escaped labels.
-    let mermaid = text(&ok(ord.run(["log", "--all", "--format=mermaid"])));
+    let mermaid = text(&ok(ord.run_in_process([
+        "log",
+        "--all",
+        "--format=mermaid",
+    ])));
     assert!(mermaid.starts_with("flowchart TD\n"), "{mermaid}");
     assert!(
         mermaid.contains(&format!("r_{} --> r_{}", hex12(&wc), hex12(&c1))),
@@ -1595,7 +1621,7 @@ fn log_ops_enriches_save_merge_and_rebase_operations() {
     );
 
     let ord = b.finish();
-    let out = text(&ok(ord.run(["log", "--ops"])));
+    let out = text(&ok(ord.run_in_process(["log", "--ops"])));
     assert!(!out.contains('\x1b'), "{out}");
 
     let save_row = out
@@ -1733,20 +1759,24 @@ fn log_stat_name_status_reverse_and_new_revsets_work_in_graph_and_no_graph() {
     let before = listing(&ord.work().join(".ord"));
 
     // 1. `--name-status` in `--no-graph` mode covers root (A), linear (M, D), and merge (A b.txt).
-    let ns_no_graph = text(&ok(ord.run(["log", "--no-graph", "--name-status"])));
+    let ns_no_graph = text(&ok(ord.run_in_process([
+        "log",
+        "--no-graph",
+        "--name-status",
+    ])));
     assert!(ns_no_graph.contains("  D a.txt\n"), "{ns_no_graph}");
     assert!(ns_no_graph.contains("  A b.txt\n"), "{ns_no_graph}");
     assert!(ns_no_graph.contains("  M a.txt\n"), "{ns_no_graph}");
     assert!(ns_no_graph.contains("  A a.txt\n"), "{ns_no_graph}");
 
     // 2. `--stat` in graph mode renders file statistics and summary line.
-    let stat_graph = text(&ok(ord.run(["log", "--stat"])));
+    let stat_graph = text(&ok(ord.run_in_process(["log", "--stat"])));
     assert!(stat_graph.contains("1 file changed"), "{stat_graph}");
     assert!(stat_graph.contains("a.txt"), "{stat_graph}");
     assert!(stat_graph.contains("b.txt"), "{stat_graph}");
 
     // 3. `--reverse` prints oldest-first in both `--no-graph` and graph modes.
-    let rev_no_graph = lines(&ok(ord.run([
+    let rev_no_graph = lines(&ok(ord.run_in_process([
         "log",
         "--no-graph",
         "--reverse",
@@ -1767,27 +1797,46 @@ fn log_stat_name_status_reverse_and_new_revsets_work_in_graph_and_no_graph() {
         "expected @ delete a last in --reverse, got: {rev_no_graph:?}"
     );
 
-    let rev_graph = text(&ok(ord.run(["log", "--reverse", "--name-status"])));
+    let rev_graph = text(&ok(ord.run_in_process([
+        "log",
+        "--reverse",
+        "--name-status",
+    ])));
     let root_pos = rev_graph.find("root rev").unwrap();
     let merge_pos = rev_graph.find("merge feat").unwrap();
     let del_pos = rev_graph.find("delete a").unwrap();
     assert!(root_pos < merge_pos && merge_pos < del_pos, "{rev_graph}");
 
     // 4. New revset predicates work in `ord log -r`: `@-^2`, `merges()`, `agent(run1)`, `mine()`.
-    let second_parent = lines(&ok(ord.run(["log", "--no-graph", "-r", "@-^2"])));
+    let second_parent = lines(&ok(ord.run_in_process(["log", "--no-graph", "-r", "@-^2"])));
     assert_eq!(second_parent.len(), 2, "{second_parent:?}");
     assert!(second_parent[0].ends_with("  agent feat"));
     assert!(second_parent[1].ends_with("  root rev"));
 
-    let merges_only = lines(&ok(ord.run(["log", "--no-graph", "-r", "merges()"])));
+    let merges_only = lines(&ok(ord.run_in_process([
+        "log",
+        "--no-graph",
+        "-r",
+        "merges()",
+    ])));
     assert_eq!(merges_only.len(), 1, "{merges_only:?}");
     assert!(merges_only[0].ends_with("  merge feat"));
 
-    let agent_only = lines(&ok(ord.run(["log", "--no-graph", "-r", "agent(run1)"])));
+    let agent_only = lines(&ok(ord.run_in_process([
+        "log",
+        "--no-graph",
+        "-r",
+        "agent(run1)",
+    ])));
     assert_eq!(agent_only.len(), 1, "{agent_only:?}");
     assert!(agent_only[0].ends_with("  agent feat"));
 
-    let mine_only = lines(&ok(ord.run(["log", "--no-graph", "-r", "mine()"])));
+    let mine_only = lines(&ok(ord.run_in_process([
+        "log",
+        "--no-graph",
+        "-r",
+        "mine()",
+    ])));
     assert_eq!(mine_only.len(), 4, "{mine_only:?}");
     assert!(!mine_only.iter().any(|l| l.contains("agent feat")));
 
@@ -1825,12 +1874,19 @@ fn log_ops_filters_by_type_author_time_reverse_and_rejects_revision_only_flags()
     let ord = b.finish();
 
     // Filter by `--op-type`.
-    let rebase_ops = lines(&ok(ord.run(["log", "--ops", "--op-type", "rebase"])));
+    let rebase_ops = lines(&ok(ord.run_in_process([
+        "log",
+        "--ops",
+        "--op-type",
+        "rebase",
+    ])));
     assert_eq!(rebase_ops.len(), 1, "{rebase_ops:?}");
     assert!(rebase_ops[0].contains("rebase"), "{rebase_ops:?}");
 
     // Filter by `--author`.
-    let agent_ops = lines(&ok(ord.run(["log", "--ops", "--author", "worker-1"])));
+    let agent_ops = lines(&ok(
+        ord.run_in_process(["log", "--ops", "--author", "worker-1"])
+    ));
     assert_eq!(agent_ops.len(), 1, "{agent_ops:?}");
     assert!(
         agent_ops[0].contains("agent 22222222 worker-1"),
@@ -1838,19 +1894,34 @@ fn log_ops_filters_by_type_author_time_reverse_and_rejects_revision_only_flags()
     );
 
     // `--reverse` reverses operation log order (oldest first).
-    let normal_ops = lines(&ok(ord.run(["log", "--ops"])));
-    let reversed_ops = lines(&ok(ord.run(["log", "--ops", "--reverse"])));
+    let normal_ops = lines(&ok(ord.run_in_process(["log", "--ops"])));
+    let reversed_ops = lines(&ok(ord.run_in_process(["log", "--ops", "--reverse"])));
     assert_eq!(normal_ops.len(), 3, "{normal_ops:?}");
     assert_eq!(reversed_ops.len(), 3, "{reversed_ops:?}");
     assert_eq!(normal_ops[0], reversed_ops[2]);
     assert_eq!(normal_ops[2], reversed_ops[0]);
 
     // `--since` and `--until` filter by operation client timestamp.
-    let all_since_past = lines(&ok(ord.run(["log", "--ops", "--since", "2000-01-01"])));
+    let all_since_past = lines(&ok(ord.run_in_process([
+        "log",
+        "--ops",
+        "--since",
+        "2000-01-01",
+    ])));
     assert_eq!(all_since_past.len(), 3, "{all_since_past:?}");
-    let none_until_past = lines(&ok(ord.run(["log", "--ops", "--until", "2000-01-01"])));
+    let none_until_past = lines(&ok(ord.run_in_process([
+        "log",
+        "--ops",
+        "--until",
+        "2000-01-01",
+    ])));
     assert!(none_until_past.is_empty(), "{none_until_past:?}");
-    let none_since_future = lines(&ok(ord.run(["log", "--ops", "--since", "2099-01-01"])));
+    let none_since_future = lines(&ok(ord.run_in_process([
+        "log",
+        "--ops",
+        "--since",
+        "2099-01-01",
+    ])));
     assert!(none_since_future.is_empty(), "{none_since_future:?}");
 
     // Revision-only flags are still rejected when `--ops` is set.
@@ -1863,7 +1934,7 @@ fn log_ops_filters_by_type_author_time_reverse_and_rejects_revision_only_flags()
         vec!["log", "--ops", "--grep", "init"],
         vec!["log", "--ops", "a.txt"],
     ] {
-        let out = ord.run(&bad_args);
+        let out = ord.run_in_process(&bad_args);
         assert!(
             !out.status.success(),
             "expected failure for {bad_args:?}, got success"
@@ -1916,59 +1987,77 @@ fn log_and_revsets_display_and_match_non_ascii_utf8() {
     let ord = b.finish();
 
     // `ord log` displays valid UTF-8 descriptions and agent workloads without `\xHH` escapes.
-    let log_out = text(&ok(ord.run(["log"])));
+    let log_out = text(&ok(ord.run_in_process(["log"])));
     assert!(log_out.contains("Add café résumé"), "{log_out}");
     assert!(log_out.contains("bot:café-日本語"), "{log_out}");
     assert!(log_out.contains("Update 日本語 notes"), "{log_out}");
     assert!(!log_out.contains("\\xc3\\xa9"), "{log_out}");
 
     // `ord file list` and `ord file search` preserve UTF-8 paths and lines.
-    let list_out = text(&ok(ord.run(["file", "list"])));
+    let list_out = text(&ok(ord.run_in_process(["file", "list"])));
     assert!(list_out.contains("café file.txt"), "{list_out}");
     assert!(!list_out.contains("\\xc3\\xa9"), "{list_out}");
 
-    let search_out = text(&ok(ord.run(["file", "search", "café"])));
+    let search_out = text(&ok(ord.run_in_process(["file", "search", "café"])));
     assert!(search_out.contains("café file.txt"), "{search_out}");
     assert!(search_out.contains("héllo café 日本語"), "{search_out}");
     assert!(!search_out.contains("\\xc3\\xa9"), "{search_out}");
 
     // Bounded default log path (`-n` / default limit): case-insensitive `--grep`.
     for query in ["café", "CAFÉ", "résumé", "RÉSUMÉ"] {
-        let rows = lines(&ok(ord.run(["log", "--grep", query])));
+        let rows = lines(&ok(ord.run_in_process(["log", "--grep", query])));
         assert_eq!(rows.len(), 1, "bounded --grep {query}: {rows:?}");
         assert!(rows[0].contains("Add café résumé"), "{rows:?}");
     }
 
     // Unbounded/revset log path (`-r ancestors(@)`): `--grep` matches non-ASCII queries.
     for query in ["café", "CAFÉ", "日本語"] {
-        let rows = lines(&ok(ord.run(["log", "-r", "ancestors(@)", "--grep", query])));
+        let rows = lines(&ok(ord.run_in_process([
+            "log",
+            "-r",
+            "ancestors(@)",
+            "--grep",
+            query,
+        ])));
         assert_eq!(rows.len(), 1, "revset --grep {query}: {rows:?}");
     }
 
     // Revset `description()`, `author()`, and `agent()` match non-ASCII queries.
-    let desc_rows = lines(&ok(ord.run(["log", "-r", "description(\"café\")"])));
+    let desc_rows = lines(&ok(ord.run_in_process([
+        "log",
+        "-r",
+        "description(\"café\")",
+    ])));
     assert_eq!(desc_rows.len(), 1, "{desc_rows:?}");
     assert!(desc_rows[0].contains("Add café résumé"), "{desc_rows:?}");
 
-    let desc_upper = lines(&ok(ord.run(["log", "-r", "description(\"CAFÉ\")"])));
+    let desc_upper = lines(&ok(ord.run_in_process([
+        "log",
+        "-r",
+        "description(\"CAFÉ\")",
+    ])));
     assert_eq!(desc_upper.len(), 1, "{desc_upper:?}");
     assert!(desc_upper[0].contains("Add café résumé"), "{desc_upper:?}");
 
-    let author_bounded = lines(&ok(ord.run(["log", "--author", "CAFÉ-日本語"])));
+    let author_bounded = lines(&ok(ord.run_in_process(["log", "--author", "CAFÉ-日本語"])));
     assert_eq!(author_bounded.len(), 1, "{author_bounded:?}");
     assert!(
         author_bounded[0].contains("bot:café-日本語"),
         "{author_bounded:?}"
     );
 
-    let author_revset = lines(&ok(ord.run(["log", "-r", "author(\"café-日本語\")"])));
+    let author_revset = lines(&ok(ord.run_in_process([
+        "log",
+        "-r",
+        "author(\"café-日本語\")",
+    ])));
     assert_eq!(author_revset.len(), 1, "{author_revset:?}");
     assert!(
         author_revset[0].contains("bot:café-日本語"),
         "{author_revset:?}"
     );
 
-    let agent_revset = lines(&ok(ord.run(["log", "-r", "agent(\"CAFÉ\")"])));
+    let agent_revset = lines(&ok(ord.run_in_process(["log", "-r", "agent(\"CAFÉ\")"])));
     assert_eq!(agent_revset.len(), 1, "{agent_revset:?}");
     assert!(
         agent_revset[0].contains("bot:café-日本語"),
@@ -2115,7 +2204,7 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
 
     // 1. `-S verify_legacy_token` finds r0 (added) and r3 (deleted), skipping r1 (unchanged count)
     //    and r4 (only binary/oversized).
-    let pickaxe_rows = lines(&ok(ord.run([
+    let pickaxe_rows = lines(&ok(ord.run_in_process([
         "log",
         "--no-graph",
         "-S",
@@ -2132,7 +2221,7 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
     );
 
     // 2. Bounded `-n 1 -S verify_legacy_token` returns only the newest match (r3).
-    let bounded_s = lines(&ok(ord.run([
+    let bounded_s = lines(&ok(ord.run_in_process([
         "log",
         "--no-graph",
         "-n",
@@ -2144,7 +2233,12 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
     assert!(bounded_s[0].contains("r3 delete src"), "{bounded_s:?}");
 
     // 3. `-G "TODO|FIXME"` matches r1 (added TODO) and r3 (deleted TODO), skipping r4 (binary/big).
-    let regex_rows = lines(&ok(ord.run(["log", "--no-graph", "-G", "TODO|FIXME"])));
+    let regex_rows = lines(&ok(ord.run_in_process([
+        "log",
+        "--no-graph",
+        "-G",
+        "TODO|FIXME",
+    ])));
     assert_eq!(regex_rows.len(), 2, "{regex_rows:?}");
     assert!(regex_rows[0].contains("r3 delete src"), "{regex_rows:?}");
     assert!(
@@ -2153,7 +2247,7 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
     );
 
     // 4. Path restriction with `-S` and `-G`.
-    let path_s = lines(&ok(ord.run([
+    let path_s = lines(&ok(ord.run_in_process([
         "log",
         "--no-graph",
         "-S",
@@ -2162,7 +2256,7 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
     ])));
     assert!(path_s.is_empty(), "{path_s:?}");
 
-    let path_g = lines(&ok(ord.run([
+    let path_g = lines(&ok(ord.run_in_process([
         "log",
         "--no-graph",
         "-G",
@@ -2172,7 +2266,7 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
     assert_eq!(path_g.len(), 2, "{path_g:?}");
 
     // 5. Bounded `-n 1 -G` returns newest match only.
-    let bounded_g = lines(&ok(ord.run([
+    let bounded_g = lines(&ok(ord.run_in_process([
         "log",
         "--no-graph",
         "-n",
@@ -2185,15 +2279,21 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
     assert!(bounded_g[0].contains("r3 delete src"), "{bounded_g:?}");
 
     // 6. Invalid regex for `-G` fails cleanly with an invalid pattern error.
-    let bad_regex = ord.run(["log", "-G", "[unclosed"]);
+    let bad_regex = ord.run_in_process(["log", "-G", "[unclosed"]);
     assert!(!bad_regex.status.success());
 
     // 7. `-S` and `-G` conflict with `--ops`.
-    assert!(!ord.run(["log", "--ops", "-S", "foo"]).status.success());
-    assert!(!ord.run(["log", "--ops", "-G", "foo"]).status.success());
+    assert!(!ord
+        .run_in_process(["log", "--ops", "-S", "foo"])
+        .status
+        .success());
+    assert!(!ord
+        .run_in_process(["log", "--ops", "-G", "foo"])
+        .status
+        .success());
 
     // 8. Revset `agent() & diff_contains("unsafe\\s*\\{", "crates/pqvcs-cli")` matches r2 only.
-    let revset_agent = lines(&ok(ord.run([
+    let revset_agent = lines(&ok(ord.run_in_process([
         "log",
         "--no-graph",
         "-r",
@@ -2206,7 +2306,7 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
     );
 
     // 9. Revset `diff_contains("TODO", "src/lib.rs")` matches r1 and r3.
-    let revset_file = lines(&ok(ord.run([
+    let revset_file = lines(&ok(ord.run_in_process([
         "log",
         "--no-graph",
         "-r",

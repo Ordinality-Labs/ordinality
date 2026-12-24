@@ -219,7 +219,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     check_args(args)?;
     if [AGENT_RUN_VAR, AGENT_KEY_VAR]
         .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+        .any(|name| crate::env::var_os(name).is_some_and(|value| !value.is_empty()))
     {
         return Err(CliError::BadAgentArgs(
             "ord agent cannot start inside an agent run",
@@ -243,8 +243,8 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     let resolved = crate::executable::resolve_executable_or_error(program, ctx.child_dir())
         .map_err(|e| io_err(Path::new(program), e))?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let mut stderr = io::stderr();
+    let key_store = crate::keys::device_key_store()?;
+    let mut stderr = ctx.stderr_writer();
     let device = device_signer(&repo, &key_store, &mut stderr)?;
     let Signer::Device(device_key) = &device else {
         return Err(KernelError::InvalidParams("device_signer returned an agent").into());
@@ -917,10 +917,13 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
             .iter()
             .map(|summary| Json::Object(run_summary_fields(summary)))
             .collect();
-        return super::log::print(&json::success(
-            "agent list",
-            Json::Object(vec![("runs", Json::Array(items))]),
-        ));
+        return super::log::print(
+            &json::success(
+                "agent list",
+                Json::Object(vec![("runs", Json::Array(items))]),
+            ),
+            ctx,
+        );
     }
 
     let presentation = ctx.presentation();
@@ -1119,7 +1122,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             members.push(("files", diff_files_json(diffs, args.patch)));
             members.push(("summary", diff_summary_json(diffs)));
         }
-        return super::log::print(&json::success("agent show", Json::Object(members)));
+        return super::log::print(&json::success("agent show", Json::Object(members)), ctx);
     }
 
     let presentation = ctx.presentation();
@@ -1294,7 +1297,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
     }
-    super::log::print(&out)
+    super::log::print(&out, ctx)
 }
 
 mod diff;

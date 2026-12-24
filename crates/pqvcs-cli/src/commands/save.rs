@@ -2,7 +2,7 @@
 //! 11.3).
 
 use std::ffi::OsStr;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -56,7 +56,7 @@ pub struct SaveArgs {
 
 /// Describes the working-copy change and starts a new one.
 pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let key_store = KeyStore::device_default()?;
+    let key_store = crate::keys::device_key_store()?;
     save_with_terminal(args, ctx, &key_store, io::stdin().is_terminal())
 }
 
@@ -136,7 +136,7 @@ fn save_with_terminal(
         // `repo` and its read lock are dropped before spawning the editor or any hook.
         let prompted = editor::prompt_message_with(&editor_spec, &template)?;
         if args.no_verify {
-            eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
+            ctx.write_stderr_line("ord: warning: skipping pre-save hooks (--no-verify)");
         } else if crate::hooks::has_pre_save_hooks(&repo_root, &config, colocated)? {
             crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
         }
@@ -153,7 +153,7 @@ fn save_with_terminal(
             if signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
             }
-            eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
+            ctx.write_stderr_line("ord: warning: skipping pre-save hooks (--no-verify)");
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
             if crate::hooks::has_pre_save_hooks(repo.root(), repo.config(), colocated)? {
@@ -169,7 +169,8 @@ fn save_with_terminal(
     };
 
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
+    let signer =
+        LazySigner::new(&repo, key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
     let batch = repo.store().batch();
@@ -208,7 +209,7 @@ fn save_with_terminal(
     } else {
         None
     };
-    print_snapshot_warnings(&scan.report);
+    print_snapshot_warnings(ctx, &scan.report);
 
     let (view, working_copy_rev, current) = match &scan.changed {
         Some((snap_view, snap_rev)) => (
@@ -309,7 +310,7 @@ fn save_with_terminal(
         Ok(())
     };
     persist_wc_state()
-        .and_then(|()| write_stdout(&text))
+        .and_then(|()| write_stdout(ctx, &text))
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -736,21 +737,15 @@ pub(super) fn id_prefix(id: &ObjectId) -> String {
 
 /// Prints a Snapshot's warnings on standard error. Printing is best-effort,
 /// as it is for warnings everywhere else in the CLI.
-pub(crate) fn print_snapshot_warnings(report: &SnapshotReport) {
+pub(crate) fn print_snapshot_warnings(ctx: &RunContext, report: &SnapshotReport) {
     for warning in &report.warnings {
-        eprintln!("ord: warning: {warning}");
+        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
     }
 }
 
 /// Writes command output to standard output as one operation.
-pub(crate) fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
+pub(crate) fn write_stdout(ctx: &RunContext, text: &str) -> Result<(), CliError> {
+    ctx.write_stdout(text)
 }
 
 /// Converts user paths to repository-relative, `/`-separated byte paths.

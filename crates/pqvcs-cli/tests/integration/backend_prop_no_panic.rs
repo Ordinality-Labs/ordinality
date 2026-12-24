@@ -465,15 +465,17 @@ impl Command {
 
     fn run(self, ord: &OrdHarness) -> Output {
         match self {
-            Self::Status => ord.run(["status"]),
-            Self::Log => ord.run(["log"]),
-            Self::LogOps => ord.run(["log", "--ops"]),
-            Self::Verify => ord.run(["verify"]),
-            Self::WhoFile => ord.run(["who", "file.txt"]),
-            Self::RestoreFile => ord.run(["restore", "--from", "@", "file.txt"]),
-            Self::RestoreBig => ord.run(["restore", "--from", "@", "big.bin"]),
-            Self::RestoreConflict => ord.run(["restore", "--from", "@", "conflicted.txt"]),
-            Self::Save => ord.run(["save", "--allow-empty", "-m", "probe"]),
+            Self::Status => ord.run_in_process(["status"]),
+            Self::Log => ord.run_in_process(["log"]),
+            Self::LogOps => ord.run_in_process(["log", "--ops"]),
+            Self::Verify => ord.run_in_process(["verify"]),
+            Self::WhoFile => ord.run_in_process(["who", "file.txt"]),
+            Self::RestoreFile => ord.run_in_process(["restore", "--from", "@", "file.txt"]),
+            Self::RestoreBig => ord.run_in_process(["restore", "--from", "@", "big.bin"]),
+            Self::RestoreConflict => {
+                ord.run_in_process(["restore", "--from", "@", "conflicted.txt"])
+            }
+            Self::Save => ord.run_in_process(["save", "--allow-empty", "-m", "probe"]),
         }
     }
 }

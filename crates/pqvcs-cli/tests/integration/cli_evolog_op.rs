@@ -68,23 +68,32 @@ fn inspect_ops(sor: &OrdHarness) -> Vec<pqvcs_cli::ops::IndexedOp> {
 #[test]
 fn evolog_traces_rewrites_across_save_restore_and_rebase_with_stat_and_json() {
     let sor = OrdHarness::new("evolog-rewrites");
-    ok(sor.run(["init", "--no-git"]), "init");
+    ok(sor.run_in_process(["init", "--no-git"]), "init");
 
     // Step 1: initial edit and save (creates saved revision + new working copy).
     fs::write(sor.work().join("a.txt"), b"v1\n").unwrap();
-    ok(sor.run(["save", "-m", "base commit"]), "save base");
+    ok(
+        sor.run_in_process(["save", "-m", "base commit"]),
+        "save base",
+    );
 
     // Step 2: create a change with multiple rewrites via status/restore/save.
     fs::write(sor.work().join("b.txt"), b"hello\n").unwrap();
     // Trigger snapshot of b.txt by running save? Wait: save creates a new revision
     // of the current change (predecessor = previous wc revision) and starts a new wc.
-    ok(sor.run(["status"]), "status");
+    ok(sor.run_in_process(["status"]), "status");
     // Now edit b.txt and add c.txt, then restore b.txt from @- (which deletes b.txt
     // in a new predecessor-linked revision of the same change).
     fs::write(sor.work().join("c.txt"), b"added\n").unwrap();
-    ok(sor.run(["restore", "--from", "@-", "b.txt"]), "restore");
+    ok(
+        sor.run_in_process(["restore", "--from", "@-", "b.txt"]),
+        "restore",
+    );
     // Save this change: creates a saved revision whose predecessor is the restored wc.
-    ok(sor.run(["save", "-m", "feature change"]), "save feature");
+    ok(
+        sor.run_in_process(["save", "-m", "feature change"]),
+        "save feature",
+    );
 
     // Rebase feature change onto root (creating another predecessor-linked revision).
     let feature_rev_before_rebase = {
@@ -99,7 +108,7 @@ fn evolog_traces_rewrites_across_save_restore_and_rebase_with_stat_and_json() {
 
     // Verify evolog on the saved feature change shows all predecessor revisions newest-first.
     let graph_out = ok(
-        sor.run(["evolog", "-r", &feature_prefix, "--stat"]),
+        sor.run_in_process(["evolog", "-r", &feature_prefix, "--stat"]),
         "evolog --stat",
     );
     assert!(
@@ -125,7 +134,7 @@ fn evolog_traces_rewrites_across_save_restore_and_rebase_with_stat_and_json() {
 
     // Check --no-graph and -n limit.
     let flat_out = ok(
-        sor.run(["evolog", "-r", &feature_prefix, "--no-graph", "-n", "2"]),
+        sor.run_in_process(["evolog", "-r", &feature_prefix, "--no-graph", "-n", "2"]),
         "evolog --no-graph -n 2",
     );
     let flat_lines: Vec<&str> = flat_out.lines().collect();
@@ -137,7 +146,7 @@ fn evolog_traces_rewrites_across_save_restore_and_rebase_with_stat_and_json() {
 
     // Check --json envelope.
     let json_out = ok(
-        sor.run(["evolog", "-r", &feature_prefix, "--stat", "--json"]),
+        sor.run_in_process(["evolog", "-r", &feature_prefix, "--stat", "--json"]),
         "evolog --json",
     );
     assert!(
@@ -161,7 +170,7 @@ fn evolog_traces_rewrites_across_save_restore_and_rebase_with_stat_and_json() {
     };
     let root_prefix = hex::encode(root_rev.digest())[..12].to_owned();
     ok(
-        sor.run(["rebase", "-r", &feature_prefix, "-d", &root_prefix]),
+        sor.run_in_process(["rebase", "-r", &feature_prefix, "-d", &root_prefix]),
         "rebase",
     );
 
@@ -173,7 +182,7 @@ fn evolog_traces_rewrites_across_save_restore_and_rebase_with_stat_and_json() {
         change.id.render()[..8].to_owned()
     };
     let rebased_evolog = ok(
-        sor.run(["evolog", "-r", &feature_change_id]),
+        sor.run_in_process(["evolog", "-r", &feature_change_id]),
         "evolog after rebase",
     );
     let first_line = rebased_evolog.lines().next().unwrap_or("");
@@ -288,7 +297,7 @@ fn evolog_handles_predecessor_cycles_without_looping_or_panicking() {
     drop(idx);
     drop(repo);
 
-    let out = ok(sor.run(["evolog"]), "evolog diamond");
+    let out = ok(sor.run_in_process(["evolog"]), "evolog diamond");
     assert!(out.contains("top"), "{out}");
     assert!(out.contains("left"), "{out}");
     assert!(out.contains("right"), "{out}");
@@ -304,21 +313,21 @@ fn evolog_handles_predecessor_cycles_without_looping_or_panicking() {
 #[test]
 fn op_log_matches_log_ops_and_supports_json() {
     let sor = OrdHarness::new("op-log-compat");
-    ok(sor.run(["init", "--no-git"]), "init");
+    ok(sor.run_in_process(["init", "--no-git"]), "init");
     fs::write(sor.work().join("file.txt"), b"one\n").unwrap();
-    ok(sor.run(["save", "-m", "first"]), "save");
+    ok(sor.run_in_process(["save", "-m", "first"]), "save");
 
-    let legacy = ok(sor.run(["log", "--ops"]), "log --ops");
-    let new_op_log = ok(sor.run(["op", "log"]), "op log");
+    let legacy = ok(sor.run_in_process(["log", "--ops"]), "log --ops");
+    let new_op_log = ok(sor.run_in_process(["op", "log"]), "op log");
     assert_eq!(
         new_op_log, legacy,
         "ord op log must match ord log --ops output"
     );
 
-    let limited = ok(sor.run(["op", "log", "-n", "1"]), "op log -n 1");
+    let limited = ok(sor.run_in_process(["op", "log", "-n", "1"]), "op log -n 1");
     assert_eq!(limited.lines().count(), 1, "{limited}");
 
-    let json_out = ok(sor.run(["op", "log", "--json"]), "op log --json");
+    let json_out = ok(sor.run_in_process(["op", "log", "--json"]), "op log --json");
     assert!(
         json_out.starts_with(
             "{\"schema\":\"ordinality.cli.v1\",\"command\":\"op log\",\"ok\":true,\"data\":{\"operations\":["
@@ -497,7 +506,7 @@ fn op_show_and_op_diff_inspect_init_branches_undone_and_stats() {
 
     // 1. `ord op show` on init op (input_view = None) with --stat and --json.
     let init_show = ok(
-        sor.run(["op", "show", &op0_prefix, "--stat"]),
+        sor.run_in_process(["op", "show", &op0_prefix, "--stat"]),
         "op show init",
     );
     assert!(init_show.contains("type:         init"), "{init_show}");
@@ -509,7 +518,7 @@ fn op_show_and_op_diff_inspect_init_branches_undone_and_stats() {
     assert!(init_show.contains("A init.txt"), "{init_show}");
 
     let init_json = ok(
-        sor.run(["op", "show", &op0_prefix, "--stat", "--json"]),
+        sor.run_in_process(["op", "show", &op0_prefix, "--stat", "--json"]),
         "op show init --json",
     );
     assert!(
@@ -527,7 +536,7 @@ fn op_show_and_op_diff_inspect_init_branches_undone_and_stats() {
 
     // 2. `ord op show` with <alg>: prefix, branch move + add, escaped description, --stat.
     let op1_show = ok(
-        sor.run(["op", "show", &op1_alg_prefix, "--stat"]),
+        sor.run_in_process(["op", "show", &op1_alg_prefix, "--stat"]),
         "op show op1",
     );
     assert!(op1_show.contains("moved   main:"), "{op1_show}");
@@ -545,14 +554,14 @@ fn op_show_and_op_diff_inspect_init_branches_undone_and_stats() {
 
     // 3. `ord op show` on undone op2 and undo op3 (via `@`).
     let op2_show = ok(
-        sor.run(["op", "show", &op2_prefix, "--stat"]),
+        sor.run_in_process(["op", "show", &op2_prefix, "--stat"]),
         "op show op2",
     );
     assert!(op2_show.contains("undone:       yes"), "{op2_show}");
     assert!(op2_show.contains("deleted topic"), "{op2_show}");
     assert!(op2_show.contains("D extra.txt"), "{op2_show}");
 
-    let latest_show = ok(sor.run(["op", "show", "@"]), "op show @");
+    let latest_show = ok(sor.run_in_process(["op", "show", "@"]), "op show @");
     assert!(latest_show.contains(&op3_prefix), "{latest_show}");
     assert!(latest_show.contains("type:         undo"), "{latest_show}");
     assert!(
@@ -562,7 +571,7 @@ fn op_show_and_op_diff_inspect_init_branches_undone_and_stats() {
 
     // 4. `ord op diff --from <op0> --to <op2> --stat` and default `--to @`.
     let diff_0_2 = ok(
-        sor.run([
+        sor.run_in_process([
             "op",
             "diff",
             "--from",
@@ -577,7 +586,7 @@ fn op_show_and_op_diff_inspect_init_branches_undone_and_stats() {
     assert!(diff_0_2.contains("M init.txt"), "{diff_0_2}");
 
     let diff_to_default = ok(
-        sor.run(["op", "diff", "--from", &op0_prefix, "--stat", "--json"]),
+        sor.run_in_process(["op", "diff", "--from", &op0_prefix, "--stat", "--json"]),
         "op diff --from op0 --json",
     );
     assert!(
@@ -600,9 +609,9 @@ fn op_show_and_op_diff_inspect_init_branches_undone_and_stats() {
 #[test]
 fn evolog_and_op_commands_are_strictly_read_only() {
     let sor = OrdHarness::new("evolog-op-readonly");
-    ok(sor.run(["init", "--no-git"]), "init");
+    ok(sor.run_in_process(["init", "--no-git"]), "init");
     fs::write(sor.work().join("tracked.txt"), b"v1\n").unwrap();
-    ok(sor.run(["save", "-m", "v1"]), "save");
+    ok(sor.run_in_process(["save", "-m", "v1"]), "save");
 
     // Make the working copy dirty with both modified and untracked files.
     fs::write(sor.work().join("tracked.txt"), b"dirty uncommitted\n").unwrap();
@@ -613,18 +622,24 @@ fn evolog_and_op_commands_are_strictly_read_only() {
     let objects_before = collect_object_files(&sor.work());
     let init_prefix = hex::encode(inspect_ops(&sor)[0].op_id.digest())[..12].to_owned();
 
-    ok(sor.run(["evolog", "--stat"]), "evolog --stat");
-    ok(sor.run(["evolog", "--json"]), "evolog --json");
-    ok(sor.run(["op", "log"]), "op log");
-    ok(sor.run(["op", "log", "--json"]), "op log --json");
-    ok(sor.run(["op", "show", "@", "--stat"]), "op show @ --stat");
-    ok(sor.run(["op", "show", "@", "--json"]), "op show @ --json");
+    ok(sor.run_in_process(["evolog", "--stat"]), "evolog --stat");
+    ok(sor.run_in_process(["evolog", "--json"]), "evolog --json");
+    ok(sor.run_in_process(["op", "log"]), "op log");
+    ok(sor.run_in_process(["op", "log", "--json"]), "op log --json");
     ok(
-        sor.run(["op", "diff", "--from", &init_prefix, "--stat"]),
+        sor.run_in_process(["op", "show", "@", "--stat"]),
+        "op show @ --stat",
+    );
+    ok(
+        sor.run_in_process(["op", "show", "@", "--json"]),
+        "op show @ --json",
+    );
+    ok(
+        sor.run_in_process(["op", "diff", "--from", &init_prefix, "--stat"]),
         "op diff --stat",
     );
     ok(
-        sor.run(["op", "diff", "--from", &init_prefix, "--json"]),
+        sor.run_in_process(["op", "diff", "--from", &init_prefix, "--json"]),
         "op diff --json",
     );
 
@@ -640,10 +655,10 @@ fn evolog_and_op_commands_are_strictly_read_only() {
 #[test]
 fn op_errors_and_json_error_envelopes_are_consistent() {
     let sor = OrdHarness::new("op-errors");
-    ok(sor.run(["init", "--no-git"]), "init");
+    ok(sor.run_in_process(["init", "--no-git"]), "init");
 
     // Unknown op in text mode.
-    let bad_show = sor.run(["op", "show", "deadbeef"]);
+    let bad_show = sor.run_in_process(["op", "show", "deadbeef"]);
     assert_eq!(bad_show.status.code(), Some(1));
     assert!(
         stderr(&bad_show).contains("unknown operation"),
@@ -652,7 +667,7 @@ fn op_errors_and_json_error_envelopes_are_consistent() {
     );
 
     // Unknown op in JSON mode emits ordinality.cli.v1 error envelope on stderr.
-    let bad_show_json = sor.run(["op", "show", "deadbeef", "--json"]);
+    let bad_show_json = sor.run_in_process(["op", "show", "deadbeef", "--json"]);
     assert_eq!(bad_show_json.status.code(), Some(1));
     assert!(bad_show_json.stdout.is_empty());
     let err_json = stderr(&bad_show_json);
@@ -665,7 +680,7 @@ fn op_errors_and_json_error_envelopes_are_consistent() {
     assert!(err_json.contains("unknown operation"), "{err_json}");
 
     // Unknown op in op diff --json.
-    let bad_diff_json = sor.run(["op", "diff", "--from", "deadbeef", "--json"]);
+    let bad_diff_json = sor.run_in_process(["op", "diff", "--from", "deadbeef", "--json"]);
     assert_eq!(bad_diff_json.status.code(), Some(1));
     assert!(bad_diff_json.stdout.is_empty());
     assert!(
@@ -677,7 +692,7 @@ fn op_errors_and_json_error_envelopes_are_consistent() {
     );
 
     // Unknown revision in evolog --json.
-    let bad_evolog_json = sor.run(["evolog", "-r", "nonexistent-branch", "--json"]);
+    let bad_evolog_json = sor.run_in_process(["evolog", "-r", "nonexistent-branch", "--json"]);
     assert_eq!(bad_evolog_json.status.code(), Some(1));
     assert!(bad_evolog_json.stdout.is_empty());
     assert!(
@@ -690,7 +705,7 @@ fn op_errors_and_json_error_envelopes_are_consistent() {
 
     // Outside a repository: op log --json emits error envelope.
     let no_repo = OrdHarness::new("op-log-no-repo");
-    let no_repo_out = no_repo.run(["op", "log", "--json"]);
+    let no_repo_out = no_repo.run_in_process(["op", "log", "--json"]);
     assert_eq!(no_repo_out.status.code(), Some(1));
     assert!(no_repo_out.stdout.is_empty());
     assert!(
@@ -705,9 +720,9 @@ fn op_errors_and_json_error_envelopes_are_consistent() {
 #[test]
 fn op_show_and_op_diff_refuse_ambiguous_op_id_prefixes() {
     let sor = OrdHarness::new("op-ambiguous");
-    ok(sor.run(["init", "--no-git"]), "init");
+    ok(sor.run_in_process(["init", "--no-git"]), "init");
     fs::write(sor.work().join("a.txt"), b"one\n").unwrap();
-    ok(sor.run(["save", "-m", "one"]), "save");
+    ok(sor.run_in_process(["save", "-m", "one"]), "save");
 
     let target_op = inspect_ops(&sor).last().unwrap().op_id.clone();
     let prefix = hex::encode(target_op.digest())[..12].to_owned();
@@ -718,7 +733,7 @@ fn op_show_and_op_diff_refuse_ambiguous_op_id_prefixes() {
     log.append(&duplicate).unwrap();
     drop(log);
 
-    let show_out = sor.run(["op", "show", &prefix]);
+    let show_out = sor.run_in_process(["op", "show", &prefix]);
     assert_eq!(show_out.status.code(), Some(1));
     assert!(
         stderr(&show_out).contains("ambiguous operation"),
@@ -726,7 +741,7 @@ fn op_show_and_op_diff_refuse_ambiguous_op_id_prefixes() {
         stderr(&show_out)
     );
 
-    let diff_out = sor.run(["op", "diff", "--from", &prefix, "--json"]);
+    let diff_out = sor.run_in_process(["op", "diff", "--from", &prefix, "--json"]);
     assert_eq!(diff_out.status.code(), Some(1));
     assert!(diff_out.stdout.is_empty());
     let err = stderr(&diff_out);

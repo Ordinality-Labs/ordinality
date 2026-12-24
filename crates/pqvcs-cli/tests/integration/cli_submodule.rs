@@ -9,7 +9,6 @@ mod tests {
     use std::process::Command;
     use std::sync::OnceLock;
 
-    use crate::cli_git_colocate::{ok, ord_command};
     use crate::common::git::{colocated_repo, RepoTemplate};
     use crate::common::{shared_keys, stdout, OrdHarness};
     use crate::git_common::{git, git_executable, init_git, isolate_git};
@@ -56,7 +55,7 @@ mod tests {
                     &ord.work(),
                     &["commit", "--quiet", "-m", "add submodule"],
                 );
-                ok(ord_command(ord, &["init"]));
+                crate::common::git::ok_ord_in_process(ord, &["init"]);
             });
             (template, first)
         });
@@ -68,11 +67,11 @@ mod tests {
         let (ord, first) = super_with_submodule("submodule-round-trip");
         let gitmodules = git_in(&ord, &ord.work(), &["show", "HEAD:.gitmodules"]);
 
-        let status = stdout(&ok(ord_command(&ord, &["status"])));
+        let status = stdout(&crate::common::git::ok_ord_in_process(&ord, &["status"]));
         assert!(!status.contains("submodules"), "{status}");
 
         fs::write(ord.work().join("top.txt"), b"changed\n").unwrap();
-        ok(ord_command(&ord, &["save", "-m", "edit top"]));
+        crate::common::git::ok_ord_in_process(&ord, &["save", "-m", "edit top"]);
 
         let entry = git_in(&ord, &ord.work(), &["ls-tree", "HEAD", "libs/sub"]);
         assert!(
@@ -100,7 +99,7 @@ mod tests {
         );
         let second = git_in(&ord, &sub, &["rev-parse", "HEAD"]);
 
-        let status = stdout(&ok(ord_command(&ord, &["status"])));
+        let status = stdout(&crate::common::git::ok_ord_in_process(&ord, &["status"]));
         let expected = format!(
             "  libs/sub: checked out at {}, recorded {}; run: git submodule update",
             &second[..12],
@@ -108,7 +107,7 @@ mod tests {
         );
         assert!(status.contains(&expected), "{status}");
 
-        ok(ord_command(&ord, &["save", "-m", "no submodule edit"]));
+        crate::common::git::ok_ord_in_process(&ord, &["save", "-m", "no submodule edit"]);
         let entry = git_in(&ord, &ord.work(), &["ls-tree", "HEAD", "libs/sub"]);
         assert!(
             entry.contains(&first),
@@ -130,7 +129,7 @@ mod tests {
             &["submodule", "deinit", "--quiet", "-f", "libs/sub"],
         );
 
-        let status = stdout(&ok(ord_command(&ord, &["status"])));
+        let status = stdout(&crate::common::git::ok_ord_in_process(&ord, &["status"]));
         let expected = format!(
             "  libs/sub: not checked out (recorded {}); run: git submodule update --init",
             &first[..12]
@@ -175,9 +174,9 @@ mod tests {
         );
         git_in(&ord, &ord.work(), &["add", "-A"]);
         git_in(&ord, &ord.work(), &["commit", "--quiet", "-m", "nested"]);
-        ok(ord_command(&ord, &["init"]));
+        crate::common::git::ok_ord_in_process(&ord, &["init"]);
         fs::write(ord.work().join("top.txt"), b"x\n").unwrap();
-        ok(ord_command(&ord, &["save", "-m", "edit"]));
+        crate::common::git::ok_ord_in_process(&ord, &["save", "-m", "edit"]);
 
         let entry = git_in(&ord, &ord.work(), &["ls-tree", "-r", "HEAD", "libs"]);
         assert_eq!(entry.lines().count(), 1, "{entry}");
@@ -196,9 +195,9 @@ mod tests {
         let attributes = "*.bin filter=lfs diff=lfs merge=lfs -text\n";
         fs::write(ord.work().join(".gitattributes"), attributes).unwrap();
         fs::write(ord.work().join("a.bin"), pointer()).unwrap();
-        ok(ord_command(&ord, &["save", "-m", "pointer"]));
+        crate::common::git::ok_ord_in_process(&ord, &["save", "-m", "pointer"]);
 
-        let status = stdout(&ok(ord_command(&ord, &["status"])));
+        let status = stdout(&crate::common::git::ok_ord_in_process(&ord, &["status"]));
         assert!(status.contains("lfs objects missing"), "{status}");
         assert!(
             status.contains("  a.bin (oid aaaaaaaaaaaa, 12345 bytes); run: git lfs pull"),
@@ -216,7 +215,7 @@ mod tests {
         let object = ord.work().join(".git/lfs/objects/aa/aa").join(OID);
         fs::create_dir_all(object.parent().unwrap()).unwrap();
         fs::write(&object, b"large").unwrap();
-        let after = stdout(&ok(ord_command(&ord, &["status"])));
+        let after = stdout(&crate::common::git::ok_ord_in_process(&ord, &["status"]));
         assert!(!after.contains("lfs objects missing"), "{after}");
         assert!(git(&ord, ["status", "--porcelain"]).status.success());
     }
