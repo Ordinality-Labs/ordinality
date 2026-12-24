@@ -54,7 +54,6 @@
     "crates/pqvcs-server-admission/src/measurement_checkpoint.rs": 1462,
     "crates/pqvcs-server-admission/src/object_transfer.rs": 1275,
     "crates/pqvcs-server-admission/src/pause_recovery.rs": 1400,
-    "crates/pqvcs-server-admission/src/real_os_fault_runner.rs": 1082,
     "crates/pqvcs-server-admission/src/real_process_recorder.rs": 2668,
     "crates/pqvcs-server-admission/src/sealed_install.rs": 1354,
     "crates/pqvcs-server-admission/src/trace_oracle.rs": 1284,
