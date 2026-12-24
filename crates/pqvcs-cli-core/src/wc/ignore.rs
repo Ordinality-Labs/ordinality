@@ -389,7 +389,7 @@ pub fn git_excludes(root: &Path, sor_dir: &Path) -> Option<Vec<(ExcludeSource, P
 }
 
 /// Like [`git_excludes`], for callers that have already verified `<root>/.git`
-/// is a real local directory and `<sor_dir>/git/config` is a real regular file.
+/// is a real local directory and `<ord_dir>/git/config` is a real regular file.
 pub fn git_excludes_for_colocated(root: &Path) -> Vec<(ExcludeSource, PathBuf)> {
     let mut files = Vec::with_capacity(2);
     if let Some(path) = user_excludes_file_colocated(root) {
