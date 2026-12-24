@@ -1,4 +1,5 @@
 use super::*;
+use crate::commands::diff::DiffChangeKind;
 
 #[test]
 fn terminal_decline_does_not_authorize() {
