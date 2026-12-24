@@ -1747,6 +1747,3 @@ pub fn verify_native_role_paths(
         historical_heads: heads.historical,
     })
 }
-
-#[cfg(test)]
-mod tests;

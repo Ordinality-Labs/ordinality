@@ -42,7 +42,7 @@ const SHORT_ID_LEN: usize = 8;
 
 /// The seven M9b R13 orphan classes detected by the shared read-only scanner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum OrphanClass {
+pub(crate) enum OrphanClass {
     /// An agent run whose `RUN_START` is open in the oplog while its
     /// `.ord/runs/<run>/active` lock is not held.
     DeadAgentRun,
@@ -93,7 +93,7 @@ impl OrphanClass {
 
 /// One orphaned or stranded item discovered by the read-only scanner.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OrphanItem {
+pub(crate) struct OrphanItem {
     /// One of the seven M9b R13 orphan classes.
     pub class: OrphanClass,
     /// Stable identifier (run ID prefix, revision prefix, ref name, or path).
@@ -131,7 +131,7 @@ impl OrphanItem {
 
 /// Read-only diagnostic report produced by [`scan_repo`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OrphanReport {
+pub(crate) struct OrphanReport {
     /// Repository root path.
     pub root: PathBuf,
     /// Whether the repository is colocated with Git.
@@ -174,7 +174,7 @@ impl OrphanReport {
 ///
 /// Never acquires a write lock, never writes to `.ord`, and never persists
 /// objects from [`ScanOverlayStore`].
-pub fn scan_repo(
+pub(crate) fn scan_repo(
     repo: &Repo,
     idx: &OpIndex,
     lock_status: LockProbeStatus,
@@ -895,7 +895,7 @@ fn scan_linked_workspace_roots(repo: &Repo, items: &mut Vec<OrphanItem>) {
 /// Detects cross-OS foreign path formats (M9b R12/R13):
 /// - On Windows (`is_windows == true`): WSL paths like `/mnt/c/...`
 /// - On Unix/Linux (`is_windows == false`): Windows drive paths like `C:\...` or `C:/...`
-pub fn detect_foreign_path(path: &str, is_windows: bool) -> Option<&'static str> {
+pub(crate) fn detect_foreign_path(path: &str, is_windows: bool) -> Option<&'static str> {
     if is_windows {
         let rest = path.strip_prefix("/mnt/")?;
         let mut chars = rest.chars();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::test_dir::TestDir;
 
 #[test]
 fn close_batch_and_metadata_reads_do_not_block_on_append_batch_sync() {
