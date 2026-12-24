@@ -660,6 +660,7 @@ fn wizard_tty_handles_preview_take_skip_quit_and_origin_labels() {
     assert!(text.contains("c=current, a=after, t=before"), "{text}");
     assert!(text.contains("resolved b.txt (took current)"), "{text}");
     assert!(text.contains("skipped c.txt"), "{text}");
+    assert!(text.contains("done: 2 resolved, 1 skipped\n"), "{text}");
 
     assert_eq!(fs::read(work.path.join("a.txt")).unwrap(), b"ours_a\n");
     assert_eq!(fs::read(work.path.join("b.txt")).unwrap(), b"cur_b\n");
@@ -926,3 +927,6 @@ fn wizard_tty_handles_base_theirs_mark_resolved_and_quit() {
         Some(EntryKind::Conflict)
     );
 }
+
+mod hfs_alias;
+mod wizard;

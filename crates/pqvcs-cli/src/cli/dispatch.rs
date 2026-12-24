@@ -21,13 +21,16 @@ use crate::commands::config::{
 };
 use crate::commands::describe::DescribeArgs;
 use crate::commands::diff::DiffArgs;
+use crate::commands::doctor::DoctorArgs;
 use crate::commands::duplicate::DuplicateArgs;
 use crate::commands::evolog::EvologArgs;
 use crate::commands::file::{
     FileAnnotateArgs, FileCommand, FileListArgs, FileSearchArgs, FileShowArgs,
 };
 use crate::commands::gc::GcArgs;
-use crate::commands::git::{FetchArgs, GitCommand, LfsArgs, MappingArgs, PushArgs, SubmoduleArgs};
+use crate::commands::git::{
+    ColocateArgs, FetchArgs, GitCommand, LfsArgs, MappingArgs, PushArgs, SubmoduleArgs, SyncArgs,
+};
 use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
     TrustPublisherArgs, UnenrollArgs,
@@ -47,10 +50,16 @@ use crate::commands::provenance::ProvenanceArgs;
 use crate::commands::range_diff::RangeDiffArgs;
 use crate::commands::rebase::RebaseArgs;
 use crate::commands::redo::RedoArgs;
-use crate::commands::rehearse::{InventoryArgs, PairsArgs, PrArgs, RehearseCommand};
+use crate::commands::rehearse::{
+    InventoryArgs, PackageArgs, PairsArgs, PlanArgs, PrArgs, RehearseCommand,
+};
 use crate::commands::resolve::ResolveArgs;
 use crate::commands::restore::RestoreArgs;
 use crate::commands::save::SaveArgs;
+use crate::commands::shelve::{
+    ShelveApplyArgs, ShelveCommand, ShelveDropArgs, ShelveListArgs, ShelvePopArgs, ShelvePushArgs,
+    ShelveShowArgs,
+};
 use crate::commands::show::ShowArgs;
 use crate::commands::split::SplitArgs;
 use crate::commands::squash::SquashArgs;
@@ -78,6 +87,7 @@ pub(super) enum TopCommand {
     Duplicate,
     Resolve,
     Restore,
+    Shelve,
     Apply,
     Undo,
     Redo,
@@ -88,6 +98,7 @@ pub(super) enum TopCommand {
     Verify,
     Provenance,
     Gc,
+    Doctor,
     Config,
     Proof,
     Version,
@@ -120,6 +131,7 @@ impl TopCommand {
             "duplicate" => Some(Self::Duplicate),
             "resolve" => Some(Self::Resolve),
             "restore" => Some(Self::Restore),
+            "shelve" => Some(Self::Shelve),
             "apply" => Some(Self::Apply),
             "undo" => Some(Self::Undo),
             "redo" => Some(Self::Redo),
@@ -130,6 +142,7 @@ impl TopCommand {
             "verify" => Some(Self::Verify),
             "provenance" => Some(Self::Provenance),
             "gc" => Some(Self::Gc),
+            "doctor" => Some(Self::Doctor),
             "config" => Some(Self::Config),
             "proof" => Some(Self::Proof),
             "version" => Some(Self::Version),
@@ -163,6 +176,7 @@ impl TopCommand {
             Self::Duplicate => "duplicate",
             Self::Resolve => "resolve",
             Self::Restore => "restore",
+            Self::Shelve => "shelve",
             Self::Apply => "apply",
             Self::Undo => "undo",
             Self::Redo => "redo",
@@ -173,6 +187,7 @@ impl TopCommand {
             Self::Verify => "verify",
             Self::Provenance => "provenance",
             Self::Gc => "gc",
+            Self::Doctor => "doctor",
             Self::Config => "config",
             Self::Proof => "proof",
             Self::Version => "version",
@@ -192,6 +207,7 @@ impl TopCommand {
         matches!(
             self,
             Self::Op
+                | Self::Shelve
                 | Self::Config
                 | Self::Proof
                 | Self::Hosted
@@ -250,6 +266,9 @@ impl TopCommand {
             Self::Restore => cmd
                 .about("Take files back from another revision")
                 .long_about(None),
+            Self::Shelve => cmd
+                .about("Park and reapply uncommitted working-copy edits as named local shelves")
+                .long_about(None),
             Self::Apply => cmd
                 .about("Apply unified diff patches to the working copy")
                 .long_about(None),
@@ -277,6 +296,9 @@ impl TopCommand {
                 .long_about(None),
             Self::Gc => cmd
                 .about("Pack loose objects into compressed packfiles and clean up stale files")
+                .long_about(None),
+            Self::Doctor => cmd
+                .about("Inspect stranded local work, interrupted operations, and stale locks (read-only)")
                 .long_about(None),
             Self::Config => cmd
                 .about("Inspect or update repository configuration in `.ord/config`")
@@ -363,7 +385,15 @@ pub(super) enum NestedChild {
     KeyUntrust,
     RehearseInventory,
     RehearsePairs,
+    RehearsePlan,
+    RehearsePackage,
     RehearsePr,
+    ShelvePush,
+    ShelveList,
+    ShelveShow,
+    ShelveApply,
+    ShelvePop,
+    ShelveDrop,
 }
 
 impl NestedChild {
@@ -412,7 +442,15 @@ impl NestedChild {
             (TopCommand::Key, "untrust") => Some(Self::KeyUntrust),
             (TopCommand::Rehearse, "inventory") => Some(Self::RehearseInventory),
             (TopCommand::Rehearse, "pairs") => Some(Self::RehearsePairs),
+            (TopCommand::Rehearse, "plan") => Some(Self::RehearsePlan),
+            (TopCommand::Rehearse, "package") => Some(Self::RehearsePackage),
             (TopCommand::Rehearse, "pr") => Some(Self::RehearsePr),
+            (TopCommand::Shelve, "push") => Some(Self::ShelvePush),
+            (TopCommand::Shelve, "list") => Some(Self::ShelveList),
+            (TopCommand::Shelve, "show") => Some(Self::ShelveShow),
+            (TopCommand::Shelve, "apply") => Some(Self::ShelveApply),
+            (TopCommand::Shelve, "pop") => Some(Self::ShelvePop),
+            (TopCommand::Shelve, "drop") => Some(Self::ShelveDrop),
             _ => None,
         }
     }
@@ -445,8 +483,8 @@ impl NestedChild {
             }
             Self::HostedDisableSync => ClapCommand::new("disable-sync"),
             Self::HostedEnableSync => ClapCommand::new("enable-sync"),
-            Self::GitColocate => ClapCommand::new("colocate"),
-            Self::GitSync => ClapCommand::new("sync"),
+            Self::GitColocate => ColocateArgs::augment_args(ClapCommand::new("colocate")),
+            Self::GitSync => SyncArgs::augment_args(ClapCommand::new("sync")),
             Self::GitFetch => FetchArgs::augment_args(ClapCommand::new("fetch")),
             Self::GitPush => PushArgs::augment_args(ClapCommand::new("push")),
             Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
@@ -466,7 +504,15 @@ impl NestedChild {
             Self::KeyUntrust => KeyUntrustArgs::augment_args(ClapCommand::new("untrust")),
             Self::RehearseInventory => InventoryArgs::augment_args(ClapCommand::new("inventory")),
             Self::RehearsePairs => PairsArgs::augment_args(ClapCommand::new("pairs")),
+            Self::RehearsePlan => PlanArgs::augment_args(ClapCommand::new("plan")),
+            Self::RehearsePackage => PackageArgs::augment_args(ClapCommand::new("package")),
             Self::RehearsePr => PrArgs::augment_args(ClapCommand::new("pr")),
+            Self::ShelvePush => ShelvePushArgs::augment_args(ClapCommand::new("push")),
+            Self::ShelveList => ShelveListArgs::augment_args(ClapCommand::new("list")),
+            Self::ShelveShow => ShelveShowArgs::augment_args(ClapCommand::new("show")),
+            Self::ShelveApply => ShelveApplyArgs::augment_args(ClapCommand::new("apply")),
+            Self::ShelvePop => ShelvePopArgs::augment_args(ClapCommand::new("pop")),
+            Self::ShelveDrop => ShelveDropArgs::augment_args(ClapCommand::new("drop")),
         }
     }
 
@@ -528,8 +574,10 @@ impl NestedChild {
             ))),
             Self::HostedDisableSync => Command::Hosted(Box::new(HostedCommand::DisableSync)),
             Self::HostedEnableSync => Command::Hosted(Box::new(HostedCommand::EnableSync)),
-            Self::GitColocate => Command::Git(GitCommand::Colocate),
-            Self::GitSync => Command::Git(GitCommand::Sync),
+            Self::GitColocate => Command::Git(GitCommand::Colocate(
+                ColocateArgs::from_arg_matches(matches)?,
+            )),
+            Self::GitSync => Command::Git(GitCommand::Sync(SyncArgs::from_arg_matches(matches)?)),
             Self::GitFetch => {
                 Command::Git(GitCommand::Fetch(FetchArgs::from_arg_matches(matches)?))
             }
@@ -581,9 +629,33 @@ impl NestedChild {
             Self::RehearsePairs => Command::Rehearse(RehearseCommand::Pairs(
                 PairsArgs::from_arg_matches(matches)?,
             )),
+            Self::RehearsePlan => {
+                Command::Rehearse(RehearseCommand::Plan(PlanArgs::from_arg_matches(matches)?))
+            }
+            Self::RehearsePackage => Command::Rehearse(RehearseCommand::Package(
+                PackageArgs::from_arg_matches(matches)?,
+            )),
             Self::RehearsePr => {
                 Command::Rehearse(RehearseCommand::Pr(PrArgs::from_arg_matches(matches)?))
             }
+            Self::ShelvePush => Command::Shelve(ShelveCommand::Push(
+                ShelvePushArgs::from_arg_matches(matches)?,
+            )),
+            Self::ShelveList => Command::Shelve(ShelveCommand::List(
+                ShelveListArgs::from_arg_matches(matches)?,
+            )),
+            Self::ShelveShow => Command::Shelve(ShelveCommand::Show(
+                ShelveShowArgs::from_arg_matches(matches)?,
+            )),
+            Self::ShelveApply => Command::Shelve(ShelveCommand::Apply(
+                ShelveApplyArgs::from_arg_matches(matches)?,
+            )),
+            Self::ShelvePop => Command::Shelve(ShelveCommand::Pop(
+                ShelvePopArgs::from_arg_matches(matches)?,
+            )),
+            Self::ShelveDrop => Command::Shelve(ShelveCommand::Drop(
+                ShelveDropArgs::from_arg_matches(matches)?,
+            )),
         })
     }
 }
@@ -700,6 +772,9 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Duplicate => DuplicateArgs::augment_args(base),
             TopCommand::Resolve => ResolveArgs::augment_args(base),
             TopCommand::Restore => RestoreArgs::augment_args(base),
+            TopCommand::Shelve => ShelveCommand::augment_subcommands(
+                base.subcommand_required(true).arg_required_else_help(true),
+            ),
             TopCommand::Apply => ApplyArgs::augment_args(base),
             TopCommand::Undo => UndoArgs::augment_args(base),
             TopCommand::Redo => RedoArgs::augment_args(base),
@@ -712,6 +787,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Verify => VerifyArgs::augment_args(base),
             TopCommand::Provenance => ProvenanceArgs::augment_args(base),
             TopCommand::Gc => GcArgs::augment_args(base),
+            TopCommand::Doctor => DoctorArgs::augment_args(base),
             TopCommand::Config => ConfigCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
@@ -785,6 +861,7 @@ fn extract_top_command(
         TopCommand::Duplicate => Command::Duplicate(DuplicateArgs::from_arg_matches(sub_matches)?),
         TopCommand::Resolve => Command::Resolve(ResolveArgs::from_arg_matches(sub_matches)?),
         TopCommand::Restore => Command::Restore(RestoreArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Shelve => Command::Shelve(ShelveCommand::from_arg_matches(sub_matches)?),
         TopCommand::Apply => Command::Apply(ApplyArgs::from_arg_matches(sub_matches)?),
         TopCommand::Undo => Command::Undo(UndoArgs::from_arg_matches(sub_matches)?),
         TopCommand::Redo => Command::Redo(RedoArgs::from_arg_matches(sub_matches)?),
@@ -797,6 +874,7 @@ fn extract_top_command(
             Command::Provenance(ProvenanceArgs::from_arg_matches(sub_matches)?)
         }
         TopCommand::Gc => Command::Gc(GcArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Doctor => Command::Doctor(DoctorArgs::from_arg_matches(sub_matches)?),
         TopCommand::Config => Command::Config(ConfigCommand::from_arg_matches(sub_matches)?),
         TopCommand::Proof => Command::Proof(ProofCommand::from_arg_matches(sub_matches)?),
         TopCommand::Version => Command::Version(VersionArgs::from_arg_matches(sub_matches)?),

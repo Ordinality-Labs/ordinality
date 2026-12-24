@@ -27,20 +27,18 @@ use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_cli_git::git::mapping::{self, Mapping};
-use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitSyncRecord, Origin};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, View};
-use pqvcs_kernel::record::{op_type, DelegationRecord, LocalOperationRecord, StoredRecord};
+use pqvcs_kernel::record::{op_type, DelegationRecord, StoredRecord};
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
-use super::file_diff;
 #[cfg(test)]
 use super::log_graph::GraphStyle;
 use super::log_graph::{self, GraphNode, RenderOptions};
@@ -59,17 +57,17 @@ use crate::term::{
     shortest_unique_prefixes, Presentation, Style, MIN_UNIQUE_PREFIX,
 };
 use crate::trust::TrustStore;
-use crate::wc::merge::split_lines;
 use crate::wc::state::Entry;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
 mod format;
 mod topo;
 
+pub(crate) use format::format_stat_bar;
 use format::{
-    classify_node, collect_conflicts, empty_format_output, format_stat_bar, load_git_operations,
-    normalize_op_type, render_export_format, render_local_operation, resolve_render_options,
-    CachedReadStore, ExportInput, ObservedIdentity,
+    classify_node, collect_conflicts, empty_format_output, load_git_operations, normalize_op_type,
+    render_export_format, render_local_operation, resolve_render_options, CachedReadStore,
+    ExportInput, ObservedIdentity,
 };
 pub(super) use format::{render_git_operation, GitOperationInfo};
 pub use format::{GraphStyleArg, LogFormat};
@@ -116,7 +114,7 @@ pub struct LogArgs {
         conflicts_with = "ops"
     )]
     pub graph_style: GraphStyleArg,
-    /// Output format (`text`, `dot`, or `mermaid`).
+    /// Output format (`text`, `dot`, `mermaid`, or `html`).
     #[arg(
         long = "format",
         value_enum,
@@ -165,13 +163,24 @@ pub struct LogArgs {
     /// Reverse output order (oldest first).
     #[arg(long)]
     pub reverse: bool,
+    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
+    #[arg(long, conflicts_with_all = ["template", "graph_style"])]
+    pub json: bool,
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
 }
 
+/// Payload schema identifier for `ord log --json`.
+pub(crate) const LOG_JSON_SCHEMA: &str = "pqvcs/log/v1";
+
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.json && args.format != LogFormat::Text {
+        return Err(
+            KernelError::InvalidParams("--json cannot be combined with non-text --format").into(),
+        );
+    }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let prefs = LayeredPreferences::load(Some(repo.dir()))?;
@@ -218,7 +227,11 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             until_ms,
             reverse: args.reverse,
         };
-        listing.operations(&query)?
+        if args.json {
+            listing.operations_json(&query)?
+        } else {
+            listing.operations(&query)?
+        }
     } else {
         let is_terminal = io::stdout().is_terminal();
         let no_color_unset = crate::env::var_os("NO_COLOR").is_none();
@@ -236,12 +249,16 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             None if !args.all => configured_revset.as_deref(),
             None => None,
         };
-        let configured_template = prefs
-            .configured_get(&PrefKey::LogTemplate)
-            .map(|(v, _)| v.to_owned());
-        let template = match args.template.as_deref().or(configured_template.as_deref()) {
-            Some(raw) => Some(LogTemplate::parse(raw)?),
-            None => None,
+        let template = if args.json {
+            None
+        } else {
+            let configured_template = prefs
+                .configured_get(&PrefKey::LogTemplate)
+                .map(|(v, _)| v.to_owned());
+            match args.template.as_deref().or(configured_template.as_deref()) {
+                Some(raw) => Some(LogTemplate::parse(raw)?),
+                None => None,
+            }
         };
         let query = RevisionQuery {
             limit,
@@ -260,6 +277,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             name_status: args.name_status,
             patch: args.patch,
             reverse: args.reverse,
+            json: args.json,
             paths: &paths,
         };
         listing.revisions(&query)?
@@ -284,6 +302,7 @@ struct RevisionQuery<'a> {
     name_status: bool,
     patch: bool,
     reverse: bool,
+    json: bool,
     paths: &'a [Vec<Vec<u8>>],
 }
 
@@ -387,13 +406,12 @@ pub(crate) fn print_paged(text: &str, ctx: &RunContext) -> Result<(), CliError> 
 }
 
 struct OperationDetails {
-    time: u64,
     delegation: Option<Vec<u8>>,
     outputs: Vec<ObjectId>,
 }
 
-/// A repository opened for listing: the replayed Operation_Log, plus what
-/// the index doesn't keep (each Operation's time, Delegation and outputs).
+/// A repository opened for listing: the replayed Operation_Log, plus lazily
+/// loaded per-operation details (Delegation and outputs) fetched on demand.
 pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
     repo: &'a Repo,
     store: &'a S,
@@ -402,8 +420,8 @@ pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
     you: Option<KeyId>,
     /// Merged user-global and repo-local signer labels and trust state.
     trust: TrustStore,
-    /// Per Operation position: its client time, Delegation's Entry_ID and outputs.
-    details: Vec<OperationDetails>,
+    /// Lazily loaded per-position Delegation Entry_ID and outputs.
+    details: HashMap<usize, OperationDetails>,
     /// Workload IDs by Run_ID, `None` when the run's Delegation can't vouch
     /// for one.
     workloads: HashMap<Vec<u8>, Option<Vec<u8>>>,
@@ -467,27 +485,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         find_you: impl FnOnce(&Repo) -> Option<KeyId>,
         presentation: Presentation,
     ) -> Result<Self, CliError> {
-        let mut details = Vec::with_capacity(idx.records().len());
-        for (position, stored) in idx.records().iter().enumerate() {
-            let corrupt = || KernelError::Corrupt {
-                index: u64::try_from(position).unwrap_or(u64::MAX),
-            };
-            let record = stored
-                .to_signed::<LocalOperationRecord>()
-                .and_then(|signed| signed.decode_record())
-                .map_err(|_| corrupt())?;
-            let LocalOperationRecord {
-                client_time,
-                delegation,
-                outputs,
-                ..
-            } = record;
-            details.push(OperationDetails {
-                time: client_time,
-                delegation,
-                outputs,
-            });
-        }
         let trust = TrustStore::load_merged_or_warn(repo);
         Ok(Self {
             repo,
@@ -495,7 +492,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             idx,
             you: find_you(repo),
             trust,
-            details,
+            details: HashMap::new(),
             workloads: HashMap::new(),
             git_mapping: None,
             git_sync_records: HashMap::new(),
@@ -504,6 +501,33 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             git_object_cache: HashMap::new(),
             presentation,
             now_ms: SystemClock.now(),
+        })
+    }
+
+    /// Loads and caches the Delegation Entry_ID and outputs for the operation
+    /// at `position` on demand.
+    fn operation_details(&mut self, position: usize) -> Result<&OperationDetails, CliError> {
+        if !self.details.contains_key(&position) {
+            let corrupt = || KernelError::Corrupt {
+                index: u64::try_from(position).unwrap_or(u64::MAX),
+            };
+            let record = self.idx.operation(position).map_err(|err| match err {
+                KernelError::Io(source) => CliError::Kernel(KernelError::Io(source)),
+                _ => corrupt().into(),
+            })?;
+            self.details.insert(
+                position,
+                OperationDetails {
+                    delegation: record.delegation,
+                    outputs: record.outputs,
+                },
+            );
+        }
+        self.details.get(&position).ok_or_else(|| {
+            KernelError::Corrupt {
+                index: u64::try_from(position).unwrap_or(u64::MAX),
+            }
+            .into()
         })
     }
 
@@ -549,9 +573,9 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             return Ok(None);
         }
         let sync_id = self
-            .details
-            .get(op.position)
-            .and_then(|d| d.outputs.get(1))
+            .operation_details(op.position)?
+            .outputs
+            .get(1)
             .cloned()
             .ok_or(CliError::GitData(
                 "git sync operation has no Git_Sync_Record output",
@@ -632,10 +656,10 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         let view = self.view()?;
         if query.revision.is_none() && query.limit < usize::MAX {
             if query.limit == 0 {
-                return Ok(empty_format_output(query.format));
+                return Ok(empty_revisions_output(query));
             }
             let Some(view) = view else {
-                return Ok(empty_format_output(query.format));
+                return Ok(empty_revisions_output(query));
             };
             return self.revisions_bounded(&view, query);
         }
@@ -657,12 +681,12 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 Some(view) => {
                     revset::ancestors_of_cached(store, [view.working_copy.clone()], &mut changes)?
                 }
-                None => return Ok(empty_format_output(query.format)),
+                None => return Ok(empty_revisions_output(query)),
             }
         };
 
         if query.limit == 0 || selected.is_empty() {
-            return Ok(empty_format_output(query.format));
+            return Ok(empty_revisions_output(query));
         }
 
         for id in &selected {
@@ -733,7 +757,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         if selected.is_empty() {
-            return Ok(empty_format_output(query.format));
+            return Ok(empty_revisions_output(query));
         }
 
         // Compute effective parent edges within `selected` (nearest selected
@@ -895,7 +919,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         if matched.is_empty() {
-            return Ok(empty_format_output(query.format));
+            return Ok(empty_revisions_output(query));
         }
 
         let selected: HashSet<ObjectId> = matched.into_iter().collect();
@@ -936,6 +960,10 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         view: Option<&View>,
         query: &RevisionQuery<'_>,
     ) -> Result<String, CliError> {
+        if query.json {
+            return self.render_revisions_json(ordered, effective_parents, changes, view, query);
+        }
+
         let want_details = query.stat || query.name_status || query.patch;
         let mut tree_cache = TreeCache::new(self.store);
         let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
@@ -1007,14 +1035,14 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
-        if !query.no_graph {
+        if !query.no_graph || query.format != LogFormat::Text {
             for (name, rev) in self.ensure_git_mapping()?.remote_branches() {
                 remote_map.entry(rev).or_default().push(escape(&name));
             }
         }
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
-        if matches!(query.format, LogFormat::Dot | LogFormat::Mermaid) {
+        if query.format != LogFormat::Text {
             return Ok(render_export_format(&ExportInput {
                 format: query.format,
                 ordered,
@@ -1023,6 +1051,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 changes,
                 conflict_by_rev: &conflict_by_rev,
                 branch_map: &branch_map,
+                tag_map: &tag_map,
+                remote_map: &remote_map,
                 working_copy,
                 idx: self.idx,
             }));
@@ -1208,13 +1238,17 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         format!("  {}", render_git_operation(op.op_type, info))
                     })
             } else {
+                let fallback_created;
                 let created: &[ObjectId] = if !op.created.is_empty() {
                     op.created.as_slice()
                 } else {
-                    self.details
-                        .get(op.position)
-                        .and_then(|d| d.outputs.get(1..))
+                    fallback_created = self
+                        .operation_details(op.position)?
+                        .outputs
+                        .get(1..)
                         .unwrap_or(&[])
+                        .to_vec();
+                    &fallback_created
                 };
                 render_local_operation(self.repo, &mut tree_cache, created)
                     .map_or_else(String::new, |summary| format!("  {summary}"))
@@ -1486,17 +1520,17 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             return known.clone();
         }
         let named = self
-            .details
-            .get(op.position)
-            .and_then(|d| d.delegation.as_ref());
-        let found = named.and_then(|named| read_workload(self.repo, run, named));
+            .operation_details(op.position)
+            .ok()
+            .and_then(|d| d.delegation.clone());
+        let found = named.and_then(|named| read_workload(self.repo, run, &named));
         self.workloads.insert(run.to_vec(), found.clone());
         found
     }
 
     /// An Operation's client time.
     pub(crate) fn time(&self, op: &IndexedOp) -> u64 {
-        self.details.get(op.position).map_or(0, |d| d.time)
+        op.client_time
     }
 
     /// The current View, or `None` when the log is empty.
@@ -1628,50 +1662,23 @@ impl ChangeStatus {
             Self::Conflicted => 'C',
         }
     }
-}
 
-enum StatCounts {
-    Text { insertions: usize, deletions: usize },
-    Binary,
-}
-
-fn read_text_blob(repo: &Repo, entry: Option<&Entry>) -> Result<Option<Vec<u8>>, CliError> {
-    let Some(entry) = entry else {
-        return Ok(Some(Vec::new()));
-    };
-    if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
-        return Ok(None);
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Modified => "modified",
+            Self::Deleted => "deleted",
+            Self::Conflicted => "conflicted",
+        }
     }
-    let bytes = read_file(repo.store(), &entry.target)?;
-    if bytes.len() > MAX_STAT_BLOB_BYTES
-        || bytes.contains(&0)
-        || std::str::from_utf8(&bytes).is_err()
-    {
-        return Ok(None);
-    }
-    Ok(Some(bytes))
 }
 
-fn compute_stat_counts(
-    repo: &Repo,
-    before: Option<&Entry>,
-    after: Option<&Entry>,
-) -> Result<StatCounts, CliError> {
-    let Some(old_bytes) = read_text_blob(repo, before)? else {
-        return Ok(StatCounts::Binary);
-    };
-    let Some(new_bytes) = read_text_blob(repo, after)? else {
-        return Ok(StatCounts::Binary);
-    };
-    let old_refs = split_lines(&old_bytes);
-    let new_refs = split_lines(&new_bytes);
-    let matched = file_diff::match_lines(&old_refs, &new_refs).len();
-    let deletions = old_refs.len().saturating_sub(matched);
-    let insertions = new_refs.len().saturating_sub(matched);
-    Ok(StatCounts::Text {
-        insertions,
-        deletions,
-    })
+fn empty_revisions_output(query: &RevisionQuery<'_>) -> String {
+    if query.json {
+        json_output::empty_revisions_json()
+    } else {
+        empty_format_output(query.format)
+    }
 }
 
 /// Computes read-only `--name-status` and/or `--stat` summary lines for `change`,
@@ -1887,6 +1894,8 @@ pub(crate) fn format_time(ms: u64) -> String {
     format_utc_time(ms)
 }
 
+mod json_output;
+use json_output::{compute_stat_counts, StatCounts};
 #[cfg(test)]
 mod tests;
 

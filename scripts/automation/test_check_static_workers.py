@@ -62,8 +62,6 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         # Prototype audits must run alongside doc honesty and CLI coverage.
         self.assertIn("$static_tmp/prototype_audit", ci_static_block)
         self.assertIn("docs/prototypes/prototype_audit.py", ci_static_block)
-        self.assertIn("$static_tmp/prototype_workbench_audit", ci_static_block)
-        self.assertIn("docs/prototypes/action-log-workbench/prototype_audit.py", ci_static_block)
 
         # Parallel Python worker pool must disable .pyc writes to avoid races.
         self.assertIn("export PYTHONDONTWRITEBYTECODE=1", ci_static_block)
@@ -135,72 +133,67 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         self.assertEqual(len(flushed), len(set(flushed)))
         self.assertEqual(set(launched), set(flushed))
 
-    def test_check_ps1_ci_static_sets_dont_write_bytecode_and_pairs_steps(self) -> None:
+    def test_check_ps1_ci_static_delegates_os_independent_checks_and_scopes_clippy(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         ci_static_block = _extract_block(
             text,
-            "    if ($CiStatic) {",
-            "    if ($Worker) {",
+            "    if ($CiStatic) {\n",
+            "    if ($Worker) {\n",
         )
 
-        # Duplicate M8 lab unittest discovery is owned by check (linux automation).
-        self.assertNotIn('"m8_lab"', ci_static_block)
-        self.assertNotIn("scripts/m8-lab", ci_static_block)
+        # OS-independent formatting, cargo-deny, firewall, and Python suites are owned by linux_static.
+        for removed_token in (
+            "check_fmt.py",
+            "cargo deny",
+            "pqvcs-build-firewall",
+            "CreateRunspacePool",
+            "Start-Job",
+            "scripts/m8-lab",
+            "scripts/naming-guard.py",
+            "docs/m9",
+        ):
+            self.assertNotIn(removed_token, ci_static_block)
 
-        self.assertIn('$env:PYTHONDONTWRITEBYTECODE = "1"', ci_static_block)
-        self.assertIn("--verify-parity --parity-receipt", ci_static_block)
-        self.assertIn("$env:ORD_CARGO_METADATA_PATH = $metadataPath", ci_static_block)
-        self.assertIn("$env:ORD_FMT_PARITY_RECEIPT = $fmtReceiptPath", ci_static_block)
-        self.assertIn('$env:ORD_FMT_PARITY_RC_PATH = (Join-Path $tmpDir "fmt.rc")', ci_static_block)
-        self.assertIn("CreateRunspacePool", ci_static_block)
-        self.assertIn("docs/prototypes/prototype_audit.py", ci_static_block)
-        self.assertIn("docs/prototypes/action-log-workbench/prototype_audit.py", ci_static_block)
+        self.assertIn('$ciStaticClippyFault = ($ScopeFault -ne "false")', ci_static_block)
+        self.assertIn('$ciStaticClippyNoDefault = ($ScopeNoDefault -ne "false")', ci_static_block)
+        self.assertIn('Record-CargoJsonUnits "cargo clippy"', ci_static_block)
+        self.assertIn('Record-CargoJsonUnits "cargo clippy (fault-injection)"', ci_static_block)
+        self.assertIn('Record-CargoJsonUnits "cargo clippy (no default features)"', ci_static_block)
 
-        worker_a_steps = re.findall(
-            r'Invoke-BgStep\s+\(Join-Path\s+\$tmpDir\s+"([a-z0-9_]+)"\)',
-            ci_static_block,
+    def test_check_scripts_omit_hosted_client_and_reuse_default_workspace_e5_evidence(self) -> None:
+        sh_text = CHECK_SH.read_text(encoding="utf-8")
+        ps1_text = CHECK_PS1.read_text(encoding="utf-8")
+        for token in ("-p pqvcs-hosted-client --lib", "run_hosted_client_lib_tests_rc"):
+            self.assertNotIn(token, sh_text)
+        for token in ("-p pqvcs-hosted-client --lib", "HostedClientTests", "Invoke-HostedClientLibTests"):
+            self.assertNotIn(token, ps1_text)
+        self.assertIn("PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR=", sh_text)
+        self.assertIn('pqvcs-e5-test-adapter -- --from-evidence "$e5_evidence_dir/default-workspace-list.json" "$e5_evidence_dir/default-workspace-execution.jsonl"', sh_text)
+        self.assertIn("$env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR", ps1_text)
+        self.assertIn("pqvcs-e5-test-adapter -- --from-evidence $e5ListPath $e5ExecutionPath", ps1_text)
+
+    def test_check_sh_local_python_static_checks_run_in_parallel_and_pair_flushes(self) -> None:
+        block = _extract_block(
+            CHECK_SH.read_text(encoding="utf-8"),
+            'local_static_tmp="$(mktemp -d "${local_static_tmp_base%/}/ord-local-static-XXXXXX")"',
+            "cleanup_local_static\ntrap - EXIT INT TERM",
         )
-        worker_b_steps = re.findall(
-            r'Prefix\s*=\s*\(Join-Path\s+\$tmpDir\s+"([a-z0-9_]+)"\)',
-            ci_static_block,
-        )
-        flushed_steps = re.findall(
-            r'Prefix\s*=\s*\(Join-Path\s+\$staticTmpDir\s+"([a-z0-9_]+)"\)',
-            ci_static_block,
-        )
+        launched = re.findall(r'bg_pool_launch\s+"[^"]+"\s+"\$local_static_tmp/([a-z0-9_]+)"', block)
+        flushed = re.findall(r'flush_bg_step\s+"[^"]+"\s+"\$local_static_tmp/([a-z0-9_]+)"', block)
+        self.assertEqual(set(launched), set(flushed))
+        self.assertTrue({"fmt", "legacy_names", "no_path_attrs", "file_size_ratchet", "wildcard_reexports"}.issubset(launched))
+        self.assertIn("PYTHONDONTWRITEBYTECODE=1", block)
 
-        launched = worker_a_steps + worker_b_steps
-        self.assertTrue(worker_a_steps)
-        self.assertTrue(worker_b_steps)
-        self.assertEqual(len(launched), len(set(launched)))
-        self.assertEqual(len(flushed_steps), len(set(flushed_steps)))
-        self.assertEqual(set(launched), set(flushed_steps))
-
-        # Windows -CiStatic must use an in-process RunspacePool with zero Start-Job spawns.
-        self.assertNotIn("Start-Job", ci_static_block)
-        self.assertIn("Invoke-HostedClientLibTests -NoExit", ci_static_block)
-
-    def test_check_ps1_record_cargo_json_units_hosted_client_and_local_overlap_contracts(self) -> None:
+    def test_check_ps1_record_cargo_json_units_and_local_overlap_contracts(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
 
         record_block = _extract_block(
             text,
             "    function Record-CargoJsonUnits(",
-            "    function Invoke-HostedClientLibTests(",
+            "    $isDeferred8WayArchiveShard =",
         )
         self.assertNotIn("ForEach-Object", record_block)
         self.assertIn("[IO.File]::AppendAllLines($ActiveUnitsFile", record_block)
-
-        hosted_block = _extract_block(
-            text,
-            "    function Invoke-HostedClientLibTests(",
-            "    $isDeferred8WayArchiveShard =",
-        )
-        self.assertIn(
-            "cargo test @cargoWrapperArgs --locked --no-run --message-format=json-render-diagnostics -p pqvcs-hosted-client --lib",
-            hosted_block,
-        )
-        self.assertIn('Step-TestRun "cargo test (hosted-client)" { & $hostedClientTestExe }', hosted_block)
 
         local_block = _extract_block(
             text,
@@ -494,100 +487,100 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertIn("==> cargo deny check", fail_proc.stdout)
         self.assertNotIn("Linux CI static checks passed.", fail_proc.stdout)
 
-    @unittest.skipUnless(
-        shutil.which("pwsh"),
-        "pwsh is required to execute scripts/check.ps1",
-    )
-    @unittest.skipIf(
-        os.name == "nt",
-        "check.ps1 runs target\\debug\\pqvcs-build-firewall.exe by absolute path on Windows, "
-        "and a test cannot fake a real .exe without a compiler (a .cmd shim is not found). "
-        "Linux CI runs this test through pwsh.",
-    )
-    def test_check_ps1_ci_static_propagates_worker_failure_after_flush(self) -> None:
+    @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
+    def test_ci_static_scopes_secondary_clippy_and_fails_closed(self) -> None:
         repo, bin_dir, target_dir, py_log = self._prepare_synthetic_repo()
-        check_ps1_copy = repo / "scripts" / "check.ps1"
-        shutil.copy2(CHECK_PS1, check_ps1_copy)
 
-        # Ensure stub firewall binary exists for both POSIX and Windows names.
-        fw_stub = textwrap.dedent(
-            """\
-            print("firewall ok")
-            raise SystemExit(0)
-            """
-        )
-        debug_dir = target_dir / "debug"
-        debug_dir.mkdir(parents=True, exist_ok=True)
-        _write_stub_binary(
-            debug_dir,
-            "pqvcs-build-firewall",
-            fw_stub,
-            posix_sh_body="printf 'firewall ok\\n'\nexit 0\n",
-        )
-
-        def run_ps1_ci_static(fail_substr: str = "") -> subprocess.CompletedProcess[str]:
-            if py_log.exists():
-                py_log.unlink()
+        def run_sh(extra_args: list[str]) -> subprocess.CompletedProcess[str]:
             env = os.environ.copy()
             env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
             env["CARGO_TARGET_DIR"] = str(target_dir)
             env["STUB_PYTHON_LOG"] = str(py_log)
-            env["STUB_FAIL_ARG_SUBSTR"] = fail_substr
-            env["RUSTC_WRAPPER"] = ""
             env.pop("CI", None)
             return subprocess.run(
-                ["pwsh", "-NoProfile", "-File", str(check_ps1_copy), "-CiStatic"],
+                ["bash", str(repo / "scripts" / "check.sh"), "--ci-static", *extra_args],
                 cwd=repo,
                 env=env,
                 capture_output=True,
                 text=True,
             )
 
-        ok_proc = run_ps1_ci_static()
-        self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
-        self.assertNotIn("==> M8 lab harness unit tests", ok_proc.stdout)
-        self.assertIn("Windows CI static checks passed.", ok_proc.stdout)
-
-        records = [
-            json.loads(line)
-            for line in py_log.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-        self.assertFalse(
-            any("scripts/m8-lab" in " ".join(r["args"]) and "unittest" in r["args"] for r in records),
-            f"unexpected scripts/m8-lab unittest run in -CiStatic: {records}",
+        cases = (
+            ("omitted_runs_both", [], True, True),
+            ("both_false_skips_both", ["--scope-fault", "false", "--scope-no-default", "false"], False, False),
+            ("fault_only", ["--scope-fault=true", "--scope-no-default=false"], True, False),
+            ("no_default_only", ["--scope-fault=false", "--scope-no-default=true"], False, True),
+            ("invalid_and_empty_fail_closed", ["--scope-fault", "bogus", "--scope-no-default", ""], True, True),
         )
-        fmt_records = [r for r in records if r["args"][:1] == ["scripts/check_fmt.py"]]
-        self.assertEqual(len(fmt_records), 1, fmt_records)
-        self.assertIn("--verify-parity", fmt_records[0]["args"])
-        self.assertIn("--parity-receipt", fmt_records[0]["args"])
-        worker_b_records = [r for r in records if r["args"][:1] != ["scripts/check_fmt.py"]]
-        self.assertTrue(worker_b_records)
-        for rec in worker_b_records:
-            self.assertEqual(
-                rec["dont_write_bytecode"],
-                "1",
-                f"expected PYTHONDONTWRITEBYTECODE=1 for Worker B step: {rec}",
-            )
-            self.assertTrue(
-                rec["metadata_path"].endswith("cargo-metadata.json"),
-                f"expected ORD_CARGO_METADATA_PATH for Worker B step: {rec}",
-            )
-            self.assertTrue(
-                rec["parity_receipt"].endswith("fmt-parity.json"),
-                f"expected ORD_FMT_PARITY_RECEIPT for Worker B step: {rec}",
-            )
-            self.assertTrue(
-                rec["parity_rc_path"].endswith("fmt.rc"),
-                f"expected ORD_FMT_PARITY_RC_PATH for Worker B step: {rec}",
+        for label, extra_args, expect_fault, expect_no_default in cases:
+            with self.subTest(case=label):
+                proc = run_sh(extra_args)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                plain = re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout)
+                self.assertIn("==> cargo clippy\n", plain)
+                if expect_fault:
+                    self.assertIn("==> cargo clippy (fault-injection)\n", plain)
+                    self.assertNotIn("outside fault closure", plain)
+                else:
+                    self.assertIn("==> cargo clippy (fault-injection) (skipped; outside fault closure)", plain)
+                if expect_no_default:
+                    self.assertIn("==> cargo clippy (no default features)\n", plain)
+                    self.assertNotIn("outside no_default closure", plain)
+                else:
+                    self.assertIn("==> cargo clippy (no default features) (skipped; outside no_default closure)", plain)
+
+        bad_mode = subprocess.run(
+            ["bash", str(repo / "scripts" / "check.sh"), "--scope-fault", "false"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(bad_mode.returncode, 2, bad_mode.stdout + bad_mode.stderr)
+
+    @unittest.skipUnless(
+        shutil.which("pwsh"),
+        "pwsh is required to execute scripts/check.ps1",
+    )
+    def test_check_ps1_ci_static_scopes_clippy_and_skips_os_independent_workers(self) -> None:
+        repo, bin_dir, target_dir, py_log = self._prepare_synthetic_repo()
+        check_ps1_copy = repo / "scripts" / "check.ps1"
+        shutil.copy2(CHECK_PS1, check_ps1_copy)
+
+        def run_ps1(extra_args: list[str]) -> subprocess.CompletedProcess[str]:
+            if py_log.exists():
+                py_log.unlink()
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+            env["CARGO_TARGET_DIR"] = str(target_dir)
+            env["STUB_PYTHON_LOG"] = str(py_log)
+            env["RUSTC_WRAPPER"] = ""
+            env.pop("CI", None)
+            return subprocess.run(
+                ["pwsh", "-NoProfile", "-File", str(check_ps1_copy), "-CiStatic", *extra_args],
+                cwd=repo,
+                env=env,
+                capture_output=True,
+                text=True,
             )
 
-        fail_proc = run_ps1_ci_static(fail_substr="docs/m9")
-        self.assertEqual(fail_proc.returncode, 17, fail_proc.stdout + fail_proc.stderr)
-        self.assertIn("FAILED: M9 corpus, schema and byte-identical tests", fail_proc.stdout)
-        self.assertIn("==> context doc and snapshot drift check", fail_proc.stdout)
-        self.assertIn("==> cargo deny check", fail_proc.stdout)
-        self.assertNotIn("Windows CI static checks passed.", fail_proc.stdout)
+        for label, extra_args, expect_fault, expect_no_default in (
+            ("omitted_runs_both", [], True, True),
+            ("both_false_skips_both", ["-ScopeFault", "false", "-ScopeNoDefault", "false"], False, False),
+            ("invalid_and_empty_fail_closed", ["-ScopeFault", "bogus", "-ScopeNoDefault", ""], True, True),
+        ):
+            with self.subTest(case=label):
+                proc = run_ps1(extra_args)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn("Windows CI static checks passed.", proc.stdout)
+                self.assertFalse(py_log.exists(), f"expected zero Python worker calls in -CiStatic: {proc.stdout}")
+                if expect_fault:
+                    self.assertIn("==> cargo clippy (fault-injection)\n", proc.stdout)
+                else:
+                    self.assertIn("==> cargo clippy (fault-injection) (skipped; outside fault closure)", proc.stdout)
+                if expect_no_default:
+                    self.assertIn("==> cargo clippy (no default features)\n", proc.stdout)
+                else:
+                    self.assertIn("==> cargo clippy (no default features) (skipped; outside no_default closure)", proc.stdout)
 
     @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
     def test_check_sh_local_mode_shares_metadata_overlaps_checks_and_preserves_compile_only(self) -> None:
@@ -801,10 +794,6 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
                     print("test result: ok. 2 passed; 0 failed")
                 raise SystemExit(0)
 
-            if args[:1] == ["test"] and "-p" in args and "pqvcs-hosted-client" in args:
-                print("test result: ok. 3 passed; 0 failed")
-                raise SystemExit(0)
-
             raise SystemExit(0)
             """
         )
@@ -850,13 +839,13 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertEqual(proc_empty.returncode, 0, proc_empty.stdout + proc_empty.stderr)
         self.assertEqual([c for c in calls_empty if "--message-format=json-render-diagnostics" in c], [])
 
-        # 3. --ci-static honors CARGO_ACTIVE_UNITS_FILE for firewall, 3 clippy passes, sign, and hosted-client.
+        # 3. --ci-static honors CARGO_ACTIVE_UNITS_FILE for firewall, 3 clippy passes, and sign.
         units_static = root / "units-static.jsonl"
         proc_st, calls_st = run_sh(["--ci-static"], {"CARGO_ACTIVE_UNITS_FILE": str(units_static)})
         self.assertEqual(proc_st.returncode, 0, proc_st.stdout + proc_st.stderr)
         st_json = [c for c in calls_st if "--message-format=json-render-diagnostics" in c]
-        self.assertEqual(len(st_json), 6, st_json)
-        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 6)
+        self.assertEqual(len(st_json), 5, st_json)
+        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 5)
 
         # 4. Non-zero exit code and stderr diagnostics are preserved on failure.
         proc_fail, _ = run_sh(["--ci-static", "--active-units-file", str(root / "units-fail.jsonl")], {"STUB_FAIL_CLIPPY": "1"})
