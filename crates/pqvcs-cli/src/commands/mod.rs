@@ -42,7 +42,7 @@ pub mod provenance;
 pub(crate) mod range_diff;
 pub mod rebase;
 pub mod redo;
-pub mod rehearse;
+pub(crate) mod rehearse;
 pub(crate) mod reshape;
 pub mod resolve;
 pub mod restore;

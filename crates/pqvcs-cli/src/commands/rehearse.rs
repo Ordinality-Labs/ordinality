@@ -30,7 +30,7 @@ use crate::term;
 
 /// Subcommands of `ord rehearse`.
 #[derive(Debug, Subcommand)]
-pub enum RehearseCommand {
+pub(crate) enum RehearseCommand {
     /// List integration candidates and their availability. Writes nothing.
     Inventory(InventoryArgs),
     /// Merge every candidate onto one base, then every pair, in memory.
@@ -48,7 +48,7 @@ pub enum RehearseCommand {
 
 /// Arguments of `ord rehearse pr`.
 #[derive(Debug, Args)]
-pub struct PrArgs {
+pub(crate) struct PrArgs {
     /// Pull request number on GitHub.
     #[arg(value_name = "NUMBER")]
     pub number: u64,
@@ -65,7 +65,7 @@ pub struct PrArgs {
 
 /// Arguments of `ord rehearse inventory`.
 #[derive(Debug, Args)]
-pub struct InventoryArgs {
+pub(crate) struct InventoryArgs {
     /// Add a revision or Git commit to the listing. May be repeated.
     #[arg(long = "candidate", value_name = "REV")]
     pub candidates: Vec<String>,
@@ -89,7 +89,7 @@ pub struct InventoryArgs {
 
 /// Output format for `ord rehearse pairs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
-pub enum PairsFormat {
+pub(crate) enum PairsFormat {
     /// Human-readable summary and non-disjoint pair details.
     #[default]
     Text,
@@ -103,7 +103,7 @@ pub enum PairsFormat {
 
 /// Arguments of `ord rehearse pairs`.
 #[derive(Debug, Args)]
-pub struct PairsArgs {
+pub(crate) struct PairsArgs {
     /// Add a revision or Git commit to the candidates. May be repeated.
     #[arg(long = "candidate", value_name = "REV")]
     pub candidates: Vec<String>,
@@ -142,7 +142,7 @@ pub struct PairsArgs {
 
 /// Arguments of `ord rehearse plan`.
 #[derive(Debug, Args)]
-pub struct PlanArgs {
+pub(crate) struct PlanArgs {
     /// Add a revision or Git commit to the candidates. May be repeated.
     #[arg(long = "candidate", value_name = "REV")]
     pub candidates: Vec<String>,
@@ -201,7 +201,7 @@ pub struct PlanArgs {
 
 /// Arguments of `ord rehearse package`.
 #[derive(Debug, Args)]
-pub struct PackageArgs {
+pub(crate) struct PackageArgs {
     /// Conflicted candidate to emit a repair package for (`source:name`, `name`,
     /// short branch name, or pinned head).
     #[arg(long, value_name = "CANDIDATE")]
@@ -268,7 +268,7 @@ pub struct PackageArgs {
 }
 
 /// Dispatches an `ord rehearse` subcommand.
-pub fn rehearse(command: &RehearseCommand, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn rehearse(command: &RehearseCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         RehearseCommand::Inventory(args) => inventory(args, ctx),
         RehearseCommand::Pairs(args) => pairs(args, ctx),
