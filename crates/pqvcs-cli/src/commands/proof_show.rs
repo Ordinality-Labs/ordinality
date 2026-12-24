@@ -1,11 +1,11 @@
 //! `ord proof show PATH`: print an explicitly diagnostic view of a proof.
 
 use std::fmt::Write as _;
-use std::io::Read;
+use std::io;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
-use pqvcs_kernel::regular_file;
+use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire::change_proof::{self, ProofEnvelope, ProofRecord, RecordKind, PCC_MAX_BYTES};
 
 use super::RunContext;
@@ -20,7 +20,7 @@ pub enum ProofCommand {
     Create(super::proof_create::ProofCreateArgs),
     /// Issue a device-signed agent change warrant for an active agent run.
     Warrant(super::proof_create::ProofWarrantArgs),
-    /// Verify one portable proof bundle without repository or network access.
+    /// Verify one portable proof bundle offline (with optional local `--repo` or `--object-root` lookups).
     Verify(super::proof_verify::ProofVerifyArgs),
     /// Compose a protected proof from explicit local evidence.
     Protect(super::proof_protect::ProofProtectArgs),
@@ -33,7 +33,7 @@ pub enum ProofCommand {
 pub struct ShowArgs {
     /// Canonical `.ocp` proof bundle to inspect.
     pub path: PathBuf,
-    /// Emit the stable JSON diagnostic projection.
+    /// Emit the stable JSON diagnostic projection (`ordinality.cli.v1`).
     #[arg(long)]
     pub json: bool,
 }
@@ -51,28 +51,27 @@ pub fn proof(command: &ProofCommand, ctx: &RunContext) -> Result<(), CliError> {
 
 fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let path = ctx.resolve_external(&args.path);
-    let file = regular_file::open_read_only(&path).map_err(|source| CliError::Io {
-        path: path.clone(),
-        source,
-    })?;
-    let metadata = file.metadata().map_err(|source| CliError::Io {
-        path: path.clone(),
-        source,
-    })?;
-    if metadata.len() > PCC_MAX_BYTES as u64 {
-        return Err(CliError::ProofShowInvalid(
-            "proof bundle exceeds the canonical byte limit".to_owned(),
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.take(PCC_MAX_BYTES.saturating_add(1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|source| CliError::Io { path, source })?;
-    if bytes.len() > PCC_MAX_BYTES {
-        return Err(CliError::ProofShowInvalid(
-            "proof bundle exceeds the canonical byte limit".to_owned(),
-        ));
-    }
+    let bytes = match regular_file::read_bounded(&path, PCC_MAX_BYTES as u64) {
+        Ok(BoundedFile::Bytes(bytes)) => bytes,
+        Ok(BoundedFile::TooLarge) => {
+            return Err(CliError::ProofShowInvalid(
+                "proof bundle exceeds the canonical byte limit".to_owned(),
+            ));
+        }
+        Ok(BoundedFile::NotFound) => {
+            return Err(CliError::Io {
+                path,
+                source: io::Error::from(io::ErrorKind::NotFound),
+            });
+        }
+        Ok(BoundedFile::NotRegular) => {
+            return Err(CliError::Io {
+                path,
+                source: io::Error::new(io::ErrorKind::InvalidData, "expected a regular file"),
+            });
+        }
+        Err(source) => return Err(CliError::Io { path, source }),
+    };
     let envelope = change_proof::decode(&bytes).map_err(|error| {
         CliError::ProofShowInvalid(format!("{} at {}", error.code_str(), error.field))
     })?;

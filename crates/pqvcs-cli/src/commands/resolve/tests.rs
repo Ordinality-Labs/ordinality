@@ -264,6 +264,84 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
 }
 
 #[test]
+fn validate_tool_conflict_hints_include_shell_quoted_path_and_parse_with_clap() {
+    use clap::Parser;
+
+    #[derive(Debug, Parser)]
+    struct ResolveHarness {
+        #[command(flatten)]
+        args: ResolveArgs,
+    }
+
+    let (dir, repo) = temp_repo("validate-tool-hints");
+    let bin_a = store_bytes(&repo, b"\x00\x01\x02\x03");
+    let bin_b = store_bytes(&repo, b"\x00\x04\x05\x06");
+    let binary_conflict = MultiConflict {
+        bases: vec![empty_side()],
+        adds: vec![side(EntryKind::File, bin_a), side(EntryKind::File, bin_b)],
+        origin: ConflictOrigin::Merge,
+    };
+
+    let bin_err = validate_tool_conflict(repo.store(), b"dir/my bin.dat", &binary_conflict)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        bin_err.contains("ord resolve --take <side> 'dir/my bin.dat'"),
+        "{bin_err}"
+    );
+    assert!(
+        bin_err.contains("ord resolve --extract <dest> --side <side> 'dir/my bin.dat'"),
+        "{bin_err}"
+    );
+
+    let text_a = store_bytes(&repo, b"target");
+    let text_b = store_bytes(&repo, b"plain\n");
+    let non_file_conflict = MultiConflict {
+        bases: vec![empty_side()],
+        adds: vec![
+            side(EntryKind::Symlink, text_a),
+            side(EntryKind::File, text_b),
+        ],
+        origin: ConflictOrigin::Merge,
+    };
+    let non_file_err = validate_tool_conflict(repo.store(), b"mixed", &non_file_conflict)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        non_file_err.contains("ord resolve --take <side> mixed"),
+        "{non_file_err}"
+    );
+    assert!(
+        non_file_err.contains("ord resolve --extract <dest> --side <side> mixed"),
+        "{non_file_err}"
+    );
+
+    let take_parsed =
+        ResolveHarness::try_parse_from(["resolve", "--take", "ours", "dir/my bin.dat"])
+            .expect("printed --take hint should parse cleanly with clap");
+    assert_eq!(
+        take_parsed.args.paths,
+        vec![PathBuf::from("dir/my bin.dat")]
+    );
+
+    let extract_parsed = ResolveHarness::try_parse_from([
+        "resolve",
+        "--extract",
+        "out.bin",
+        "--side",
+        "ours",
+        "dir/my bin.dat",
+    ])
+    .expect("printed --extract hint should parse cleanly with clap");
+    assert_eq!(
+        extract_parsed.args.paths,
+        vec![PathBuf::from("dir/my bin.dat")]
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn prepare_tool_file_reads_torn_tail_without_modifying_oplog() {
     let (dir, repo) = temp_repo("prepare-torn-tail");
     let mut idx = super::super::open_index_write(&repo).unwrap();

@@ -21,6 +21,8 @@ MANIFEST_SCHEMA = "m5-proof-fixture-manifest/v1"
 PROOF_SCHEMA = "pqvcs/change-proof/v1"
 WARRANT_SCHEMA = "pqvcs/agent-change-warrant/v1"
 CAPSULE_TAG = b"pqvcs/capsule/v1\0"
+MERGE_ENGINE_ID = "pqvcs-exact-merge"
+MERGE_ENGINE_VERSION = 1
 DIGEST_DOMAINS = [
     "changeProofEnvelopeDigest",
     "proposalDigest",
@@ -332,6 +334,8 @@ def validate_shape(data: Mapping[str, Any], path: str) -> None:
 
     integration = bundle["integration"]
     require_keys(integration, f"{path}.integration", ["mergeEngineId", "mergeEngineVersion", "maximalBasesHex", "baseTreeHex", "mainTreeHex", "sourceTreeHex", "conflictSet", "integratedTreeHex", "integratedResultIdHex", "integrationDigestHex"])
+    require_text(integration["mergeEngineId"], f"{path}.integration.mergeEngineId")
+    require_int(integration["mergeEngineVersion"], f"{path}.integration.mergeEngineVersion")
     for field in ("baseTreeHex", "mainTreeHex", "sourceTreeHex", "integratedTreeHex", "integratedResultIdHex", "integrationDigestHex"):
         require_hex(integration[field], f"{path}.integration.{field}", 48)
     _hex_list(integration["maximalBasesHex"], f"{path}.integration.maximalBasesHex", 48)
@@ -420,6 +424,8 @@ def validate_positive_bindings(bundle: Mapping[str, Any], path: str = "positive.
     equal(authorization["delegationIdHex"], proposal["delegationIdHex"], "authorization.delegationIdHex")
     equal(authorization["action"]["agentRunIdHex"], proposal["agentRunIdHex"], "authorization.action.agentRunIdHex")
     equal(authorization["action"]["paths"], proposal["paths"], "authorization.action.paths")
+    equal(integration["mergeEngineId"], MERGE_ENGINE_ID, "integration.mergeEngineId")
+    equal(integration["mergeEngineVersion"], MERGE_ENGINE_VERSION, "integration.mergeEngineVersion")
     equal(integration["baseTreeHex"], repository["previous"]["treeHex"], "integration.baseTreeHex")
     equal(integration["integratedResultIdHex"], proposal["changeIdHex"], "integration.integratedResultIdHex")
     equal(publication["ordinalHeadHex"], integration["integratedResultIdHex"], "publication.ordinalHeadHex")

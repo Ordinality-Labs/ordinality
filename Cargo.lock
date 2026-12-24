@@ -761,7 +761,6 @@ name = "pqvcs-build-firewall"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
- "rustix",
 ]
 
 [[package]]
@@ -781,7 +780,6 @@ dependencies = [
  "pqvcs-keystore",
  "pqvcs-wire",
  "proptest",
- "rand",
  "rustix",
  "thiserror",
  "windows-sys 0.101.0",
@@ -792,16 +790,15 @@ name = "pqvcs-cli-core"
 version = "0.1.0"
 dependencies = [
  "fs-mac-unicode",
- "getrandom 0.4.3",
  "hex",
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-wire",
- "rand",
  "rustix",
  "thiserror",
  "unicode-normalization",
+ "unicode-width",
  "windows-sys 0.101.0",
  "zeroize",
 ]
@@ -810,7 +807,6 @@ dependencies = [
 name = "pqvcs-cli-git"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.4.3",
  "hex",
  "pqvcs-cli-core",
  "pqvcs-dev-feature-unify",
@@ -823,12 +819,10 @@ dependencies = [
 name = "pqvcs-cli-wc"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.4.3",
  "hex",
  "pqvcs-cli-core",
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
- "rand",
  "rustix",
 ]
 
@@ -856,6 +850,7 @@ dependencies = [
  "pqvcs-server-proofs",
  "pqvcs-server-qualification",
  "pqvcs-wire",
+ "serde",
  "serde_json",
 ]
 
@@ -948,7 +943,6 @@ dependencies = [
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "proptest",
- "rand",
  "rustix",
  "thiserror",
  "zeroize",
@@ -977,7 +971,6 @@ dependencies = [
  "pqvcs-server-qualification",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
- "serde_json",
 ]
 
 [[package]]
@@ -988,7 +981,6 @@ dependencies = [
  "pqvcs-server-foundation",
  "pqvcs-server-identity",
  "pqvcs-wire",
- "pqvcs-wire-test-support",
 ]
 
 [[package]]
@@ -1001,7 +993,6 @@ version = "0.1.0"
 dependencies = [
  "pqvcs-server-error",
  "pqvcs-wire",
- "pqvcs-wire-test-support",
 ]
 
 [[package]]
@@ -1016,7 +1007,6 @@ dependencies = [
  "pqvcs-server-qualification",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
- "serde_json",
  "zeroize",
 ]
 
@@ -1032,7 +1022,6 @@ dependencies = [
  "pqvcs-server-proofs",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
- "serde_json",
 ]
 
 [[package]]
@@ -1044,7 +1033,6 @@ dependencies = [
  "pqvcs-server-foundation",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
- "serde_json",
  "zeroize",
 ]
 
@@ -1058,7 +1046,6 @@ dependencies = [
  "pqvcs-server-foundation",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
- "serde_json",
 ]
 
 [[package]]
@@ -1118,7 +1105,6 @@ dependencies = [
  "pqvcs-keystore",
  "pqvcs-sign",
  "proptest",
- "rand",
  "thiserror",
  "zeroize",
 ]
@@ -1648,6 +1634,12 @@ name = "unicode-properties"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833"
+
+[[package]]
+name = "unicode-width"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "untrusted"
