@@ -34,9 +34,9 @@ use clap::Args;
 
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::GitId;
+use pqvcs_kernel::git::{GitId, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Tree, View};
+use pqvcs_kernel::history::View;
 use pqvcs_kernel::identity::{delegation_covers, verify_delegation};
 use pqvcs_kernel::log::{OpLogFile, ReadReport};
 use pqvcs_kernel::record::{
@@ -205,27 +205,20 @@ pub(crate) fn diagnose_repo_with_len(
     v.check_bridge(&ops, &walk)?;
 
     if let Some((position, reason)) = v.first {
-        if let Some((corrupt_pos, valid_prefix_bytes)) = corruption_info {
-            let corrupt_usize = usize::try_from(corrupt_pos).unwrap_or(usize::MAX);
-            if position == corrupt_usize && !ops.is_empty() {
-                if let Some(last) = ops.last() {
-                    if let Some(last_view) = last.rec.outputs.first() {
-                        return Ok(RepairDiagnosis::SalvageableOplog {
-                            corrupt_position: corrupt_pos,
-                            valid_ops: to_u64(ops.len()),
-                            valid_prefix_bytes,
-                            oplog_len,
-                            last_valid_op: last.id.clone(),
-                            last_valid_view: last_view.clone(),
-                        });
-                    }
-                }
-            }
-        }
-        return Ok(RepairDiagnosis::Unrepairable {
-            position: to_u64(position),
-            reason,
+        let last_op = ops.last().and_then(|last| {
+            last.rec
+                .outputs
+                .first()
+                .map(|view| (last.id.clone(), view.clone()))
         });
+        return Ok(super::verify_repair::classify_failure(
+            position,
+            reason,
+            corruption_info,
+            oplog_len,
+            to_u64(ops.len()),
+            last_op,
+        ));
     }
 
     Ok(RepairDiagnosis::Healthy(build_summary(
@@ -782,9 +775,8 @@ impl<'a> Verify<'a> {
         }
         let store = self.repo.store();
         let config = self.repo.config();
-        let empty_tree = ObjectId::of_encoded(config.hash, &Tree::empty().encode()?);
         let mut tree_cache = TreeCache::new(store);
-        let mut view_trees: HashMap<ObjectId, ObjectId> = HashMap::new();
+        let mut views: HashMap<ObjectId, View> = HashMap::new();
 
         for (p, op) in ops.iter().enumerate().take(self.limit(ops.len())) {
             if !op.is_agent() {
@@ -793,36 +785,46 @@ impl<'a> Verify<'a> {
             let Some(delegation) = agent_delegations.get(&op.rec.signer) else {
                 continue;
             };
-            let (Some(input_view), Some(output_view)) =
+            let (Some(input_view_id), Some(output_view_id)) =
                 (op.rec.inputs.first(), op.rec.outputs.first())
             else {
                 continue;
             };
-            let Some(before_tree) = view_working_copy_tree(store, input_view, &mut view_trees)?
-            else {
+            let Some(before_view) = load_cached_view(store, input_view_id, &mut views)? else {
                 continue;
             };
-            let Some(after_tree) = view_working_copy_tree(store, output_view, &mut view_trees)?
-            else {
+            let Some(after_view) = load_cached_view(store, output_view_id, &mut views)? else {
                 continue;
             };
-            let mut changed = BTreeSet::new();
-            tree_cache.diff_paths_into(&before_tree, &after_tree, &mut changed)?;
 
-            if op.rec.operation_type == op_type::SAVE {
-                if let Some(saved_id) = op.rec.outputs.get(1) {
-                    if let Ok(saved) = decode_stored::<Change>(store, saved_id)? {
-                        let parent_tree = match saved.parents.first() {
-                            Some(parent_id) => match decode_stored::<Change>(store, parent_id)? {
-                                Ok(parent) => parent.tree,
-                                Err(_) => continue,
-                            },
-                            None => empty_tree.clone(),
-                        };
-                        tree_cache.diff_paths_into(&parent_tree, &saved.tree, &mut changed)?;
+            let sync_revisions;
+            let created_changes: &[ObjectId] = if matches!(
+                op.rec.operation_type,
+                op_type::GIT_IMPORT | op_type::GIT_EXPORT
+            ) {
+                if let Some(sync_id) = op.rec.outputs.get(1) {
+                    if let Ok(sync) = decode_stored::<GitSyncRecord>(store, sync_id)? {
+                        sync_revisions = sync.revisions;
+                        sync_revisions.as_slice()
+                    } else {
+                        &[]
                     }
+                } else {
+                    &[]
                 }
-            }
+            } else {
+                op.rec.outputs.get(1..).unwrap_or(&[])
+            };
+
+            let mut changed = BTreeSet::new();
+            crate::ops::collect_operation_changed_paths(
+                store,
+                &mut tree_cache,
+                Some(&before_view),
+                &after_view,
+                created_changes,
+                &mut changed,
+            )?;
 
             let paths: Vec<Vec<u8>> = changed.into_iter().collect();
             let action = ActionRecord {
@@ -1145,22 +1147,19 @@ fn decode_stored<T: Canonical>(
     Ok(T::decode(&bytes).map_err(|e| format!("object {shown} doesn't decode: {e}")))
 }
 
-fn view_working_copy_tree(
+fn load_cached_view(
     store: &FsStore,
     view_id: &ObjectId,
-    cache: &mut HashMap<ObjectId, ObjectId>,
-) -> Result<Option<ObjectId>, CliError> {
-    if let Some(tree_id) = cache.get(view_id) {
-        return Ok(Some(tree_id.clone()));
+    cache: &mut HashMap<ObjectId, View>,
+) -> Result<Option<View>, CliError> {
+    if let Some(view) = cache.get(view_id) {
+        return Ok(Some(view.clone()));
     }
     let Ok(view) = decode_stored::<View>(store, view_id)? else {
         return Ok(None);
     };
-    let Ok(change) = decode_stored::<Change>(store, &view.working_copy)? else {
-        return Ok(None);
-    };
-    cache.insert(view_id.clone(), change.tree.clone());
-    Ok(Some(change.tree))
+    cache.insert(view_id.clone(), view.clone());
+    Ok(Some(view))
 }
 /// The type's inputs, outputs and signer kind (design.md, Data Models,
 /// "Operation"). Init is first and only first.

@@ -126,6 +126,7 @@ fn prepare_skips_untouched_sibling_directories() {
 
     let run_id = [99u8; 16];
     let key = KeyPair::generate(Profile::Default).unwrap();
+    let now = pqvcs_kernel::clock::Clock::now(&pqvcs_kernel::clock::SystemClock);
     let del_rec = DelegationRecord {
         delegator: f.device.key().key_id(),
         agent_public_key: key.public().clone(),
@@ -136,8 +137,8 @@ fn prepare_skips_untouched_sibling_directories() {
             patterns: vec![b"**".to_vec()],
             actions: vec![ActionType::Land],
         }],
-        not_before: 0,
-        expiry: u64::MAX,
+        not_before: now.saturating_sub(1_000),
+        expiry: now.saturating_add(3_600_000),
     };
     let delegation = SignedRecord::sign(&del_rec, f.device.key(), Profile::Default).unwrap();
     let delegation_id = delegation.entry_id(f.repo.config().hash);

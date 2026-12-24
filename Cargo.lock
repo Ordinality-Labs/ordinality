@@ -856,6 +856,7 @@ dependencies = [
  "pqvcs-server-proofs",
  "pqvcs-server-qualification",
  "pqvcs-wire",
+ "serde",
  "serde_json",
 ]
 

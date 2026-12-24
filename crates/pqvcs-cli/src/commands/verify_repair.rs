@@ -62,6 +62,35 @@ pub(crate) enum RepairDiagnosis {
     Unrepairable { position: u64, reason: String },
 }
 
+pub(crate) fn classify_failure(
+    position: usize,
+    reason: String,
+    corruption_info: Option<(u64, u64)>,
+    oplog_len: u64,
+    valid_ops: u64,
+    last_op: Option<(ObjectId, ObjectId)>,
+) -> RepairDiagnosis {
+    if let Some((corrupt_pos, valid_prefix_bytes)) = corruption_info {
+        let corrupt_usize = usize::try_from(corrupt_pos).unwrap_or(usize::MAX);
+        if position == corrupt_usize && valid_ops > 0 {
+            if let Some((last_valid_op, last_valid_view)) = last_op {
+                return RepairDiagnosis::SalvageableOplog {
+                    corrupt_position: corrupt_pos,
+                    valid_ops,
+                    valid_prefix_bytes,
+                    oplog_len,
+                    last_valid_op,
+                    last_valid_view,
+                };
+            }
+        }
+    }
+    RepairDiagnosis::Unrepairable {
+        position: u64::try_from(position).unwrap_or(u64::MAX),
+        reason,
+    }
+}
+
 fn diagnose_repo(repo: &Repo) -> Result<RepairDiagnosis, CliError> {
     let oplog_path = repo.dir().join("oplog");
     let oplog_len = match fs::symlink_metadata(&oplog_path) {
