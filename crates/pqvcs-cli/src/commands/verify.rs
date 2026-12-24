@@ -1026,7 +1026,7 @@ impl<'a> Verify<'a> {
                             expected_origin,
                             change,
                             &mapping,
-                            &claims,
+                            Some(&claims),
                             Some(&sync_git_ids),
                         ) {
                             self.fail(k, violation.to_string());
@@ -1057,7 +1057,7 @@ impl<'a> Verify<'a> {
                         None,
                         change,
                         &mapping,
-                        &claims,
+                        Some(&claims),
                         None,
                     ) {
                         self.fail(k, violation.to_string());
