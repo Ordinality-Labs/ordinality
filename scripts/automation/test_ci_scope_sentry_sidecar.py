@@ -32,6 +32,79 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
         git(repo, "commit", "-m", "initial")
         return repo, git(repo, "rev-parse", "HEAD")
 
+    def run_classify_stdin(
+        self,
+        paths: str,
+        mode: str = "check",
+    ) -> dict[str, str]:
+        result = subprocess.run(
+            [BASH, SCRIPT.as_posix(), "--mode", mode, "--classify-stdin"],
+            input=paths,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return parse_kv(result.stdout)
+
+    def test_classify_stdin_sentry_sidecar_paths(self) -> None:
+        sidecar_source_paths = (
+            "sidecars/sentry-telemetry/src/main.rs",
+            "sidecars/sentry-telemetry/tests/signal_forwarding.rs",
+            "sidecars/sentry-telemetry/README.md",
+        )
+        for path in sidecar_source_paths:
+            with self.subTest(sidecar_source=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["sentry_sidecar"], "true")
+                self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["linux_rust"], "false")
+                self.assertEqual(out["windows_rust"], "false")
+                self.assertEqual(out["macos_rust"], "false")
+                self.assertEqual(out["deps"], "false")
+
+        for path in (
+            "sidecars/sentry-telemetry/Cargo.toml",
+            "sidecars/sentry-telemetry/Cargo.lock",
+        ):
+            with self.subTest(sidecar_manifest=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["sentry_sidecar"], "true")
+                self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["deps"], "true")
+
+        for path in (
+            "rust-toolchain.toml",
+            ".github/workflows/check.yml",
+        ):
+            with self.subTest(shared_trigger=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["sentry_sidecar"], "true")
+                self.assertEqual(out["rust"], "true")
+
+        for path in (
+            "README.md",
+            "docs/architecture.md",
+            "crates/pqvcs-cli/src/main.rs",
+            "crates/pqvcs-kernel/src/lib.rs",
+            ".github/workflows/gitleaks.yml",
+            "scripts/ci-scope.sh",
+        ):
+            with self.subTest(non_sidecar_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["sentry_sidecar"], "false")
+
+        for mode in ("check", "codeql"):
+            with self.subTest(empty_fail_open=mode):
+                empty_out = self.run_classify_stdin("", mode=mode)
+                self.assertEqual(empty_out["sentry_sidecar"], "true")
+
+        codeql_out = self.run_classify_stdin(
+            "sidecars/sentry-telemetry/src/main.rs\n",
+            mode="codeql",
+        )
+        self.assertEqual(codeql_out["rust"], "true")
+        self.assertEqual(codeql_out["sentry_sidecar"], "true")
+
     def run_gha_mode(
         self,
         cwd: Path,
