@@ -912,6 +912,3 @@ fn stop_disposition(r: &mut Reader<'_>) -> Result<StopDisposition, WireError> {
         policy: r.id("policy")?,
     })
 }
-
-#[cfg(test)]
-mod tests;

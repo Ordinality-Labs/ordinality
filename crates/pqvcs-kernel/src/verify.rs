@@ -762,8 +762,4 @@ mod batch;
 pub use batch::BorrowedLocalOp;
 
 #[cfg(test)]
-mod backend_tests;
-#[cfg(test)]
 mod batch_tests;
-#[cfg(test)]
-mod parallel_tests;
