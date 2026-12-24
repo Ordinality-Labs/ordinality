@@ -139,6 +139,13 @@ commits = ["9b06af91b2451f9986c4da5a0f0e003601a597ad"]
 paths = ['''^crates/pqvcs-cli/src/commands/bugreport\.rs$''']
 regexes = ['''^pqvcs/secretkey/v1/abc123$''']
 
+[[rules.allowlists]]
+description = "Allowlist historical synthetic init device key test literal in commit 16d02592"
+condition = "AND"
+commits = ["16d02592eb805e6811924df1c42aeb7674d37aa5"]
+paths = ['''^crates/pqvcs-cli/src/commands/init\.rs$''']
+regexes = ['''^0123456789ab$''']
+
 [[rules]]
 id = "private-key"
 
