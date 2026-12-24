@@ -1,3 +1,7 @@
+// Explicit #[cfg(test)] marker so pqvcs-build-firewall recognizes this
+// test-only submodule file as test-gated (parent `mod backend_tests;` is
+// already `#[cfg(test)]`).
+#[cfg(test)]
 use std::sync::Arc;
 
 use super::*;
