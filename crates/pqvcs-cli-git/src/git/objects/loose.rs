@@ -66,53 +66,45 @@ struct WriterState {
 }
 
 /// A writer of loose Git objects for one object format.
+///
+/// Objects written with [`write`](Self::write) are staged in temporary
+/// `tmp_obj_*` files and durably published in two phases by
+/// [`flush`](Self::flush). Uncommitted temporary files are removed on
+/// [`Drop`].
 #[derive(Debug)]
 pub struct LooseWriter {
     objects_dir: PathBuf,
     format: ObjectFormat,
-    batched: bool,
     state: RefCell<WriterState>,
 }
 
 impl LooseWriter {
-    /// Creates an immediate-publish writer for the Git object directory
-    /// (usually `.git/objects`).
-    ///
-    /// Each [`write`](Self::write) syncs and hard-links the object immediately,
-    /// while deferring directory entry barriers until [`flush`](Self::flush).
+    /// Creates a writer for the Git object directory (usually `.git/objects`).
     pub fn new(objects_dir: PathBuf, format: ObjectFormat) -> Self {
         Self {
             objects_dir,
             format,
-            batched: false,
-            state: RefCell::new(WriterState::default()),
-        }
-    }
-
-    /// Creates a staged batched writer for the Git object directory (usually
-    /// `.git/objects`).
-    ///
-    /// Objects are staged in temporary `tmp_obj_*` files during
-    /// [`write`](Self::write) and durably published in two phases by
-    /// [`flush`](Self::flush). Uncommitted temporary files are removed on
-    /// [`Drop`].
-    pub fn new_batched(objects_dir: PathBuf, format: ObjectFormat) -> Self {
-        Self {
-            objects_dir,
-            format,
-            batched: true,
             state: RefCell::new(WriterState::default()),
         }
     }
 
     /// Returns the object type if `id` is currently staged in this writer and
     /// not yet published to its final loose path.
-    pub(crate) fn staged_type(&self, id: &GitId) -> Option<GitObjectType> {
+    pub(crate) fn contains_staged(&self, id: &GitId) -> Option<GitObjectType> {
         self.state
             .borrow()
             .staged_objects
             .get(id)
             .map(|meta| meta.ty)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn all_staged_handles_released(&self) -> bool {
+        self.state
+            .borrow()
+            .staged
+            .iter()
+            .all(|item| item.file.is_none())
     }
 
     /// Reads a staged object's type and uncompressed body from its temporary
@@ -140,7 +132,7 @@ impl LooseWriter {
     pub fn write(&self, ty: GitObjectType, body: &[u8]) -> Result<GitId, CliError> {
         let id = git_object_id(self.format, ty, body);
         let mut state = self.state.borrow_mut();
-        if self.batched && state.staged_objects.contains_key(&id) {
+        if state.staged_objects.contains_key(&id) {
             return Ok(id);
         }
 
@@ -184,16 +176,6 @@ impl LooseWriter {
             drop(file);
             let _ = fs::remove_file(&temp);
             return Err(io_error(&temp, source));
-        }
-
-        if !self.batched {
-            let synced = file.sync_data().map_err(|source| io_error(&temp, source));
-            drop(file);
-            let published = synced.and_then(|()| publish_loose_object(&temp, &target));
-            let _ = fs::remove_file(&temp);
-            published?;
-            state.touched_dirs.insert(dir);
-            return Ok(id);
         }
 
         #[cfg(target_os = "linux")]
@@ -267,82 +249,36 @@ impl LooseWriter {
 
             // Phase 1: make all staged file payloads durable before publishing
             // any content-addressed entry via hard_link.
-            if let Err(source) = syncfs_dir(&objects_dir) {
-                cleanup_staged(staged);
-                return Err(io_error(&self.objects_dir, source));
+            match syncfs_dir(&objects_dir) {
+                Ok(()) => {}
+                Err(source) if is_syncfs_unsupported(&source) => {
+                    sync_and_publish_staged_linux(staged, &mut state.touched_dirs)?;
+                    return flush_pending_dirs_sequential(&mut state);
+                }
+                Err(source) => {
+                    cleanup_staged(staged);
+                    return Err(io_error(&self.objects_dir, source));
+                }
             }
 
             // Phase 2: publish all staged files and make all directory entries
             // and lazily created parent directories durable in a second syncfs.
-            let mut iter = staged.into_iter();
-            while let Some(item) = iter.next() {
-                let StagedObject {
-                    temp,
-                    target,
-                    dir,
-                    file,
-                } = item;
-                drop(file);
-                if let Err(err) = publish_loose_object(&temp, &target) {
-                    let _ = fs::remove_file(&temp);
-                    cleanup_staged(iter);
-                    return Err(err);
-                }
-                let _ = fs::remove_file(&temp);
-                state.touched_dirs.insert(dir);
-            }
+            publish_staged_objects(staged, &mut state.touched_dirs)?;
 
-            syncfs_dir(&objects_dir).map_err(|source| io_error(&self.objects_dir, source))?;
-
-            #[cfg(any(test, debug_assertions))]
-            {
-                pqvcs_cli_core::repo::dir_flush_log::record(&self.objects_dir);
-                for dir in &state.touched_dirs {
-                    pqvcs_cli_core::repo::dir_flush_log::record(dir);
+            return match syncfs_dir(&objects_dir) {
+                Ok(()) => {
+                    state.touched_dirs.clear();
+                    state.created_parents.clear();
+                    Ok(())
                 }
-                for parent in &state.created_parents {
-                    pqvcs_cli_core::repo::dir_flush_log::record(parent);
+                Err(source) if is_syncfs_unsupported(&source) => {
+                    flush_pending_dirs_sequential(&mut state)
                 }
-            }
-            state.touched_dirs.clear();
-            state.created_parents.clear();
-            return Ok(());
-        }
-
-        // Below threshold (or immediate mode): Phase 1 sync_data on retained
-        // handles before any hard_link publication.
-        for item in &staged {
-            let sync_res = match item.file.as_ref() {
-                Some(file) => sync_staged_file(file),
-                None => File::open(&item.temp).and_then(|file| sync_staged_file(&file)),
+                Err(source) => Err(io_error(&self.objects_dir, source)),
             };
-            if let Err(source) = sync_res {
-                let err_path = item.temp.clone();
-                cleanup_staged(staged);
-                return Err(io_error(&err_path, source));
-            }
         }
 
-        // Phase 2: publish staged files, then flush touched shard directories
-        // and newly created parent directories deepest-first.
-        let mut iter = staged.into_iter();
-        while let Some(item) = iter.next() {
-            let StagedObject {
-                temp,
-                target,
-                dir,
-                file,
-            } = item;
-            drop(file);
-            if let Err(err) = publish_loose_object(&temp, &target) {
-                let _ = fs::remove_file(&temp);
-                cleanup_staged(iter);
-                return Err(err);
-            }
-            let _ = fs::remove_file(&temp);
-            state.touched_dirs.insert(dir);
-        }
-
+        sync_and_publish_staged_linux(staged, &mut state.touched_dirs)?;
         flush_pending_dirs_sequential(&mut state)
     }
 
@@ -401,6 +337,49 @@ fn record_missing_parents(dir: &Path, parents: &mut BTreeSet<PathBuf>) -> io::Re
 }
 
 #[cfg(target_os = "linux")]
+fn sync_and_publish_staged_linux(
+    staged: Vec<StagedObject>,
+    touched_dirs: &mut BTreeSet<PathBuf>,
+) -> Result<(), CliError> {
+    for item in &staged {
+        let sync_res = match item.file.as_ref() {
+            Some(file) => sync_staged_file(file),
+            None => File::open(&item.temp).and_then(|file| sync_staged_file(&file)),
+        };
+        if let Err(source) = sync_res {
+            let err_path = item.temp.clone();
+            cleanup_staged(staged);
+            return Err(io_error(&err_path, source));
+        }
+    }
+    publish_staged_objects(staged, touched_dirs)
+}
+
+fn publish_staged_objects(
+    staged: Vec<StagedObject>,
+    touched_dirs: &mut BTreeSet<PathBuf>,
+) -> Result<(), CliError> {
+    let mut iter = staged.into_iter();
+    while let Some(item) = iter.next() {
+        let StagedObject {
+            temp,
+            target,
+            dir,
+            file,
+        } = item;
+        drop(file);
+        let published = publish_loose_object(&temp, &target);
+        let _ = fs::remove_file(&temp);
+        if let Err(err) = published {
+            cleanup_staged(iter);
+            return Err(err);
+        }
+        touched_dirs.insert(dir);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn flush_pending_dirs_sequential(state: &mut WriterState) -> Result<(), CliError> {
     let dirs: Vec<PathBuf> = state.touched_dirs.iter().cloned().collect();
     for dir in &dirs {
@@ -426,33 +405,14 @@ fn flush_staged_chunk(state: &mut WriterState) -> Result<(), CliError> {
     state.staged_objects.clear();
 
     let sync_result = run_bounded_parallel(&staged, |item| {
-        item.file
-            .sync_data()
-            .map_err(|source| io_error(&item.temp, source))
+        sync_staged_file(&item.file).map_err(|source| io_error(&item.temp, source))
     });
     if let Err(err) = sync_result {
         cleanup_staged(staged);
         return Err(err);
     }
 
-    let mut iter = staged.into_iter();
-    while let Some(item) = iter.next() {
-        let StagedObject {
-            temp,
-            target,
-            dir,
-            file,
-        } = item;
-        drop(file);
-        if let Err(err) = publish_loose_object(&temp, &target) {
-            let _ = fs::remove_file(&temp);
-            cleanup_staged(iter);
-            return Err(err);
-        }
-        let _ = fs::remove_file(&temp);
-        state.touched_dirs.insert(dir);
-    }
-    Ok(())
+    publish_staged_objects(staged, &mut state.touched_dirs)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -546,7 +506,6 @@ pub(super) fn run_bounded_parallel<T: Sync, E: Send>(
     })
 }
 
-#[cfg(target_os = "linux")]
 fn sync_staged_file(file: &File) -> io::Result<()> {
     #[cfg(test)]
     sync_data_hook::before_call()?;
@@ -560,7 +519,17 @@ fn syncfs_dir(dir: &File) -> io::Result<()> {
     rustix::fs::syncfs(dir).map_err(io::Error::from)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
+fn is_syncfs_unsupported(err: &io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(code)
+            if code == rustix::io::Errno::NOSYS.raw_os_error()
+                || code == rustix::io::Errno::PERM.raw_os_error()
+    )
+}
+
+#[cfg(test)]
 pub(super) mod sync_data_hook {
     use std::cell::RefCell;
     use std::io;
@@ -579,6 +548,7 @@ pub(super) mod sync_data_hook {
         STATE.with(|s| *s.borrow_mut() = State::default());
     }
 
+    #[cfg(target_os = "linux")]
     pub(in crate::git::objects) fn fail_on_call(call_index: usize) {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
@@ -620,6 +590,7 @@ pub(super) mod syncfs_hook {
     struct State {
         calls: usize,
         fail_on_call: Option<usize>,
+        fail_errno: Option<i32>,
     }
 
     thread_local! {
@@ -635,6 +606,16 @@ pub(super) mod syncfs_hook {
             let mut state = s.borrow_mut();
             state.calls = 0;
             state.fail_on_call = Some(call_index);
+            state.fail_errno = None;
+        });
+    }
+
+    pub(in crate::git::objects) fn fail_with_errno(errno: i32) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = 0;
+            state.fail_on_call = None;
+            state.fail_errno = Some(errno);
         });
     }
 
@@ -644,6 +625,7 @@ pub(super) mod syncfs_hook {
             let calls = state.calls;
             state.calls = 0;
             state.fail_on_call = None;
+            state.fail_errno = None;
             calls
         })
     }
@@ -653,6 +635,9 @@ pub(super) mod syncfs_hook {
             let mut state = s.borrow_mut();
             let current = state.calls;
             state.calls = state.calls.saturating_add(1);
+            if let Some(errno) = state.fail_errno {
+                return Err(io::Error::from_raw_os_error(errno));
+            }
             if state.fail_on_call == Some(current) {
                 state.fail_on_call = None;
                 return Err(io::Error::other("injected syncfs failure"));

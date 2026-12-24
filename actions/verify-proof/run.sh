@@ -35,6 +35,8 @@ esac
 
 json_mode="${INPUT_JSON:-false}"
 cache_mode="${INPUT_CACHE:-true}"
+build_from_source="${INPUT_BUILD_FROM_SOURCE:-false}"
+verify_attestation="${INPUT_VERIFY_ATTESTATION:-true}"
 repo_path="${INPUT_REPO-}"
 object_roots_raw="${INPUT_OBJECT_ROOTS-}"
 witness_trust_anchors="${INPUT_WITNESS_TRUST_ANCHORS-}"
@@ -42,6 +44,8 @@ evaluation_time="${INPUT_EVALUATION_TIME-}"
 
 case "$json_mode" in true | false) ;; *) fail "json must be true or false, not '$json_mode'" ;; esac
 case "$cache_mode" in true | false) ;; *) fail "cache must be true or false, not '$cache_mode'" ;; esac
+case "$build_from_source" in true | false) ;; *) fail "build-from-source must be true or false, not '$build_from_source'" ;; esac
+case "$verify_attestation" in true | false) ;; *) fail "verify-attestation must be true or false, not '$verify_attestation'" ;; esac
 
 if [ -n "$evaluation_time" ]; then
     case "$evaluation_time" in
@@ -112,6 +116,8 @@ while IFS= read -r pattern || [ -n "$pattern" ]; do
     [ "$matched" = 1 ] || fail "the pattern '$pattern' matches no regular file"
 done <<< "${INPUT_FILES-}"
 [ "${#files[@]}" -gt 0 ] || fail "the files input is empty"
+
+command -v jq >/dev/null 2>&1 || fail "required tool 'jq' is not executable on PATH: install jq before running this action"
 
 if [ "$validate_only" = true ]; then
     exit 0

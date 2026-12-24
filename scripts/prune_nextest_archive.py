@@ -50,19 +50,28 @@ def find_referenced_binaries(repo_root: Path) -> set[str]:
     if not crates_dir.is_dir():
         return set()
     referenced: set[str] = set()
-    for rs_path in crates_dir.rglob("*.rs"):
-        try:
-            text = rs_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        for match in _BIN_EXE_PATTERN.finditer(text):
-            referenced.add(match.group(1))
+    for dirpath, _, filenames in os.walk(crates_dir):
+        for filename in filenames:
+            if not filename.endswith(".rs"):
+                continue
+            rs_path = os.path.join(dirpath, filename)
+            try:
+                with open(rs_path, "rb") as handle:
+                    raw = handle.read()
+            except OSError:
+                continue
+            if b"_BIN_EXE_" not in raw:
+                continue
+            text = raw.decode("utf-8", errors="replace")
+            for match in _BIN_EXE_PATTERN.finditer(text):
+                referenced.add(match.group(1))
     return referenced
 
 
 def select_prune_targets(
     allowlist: Iterable[str],
     repo_root: Path | None,
+    referenced: set[str] | None = None,
 ) -> tuple[set[str], set[str]]:
     """Return `(to_prune, kept_due_to_references)` from `allowlist`.
 
@@ -71,9 +80,10 @@ def select_prune_targets(
     with a missing executable.
     """
     candidates = set(allowlist)
-    if repo_root is None:
-        return candidates, set()
-    referenced = find_referenced_binaries(repo_root)
+    if referenced is None:
+        if repo_root is None:
+            return candidates, set()
+        referenced = find_referenced_binaries(repo_root)
     referenced_norm = {name.replace("-", "_") for name in referenced}
     kept: set[str] = set()
     for name in candidates:

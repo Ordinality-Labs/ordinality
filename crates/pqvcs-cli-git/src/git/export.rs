@@ -87,7 +87,7 @@ pub(crate) fn export_with_config(
             store: &batch,
             git,
             cfg,
-            writer: LooseWriter::new_batched(git.git_dir().join("objects"), cfg.object_format),
+            writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
             reader: None,
             checker: None,
         },
@@ -451,7 +451,7 @@ impl Objects<'_> {
                 "object ID does not match Git's object format",
             ));
         }
-        if let Some(kind) = self.writer.staged_type(id) {
+        if let Some(kind) = self.writer.contains_staged(id) {
             return if kind == expected {
                 Ok(true)
             } else {

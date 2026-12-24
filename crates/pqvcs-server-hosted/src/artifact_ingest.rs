@@ -6,9 +6,8 @@
 //! destination binding, enrollment, revocation, purpose, proof of possession
 //! and the no-Flog outcome are deterministic sans-I/O decisions here.
 
-use std::fmt;
-
 use crate::enrollment_pins::EnrollmentRoster;
+use pqvcs_server_error::define_positioned_error;
 use pqvcs_server_foundation::config::{Profile, ProfileSet};
 use pqvcs_server_foundation::rec_codec::{
     check_record_size, put_b, put_u64, Ctx, HashAlg, Reader, RecordError, RecordErrorKind,
@@ -96,29 +95,19 @@ impl IngestErrorKind {
     }
 }
 
-/// A hard ingest refusal with exact byte or logical position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IngestError {
-    /// What failed.
-    pub kind: IngestErrorKind,
-    /// Byte offset in the statement when byte-backed, otherwise zero.
-    pub offset: usize,
-    /// Stable field or predicate name; never input bytes.
-    pub field: &'static str,
-}
-
-impl fmt::Display for IngestError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} in {} at byte {}",
-            self.kind.code(),
-            self.field,
-            self.offset
-        )
+define_positioned_error! {
+    /// A hard ingest refusal with exact byte or logical position.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct IngestError {
+        /// What failed.
+        pub kind: IngestErrorKind,
+        /// Byte offset in the statement when byte-backed, otherwise zero.
+        pub offset: usize,
+        /// Stable field or predicate name; never input bytes.
+        pub field: &'static str,
     }
+    format: "{} in {} at byte {}",
 }
-impl std::error::Error for IngestError {}
 
 /// A decoded unchanged `artifactsig/v1` payload.
 #[derive(Debug, Clone, PartialEq, Eq)]

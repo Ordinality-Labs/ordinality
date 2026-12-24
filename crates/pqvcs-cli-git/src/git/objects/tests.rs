@@ -3,12 +3,12 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
+use pqvcs_kernel::git::{GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::history::ChangeId;
 
-use super::loose::run_bounded_parallel;
+use super::loose::{run_bounded_parallel, sync_data_hook};
 #[cfg(target_os = "linux")]
-use super::loose::{sync_data_hook, syncfs_hook, LINUX_SYNCFS_THRESHOLD};
+use super::loose::{syncfs_hook, LINUX_SYNCFS_THRESHOLD};
 use super::zlib::{
     adler32_update, write_stored_zlib_unbuffered, write_stored_zlib_with_buf, ADLER_MODULUS,
     ADLER_NMAX, ZLIB_BUFFER_CAP,
@@ -17,6 +17,8 @@ use super::{
     read_cat_file_header, read_cat_file_response, tree_body, CliError, GitTreeEntry, LooseWriter,
     CAT_FILE_HEADER_LIMIT, CAT_FILE_OBJECT_LIMIT,
 };
+
+struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
@@ -27,7 +29,49 @@ impl Scratch {
     }
 }
 
-struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn loose_path(objects: &Path, id: &GitId) -> PathBuf {
+    let hex = hex::encode(id.bytes());
+    let (shard, name) = hex.split_at(2);
+    objects.join(shard).join(name)
+}
+
+fn collect_temp_files(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir(root) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(collect_temp_files(&path));
+        } else if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("tmp_obj_"))
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+fn reference_adler32(data: &[u8]) -> u32 {
+    let mut first = 1u32;
+    let mut second = 0u32;
+    for &byte in data {
+        first = first
+            .wrapping_add(u32::from(byte))
+            .wrapping_rem(ADLER_MODULUS);
+        second = second.wrapping_add(first).wrapping_rem(ADLER_MODULUS);
+    }
+    (second << 16) | first
+}
 
 #[test]
 fn cat_file_rejects_malformed_and_truncated_output() {
@@ -135,15 +179,36 @@ fn loose_object_directory_entries_are_flushed_in_one_batch() {
     let objects = scratch.0.join("objects");
     let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
     let body = b"batched object";
-    writer.write(GitObjectType::Blob, body).unwrap();
+    pqvcs_cli_core::repo::dir_flush_log::take();
+    sync_data_hook::reset();
+
+    let id = writer.write(GitObjectType::Blob, body).unwrap();
     assert!(
         pqvcs_cli_core::repo::dir_flush_log::take().is_empty(),
         "object publication must defer its directory barrier"
     );
+    assert_eq!(
+        sync_data_hook::take_count(),
+        0,
+        "write() must not sync per object"
+    );
+    assert!(
+        !loose_path(&objects, &id).exists(),
+        "write() must stage temporary files rather than hard-linking immediately"
+    );
+    assert_eq!(writer.contains_staged(&id), Some(GitObjectType::Blob));
+    assert_eq!(
+        writer.read_staged(&id).unwrap(),
+        Some((GitObjectType::Blob, body.to_vec()))
+    );
 
     writer.flush().unwrap();
 
-    let hex = hex::encode(git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, body).bytes());
+    assert!(loose_path(&objects, &id).is_file());
+    assert!(collect_temp_files(&objects).is_empty());
+    assert_eq!(sync_data_hook::take_count(), 1);
+
+    let hex = hex::encode(id.bytes());
     let shard = objects.join(&hex[..2]);
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
     assert!(
@@ -154,6 +219,134 @@ fn loose_object_directory_entries_are_flushed_in_one_batch() {
         flushed.contains(&shard),
         "object entry was not flushed in {flushed:?}"
     );
+}
+
+#[test]
+fn loose_writer_handles_duplicate_objects_in_batch_and_on_disk() {
+    let scratch = Scratch::new();
+    let objects = scratch.0.join("objects");
+    let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
+    let body = b"duplicate blob body";
+
+    let first = writer.write(GitObjectType::Blob, body).unwrap();
+    let second = writer.write(GitObjectType::Blob, body).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(
+        collect_temp_files(&objects).len(),
+        1,
+        "in-batch duplicate must not create a second temp file"
+    );
+
+    writer.flush().unwrap();
+    let path = loose_path(&objects, &first);
+    assert!(path.is_file());
+    assert!(collect_temp_files(&objects).is_empty());
+
+    // Replace with sentinel to prove a subsequent write does not overwrite an existing object.
+    fs::write(&path, b"existing sentinel").unwrap();
+    let third = writer.write(GitObjectType::Blob, body).unwrap();
+    assert_eq!(third, first);
+    assert!(collect_temp_files(&objects).is_empty());
+    writer.flush().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"existing sentinel");
+}
+
+#[test]
+fn loose_writer_drop_cleans_up_uncommitted_temp_files() {
+    let scratch = Scratch::new();
+    let objects = scratch.0.join("objects");
+    let ids: Vec<GitId> = {
+        let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
+        let ids: Vec<GitId> = (0..6u32)
+            .map(|i| {
+                writer
+                    .write(GitObjectType::Blob, format!("unflushed-{i}").as_bytes())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(collect_temp_files(&objects).len(), 6);
+        ids
+    };
+
+    assert!(
+        collect_temp_files(&objects).is_empty(),
+        "Drop must remove uncommitted tmp_obj_* files"
+    );
+    for id in &ids {
+        assert!(!loose_path(&objects, id).exists());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn loose_writer_large_batch_uses_two_phase_syncfs() {
+    let scratch = Scratch::new();
+    let objects = scratch.0.join("objects");
+    let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
+
+    pqvcs_cli_core::repo::dir_flush_log::take();
+    sync_data_hook::reset();
+    syncfs_hook::reset();
+
+    let count = LINUX_SYNCFS_THRESHOLD + 2;
+    let mut ids = Vec::with_capacity(count);
+    for i in 0..count {
+        let body = format!("large-batch-object-{i}");
+        ids.push(writer.write(GitObjectType::Blob, body.as_bytes()).unwrap());
+    }
+
+    assert!(
+        writer.all_staged_handles_released(),
+        "large batches must release retained file handles once threshold is reached"
+    );
+
+    writer.flush().unwrap();
+
+    assert_eq!(syncfs_hook::take_count(), 2);
+    assert_eq!(sync_data_hook::take_count(), 0);
+    assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
+    assert!(collect_temp_files(&objects).is_empty());
+    for id in &ids {
+        assert!(loose_path(&objects, id).is_file());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn loose_writer_falls_back_when_syncfs_returns_enosys_or_eperm() {
+    for errno in [
+        rustix::io::Errno::NOSYS.raw_os_error(),
+        rustix::io::Errno::PERM.raw_os_error(),
+    ] {
+        let scratch = Scratch::new();
+        let objects = scratch.0.join("objects");
+        let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
+
+        let count = LINUX_SYNCFS_THRESHOLD;
+        let mut ids = Vec::with_capacity(count);
+        for i in 0..count {
+            let body = format!("fallback-{errno}-{i}");
+            ids.push(writer.write(GitObjectType::Blob, body.as_bytes()).unwrap());
+        }
+
+        pqvcs_cli_core::repo::dir_flush_log::take();
+        sync_data_hook::reset();
+        syncfs_hook::fail_with_errno(errno);
+
+        writer.flush().unwrap();
+
+        assert_eq!(syncfs_hook::take_count(), 1);
+        assert_eq!(sync_data_hook::take_count(), count);
+        let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
+        assert!(
+            flushed.contains(&objects),
+            "fallback must flush touched directories"
+        );
+        assert!(collect_temp_files(&objects).is_empty());
+        for id in &ids {
+            assert!(loose_path(&objects, id).is_file());
+        }
+    }
 }
 
 #[test]
@@ -181,48 +374,6 @@ fn cat_file_response_presizes_body_buffer() {
     assert_eq!(body, data);
     assert!(body.capacity() >= data.len());
     assert!(input.is_empty());
-}
-
-fn reference_adler32(data: &[u8]) -> u32 {
-    let mut first = 1u32;
-    let mut second = 0u32;
-    for &byte in data {
-        first = first
-            .wrapping_add(u32::from(byte))
-            .wrapping_rem(ADLER_MODULUS);
-        second = second.wrapping_add(first).wrapping_rem(ADLER_MODULUS);
-    }
-    (second << 16) | first
-}
-
-fn count_tmp_files(objects_dir: &Path) -> usize {
-    let mut count = 0usize;
-    let Ok(shards) = fs::read_dir(objects_dir) else {
-        return 0;
-    };
-    for shard in shards.flatten() {
-        if !shard.path().is_dir() {
-            continue;
-        }
-        if let Ok(entries) = fs::read_dir(shard.path()) {
-            for entry in entries.flatten() {
-                if entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.starts_with("tmp_obj_"))
-                {
-                    count += 1;
-                }
-            }
-        }
-    }
-    count
-}
-
-fn loose_path(objects_dir: &Path, id: &GitId) -> PathBuf {
-    let hex = hex::encode(id.bytes());
-    let (shard, name) = hex.split_at(2);
-    objects_dir.join(shard).join(name)
 }
 
 #[test]
@@ -313,7 +464,7 @@ fn batched_writer_supports_staged_reads_before_flush_in_both_formats() {
     for format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {
         let scratch = Scratch::new();
         let objects = scratch.0.join("objects");
-        let writer = LooseWriter::new_batched(objects.clone(), format);
+        let writer = LooseWriter::new(objects.clone(), format);
 
         let small_id = writer.write(GitObjectType::Blob, b"hello staged").unwrap();
         let large_id = writer.write(GitObjectType::Blob, &large).unwrap();
@@ -337,8 +488,8 @@ fn batched_writer_supports_staged_reads_before_flush_in_both_formats() {
         assert!(!loose_path(&objects, &tree_id).exists());
 
         // Read-your-own-writes works before flush.
-        assert_eq!(writer.staged_type(&small_id), Some(GitObjectType::Blob));
-        assert_eq!(writer.staged_type(&tree_id), Some(GitObjectType::Tree));
+        assert_eq!(writer.contains_staged(&small_id), Some(GitObjectType::Blob));
+        assert_eq!(writer.contains_staged(&tree_id), Some(GitObjectType::Tree));
         assert_eq!(
             writer.read_staged(&small_id).unwrap(),
             Some((GitObjectType::Blob, b"hello staged".to_vec()))
@@ -358,30 +509,9 @@ fn batched_writer_supports_staged_reads_before_flush_in_both_formats() {
         assert!(loose_path(&objects, &small_id).exists());
         assert!(loose_path(&objects, &large_id).exists());
         assert!(loose_path(&objects, &tree_id).exists());
-        assert_eq!(count_tmp_files(&objects), 0);
-        assert_eq!(writer.staged_type(&small_id), None);
+        assert!(collect_temp_files(&objects).is_empty());
+        assert_eq!(writer.contains_staged(&small_id), None);
         assert_eq!(writer.read_staged(&small_id).unwrap(), None);
-    }
-}
-
-#[test]
-fn batched_writer_drop_cleans_up_uncommitted_temp_files() {
-    let scratch = Scratch::new();
-    let objects = scratch.0.join("objects");
-    let ids: Vec<GitId> = {
-        let writer = LooseWriter::new_batched(objects.clone(), ObjectFormat::Sha1);
-        (0..6u32)
-            .map(|i| {
-                writer
-                    .write(GitObjectType::Blob, format!("aborted-{i}").as_bytes())
-                    .unwrap()
-            })
-            .collect()
-    };
-
-    assert_eq!(count_tmp_files(&objects), 0);
-    for id in &ids {
-        assert!(!loose_path(&objects, id).exists());
     }
 }
 
@@ -389,7 +519,7 @@ fn batched_writer_drop_cleans_up_uncommitted_temp_files() {
 fn batched_writer_already_exists_during_hard_link_is_idempotent() {
     let scratch = Scratch::new();
     let objects = scratch.0.join("objects");
-    let writer = LooseWriter::new_batched(objects.clone(), ObjectFormat::Sha1);
+    let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
 
     let body = b"concurrent object";
     let id = writer.write(GitObjectType::Blob, body).unwrap();
@@ -401,7 +531,7 @@ fn batched_writer_already_exists_during_hard_link_is_idempotent() {
 
     writer.flush().unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"existing-sentinel");
-    assert_eq!(count_tmp_files(&objects), 0);
+    assert!(collect_temp_files(&objects).is_empty());
 }
 
 #[cfg(target_os = "linux")]
@@ -411,7 +541,7 @@ fn linux_phase1_sync_failure_prevents_publication_below_and_at_threshold() {
     {
         let scratch = Scratch::new();
         let objects = scratch.0.join("objects");
-        let writer = LooseWriter::new_batched(objects.clone(), ObjectFormat::Sha1);
+        let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
         let id1 = writer.write(GitObjectType::Blob, b"below-1").unwrap();
         let id2 = writer.write(GitObjectType::Blob, b"below-2").unwrap();
 
@@ -422,14 +552,14 @@ fn linux_phase1_sync_failure_prevents_publication_below_and_at_threshold() {
 
         assert!(!loose_path(&objects, &id1).exists());
         assert!(!loose_path(&objects, &id2).exists());
-        assert_eq!(count_tmp_files(&objects), 0);
+        assert!(collect_temp_files(&objects).is_empty());
     }
 
     // At/above threshold: Phase 1 syncfs failure prevents publishing any file.
     {
         let scratch = Scratch::new();
         let objects = scratch.0.join("objects");
-        let writer = LooseWriter::new_batched(objects.clone(), ObjectFormat::Sha1);
+        let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
         let ids: Vec<GitId> = (0..LINUX_SYNCFS_THRESHOLD)
             .map(|i| {
                 writer
@@ -446,7 +576,7 @@ fn linux_phase1_sync_failure_prevents_publication_below_and_at_threshold() {
         for id in &ids {
             assert!(!loose_path(&objects, id).exists());
         }
-        assert_eq!(count_tmp_files(&objects), 0);
+        assert!(collect_temp_files(&objects).is_empty());
     }
 }
 
@@ -457,7 +587,7 @@ fn linux_batched_flush_uses_sync_data_below_threshold_and_two_syncfs_at_threshol
     {
         let scratch = Scratch::new();
         let objects = scratch.0.join("objects");
-        let writer = LooseWriter::new_batched(objects.clone(), ObjectFormat::Sha1);
+        let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
         let count = LINUX_SYNCFS_THRESHOLD - 1;
         for i in 0..count {
             writer
@@ -469,14 +599,14 @@ fn linux_batched_flush_uses_sync_data_below_threshold_and_two_syncfs_at_threshol
         writer.flush().unwrap();
         assert_eq!(sync_data_hook::take_count(), count);
         assert_eq!(syncfs_hook::take_count(), 0);
-        assert_eq!(count_tmp_files(&objects), 0);
+        assert!(collect_temp_files(&objects).is_empty());
     }
 
     // At/above threshold: uses 2 syncfs calls and 0 sync_data calls.
     {
         let scratch = Scratch::new();
         let objects = scratch.0.join("objects");
-        let writer = LooseWriter::new_batched(objects.clone(), ObjectFormat::Sha1);
+        let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
         for i in 0..(LINUX_SYNCFS_THRESHOLD + 4) {
             writer
                 .write(GitObjectType::Blob, format!("large-batch-{i}").as_bytes())
@@ -487,7 +617,7 @@ fn linux_batched_flush_uses_sync_data_below_threshold_and_two_syncfs_at_threshol
         writer.flush().unwrap();
         assert_eq!(sync_data_hook::take_count(), 0);
         assert_eq!(syncfs_hook::take_count(), 2);
-        assert_eq!(count_tmp_files(&objects), 0);
+        assert!(collect_temp_files(&objects).is_empty());
     }
 }
 
