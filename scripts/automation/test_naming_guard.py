@@ -123,6 +123,19 @@ class NamingGuardUnitTest(unittest.TestCase):
                 self.assertEqual(self_scan.brand_hits, ())
                 self.assertEqual(self_scan.legacy_hits, ())
 
+    def test_binary_payload_with_nul_after_8192_bytes_is_exempt(self) -> None:
+        header = (
+            f"# v2 git bundle\n"
+            f"-{'a' * 40} merge {LEGACY_WORD} {LEGACY_BRAND_A}\n"
+            + ("0" * 40 + " refs/heads/main\n") * 200
+        ).encode("utf-8")
+        self.assertGreater(len(header), 8192)
+        bundle_payload = header + b"\nPACK\x00\x00\x00\x02" + LEGACY_WORD.encode("utf-8")
+        self.assertTrue(NG.is_binary_content(bundle_payload))
+        scan = NG.scan_content("docs/m9/corpus/thin.bundle", bundle_payload)
+        self.assertEqual(scan.brand_hits, ())
+        self.assertEqual(scan.legacy_hits, ())
+
     def test_committed_baseline_manifest_is_valid_json(self) -> None:
         manifest = NG.parse_baseline_json(BASELINE.read_bytes(), str(BASELINE))
         self.assertTrue(manifest.exists)
@@ -513,8 +526,15 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
             "scripts/naming-guard.py",
             "scripts/check-action-pins.py",
             "scripts/automation/run_tests.py",
+            "scripts/check-cli-docs-coverage.py",
+            "docs/prototypes/prototype_audit.py",
+            "docs/prototypes/action-log-workbench/prototype_audit.py",
         ):
             write_text(self.repo / stub_path, "# no-op test stub\n")
+        write_text(
+            self.repo / "scripts" / "test_doc_honesty.py",
+            "import unittest\n\n\nclass StubDocHonestyTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
         write_text(self.repo / "scripts" / "m8-lab" / ".gitkeep", "")
         write_text(
             self.repo / "scripts" / "m8-lab" / "test_sample.py",

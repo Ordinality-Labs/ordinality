@@ -131,6 +131,13 @@ commits = ["41d21ec865572e534d0190ed86181c6d0ab9ef16"]
 paths = ['''^scripts/onramp-action-test\.sh$''']
 regexes = ['''^ABCDEF0123456789$''', '''^0123456789abc$''']
 
+[[rules.allowlists]]
+description = "Allowlist historical synthetic bugreport redaction test literal in commit 9b06af9"
+condition = "AND"
+commits = ["9b06af91b2451f9986c4da5a0f0e003601a597ad"]
+paths = ['''^crates/pqvcs-cli/src/commands/bugreport\.rs$''']
+regexes = ['''^pqvcs/secretkey/v1/abc123$''']
+
 [[rules]]
 id = "private-key"
 
@@ -140,3 +147,10 @@ condition = "AND"
 commits = ["445d4189c98da84d30e98603f571bc23f6052e30"]
 paths = ['''^crates/pqvcs-server-governance/src/detector_provider_adapter\.rs$''']
 regexes = ['''-----BEGIN RSA PRIVATE KEY-----''']
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic bugreport PEM redaction test fixture in commit 9b06af9"
+condition = "AND"
+commits = ["9b06af91b2451f9986c4da5a0f0e003601a597ad"]
+paths = ['''^crates/pqvcs-cli/src/commands/bugreport\.rs$''']
+regexes = ['''MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC''']
