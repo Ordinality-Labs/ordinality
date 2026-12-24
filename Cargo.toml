@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli-core", "crates/pqvcs-cli-wc", "crates/pqvcs-cli-git", "crates/pqvcs-cli", "crates/pqvcs-cli-test-support", "crates/pqvcs-hosted-client", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-dev-feature-unify", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs", "crates/pqvcs-wire-test-support", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-proofs", "crates/pqvcs-server-sim", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-m8-production-adapter", "crates/pqvcs-m8-production-service", "crates/pqvcs-test-git-shim"]
+members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-sign-test-support", "crates/pqvcs-cli-core", "crates/pqvcs-cli-wc", "crates/pqvcs-cli-git", "crates/pqvcs-cli", "crates/pqvcs-cli-test-support", "crates/pqvcs-hosted-client", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-dev-feature-unify", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs", "crates/pqvcs-wire-test-support", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-proofs", "crates/pqvcs-server-sim", "crates/pqvcs-server-sim-test-support", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-m8-production-adapter", "crates/pqvcs-m8-production-service", "crates/pqvcs-test-git-shim"]
 
 [workspace.package]
 version = "0.1.0"
@@ -52,6 +52,9 @@ pqvcs-dev-feature-unify = { path = "crates/pqvcs-dev-feature-unify" }
 pqvcs-wire = { path = "crates/pqvcs-wire" }
 pqvcs-wire-proofs = { path = "crates/pqvcs-wire-proofs" }
 pqvcs-wire-test-support = { path = "crates/pqvcs-wire-test-support" }
+pqvcs-sign-test-support = { path = "crates/pqvcs-sign-test-support" }
+pqvcs-server-sim = { path = "crates/pqvcs-server-sim" }
+pqvcs-server-sim-test-support = { path = "crates/pqvcs-server-sim-test-support" }
 pqvcs-nextest-adapter-common = { path = "crates/pqvcs-nextest-adapter-common" }
 pqvcs-server-admission = { path = "crates/pqvcs-server-admission" }
 pqvcs-server-concealment = { path = "crates/pqvcs-server-concealment" }
