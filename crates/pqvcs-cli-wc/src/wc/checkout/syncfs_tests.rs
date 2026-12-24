@@ -407,3 +407,44 @@ fn linux_small_checkouts_skip_syncfs_below_thresholds() {
         assert_eq!(read(&f, p).unwrap(), format!("flat-{p}").as_bytes());
     }
 }
+
+#[test]
+fn linux_syncfs_error_cleans_up_uncommitted_temp_files() {
+    let mut f = setup();
+    let paths: Vec<String> = (0..super::sync::LINUX_SYNCFS_WRITE_THRESHOLD)
+        .map(|i| format!("d{}/f{i:02}.txt", i % 4))
+        .collect();
+    for p in &paths {
+        write(&f, p, b"v1");
+    }
+    assert!(snap(&mut f));
+
+    let mut map = current_flat(&f);
+    for p in &paths {
+        map = with(map, p, Some(file(&f, format!("v2-{p}").as_bytes())));
+    }
+    let to = tree_of(&f, &map);
+    let from = record_restore(&mut f, &to);
+
+    super::sync::syncfs_hook::fail_on_call(0);
+    let err = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap_err();
+    assert_eq!(super::sync::syncfs_hook::take_count(), 1);
+    assert!(
+        matches!(err, CliError::Io { .. }),
+        "unexpected error: {err:?}"
+    );
+    assert_no_temp_files(&root(&f));
+    for p in &paths {
+        assert_eq!(read(&f, p).unwrap(), b"v1");
+    }
+
+    // Resuming after the transient syncfs error completes the checkout.
+    let report = resume_report(&f.repo, &mut f.idx, &f.device)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.written.len(), paths.len());
+    assert_no_temp_files(&root(&f));
+    for p in &paths {
+        assert_eq!(read(&f, p).unwrap(), format!("v2-{p}").as_bytes());
+    }
+}

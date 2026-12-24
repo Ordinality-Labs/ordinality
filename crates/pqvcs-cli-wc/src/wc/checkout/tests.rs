@@ -2004,48 +2004,6 @@ fn linux_syncfs_batches_writes_and_dirty_dirs_into_two_barriers() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn linux_syncfs_error_cleans_up_uncommitted_temp_files() {
-    let mut f = setup();
-    let paths: Vec<String> = (0..super::sync::LINUX_SYNCFS_WRITE_THRESHOLD)
-        .map(|i| format!("d{}/f{i:02}.txt", i % 4))
-        .collect();
-    for p in &paths {
-        write(&f, p, b"v1");
-    }
-    assert!(snap(&mut f));
-
-    let mut map = current_flat(&f);
-    for p in &paths {
-        map = with(map, p, Some(file(&f, format!("v2-{p}").as_bytes())));
-    }
-    let to = tree_of(&f, &map);
-    let from = record_restore(&mut f, &to);
-
-    super::sync::syncfs_hook::fail_on_call(0);
-    let err = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap_err();
-    assert_eq!(super::sync::syncfs_hook::take_count(), 1);
-    assert!(
-        matches!(err, CliError::Io { .. }),
-        "unexpected error: {err:?}"
-    );
-    assert_no_temp_files(&root(&f));
-    for p in &paths {
-        assert_eq!(read(&f, p).unwrap(), b"v1");
-    }
-
-    // Resuming after the transient syncfs error completes the checkout.
-    let report = resume_report(&f.repo, &mut f.idx, &f.device)
-        .unwrap()
-        .unwrap();
-    assert_eq!(report.written.len(), paths.len());
-    assert_no_temp_files(&root(&f));
-    for p in &paths {
-        assert_eq!(read(&f, p).unwrap(), format!("v2-{p}").as_bytes());
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
 fn linux_syncfs_enosys_and_eperm_fall_back_to_sync_all() {
     for errno in [
         rustix::io::Errno::NOSYS.raw_os_error(),
