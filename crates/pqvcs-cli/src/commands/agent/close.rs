@@ -14,7 +14,7 @@ use pqvcs_keystore::KeyStore;
 use super::metadata::{write_run_metadata, RunMetadata};
 use super::scope::{enforce_view_diff_scope, take_reported_scope_violation};
 use super::{current_view, resolve_run};
-use crate::commands::RunContext;
+use crate::commands::{self, BridgeContext, RunContext};
 use crate::error::CliError;
 use crate::helpers::corrupt;
 use crate::json::{self, Json};
@@ -236,10 +236,17 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
         ));
     }
 
+    let mut bridge = crate::commands::BridgeContext::default();
     let mut closed: Vec<ClosedRunRecord> = Vec::with_capacity(targets.len());
     for target in targets {
         if args.snapshot {
-            let mut scan = wc::scan::scan_revision(&repo, &idx, &[])?;
+            let mut scan = wc::scan::scan_revision_with_store_and_context(
+                &repo,
+                &idx,
+                &[],
+                repo.store(),
+                Some(&mut bridge),
+            )?;
             for warning in &scan.report.warnings {
                 eprintln!("ord: warning: {warning}");
             }
@@ -261,6 +268,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
             } else if scan.save_state() {
                 scan.state.save(&repo)?;
             }
+            bridge.set_wc_state(scan.state);
             closed.push(ClosedRunRecord {
                 run_id: target.run_id,
                 op_id,
@@ -286,12 +294,12 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
     }
 
     if let Some(last) = closed.last() {
-        crate::commands::finish(&repo, &mut idx, &device).map_err(|source| {
-            CliError::RecordedThenFailed {
+        crate::commands::finish_with_context(&repo, &mut idx, &device, Some(&mut bridge)).map_err(
+            |source| CliError::RecordedThenFailed {
                 op: crate::commands::save::id_prefix(&last.op_id),
                 source: Box::new(source),
-            }
-        })?;
+            },
+        )?;
     }
 
     if ctx.is_json() {
@@ -379,9 +387,10 @@ fn import_git_before_end_snapshot(
     repo: &Repo,
     idx: &mut OpIndex,
     agent: &Signer,
+    bridge: &mut BridgeContext,
 ) -> Result<(), CliError> {
-    if crate::commands::has_colocated_git(repo) {
-        crate::git::import::import(repo, idx, agent)?;
+    if commands::has_colocated_git(repo) {
+        crate::git::sync::import_before_snapshot_with_context(repo, idx, agent, bridge)?;
     }
     Ok(())
 }
@@ -401,18 +410,26 @@ pub(super) fn end_run(
     agent: &Signer,
     child_failed: bool,
 ) -> Result<(), CliError> {
+    let mut bridge = BridgeContext::default();
     let reported_scope_paths = take_reported_scope_violation(repo, agent);
-    let mut scope_violation = match import_git_before_end_snapshot(repo, idx, agent) {
+    let mut scope_violation = match import_git_before_end_snapshot(repo, idx, agent, &mut bridge) {
         Ok(()) => {
-            let scan = wc::scan::scan_revision(repo, idx, &[])?;
+            let scan = wc::scan::scan_revision_with_store_and_context(
+                repo,
+                idx,
+                &[],
+                repo.store(),
+                Some(&mut bridge),
+            )?;
             let scope_check = if let Some((ref new_view, _)) = scan.changed {
                 enforce_view_diff_scope(repo, idx, agent, new_view)
             } else {
                 Ok(())
             };
             match scope_check {
-                Ok(()) => match wc::scan::record_scan(repo, idx, agent, scan) {
-                    Ok(report) => {
+                Ok(()) => match wc::scan::record_scan_returning_state(repo, idx, agent, scan) {
+                    Ok((report, state)) => {
+                        bridge.set_wc_state(state);
                         for warning in &report.warnings {
                             eprintln!("ord: warning: {warning}");
                         }
@@ -444,20 +461,22 @@ pub(super) fn end_run(
     match record(repo, idx, agent, op_type::RUN_END, &view, &[], None) {
         Ok(op) => {
             if let Some(scope_err) = scope_violation {
-                if let Err(source) = crate::commands::finish(repo, idx, agent) {
+                if let Err(source) =
+                    commands::finish_with_context(repo, idx, agent, Some(&mut bridge))
+                {
                     eprintln!(
                         "ord: warning: recorded run end {}; post-command sync failed: {source}",
-                        crate::commands::save::id_prefix(&op)
+                        commands::save::id_prefix(&op)
                     );
                 }
                 Err(scope_err)
             } else {
-                crate::commands::finish(repo, idx, agent).map_err(|source| {
-                    CliError::RecordedThenFailed {
-                        op: crate::commands::save::id_prefix(&op),
+                commands::finish_with_context(repo, idx, agent, Some(&mut bridge)).map_err(
+                    |source| CliError::RecordedThenFailed {
+                        op: commands::save::id_prefix(&op),
                         source: Box::new(source),
-                    }
-                })
+                    },
+                )
             }
         }
         Err(CliError::AgentWindow) => {
