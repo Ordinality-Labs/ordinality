@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -30,6 +30,9 @@
 #   -ArchiveFile  path to the nextest .tar.zst archive to write (with -CiBuild)
 #                 or execute via --archive-file and --workspace-remap (with
 #                 -CiShard, optionally combined with -CiLane FaultTests).
+#   -TestListJson optional path to the precomputed nextest list JSON to write
+#                 (with -CiBuild) or read (with -CiShard) so shards skip
+#                 re-running `cargo-nextest nextest list`.
 #   -FirewallGraphJson optional path to the precomputed Cargo.lock-bound
 #                 firewall graph JSON to write (with -CiBuild) or pass via
 #                 PQVCS_FIREWALL_PRECOMPUTED_GRAPH (with -CiShard).
@@ -49,6 +52,7 @@ param(
     [ValidateRange(1, [int]::MaxValue)]
     [int]$CiShardCount = 4,
     [string]$ArchiveFile = "",
+    [string]$TestListJson = "",
     [string]$FirewallGraphJson = "",
     [string]$ActiveUnitsFile = "",
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -95,6 +99,15 @@ if ($ArchiveFile -ne "" -and $CiShard -ne 0 -and $Features -ne "") {
 }
 if ($ArchiveFile -ne "" -and -not [IO.Path]::IsPathRooted($ArchiveFile)) {
     $ArchiveFile = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ArchiveFile))
+}
+if ($TestListJson -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
+    throw "-TestListJson requires -CiBuild or -CiShard <1-N>."
+}
+if ($TestListJson -ne "" -and $CiLane -ne "") {
+    throw "-TestListJson cannot be combined with -CiLane $CiLane."
+}
+if ($TestListJson -ne "" -and -not [IO.Path]::IsPathRooted($TestListJson)) {
+    $TestListJson = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $TestListJson))
 }
 if ($FirewallGraphJson -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
     throw "-FirewallGraphJson requires -CiBuild or -CiShard <1-N>."
@@ -1980,6 +1993,18 @@ if not fail_closed:
                 "--exclude", "pqvcs-server-qualification"
             )
             Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
+            if ($TestListJson -ne "") {
+                $testListParent = Split-Path -Parent $TestListJson
+                if ($testListParent -and -not (Test-Path -LiteralPath $testListParent)) {
+                    New-Item -ItemType Directory -Force -Path $testListParent | Out-Null
+                }
+                Step "cargo nextest list (precomputed windows shard list)" {
+                    $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs --message-format json | Out-String)
+                    if ($LASTEXITCODE -eq 0) {
+                        [IO.File]::WriteAllText($TestListJson, $listOut, (New-Object Text.UTF8Encoding $false))
+                    }
+                }
+            }
             if ($FirewallGraphJson -ne "") {
                 $pythonCommand = Resolve-PythonCommand "precomputed firewall graph generation"
                 $genArgs = @("scripts/generate-firewall-graph.py", "--output", $FirewallGraphJson)
@@ -2069,7 +2094,8 @@ if not fail_closed:
             if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
                 throw "Nextest archive not found: $ArchiveFile"
             }
-            $extractDir = Join-Path $extractBase ("nextest-extract-" + [Guid]::NewGuid().ToString("N"))
+            $shardWorkDir = Join-Path $extractBase ("nextest-extract-" + [Guid]::NewGuid().ToString("N"))
+            $extractDir = Join-Path $shardWorkDir "extracted"
             New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
             try {
                 $extractedTargetDir = Join-Path $extractDir "target"
@@ -2077,10 +2103,19 @@ if not fail_closed:
                 $cargoMetadataPath = Join-Path $extractedNextestDir "cargo-metadata.json"
                 $binariesMetadataPath = Join-Path $extractedNextestDir "binaries-metadata.json"
                 if ($CiShardCount -eq 8) {
-                    $listJson = (cargo-nextest nextest list --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard --message-format json | Out-String)
-                    if ($LASTEXITCODE -ne 0) {
-                        Write-Host "FAILED: cargo nextest list (archive)$nextestShardSuffix" -ForegroundColor Red
-                        exit $LASTEXITCODE
+                    $usedPrecomputedTestList = $false
+                    if ($TestListJson -ne "") {
+                        if (-not (Test-Path -LiteralPath $TestListJson -PathType Leaf)) {
+                            throw "Precomputed nextest list not found: $TestListJson"
+                        }
+                        $listJson = [IO.File]::ReadAllText($TestListJson)
+                        $usedPrecomputedTestList = $true
+                    } else {
+                        $listJson = (cargo-nextest nextest list --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard --message-format json | Out-String)
+                        if ($LASTEXITCODE -ne 0) {
+                            Write-Host "FAILED: cargo nextest list (archive)$nextestShardSuffix" -ForegroundColor Red
+                            exit $LASTEXITCODE
+                        }
                     }
                     $partition = Resolve-WindowsShardPartition -listJson $listJson -shard $CiShard -shardCount $CiShardCount -workspaceRoot $workspaceRoot
                     $estLoadSecs = [Math]::Round($partition.EstimatedLoadMs / 1000.0, 2)
@@ -2102,11 +2137,15 @@ if not fail_closed:
                     } else {
                         Write-Host "==> shard $CiShard/$CiShardCount has no pqvcs-server-sim offline tests; skipping M7 offline isolation preflight probe" -ForegroundColor Cyan
                     }
-                    $shardConfigPath = Join-Path $extractDir "nextest-shard.toml"
+                    $shardConfigPath = Join-Path $shardWorkDir "nextest-shard.toml"
                     New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
                     try {
                         $env:ORD_TEST_WORKERS = "1"
-                        Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo-nextest nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
+                        if ($usedPrecomputedTestList) {
+                            Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
+                        } else {
+                            Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo-nextest nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
+                        }
                     } finally {
                         if ($hadOrdTestWorkers) {
                             $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
@@ -2127,7 +2166,7 @@ if not fail_closed:
                     }
                 }
             } finally {
-                Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $shardWorkDir -Recurse -Force -ErrorAction SilentlyContinue
             }
         } else {
             $shardConfigDir = $null
@@ -2146,10 +2185,17 @@ if not fail_closed:
                 if ($CiShardCount -eq 8) {
                     $shardConfigDir = Join-Path $extractBase ("nextest-shard-config-" + [Guid]::NewGuid().ToString("N"))
                     New-Item -ItemType Directory -Force -Path $shardConfigDir | Out-Null
-                    $listJson = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs --message-format json | Out-String)
-                    if ($LASTEXITCODE -ne 0) {
-                        Write-Host "FAILED: cargo nextest list$nextestShardSuffix" -ForegroundColor Red
-                        exit $LASTEXITCODE
+                    if ($TestListJson -ne "") {
+                        if (-not (Test-Path -LiteralPath $TestListJson -PathType Leaf)) {
+                            throw "Precomputed nextest list not found: $TestListJson"
+                        }
+                        $listJson = [IO.File]::ReadAllText($TestListJson)
+                    } else {
+                        $listJson = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs --message-format json | Out-String)
+                        if ($LASTEXITCODE -ne 0) {
+                            Write-Host "FAILED: cargo nextest list$nextestShardSuffix" -ForegroundColor Red
+                            exit $LASTEXITCODE
+                        }
                     }
                     $partition = Resolve-WindowsShardPartition -listJson $listJson -shard $CiShard -shardCount $CiShardCount -workspaceRoot $workspaceRoot
                     $estLoadSecs = [Math]::Round($partition.EstimatedLoadMs / 1000.0, 2)

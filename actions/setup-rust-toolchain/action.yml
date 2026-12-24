@@ -40,6 +40,8 @@ runs:
       id: rust_toolchain_windows
       if: runner.environment == 'github-hosted' && runner.os == 'Windows'
       shell: pwsh
+      env:
+        RUNNER_ARCH: ${{ runner.arch }}
       run: |
         if ($env:RUSTUP_HOME) {
           $rustupHome = $env:RUSTUP_HOME
@@ -57,33 +59,10 @@ runs:
             }
           }
         }
-        $hostTriple = ''
-        $tempDir = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
-        Push-Location -LiteralPath $tempDir
-        try {
-          $prevErrorAction = $ErrorActionPreference
-          $ErrorActionPreference = 'Continue'
-          try {
-            $rustcOut = & rustc -vV 2>$null
-            if ($LASTEXITCODE -eq 0 -and $rustcOut) {
-              foreach ($line in $rustcOut) {
-                if ($line -match '^host:\s*(.+)$') {
-                  $hostTriple = $Matches[1].Trim()
-                  break
-                }
-              }
-            }
-          } catch {
-            $hostTriple = ''
-          } finally {
-            $ErrorActionPreference = $prevErrorAction
-            $global:LASTEXITCODE = 0
-          }
-        } finally {
-          Pop-Location
-        }
-        if (-not $hostTriple) {
-          $hostTriple = 'x86_64-pc-windows-msvc'
+        $hostTriple = switch ($env:RUNNER_ARCH) {
+          'ARM64' { 'aarch64-pc-windows-msvc' }
+          'X64'   { 'x86_64-pc-windows-msvc' }
+          default { 'x86_64-pc-windows-msvc' }
         }
         if ($channel) {
           $toolchainDir = Join-Path (Join-Path $rustupHome 'toolchains') "$channel-$hostTriple"
@@ -119,16 +98,19 @@ runs:
         CACHE_HIT: ${{ steps.rust_toolchain_cache.outputs.cache-hit }}
       run: |
         $needsInstall = $env:CACHE_HIT -ne 'true'
+        $rustcVersion = $null
         if (-not $needsInstall) {
           $prevErrorAction = $ErrorActionPreference
           $ErrorActionPreference = 'Continue'
           try {
-            $null = & rustc --version 2>$null
-            if ($LASTEXITCODE -ne 0) {
+            $rustcVersion = & rustc --version 2>$null
+            if ($LASTEXITCODE -ne 0 -or -not $rustcVersion) {
               $needsInstall = $true
+              $rustcVersion = $null
             }
           } catch {
             $needsInstall = $true
+            $rustcVersion = $null
           } finally {
             $ErrorActionPreference = $prevErrorAction
             $global:LASTEXITCODE = 0
@@ -139,10 +121,12 @@ runs:
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
-        }
-        & rustc --version
-        if ($LASTEXITCODE -ne 0) {
-          exit $LASTEXITCODE
+          & rustc --version
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+        } else {
+          $rustcVersion | Write-Output
         }
         & cargo --version
         if ($LASTEXITCODE -ne 0) {

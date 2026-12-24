@@ -561,7 +561,6 @@ if [[ "$mode" == "check" ]]; then
     windows_lanes=()
     [[ "$no_default" == "true" ]] && windows_lanes+=("NoDefaultTests")
     [[ "$fault" == "true" ]] && windows_lanes+=("FaultTests")
-    [[ "$e5" == "true" ]] && windows_lanes+=("E5")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 
     echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"

@@ -114,6 +114,16 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         self.assertIn('[string]$ActiveUnitsFile = ""', text)
         self.assertIn("function Record-CargoJsonUnits", text)
 
+    def test_check_ps1_declares_precomputed_test_list_json_parameter(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertIn('[string]$TestListJson = ""', text)
+        self.assertIn('Step "cargo nextest list (precomputed windows shard list)"', text)
+        self.assertIn('$listJson = [IO.File]::ReadAllText($TestListJson)', text)
+        self.assertIn(
+            "cargo-nextest nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined",
+            text,
+        )
+
     def test_check_ps1_e5_binary_conformance_builds_ord_and_records_active_units(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         self.assertIn(
