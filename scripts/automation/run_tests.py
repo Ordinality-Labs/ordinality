@@ -36,6 +36,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/hooks/entire.json": ("test_agent_navigation_hygiene",),
     ".agents/hooks.json": ("test_agent_navigation_hygiene",),
     ".claude/settings.json": ("test_agent_navigation_hygiene",),
+    ".factory/settings.json": ("test_agent_navigation_hygiene",),
+    ".cursor/hooks.json": ("test_agent_navigation_hygiene",),
     ".ignore": ("test_agent_navigation_hygiene",),
     ".github/workflows/gitleaks.yml": (
         "test_required_checks",
