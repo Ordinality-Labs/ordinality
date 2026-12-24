@@ -14,10 +14,7 @@ use pqvcs_kernel::KernelError;
 use crate::error::CliError;
 use crate::helpers::strip_repo_prefix;
 use crate::repo::Repo;
-
-fn io_err(path: PathBuf, source: io::Error) -> CliError {
-    CliError::Io { path, source }
-}
+use crate::wc::tree::TreeCache;
 
 /// What a Tree holds at a path: its kind and target. `None` when nothing is
 /// there.
@@ -67,6 +64,43 @@ pub fn lookup_in_store(
     }
 }
 
+/// Cached variant of [`lookup_in_store`] that decodes and reuses intermediate
+/// [`Tree`] objects through `cache`, preserving the exact error rules of
+/// [`lookup_in_store`].
+pub fn lookup_cached(
+    cache: &mut TreeCache<'_>,
+    root: &ObjectId,
+    names: &[Vec<u8>],
+) -> Result<TreeEntry, CliError> {
+    let mut tree_id = root.clone();
+    let mut names = names.iter();
+    let mut is_root = true;
+    loop {
+        let Some(name) = names.next() else {
+            return Ok(Some((EntryKind::Directory, tree_id)));
+        };
+        let tree = if is_root {
+            cache.load(&tree_id)?
+        } else {
+            let Some(tree) = cache.load_if_tree(&tree_id)? else {
+                return Ok(None);
+            };
+            tree
+        };
+        is_root = false;
+        let Some(entry) = tree.get(name) else {
+            return Ok(None);
+        };
+        if names.len() == 0 {
+            return Ok(Some((entry.kind, entry.target.clone())));
+        }
+        if entry.kind != EntryKind::Directory {
+            return Ok(None);
+        }
+        tree_id = entry.target.clone();
+    }
+}
+
 /// Whether `bytes` start with the Tree domain tag.
 fn has_tree_tag(bytes: &[u8]) -> bool {
     bytes
@@ -84,15 +118,15 @@ pub fn repo_names(
     case_insensitive: bool,
 ) -> Result<Vec<Vec<u8>>, CliError> {
     let outside = || {
-        io_err(
-            path.to_path_buf(),
+        CliError::io(
+            path,
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "path is outside the repository",
             ),
         )
     };
-    let joined = std::path::absolute(cwd.join(path)).map_err(|e| io_err(path.to_path_buf(), e))?;
+    let joined = std::path::absolute(cwd.join(path)).map_err(|e| CliError::io(path, e))?;
     let target = normalize(&joined).ok_or_else(outside)?;
     let root = normalize(root).ok_or_else(outside)?;
     let relative = strip_repo_prefix(&target, &root, case_insensitive).ok_or_else(outside)?;
@@ -100,8 +134,8 @@ pub fn repo_names(
         .components()
         .map(|c| match c {
             Component::Normal(name) => name_bytes(name).ok_or_else(|| {
-                io_err(
-                    path.to_path_buf(),
+                CliError::io(
+                    path,
                     io::Error::new(io::ErrorKind::InvalidInput, "name is not valid UTF-8"),
                 )
             }),
@@ -156,7 +190,7 @@ mod tests {
 
     #[test]
     fn paths_are_read_from_the_current_directory() {
-        let root = std::env::temp_dir().join("sor-who-root");
+        let root = std::env::temp_dir().join("ord-who-root");
         let sub = root.join("sub");
         let (root, sub) = (root.to_str().unwrap(), sub.to_str().unwrap());
         assert_eq!(names(root, sub, "a/b").unwrap(), ["sub", "a", "b"]);
@@ -169,7 +203,7 @@ mod tests {
 
     #[test]
     fn paths_outside_the_root_are_errors() {
-        let root = std::env::temp_dir().join("sor-who-root");
+        let root = std::env::temp_dir().join("ord-who-root");
         let sub = root.join("sub");
         let (root, sub) = (root.to_str().unwrap(), sub.to_str().unwrap());
         assert!(names(root, sub, "../..").is_err());
@@ -205,6 +239,176 @@ mod tests {
 
         let sibling = base.join("TreeRoot-other").join("file.rs");
         assert!(repo_names(&repo_root, &repo_root, &sibling, true).is_err());
+    }
+
+    #[test]
+    fn lookup_cached_reuses_trees_and_preserves_error_rules() {
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+
+        use pqvcs_kernel::hash::HashAlgorithm;
+        use pqvcs_kernel::history::TreeEntry as KernelTreeEntry;
+        use pqvcs_kernel::object::Blob;
+        use pqvcs_kernel::store::MemoryStore;
+
+        struct CountingStore {
+            inner: MemoryStore,
+            raw: RefCell<HashMap<ObjectId, Vec<u8>>>,
+            gets: RefCell<HashMap<ObjectId, usize>>,
+        }
+
+        impl CountingStore {
+            fn new() -> Self {
+                Self {
+                    inner: MemoryStore::new(HashAlgorithm::Sha384),
+                    raw: RefCell::new(HashMap::new()),
+                    gets: RefCell::new(HashMap::new()),
+                }
+            }
+
+            fn put_raw(&self, bytes: Vec<u8>) -> ObjectId {
+                let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes);
+                self.raw.borrow_mut().insert(id.clone(), bytes);
+                id
+            }
+
+            fn count(&self, id: &ObjectId) -> usize {
+                self.gets.borrow().get(id).copied().unwrap_or(0)
+            }
+        }
+
+        impl ObjectStore for CountingStore {
+            fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+                self.inner.put(encoded)
+            }
+            fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+                *self.gets.borrow_mut().entry(id.clone()).or_insert(0) += 1;
+                if let Some(bytes) = self.raw.borrow().get(id) {
+                    return Ok(bytes.clone());
+                }
+                self.inner.get(id)
+            }
+            fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+                Ok(self.raw.borrow().contains_key(id) || self.inner.contains(id)?)
+            }
+        }
+
+        let store = CountingStore::new();
+        let blob = store
+            .put(
+                &Blob {
+                    content: b"hi".to_vec(),
+                }
+                .encode()
+                .unwrap(),
+            )
+            .unwrap();
+        let leaf_tree = Tree::new(vec![KernelTreeEntry {
+            name: b"target.txt".to_vec(),
+            kind: EntryKind::File,
+            target: blob.clone(),
+        }])
+        .unwrap();
+        let leaf_id = store.put(&leaf_tree.encode().unwrap()).unwrap();
+        let mid_tree = Tree::new(vec![KernelTreeEntry {
+            name: b"sub".to_vec(),
+            kind: EntryKind::Directory,
+            target: leaf_id.clone(),
+        }])
+        .unwrap();
+        let mid_id = store.put(&mid_tree.encode().unwrap()).unwrap();
+        let root1 = Tree::new(vec![KernelTreeEntry {
+            name: b"dir".to_vec(),
+            kind: EntryKind::Directory,
+            target: mid_id.clone(),
+        }])
+        .unwrap();
+        let root1_id = store.put(&root1.encode().unwrap()).unwrap();
+        let other_blob = store
+            .put(
+                &Blob {
+                    content: b"x".to_vec(),
+                }
+                .encode()
+                .unwrap(),
+            )
+            .unwrap();
+        let root2 = Tree::new(vec![
+            KernelTreeEntry {
+                name: b"dir".to_vec(),
+                kind: EntryKind::Directory,
+                target: mid_id.clone(),
+            },
+            KernelTreeEntry {
+                name: b"other.txt".to_vec(),
+                kind: EntryKind::File,
+                target: other_blob.clone(),
+            },
+        ])
+        .unwrap();
+        let root2_id = store.put(&root2.encode().unwrap()).unwrap();
+
+        let names = vec![b"dir".to_vec(), b"sub".to_vec(), b"target.txt".to_vec()];
+        let mut cache = TreeCache::new(&store);
+
+        assert_eq!(
+            lookup_cached(&mut cache, &root1_id, &names).unwrap(),
+            Some((EntryKind::File, blob.clone()))
+        );
+        assert_eq!(
+            lookup_cached(&mut cache, &root2_id, &names).unwrap(),
+            Some((EntryKind::File, blob.clone()))
+        );
+        assert_eq!(
+            lookup_cached(&mut cache, &root1_id, &names).unwrap(),
+            Some((EntryKind::File, blob.clone()))
+        );
+        // Empty path returns root without reading store.
+        assert_eq!(
+            lookup_cached(&mut cache, &root1_id, &[]).unwrap(),
+            Some((EntryKind::Directory, root1_id.clone()))
+        );
+        // Shared intermediate trees and roots are each read at most once.
+        assert_eq!(store.count(&root1_id), 1);
+        assert_eq!(store.count(&root2_id), 1);
+        assert_eq!(store.count(&mid_id), 1);
+        assert_eq!(store.count(&leaf_id), 1);
+
+        // Non-tree root returns decode error (matching lookup_in_store).
+        assert!(lookup_in_store(&store, &blob, &names).is_err());
+        assert!(lookup_cached(&mut cache, &blob, &names).is_err());
+
+        // Non-tree non-root target returns Ok(None) (matching lookup_in_store).
+        let mismatch_root = Tree::new(vec![KernelTreeEntry {
+            name: b"dir".to_vec(),
+            kind: EntryKind::Directory,
+            target: blob.clone(),
+        }])
+        .unwrap();
+        let mismatch_root_id = store.put(&mismatch_root.encode().unwrap()).unwrap();
+        assert_eq!(
+            lookup_in_store(&store, &mismatch_root_id, &names).unwrap(),
+            None
+        );
+        assert_eq!(
+            lookup_cached(&mut cache, &mismatch_root_id, &names).unwrap(),
+            None
+        );
+
+        // Damaged tree-tagged non-root target returns decode error (matching lookup_in_store).
+        let mut damaged_tree = Tree::TAG.name().as_bytes().to_vec();
+        damaged_tree.push(0);
+        damaged_tree.extend_from_slice(b"not-a-valid-tree");
+        let damaged_id = store.put_raw(damaged_tree);
+        let damaged_root = Tree::new(vec![KernelTreeEntry {
+            name: b"dir".to_vec(),
+            kind: EntryKind::Directory,
+            target: damaged_id,
+        }])
+        .unwrap();
+        let damaged_root_id = store.put(&damaged_root.encode().unwrap()).unwrap();
+        assert!(lookup_in_store(&store, &damaged_root_id, &names).is_err());
+        assert!(lookup_cached(&mut cache, &damaged_root_id, &names).is_err());
     }
 
     #[cfg(windows)]

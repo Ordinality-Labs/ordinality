@@ -198,13 +198,17 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 "Activating Preview Import button must not trigger row selection focus capture"
             )
 
-            # Activating Inspect Diff via Space focuses #bridge-diff-body (not <tr>)
+            # Activating Inspect Diff via Space preserves focus on the button (not <tr>)
             inspect_btn = page.locator(
                 '#bridge-revisions-tbody button[data-row-action="inspect-diff"][data-change-id="ord-change-7c1b"]'
             )
             inspect_btn.focus()
             page.keyboard.press("Space")
-            assert page.evaluate("document.activeElement && document.activeElement.id") == "bridge-diff-body"
+            assert page.evaluate("document.activeElement.tagName") == "BUTTON", (
+                "Activating Inspect Diff button must not hijack focus back to <tr>"
+            )
+            assert page.evaluate("document.activeElement.getAttribute('data-row-action')") == "inspect-diff"
+            assert page.evaluate("document.activeElement.getAttribute('data-change-id')") == "ord-change-7c1b"
 
             # ------------------------------------------------------------------
             # 3. CLI Log Entries (#cli-log-entries) keyboard scroll region
@@ -241,51 +245,45 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 page.screenshot(path=str(screenshots_dir / "cli-log-region-focus.png"), full_page=False)
 
             # ------------------------------------------------------------------
-            # 4. Action Log Workbench .inspector-tabs roving tabindex & keys
+            # 4. Action Log #log-detail-paths roving tabindex & arrow keys
             # ------------------------------------------------------------------
-            page.goto(f"http://127.0.0.1:{port}/action-log-workbench/index.html", wait_until="load")
+            page.locator("#close-cli-btn").click()
+            page.locator('.nav-tab[data-view="action-log"]').click()
+            assert page.locator("#view-action-log").is_visible()
+            page.locator('#action-log-tbody tr[data-op-id="op_91f4c2"]').click()
             assert page.evaluate("typeof window.OrdKeyboardWidgets === 'object'")
 
-            tab_diffs = page.locator("#tab-btn-diffs")
-            tab_proof = page.locator("#tab-btn-proof")
-            tab_warrant = page.locator("#tab-btn-warrant")
+            path_tabs = page.locator("#log-detail-paths .log-path-tab")
+            assert path_tabs.count() == 2, f"Expected 2 touched path tabs for op_91f4c2, got {path_tabs.count()}"
+            first_tab = path_tabs.nth(0)
+            second_tab = path_tabs.nth(1)
 
-            assert tab_diffs.get_attribute("tabindex") == "0"
-            assert tab_proof.get_attribute("tabindex") == "-1"
-            assert tab_warrant.get_attribute("tabindex") == "-1"
+            assert first_tab.get_attribute("tabindex") == "0"
+            assert second_tab.get_attribute("tabindex") == "-1"
 
-            tab_diffs.focus()
+            first_tab.focus()
             page.keyboard.press("ArrowRight")
-            assert page.evaluate("document.activeElement && document.activeElement.id") == "tab-btn-proof"
-            assert tab_proof.get_attribute("tabindex") == "0"
-            assert tab_proof.get_attribute("aria-selected") == "true"
-            assert tab_diffs.get_attribute("tabindex") == "-1"
-            assert tab_warrant.get_attribute("tabindex") == "-1"
-            assert not page.locator("#tab-proof").evaluate("el => el.classList.contains('is-hidden')")
-            _assert_visible_focus_ring(page, "#tab-btn-proof")
+            assert page.evaluate("document.activeElement && document.activeElement.getAttribute('data-file-path')") == "src/session/store.rs"
+            assert second_tab.get_attribute("tabindex") == "0"
+            assert second_tab.get_attribute("aria-selected") == "true"
+            assert first_tab.get_attribute("tabindex") == "-1"
+            assert not page.locator("#log-inline-diff").evaluate("el => el.classList.contains('is-hidden')")
+            _assert_visible_focus_ring(page, '#log-detail-paths .log-path-tab[data-file-path="src/session/store.rs"]')
 
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "inspector-tabs-focus.png"), full_page=False)
 
-            # Wrap-around ArrowRight -> Warrant -> Diffs, ArrowLeft -> Warrant
+            # Wrap-around ArrowRight -> first, ArrowLeft -> second
             page.keyboard.press("ArrowRight")
-            assert page.evaluate("document.activeElement && document.activeElement.id") == "tab-btn-warrant"
-            page.keyboard.press("ArrowRight")
-            assert page.evaluate("document.activeElement && document.activeElement.id") == "tab-btn-diffs"
+            assert page.evaluate("document.activeElement && document.activeElement.getAttribute('data-file-path')") == "src/auth/token.rs"
             page.keyboard.press("ArrowLeft")
-            assert page.evaluate("document.activeElement && document.activeElement.id") == "tab-btn-warrant"
+            assert page.evaluate("document.activeElement && document.activeElement.getAttribute('data-file-path')") == "src/session/store.rs"
 
             # Home -> first tab, End -> last tab
             page.keyboard.press("Home")
-            assert page.evaluate("document.activeElement && document.activeElement.id") == "tab-btn-diffs"
+            assert page.evaluate("document.activeElement && document.activeElement.getAttribute('data-file-path')") == "src/auth/token.rs"
             page.keyboard.press("End")
-            assert page.evaluate("document.activeElement && document.activeElement.id") == "tab-btn-warrant"
-
-            # Tab exits tablist directly into active tabpanel (#tab-warrant)
-            page.keyboard.press("Tab")
-            assert page.evaluate("document.activeElement && document.activeElement.closest('#tab-warrant') !== null"), (
-                "Expected Tab from #tab-btn-warrant to move directly into #tab-warrant panel"
-            )
+            assert page.evaluate("document.activeElement && document.activeElement.getAttribute('data-file-path')") == "src/session/store.rs"
 
             # ------------------------------------------------------------------
             # 5. Home.html #diff-container keyboard horizontal scroll at 320x640

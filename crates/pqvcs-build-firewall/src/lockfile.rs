@@ -135,6 +135,7 @@ fn split_dependency_spec(
 
 fn resolve_dependency_spec(
     packages: &BTreeMap<PackageKey, LockedPackage>,
+    versions_by_name: &BTreeMap<&str, Vec<&str>>,
     line: usize,
     spec: &str,
 ) -> Result<PackageKey, QualificationRefusal> {
@@ -146,21 +147,22 @@ fn resolve_dependency_spec(
         }
         key
     } else {
-        let matches = packages
-            .keys()
-            .filter(|(locked_name, _)| locked_name == name)
-            .cloned()
-            .collect::<Vec<_>>();
-        if matches.len() != 1 {
+        let Some(versions) = versions_by_name.get(name) else {
+            return Err(malformed(
+                line,
+                "dependency spec is ambiguous or names an unlocked package",
+            ));
+        };
+        if versions.len() != 1 {
             return Err(malformed(
                 line,
                 "dependency spec is ambiguous or names an unlocked package",
             ));
         }
-        matches
+        let version = versions
             .first()
-            .cloned()
-            .ok_or_else(|| malformed(line, "dependency spec resolution failed"))?
+            .ok_or_else(|| malformed(line, "dependency spec resolution failed"))?;
+        (name.to_owned(), (*version).to_owned())
     };
     if let Some(expected_source) = source {
         let actual_source = packages
@@ -180,17 +182,27 @@ fn resolve_dependency_edges(
     packages: &mut BTreeMap<PackageKey, LockedPackage>,
     dependency_specs: Vec<(PackageKey, DependencySpecs)>,
 ) -> Result<(), QualificationRefusal> {
-    let mut resolved = Vec::new();
-    for (package_key, specs) in dependency_specs {
-        let mut edges = BTreeSet::new();
-        for (line, spec) in specs {
-            let dependency = resolve_dependency_spec(packages, line, &spec)?;
-            if !edges.insert(dependency) {
-                return Err(malformed(line, "duplicate dependency edge"));
-            }
+    let resolved = {
+        let mut versions_by_name: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (name, version) in packages.keys() {
+            versions_by_name
+                .entry(name.as_str())
+                .or_default()
+                .push(version.as_str());
         }
-        resolved.push((package_key, edges));
-    }
+        let mut resolved = Vec::with_capacity(dependency_specs.len());
+        for (package_key, specs) in dependency_specs {
+            let mut edges = BTreeSet::new();
+            for (line, spec) in specs {
+                let dependency = resolve_dependency_spec(packages, &versions_by_name, line, &spec)?;
+                if !edges.insert(dependency) {
+                    return Err(malformed(line, "duplicate dependency edge"));
+                }
+            }
+            resolved.push((package_key, edges));
+        }
+        resolved
+    };
     for (package_key, edges) in resolved {
         let Some(package) = packages.get_mut(&package_key) else {
             return Err(malformed(0, "internal dependency package missing"));

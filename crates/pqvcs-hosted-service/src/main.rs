@@ -3,22 +3,148 @@
 //! The listener is deliberately explicit about its echo handler. It is a
 //! transport qualification harness, not a production adapter or trust root.
 
+use pqvcs_hosted_net::tls::TlsServiceListener;
 use pqvcs_hosted_net::{
     CancellationToken, HostedRequest, HostedResponse, PeerCredential, ServiceConfig,
     ServiceListener, TransportError,
 };
+use pqvcs_hosted_service::daemon_backup::{
+    BackupCustodyDaemon, BackupCustodyService, BACKUP_DAEMON_KIND,
+};
+use pqvcs_hosted_service::daemon_config::{
+    load_text_config, read_private_bounded, resolve_config_path, DaemonConfig, DaemonError,
+};
+use pqvcs_hosted_service::daemon_telemetry::{
+    TelemetryDaemon, TelemetryService, TELEMETRY_DAEMON_KIND,
+};
+use pqvcs_hosted_service::daemon_witness::{
+    WitnessOperatorDaemon, WitnessOperatorService, WITNESS_DAEMON_KIND,
+};
+#[cfg(feature = "postgres")]
 use pqvcs_hosted_service::ControlPlaneService;
+#[cfg(feature = "postgres")]
 use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
+#[cfg(feature = "postgres")]
 use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn main() {
-    if let Err(error) = run(std::env::args().skip(1).collect()) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("daemon") {
+        if let Err(error) = run_daemon(&args[1..]) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Err(error) = run(args) {
         eprintln!("{}: {error}", error.code());
         std::process::exit(1);
     }
+}
+
+fn run_daemon(args: &[String]) -> Result<(), DaemonError> {
+    let Some(subcommand) = args.first().map(String::as_str) else {
+        return Err(DaemonError::new(
+            "ERR_M8_DAEMON_ARGS",
+            "usage: pqvcs-hosted-service daemon <backup-custody|telemetry-server|witness-operator> --config <file>",
+        ));
+    };
+    if subcommand == "--help" {
+        println!(
+            "pqvcs-hosted-service daemon <backup-custody|telemetry-server|witness-operator> --config <pqvcs/m8-daemon-config/v1 file>"
+        );
+        std::process::exit(0);
+    }
+    let rest = &args[1..];
+    match subcommand {
+        "backup-custody" => run_backup_custody(rest),
+        "telemetry-server" => run_telemetry_server(rest),
+        "witness-operator" => run_witness_operator(rest),
+        _ => Err(DaemonError::new(
+            "ERR_M8_DAEMON_ARGS",
+            "usage: pqvcs-hosted-service daemon <backup-custody|telemetry-server|witness-operator> --config <file>",
+        )),
+    }
+}
+
+fn daemon_config_path(subcommand: &str, args: &[String]) -> Result<PathBuf, DaemonError> {
+    if args.len() == 1 && args[0] == "--help" {
+        println!(
+            "pqvcs-hosted-service daemon {subcommand} --config <pqvcs/m8-daemon-config/v1 file>"
+        );
+        std::process::exit(0);
+    }
+    if args.len() != 2 || args[0] != "--config" {
+        return Err(DaemonError::new(
+            "ERR_M8_DAEMON_ARGS",
+            format!("usage: pqvcs-hosted-service daemon {subcommand} --config <file>"),
+        ));
+    }
+    Ok(PathBuf::from(&args[1]))
+}
+
+fn run_backup_custody(args: &[String]) -> Result<(), DaemonError> {
+    let path = daemon_config_path("backup-custody", args)?;
+    let config = DaemonConfig::load(&path, BACKUP_DAEMON_KIND)?;
+    let (text, root) = load_text_config(&path)?;
+    let receipt_text = text.one("backup.receipt_secret_file").map_err(|_| {
+        DaemonError::new(
+            "ERR_M8_BACKUP_CONFIG",
+            "backup.receipt_secret_file is required",
+        )
+    })?;
+    let receipt_path = resolve_config_path(&root, receipt_text)?;
+    let receipt_secret = read_private_bounded(&receipt_path, 256)?;
+    let daemon = BackupCustodyDaemon::new(config.storage_dir.clone(), &receipt_secret)
+        .map_err(DaemonError::from)?;
+    let service = BackupCustodyService::new(daemon);
+    let listener = TlsServiceListener::bind(config.tls.listener_config(), service)?;
+    eprintln!(
+        "backup_custody {} listening on {} (mTLS loopback only)",
+        config.independence.logical_id,
+        listener.local_addr()?
+    );
+    listener.serve_until(&CancellationToken::new())?;
+    Ok(())
+}
+
+fn run_telemetry_server(args: &[String]) -> Result<(), DaemonError> {
+    let path = daemon_config_path("telemetry-server", args)?;
+    let config = DaemonConfig::load(&path, TELEMETRY_DAEMON_KIND)?;
+    let daemon = TelemetryDaemon::new(config.storage_dir.clone()).map_err(DaemonError::from)?;
+    let service = TelemetryService::new(daemon);
+    let listener = TlsServiceListener::bind(config.tls.listener_config(), service)?;
+    eprintln!(
+        "telemetry_server {} listening on {} (mTLS loopback only)",
+        config.independence.logical_id,
+        listener.local_addr()?
+    );
+    listener.serve_until(&CancellationToken::new())?;
+    Ok(())
+}
+
+fn run_witness_operator(args: &[String]) -> Result<(), DaemonError> {
+    let path = daemon_config_path("witness-operator", args)?;
+    let config = DaemonConfig::load(&path, WITNESS_DAEMON_KIND)?;
+    let daemon = WitnessOperatorDaemon::load(
+        &path,
+        config.independence.logical_id.clone(),
+        config.independence.key_custody.clone(),
+        config.independence.failure_domain.clone(),
+        config.storage_dir.clone(),
+    )?;
+    let service = WitnessOperatorService::new(daemon);
+    let listener = TlsServiceListener::bind(config.tls.listener_config(), service)?;
+    eprintln!(
+        "witness_operator {} listening on {} (mTLS loopback only)",
+        config.independence.logical_id,
+        listener.local_addr()?
+    );
+    listener.serve_until(&CancellationToken::new())?;
+    Ok(())
 }
 
 fn run(args: Vec<String>) -> Result<(), TransportError> {
@@ -35,27 +161,38 @@ fn run(args: Vec<String>) -> Result<(), TransportError> {
         peers,
     };
     if has_flag(&args, "--control-plane") {
-        let connection = parse_value(&args, "--postgres")?.ok_or_else(|| {
-            TransportError::Rejected("--control-plane requires --postgres".into())
-        })?;
-        let scope = parse_scope(&args)?;
-        let store_config = StoreConfig::new(connection)
-            .map_err(|_| TransportError::Rejected("invalid --postgres configuration".into()))?;
-        let store = PgHostedStore::new(store_config, scope).map_err(|error| {
-            TransportError::Rejected(format!("cannot open hosted store: {error}"))
-        })?;
-        if has_flag(&args, "--install-schema") {
-            store.install_schema().map_err(|error| {
-                TransportError::Rejected(format!("cannot install hosted schema: {error}"))
+        #[cfg(feature = "postgres")]
+        {
+            let connection = parse_value(&args, "--postgres")?.ok_or_else(|| {
+                TransportError::Rejected("--control-plane requires --postgres".into())
             })?;
+            let scope = parse_scope(&args)?;
+            let store_config = StoreConfig::new(connection)
+                .map_err(|_| TransportError::Rejected("invalid --postgres configuration".into()))?;
+            let store = PgHostedStore::new(store_config, scope).map_err(|error| {
+                TransportError::Rejected(format!("cannot open hosted store: {error}"))
+            })?;
+            if has_flag(&args, "--install-schema") {
+                store.install_schema().map_err(|error| {
+                    TransportError::Rejected(format!("cannot install hosted schema: {error}"))
+                })?;
+            }
+            let service = ControlPlaneService::open(store)?;
+            let listener = ServiceListener::bind(config, service)?;
+            eprintln!(
+                "pqvcs-hosted-service control plane listening on {}",
+                listener.local_addr()?
+            );
+            return listener.serve_until(&CancellationToken::new());
         }
-        let service = ControlPlaneService::open(store)?;
-        let listener = ServiceListener::bind(config, service)?;
-        eprintln!(
-            "pqvcs-hosted-service control plane listening on {}",
-            listener.local_addr()?
-        );
-        return listener.serve_until(&CancellationToken::new());
+        #[cfg(not(feature = "postgres"))]
+        {
+            let _ = config;
+            return Err(TransportError::Rejected(
+                "--control-plane requires building pqvcs-hosted-service with `--features postgres`"
+                    .into(),
+            ));
+        }
     }
     if !has_flag(&args, "--echo") {
         return Err(TransportError::Rejected(
@@ -73,6 +210,7 @@ fn run(args: Vec<String>) -> Result<(), TransportError> {
     listener.serve_until(&CancellationToken::new())
 }
 
+#[cfg(feature = "postgres")]
 fn parse_scope(args: &[String]) -> Result<HostedScope, TransportError> {
     let team = hex16(&required(args, "--scope-team")?)?;
     let repository = hex16(&required(args, "--scope-repository")?)?;
@@ -93,10 +231,12 @@ fn parse_scope(args: &[String]) -> Result<HostedScope, TransportError> {
         .map_err(|error| TransportError::Rejected(error.to_string()))
 }
 
+#[cfg(feature = "postgres")]
 fn required(args: &[String], name: &str) -> Result<String, TransportError> {
     parse_value(args, name)?.ok_or_else(|| TransportError::Rejected(format!("missing {name}")))
 }
 
+#[cfg(feature = "postgres")]
 fn hex16(text: &str) -> Result<[u8; 16], TransportError> {
     if text.len() != 32 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(TransportError::Rejected(

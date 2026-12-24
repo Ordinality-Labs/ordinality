@@ -37,9 +37,16 @@ pub struct GitWcRules {
     /// Read a plain file whose bytes equal a symlink's target back as that
     /// symlink: always on Windows, elsewhere when `core.symlinks` is false.
     pub symlinks_as_files: bool,
+    /// Match `.gitignore` and Git exclude patterns ASCII case-insensitively
+    /// when `core.ignorecase` is true in the colocated Git configuration.
+    pub ignore_case: bool,
     /// Skip-worktree paths Git's sparse checkout marked, excluding the
     /// Bridge's own marks.
     pub sparse: Vec<Vec<u8>>,
+    /// Pre-resolved Git exclude files (lowest precedence first) supplied by
+    /// `pqvcs-cli-git` from cached `GitConfig`. `None` tells `pqvcs-cli-wc` to
+    /// fall back to [`ignore::git_excludes`].
+    pub excludes: Option<Vec<(ignore::ExcludeSource, std::path::PathBuf)>>,
 }
 
 #[allow(clippy::derivable_impls)]
@@ -47,7 +54,9 @@ impl Default for GitWcRules {
     fn default() -> Self {
         Self {
             symlinks_as_files: cfg!(windows),
+            ignore_case: false,
             sparse: Vec::new(),
+            excludes: None,
         }
     }
 }

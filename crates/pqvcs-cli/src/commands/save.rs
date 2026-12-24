@@ -2,38 +2,39 @@
 //! 11.3).
 
 use std::ffi::OsStr;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use clap::Args;
+use pqvcs_cli_wc::wc::overlay::{DetachedOverlay, ScanOverlayStore};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitSyncRecord, HeadState};
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, Tree, View};
-use pqvcs_kernel::record::{
-    op_type, sign_warrant, warrant_object_id, ActionRecord, ActionScope, ActionType,
-    AgentChangeWarrant, SignedRecord,
-};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+mod agent_proof;
+
 use super::editor;
 use super::integrate::load_change;
 use super::RunContext;
-use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_view, strip_repo_prefix};
 use crate::keys::LazySigner;
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
-use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::portable::is_hfs_repository_alias;
-use crate::wc::scan::SnapshotReport;
+use crate::wc::scan::{RevisionScan, SnapshotReport};
 use crate::wc::tree::{EmptyDirs, TreeCache};
+
+mod format;
+use format::{format_save_confirmation, save_editor_template};
 
 const CHANGE_PREFIX_CHARS: usize = 8;
 
@@ -52,6 +53,9 @@ pub struct SaveArgs {
     /// Skip pre-save hooks (allowed for human device signers only; refused in `ord agent` runs).
     #[arg(long)]
     pub no_verify: bool,
+    /// Save only changes under these paths (default: all working-copy changes).
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
 }
 
 /// Describes the working-copy change and starts a new one.
@@ -72,14 +76,28 @@ pub fn save_with_terminal_for_test(
     save_with_terminal(args, ctx, key_store, is_terminal)
 }
 
+struct PreEditorScan {
+    overlay: DetachedOverlay,
+    scan: RevisionScan,
+    view_id: Option<ObjectId>,
+    ops_len: usize,
+    wc_state_stamp: Option<(u64, u64)>,
+    wc_journal_stamp: Option<(u64, u64)>,
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    Some((meta.len(), crate::wc::state::mtime_ns(&meta)))
+}
+
 fn save_with_terminal(
     args: &SaveArgs,
     ctx: &RunContext,
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    let (message, repo) = if args.message.is_none() && is_terminal {
-        let (editor_spec, template, repo_root, config, colocated, signer_kind) = {
+    let (message, repo, signer_kind, pre_editor_scan) = if args.message.is_none() && is_terminal {
+        let (editor_spec, template, repo_root, config, colocated, signer_kind, pre_scan) = {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
             let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
                 crate::hooks::SignerKind::Agent
@@ -91,19 +109,21 @@ fn save_with_terminal(
             }
 
             let idx = super::open_index_read_only(&repo)?;
+            let view_id = idx.current_view().cloned();
+            let ops_len = idx.ops().len();
+            let wc_state_stamp = file_stamp(&crate::wc::state::path(&repo));
+            let wc_journal_stamp = file_stamp(&crate::wc::state::journal_path(&repo));
             let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
+            let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
             let scan = crate::wc::scan::scan_revision_with_store(&repo, &idx, &include, &overlay)?;
 
             let current = match &scan.changed {
                 Some((_, snap_rev)) => load_change(&overlay, snap_rev)?,
                 None => {
-                    let view_id = idx
-                        .current_view()
-                        .cloned()
-                        .ok_or(KernelError::InvalidParams(
-                            "save needs the init operation first",
-                        ))?;
+                    let view_id = view_id.clone().ok_or(KernelError::InvalidParams(
+                        "save needs the init operation first",
+                    ))?;
                     let view = load_view(&overlay, &view_id)?;
                     load_change(&overlay, &view.working_copy)?
                 }
@@ -113,17 +133,28 @@ fn save_with_terminal(
                 None => None,
             };
             let empty_tree = empty_tree_id(&repo)?;
-            let unchanged = match &parent_tree {
-                Some(tree) => current.tree == *tree,
-                None => current.tree == empty_tree,
-            };
-            if unchanged && !args.allow_empty {
+            let (base_tree, saved_tree) = select_save_tree(
+                &repo,
+                &overlay,
+                parent_tree.as_ref(),
+                &current.tree,
+                &save_paths,
+            )?;
+            if saved_tree == base_tree && !args.allow_empty {
                 return Err(CliError::NothingToSave);
             }
-            let diff = diff_trees(&overlay, parent_tree.as_ref(), &current.tree, &empty_tree)?;
+            let diff = diff_trees(&overlay, Some(&base_tree), &saved_tree, &empty_tree)?;
             let template = save_editor_template(&diff);
             let editor_spec = editor::resolve_editor_for_repo(&repo)?;
             let colocated = crate::git::colocate::is_colocated(&repo);
+            let pre_scan = PreEditorScan {
+                overlay: overlay.into_detached(),
+                scan,
+                view_id,
+                ops_len,
+                wc_state_stamp,
+                wc_journal_stamp,
+            };
             (
                 editor_spec,
                 template,
@@ -131,17 +162,39 @@ fn save_with_terminal(
                 repo.config().clone(),
                 colocated,
                 signer_kind,
+                pre_scan,
             )
         };
         // `repo` and its read lock are dropped before spawning the editor or any hook.
-        let prompted = editor::prompt_message_with(&editor_spec, &template)?;
-        if args.no_verify {
+        let (final_message, hooks_ran) = if args.no_verify {
             eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
-        } else if crate::hooks::has_pre_save_hooks(&repo_root, &config, colocated)? {
-            crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
-        }
+            (editor::prompt_message_with(&editor_spec, &template)?, false)
+        } else {
+            let prepared_template = crate::hooks::run_prepare_commit_msg(
+                &repo_root,
+                &config,
+                colocated,
+                signer_kind,
+                &template,
+                None,
+            )?;
+            let prompted = editor::prompt_message_with(&editor_spec, &prepared_template)?;
+            let hooks_ran = crate::hooks::has_pre_save_hooks(&repo_root, &config, colocated)?;
+            if hooks_ran {
+                crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+            }
+            let final_msg = crate::hooks::run_commit_msg(
+                &repo_root,
+                &config,
+                colocated,
+                signer_kind,
+                &prompted,
+            )?;
+            (final_msg, hooks_ran)
+        };
+        let pre_editor_scan = (!hooks_ran).then_some(pre_scan);
         let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-        (Some(prompted), repo)
+        (Some(final_message), repo, signer_kind, pre_editor_scan)
     } else {
         let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
         let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
@@ -149,6 +202,7 @@ fn save_with_terminal(
         } else {
             crate::hooks::SignerKind::Device
         };
+        let mut resolved_message = args.message.clone();
         if args.no_verify {
             if signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
@@ -156,57 +210,77 @@ fn save_with_terminal(
             eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
-            if crate::hooks::has_pre_save_hooks(repo.root(), repo.config(), colocated)? {
+            if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
                 let repo_root = repo.root().to_path_buf();
                 let config = repo.config().clone();
                 // Drop `repo` and its write lock before running any hook subprocess.
                 drop(repo);
                 crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+                let initial = resolved_message.as_deref().unwrap_or("");
+                let source = resolved_message.as_deref().map(|_| "message");
+                let prepared = crate::hooks::run_prepare_commit_msg(
+                    &repo_root,
+                    &config,
+                    colocated,
+                    signer_kind,
+                    initial,
+                    source,
+                )?;
+                let final_msg = crate::hooks::run_commit_msg(
+                    &repo_root,
+                    &config,
+                    colocated,
+                    signer_kind,
+                    &prepared,
+                )?;
+                if !final_msg.is_empty() || resolved_message.is_some() {
+                    resolved_message = Some(final_msg);
+                }
                 repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
             }
         }
-        (args.message.clone(), repo)
+        (resolved_message, repo, signer_kind, None)
     };
 
     let mut idx = super::open_index_write(&repo)?;
     let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
+    let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
     let batch = repo.store().batch();
-    let scan = crate::wc::scan::scan_revision_with_store_and_context(
-        &repo,
-        &idx,
-        &include,
-        &batch,
-        Some(&mut bridge),
-    )?;
-    let proof_path = if signer.is_agent() {
-        let resolved = signer.resolve()?;
-        let intent = message.as_deref().unwrap_or("").as_bytes();
-        let snapshot = proof::capture_scan_with_store(
+    let scan = if let Some(pre) = pre_editor_scan {
+        let can_reuse = pre.scan.report.warnings.is_empty()
+            && pre.scan.report.too_large.is_empty()
+            && idx.current_view() == pre.view_id.as_ref()
+            && idx.ops().len() == pre.ops_len
+            && file_stamp(&crate::wc::state::path(&repo)) == pre.wc_state_stamp
+            && file_stamp(&crate::wc::state::journal_path(&repo)) == pre.wc_journal_stamp
+            && crate::wc::scan::verify_wc_matches_state_with_context(
+                &repo,
+                &pre.scan.state,
+                Some(&mut bridge),
+            )?;
+        if can_reuse {
+            pre.overlay.persist_into(&batch)?;
+            pre.scan
+        } else {
+            drop(pre);
+            crate::wc::scan::scan_revision_with_store_and_context(
+                &repo,
+                &idx,
+                &include,
+                &batch,
+                Some(&mut bridge),
+            )?
+        }
+    } else {
+        crate::wc::scan::scan_revision_with_store_and_context(
             &repo,
             &idx,
-            &scan,
-            CaptureInput {
-                authority: AuthorityScope {
-                    authority_domain: repo.config().repository,
-                    authority_journal_id: repo.config().repository,
-                    target_log_id: repo.config().repository,
-                },
-                signer: resolved,
-                intent,
-            },
+            &include,
             &batch,
-        )
-        .map_err(|error| match error {
-            proof::ProofSnapshotError::Cli(error) => error,
-            error => CliError::Proof(error.to_string()),
-        })?;
-        Some(create_agent_proof(
-            &repo, &batch, resolved, key_store, &snapshot,
-        )?)
-    } else {
-        None
+            Some(&mut bridge),
+        )?
     };
     print_snapshot_warnings(&scan.report);
 
@@ -234,28 +308,64 @@ fn save_with_terminal(
         None => None,
     };
     let empty_tree = empty_tree_id(&repo)?;
-    let unchanged = match &parent_tree {
-        Some(tree) => current.tree == *tree,
-        None => current.tree == empty_tree,
-    };
-    if unchanged && !args.allow_empty {
+    let (base_tree, saved_tree) = select_save_tree(
+        &repo,
+        &batch,
+        parent_tree.as_ref(),
+        &current.tree,
+        &save_paths,
+    )?;
+    if saved_tree == base_tree && !args.allow_empty {
         drop(batch);
         return Err(CliError::NothingToSave);
     }
 
-    let diff = diff_trees(&batch, parent_tree.as_ref(), &current.tree, &empty_tree)?;
+    let diff = diff_trees(&batch, Some(&base_tree), &saved_tree, &empty_tree)?;
     let description = message.as_deref().unwrap_or("").as_bytes().to_vec();
     let now = SystemClock.now();
-    let (described, next, next_view) = stage_save_objects_in_batch(
+    let (described, next, next_view) = stage_save_objects_with_trees_in_batch(
         &repo,
         &idx,
         &batch,
         &view,
         &working_copy_rev,
         &current,
+        &saved_tree,
+        &current.tree,
         &description,
         now,
     )?;
+    let mut scan = scan;
+    let (proof_path, preserve_loose) = if signer.is_agent() {
+        let resolved = signer.resolve()?;
+        let intent = message.as_deref().unwrap_or("").as_bytes();
+        let capture_input = CaptureInput {
+            authority: AuthorityScope {
+                authority_domain: repo.config().repository,
+                authority_journal_id: repo.config().repository,
+                target_log_id: repo.config().repository,
+            },
+            signer: resolved,
+            intent,
+        };
+        let snapshot = if save_paths.is_empty() && scan.changed.is_some() {
+            proof::capture_scan_with_store(&repo, &idx, &scan, capture_input, &batch)
+        } else {
+            let saved_changed = scan.changed.replace((next_view.clone(), described.clone()));
+            let res = proof::capture_scan_with_store(&repo, &idx, &scan, capture_input, &batch);
+            scan.changed = saved_changed;
+            res
+        }
+        .map_err(|error| match error {
+            proof::ProofSnapshotError::Cli(error) => error,
+            error => CliError::Proof(error.to_string()),
+        })?;
+        let (path, warrant_id) =
+            agent_proof::create_agent_proof(&repo, &batch, resolved, key_store, &snapshot)?;
+        (Some(path), Some(warrant_id))
+    } else {
+        (None, None)
+    };
     batch.finish()?;
 
     let save_created = [described, next];
@@ -286,35 +396,56 @@ fn save_with_terminal(
         .chars()
         .take(CHANGE_PREFIX_CHARS)
         .collect();
-    let mut text = format!(
-        "saved {short_id} ({} added, {} modified, {} deleted)",
+    let text = format_save_confirmation(
+        &short_id,
         diff.added.len(),
         diff.modified.len(),
         diff.deleted.len(),
+        &description,
+        proof_path.as_deref(),
+        ctx.presentation().style(),
     );
-    if !description.is_empty() {
-        text.push_str(": ");
-        text.push_str(&escape(&description));
-    }
-    if let Some(path) = proof_path {
-        text.push_str("\nproof ");
-        text.push_str(&path.display().to_string());
-    }
-    text.push('\n');
     let persist_wc_state = || -> Result<(), CliError> {
         if scan.changed.is_some() || scan.save_state() {
-            scan.state.save(&repo)?;
+            scan.persist_state(&repo)?;
         }
         bridge.set_wc_state(scan.state);
         Ok(())
     };
+    let post_save_root = repo.root().to_path_buf();
+    let post_save_config = repo.config().clone();
     persist_wc_state()
-        .and_then(|()| write_stdout(&text))
+        .and_then(|()| crate::term::print_human(&text, ctx.presentation()))
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
-        })
+        })?;
+    if let Err(err) = super::auto_pack::maybe_auto_pack(&repo, preserve_loose.as_ref()) {
+        eprintln!("ord: warning: automatic packfile compaction skipped: {err}");
+    }
+    // Release the repository write lock before running `post-save` hooks so
+    // hooks can invoke read-only `ord` commands without lock contention.
+    drop(bridge);
+    drop(signer);
+    drop(idx);
+    drop(repo);
+    if !args.no_verify {
+        match crate::hooks::has_post_save_hooks(&post_save_root, &post_save_config) {
+            Ok(true) => {
+                if let Err(err) =
+                    crate::hooks::run_post_save(&post_save_root, &post_save_config, signer_kind)
+                {
+                    eprintln!("ord: warning: {err}");
+                }
+            }
+            Ok(false) => {}
+            Err(err) => {
+                eprintln!("ord: warning: {err}");
+            }
+        }
+    }
+    Ok(())
 }
 
 struct TreeDiffSummary {
@@ -356,163 +487,6 @@ fn diff_trees(
     })
 }
 
-fn save_editor_template(diff: &TreeDiffSummary) -> String {
-    let mut out = String::from(
-        "\n# Please enter the description for your change. Lines starting\n\
-         # with '#' will be ignored, and an empty message aborts the save.\n#\n\
-         # Changes to be saved:\n",
-    );
-    if diff.added.is_empty() && diff.modified.is_empty() && diff.deleted.is_empty() {
-        out.push_str("#   (no file changes)\n");
-    } else {
-        for path in &diff.added {
-            out.push_str(&format!("#   A {}\n", escape(path)));
-        }
-        for path in &diff.modified {
-            out.push_str(&format!("#   M {}\n", escape(path)));
-        }
-        for path in &diff.deleted {
-            out.push_str(&format!("#   D {}\n", escape(path)));
-        }
-    }
-    out
-}
-
-/// Creates the exact device warrant and delegated action attachment for one
-/// agent save, then stages the signed warrant in `store`.
-fn create_agent_proof(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    signer: &crate::keys::Signer,
-    key_store: &KeyStore,
-    snapshot: &proof::ProofSnapshot,
-) -> Result<PathBuf, CliError> {
-    let crate::keys::Signer::Agent {
-        key: agent_key,
-        delegation,
-        delegation_id,
-        run,
-    } = signer
-    else {
-        return Err(KernelError::InvalidParams("agent proof requires an agent signer").into());
-    };
-    let mut notice = io::stderr();
-    let device = crate::keys::device_signer(repo, key_store, &mut notice)?;
-    let crate::keys::Signer::Device(device_key) = device else {
-        return Err(KernelError::InvalidParams("device_signer returned an agent").into());
-    };
-    let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
-    let now = SystemClock.now();
-    if now >= delegation_record.expiry {
-        return Err(CliError::AgentWindow);
-    }
-    super::agent::enforce_agent_scope(repo, signer, &snapshot.proposal.paths, now)?;
-    let nonce = ChangeId::random()?.0.to_vec();
-    let warrant_id = HashAlgorithm::Sha384.digest(&nonce);
-    let id = |digest: &[u8]| ObjectId::from_digest(HashAlgorithm::Sha384, digest);
-    let policy_bytes = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
-    let policy_digest = pqvcs_wire::change_proof::canonical_policy_digest(policy_bytes);
-    let target = if snapshot.repository.git.branch.is_empty() {
-        b"local".to_vec()
-    } else {
-        snapshot.repository.git.branch.clone()
-    };
-    let proposal_id = id(&snapshot.proposal.proposal_digest)?;
-    let warrant_record = AgentChangeWarrant {
-        warrant_id: warrant_id.clone(),
-        nonce,
-        repository: repo.config().repository.to_vec(),
-        branch_or_target: target,
-        run: run.to_vec(),
-        delegation: delegation_id.clone(),
-        agent_key: agent_key.key_id(),
-        delegator_key: device_key.key_id(),
-        action: ActionType::Land,
-        paths: snapshot.proposal.paths.clone(),
-        previous_revision: id(&snapshot.repository.previous_revision)?,
-        previous_tree: id(&snapshot.repository.previous_tree)?,
-        proposal: proposal_id.clone(),
-        policy_digest: id(&policy_digest)?,
-        policy_epoch: 0,
-        not_before: now,
-        expiry: delegation_record.expiry.min(now.saturating_add(300_000)),
-        maximum_one_use_window: 300_000,
-        use_key: pqvcs_kernel::record::compute_use_key(
-            HashAlgorithm::Sha384,
-            &repo.config().repository,
-            &warrant_id,
-            &proposal_id,
-        )?,
-    };
-    let signed_warrant = sign_warrant(&warrant_record, &device_key, repo.config().profile)?;
-    let warrant_object = warrant_object_id(&signed_warrant, HashAlgorithm::Sha384);
-    let action = ActionRecord {
-        action_type: ActionType::Land,
-        actor: agent_key.key_id(),
-        device: delegation_record.workload,
-        delegation: Some(delegation_id.clone()),
-        agent_run: Some(run.to_vec()),
-        scope: ActionScope {
-            repository: repo.config().repository.to_vec(),
-            paths: snapshot.proposal.paths.clone(),
-        },
-        base: None,
-        inputs: snapshot
-            .proposal
-            .input_object_ids
-            .iter()
-            .map(|digest| id(digest))
-            .collect::<Result<Vec<_>, _>>()?,
-        outputs: snapshot
-            .proposal
-            .output_object_ids
-            .iter()
-            .map(|digest| id(digest))
-            .collect::<Result<Vec<_>, _>>()?,
-        intent: Some(warrant_object.clone()),
-        client_time: now,
-    };
-    let signed_action = SignedRecord::sign(&action, agent_key, repo.config().profile)?;
-    let policy_id: [u8; 48] = repo
-        .config()
-        .hash
-        .digest(&repo.config().repository)
-        .try_into()
-        .map_err(|_| KernelError::InvalidParams("proof policy ID must be SHA-384"))?;
-    let policy = proof::capture_policy(proof::PolicyEvidenceInput {
-        policy_id,
-        epoch: 0,
-        version: 1,
-        bytes: policy_bytes,
-        evidence_object_id: None,
-        rule_decisions: &[],
-    })
-    .map_err(|error| CliError::Proof(error.to_string()))?;
-    let warrant = proof::capture_warrant(&signed_warrant)
-        .map_err(|error| CliError::Proof(error.to_string()))?;
-    proof::validate_warrant_binding(&warrant, &snapshot.repository, &snapshot.proposal, &policy)
-        .map_err(|error| CliError::Proof(error.to_string()))?;
-    let _authorization = proof::capture_authorization(
-        &snapshot.proposal,
-        proof::AuthorizationEvidenceInput {
-            action: &signed_action,
-            signer,
-            profile: repo.config().profile,
-            decision: proof::AuthorizationDecision::Allow,
-            reasons: &[proof::AuthorizationReason {
-                code: b"ACW_EXACT_MATCH".to_vec(),
-                path: None,
-                rule: b"local-agent-policy/v1".to_vec(),
-            }],
-        },
-    )
-    .map_err(|error| CliError::Proof(error.to_string()))?;
-    // Stage the validated device-signed ACW in the caller's store/batch before
-    // the save commits its reference in the agent authorization evidence.
-    store.put(&signed_warrant.payload)?;
-    Ok(repo.store().object_path(&warrant_object))
-}
-
 /// Result of recording a save commit shared by `ord save` and `ord proof create`.
 #[derive(Debug)]
 pub struct RecordedSave {
@@ -533,19 +507,84 @@ pub(super) fn stage_save_objects_in_batch(
     description: &[u8],
     now: u64,
 ) -> Result<(ObjectId, ObjectId, View), CliError> {
+    stage_save_objects_with_trees_in_batch(
+        repo,
+        idx,
+        store,
+        view,
+        base_revision,
+        current,
+        &current.tree,
+        &current.tree,
+        description,
+        now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_save_objects_with_trees_in_batch(
+    repo: &Repo,
+    idx: &OpIndex,
+    store: &dyn ObjectStore,
+    view: &View,
+    base_revision: &ObjectId,
+    current: &Change,
+    saved_tree: &ObjectId,
+    next_tree: &ObjectId,
+    description: &[u8],
+    now: u64,
+) -> Result<(ObjectId, ObjectId, View), CliError> {
     let attached = attached_sync_point_branch(repo, idx)?;
     let described_change = Change {
         id: current.id,
         parents: current.parents.clone(),
         predecessors: vec![base_revision.clone()],
-        tree: current.tree.clone(),
+        tree: saved_tree.clone(),
         description: description.to_vec(),
         time: now,
     };
     let described = store.put(&described_change.encode()?)?;
-    let (next, next_view) =
-        stage_saved_revision(store, view, &described, &described_change, &attached, now)?;
+    let (next, next_view) = stage_saved_revision_with_next_tree(
+        store,
+        view,
+        &described,
+        &described_change,
+        next_tree,
+        &attached,
+        now,
+    )?;
     Ok((described, next, next_view))
+}
+
+fn select_save_tree(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    parent_tree: Option<&ObjectId>,
+    current_tree: &ObjectId,
+    paths: &[Vec<u8>],
+) -> Result<(ObjectId, ObjectId), CliError> {
+    let base_tree = match parent_tree {
+        Some(tree) => tree.clone(),
+        None => super::integrate::empty_tree_id(store)?,
+    };
+    if paths.is_empty() {
+        return Ok((base_tree, current_tree.clone()));
+    }
+    let mut cache = TreeCache::new(store);
+    let folding = repo.config().name_folding();
+    let mut resolved = Vec::with_capacity(paths.len());
+    for path in paths {
+        resolved.push(super::restore::resolve_restore_path(
+            &mut cache,
+            &base_tree,
+            current_tree,
+            path,
+            folding,
+        )?);
+    }
+    let saved_tree =
+        super::restore::apply_restore_paths(&mut cache, &base_tree, current_tree, &resolved)?;
+    Ok((base_tree, saved_tree))
 }
 
 /// Records the described save change, advances the resolved attached branch
@@ -620,11 +659,31 @@ fn stage_saved_revision(
     attached: &SyncPointBranch,
     now: u64,
 ) -> Result<(ObjectId, View), CliError> {
+    stage_saved_revision_with_next_tree(
+        store,
+        view,
+        saved_revision,
+        saved_change,
+        &saved_change.tree,
+        attached,
+        now,
+    )
+}
+
+fn stage_saved_revision_with_next_tree(
+    store: &dyn ObjectStore,
+    view: &View,
+    saved_revision: &ObjectId,
+    saved_change: &Change,
+    next_tree: &ObjectId,
+    attached: &SyncPointBranch,
+    now: u64,
+) -> Result<(ObjectId, View), CliError> {
     let next_change = Change {
         id: ChangeId::random()?,
         parents: vec![saved_revision.clone()],
         predecessors: Vec::new(),
-        tree: saved_change.tree.clone(),
+        tree: next_tree.clone(),
         description: Vec::new(),
         time: now,
     };
@@ -742,15 +801,9 @@ pub(crate) fn print_snapshot_warnings(report: &SnapshotReport) {
     }
 }
 
-/// Writes command output to standard output as one operation.
+/// Writes command output to standard output as one pipe-safe operation.
 pub(crate) fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
+    crate::term::print_direct(text)
 }
 
 /// Converts user paths to repository-relative, `/`-separated byte paths.
