@@ -8,15 +8,15 @@ use pqvcs_cli_core::ops::test_support::Fixture;
 use std::cell::Cell;
 use std::rc::Rc;
 
-fn current_flat(f: &Fixture) -> BTreeMap<Vec<u8>, Entry> {
+pub(super) fn current_flat(f: &Fixture) -> BTreeMap<Vec<u8>, Entry> {
     load_flat(f.repo.store(), &current_tree(f)).unwrap().1
 }
 
-fn tree_of(f: &Fixture, map: &BTreeMap<Vec<u8>, Entry>) -> ObjectId {
+pub(super) fn tree_of(f: &Fixture, map: &BTreeMap<Vec<u8>, Entry>) -> ObjectId {
     build_tree(f.repo.store(), map).unwrap()
 }
 
-fn with(
+pub(super) fn with(
     mut map: BTreeMap<Vec<u8>, Entry>,
     path: &str,
     e: Option<Entry>,
@@ -426,9 +426,20 @@ fn canonical_wc_state(f: &Fixture) -> Vec<u8> {
     s.written_ms = 0;
     for r in s.records.values_mut() {
         r.mtime_ns = 0;
-        if let Some(fp) = &mut r.fingerprint {
-            fp.ino = 0;
-            fp.ctime_ns = 0;
+        match &mut r.fingerprint {
+            Some(WcFingerprint::Unix { ino, ctime_ns, .. }) => {
+                *ino = 0;
+                *ctime_ns = 0;
+            }
+            Some(WcFingerprint::Windows {
+                file_index,
+                creation_time_ns,
+                ..
+            }) => {
+                *file_index = 0;
+                *creation_time_ns = 0;
+            }
+            None => {}
         }
     }
     s.encode().unwrap()
@@ -1020,14 +1031,15 @@ fn resumed_checkout_flushes_parent_of_directory_recreated_after_plan() {
     let sub = dir.join("sub");
     fs::create_dir(&sub).unwrap();
 
-    let map = with(current_flat(&f), "first.txt", Some(file(&f, b"new")));
+    let map = with(current_flat(&f), "first.txt", None);
     let map = with(map, "dir/sub/new.txt", Some(file(&f, b"child")));
     let to = tree_of(&f, &map);
     let from = record_restore(&mut f, &to);
 
-    // After the first write finishes (so `planned_dirty_dirs` already ran),
-    // remove the empty `dir/sub` so `make_parents` must recreate it, then
-    // stop after `dir/sub/new.txt` is written and before Step 5 flushes.
+    // After the first mutation finishes (so `planned_dirty_dirs` already ran
+    // and before the cross-depth write wave stages `dir/sub/new.txt`), remove
+    // the empty `dir/sub` so `make_parents` must recreate it, then stop after
+    // `dir/sub/new.txt` is written and before Step 5 flushes.
     let sub_for_hook = sub.clone();
     fault::set(move |p| match p {
         Point::PathDone(1) => {
@@ -3204,3 +3216,5 @@ fn settled_prepass_skips_step3_read_and_falls_back_on_racy_or_modified_or_missin
         "record without fingerprint must read in Step 3 (and reuse in Step 4): {c6:?}"
     );
 }
+
+mod windows_fast_path_tests;
