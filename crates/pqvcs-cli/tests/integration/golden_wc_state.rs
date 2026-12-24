@@ -134,10 +134,7 @@ fn build_wc_state(case: &Case) -> WcState {
         );
     }
 
-    WcState {
-        written_ms: case.u64("written_ms"),
-        records,
-    }
+    WcState::from_parts(case.u64("written_ms"), records.into())
 }
 
 #[test]

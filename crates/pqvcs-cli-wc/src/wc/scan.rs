@@ -25,6 +25,7 @@ use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
 use crate::wc::state::{
     fingerprint_of_metadata, mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState,
+    WcStateDelta,
 };
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
 use pqvcs_cli_core::error::CliError;
@@ -144,8 +145,9 @@ pub fn record_scan_returning_state(
 ) -> Result<(SnapshotReport, WcState), CliError> {
     let RevisionScan {
         changed,
-        state,
+        mut state,
         save_state,
+        state_delta,
         mut report,
     } = scan;
     let did_change = changed.is_some();
@@ -161,7 +163,7 @@ pub fn record_scan_returning_state(
         )?);
     }
     if did_change || save_state {
-        state.save(repo)?;
+        state.save_with_delta(repo, state_delta.as_ref())?;
     }
     Ok((report, state))
 }
@@ -271,7 +273,7 @@ pub fn scan_revision_with_store_and_rules(
         None => WcState::load_optional(repo)?,
     };
     let state_existed = old_state_on_disk.is_some();
-    let old_state = old_state_on_disk.unwrap_or_default();
+    let mut old_state = old_state_on_disk.unwrap_or_default();
 
     let folding = repo.config().name_folding();
     let resolved_include: Vec<Vec<u8>> = if folding.any() {
@@ -313,13 +315,16 @@ pub fn scan_revision_with_store_and_rules(
         include: &resolved_include,
         old: &old,
         old_state: &old_state,
+        started,
         rules: IgnoreRules::new(),
         symlinks_as_files: git_rules.symlinks_as_files,
         folding,
         skip_paths,
         skip_folded,
         new: BTreeMap::new(),
-        new_state: WcState::new(started),
+        visited_records: vec![false; old_state.records.len()],
+        upserts: BTreeMap::new(),
+        gains_freshness: false,
         seen: HashSet::new(),
         kept,
         report: SnapshotReport::default(),
@@ -336,7 +341,9 @@ pub fn scan_revision_with_store_and_rules(
     // Step 5.
     let Scan {
         new,
-        new_state,
+        visited_records,
+        upserts,
+        gains_freshness,
         mut report,
         ..
     } = scan;
@@ -375,18 +382,46 @@ pub fn scan_revision_with_store_and_rules(
             }
         }
     }
-    let records_changed = old_state.records != new_state.records;
-    let gains_freshness = !records_changed
-        && new_state.records.values().any(|rec| {
-            !old_state.is_fresh(rec, rec.size, rec.mtime_ns)
-                && new_state.is_fresh(rec, rec.size, rec.mtime_ns)
-        });
+    let deletes: Vec<Vec<u8>> = old_state
+        .records
+        .as_slice()
+        .iter()
+        .zip(visited_records.iter())
+        .filter(|(_, &visited)| !visited)
+        .map(|((path, _), _)| path.clone())
+        .collect();
+    let records_changed = !upserts.is_empty() || !deletes.is_empty();
+    let gains_freshness = !records_changed && gains_freshness;
     let save_state = changed.is_some() || !state_existed || records_changed || gains_freshness;
-    let state = if save_state { new_state } else { old_state };
+    let state_delta = if save_state {
+        let upserts_vec: Vec<(Vec<u8>, WcRecord)> = upserts.into_iter().collect();
+        old_state.written_ms = started;
+        if records_changed {
+            old_state.records.apply_delta(&upserts_vec, &deletes);
+        }
+        if state_existed {
+            Some(if records_changed {
+                WcStateDelta::Records {
+                    written_ms: started,
+                    upserts: upserts_vec,
+                    deletes,
+                }
+            } else {
+                WcStateDelta::TimestampOnly {
+                    written_ms: started,
+                }
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     Ok(RevisionScan {
         changed,
-        state,
+        state: old_state,
         save_state,
+        state_delta,
         report,
     })
 }
@@ -413,6 +448,7 @@ struct Scan<'a> {
     /// The Working_Copy_Change's Tree, by path.
     old: &'a BTreeMap<Vec<u8>, Entry>,
     old_state: &'a WcState,
+    started: u64,
     rules: IgnoreRules,
     /// Whether plain files written for symlinks read back as symlinks.
     symlinks_as_files: bool,
@@ -426,7 +462,12 @@ struct Scan<'a> {
     skip_folded: BTreeSet<Vec<u8>>,
     /// The new Tree, by path.
     new: BTreeMap<Vec<u8>, Entry>,
-    new_state: WcState,
+    /// Tracks which `old_state.records` indices remain live in the new state.
+    visited_records: Vec<bool>,
+    /// Added or modified `WcRecord`s relative to `old_state.records`.
+    upserts: BTreeMap<Vec<u8>, WcRecord>,
+    /// Whether any unchanged record newly satisfies `is_fresh` at `started`.
+    gains_freshness: bool,
     /// Every path found on disk.
     seen: HashSet<Vec<u8>>,
     /// Paths whose previous entries and records are kept as they were.
@@ -448,6 +489,46 @@ impl Scan<'_> {
         });
     }
 
+    /// Records a `WcRecord` for `path` in the delta tracker without rebuilding
+    /// a full `WcState` map.
+    fn record_state_only(&mut self, path: &[u8], new_rec: WcRecord) {
+        if let Some(idx) = self.old_state.records.index_of(path) {
+            if let Some(slot) = self.visited_records.get_mut(idx) {
+                *slot = true;
+            }
+            if let Some((_, old_rec)) = self.old_state.records.as_slice().get(idx) {
+                if *old_rec == new_rec {
+                    self.upserts.remove(path);
+                    if !self.gains_freshness
+                        && !self
+                            .old_state
+                            .is_fresh(old_rec, old_rec.size, old_rec.mtime_ns)
+                        && WcState::is_fresh_at(
+                            self.started,
+                            old_rec,
+                            old_rec.size,
+                            old_rec.mtime_ns,
+                        )
+                    {
+                        self.gains_freshness = true;
+                    }
+                    return;
+                }
+            }
+        }
+        self.upserts.insert(path.to_vec(), new_rec);
+    }
+
+    /// Removes `path` from the tracked state delta.
+    fn remove_state_record(&mut self, path: &[u8]) {
+        self.upserts.remove(path);
+        if let Some(idx) = self.old_state.records.index_of(path) {
+            if let Some(slot) = self.visited_records.get_mut(idx) {
+                *slot = false;
+            }
+        }
+    }
+
     /// Whether the Working_Copy_Change's Tree has a non-directory entry at
     /// `path` or below, or WC_State has a Checkout record there (a Pending_Path
     /// that Checkout wanted removed has no entry, but must still be looked at).
@@ -456,12 +537,10 @@ impl Scan<'_> {
             self.old
                 .get(k)
                 .is_some_and(|entry| entry.kind != EntryKind::Directory)
-        }) || keys_under(&self.old_state.records, path).iter().any(|k| {
-            self.old_state
-                .records
-                .get(k)
-                .is_some_and(|r| !matches!(r.state, PathState::Normal(_)))
-        })
+        }) || self
+            .old_state
+            .records
+            .any_under(path, |r| !matches!(r.state, PathState::Normal(_)))
     }
 
     /// Puts `entry` at `path`, removing new entries and records at, below and
@@ -477,7 +556,7 @@ impl Scan<'_> {
             self.new.remove(k);
             // A record for displaced disk content would tell Checkout it is
             // stored in the Tree, so it would replace it without a rescue.
-            self.new_state.records.remove(k);
+            self.remove_state_record(k);
         }
         self.new.insert(path, entry);
         !gone.is_empty()
@@ -903,8 +982,8 @@ impl Scan<'_> {
         mtime_ns: u64,
         fingerprint: Option<WcFingerprint>,
     ) {
-        self.new_state.records.insert(
-            path.clone(),
+        self.record_state_only(
+            &path,
             WcRecord {
                 state,
                 size,
@@ -999,8 +1078,8 @@ impl Scan<'_> {
                     disk: disk.clone(),
                     reason: reason.clone(),
                 };
-                self.new_state.records.insert(
-                    path.clone(),
+                self.record_state_only(
+                    &path,
                     WcRecord {
                         state: carried,
                         size,
@@ -1073,7 +1152,7 @@ impl Scan<'_> {
                     self.put_entry(k, e.clone());
                 }
             }
-            for k in keys_under(&old_state.records, &prefix) {
+            for k in old_state.records.keys_under(&prefix) {
                 if let Some(r) = old_state.records.get(&k) {
                     // Not looked at now, so never trusted without reading.
                     let rec = WcRecord {
@@ -1081,7 +1160,7 @@ impl Scan<'_> {
                         fingerprint: None,
                         ..r.clone()
                     };
-                    self.new_state.records.insert(k, rec);
+                    self.record_state_only(&k, rec);
                 }
             }
         }
@@ -1112,8 +1191,8 @@ impl Scan<'_> {
                     self.warn(Warning::UnmaterializedKept { path: path.clone() });
                 }
                 if let PathState::Unmaterialized { reason: why, .. } = &rec.state {
-                    self.new_state.records.insert(
-                        path.clone(),
+                    self.record_state_only(
+                        path,
                         WcRecord {
                             state: PathState::Unmaterialized {
                                 entry: e.clone(),
@@ -1133,8 +1212,8 @@ impl Scan<'_> {
             if !kept && (displaced || self.seen.contains(path)) {
                 self.warn(Warning::UnmaterializedKept { path: path.clone() });
             }
-            self.new_state.records.insert(
-                path.clone(),
+            self.record_state_only(
+                path,
                 WcRecord {
                     state: PathState::Unmaterialized {
                         entry: e.clone(),
@@ -1146,8 +1225,8 @@ impl Scan<'_> {
                 },
             );
         }
-        for (path, rec) in &old_state.records {
-            if self.new_state.records.contains_key(path) {
+        for (idx, (path, rec)) in old_state.records.as_slice().iter().enumerate() {
+            if self.visited_records.get(idx).copied().unwrap_or(false) {
                 continue;
             }
             let keep = match &rec.state {
@@ -1187,7 +1266,7 @@ impl Scan<'_> {
                     fingerprint: None,
                     ..rec.clone()
                 };
-                self.new_state.records.insert(path.clone(), rec);
+                self.record_state_only(path, rec);
             }
         }
     }

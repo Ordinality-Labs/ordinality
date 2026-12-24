@@ -151,7 +151,7 @@ fn case_transition_scenario(f: &mut Fixture) -> Vec<CheckoutReport> {
     vec![first, second, third]
 }
 
-fn fixed_wc_records(f: &Fixture) -> BTreeMap<Vec<u8>, WcRecord> {
+fn fixed_wc_records(f: &Fixture) -> WcRecords {
     let normal = WcRecord {
         state: PathState::Normal(file(f, b"normal")),
         size: 6,
@@ -209,18 +209,13 @@ fn fixed_wc_records(f: &Fixture) -> BTreeMap<Vec<u8>, WcRecord> {
         .collect()
 }
 
-fn serialized_records(records: &BTreeMap<Vec<u8>, WcRecord>) -> Vec<u8> {
-    WcState {
-        written_ms: 42,
-        records: records.clone(),
-    }
-    .encode()
-    .unwrap()
+fn serialized_records(records: &WcRecords) -> Vec<u8> {
+    WcState::from_parts(42, records.clone()).encode().unwrap()
 }
 
-fn scaling_records(record: &WcRecord, n: usize) -> BTreeMap<Vec<u8>, WcRecord> {
+fn scaling_records(record: &WcRecord, n: usize) -> WcRecords {
     let subtree = n / 10;
-    let mut out = BTreeMap::new();
+    let mut out = WcRecords::with_capacity(n);
     for i in 0..subtree {
         out.insert(format!("large/leaf{i:06}").into_bytes(), record.clone());
     }
@@ -230,7 +225,7 @@ fn scaling_records(record: &WcRecord, n: usize) -> BTreeMap<Vec<u8>, WcRecord> {
     out
 }
 
-fn measure_drop(records: &mut BTreeMap<Vec<u8>, WcRecord>, path: &[u8]) -> ((u64, u64), Duration) {
+fn measure_drop(records: &mut WcRecords, path: &[u8]) -> ((u64, u64), Duration) {
     drop_probe::reset();
     let start = std::time::Instant::now();
     drop_records(records, path);
@@ -408,7 +403,7 @@ fn run_checkout_once(
 }
 
 fn measure_replacement(
-    records: &mut BTreeMap<Vec<u8>, WcRecord>,
+    records: &mut WcRecords,
     path: &[u8],
     record: &WcRecord,
 ) -> ((u64, u64), Duration) {

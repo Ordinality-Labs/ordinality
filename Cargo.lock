@@ -791,6 +791,7 @@ dependencies = [
 name = "pqvcs-cli-core"
 version = "0.1.0"
 dependencies = [
+ "crc32c",
  "fs-mac-unicode",
  "getrandom 0.4.3",
  "hex",

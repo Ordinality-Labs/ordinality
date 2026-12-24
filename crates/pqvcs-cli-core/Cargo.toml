@@ -22,6 +22,7 @@ pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 # Device_Key files (M2 Requirement 1.1), with features passed on as above.
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-wire.workspace = true
+crc32c.workspace = true
 fs-mac-unicode = "=0.2.1"
 getrandom.workspace = true
 hex.workspace = true

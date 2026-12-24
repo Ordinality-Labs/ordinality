@@ -385,6 +385,19 @@ impl<'a> Decoder<'a> {
         self.list_items(count, min_item_len, f)
     }
 
+    /// Reads a list's item count and validates that `count * min_item_len.max(1)`
+    /// fits in the remaining input, without allocating a `Vec`.
+    pub fn list_len(&mut self, min_item_len: usize) -> Result<usize, DecodeError> {
+        let count = usize::try_from(self.prefix()?).map_err(|_| DecodeError::CountExceedsInput)?;
+        let needed = count
+            .checked_mul(min_item_len.max(1))
+            .ok_or(DecodeError::CountExceedsInput)?;
+        if needed > self.rest.len() {
+            return Err(DecodeError::CountExceedsInput);
+        }
+        Ok(count)
+    }
+
     /// Reads `count` already-decoded list items after the input-fit check.
     fn list_items<T>(
         &mut self,

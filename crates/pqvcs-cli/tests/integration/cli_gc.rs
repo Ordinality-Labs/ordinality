@@ -247,7 +247,7 @@ fn gc_cleans_stale_temps_unreachable_objects_and_aged_discarded_sidecars() {
     assert_ok(&sor.run(["save", "-m", "keep"]), "save");
 
     let now_ms = SystemClock.now();
-    let (orphan_path, obj_temp, wc_temp, old_sidecar, recent_sidecar) = {
+    let (orphan_path, obj_temp, wc_temp, wc_journal_temp, old_sidecar, recent_sidecar) = {
         let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
         let orphan_blob = Blob {
             content: b"unreachable object".to_vec(),
@@ -265,19 +265,33 @@ fn gc_cleans_stale_temps_unreachable_objects_and_aged_discarded_sidecars() {
         let wc_temp = repo.dir().join("wc-state.tmp-424242-deadbeef");
         fs::write(&wc_temp, b"orphaned wc-state temp").unwrap();
 
+        let wc_journal_temp = repo.dir().join("wc-state.journal.tmp-424242-deadbeef");
+        fs::write(&wc_journal_temp, b"orphaned wc-state journal temp").unwrap();
+
         let old_sidecar = repo.dir().join("oplog.discarded-1000-64");
         fs::write(&old_sidecar, b"old torn tail").unwrap();
 
         let recent_sidecar = repo.dir().join(format!("oplog.discarded-{now_ms}-128"));
         fs::write(&recent_sidecar, b"recent torn tail").unwrap();
 
-        (orphan_path, obj_temp, wc_temp, old_sidecar, recent_sidecar)
+        (
+            orphan_path,
+            obj_temp,
+            wc_temp,
+            wc_journal_temp,
+            old_sidecar,
+            recent_sidecar,
+        )
     };
 
     assert_ok(&sor.run(["gc", "--keep-discarded-days", "7"]), "gc 7d");
     assert!(!orphan_path.exists(), "unreachable loose object removed");
     assert!(!obj_temp.exists(), "object temp file removed");
     assert!(!wc_temp.exists(), "wc-state temp file removed");
+    assert!(
+        !wc_journal_temp.exists(),
+        "wc-state journal temp file removed"
+    );
     assert!(!old_sidecar.exists(), "aged discarded sidecar removed");
     assert!(recent_sidecar.exists(), "recent discarded sidecar retained");
     assert_ok(&sor.run(["verify"]), "verify after 7d gc");

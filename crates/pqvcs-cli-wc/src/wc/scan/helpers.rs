@@ -10,8 +10,10 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 
 use crate::wc::portable::Problem;
-use crate::wc::state::WcState;
+use crate::wc::state::{WcState, WcStateDelta};
 use pqvcs_cli_core::display::escape;
+use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::repo::Repo;
 
 use super::os_bytes;
 
@@ -119,6 +121,10 @@ pub struct RevisionScan {
     /// differ, or any record newly satisfies [`WcState::is_fresh`] under the
     /// new `written_ms`.
     pub(crate) save_state: bool,
+    /// Optional incremental delta against the previously loaded on-disk
+    /// `.ord/wc-state` snapshot. `None` when no base snapshot existed on disk
+    /// or when no persistence is needed.
+    pub(crate) state_delta: Option<WcStateDelta>,
     /// Warnings and too-large files; `op` is `None`.
     pub report: SnapshotReport,
 }
@@ -128,6 +134,17 @@ impl RevisionScan {
     /// did not change.
     pub fn save_state(&self) -> bool {
         self.save_state
+    }
+
+    /// The incremental delta to append to `.ord/wc-state.journal`, if any.
+    pub fn state_delta(&self) -> Option<&WcStateDelta> {
+        self.state_delta.as_ref()
+    }
+
+    /// Persists `self.state` to `.ord/`, appending a journal delta frame when
+    /// possible or compacting / writing a full `.ord/wc-state` snapshot.
+    pub fn persist_state(&mut self, repo: &Repo) -> Result<(), CliError> {
+        self.state.save_with_delta(repo, self.state_delta.as_ref())
     }
 }
 
@@ -144,6 +161,7 @@ impl RevisionScan {
             changed,
             state,
             save_state: true,
+            state_delta: None,
             report,
         }
     }
