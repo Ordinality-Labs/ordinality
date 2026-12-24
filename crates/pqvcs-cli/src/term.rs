@@ -5,12 +5,16 @@
 //! [`crate::display::escape`] before being wrapped in ANSI SGR sequences.
 
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::io::{self, IsTerminal, Write};
+#[cfg(any(windows, test))]
+use std::path::Path;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use clap::ValueEnum;
 
+use crate::console::VtEnableResult;
 use crate::error::CliError;
 
 /// Minimum prefix length highlighted for unique IDs, matching `ord`'s prefix
@@ -83,14 +87,22 @@ impl Presentation {
     }
 
     /// Resolves presentation settings from CLI flags, `--json` state, environment
-    /// variables (read via `crate::env`), and `io::stdout().is_terminal()`.
+    /// variables (read via `crate::env`), `io::stdout().is_terminal()`, and
+    /// Win32 virtual terminal enablement on interactive Windows consoles.
     pub fn resolve(
         color: ColorChoice,
         no_pager: bool,
         time: Option<TimeChoice>,
         is_json: bool,
     ) -> Self {
-        Self::resolve_with_tty(color, no_pager, time, is_json, io::stdout().is_terminal())
+        Self::resolve_with_tty_and_vt(
+            color,
+            no_pager,
+            time,
+            is_json,
+            io::stdout().is_terminal(),
+            crate::console::enable_stdout_vt,
+        )
     }
 
     /// Resolves presentation settings with an explicit `stdout_is_tty` flag for testing.
@@ -101,10 +113,25 @@ impl Presentation {
         is_json: bool,
         stdout_is_tty: bool,
     ) -> Self {
+        Self::resolve_with_tty_and_vt(color, no_pager, time, is_json, stdout_is_tty, || {
+            VtEnableResult::Enabled
+        })
+    }
+
+    /// Resolves presentation settings with explicit `stdout_is_tty` and VT
+    /// enablement hooks so Win32 VT fallback behavior can be tested cleanly.
+    fn resolve_with_tty_and_vt(
+        color: ColorChoice,
+        no_pager: bool,
+        time: Option<TimeChoice>,
+        is_json: bool,
+        stdout_is_tty: bool,
+        enable_vt: impl FnOnce() -> VtEnableResult,
+    ) -> Self {
         if is_json {
             return Self::plain();
         }
-        let color_enabled = resolve_color(color, stdout_is_tty);
+        let color_enabled = resolve_color_with_vt(color, stdout_is_tty, enable_vt);
         let pager_enabled = stdout_is_tty && !no_pager;
         let time_format = match time {
             Some(TimeChoice::Relative) => TimeFormat::Relative,
@@ -139,10 +166,19 @@ impl Presentation {
 
 /// Resolves color enablement for non-JSON commands using standard precedence:
 /// explicit `--color`, then non-empty `NO_COLOR` or `TERM=dumb`, then non-empty
-/// `CLICOLOR_FORCE`, and finally `stdout_is_tty`.
-fn resolve_color(choice: ColorChoice, stdout_is_tty: bool) -> bool {
+/// `CLICOLOR_FORCE`, and finally `stdout_is_tty` gated by Win32 VT enablement.
+fn resolve_color_with_vt(
+    choice: ColorChoice,
+    stdout_is_tty: bool,
+    enable_vt: impl FnOnce() -> VtEnableResult,
+) -> bool {
     match choice {
-        ColorChoice::Always => return true,
+        ColorChoice::Always => {
+            if stdout_is_tty {
+                let _ = enable_vt();
+            }
+            return true;
+        }
         ColorChoice::Never => return false,
         ColorChoice::Auto => {}
     }
@@ -153,9 +189,15 @@ fn resolve_color(choice: ColorChoice, stdout_is_tty: bool) -> bool {
         return false;
     }
     if crate::env::var_os("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty()) {
+        if stdout_is_tty {
+            let _ = enable_vt();
+        }
         return true;
     }
-    stdout_is_tty
+    if !stdout_is_tty {
+        return false;
+    }
+    !matches!(enable_vt(), VtEnableResult::Failed)
 }
 
 /// Zero-dependency semantic ANSI SGR styler.
@@ -528,7 +570,9 @@ pub(crate) fn print_paged(text: &str, presentation: Presentation) -> Result<(), 
 }
 
 /// Resolves the pager command from `ORD_PAGER`, then `PAGER`, defaulting to
-/// `less -FRX`. An explicitly empty or whitespace-only value disables paging.
+/// `less -FRX` (and on Windows also probing Git for Windows's bundled
+/// `usr\bin\less.exe` and `bin\less.exe` when `less` is not on `PATH`). An
+/// explicitly empty or whitespace-only value disables paging.
 fn resolve_pager_command() -> Option<(String, Vec<String>)> {
     if let Ok(spec) = crate::env::var("ORD_PAGER") {
         return split_pager_command(&spec);
@@ -536,10 +580,58 @@ fn resolve_pager_command() -> Option<(String, Vec<String>)> {
     if let Ok(spec) = crate::env::var("PAGER") {
         return split_pager_command(&spec);
     }
-    Some((
-        DEFAULT_PAGER_PROGRAM.to_owned(),
-        DEFAULT_PAGER_ARGS.iter().map(|s| (*s).to_owned()).collect(),
-    ))
+    default_pager_command()
+}
+
+fn default_pager_args() -> Vec<String> {
+    DEFAULT_PAGER_ARGS.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[cfg(not(windows))]
+fn default_pager_command() -> Option<(String, Vec<String>)> {
+    Some((DEFAULT_PAGER_PROGRAM.to_owned(), default_pager_args()))
+}
+
+#[cfg(windows)]
+fn default_pager_command() -> Option<(String, Vec<String>)> {
+    let path_less = crate::executable::find_on_path(OsStr::new(DEFAULT_PAGER_PROGRAM));
+    let git_exe = crate::git::binary::selected_executable();
+    resolve_windows_default_pager(path_less, git_exe.as_deref())
+}
+
+/// Resolves the default Windows pager when `ORD_PAGER` and `PAGER` are unset:
+/// prefers `less` on `PATH`, then probes `usr\bin\less.exe` and `bin\less.exe`
+/// relative to the selected Git executable, returning `None` if neither exists.
+#[cfg(any(windows, test))]
+fn resolve_windows_default_pager(
+    path_less: Option<PathBuf>,
+    git_exe: Option<&Path>,
+) -> Option<(String, Vec<String>)> {
+    if path_less.is_some() {
+        return Some((DEFAULT_PAGER_PROGRAM.to_owned(), default_pager_args()));
+    }
+    let less_exe = git_exe.and_then(find_windows_less_relative_to_git)?;
+    Some((less_exe.to_str()?.to_owned(), default_pager_args()))
+}
+
+/// Probes `usr\bin\less.exe` and `bin\less.exe` relative to ancestors of
+/// `git_exe`, matching `find_windows_sh` in `pqvcs-cli-git/src/hooks.rs`.
+#[cfg(any(windows, test))]
+fn find_windows_less_relative_to_git(git_exe: &Path) -> Option<PathBuf> {
+    let mut cursor = git_exe.parent();
+    while let Some(dir) = cursor {
+        for rel in [
+            Path::new("usr").join("bin").join("less.exe"),
+            Path::new("bin").join("less.exe"),
+        ] {
+            let candidate = dir.join(rel);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        cursor = dir.parent();
+    }
+    None
 }
 
 /// Splits a pager command string on ASCII whitespace, supporting basic single
@@ -589,9 +681,8 @@ fn split_pager_command(spec: &str) -> Option<(String, Vec<String>)> {
 /// Returns `Ok(true)` if the pager ran (including early `BrokenPipe` exit),
 /// `Ok(false)` if spawning failed so the caller can fall back to direct stdout.
 fn try_run_pager(program: &str, args: &[String], text: &str) -> Result<bool, CliError> {
-    let mut command = Command::new(program);
+    let mut command = crate::executable::command_for(OsStr::new(program), None);
     command.args(args).stdin(Stdio::piped());
-    crate::env::apply_to_command(&mut command);
 
     let Ok(mut child) = command.spawn() else {
         return Ok(false);
@@ -617,175 +708,4 @@ fn try_run_pager(program: &str, args: &[String], text: &str) -> Result<bool, Cli
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::env::EnvGuard;
-
-    #[test]
-    fn color_precedence_respects_json_flags_and_env() {
-        let mut env = EnvGuard::new();
-        env.remove("NO_COLOR");
-        env.remove("TERM");
-        env.remove("CLICOLOR_FORCE");
-
-        // Auto follows TTY when no env vars are set.
-        assert!(Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, true).color);
-        assert!(
-            !Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, false).color
-        );
-
-        // CLICOLOR_FORCE enables color on non-TTY when NO_COLOR/TERM=dumb are unset.
-        env.set("CLICOLOR_FORCE", "1");
-        assert!(Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, false).color);
-        assert!(
-            !Presentation::resolve_with_tty(ColorChoice::Never, false, None, false, true).color
-        );
-
-        // NO_COLOR overrides CLICOLOR_FORCE and TTY, but explicit --color=always overrides NO_COLOR.
-        env.set("NO_COLOR", "1");
-        assert!(!Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, true).color);
-        assert!(
-            Presentation::resolve_with_tty(ColorChoice::Always, false, None, false, false).color
-        );
-
-        // TERM=dumb disables auto color even with CLICOLOR_FORCE.
-        env.remove("NO_COLOR");
-        env.set("TERM", "dumb");
-        assert!(!Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, true).color);
-
-        // Empty NO_COLOR does not disable color.
-        env.remove("TERM");
-        env.set("NO_COLOR", "");
-        assert!(Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, true).color);
-
-        // --json forces color off, pager off, and UTC time regardless of flags/env/TTY.
-        let json_pres = Presentation::resolve_with_tty(
-            ColorChoice::Always,
-            false,
-            Some(TimeChoice::Relative),
-            true,
-            true,
-        );
-        assert_eq!(json_pres, Presentation::plain());
-    }
-
-    #[test]
-    fn time_and_pager_resolution_adapt_to_tty_and_flags() {
-        let tty = Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, true);
-        assert!(tty.pager);
-        assert_eq!(tty.time, TimeFormat::Relative);
-
-        let tty_no_pager = Presentation::resolve_with_tty(
-            ColorChoice::Auto,
-            true,
-            Some(TimeChoice::Utc),
-            false,
-            true,
-        );
-        assert!(!tty_no_pager.pager);
-        assert_eq!(tty_no_pager.time, TimeFormat::Utc);
-
-        let piped = Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, false);
-        assert!(!piped.pager);
-        assert_eq!(piped.time, TimeFormat::Utc);
-
-        let piped_rel = Presentation::resolve_with_tty(
-            ColorChoice::Auto,
-            false,
-            Some(TimeChoice::Relative),
-            false,
-            false,
-        );
-        assert!(!piped_rel.pager);
-        assert_eq!(piped_rel.time, TimeFormat::Relative);
-    }
-
-    #[test]
-    fn shortest_unique_prefixes_handles_collisions_duplicates_and_short_ids() {
-        let ids = ["abcdef12", "abcd9999", "abcdef12", "ab", "zzzzzzzz", ""];
-        let map = shortest_unique_prefixes(ids, MIN_UNIQUE_PREFIX);
-        assert_eq!(map.get("abcdef12"), Some(&5));
-        assert_eq!(map.get("abcd9999"), Some(&5));
-        assert_eq!(map.get("zzzzzzzz"), Some(&4));
-        assert_eq!(map.get("ab"), Some(&2));
-        assert_eq!(map.get(""), Some(&0));
-
-        // Colliding beyond displayed length never panics when formatting.
-        let styled = Style::colored().format_unique_prefix("abcdef12", 12, Style::change_id_unique);
-        assert_eq!(styled, "\x1b[1;35mabcdef12\x1b[0m");
-
-        // Normal split highlights prefix and dims suffix.
-        let split = Style::colored().format_unique_prefix("abcdef12", 5, Style::change_id_unique);
-        assert_eq!(split, "\x1b[1;35mabcde\x1b[0m\x1b[2mf12\x1b[0m");
-
-        // Plain style emits zero escape bytes.
-        let plain = Style::plain().format_unique_prefix("abcdef12", 5, Style::change_id_unique);
-        assert_eq!(plain, "abcdef12");
-        assert!(!plain.as_bytes().contains(&0x1b));
-    }
-
-    #[test]
-    fn relative_time_handles_past_present_future_and_extreme_values() {
-        let now = 1_700_000_000_000u64; // 2023-11-14T22:13:20Z
-        assert_eq!(format_relative_time(now, now), "just now");
-        assert_eq!(format_relative_time(now - 59_999, now), "just now");
-        assert_eq!(format_relative_time(now - 60_000, now), "1m ago");
-        assert_eq!(format_relative_time(now - 5 * 60_000, now), "5m ago");
-        assert_eq!(format_relative_time(now - 3 * 3_600_000, now), "3h ago");
-        assert_eq!(format_relative_time(now - 4 * 86_400_000, now), "4d ago");
-        assert_eq!(
-            format_relative_time(now - 30 * 86_400_000, now),
-            "2023-10-15"
-        );
-
-        // Future clock skew.
-        assert_eq!(format_relative_time(now + 30_000, now), "just now");
-        assert_eq!(format_relative_time(now + 5 * 60_000, now), "in 5m");
-        assert_eq!(format_relative_time(now + 2 * 3_600_000, now), "in 2h");
-        assert_eq!(format_relative_time(now + 3 * 86_400_000, now), "in 3d");
-        assert_eq!(
-            format_relative_time(now + 40 * 86_400_000, now),
-            "2023-12-24"
-        );
-
-        // Extreme values never panic.
-        assert_eq!(format_relative_time(0, now), "1970-01-01");
-        assert_eq!(
-            format_relative_time(u64::MAX, now),
-            format!("ms:{}", u64::MAX)
-        );
-        assert_eq!(format_relative_time(0, u64::MAX), "1970-01-01");
-    }
-
-    #[test]
-    fn pager_command_resolution_and_missing_binary_fallback() {
-        let mut env = EnvGuard::new();
-        env.remove("ORD_PAGER");
-        env.remove("PAGER");
-        assert_eq!(
-            resolve_pager_command(),
-            Some(("less".to_owned(), vec!["-FRX".to_owned()]))
-        );
-
-        env.set("PAGER", "more -s");
-        assert_eq!(
-            resolve_pager_command(),
-            Some(("more".to_owned(), vec!["-s".to_owned()]))
-        );
-
-        env.set("ORD_PAGER", "less '-R' \"--quit-if-one-screen\"");
-        assert_eq!(
-            resolve_pager_command(),
-            Some((
-                "less".to_owned(),
-                vec!["-R".to_owned(), "--quit-if-one-screen".to_owned()]
-            ))
-        );
-
-        env.set("ORD_PAGER", "   ");
-        assert_eq!(resolve_pager_command(), None);
-
-        // Unavailable pager returns Ok(false) so caller falls back cleanly.
-        assert!(!try_run_pager("/nonexistent-ord-pager-binary-for-test", &[], "hello\n").unwrap());
-    }
-}
+mod tests;

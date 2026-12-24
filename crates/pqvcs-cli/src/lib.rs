@@ -24,6 +24,7 @@
 
 mod cli;
 pub mod commands;
+mod console;
 pub(crate) mod diff_search;
 pub mod json;
 pub(crate) mod op_resolve;
