@@ -35,6 +35,15 @@ pub fn canonical_policy_digest(policy_bytes: &[u8]) -> Digest384 {
 #[cfg(test)]
 mod tests {
     use super::{canonical_policy_digest, domain_separated_sha384, sha384, POLICY_DIGEST_PREFIX};
+    use crate::id::hex_lower;
+
+    #[test]
+    fn sha384_matches_empty_rfc_vector() {
+        assert_eq!(
+            hex_lower(&sha384(b"")),
+            "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b"
+        );
+    }
 
     #[test]
     fn canonical_policy_digest_matches_prefixed_sha384() {

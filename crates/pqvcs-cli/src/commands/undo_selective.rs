@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Tree, View};
+use pqvcs_kernel::history::{Change, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -15,9 +15,9 @@ use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
 use super::save::{id_prefix, write_stdout};
-use super::undo_run::{
+use super::undo_engine::{
     build_target, confirm, plan_changed_paths, render_done_with_header, render_plan_json,
-    render_preview, view_root_tree, Action, PlanDiffCache, Prepared,
+    render_preview, view_root_tree, Action, Plan, PlanDiffCache, PlanJson,
 };
 use crate::commands::dry_run::run_dry_run;
 use crate::commands::save::print_snapshot_warnings;
@@ -28,10 +28,18 @@ use crate::error::CliError;
 use crate::helpers::{load_change_from_store, load_view};
 use crate::keys::LazySigner;
 use crate::op_resolve::resolve_op;
-use crate::ops::{record, OpIndex};
+use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
+
+struct PreparedSelective {
+    target: IndexedOp,
+    op_hex: String,
+    plans: Vec<Plan>,
+    current_view: View,
+    current_change: Change,
+}
 
 /// Selectively reverts a single operation's file changes via 3-way merge,
 /// preserving newer operations and recording overlapping edits as conflicts.
@@ -56,10 +64,20 @@ pub(crate) fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cl
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
         if args.json {
-            let out = render_plan_json("selective", false, None, None, &prepared, None, None);
+            let out = render_plan_json(&PlanJson {
+                mode: "selective",
+                dry_run: false,
+                op: None,
+                run_id: None,
+                target_op_id: Some(&prepared.target.op_id),
+                target_revision_id: None,
+                plans: &prepared.plans,
+                target: None,
+                checkout_report: None,
+            });
             return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
         }
-        let text = format!("nothing to undo for operation {}\n", prepared.run_hex);
+        let text = format!("nothing to undo for operation {}\n", prepared.op_hex);
         return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
     let style = ctx.presentation().style();
@@ -88,8 +106,14 @@ pub(crate) fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cl
         return Ok(());
     }
 
-    let target =
-        build_target(&repo, &prepared).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let target = build_target(
+        &repo,
+        &prepared.current_view,
+        &prepared.current_change,
+        &prepared.plans,
+        |path| CliError::UndoRunExistingConflict { path },
+    )
+    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     checkout::begin(&repo, &prepared.current_change.tree, &target.tree)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     let resolved_signer = signer
@@ -102,7 +126,7 @@ pub(crate) fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cl
         op_type::UNDO_SELECTIVE,
         &target.view,
         std::slice::from_ref(&target.revision),
-        Some(&prepared.start.op_id),
+        Some(&prepared.target.op_id),
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     let checkout_report = checkout::checkout(
@@ -118,15 +142,17 @@ pub(crate) fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cl
     })?;
 
     if args.json {
-        let out = render_plan_json(
-            "selective",
-            false,
-            Some(&op),
-            None,
-            &prepared,
-            Some(&target),
-            Some(&checkout_report),
-        );
+        let out = render_plan_json(&PlanJson {
+            mode: "selective",
+            dry_run: false,
+            op: Some(&op),
+            run_id: None,
+            target_op_id: Some(&prepared.target.op_id),
+            target_revision_id: None,
+            plans: &prepared.plans,
+            target: Some(&target),
+            checkout_report: Some(&checkout_report),
+        });
         return super::finish(&repo, &mut idx, &signer)
             .and_then(|()| write_stdout(&out))
             .map_err(|source| CliError::RecordedThenFailed {
@@ -136,8 +162,8 @@ pub(crate) fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cl
     }
 
     let text = render_done_with_header(
-        &format!("selectively undid operation {}\n", prepared.run_hex),
-        &prepared,
+        &format!("selectively undid operation {}\n", prepared.op_hex),
+        &prepared.plans,
         &target,
         &checkout_report,
         style,
@@ -170,11 +196,21 @@ fn undo_selective_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliEr
             });
         }
         if args.json {
-            let out = render_plan_json("selective", true, None, None, &prepared, None, None);
+            let out = render_plan_json(&PlanJson {
+                mode: "selective",
+                dry_run: true,
+                op: None,
+                run_id: None,
+                target_op_id: Some(&prepared.target.op_id),
+                target_revision_id: None,
+                plans: &prepared.plans,
+                target: None,
+                checkout_report: None,
+            });
             return write_stdout(&out);
         }
         if prepared.plans.is_empty() {
-            let text = format!("nothing to undo for operation {}\n", prepared.run_hex);
+            let text = format!("nothing to undo for operation {}\n", prepared.op_hex);
             return write_stdout(&text);
         }
         let preview = render_preview(&prepared.plans, style);
@@ -190,7 +226,7 @@ fn prepare_selective(
     idx: &OpIndex,
     args: &UndoArgs,
     simulated_view: Option<View>,
-) -> Result<Prepared, CliError> {
+) -> Result<PreparedSelective, CliError> {
     let prefix = args
         .op
         .as_deref()
@@ -235,9 +271,9 @@ fn prepare_selective(
         &current_change.tree,
     )?;
     let op_hex = id_prefix(&target.op_id);
-    Ok(Prepared {
-        start: target,
-        run_hex: op_hex,
+    Ok(PreparedSelective {
+        target,
+        op_hex,
         plans,
         current_view,
         current_change,

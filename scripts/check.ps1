@@ -167,6 +167,8 @@ $hadWrapper = Test-Path Env:RUSTC_WRAPPER
 $originalWrapper = $env:RUSTC_WRAPPER
 $hadBuildWrapper = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER
 $originalBuildWrapper = $env:CARGO_BUILD_RUSTC_WRAPPER
+$hadAwsLcSysCc = Test-Path Env:AWS_LC_SYS_CC
+$originalAwsLcSysCc = $env:AWS_LC_SYS_CC
 $originalIncremental = $env:CARGO_INCREMENTAL
 $hadCargoProfileDevDebug = Test-Path Env:CARGO_PROFILE_DEV_DEBUG
 $originalCargoProfileDevDebug = $env:CARGO_PROFILE_DEV_DEBUG
@@ -496,12 +498,42 @@ try {
             }
             if ($sccacheReady) {
                 $env:RUSTC_WRAPPER = $sccacheExe
+                if (-not $hadAwsLcSysCc) {
+                    $sccacheToken = if ($sccacheExe -match '\s') {
+                        if (Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue) { "sccache" } else { $null }
+                    } else {
+                        $sccacheExe
+                    }
+                    if ($sccacheToken) {
+                        if (-not [string]::IsNullOrWhiteSpace($env:CC)) {
+                            $ccFirst = ($env:CC.Trim() -split '\s+', 2)[0]
+                            if ([IO.Path]::GetFileNameWithoutExtension($ccFirst) -ieq "sccache") {
+                                $env:AWS_LC_SYS_CC = $env:CC.Trim()
+                            } else {
+                                $env:AWS_LC_SYS_CC = "$sccacheToken $($env:CC.Trim())"
+                            }
+                        } else {
+                            foreach ($ccCandidate in @("cl.exe", "clang-cl", "cc", "clang", "gcc")) {
+                                if (Get-Command $ccCandidate -CommandType Application -ErrorAction SilentlyContinue) {
+                                    $env:AWS_LC_SYS_CC = "$sccacheToken $ccCandidate"
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
                 Write-Host "==> using sccache" -ForegroundColor Cyan
             } elseif ($sccache -or $wrapper) {
                 Write-Warning "sccache is unavailable. Running checks without a compiler cache."
                 if ($wrapperSource -ne "path") {
                     $env:RUSTC_WRAPPER = ""
                     $env:CARGO_BUILD_RUSTC_WRAPPER = ""
+                }
+                if ($hadAwsLcSysCc -and -not [string]::IsNullOrWhiteSpace($originalAwsLcSysCc)) {
+                    $awsLcCcFirst = ($originalAwsLcSysCc.Trim() -split '\s+', 2)[0]
+                    if ([IO.Path]::GetFileNameWithoutExtension($awsLcCcFirst) -ieq "sccache") {
+                        Remove-Item Env:AWS_LC_SYS_CC -ErrorAction SilentlyContinue
+                    }
                 }
                 if ($wrapperSource -eq "config") {
                     # PowerShell < 7.5 drops empty env vars, so also pass a Cargo
@@ -2703,6 +2735,7 @@ try {
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $originalLinker
     if ($hadWrapper) { $env:RUSTC_WRAPPER = $originalWrapper } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     if ($hadBuildWrapper) { $env:CARGO_BUILD_RUSTC_WRAPPER = $originalBuildWrapper } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
+    if ($hadAwsLcSysCc) { $env:AWS_LC_SYS_CC = $originalAwsLcSysCc } else { Remove-Item Env:AWS_LC_SYS_CC -ErrorAction SilentlyContinue }
     $env:CARGO_INCREMENTAL = $originalIncremental
     if ($hadCargoProfileDevDebug) { $env:CARGO_PROFILE_DEV_DEBUG = $originalCargoProfileDevDebug } else { Remove-Item Env:CARGO_PROFILE_DEV_DEBUG -ErrorAction SilentlyContinue }
     if ($hadCargoProfileTestDebug) { $env:CARGO_PROFILE_TEST_DEBUG = $originalCargoProfileTestDebug } else { Remove-Item Env:CARGO_PROFILE_TEST_DEBUG -ErrorAction SilentlyContinue }
