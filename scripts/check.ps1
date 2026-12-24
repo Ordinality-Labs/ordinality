@@ -2218,7 +2218,7 @@ if not fail_closed:
             New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null
         }
         if ($CiLane -eq "FaultTests") {
-            Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration }
+            Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
                 Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration }
             }
@@ -2234,7 +2234,7 @@ if not fail_closed:
                 "--exclude", "pqvcs-server-proofs",
                 "--exclude", "pqvcs-server-qualification"
             )
-            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
+            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
             if ($TestListJson -ne "") {
                 $testListParent = Split-Path -Parent $TestListJson
                 if ($testListParent -and -not (Test-Path -LiteralPath $testListParent)) {
