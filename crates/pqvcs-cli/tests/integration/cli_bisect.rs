@@ -7,6 +7,7 @@ use std::path::Path;
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+#[cfg(unix)]
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -14,10 +15,10 @@ use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
+#[cfg(unix)]
+use crate::common::agent_signer as build_agent_signer;
 use crate::common::git::colocated_repo;
-use crate::common::{
-    agent_signer as build_agent_signer, current_view, key_store, stderr, stdout, OrdHarness,
-};
+use crate::common::{current_view, key_store, stderr, stdout, OrdHarness};
 
 /// Recursively snapshots all file contents under `dir` (or a single file) so we
 /// can assert byte-for-byte equality of `.ord/oplog` and `.ord/objects`.
@@ -56,6 +57,7 @@ fn last_saved_rev(ord: &OrdHarness) -> String {
     wc.parents[0].render()
 }
 
+#[cfg(unix)]
 fn record_agent_save(
     ord: &OrdHarness,
     run: [u8; 16],
