@@ -179,6 +179,7 @@ pub(crate) fn apply_undo_operation(
     as_json: bool,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;

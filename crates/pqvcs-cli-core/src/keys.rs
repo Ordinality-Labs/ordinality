@@ -183,6 +183,14 @@ impl AgentCredentials {
             Self::Agent { run, .. } => Some(run.as_str()),
         }
     }
+
+    /// Returns whether these explicit credentials represent an active agent run.
+    pub fn has_agent_credentials(&self) -> bool {
+        match self {
+            Self::DeviceOnly => false,
+            Self::Agent { run, key } => !run.is_empty() || !key.is_empty(),
+        }
+    }
 }
 
 impl fmt::Debug for AgentCredentials {

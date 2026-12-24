@@ -48,6 +48,7 @@ struct Prepared {
 
 /// Reverts one agent run's file changes, keeping later work.
 pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
     if args.dry_run {
         return undo_run_dry_run(args, ctx);
     }

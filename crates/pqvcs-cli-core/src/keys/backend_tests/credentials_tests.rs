@@ -19,10 +19,12 @@ fn agent_credentials_debug_redacts_secret_and_supports_explicit_injection() {
         "Debug must never expose Secret_Key_Text"
     );
     assert_eq!(creds.run(), Some(run_hex.as_str()));
+    assert!(creds.has_agent_credentials());
 
     let device_only = AgentCredentials::device_only();
     assert_eq!(format!("{device_only:?}"), "AgentCredentials::DeviceOnly");
     assert_eq!(device_only.run(), None);
+    assert!(!device_only.has_agent_credentials());
 
     // Explicit Agent credentials resolve the agent key via both LazySigner and signer_with_credentials.
     let lazy_agent = LazySigner::with_credentials(&f.repo, &f.store, NOW, Some(&creds)).unwrap();

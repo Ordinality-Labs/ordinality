@@ -21,7 +21,9 @@ use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry};
 use proptest::prelude::*;
 
 use crate::common::fixture::copy_dir_linking_objects;
-use crate::common::git::{ord_command, status_in_process, sync_records, AutoCrlfSpec, EolSpec};
+use crate::common::git::{
+    init_default_in_process, ord_command, status_in_process, sync_records, AutoCrlfSpec, EolSpec,
+};
 use crate::common::{self, checked_action, join, load, OrdHarness};
 use crate::git_common::{
     append_git_config, format_git_filter_command, git_executable, init_git, init_git_on_branch,
@@ -340,10 +342,6 @@ where
 
 fn git_ok(ord: &OrdHarness, args: &[&str], action: &str) -> Vec<u8> {
     checked_action(git_work(ord, args), action)
-}
-
-fn ord_ok(ord: &OrdHarness, args: &[&str], action: &str) {
-    checked_action(ord_command(ord, args).output().unwrap(), action);
 }
 
 fn oid(hex_text: &str) -> GitId {
@@ -796,11 +794,7 @@ fn import_writes_what_git_checkout_writes_shard(shard: usize) {
     let filter_process = format_git_filter_command(&test_git_shim("filter_process"));
     let ord_template_repo = OrdHarness::new("git-smudge-template");
     init_git(&ord_template_repo, "false");
-    ord_ok(
-        &ord_template_repo,
-        &["init"],
-        "initialize template repository",
-    );
+    init_default_in_process(&ord_template_repo);
     let ord_template = ord_template_repo.work().join(".ord");
     let git_template =
         RepoTemplate::sharing_keys("git-smudge-git-template", &ord_template_repo, |ord| {
@@ -851,6 +845,10 @@ fn import_writes_what_git_checkout_writes_shard_6() {
 #[test]
 fn import_writes_what_git_checkout_writes_shard_7() {
     import_writes_what_git_checkout_writes_shard(7);
+}
+
+fn ord_ok(ord: &OrdHarness, args: &[&str], action: &str) {
+    checked_action(ord_command(ord, args).output().unwrap(), action);
 }
 
 #[test]

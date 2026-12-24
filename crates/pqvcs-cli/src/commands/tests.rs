@@ -373,7 +373,7 @@ fn bridge_context_invalidates_stale_mapping_and_after_export() {
 }
 
 #[test]
-fn run_context_key_store_and_agent_credentials_injection_and_redaction() {
+fn run_context_key_store_agent_credentials_and_git_executable_overrides() {
     let f = crate::ops::test_support::fixture();
     let key_dir = crate::ops::test_support::TestDir::new();
     let explicit_store = KeyStore::file(key_dir.0.clone());
@@ -381,6 +381,8 @@ fn run_context_key_store_and_agent_credentials_injection_and_redaction() {
     let default_ctx = RunContext::resolve_from(f.repo.root(), &[], None).unwrap();
     assert_eq!(default_ctx.key_store_dir(), None);
     assert_eq!(default_ctx.agent_credentials(), None);
+    assert_eq!(default_ctx.git_executable(), None);
+    assert!(default_ctx.scope_git_executable().is_none());
 
     let (agent_pair, agent_secret) =
         pqvcs_kernel::crypto::KeyPair::generate_exportable(pqvcs_kernel::crypto::Profile::Default)
@@ -413,15 +415,19 @@ fn run_context_key_store_and_agent_credentials_injection_and_redaction() {
     crate::keys::publish_delegation(&f.repo, &run_id, &delegation, f.device.key().public())
         .unwrap();
 
+    let fake_git_path = key_dir.0.join("custom-git");
     let agent_ctx = default_ctx
         .clone()
         .with_key_store(&explicit_store)
         .with_agent_credentials(AgentCredentials::from_str_pair(
             &run_hex,
             secret_text.as_str(),
-        ));
+        ))
+        .with_git_executable(&fake_git_path);
     assert_eq!(agent_ctx.key_store_dir(), Some(key_dir.0.as_path()));
     assert_eq!(agent_ctx.key_store().unwrap().dir(), key_dir.0.as_path());
+    assert_eq!(agent_ctx.git_executable(), Some(fake_git_path.as_path()));
+    assert!(agent_ctx.in_agent_run());
 
     let debug = format!("{agent_ctx:?}");
     assert!(
@@ -444,6 +450,7 @@ fn run_context_key_store_and_agent_credentials_injection_and_redaction() {
         device_ctx.agent_credentials(),
         Some(&AgentCredentials::DeviceOnly)
     );
+    assert!(!device_ctx.in_agent_run());
     let device_lazy = device_ctx
         .lazy_signer(&f.repo, &resolved_store, now)
         .unwrap();

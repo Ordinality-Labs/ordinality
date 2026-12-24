@@ -73,6 +73,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli_core::keys::{
+    signer_with_credentials, AgentCredentials, LazySigner, Signer, SignerProvider,
+};
+use pqvcs_cli_git::git::binary::{override_executable, GitExecutableGuard};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
@@ -87,7 +91,6 @@ use crate::git::import::ImportSummary;
 use crate::git::mapping::{self, Mapping};
 use crate::git::sync::ExportSummary;
 use crate::git::GitUnavailablePolicy;
-use crate::keys::{AgentCredentials, LazySigner, Signer, SignerProvider};
 use crate::ops::OpIndex;
 pub(crate) use crate::ops::{open_index_read_only, open_index_write};
 use crate::repo::Repo;
@@ -95,8 +98,8 @@ use crate::term::Presentation;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
 
-/// Explicit directory, key-store, and agent-credential context for running an
-/// `ord` command without mutating the process working directory
+/// Explicit directory, key-store, agent-credential, and Git-executable context
+/// for running an `ord` command without mutating the process working directory
 /// (`std::env::set_current_dir`) or process-global environment variables.
 ///
 /// - Default (neither `-C` nor `-R`): `repo_dir` and `external_dir` both equal
@@ -110,10 +113,11 @@ use crate::wc::scan::SnapshotReport;
 ///   while preserving the caller's current directory for external paths (such
 ///   as proof bundle outputs and `PQVCS_KEY_DIR`) and `ord agent` child
 ///   working directory.
-/// - Key store and agent credentials default to `None`, which falls back to
-///   [`KeyStore::device_default`] and process-global `ORD_AGENT_RUN` /
-///   `ORD_AGENT_KEY` environment variables. Explicit overrides are redacted in
-///   `Debug` output and keep secret key text in [`zeroize::Zeroizing`] buffers.
+/// - Key store, agent credentials, and Git executable default to `None`, which
+///   falls back to [`KeyStore::device_default`], process-global `ORD_AGENT_RUN`
+///   / `ORD_AGENT_KEY`, and `ORD_GIT` / `PATH` lookup. Explicit agent
+///   credentials are redacted in `Debug` output and keep secret key text in
+///   [`zeroize::Zeroizing`] buffers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunContext {
     repo_dir: PathBuf,
@@ -122,6 +126,7 @@ pub struct RunContext {
     presentation: Presentation,
     key_store_dir: Option<PathBuf>,
     agent_credentials: Option<AgentCredentials>,
+    git_executable: Option<PathBuf>,
 }
 
 impl RunContext {
@@ -178,6 +183,7 @@ impl RunContext {
                 presentation: Presentation::plain(),
                 key_store_dir: None,
                 agent_credentials: None,
+                git_executable: None,
             });
         }
         if let Some(repo_path) = repository {
@@ -198,6 +204,7 @@ impl RunContext {
                 presentation: Presentation::plain(),
                 key_store_dir: None,
                 agent_credentials: None,
+                git_executable: None,
             });
         }
         Ok(Self {
@@ -207,6 +214,7 @@ impl RunContext {
             presentation: Presentation::plain(),
             key_store_dir: None,
             agent_credentials: None,
+            git_executable: None,
         })
     }
 
@@ -280,7 +288,6 @@ impl RunContext {
             None => Ok(KeyStore::device_default()?),
         }
     }
-
     /// Attaches explicit agent credentials, bypassing process-global
     /// `ORD_AGENT_RUN` and `ORD_AGENT_KEY` environment lookup.
     pub fn with_agent_credentials(mut self, credentials: AgentCredentials) -> Self {
@@ -299,6 +306,18 @@ impl RunContext {
         self.agent_credentials.as_ref()
     }
 
+    /// Returns whether this run context is inside an agent run, consulting
+    /// explicit [`Self::agent_credentials`] when set and falling back to
+    /// `ORD_AGENT_RUN` / `ORD_AGENT_KEY` environment variables otherwise.
+    pub(crate) fn in_agent_run(&self) -> bool {
+        match &self.agent_credentials {
+            Some(creds) => creds.has_agent_credentials(),
+            None => [crate::keys::AGENT_RUN_VAR, crate::keys::AGENT_KEY_VAR]
+                .iter()
+                .any(|name| crate::env::var_os(name).is_some_and(|value| !value.is_empty())),
+        }
+    }
+
     /// Builds a [`LazySigner`] using this run context's explicit agent
     /// credentials when configured, falling back to process environment
     /// variables otherwise.
@@ -315,7 +334,25 @@ impl RunContext {
     /// credentials when configured, falling back to process environment
     /// variables otherwise.
     pub fn signer(&self, repo: &Repo, key_store: &KeyStore, now: u64) -> Result<Signer, CliError> {
-        crate::keys::signer_with_credentials(repo, key_store, now, self.agent_credentials.as_ref())
+        signer_with_credentials(repo, key_store, now, self.agent_credentials.as_ref())
+    }
+
+    /// Attaches an explicit Git executable path override, bypassing `ORD_GIT`
+    /// and `PATH` lookup for the duration of commands executed with this context.
+    pub fn with_git_executable(mut self, exe: impl Into<PathBuf>) -> Self {
+        self.git_executable = Some(exe.into());
+        self
+    }
+
+    /// Explicit Git executable override, if configured.
+    pub fn git_executable(&self) -> Option<&Path> {
+        self.git_executable.as_deref()
+    }
+
+    /// Installs a thread-local Git executable override guard for this context's
+    /// [`Self::git_executable`], returning `None` when no override is configured.
+    pub fn scope_git_executable(&self) -> Option<GitExecutableGuard> {
+        self.git_executable.clone().map(override_executable)
     }
 }
 

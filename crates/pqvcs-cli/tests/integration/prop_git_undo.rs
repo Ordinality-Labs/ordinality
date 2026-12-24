@@ -16,7 +16,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use pqvcs_cli::commands::save::SaveArgs;
 use pqvcs_cli::commands::undo::UndoArgs;
 use pqvcs_cli::git::mapping;
 use pqvcs_cli::ops::OpIndex;
@@ -27,7 +26,9 @@ use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 
 use crate::common::fixture::{copy_dir_linking_objects, disk_files as read_disk_files, DiskSkip};
-use crate::common::git::{git_ok, ord_ok, save_in_process, undo_in_process};
+use crate::common::git::{
+    git_ok, init_default_in_process, ord_ok, save_message_in_process, undo_in_process,
+};
 use crate::common::{inspect_read_only_clean, join, load, write_work, OrdHarness, Rng};
 use crate::git_common::{git, init_git};
 use crate::reference::undo_model::{FileState, OpKind, UndoModel};
@@ -173,8 +174,8 @@ struct Template {
 fn build_template() -> Template {
     let ord = OrdHarness::new("git-undo-template");
     init_git(&ord, "false");
-    ord_ok(&ord, &["init"]);
-    ord_ok(&ord, &["save", "--allow-empty", "-m", "empty save point"]);
+    init_default_in_process(&ord);
+    save_message_in_process(&ord, "empty save point", true);
     assert_eq!(
         git_ok(&ord, &["symbolic-ref", "HEAD"]),
         b"refs/heads/main\n"
@@ -552,18 +553,7 @@ fn do_save(ord: &OrdHarness, state: &mut CaseState, step: StepContext, dirty: bo
     }
     state.model.save();
     let message = step.message();
-    save_in_process(
-        ord,
-        &SaveArgs {
-            message: Some(message),
-            include: Vec::new(),
-            allow_empty: true,
-            no_verify: false,
-            verbose: false,
-            json: false,
-            paths: Vec::new(),
-        },
-    );
+    save_message_in_process(ord, &message, true);
     let context = step.context("save");
     state.op_count = inspect_read_only_clean(ord, |repo, idx| {
         assert!(
@@ -606,11 +596,11 @@ fn do_undo(ord: &OrdHarness, state: &mut CaseState, step: StepContext) -> bool {
             yes: false,
             force: false,
             dry_run: false,
-            stat: false,
-            patch: false,
             json: false,
-            exclude: Vec::new(),
+            patch: false,
+            stat: false,
             paths: Vec::new(),
+            exclude: Vec::new(),
         },
     );
     let context = step.context("undo");
