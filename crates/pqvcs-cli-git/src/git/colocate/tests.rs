@@ -547,6 +547,7 @@ fn preflight_missing_dot_git_reuses_git_handle_and_skips_rev_parse_after_init() 
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn write_config_retries_transient_busy_errors_and_cleans_up_temp_on_failure() {
     use std::cell::Cell;
     use std::rc::Rc;
