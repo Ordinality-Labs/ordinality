@@ -7,6 +7,7 @@ BASE_LINUX_GATE_ENV = {
     "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
     "SCOPE_DOCS_STATIC": "false",
     "LINUX_DOCS_STATIC_RESULT": "skipped",
+    "LINUX_E5_RESULT": "skipped",
 }
 
 
@@ -34,6 +35,7 @@ def docs_static_linux_gate_cases() -> tuple[tuple[str, dict[str, str], int, str 
                 "LINUX_STATIC_RESULT": "skipped",
                 "LINUX_SECONDARY_RESULT": "skipped",
                 "LINUX_SHARD_RESULT": "skipped",
+                "LINUX_E5_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
             },
@@ -86,7 +88,7 @@ class CiScopeConformanceMixin:
                 "docs/m9/test_m9_schemas.py",
                 {
                     "conformance_static": "true",
-                    "docs_static": "false",
+                    "docs_static": "true",
                     "rust": "false",
                     "linux_rust": "false",
                     "windows_rust": "false",
@@ -98,7 +100,7 @@ class CiScopeConformanceMixin:
                 "docs/m9/requirements.md",
                 {
                     "conformance_static": "true",
-                    "docs_static": "false",
+                    "docs_static": "true",
                     "rust": "false",
                     "linux_rust": "false",
                     "tier": "docs",
@@ -138,7 +140,7 @@ class CiScopeConformanceMixin:
             ),
             (
                 "docs/architecture.md",
-                {"docs_static": "false", "rust": "false", "linux_rust": "false"},
+                {"docs_static": "true", "rust": "false", "linux_rust": "false"},
             ),
             (
                 "docs/onramp/format.md",

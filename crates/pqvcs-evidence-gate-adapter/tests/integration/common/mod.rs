@@ -5,12 +5,13 @@ pub use fixtures::{
     evidence_gate_platform_packet, independent_acceptance_valid_packet, m5_handoff_valid_packet,
     verifier_admission_valid_packet,
 };
+pub mod test_keys;
 
 use std::fs;
 use std::path::PathBuf;
 
 use pqvcs_server_qualification::conformance_index::{
-    m4_conformance_manifest, FD15_GENERATOR_IDENTITY, FD15_GENERATOR_SHA256,
+    m4_conformance_manifest_ref, FD15_GENERATOR_IDENTITY, FD15_GENERATOR_SHA256,
     FD15_GENERATOR_VERSION, FD15_INPUTS_SHA256, REGISTRY_SCHEMA_VERSION,
 };
 use pqvcs_server_qualification::contract_vector_checkpoint::{
@@ -22,7 +23,7 @@ use pqvcs_server_qualification::contract_vector_checkpoint::{
     SELECTED_BALLOT, SELECTED_HEADER, SELECTED_HEADER_HEX, SPLIT_REVIEW_SCHEMA_VERSION,
     SUPPLY_CHAIN_EVIDENCE_SCHEMA_VERSION,
 };
-use pqvcs_server_qualification::decoder_corpus::m4_decoder_corpus;
+use pqvcs_server_qualification::decoder_corpus::m4_decoder_corpus_ref;
 use pqvcs_server_qualification::final_unresolved_register::{
     canonical_final_unresolved_items_sha256, EvidenceCoordinate, ExplicitRefusalEvidence,
     FinalItemStatus, FinalUnresolvedItem, EXPLICIT_REFUSAL_EVIDENCE_SCHEMA,
@@ -176,7 +177,7 @@ pub fn contract_vector_valid_packet() -> Value {
         "no_production_parser_reuse_verified": true,
         "no_production_encoder_reuse_verified": true
     });
-    let record_coverage = m4_decoder_corpus()
+    let record_coverage = m4_decoder_corpus_ref()
         .unwrap()
         .targets()
         .map(|(record_type, _)| {
@@ -227,7 +228,7 @@ pub fn contract_vector_valid_packet() -> Value {
             "freeze": freeze(),
             "artifact_sha256": SHA64,
             "registry_schema_version": REGISTRY_SCHEMA_VERSION,
-            "registry_rows": m4_conformance_manifest().unwrap().rows().count(),
+            "registry_rows": m4_conformance_manifest_ref().unwrap().rows().count(),
             "supported_tags": 35,
             "canonical_errors": CANONICAL_VECTOR_ERRORS.len(),
             "feature_floors": 2,
