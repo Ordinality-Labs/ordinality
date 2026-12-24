@@ -22,6 +22,7 @@ pub use pqvcs_server_error::error;
 
 pub mod capsule;
 pub mod change_proof;
+mod change_proof_decode;
 mod change_proof_verify;
 pub mod config;
 pub mod hosted_enrollment;
