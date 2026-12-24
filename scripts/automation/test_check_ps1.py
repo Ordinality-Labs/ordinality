@@ -102,6 +102,17 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         self.assertIn('[string]$ActiveUnitsFile = ""', text)
         self.assertIn("function Record-CargoJsonUnits", text)
 
+    def test_check_ps1_ci_build_uses_fast_zstd_level_1_for_nextest_archives(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertIn(
+            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs",
+            text,
+        )
+        self.assertIn(
+            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration",
+            text,
+        )
+
     def test_check_ps1_declares_precomputed_test_list_json_parameter(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         self.assertIn('[string]$TestListJson = ""', text)
@@ -155,6 +166,8 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         ]
         self.assertEqual(len(invocations), 2, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
+        self.assertIn("--zstd-level", invocations[0])
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
         self.assertEqual(invocations[1][:4], ["test", "--locked", "--no-run", "--message-format=json"])
 
         recorded_lines = [
@@ -219,6 +232,8 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
             if line.strip()
         ]
         self.assertEqual(len(invocations), 2, invocations)
+        self.assertIn("--zstd-level", invocations[0])
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
         self.assertIn("fault-injection", invocations[0])
         self.assertIn("--message-format=json", invocations[1])
         self.assertIn("fault-injection", invocations[1])
@@ -251,6 +266,8 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         ]
         self.assertEqual(len(invocations), 1, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
+        self.assertIn("--zstd-level", invocations[0])
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
 
     def test_check_ps1_worker_mode_declares_scoped_parallel_static_and_scope_graph_gating(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
