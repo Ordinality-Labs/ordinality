@@ -771,26 +771,25 @@ pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
 }
 
 #[cfg(windows)]
-fn for_each_init_metadata(
-    temp: &Path,
-    mut check: impl FnMut(&Path) -> Result<(), CliError>,
-) -> Result<(), CliError> {
-    check(temp)?;
-    for name in ["config", "lock", "oplog", "objects", "signers", "runs"] {
-        check(&temp.join(name))?;
+pub(crate) fn set_metadata_entries_owner(temp: &Path, entries: &[&str]) -> Result<(), CliError> {
+    let user = crate::windows_owner::current_process_sid().map_err(|e| CliError::io(temp, e))?;
+    set_owner(temp, user)?;
+    for name in entries {
+        set_owner(&temp.join(name), user)?;
     }
     Ok(())
 }
 
-#[cfg(windows)]
-pub(crate) fn set_init_metadata_owner(temp: &Path) -> Result<(), CliError> {
-    let user = crate::windows_owner::current_process_sid().map_err(|e| CliError::io(temp, e))?;
-    for_each_init_metadata(temp, |path| set_owner(path, user))
+#[cfg(not(windows))]
+pub(crate) fn set_metadata_entries_owner(_temp: &Path, _entries: &[&str]) -> Result<(), CliError> {
+    Ok(())
 }
 
-#[cfg(not(windows))]
-pub(crate) fn set_init_metadata_owner(_temp: &Path) -> Result<(), CliError> {
-    Ok(())
+fn set_init_metadata_owner(temp: &Path) -> Result<(), CliError> {
+    set_metadata_entries_owner(
+        temp,
+        &["config", "lock", "oplog", "objects", "signers", "runs"],
+    )
 }
 
 #[cfg(unix)]
