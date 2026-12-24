@@ -22,8 +22,7 @@
 
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::fs::File;
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -36,6 +35,7 @@ use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitSyncRecord, Origi
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, View};
 use pqvcs_kernel::record::{op_type, DelegationRecord, LocalOperationRecord, StoredRecord};
+use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
@@ -358,9 +358,7 @@ pub(crate) fn device_key(
     store: &KeyStore,
 ) -> Result<Option<(KeyId, SigAlgorithm)>, KeyStoreError> {
     let entry = device_entry_name(device_algorithm(repo.config().profile));
-    Ok(store
-        .load(entry)?
-        .map(|secret| (secret.key_id(), secret.alg())))
+    store.load_metadata(entry)
 }
 
 /// The Device_Key's Key_ID for labels, or `None` with a warning when the key
@@ -961,6 +959,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         &mut tree_cache,
                         query.name_status,
                         query.stat,
+                        style,
                     )?
                 } else {
                     Vec::new()
@@ -1688,6 +1687,7 @@ fn revision_file_details(
     tree_cache: &mut TreeCache<'_>,
     show_name_status: bool,
     show_stat: bool,
+    style: Style,
 ) -> Result<Vec<String>, CliError> {
     let diff = if let Some(parent_id) = change.parents.first() {
         let parent_tree = if let Some(parent) = changes.get(parent_id) {
@@ -1774,7 +1774,7 @@ fn revision_file_details(
                     deletions,
                 } => {
                     let total = insertions.saturating_add(deletions);
-                    let bar = format_stat_bar(insertions, deletions);
+                    let bar = format_stat_bar(insertions, deletions, style);
                     if bar.is_empty() {
                         lines.push(format!("{escaped:<max_name_len$} | {total}"));
                     } else {
@@ -1798,8 +1798,10 @@ fn revision_file_details(
         } else {
             "deletions"
         };
+        let ins_part = style.added(&format!("{total_ins} {ins_word}(+)"));
+        let del_part = style.deleted(&format!("{total_del} {del_word}(-)"));
         lines.push(format!(
-            "{file_count} {file_word} changed, {total_ins} {ins_word}(+), {total_del} {del_word}(-)"
+            "{file_count} {file_word} changed, {ins_part}, {del_part}"
         ));
     }
 
@@ -1859,15 +1861,14 @@ pub(crate) fn read_delegation_record(
     named: &[u8],
 ) -> Option<DelegationRecord> {
     let run: [u8; 16] = run.try_into().ok()?;
-    let mut bytes = Vec::new();
-    File::open(delegation_path(repo, &run))
-        .ok()?
-        .take(MAX_DELEGATION_FILE_LEN.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if u64::try_from(bytes.len()).ok()? > MAX_DELEGATION_FILE_LEN {
+    let BoundedFile::Bytes(bytes) = regular_file::read_bounded_following_symlinks(
+        &delegation_path(repo, &run),
+        MAX_DELEGATION_FILE_LEN,
+    )
+    .ok()?
+    else {
         return None;
-    }
+    };
     let signed = StoredRecord::decode(&bytes)
         .ok()?
         .to_signed::<DelegationRecord>()

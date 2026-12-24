@@ -150,9 +150,8 @@ pub(super) type PublishedArchiveService = Arc<RwLock<Option<(u64, Arc<HostedArch
 
 /// Shared read-only handle for concurrent [`LifecycleWorker`] export
 /// downloads and audit-chain snapshots without acquiring the mutation mutex.
-#[cfg(feature = "postgres")]
 #[derive(Clone)]
-pub(crate) struct LifecycleReadHandle<S> {
+pub struct LifecycleReadHandle<S> {
     pub(super) store: S,
     pub(super) subject: Vec<u8>,
     pub(super) published_service: PublishedArchiveService,
@@ -161,13 +160,12 @@ pub(crate) struct LifecycleReadHandle<S> {
     pub(super) published_audit_chains: Arc<RwLock<BTreeMap<[u8; 48], AuditChain>>>,
 }
 
-#[cfg(feature = "postgres")]
 impl<S> LifecycleReadHandle<S>
 where
     S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore + Clone,
 {
     /// Returns a snapshot of the latest published lifecycle audit chains.
-    pub(crate) fn audit_chains(&self) -> BTreeMap<[u8; 48], AuditChain> {
+    pub fn audit_chains(&self) -> BTreeMap<[u8; 48], AuditChain> {
         self.published_audit_chains
             .read()
             .map(|guard| guard.clone())
@@ -177,7 +175,7 @@ where
     /// Downloads a frozen export using a shared read snapshot of the archive
     /// service and a cloned store handle (sharing `PgHostedStore`'s internal
     /// connection pool) without blocking on in-flight lifecycle mutations.
-    pub(crate) fn download_export_checked(
+    pub fn download_export_checked(
         &self,
         caller: HostedCaller,
         scope: &HostedScope,
