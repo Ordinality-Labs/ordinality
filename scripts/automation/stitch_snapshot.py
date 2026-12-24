@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fnmatch
 import hashlib
 import json
 import math
@@ -49,6 +50,10 @@ ARCH_CRATE_RE = re.compile(r"^\s*-\s+`crates/([A-Za-z0-9_-]+)/`")
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 INLINE_CODE_RE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
 BRACE_GROUP_RE = re.compile(r"\{([^{}]+,[^{}]+)\}")
+CRATE_TOKEN_RE = re.compile(r"^pqvcs-[A-Za-z0-9_*?-]+/?$")
+AT_INCLUDE_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])@(\.?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.[A-Za-z0-9]+)"
+)
 REPO_PATH_ROOTS = frozenset(
     {
         "crates",
@@ -187,12 +192,18 @@ def _is_repo_path_token(token: str, repo_root: Path) -> bool:
     return first_segment in REPO_PATH_ROOTS or (repo_root / first_segment).is_dir()
 
 
-def _check_context_doc_paths(repo_root: Path) -> list[str]:
-    """Check relative Markdown links and backticked repo paths in `docs/agent-context/*.md`."""
+def _check_context_doc_paths(
+    repo_root: Path,
+    workspace_crates: list[str] | None = None,
+) -> list[str]:
+    """Check relative Markdown links, backticked repo paths, and crate tokens in `docs/agent-context/*.md`."""
     errors: list[str] = []
     context_dir = repo_root / "docs" / "agent-context"
     if not context_dir.is_dir():
         return errors
+
+    crates = workspace_crates if workspace_crates is not None else parse_workspace_crates(repo_root)
+    crate_set = set(crates)
 
     for md_path in sorted(context_dir.glob("*.md")):
         rel_md = md_path.relative_to(repo_root).as_posix()
@@ -224,23 +235,84 @@ def _check_context_doc_paths(repo_root: Path) -> list[str]:
 
             for match in INLINE_CODE_RE.finditer(line):
                 token = match.group(1).strip()
-                if not _is_repo_path_token(token, repo_root):
+                if _is_repo_path_token(token, repo_root):
+                    normalized = token[2:] if token.startswith("./") else token
+                    for candidate in _expand_braces(normalized):
+                        if "*" in candidate or "?" in candidate:
+                            if not any(repo_root.glob(candidate)):
+                                errors.append(
+                                    f"{rel_md}:{line_no}: broken path pattern '{candidate}' "
+                                    f"(no matching files or directories)"
+                                )
+                        else:
+                            target = repo_root / candidate.rstrip("/")
+                            exists = target.is_dir() if candidate.endswith("/") else target.exists()
+                            if not exists:
+                                errors.append(
+                                    f"{rel_md}:{line_no}: missing repository path '{candidate}'"
+                                )
                     continue
-                normalized = token[2:] if token.startswith("./") else token
-                for candidate in _expand_braces(normalized):
+
+                if CRATE_TOKEN_RE.match(token):
+                    candidate = token.rstrip("/")
                     if "*" in candidate or "?" in candidate:
-                        if not any(repo_root.glob(candidate)):
+                        if not any(fnmatch.fnmatchcase(crate, candidate) for crate in crates):
                             errors.append(
-                                f"{rel_md}:{line_no}: broken path pattern '{candidate}' "
-                                f"(no matching files or directories)"
+                                f"{rel_md}:{line_no}: unknown workspace crate pattern '{candidate}' "
+                                f"(matches no workspace crates)"
                             )
-                    else:
-                        target = repo_root / candidate.rstrip("/")
-                        exists = target.is_dir() if candidate.endswith("/") else target.exists()
-                        if not exists:
-                            errors.append(
-                                f"{rel_md}:{line_no}: missing repository path '{candidate}'"
-                            )
+                    elif candidate not in crate_set:
+                        errors.append(
+                            f"{rel_md}:{line_no}: unknown workspace crate '{candidate}'"
+                        )
+    return errors
+
+
+def _extract_at_includes(path: Path) -> list[tuple[int, str]]:
+    """Extract normalized `@`-include targets outside fenced and inline code."""
+    includes: list[tuple[int, str]] = []
+    in_fence = False
+    for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        stripped = line.lstrip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        cleaned = INLINE_CODE_RE.sub("", line)
+        for match in AT_INCLUDE_RE.finditer(cleaned):
+            raw_target = match.group(1)
+            normalized = raw_target[2:] if raw_target.startswith("./") else raw_target
+            includes.append((line_no, normalized))
+    return includes
+
+
+def _check_duplicate_agent_includes(repo_root: Path) -> list[str]:
+    """Detect duplicate `@`-includes within or across `CLAUDE.md` and `AGENTS.md`."""
+    errors: list[str] = []
+    seen_by_file: dict[str, dict[str, int]] = {}
+    for rel_name in ("CLAUDE.md", "AGENTS.md"):
+        doc_path = repo_root / rel_name
+        if not doc_path.is_file():
+            continue
+        seen: dict[str, int] = {}
+        for line_no, target in _extract_at_includes(doc_path):
+            if target in seen:
+                errors.append(
+                    f"duplicate @-include '{target}' in {rel_name}:{line_no} "
+                    f"(already included at {rel_name}:{seen[target]})"
+                )
+            else:
+                seen[target] = line_no
+        seen_by_file[rel_name] = seen
+
+    claude_includes = seen_by_file.get("CLAUDE.md", {})
+    agents_includes = seen_by_file.get("AGENTS.md", {})
+    for target in sorted(set(claude_includes) & set(agents_includes)):
+        errors.append(
+            f"duplicate @-include '{target}' across CLAUDE.md:{claude_includes[target]} "
+            f"and AGENTS.md:{agents_includes[target]}"
+        )
     return errors
 
 
@@ -269,7 +341,8 @@ def check_context_doc_drift(
                 + ", ".join(extra)
             )
 
-    errors.extend(_check_context_doc_paths(repo_root))
+    errors.extend(_check_context_doc_paths(repo_root, workspace_crates=workspace_crates))
+    errors.extend(_check_duplicate_agent_includes(repo_root))
 
     actual_hashes = collect_doc_hashes(repo_root)
     if "AGENTS.md" not in actual_hashes:

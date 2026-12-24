@@ -313,7 +313,7 @@ fn build_crc32c_zero_byte_pow2() -> [[u32; GF2_DIM]; 32] {
 /// Combines `crc1` and `crc2` across `len2` bytes (identical to
 /// `crc32c::crc32c_combine(crc1, crc2, len2)` for `len2 <= u32::MAX`) using
 /// precomputed power-of-two GF(2) byte-shift matrices.
-fn combine_prefix_crc(mut crc1: u32, crc2: u32, mut len2: usize) -> u32 {
+pub(crate) fn combine_prefix_crc(mut crc1: u32, crc2: u32, mut len2: usize) -> u32 {
     if len2 == 0 {
         return crc1;
     }
