@@ -17,16 +17,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 
 use crate::display::escape;
 use crate::error::CliError;
 use crate::repo::{bad, flush_dir};
-use crate::temp_name;
 
 mod agent;
 mod template;
@@ -95,6 +95,8 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "git",
     "file",
     "blame",
+    "branch",
+    "switch",
     "tag",
     "key",
     "rehearse",
@@ -698,28 +700,19 @@ pub fn write_preferences(path: &Path, prefs: &Preferences) -> Result<(), CliErro
         source,
     })?;
 
-    let (temp, mut file) = make_prefs_temp(parent)?;
-    if let Err(source) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::Io { path: temp, source });
-    }
-    drop(file);
-
-    if let Err(source) = fs::rename(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        });
-    }
+    atomic_publish_file(
+        path,
+        bytes,
+        AtomicPublishOptions::default()
+            .with_temp_prefix("preferences.tmp")
+            .with_sync_parent_dir(false),
+    )
+    .map_err(|err| CliError::Io {
+        path: err.path,
+        source: err.source,
+    })?;
     flush_dir(parent)?;
     Ok(())
-}
-
-fn make_prefs_temp(parent: &Path) -> Result<(PathBuf, File), CliError> {
-    temp_name::create_prefixed_temp_file(parent, temp_name::PREFERENCES_TEMP_PREFIX)
-        .map_err(|(path, source)| CliError::Io { path, source })
 }
 
 /// Splits a command alias value into `ord` argument tokens without invoking a
