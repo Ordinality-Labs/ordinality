@@ -818,13 +818,7 @@ pub(super) fn render_done_with_header(
 }
 
 pub(super) fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
+    crate::term::print_direct(text)
 }
 
 #[cfg(test)]
