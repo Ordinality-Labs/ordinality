@@ -267,7 +267,7 @@ impl Hist {
         View::new(wc, view.branches().to_vec()).unwrap()
     }
 
-    fn record(
+    pub fn record(
         &mut self,
         signer: Option<&Signer>,
         t: u64,
