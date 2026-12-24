@@ -5,5 +5,5 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    pqvcs_hosted_service::m8_production_service::main()
+    pqvcs_m8_production_service::main()
 }
