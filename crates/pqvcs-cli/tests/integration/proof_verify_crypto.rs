@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use pqvcs_wire::change_proof::{self, PccValue, RecordKind, W_NOT_BEFORE};
+use pqvcs_wire_proofs::change_proof::{self, PccValue, RecordKind, W_NOT_BEFORE};
 
 use crate::common::{binary, OrdHarness, TestDir};
 

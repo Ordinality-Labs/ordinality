@@ -10,7 +10,7 @@ use pqvcs_kernel::crypto::{verify_signature, PublicKey, SigAlgorithm, Signature}
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
-use pqvcs_wire::change_proof::{
+use pqvcs_wire_proofs::change_proof::{
     ProofSignatureVerifier, ProofTrustAnchors, SignatureVerificationRefusal, TrustedProofKey,
 };
 
@@ -240,7 +240,7 @@ pub(crate) fn load_required_trust_anchors(
 /// When no trust anchors are supplied (or the supplied directories are empty),
 /// returns an empty [`ProofTrustAnchors`] with [`KernelProofSignatureVerifier`]
 /// attached so `evaluate_verified_with_objects` fails closed with a structured
-/// [`pqvcs_wire::change_proof::ProofVerdict::Refused`].
+/// [`pqvcs_wire_proofs::change_proof::ProofVerdict::Refused`].
 pub(crate) fn load_verify_trust_anchors(
     trust_anchors: &[PathBuf],
     repo: Option<&Path>,

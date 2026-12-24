@@ -404,11 +404,11 @@ fn proof_scope_child(work: &Path) {
         .expect("positive proof output carries proof_path")
         .to_owned();
     let proof_env =
-        pqvcs_wire::change_proof::decode(&fs::read(work.join(&proof)).unwrap()).unwrap();
+        pqvcs_wire_proofs::change_proof::decode(&fs::read(work.join(&proof)).unwrap()).unwrap();
     let eval_time = proof_env
-        .record(pqvcs_wire::change_proof::RecordKind::Warrant)
+        .record(pqvcs_wire_proofs::change_proof::RecordKind::Warrant)
         .unwrap()
-        .uint(pqvcs_wire::change_proof::W_NOT_BEFORE)
+        .uint(pqvcs_wire_proofs::change_proof::W_NOT_BEFORE)
         .unwrap()
         .to_string();
     let verified = Command::new(binary())

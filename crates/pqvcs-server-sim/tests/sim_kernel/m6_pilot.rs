@@ -365,10 +365,11 @@ fn produce_agent_pilot_proof() -> PilotProduction {
         .join("signers")
         .to_string_lossy()
         .into_owned();
-    let env = pqvcs_wire::change_proof::decode(&proof_bytes).expect("decode positive proof");
+    let env =
+        pqvcs_server_proofs::change_proof::decode(&proof_bytes).expect("decode positive proof");
     let eval_time = env
-        .record(pqvcs_wire::change_proof::RecordKind::Warrant)
-        .and_then(|record| record.uint(pqvcs_wire::change_proof::W_NOT_BEFORE))
+        .record(pqvcs_server_proofs::change_proof::RecordKind::Warrant)
+        .and_then(|record| record.uint(pqvcs_server_proofs::change_proof::W_NOT_BEFORE))
         .unwrap_or(0)
         .to_string();
     let original_verify = ord_in(
