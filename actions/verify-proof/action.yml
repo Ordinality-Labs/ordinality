@@ -149,6 +149,7 @@ runs:
             crates/pqvcs-keystore \
             crates/pqvcs-path-guard \
             crates/pqvcs-wire \
+            crates/pqvcs-wire-proofs \
             crates/pqvcs-server-error \
             -type f \( -name 'Cargo.toml' -o -name '*.rs' -o -name 'build.rs' \) \
             | LC_ALL=C sort \
