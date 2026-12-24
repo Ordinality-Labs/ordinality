@@ -20,7 +20,7 @@ use crate::object::{
     check_object, decode_content_slice, encode_content, has_tag, Blob, Chunk, FileManifest,
     ObjectKind,
 };
-use crate::store::{available_parallel_workers, try_map_parallel, ObjectStore};
+use crate::store::{available_parallel_workers, ObjectStore};
 
 mod cdc;
 mod pipeline;
@@ -28,7 +28,10 @@ mod pipeline;
 #[cfg(test)]
 use cdc::{rounded_log2, select_masks};
 use cdc::{CdcConfig, ReaderCdc, SliceCdc};
-use pipeline::{prepare_chunk, run_pipelined_chunks, slice_chunk, store_chunks_serial};
+use pipeline::{
+    prepare_chunk, run_pipelined_chunks, run_pipelined_owned_chunks, slice_chunk,
+    store_chunks_serial, store_owned_chunks_serial,
+};
 
 /// Maximum number of chunks processed in one parallel batch window.
 const MAX_BATCH_CHUNKS: usize = 64;
@@ -136,52 +139,12 @@ fn put_with(
     }
 }
 
-/// Stores a batch of encoded objects and checks the store named every object with `alg`.
-fn put_batch_with(
-    store: &dyn ObjectStore,
-    alg: HashAlgorithm,
-    encoded: &[&[u8]],
-) -> Result<Vec<ObjectId>, KernelError> {
-    let ids = store.put_batch(encoded)?;
-    if ids.len() != encoded.len() {
-        return Err(KernelError::InvalidParams(
-            "the store returned a different number of object IDs than requested",
-        ));
-    }
-    if ids.iter().all(|id| id.alg() == alg) {
-        Ok(ids)
-    } else {
-        Err(KernelError::InvalidParams(
-            "the store's hash algorithm differs from the one requested",
-        ))
-    }
-}
-
-/// Flushes a bounded window of streamed chunk payloads to `store` and appends their
-/// `(ObjectId, length)` entries to `chunks`.
-fn flush_chunk_window(
-    store: &dyn ObjectStore,
-    alg: HashAlgorithm,
-    window: &mut Vec<(Vec<u8>, u64)>,
-    chunks: &mut Vec<(ObjectId, u64)>,
-) -> Result<(), KernelError> {
-    match window.as_slice() {
-        [] => return Ok(()),
-        [(data, len)] => {
-            let id = put_with(store, alg, &encode_chunk(data)?)?;
-            chunks.push((id, *len));
-        }
-        items => {
-            let encoded = try_map_parallel(items, |(data, _)| encode_chunk(data))?;
-            let refs: Vec<&[u8]> = encoded.iter().map(Vec::as_slice).collect();
-            let ids = put_batch_with(store, alg, &refs)?;
-            for (id, (_, len)) in ids.into_iter().zip(items.iter()) {
-                chunks.push((id, *len));
-            }
-        }
-    }
-    window.clear();
-    Ok(())
+/// Converts a [`ReaderCdc`] item into an owned chunk payload and `u64` length.
+fn map_reader_chunk(chunk_res: io::Result<Vec<u8>>) -> Result<(Vec<u8>, u64), KernelError> {
+    let data = chunk_res.map_err(KernelError::Io)?;
+    let len = u64::try_from(data.len())
+        .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
+    Ok((data, len))
 }
 
 /// Returns how many leading items fit in the next bounded batch window (at least 1 when non-empty).
@@ -308,33 +271,38 @@ pub fn store_file_reader<R: io::Read>(
     let config = CdcConfig::from_params(params)?;
     let chained = io::Cursor::new(prefix).chain(reader);
     let mut cdc = ReaderCdc::new(chained, config);
-    let mut chunks = Vec::new();
-    let mut total_length: u64 = 0;
-    let mut window: Vec<(Vec<u8>, u64)> = Vec::with_capacity(MAX_BATCH_CHUNKS);
-    let mut window_bytes: u64 = 0;
-    while let Some(chunk_data) = cdc.next_chunk()? {
-        let len = u64::try_from(chunk_data.len())
-            .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
-        total_length = total_length
-            .checked_add(len)
-            .ok_or(KernelError::InvalidParams(
-                "file longer than u64::MAX bytes",
-            ))?;
-        if !window.is_empty()
-            && (window.len() >= MAX_BATCH_CHUNKS
-                || window_bytes.saturating_add(len) > MAX_BATCH_BYTES)
-        {
-            flush_chunk_window(store, alg, &mut window, &mut chunks)?;
-            window_bytes = 0;
+    let chunks = match cdc.next().map(map_reader_chunk) {
+        None => Vec::new(),
+        Some(first_res) => {
+            let (first_data, first_len) = first_res?;
+            match cdc.next().map(map_reader_chunk) {
+                None => {
+                    let id = put_with(store, alg, &encode_chunk(&first_data)?)?;
+                    vec![(id, first_len)]
+                }
+                Some(second_res) => {
+                    let (second_data, second_len) = second_res?;
+                    let iter = [Ok((first_data, first_len)), Ok((second_data, second_len))]
+                        .into_iter()
+                        .chain(cdc.map(map_reader_chunk));
+                    let available = available_parallel_workers();
+                    if available <= 1 {
+                        store_owned_chunks_serial(store, alg, iter)?
+                    } else {
+                        let worker_count = available.saturating_sub(1).max(1);
+                        run_pipelined_owned_chunks(store, alg, iter, worker_count, |_, content| {
+                            prepare_chunk(alg, content)
+                        })?
+                    }
+                }
+            }
         }
-        window.push((chunk_data, len));
-        window_bytes = window_bytes.saturating_add(len);
-        if window.len() >= MAX_BATCH_CHUNKS {
-            flush_chunk_window(store, alg, &mut window, &mut chunks)?;
-            window_bytes = 0;
-        }
-    }
-    flush_chunk_window(store, alg, &mut window, &mut chunks)?;
+    };
+    let total_length = chunks.iter().try_fold(0u64, |acc, (_, len)| {
+        acc.checked_add(*len).ok_or(KernelError::InvalidParams(
+            "file longer than u64::MAX bytes",
+        ))
+    })?;
     let manifest = FileManifest {
         chunker_id: CHUNKER_ID.to_owned(),
         params: *params,
@@ -940,5 +908,7 @@ pub fn verify_chunk(
     }
 }
 
+#[cfg(test)]
+mod pipeline_tests;
 #[cfg(test)]
 mod tests;

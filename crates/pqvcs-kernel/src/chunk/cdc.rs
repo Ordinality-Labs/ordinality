@@ -216,3 +216,11 @@ impl<R: io::Read> ReaderCdc<R> {
         Ok(Some(data))
     }
 }
+
+impl<R: io::Read> Iterator for ReaderCdc<R> {
+    type Item = io::Result<Vec<u8>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_chunk().transpose()
+    }
+}

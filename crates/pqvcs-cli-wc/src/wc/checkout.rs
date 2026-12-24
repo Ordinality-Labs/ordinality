@@ -41,8 +41,9 @@ use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, EntryKind, MultiConflict, Tree, View};
-use pqvcs_kernel::object::ObjectKind;
+#[cfg(test)]
+use pqvcs_kernel::history::Tree;
+use pqvcs_kernel::history::{Change, ChangeId, EntryKind, MultiConflict, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
 use pqvcs_kernel::KernelError;
@@ -50,7 +51,9 @@ use pqvcs_kernel::KernelError;
 use rustix::fs::{renameat, statat, symlinkat, unlinkat, AtFlags, FileType};
 
 use crate::wc::conflict;
-use crate::wc::portable::{is_hfs_repository_alias, windows_name_problem, NameFolding, Problem};
+#[cfg(not(unix))]
+use crate::wc::portable::windows_name_problem;
+use crate::wc::portable::{is_hfs_repository_alias, NameFolding, Problem};
 #[cfg(all(not(target_os = "linux"), not(windows)))]
 use crate::wc::state::fingerprint_of_metadata;
 #[cfg(any(unix, windows))]
@@ -58,7 +61,7 @@ use crate::wc::state::WcFingerprint;
 use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 #[cfg(test)]
 use crate::wc::tree::{build_tree, flatten};
-use crate::wc::tree::{join, CachedObject, EmptyDirs, TreeBudget, TreeCache, TreePatch};
+use crate::wc::tree::{join, EmptyDirs, TreeCache, TreePatch};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::{Signer, SignerProvider};
 use pqvcs_cli_core::ops::{record, OpIndex};
@@ -350,9 +353,33 @@ pub fn checkout(
     from: &ObjectId,
     to: &ObjectId,
 ) -> Result<CheckoutReport, CliError> {
+    checkout_with_state(repo, idx, signer, from, to, None).map(|(report, _)| report)
+}
+
+/// Same as [`checkout`], reusing an optional preloaded [`WcState`] and
+/// returning the updated [`WcState`] alongside [`CheckoutReport`] so callers
+/// can thread working-copy state across `prepare`, checkout, and `finish`
+/// without decoding `.ord/wc-state` more than once.
+pub fn checkout_with_state(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    from: &ObjectId,
+    to: &ObjectId,
+    wc_state: Option<WcState>,
+) -> Result<(CheckoutReport, WcState), CliError> {
     fault::hit(Point::Started)?;
     let marker = read_marker(repo)?;
-    run(repo, idx, signer.resolve()?, from, to, Mode::Normal, marker)
+    run(
+        repo,
+        idx,
+        signer.resolve()?,
+        from,
+        to,
+        Mode::Normal,
+        marker,
+        wc_state,
+    )
 }
 
 /// Finishes or discards a Checkout that a crash interrupted (Requirement
@@ -393,7 +420,17 @@ pub fn resume_report(
     let from = marker.from.clone();
     let to = marker.to.clone();
     let signer = signer.resolve()?;
-    run(repo, idx, signer, &from, &to, Mode::Resume, Some(marker)).map(Some)
+    run(
+        repo,
+        idx,
+        signer,
+        &from,
+        &to,
+        Mode::Resume,
+        Some(marker),
+        None,
+    )
+    .map(|(report, _)| Some(report))
 }
 
 /// Tries each Pending_Path once more, before the command's Snapshot
@@ -468,7 +505,7 @@ pub fn retry_pending_with_state(
         let disk = ctx.inspect(&path, true)?;
         let other_case = !disk.is_absent() && ctx.actual_disk_path(&path)?.is_some();
         if disk.is_absent() || other_case {
-            ctx.next.records.remove(&path);
+            ctx.next_remove(&path);
             removed_pending.push(path);
             continue;
         }
@@ -478,7 +515,7 @@ pub fn retry_pending_with_state(
         ctx.known.insert(path.clone(), disk_id);
         ctx.remove(&path)?;
         if !matches!(
-            ctx.next.records.get(&path).map(|r| &r.state),
+            ctx.next_record(&path).map(|r| &r.state),
             Some(PathState::Pending { .. })
         ) {
             removed_pending.push(path);
@@ -514,9 +551,7 @@ pub fn retry_pending_with_state(
 
     if !removed_pending.is_empty() {
         let mut revisit: Vec<(Vec<u8>, Entry)> = ctx
-            .next
-            .records
-            .iter()
+            .next_records_iter()
             .filter_map(|(p, r)| match &r.state {
                 PathState::Unmaterialized { entry, reason }
                     if (reason == reason::PATH_IN_THE_WAY
@@ -525,7 +560,7 @@ pub fn retry_pending_with_state(
                             .iter()
                             .any(|rem| is_below(p, rem) || is_below(rem, p)) =>
                 {
-                    Some((p.clone(), entry.clone()))
+                    Some((p.to_vec(), entry.clone()))
                 }
                 _ => None,
             })
@@ -542,8 +577,9 @@ pub fn retry_pending_with_state(
         }
     }
 
-    ctx.next.save(repo)?;
-    Ok((ctx.report, Some(ctx.next)))
+    let (report, next) = ctx.into_report_and_state();
+    next.save(repo)?;
+    Ok((report, Some(next)))
 }
 
 /// The Tree of the Working_Copy_Change in the View `view`.
@@ -570,134 +606,8 @@ enum Action {
     Left,
 }
 
-/// What the target Tree asks for.
-#[derive(Debug, Default)]
-struct Plan {
-    budget: TreeBudget,
-    /// Leaves that can be written here, by path.
-    wanted: BTreeMap<Vec<u8>, Entry>,
-    /// Shallowest paths that can't, with their entries and reasons.
-    unmat: BTreeMap<Vec<u8>, (Entry, Vec<u8>)>,
-}
-
 fn reason_of(p: Problem) -> Vec<u8> {
     p.reason().as_bytes().to_vec()
-}
-
-/// Whether `set` contains `path` or any path strictly below `path`.
-fn has_at_or_below(set: &BTreeSet<Vec<u8>>, path: &[u8]) -> bool {
-    if set.is_empty() {
-        return false;
-    }
-    if set.contains(path) {
-        return true;
-    }
-    let mut prefix = Vec::with_capacity(path.len().saturating_add(1));
-    prefix.extend_from_slice(path);
-    prefix.push(b'/');
-    set.range(prefix.clone()..)
-        .next()
-        .is_some_and(|k| k.starts_with(&prefix))
-}
-
-/// Walks the target Tree `tree` against the source Tree `from` at the same
-/// path, splitting the entries that differ into writable leaves and
-/// Unmaterialized_Paths (Requirements 3.4, 3.6, 10.1, 10.2). Names are
-/// checked in every directory that changed; an entry equal to the source's
-/// is skipped unless it is at, above, or below a prior Unmaterialized_Path
-/// that may now be materializable.
-#[allow(clippy::too_many_arguments)]
-fn plan_tree(
-    cache: &mut TreeCache<'_>,
-    tree: &Tree,
-    from: Option<&Tree>,
-    prefix: &[u8],
-    folding: NameFolding,
-    prior_unmat: &BTreeSet<Vec<u8>>,
-    in_unmat: bool,
-    plan: &mut Plan,
-) -> Result<(), CliError> {
-    plan.budget.enter(tree, prefix)?;
-    let names: Vec<&[u8]> = tree.entries().iter().map(|e| e.name.as_slice()).collect();
-    let losers: BTreeSet<usize> = if folding.any() {
-        clash_losers(&names, folding)
-    } else {
-        BTreeSet::new()
-    };
-    for (i, e) in tree.entries().iter().enumerate() {
-        let path = join(prefix, &e.name);
-        let entry = Entry {
-            kind: e.kind,
-            target: e.target.clone(),
-        };
-        if is_hfs_repository_alias(&e.name) {
-            plan.unmat.insert(path, (entry, REPOSITORY_ALIAS.to_vec()));
-            continue;
-        }
-        let name_problem = if cfg!(windows) {
-            windows_name_problem(&e.name)
-        } else {
-            None
-        };
-        let problem = name_problem.or_else(|| losers.contains(&i).then_some(Problem::CaseClash));
-        if let Some(p) = problem {
-            plan.unmat.insert(path, (entry, reason_of(p)));
-            continue;
-        }
-        let had = from.and_then(|t| t.get(&e.name));
-        let revisit = in_unmat || has_at_or_below(prior_unmat, &path);
-        if !revisit && had.is_some_and(|h| h.kind == e.kind && h.target == e.target) {
-            continue;
-        }
-        match cache.inspect_object(&e.target)? {
-            CachedObject::Other(None) => {
-                plan.unmat
-                    .insert(path, (entry, state::reason::UNSUPPORTED_KIND.to_vec()));
-            }
-            // A submodule checkout belongs to Git: Checkout never materializes,
-            // replaces or removes it (Requirement 11.2). A non-Git_Link target is
-            // still the kind mismatch of Requirement 3.6 below.
-            CachedObject::Other(Some(ObjectKind::GitLink)) if e.kind == EntryKind::Submodule => {}
-            CachedObject::Tree(sub) if e.kind == EntryKind::Directory => {
-                let had_sub = match had {
-                    Some(h) if h.kind == EntryKind::Directory => cache.try_load(&h.target)?,
-                    _ => None,
-                };
-                let child_in_unmat = in_unmat || prior_unmat.contains(&path);
-                plan_tree(
-                    cache,
-                    &sub,
-                    had_sub.as_deref(),
-                    &path,
-                    folding,
-                    prior_unmat,
-                    child_in_unmat,
-                    plan,
-                )?;
-            }
-            CachedObject::Other(Some(kind)) => {
-                let fits = matches!(
-                    (e.kind, kind),
-                    (
-                        EntryKind::File | EntryKind::Executable,
-                        ObjectKind::Blob | ObjectKind::FileManifest
-                    ) | (EntryKind::Symlink, ObjectKind::Blob)
-                        | (EntryKind::Conflict, ObjectKind::Conflict)
-                );
-                if fits {
-                    plan.wanted.insert(path, entry);
-                } else {
-                    plan.unmat
-                        .insert(path, (entry, state::reason::KIND_MISMATCH.to_vec()));
-                }
-            }
-            CachedObject::Tree(_) => {
-                plan.unmat
-                    .insert(path, (entry, state::reason::KIND_MISMATCH.to_vec()));
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -742,8 +652,8 @@ fn descendant_bounds(path: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (start, end)
 }
 
+#[cfg(test)]
 fn drop_records(records: &mut BTreeMap<Vec<u8>, WcRecord>, path: &[u8]) {
-    #[cfg(test)]
     if legacy_drop::enabled() {
         legacy_drop::drop_records(records, path);
         return;
@@ -768,12 +678,12 @@ fn drop_records(records: &mut BTreeMap<Vec<u8>, WcRecord>, path: &[u8]) {
     }
 }
 
+#[cfg(test)]
 fn drop_records_keeping(
     records: &mut BTreeMap<Vec<u8>, WcRecord>,
     path: &[u8],
     keep: impl Fn(&WcRecord) -> bool,
 ) {
-    #[cfg(test)]
     if legacy_drop::enabled() {
         legacy_drop::drop_records_keeping(records, path, keep);
         return;
@@ -796,6 +706,33 @@ fn drop_records_keeping(
         if records.get(a).is_some_and(|r| !keep(r)) {
             records.remove(a);
         }
+    }
+}
+
+#[cfg(test)]
+#[inline]
+fn note_conflict_render() {
+    conflict_render_probe::note_render();
+}
+
+#[cfg(test)]
+mod conflict_render_probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        static RENDERS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn reset() {
+        RENDERS.with(|r| r.set(0));
+    }
+
+    pub(super) fn note_render() {
+        RENDERS.with(|r| r.set(r.get().saturating_add(1)));
+    }
+
+    pub(super) fn count() -> u64 {
+        RENDERS.with(Cell::get)
     }
 }
 
@@ -1220,6 +1157,10 @@ type Listing = HashMap<Vec<u8>, Vec<Vec<u8>>>;
 /// Result of staging a symlink: `(temp_path, is_dir_link, fallback_pending_sync)`.
 type StagedLink = (PathBuf, bool, PendingSync);
 
+/// Cached rendered conflict payload: `Some((stored_id, bytes))` or `None` when
+/// the conflict renders to no file on disk.
+type RenderedConflict = Option<(ObjectId, Rc<[u8]>)>;
+
 /// One Checkout's working state.
 struct Ctx<'a> {
     repo: &'a Repo,
@@ -1228,8 +1169,9 @@ struct Ctx<'a> {
     params: ChunkerParams,
     /// WC_State as loaded: what is stored for each path.
     old: WcState,
-    /// WC_State as it will be saved.
-    next: WcState,
+    /// Delta overlay applied to `old` before saving the updated `WcState`.
+    /// `Some(record)` inserts/replaces a record; `None` removes it.
+    next_delta: BTreeMap<Vec<u8>, Option<WcRecord>>,
     /// For each path, the stored content of what the disk holds now.
     known: HashMap<Vec<u8>, ObjectId>,
     /// The Rescue_Revisions' parent.
@@ -1252,8 +1194,13 @@ struct Ctx<'a> {
     /// fold key, read once and kept up to date as this Checkout changes it.
     listings: HashMap<Vec<u8>, Listing>,
     /// For disks that fold names: each recorded disk content by the fold key
-    /// of its path, since another spelling of the name reaches the same file.
-    folded: HashMap<Vec<u8>, Vec<ObjectId>>,
+    /// of its path, lazily populated on the first folded lookup miss in
+    /// `is_stored`.
+    folded: Option<HashMap<Vec<u8>, Vec<ObjectId>>>,
+    /// Per-checkout cache of rendered conflict payloads keyed by conflict
+    /// `ObjectId`, so each conflict renders at most once across pre-pass,
+    /// record creation, and Step 4 staging.
+    conflict_renders: HashMap<ObjectId, RenderedConflict>,
     /// Per-checkout token embedded in staged temp names.
     temp_nonce: String,
     /// Monotonic counter for temp names within this checkout.
@@ -1310,14 +1257,6 @@ impl<'a> Ctx<'a> {
         temp_nonce: Option<String>,
     ) -> Result<Self, CliError> {
         let folding = repo.config().name_folding();
-        let mut folded: HashMap<Vec<u8>, Vec<ObjectId>> = HashMap::new();
-        if folding.any() {
-            for (p, r) in &old.records {
-                if let Some(id) = r.state.disk_content() {
-                    folded.entry(folding.key(p)).or_default().push(id.clone());
-                }
-            }
-        }
         let temp_nonce = match temp_nonce {
             Some(n) => n,
             None => random_hex()?,
@@ -1331,8 +1270,8 @@ impl<'a> Ctx<'a> {
             idx,
             signer,
             params: ChunkerParams::default(),
-            next: old.clone(),
             old,
+            next_delta: BTreeMap::new(),
             known: HashMap::new(),
             parent,
             from_root: from.clone(),
@@ -1344,7 +1283,8 @@ impl<'a> Ctx<'a> {
             done: 0,
             folding,
             listings: HashMap::new(),
-            folded,
+            folded: None,
+            conflict_renders: HashMap::new(),
             temp_nonce,
             temp_seq: 0,
             dirty_dirs: BTreeSet::new(),
@@ -1685,29 +1625,38 @@ impl<'a> Ctx<'a> {
         Ok(false)
     }
     /// The content a conflict entry writes, as stored, or `None` for no file.
-    fn conflict_content(&self, target: &ObjectId) -> Result<Option<(ObjectId, Vec<u8>)>, CliError> {
-        self.conflict_content_with_store(self.store(), target)
+    fn conflict_content(&mut self, target: &ObjectId) -> Result<RenderedConflict, CliError> {
+        let store = self.repo.store();
+        self.conflict_content_with_store(store, target)
     }
 
     fn conflict_content_with_store(
-        &self,
+        &mut self,
         store: &dyn ObjectStore,
         target: &ObjectId,
-    ) -> Result<Option<(ObjectId, Vec<u8>)>, CliError> {
+    ) -> Result<RenderedConflict, CliError> {
+        if let Some(cached) = self.conflict_renders.get(target) {
+            return Ok(cached.clone());
+        }
+        #[cfg(test)]
+        note_conflict_render();
         let c = MultiConflict::decode_any(&store.get(target)?).map_err(KernelError::from)?;
-        match conflict::render_multi(store, &c)? {
+        let rendered = match conflict::render_multi(store, &c)? {
             Some(bytes) => {
                 let id = store_file(store, self.repo.config().hash, &bytes, &self.params)?;
-                Ok(Some((id, bytes)))
+                Some((id, Rc::<[u8]>::from(bytes)))
             }
-            None => Ok(None),
-        }
+            None => None,
+        };
+        self.conflict_renders
+            .insert(target.clone(), rendered.clone());
+        Ok(rendered)
     }
 
     /// Whether `disk` holds `entry` (`None`: nothing). `exact` also compares
     /// the execute bit where the platform has one.
     fn holds_with_store(
-        &self,
+        &mut self,
         store: &dyn ObjectStore,
         disk: &Disk,
         entry: Option<&Entry>,
@@ -1764,18 +1713,34 @@ impl<'a> Ctx<'a> {
 
     /// Whether content `id` at `path` is already in history: WC_State records
     /// it, or this Checkout stored it.
-    fn is_stored(&self, path: &[u8], id: &ObjectId) -> bool {
-        self.known.get(path) == Some(id)
+    fn is_stored(&mut self, path: &[u8], id: &ObjectId) -> bool {
+        if self.known.get(path) == Some(id)
             || self
                 .old
                 .records
                 .get(path)
                 .and_then(|r| r.state.disk_content())
                 == Some(id)
-            || self
-                .folded
-                .get(&self.folding.key(path))
-                .is_some_and(|ids| ids.contains(id))
+        {
+            return true;
+        }
+        if !self.folding.any() {
+            return false;
+        }
+        let folding = self.folding;
+        let old_records = &self.old.records;
+        let folded = self.folded.get_or_insert_with(|| {
+            let mut map: HashMap<Vec<u8>, Vec<ObjectId>> = HashMap::new();
+            for (p, r) in old_records {
+                if let Some(disk_id) = r.state.disk_content() {
+                    map.entry(folding.key(p)).or_default().push(disk_id.clone());
+                }
+            }
+            map
+        });
+        folded
+            .get(&folding.key(path))
+            .is_some_and(|ids| ids.contains(id))
     }
 
     /// The entry a rescue records for what the disk holds at `path`.
@@ -1923,16 +1888,123 @@ impl<'a> Ctx<'a> {
         fault::hit(Point::PathDone(self.done))
     }
 
+    /// Effective record for `path` in the updated `WcState`.
+    fn next_record(&self, path: &[u8]) -> Option<&WcRecord> {
+        match self.next_delta.get(path) {
+            Some(opt) => opt.as_ref(),
+            None => self.old.records.get(path),
+        }
+    }
+
+    /// Marks `path` as removed in the updated `WcState`.
+    pub(super) fn next_remove(&mut self, path: &[u8]) {
+        if self.old.records.contains_key(path) {
+            self.next_delta.insert(path.to_vec(), None);
+        } else {
+            self.next_delta.remove(path);
+        }
+    }
+
+    /// Iterates over all effective `(path, record)` pairs in the updated `WcState`.
+    fn next_records_iter(&self) -> impl Iterator<Item = (&[u8], &WcRecord)> {
+        let old_unchanged = self
+            .old
+            .records
+            .iter()
+            .filter(|(k, _)| !self.next_delta.contains_key(*k))
+            .map(|(k, v)| (k.as_slice(), v));
+        let delta_present = self
+            .next_delta
+            .iter()
+            .filter_map(|(k, v)| v.as_ref().map(|r| (k.as_slice(), r)));
+        old_unchanged.chain(delta_present)
+    }
+
+    /// Applies the recorded delta overlay onto `old` in place and returns the
+    /// checkout report together with the resulting [`WcState`].
+    fn into_report_and_state(mut self) -> (CheckoutReport, WcState) {
+        for (path, change) in self.next_delta {
+            match change {
+                Some(record) => {
+                    self.old.records.insert(path, record);
+                }
+                None => {
+                    self.old.records.remove(&path);
+                }
+            }
+        }
+        (self.report, self.old)
+    }
+
     /// Removes the records at, below and (leaf records) above `path`.
     fn drop_record(&mut self, path: &[u8]) {
-        drop_records(&mut self.next.records, path);
+        self.drop_record_keeping(path, |_| false);
     }
 
     /// Like [`drop_record`], but keeps records above or below `path` matching
     /// `keep` so a blocked file-directory replacement retains both sides across
     /// initial checkout and failed retries.
     fn drop_record_keeping(&mut self, path: &[u8], keep: impl Fn(&WcRecord) -> bool) {
-        drop_records_keeping(&mut self.next.records, path, keep);
+        #[cfg(test)]
+        if legacy_drop::enabled() {
+            let mut merged = self.old.records.clone();
+            for (k, v) in &self.next_delta {
+                match v {
+                    Some(r) => {
+                        merged.insert(k.clone(), r.clone());
+                    }
+                    None => {
+                        merged.remove(k);
+                    }
+                }
+            }
+            legacy_drop::drop_records_keeping(&mut merged, path, keep);
+            let mut new_delta = BTreeMap::new();
+            for k in self.old.records.keys() {
+                if !merged.contains_key(k) {
+                    new_delta.insert(k.clone(), None);
+                }
+            }
+            for (k, v) in merged {
+                if self.old.records.get(&k) != Some(&v) {
+                    new_delta.insert(k, Some(v));
+                }
+            }
+            self.next_delta = new_delta;
+            return;
+        }
+        note_key_probe();
+        self.next_remove(path);
+        let (start, end) = descendant_bounds(path);
+        let delta_below: Vec<Vec<u8>> = self
+            .next_delta
+            .range((Included(start.clone()), Excluded(end.clone())))
+            .inspect(|_| note_key_scan())
+            .filter(|(_, opt)| opt.as_ref().is_some_and(|r| !keep(r)))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let old_below: Vec<Vec<u8>> = self
+            .old
+            .records
+            .range((Included(start), Excluded(end)))
+            .inspect(|_| note_key_scan())
+            .filter(|(k, r)| !self.next_delta.contains_key(*k) && !keep(r))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in delta_below {
+            note_key_probe();
+            self.next_remove(&k);
+        }
+        for k in old_below {
+            note_key_probe();
+            self.next_delta.insert(k, None);
+        }
+        for a in ancestors(path) {
+            note_key_probe();
+            if self.next_record(a).is_some_and(|r| !keep(r)) {
+                self.next_remove(a);
+            }
+        }
     }
 
     /// Records `state` at `path`, with the disk's size and modification time.
@@ -2023,14 +2095,14 @@ impl<'a> Ctx<'a> {
             }),
             _ => self.drop_record(path),
         }
-        self.next.records.insert(
+        self.next_delta.insert(
             path.to_vec(),
-            WcRecord {
+            Some(WcRecord {
                 state,
                 size,
                 mtime_ns: mtime,
                 fingerprint,
-            },
+            }),
         );
     }
 
@@ -2047,9 +2119,10 @@ impl<'a> Ctx<'a> {
 
     /// Leaves `path` for the following Snapshot, which re-reads it.
     fn leave(&mut self, path: &[u8]) {
-        if let Some(r) = self.next.records.get_mut(path) {
+        if let Some(mut r) = self.next_record(path).cloned() {
             r.mtime_ns = 0;
             r.fingerprint = None;
+            self.next_delta.insert(path.to_vec(), Some(r));
         }
         self.report.left.push(path.to_vec());
     }
@@ -2076,7 +2149,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// The record a path gets when the disk holds its target entry `e`.
-    fn done_state(&self, e: &Entry, disk: &Disk) -> Result<PathState, CliError> {
+    fn done_state(&mut self, e: &Entry, disk: &Disk) -> Result<PathState, CliError> {
         Ok(match e.kind {
             EntryKind::Conflict => PathState::ConflictWritten {
                 conflict: e.target.clone(),
@@ -2578,7 +2651,7 @@ impl<'a> Ctx<'a> {
         use_syncfs: bool,
     ) -> io::Result<(PathBuf, PendingSync)> {
         let (temp, file) = self.stage_file(path, abs, bytes, exec)?;
-        Self::finalize_pending_sync(temp, file, use_syncfs, Some(bytes.len()))
+        self.finalize_pending_sync(path, temp, file, use_syncfs, bytes.len())
     }
 
     fn stage_object_regular_file(
@@ -2589,38 +2662,49 @@ impl<'a> Ctx<'a> {
         exec: bool,
         use_syncfs: bool,
     ) -> Result<io::Result<(PathBuf, PendingSync)>, CliError> {
-        let (temp, file) = match self.stage_object_file(path, abs, target, exec)? {
+        let (temp, file, written) = match self.stage_object_file(path, abs, target, exec)? {
             Ok(staged) => staged,
             Err(err) => return Ok(Err(err)),
         };
-        Ok(Self::finalize_pending_sync(temp, file, use_syncfs, None))
+        Ok(self.finalize_pending_sync(path, temp, file, use_syncfs, written))
     }
 
     fn finalize_pending_sync(
+        &mut self,
+        path: &[u8],
         temp: PathBuf,
         file: File,
         use_syncfs: bool,
-        bytes_hint: Option<usize>,
+        bytes: usize,
     ) -> io::Result<(PathBuf, PendingSync)> {
         #[cfg(target_os = "linux")]
         if use_syncfs {
-            use std::os::unix::fs::MetadataExt;
-            let meta = match file.metadata() {
-                Ok(m) => m,
+            let (parent, _) = split_last(path);
+            let dev = match self.dir_cache.cached_dev(parent) {
+                Ok(Some(dev)) => dev,
+                Ok(None) => {
+                    use std::os::unix::fs::MetadataExt;
+                    note_staged_file_fstat();
+                    match file.metadata() {
+                        Ok(m) => m.dev(),
+                        Err(err) => {
+                            drop(file);
+                            let _ = fs::remove_file(&temp);
+                            return Err(err);
+                        }
+                    }
+                }
                 Err(err) => {
                     drop(file);
                     let _ = fs::remove_file(&temp);
                     return Err(err);
                 }
             };
-            let dev = meta.dev();
-            let bytes =
-                bytes_hint.unwrap_or_else(|| usize::try_from(meta.len()).unwrap_or(usize::MAX));
             drop(file);
             return Ok((temp, PendingSync::SyncFs { dev, bytes }));
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (use_syncfs, bytes_hint);
+        let _ = (path, use_syncfs, bytes);
         Ok((temp, PendingSync::File(file)))
     }
 
@@ -2979,6 +3063,7 @@ fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, Cli
         .working_copy)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -2987,10 +3072,14 @@ fn run(
     to: &ObjectId,
     mode: Mode,
     mut marker: Option<Marker>,
-) -> Result<CheckoutReport, CliError> {
+    preloaded_state: Option<WcState>,
+) -> Result<(CheckoutReport, WcState), CliError> {
     let marker_nonce = marker.as_ref().and_then(|m| m.nonce.clone());
     let store = repo.store();
-    let old = WcState::load(repo)?;
+    let old = match preloaded_state {
+        Some(state) => state,
+        None => WcState::load(repo)?,
+    };
     let prior_unmat: BTreeSet<Vec<u8>> = old
         .records
         .iter()
@@ -3003,17 +3092,19 @@ fn run(
     let to_root = cache.load(to)?;
     let from_root = cache.load(from)?;
     let mut plan = Plan::default();
-    plan_tree(
+    plan_and_diff_trees(
         &mut cache,
-        &to_root,
         Some(&from_root),
+        &to_root,
         b"",
+        0,
         repo.config().name_folding(),
         &prior_unmat,
         false,
+        false,
+        false,
         &mut plan,
     )?;
-    let diff = cache.diff_trees_with(from, to, EmptyDirs::Omit)?;
     let to_unmat: BTreeSet<Vec<u8>> = plan.unmat.keys().cloned().collect();
     let mut ctx = Ctx::new(
         repo,
@@ -3032,45 +3123,17 @@ fn run(
     // Step 1: the changes. A source leaf goes when the target has another
     // entry there that isn't written (none, or one that can't be), or when
     // it is now at or below an Unmaterialized_Path (such as a new case clash).
-    // Whether the source or target Tree has a Submodule_Entry at or above a
-    // path, Checkout leaves that whole path to Git (Requirement 11.2).
-    let mut removal_candidates: BTreeSet<Vec<u8>> = diff
-        .iter()
-        .filter(|(_, d)| d.old.is_some())
-        .map(|(p, _)| p.clone())
-        .collect();
-    if !plan.unmat.is_empty() {
-        let mut unmat_from = BTreeMap::new();
-        for u in plan.unmat.keys() {
-            ctx.cache
-                .collect_leaves_at_or_below(from, u, EmptyDirs::Omit, &mut unmat_from)?;
-        }
-        removal_candidates.extend(unmat_from.into_keys());
-    }
+    // Paths at or below a Submodule_Entry in either source or target Tree were
+    // already excluded during `plan_and_diff_trees` (Requirement 11.2).
     let mut removals: Vec<Vec<u8>> = Vec::new();
-    for p in removal_candidates {
-        let at_sub = ctx
-            .cache
-            .has_entry_kind_at_or_above(from, &p, EntryKind::Submodule)?
-            || ctx
-                .cache
-                .has_entry_kind_at_or_above(to, &p, EntryKind::Submodule)?;
-        if !at_sub && ctx.was_materialized(&p) && !plan.wanted.contains_key(&p) {
+    for p in plan.removal_candidates {
+        if ctx.was_materialized(&p) && !plan.wanted.contains_key(&p) {
             removals.push(p);
         }
     }
     let mut writes: Vec<(Vec<u8>, Entry)> = Vec::new();
     for (p, e) in &plan.wanted {
-        let at_sub = ctx
-            .cache
-            .has_entry_kind_at_or_above(from, p, EntryKind::Submodule)?
-            || ctx
-                .cache
-                .has_entry_kind_at_or_above(to, p, EntryKind::Submodule)?;
-        if at_sub {
-            continue;
-        }
-        let changed = diff.get(p).is_some_and(|d| d.old.as_ref() != Some(e));
+        let changed = plan.diff.get(p).is_some_and(|d| d.old.as_ref() != Some(e));
         if changed || !ctx.was_materialized(p) {
             writes.push((p.clone(), e.clone()));
         }
@@ -3112,7 +3175,7 @@ fn run(
         } else {
             None
         };
-        let had = if ctx.was_materialized(path) {
+        let had = if mode == Mode::Resume && ctx.was_materialized(path) {
             ctx.cache.flat_entry_at_with(from, path, EmptyDirs::Omit)?
         } else {
             None
@@ -3182,7 +3245,7 @@ fn run(
                     ctx.set_record(path, st);
                 }
                 None => {
-                    ctx.next.records.remove(path);
+                    ctx.next_remove(path);
                 }
             }
         }
@@ -3260,9 +3323,7 @@ fn run(
             ctx.note_listing(dir, false);
         }
     }
-    for same_depth in writes.chunk_by(|a, b| depth(&a.0) == depth(&b.0)) {
-        ctx.write_same_depth(same_depth, &actions)?;
-    }
+    ctx.write_entries(&writes, &actions)?;
 
     // Step 5: WC_State and the marker.
     for (path, (entry, why)) in &plan.unmat {
@@ -3270,7 +3331,8 @@ fn run(
     }
     let left: HashSet<Vec<u8>> = ctx.report.left.iter().cloned().collect();
     let mut prune_candidates: BTreeSet<Vec<u8>> = BTreeSet::new();
-    for p in diff
+    for p in plan
+        .diff
         .keys()
         .chain(prior_unmat.iter())
         .chain(plan.unmat.keys())
@@ -3281,7 +3343,7 @@ fn run(
         }
     }
     for p in prune_candidates {
-        let Some(r) = ctx.next.records.get(&p) else {
+        let Some(r) = ctx.next_record(&p) else {
             continue;
         };
         if matches!(r.state, PathState::Pending { .. })
@@ -3295,7 +3357,7 @@ fn run(
             .flat_entry_at_with(to, &p, EmptyDirs::Omit)?
             .is_some();
         if !in_to && !ctx.has_materialized_to_dir(&p)? {
-            ctx.next.records.remove(&p);
+            ctx.next_remove(&p);
         }
     }
     if mode == Mode::Resume {
@@ -3318,9 +3380,10 @@ fn run(
         }
     }
     ctx.flush_dirty_dirs()?;
-    ctx.next.save(repo)?;
+    let (report, next) = ctx.into_report_and_state();
+    next.save(repo)?;
     remove_marker(repo)?;
-    Ok(ctx.report)
+    Ok((report, next))
 }
 
 fn io_err(path: &Path, source: io::Error) -> CliError {
@@ -3333,10 +3396,16 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 mod dir_cache;
 mod fs_ops;
 mod parents;
+mod plan;
 mod prepass;
 mod sync;
 
 use self::dir_cache::*;
+use self::plan::{plan_and_diff_trees, Plan};
 
+#[cfg(all(test, target_os = "linux"))]
+mod syncfs_tests;
+#[cfg(test)]
+mod plan_tests;
 #[cfg(test)]
 mod tests;
