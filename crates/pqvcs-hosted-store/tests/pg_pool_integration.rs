@@ -13,7 +13,6 @@ use std::env;
 use std::fs;
 use std::time::{Duration, Instant};
 
-use aws_lc_rs::digest;
 use native_tls::{Certificate, Protocol, TlsConnector};
 use postgres::{config::SslMode, Client, Config as PgConfig};
 use postgres_native_tls::MakeTlsConnector;
@@ -31,13 +30,7 @@ use pqvcs_hosted_store::{
 use pqvcs_server_error::{BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
 use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let hash = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(hash.as_ref());
-    out
-}
+use pqvcs_wire::sha384;
 
 fn pg_url() -> String {
     env::var("PQVCS_TEST_PG_URL").expect("PQVCS_TEST_PG_URL must be set for ignored PG tests")

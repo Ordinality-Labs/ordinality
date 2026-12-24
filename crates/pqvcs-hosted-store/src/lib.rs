@@ -20,7 +20,6 @@ use std::time::Duration;
 #[cfg(feature = "postgres")]
 use std::{fmt, str::FromStr};
 
-use aws_lc_rs::digest;
 #[cfg(feature = "postgres")]
 use native_tls::{Certificate, Protocol, TlsConnector};
 #[cfg(feature = "postgres")]
@@ -39,6 +38,7 @@ use pqvcs_server_foundation::{
 };
 #[cfg(feature = "postgres")]
 use pqvcs_wire::hosted_enrollment::HostedScope;
+use pqvcs_wire::sha384;
 
 #[cfg(feature = "postgres")]
 mod export_batch;
@@ -1831,12 +1831,6 @@ fn fresh_fence(tx: &mut DurableTx<'_>) -> Result<u64, StorageFailure> {
         .query_one("SELECT nextval('pqvcs_hosted_store.fence_seq')", &[])?
         .get(0);
     u64::try_from(v).map_err(|_| StorageFailure::BoundsExceeded)
-}
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let hash = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0; 48];
-    out.copy_from_slice(hash.as_ref());
-    out
 }
 #[cfg(feature = "postgres")]
 fn verify_leaf_pin(expected: Option<[u8; 48]>, actual: &[u8; 48]) -> Result<(), StorageFailure> {

@@ -1,11 +1,13 @@
 //! Git bridge, resolution, and proof integration tests for `pqvcs-cli`.
 
+mod cli_branch_switch;
 mod cli_git_colocate;
 mod cli_git_export;
 mod cli_git_import;
 mod cli_git_push;
 mod cli_git_reshape;
 mod cli_git_status_log;
+mod cli_git_sync;
 mod cli_git_verify;
 mod cli_integrate;
 mod cli_provenance;
