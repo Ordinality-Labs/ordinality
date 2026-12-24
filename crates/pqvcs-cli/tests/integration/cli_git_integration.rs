@@ -2,6 +2,7 @@
 
 mod cli_bisect;
 mod cli_branch_switch;
+mod cli_daily_vcs;
 mod cli_git_colocate;
 mod cli_git_export;
 mod cli_git_import;

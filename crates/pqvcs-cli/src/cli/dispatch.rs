@@ -20,7 +20,7 @@ use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
 use crate::commands::apply::ApplyArgs;
 use crate::commands::bisect::BisectCommand;
-use crate::commands::branch::BranchCommand;
+use crate::commands::branch::BranchArgs;
 use crate::commands::bugreport::BugreportArgs;
 use crate::commands::completions::CompletionsArgs;
 use crate::commands::config::ConfigCommand;
@@ -51,6 +51,7 @@ use crate::commands::shelve::ShelveCommand;
 use crate::commands::show::ShowArgs;
 use crate::commands::split::SplitArgs;
 use crate::commands::squash::SquashArgs;
+use crate::commands::stash::StashArgs;
 use crate::commands::status::StatusArgs;
 use crate::commands::switch::SwitchArgs;
 use crate::commands::tag::TagCommand;
@@ -68,6 +69,9 @@ pub(super) enum TopCommand {
     Show,
     RangeDiff,
     Save,
+    Branch,
+    Switch,
+    Stash,
     Describe,
     Squash,
     Split,
@@ -97,8 +101,6 @@ pub(super) enum TopCommand {
     Git,
     File,
     Blame,
-    Branch,
-    Switch,
     Tag,
     Key,
     Rehearse,
@@ -117,6 +119,9 @@ impl TopCommand {
             "show" => Some(Self::Show),
             "range-diff" => Some(Self::RangeDiff),
             "save" => Some(Self::Save),
+            "branch" => Some(Self::Branch),
+            "switch" => Some(Self::Switch),
+            "stash" => Some(Self::Stash),
             "describe" => Some(Self::Describe),
             "squash" => Some(Self::Squash),
             "split" => Some(Self::Split),
@@ -146,8 +151,6 @@ impl TopCommand {
             "git" => Some(Self::Git),
             "file" => Some(Self::File),
             "blame" => Some(Self::Blame),
-            "branch" => Some(Self::Branch),
-            "switch" => Some(Self::Switch),
             "tag" => Some(Self::Tag),
             "key" => Some(Self::Key),
             "rehearse" => Some(Self::Rehearse),
@@ -167,6 +170,9 @@ impl TopCommand {
             Self::Show => "show",
             Self::RangeDiff => "range-diff",
             Self::Save => "save",
+            Self::Branch => "branch",
+            Self::Switch => "switch",
+            Self::Stash => "stash",
             Self::Describe => "describe",
             Self::Squash => "squash",
             Self::Split => "split",
@@ -196,8 +202,6 @@ impl TopCommand {
             Self::Git => "git",
             Self::File => "file",
             Self::Blame => "blame",
-            Self::Branch => "branch",
-            Self::Switch => "switch",
             Self::Tag => "tag",
             Self::Key => "key",
             Self::Rehearse => "rehearse",
@@ -218,7 +222,6 @@ impl TopCommand {
                 | Self::Hosted
                 | Self::Git
                 | Self::File
-                | Self::Branch
                 | Self::Tag
                 | Self::Key
                 | Self::Rehearse
@@ -246,6 +249,17 @@ impl TopCommand {
                 .long_about(None),
             Self::Save => cmd
                 .about("Describe the current change and start a new one")
+                .long_about(None),
+            Self::Branch => cmd
+                .about("List, create, move, or delete named branches")
+                .long_about(None)
+                .visible_alias("bookmark"),
+            Self::Switch => cmd
+                .about("Switch the working copy onto a branch or revision")
+                .long_about(None)
+                .visible_alias("checkout"),
+            Self::Stash => cmd
+                .about("Stash, list, pop, or drop uncommitted working-copy edits")
                 .long_about(None),
             Self::Describe => cmd
                 .about("Update the description of a revision")
@@ -331,12 +345,6 @@ impl TopCommand {
                 .long_about(None),
             Self::Blame => cmd
                 .about("Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)")
-                .long_about(None),
-            Self::Branch => cmd
-                .about("Create, list, move, or delete local branches")
-                .long_about(None),
-            Self::Switch => cmd
-                .about("Switch branches or detach HEAD at a revision")
                 .long_about(None),
             Self::Tag => cmd
                 .about("Create, list, or delete lightweight tags")
@@ -470,6 +478,9 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Show => ShowArgs::augment_args(base),
             TopCommand::RangeDiff => RangeDiffArgs::augment_args(base),
             TopCommand::Save => SaveArgs::augment_args(base),
+            TopCommand::Branch => BranchArgs::augment_args(base),
+            TopCommand::Switch => SwitchArgs::augment_args(base),
+            TopCommand::Stash => StashArgs::augment_args(base),
             TopCommand::Describe => DescribeArgs::augment_args(base),
             TopCommand::Squash => SquashArgs::augment_args(base),
             TopCommand::Split => SplitArgs::augment_args(base),
@@ -513,10 +524,6 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
             TopCommand::Blame => FileAnnotateArgs::augment_args(base),
-            TopCommand::Branch => BranchCommand::augment_subcommands(
-                base.subcommand_required(true).arg_required_else_help(true),
-            ),
-            TopCommand::Switch => SwitchArgs::augment_args(base),
             TopCommand::Tag => TagCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
@@ -545,7 +552,11 @@ pub(super) fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
         .arg_required_else_help(true)
         .subcommand_required(true);
     let can_disable_help_subcommand = stage_one.child.is_some()
-        || (!stage_one.top.is_group() && stage_one.top != TopCommand::Agent);
+        || (!stage_one.top.is_group()
+            && !matches!(
+                stage_one.top,
+                TopCommand::Agent | TopCommand::Branch | TopCommand::Stash
+            ));
     if can_disable_help_subcommand {
         root = root.disable_help_subcommand(true);
     }
@@ -570,6 +581,9 @@ fn extract_top_command(
         TopCommand::Show => Command::Show(ShowArgs::from_arg_matches(sub_matches)?),
         TopCommand::RangeDiff => Command::RangeDiff(RangeDiffArgs::from_arg_matches(sub_matches)?),
         TopCommand::Save => Command::Save(SaveArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Branch => Command::Branch(BranchArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Switch => Command::Switch(SwitchArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Stash => Command::Stash(StashArgs::from_arg_matches(sub_matches)?),
         TopCommand::Describe => Command::Describe(DescribeArgs::from_arg_matches(sub_matches)?),
         TopCommand::Squash => Command::Squash(SquashArgs::from_arg_matches(sub_matches)?),
         TopCommand::Split => Command::Split(SplitArgs::from_arg_matches(sub_matches)?),
@@ -603,8 +617,6 @@ fn extract_top_command(
         TopCommand::Git => Command::Git(GitCommand::from_arg_matches(sub_matches)?),
         TopCommand::File => Command::File(FileCommand::from_arg_matches(sub_matches)?),
         TopCommand::Blame => Command::Blame(FileAnnotateArgs::from_arg_matches(sub_matches)?),
-        TopCommand::Branch => Command::Branch(BranchCommand::from_arg_matches(sub_matches)?),
-        TopCommand::Switch => Command::Switch(SwitchArgs::from_arg_matches(sub_matches)?),
         TopCommand::Tag => Command::Tag(TagCommand::from_arg_matches(sub_matches)?),
         TopCommand::Key => Command::Key(KeyCommand::from_arg_matches(sub_matches)?),
         TopCommand::Rehearse => Command::Rehearse(RehearseCommand::from_arg_matches(sub_matches)?),

@@ -6,14 +6,14 @@ pub mod agent;
 pub mod apply;
 pub(crate) mod auto_pack;
 pub(crate) mod bisect;
-pub mod branch;
+pub(crate) mod branch;
 pub(crate) mod bugreport;
 pub(crate) mod completions;
 pub(crate) mod config;
 pub mod describe;
 pub mod diff;
 pub(crate) mod difftool;
-pub mod doctor;
+pub(crate) mod doctor;
 pub(crate) mod dry_run;
 pub mod duplicate;
 pub(crate) mod editor;
@@ -35,7 +35,7 @@ pub(crate) mod log_graph;
 pub mod merge;
 pub(crate) mod mergetool;
 pub mod op;
-pub mod orphan;
+pub(crate) mod orphan;
 pub mod proof_create;
 pub(crate) mod proof_output;
 pub mod proof_protect;
@@ -55,8 +55,9 @@ pub(crate) mod shelve;
 pub mod show;
 pub mod split;
 pub mod squash;
+pub(crate) mod stash;
 pub mod status;
-pub mod switch;
+pub(crate) mod switch;
 pub mod tag;
 pub(crate) use crate::tree_path;
 pub mod undo;
@@ -657,6 +658,13 @@ fn export_needed(
     let wc_state = ctx.as_deref().and_then(BridgeContext::wc_state);
     let bridge_marked = ctx.as_deref().and_then(BridgeContext::bridge_marked);
     if crate::git::sync::marks_need_update_with_cache(repo, wc_state, bridge_marked)? {
+        return Ok(true);
+    }
+    if ctx
+        .as_deref()
+        .and_then(BridgeContext::desired_head)
+        .is_some()
+    {
         return Ok(true);
     }
     let view: View = load_object(repo, current_id)?;

@@ -414,7 +414,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     let top_text = String::from_utf8_lossy(&top_help.stdout);
 
     // Extract the `Commands:` block from `ord --help` and verify it lists only
-    // the 40 visible local-ready commands (plus clap's `help` subcommand),
+    // the 43 visible local-ready commands (plus clap's `help` subcommand),
     // omitting `hosted` and `rehearse`.
     let commands_section = top_text
         .split("Commands:\n")
@@ -436,8 +436,8 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
 
     assert_eq!(
         listed_commands.len(),
-        42,
-        "expected 42 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
+        43,
+        "expected 43 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
     );
     assert!(
         !listed_commands.contains(&"hosted"),
@@ -453,6 +453,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "range-diff",
         "branch",
         "switch",
+        "stash",
         "describe",
         "squash",
         "split",
@@ -464,6 +465,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "gc",
         "doctor",
         "provenance",
+        "workspace",
         "completions",
         "bugreport",
     ] {
