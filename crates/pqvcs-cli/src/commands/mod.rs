@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod apply;
+pub mod bugreport;
 pub mod config;
 pub mod diff;
 pub(crate) mod dry_run;
@@ -43,6 +44,7 @@ pub mod undo;
 pub mod undo_run;
 pub mod verify;
 pub(crate) mod verify_output;
+pub(crate) mod verify_repair;
 pub mod version;
 pub mod who;
 

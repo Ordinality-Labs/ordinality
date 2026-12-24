@@ -35,6 +35,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{corrupt, load_change_from_store, load_view};
 use crate::keys::LazySigner;
+use crate::op_resolve::resolve_op;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
@@ -202,6 +203,116 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
 }
 
+/// Selectively reverts a single operation's file changes via 3-way merge,
+/// preserving newer operations and recording overlapping edits as conflicts.
+pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.dry_run {
+        return undo_selective_dry_run(args, ctx);
+    }
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
+    let mut idx = super::open_index_write(&repo)?;
+    let key_store = KeyStore::device_default()?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+
+    let (report, _) = crate::commands::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    print_snapshot_warnings(&report);
+    let snapshot_op = report.op.clone();
+
+    let prepared = prepare_selective(repo.store(), &idx, args, None)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    if prepared.plans.is_empty() {
+        let text = format!("nothing to undo for operation {}\n", prepared.run_hex);
+        return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+    }
+    let preview = render_preview(&prepared.plans);
+    if let Err(e) = write_stdout(&preview) {
+        return Err(after_snapshot(snapshot_op.as_ref(), e));
+    }
+    if let Some(plan) = prepared
+        .plans
+        .iter()
+        .find(|plan| plan.action == Action::Refuse)
+    {
+        return Err(after_snapshot(
+            snapshot_op.as_ref(),
+            CliError::UndoRunExistingConflict {
+                path: escape(&plan.path),
+            },
+        ));
+    }
+    let confirmed = confirm(args.yes).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    if !confirmed {
+        return Ok(());
+    }
+
+    let target =
+        build_target(&repo, &prepared).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    checkout::begin(&repo, &prepared.current_change.tree, &target.tree)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let resolved_signer = signer
+        .resolve()
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let op = record(
+        &repo,
+        &mut idx,
+        resolved_signer,
+        op_type::UNDO_SELECTIVE,
+        &target.view,
+        std::slice::from_ref(&target.revision),
+        Some(&prepared.start.op_id),
+    )
+    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let checkout_report = checkout::checkout(
+        &repo,
+        &mut idx,
+        &signer,
+        &prepared.current_change.tree,
+        &target.tree,
+    )
+    .map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(&op),
+        source: Box::new(source),
+    })?;
+
+    let text = render_done_with_header(
+        &format!("selectively undid operation {}\n", prepared.run_hex),
+        &prepared,
+        &target,
+        &checkout_report,
+    );
+    write_stdout(&text)
+        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        })
+}
+
+/// Read-only preview of `ord undo --op <prefix> --selective --dry-run`.
+fn undo_selective_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    run_dry_run(ctx, args.force, "ord undo", |state| {
+        let prepared =
+            prepare_selective(state.overlay, state.idx, args, state.simulated_view.clone())?;
+        if prepared.plans.is_empty() {
+            let text = format!("nothing to undo for operation {}\n", prepared.run_hex);
+            return write_stdout(&text);
+        }
+        let preview = render_preview(&prepared.plans);
+        write_stdout(&preview)?;
+        if let Some(plan) = prepared
+            .plans
+            .iter()
+            .find(|plan| plan.action == Action::Refuse)
+        {
+            return Err(CliError::UndoRunExistingConflict {
+                path: escape(&plan.path),
+            });
+        }
+        Ok(())
+    })
+}
+
 /// Read-only preview of `ord undo --run <prefix> --dry-run`. Opens under the
 /// shared lock and never calls `commands::prepare`, `confirm`, or mutates
 /// `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, or the working copy.
@@ -279,25 +390,117 @@ fn prepare(
         }
     };
     let current_change = load_change_from_store(store, &current_view.working_copy)?;
+    let plans = plan_changed_paths(
+        store,
+        &mut tree_cache,
+        &changed,
+        &before_tree,
+        &after_tree,
+        &current_change.tree,
+    )?;
+    let run_hex = start
+        .run
+        .as_deref()
+        .map(hex::encode)
+        .unwrap_or_else(|| prefix.to_owned());
+    Ok(Prepared {
+        start,
+        run_hex,
+        plans,
+        current_view,
+        current_change,
+    })
+}
 
+/// Resolves a single operation, computes its before and after Trees, and plans
+/// every path change for selective single-operation undo. Read-only.
+fn prepare_selective(
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    args: &UndoArgs,
+    simulated_view: Option<View>,
+) -> Result<Prepared, CliError> {
+    let prefix = args
+        .op
+        .as_deref()
+        .ok_or(CliError::Kernel(KernelError::InvalidParams(
+            "undo --selective needs an operation prefix",
+        )))?;
+    let target = resolve_op(idx, prefix)?;
+    let (before_tree, after_tree) = if target.op_type == op_type::SAVE {
+        let saved_id = target.created.first().ok_or(CliError::NothingToUndo)?;
+        let saved = load_change_from_store(store, saved_id)?;
+        let before = match saved.parents.first() {
+            Some(parent_id) => load_change_from_store(store, parent_id)?.tree,
+            None => ObjectId::of_encoded(saved_id.alg(), &Tree::empty().encode()?),
+        };
+        (before, saved.tree)
+    } else {
+        let before_view = target.input_view.as_ref().ok_or(CliError::NothingToUndo)?;
+        (
+            view_root_tree(store, before_view)?,
+            view_root_tree(store, &target.output_view)?,
+        )
+    };
+    let mut tree_cache = TreeCache::new(store);
+    let mut changed_set = BTreeSet::new();
+    tree_cache.diff_paths_into(&before_tree, &after_tree, &mut changed_set)?;
+    let changed: Vec<Vec<u8>> = changed_set.into_iter().collect();
+
+    let current_view = match simulated_view {
+        Some(view) => view,
+        None => {
+            let current_view_id = idx.current_view().ok_or(CliError::NothingToUndo)?;
+            load_view(store, current_view_id)?
+        }
+    };
+    let current_change = load_change_from_store(store, &current_view.working_copy)?;
+    let plans = plan_changed_paths(
+        store,
+        &mut tree_cache,
+        &changed,
+        &before_tree,
+        &after_tree,
+        &current_change.tree,
+    )?;
+    let op_hex = id_prefix(&target.op_id);
+    Ok(Prepared {
+        start: target,
+        run_hex: op_hex,
+        plans,
+        current_view,
+        current_change,
+    })
+}
+
+/// Plans per-path undo actions by inverting `before_tree -> after_tree` onto
+/// `current_tree` via 3-way merge and collision collapsing.
+fn plan_changed_paths<'a>(
+    store: &dyn ObjectStore,
+    tree_cache: &mut TreeCache<'_>,
+    changed: impl IntoIterator<Item = &'a Vec<u8>>,
+    before_tree: &ObjectId,
+    after_tree: &ObjectId,
+    current_tree: &ObjectId,
+) -> Result<Vec<Plan>, CliError> {
     let mut plans = Vec::new();
-    for path in &changed {
-        let before_entry = tree_cache.flat_entry_at(&before_tree, path)?;
-        let after_entry = tree_cache.flat_entry_at(&after_tree, path)?;
+    for path in changed {
+        let before_entry = tree_cache.flat_entry_at(before_tree, path)?;
+        let after_entry = tree_cache.flat_entry_at(after_tree, path)?;
         if before_entry == after_entry {
             continue;
         }
-        let mut current_entry = tree_cache.flat_entry_at(&current_change.tree, path)?;
+        let mut current_entry = tree_cache.flat_entry_at(current_tree, path)?;
         // Flattening omits a non-empty directory, so a path absent before the
-        // run and a directory there now both read as no entry. Only a genuine
+        // target and a directory there now both read as no entry. Only a genuine
         // match is already reverted; a later directory is a shape change that
         // the collision planner must see.
         if current_entry.is_none()
             && before_entry.is_none()
-            && tree_cache.has_descendant(&current_change.tree, path)?
-            && !tree_cache.has_descendant(&before_tree, path)?
+            && tree_cache.has_descendant(current_tree, path)?
+            && !tree_cache.has_descendant(before_tree, path)?
         {
-            current_entry = tree_cache.entry_at(&current_change.tree, path)?;
+            current_entry = tree_cache.entry_at(current_tree, path)?;
         }
         if current_entry == before_entry {
             continue;
@@ -341,13 +544,7 @@ fn prepare(
         .filter(|plan| plan.action == Action::Refuse)
         .cloned()
         .collect();
-    let mut plans = collapse_collisions(
-        &mut tree_cache,
-        plans,
-        &before_tree,
-        &after_tree,
-        &current_change.tree,
-    )?;
+    let mut plans = collapse_collisions(tree_cache, plans, before_tree, after_tree, current_tree)?;
     for plan in &mut plans {
         if plan
             .current
@@ -363,18 +560,7 @@ fn prepare(
         }
     }
     plans.sort_by(|left, right| left.path.cmp(&right.path));
-    let run_hex = start
-        .run
-        .as_deref()
-        .map(hex::encode)
-        .unwrap_or_else(|| prefix.to_owned());
-    Ok(Prepared {
-        start,
-        run_hex,
-        plans,
-        current_view,
-        current_change,
-    })
+    Ok(plans)
 }
 
 /// The root Tree Object_ID of a View.
@@ -801,7 +987,21 @@ fn conflict_side(entry: Option<&Entry>) -> Result<ConflictSide, CliError> {
 
 /// What happened, including Checkout's recovery and follow-up information.
 fn render_done(prepared: &Prepared, target: &Target, report: &checkout::CheckoutReport) -> String {
-    let mut out = format!("undid agent run {}\n", prepared.run_hex);
+    render_done_with_header(
+        &format!("undid agent run {}\n", prepared.run_hex),
+        prepared,
+        target,
+        report,
+    )
+}
+
+fn render_done_with_header(
+    header: &str,
+    prepared: &Prepared,
+    target: &Target,
+    report: &checkout::CheckoutReport,
+) -> String {
+    let mut out = header.to_owned();
     if prepared
         .plans
         .iter()

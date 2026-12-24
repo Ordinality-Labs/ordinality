@@ -117,7 +117,7 @@ ord log
 ord verify
 ```
 
-`ord verify` checks the signed repository and bridge records without reading `.git`. If verification fails, stop using that checkout for new work and keep the `.ord` directory intact for investigation or recovery.
+`ord verify` checks the signed repository and bridge records without reading `.git`. If verification fails, keep the `.ord` directory intact, run `ord verify --repair --dry-run` to check whether a verified operation-log prefix can be salvaged (and `ord verify --repair --yes` to back up `.ord`, truncate `.ord/oplog` to the verified prefix, re-sync the working copy, and re-verify), or run `ord bugreport` to generate a sanitized diagnostic bundle. See [SUPPORT.md](../../SUPPORT.md) for recovery guidance and support channels.
 
 ## Drift and parked commits
 
@@ -249,7 +249,7 @@ Do not check out untrusted commits in a colocated repository. If you see this wa
 ord verify
 ```
 
-`verify` does not depend on `.git`; it checks the signed repository and bridge records. If it fails, stop using that checkout for new work and restore `.ord` from a known-good copy. If it passes and the warning came only from an imported foreign entry, remove the untrusted working-tree state with Git or move to a clean checkout, then run `ord git sync`.
+`verify` does not depend on `.git`; it checks the signed repository and bridge records. If it fails, keep `.ord` intact and run `ord verify --repair --dry-run` to check whether a verified prefix can be salvaged (or `ord verify --repair --yes` to back up `.ord` and salvage the prefix), restore `.ord` from a known-good copy if reachable objects are damaged, or collect sanitized diagnostics with `ord bugreport` (see [SUPPORT.md](../../SUPPORT.md)). If it passes and the warning came only from an imported foreign entry, remove the untrusted working-tree state with Git or move to a clean checkout, then run `ord git sync`.
 
 ## Documented differences
 

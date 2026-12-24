@@ -174,6 +174,7 @@ fn prepare_skips_untouched_sibling_directories() {
 
     let args = UndoArgs {
         op: None,
+        selective: false,
         run: Some(hex::encode(run_id)),
         yes: false,
         force: false,

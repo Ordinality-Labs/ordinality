@@ -1,31 +1,40 @@
-//! `ord op {log, show, diff}`: read-only inspection of the Operation_Log.
+//! `ord op {log, show, diff, restore}`: inspection and restoration of the Operation_Log.
 //!
-//! Every subcommand opens the repository with [`LockMode::Read`] and
+//! `log`, `show`, and `diff` open the repository with [`LockMode::Read`] and
 //! [`OpIndex::open_read_only`], never taking a working-copy snapshot or
-//! mutating `.ord/`.
+//! mutating `.ord/`. `restore` restores the output state of a past operation
+//! by recording a new signed forward operation under [`LockMode::Write`].
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use clap::{Args, Subcommand};
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+use pqvcs_keystore::KeyStore;
 
+use super::dry_run::{render_wc_diff, run_dry_run};
+use super::integrate::after_snapshot;
 use super::log::{
     format_time, hex_prefix, prefix, print, render_git_operation, type_name, warn_unreadable_key,
     Listing, OpsQuery, CHANGE_PREFIX, HEX_PREFIX,
 };
-use super::{open_index_read_only, RunContext};
+use super::save::id_prefix;
+use super::undo::{refuse_git_in_progress, working_copy_tree};
+use super::{open_index_read_only, open_index_write, prepare_for_recovery, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json::{self, Json};
+use crate::keys::LazySigner;
 use crate::op_resolve::resolve_op_or_latest;
-use crate::ops::IndexedOp;
+use crate::ops::{record, IndexedOp};
 use crate::repo::{LockMode, Repo};
+use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 
 /// Subcommands of `ord op`.
@@ -37,6 +46,8 @@ pub enum OpCommand {
     Show(OpShowArgs),
     /// Compare repository state between two operations.
     Diff(OpDiffArgs),
+    /// Restore the repository and working copy to a past operation's output state.
+    Restore(OpRestoreArgs),
 }
 
 /// Arguments of `ord op log`.
@@ -81,12 +92,27 @@ pub struct OpDiffArgs {
     pub json: bool,
 }
 
+/// Arguments of `ord op restore`.
+#[derive(Debug, Args)]
+pub struct OpRestoreArgs {
+    /// Operation to restore (`Op_ID` hex prefix, optional `<alg>:` prefix, or `@` for latest).
+    #[arg(value_name = "OP")]
+    pub op: String,
+    /// Show what restoring this operation would change without modifying the repository or working copy.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
+    /// Allow restore during an active Git operation (overrides the Git-operation guard).
+    #[arg(long)]
+    pub force: bool,
+}
+
 /// Dispatches an `ord op` subcommand.
 pub fn op(command: &OpCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         OpCommand::Log(args) => op_log(args, ctx),
         OpCommand::Show(args) => op_show(args, ctx),
         OpCommand::Diff(args) => op_diff(args, ctx),
+        OpCommand::Restore(args) => op_restore(args, ctx),
     }
 }
 
@@ -252,7 +278,8 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     );
     if let Some(second) = &target.second_input {
         let label = match target.op_type {
-            op_type::UNDO => "undo target:",
+            op_type::UNDO | op_type::UNDO_SELECTIVE => "undo target:",
+            op_type::OP_RESTORE => "restored op:",
             op_type::UNDO_RUN | op_type::RUN_CLOSED => "run start:  ",
             _ => "target:     ",
         };
@@ -365,6 +392,89 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     print(&out)
+}
+
+fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.dry_run {
+        return op_restore_dry_run(args, ctx);
+    }
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    refuse_git_in_progress(&repo, args.force)?;
+    let mut idx = open_index_write(&repo)?;
+    let key_store = KeyStore::device_default()?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+
+    let (report, _) = prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
+    for warning in &report.warnings {
+        eprintln!("ord: warning: {warning}");
+    }
+
+    let (target, view, from, to) = (|| -> Result<_, CliError> {
+        let target = resolve_op_or_latest(&idx, &args.op)?;
+        let view = load_view(repo.store(), &target.output_view)?;
+        let current = idx
+            .current_view()
+            .cloned()
+            .ok_or(KernelError::InvalidParams(
+                "op restore needs the init operation first",
+            ))?;
+        let current_view = load_view(repo.store(), &current)?;
+        let from = working_copy_tree(repo.store(), &current_view)?;
+        let to = working_copy_tree(repo.store(), &view)?;
+        checkout::begin(&repo, &from, &to)?;
+        Ok((target, view, from, to))
+    })()
+    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
+
+    let op = record(
+        &repo,
+        &mut idx,
+        signer
+            .resolve()
+            .map_err(|error| after_snapshot(report.op.as_ref(), error))?,
+        op_type::OP_RESTORE,
+        &view,
+        &[],
+        Some(&target.op_id),
+    )
+    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
+
+    checkout::checkout(&repo, &mut idx, &signer, &from, &to)
+        .and_then(|_| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| {
+            print(&format!(
+                "restored operation {} ({}) as {}\n",
+                id_prefix(&target.op_id),
+                type_name(target.op_type),
+                id_prefix(&op),
+            ))
+        })
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        })
+}
+
+fn op_restore_dry_run(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
+    run_dry_run(ctx, args.force, "ord op restore", |state| {
+        let target = resolve_op_or_latest(state.idx, &args.op)?;
+        let target_view = load_view(state.overlay, &target.output_view)?;
+        let current_view = state.effective_view()?;
+        let from = working_copy_tree(state.overlay, &current_view)?;
+        let to = working_copy_tree(state.overlay, &target_view)?;
+        let branches = diff_branches(Some(&current_view), &target_view);
+
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "would restore operation {} ({})",
+            id_prefix(&target.op_id),
+            type_name(target.op_type),
+        );
+        out.push_str(&render_wc_diff(state.overlay, &from, &to)?);
+        write_branch_deltas(&mut out, &branches);
+        print(&out)
+    })
 }
 
 fn load_view(store: &dyn ObjectStore, id: &ObjectId) -> Result<View, CliError> {
