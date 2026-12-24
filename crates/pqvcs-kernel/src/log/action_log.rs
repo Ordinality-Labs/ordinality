@@ -59,6 +59,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 mod waiter;
@@ -73,7 +74,7 @@ use super::authorize::{
     DecodedRepoEntry, DelegationCache, IdentityChangeToApply, IdentityState, VerifiedDelegation,
 };
 use super::checkpoint::Checkpoint;
-use super::{LogStorage, ServerEnvelope, StoredEntry};
+use super::{FileLogStorage, LogStorage, OpenReport, ServerEnvelope, StoredEntry};
 use crate::clock::Clock;
 use crate::crypto::{KeyId, KeyPair, Profile, PublicKey, Signature};
 use crate::encoding::Canonical;
@@ -155,6 +156,22 @@ struct LogState {
 }
 
 impl LogState {
+    fn new(kind: LogKind, profile: Profile, alg: HashAlgorithm) -> Self {
+        let identity = match kind {
+            LogKind::Repo => None,
+            LogKind::Identity { policy } => Some(IdentityState::new(policy)),
+        };
+        Self {
+            profile,
+            alg,
+            entry_ids: HashMap::new(),
+            merkle: MerkleTree::new(alg),
+            prev_entry_hash: alg.zero(),
+            identity,
+            delegations: DelegationCache::new(),
+        }
+    }
+
     /// Updates the state for an entry that is now in storage.
     fn record_accepted(
         &mut self,
@@ -224,6 +241,42 @@ impl<S: LogStorage> fmt::Debug for ActionLog<S> {
     }
 }
 
+impl ActionLog<FileLogStorage> {
+    /// Opens a file-backed log at `path` in a single disk, CRC32C, and decode
+    /// pass, replaying every accepted entry before returning.
+    ///
+    /// Recovery and corruption behavior is identical to calling
+    /// [`FileLogStorage::open`] followed by [`ActionLog::open`]: an
+    /// unacknowledged tail is copied to a sidecar, synced, truncated, and
+    /// reported in [`OpenReport`], while a damaged non-tail frame returns
+    /// [`KernelError::Corrupt`] without modifying the log.
+    pub fn open_file(
+        path: impl AsRef<Path>,
+        config: LogConfig,
+        clock: Box<dyn Clock>,
+    ) -> Result<(Self, OpenReport), KernelError> {
+        let (storage, report, entries) = FileLogStorage::open_with_entries(path)?;
+        let mut state = LogState::new(config.kind, config.profile, config.alg);
+        let mut index = 0u64;
+        for stored in entries {
+            state.replay(index, &stored)?;
+            index = index.checked_add(1).ok_or(KernelError::Corrupt { index })?;
+        }
+        if index != storage.len() {
+            return Err(KernelError::Corrupt { index });
+        }
+        Ok((
+            Self {
+                log_id: config.log_id,
+                storage,
+                clock,
+                state,
+            },
+            report,
+        ))
+    }
+}
+
 impl<S: LogStorage> ActionLog<S> {
     /// Opens a log over `storage`, replaying any stored entries first
     /// (Requirement 9.14). An empty storage gives an empty log.
@@ -234,19 +287,7 @@ impl<S: LogStorage> ActionLog<S> {
     /// doesn't accept, or (identity logs) a record the key-state rules reject.
     /// Storage errors are returned as they are.
     pub fn open(storage: S, config: LogConfig, clock: Box<dyn Clock>) -> Result<Self, KernelError> {
-        let identity = match config.kind {
-            LogKind::Repo => None,
-            LogKind::Identity { policy } => Some(IdentityState::new(policy)),
-        };
-        let mut state = LogState {
-            profile: config.profile,
-            alg: config.alg,
-            entry_ids: HashMap::new(),
-            merkle: MerkleTree::new(config.alg),
-            prev_entry_hash: config.alg.zero(),
-            identity,
-            delegations: DelegationCache::new(),
-        };
+        let mut state = LogState::new(config.kind, config.profile, config.alg);
         let mut index = 0u64;
         for stored in storage.iter() {
             state.replay(index, &stored?)?;

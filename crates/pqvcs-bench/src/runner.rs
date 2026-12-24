@@ -488,9 +488,8 @@ pub fn run_log_config(
         .filter(|&b| b > 0)
         .ok_or(BenchError::Config("batch size must be at least 1"))?;
     let enrolled = enroll(profile, keys)?;
-    let (storage, _) = FileLogStorage::open(log_path)?;
-    let log = ConcurrentActionLog::new(ActionLog::open(
-        storage,
+    let (action_log, _) = ActionLog::open_file(
+        log_path,
         LogConfig {
             log_id: b"bench/repo".to_vec(),
             kind: LogKind::Repo,
@@ -498,7 +497,8 @@ pub fn run_log_config(
             alg: HASH,
         },
         Box::new(SystemClock),
-    )?);
+    )?;
+    let log = ConcurrentActionLog::new(action_log);
     let shared = Shared {
         profile,
         seed: config.seed,

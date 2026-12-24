@@ -45,7 +45,7 @@
 use std::fs::File;
 use std::io::BufReader;
 #[cfg(not(unix))]
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use super::frames::{self, frame_index, AppendState, Frame, OpenReport, TailRule};
@@ -63,13 +63,6 @@ pub struct FileLogStorage {
     /// Where the next frame goes: the end of the last acknowledged frame.
     end: u64,
     append_state: AppendState,
-}
-
-/// Reads the frame whose entry bytes are `len` long from the reader's position.
-#[cfg(not(unix))]
-fn read_frame<R: Read>(reader: &mut R, index: u64, len: u32) -> Result<StoredEntry, KernelError> {
-    let body = frames::read_frame(reader, index, len)?;
-    StoredEntry::decode(&body).map_err(|_| KernelError::Corrupt { index })
 }
 
 impl FileLogStorage {
@@ -99,6 +92,37 @@ impl FileLogStorage {
                 append_state: AppendState::default(),
             },
             opened.report,
+        ))
+    }
+
+    /// [`open`](Self::open), also returning each accepted frame's decoded
+    /// [`StoredEntry`] in log order.
+    ///
+    /// Entries are decoded once while the frames are scanned and checked, so
+    /// replaying callers such as [`ActionLog::open_file`](super::ActionLog::open_file)
+    /// do not reopen the file or re-check CRC32C a second time. Recovery and
+    /// corruption behavior is identical to [`open`](Self::open).
+    pub fn open_with_entries(
+        path: impl AsRef<Path>,
+    ) -> Result<(Self, OpenReport, Vec<StoredEntry>), KernelError> {
+        let path = path.as_ref().to_path_buf();
+        let frames::Opened {
+            file,
+            frames,
+            end,
+            bodies,
+            report,
+        } = frames::open(&path, TailRule::M1, |body| StoredEntry::decode(body).ok())?;
+        Ok((
+            Self {
+                path,
+                file,
+                frames,
+                end,
+                append_state: AppendState::default(),
+            },
+            report,
+            bodies,
         ))
     }
 }
@@ -143,17 +167,17 @@ impl LogStorage for FileLogStorage {
             .ok()
             .and_then(|i| self.frames.get(i))
             .ok_or_else(index_out_of_range)?;
+        let mut buf = Vec::new();
         #[cfg(unix)]
-        {
-            let body = frames::read_frame_at(&self.file, frame.offset, index, frame.len)?;
-            StoredEntry::decode(&body).map_err(|_| KernelError::Corrupt { index })
-        }
+        let body =
+            frames::read_frame_at_into(&self.file, &mut buf, frame.offset, index, frame.len)?;
         #[cfg(not(unix))]
-        {
+        let body = {
             let mut file = regular_file::open(&self.path, false)?;
             file.seek(SeekFrom::Start(frame.offset))?;
-            read_frame(&mut file, index, frame.len)
-        }
+            frames::read_frame_into(&mut file, &mut buf, index, frame.len)?
+        };
+        StoredEntry::decode(body).map_err(|_| KernelError::Corrupt { index })
     }
 
     fn iter(&self) -> Box<dyn Iterator<Item = Result<StoredEntry, KernelError>> + '_> {
@@ -687,5 +711,51 @@ mod backend_tests {
         // Truncate inside the last frame (short read at EOF).
         fs::write(&path, &clean[..clean.len() - 2]).unwrap();
         assert!(matches!(log.get(2), Err(KernelError::Corrupt { index: 2 })));
+    }
+
+    #[test]
+    fn open_with_entries_matches_open_and_recovers_torn_tail_and_post_open_corruption() {
+        let dir = TestDir::new("log-open-with-entries");
+        let path = log_path(&dir);
+        let (expected, starts) = write_log(&path, 4);
+        let full = fs::read(&path).unwrap();
+
+        // Clean open returns all decoded entries in one pass.
+        let (log, report, entries) = FileLogStorage::open_with_entries(&path).unwrap();
+        check_clean(&report, full.len());
+        assert_eq!(log.len(), 4);
+        assert_eq!(entries, expected);
+        assert_eq!(read_all(&log), expected);
+        drop(log);
+
+        // Torn final frame is moved to a sidecar and only good entries are returned.
+        let last_start = usize::try_from(*starts.last().unwrap()).unwrap();
+        let torn = &full[..last_start + 7];
+        fs::write(&path, torn).unwrap();
+        let (log, report, entries) = FileLogStorage::open_with_entries(&path).unwrap();
+        let sidecar = check_discard(&dir, &report, last_start, &torn[last_start..]);
+        fs::remove_file(sidecar).unwrap();
+        assert_eq!(entries, expected[..3]);
+        assert_eq!(read_all(&log), expected[..3]);
+
+        // Post-open corruption on disk is still detected by both get and iter.
+        let mut damaged = fs::read(&path).unwrap();
+        damaged[usize::try_from(starts[1]).unwrap() + 8] ^= 0x01;
+        fs::write(&path, &damaged).unwrap();
+        assert!(log.get(0).is_ok());
+        assert!(matches!(log.get(1), Err(KernelError::Corrupt { index: 1 })));
+        let items: Vec<_> = log.iter().collect();
+        assert_eq!(items.len(), 2);
+        assert!(items[0].is_ok());
+        assert!(matches!(items[1], Err(KernelError::Corrupt { index: 1 })));
+        drop(log);
+
+        // Middle-frame corruption returns Corrupt without modifying the file or creating a sidecar.
+        assert!(matches!(
+            FileLogStorage::open_with_entries(&path),
+            Err(KernelError::Corrupt { index: 1 })
+        ));
+        assert_eq!(fs::read(&path).unwrap(), damaged);
+        assert!(sidecars(&dir).is_empty());
     }
 }
