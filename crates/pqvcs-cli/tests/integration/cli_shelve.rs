@@ -255,12 +255,8 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
     let keep_raw = fs::read_to_string(ord.work().join(".ord/shelves/keep-me.json")).unwrap();
     let keep_shelf_tree = ObjectId::parse(&extract_json_str(&keep_raw, "shelf_tree")).unwrap();
 
-    // Save the remaining unshelved edit to b.txt so ord gc's orphan guard allows GC to run;
-    // keep-me's shelf_tree remains a standalone object not referenced by the oplog.
-    save(&ord, "keep b");
-
     // Run GC while keep-me is active: its shelf_tree and descendants must remain readable.
-    ok(ord.run(["gc"]));
+    ok(ord.run(["gc", "--force"]));
     {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         assert!(
@@ -288,8 +284,7 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
     );
 
     ok(ord.run(["shelve", "drop", "drop-me"]));
-    save(&ord, "keep b2");
-    let gc_out = ok(ord.run(["gc", "--json"]));
+    let gc_out = ok(ord.run(["gc", "--force", "--json"]));
     assert!(
         !drop_loose_path.exists(),
         "dropped shelf's unreferenced loose shelf_tree should be reclaimed by ord gc; gc={}",
