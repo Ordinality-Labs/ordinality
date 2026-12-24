@@ -1345,6 +1345,7 @@ pub fn plan_refs(
     }
     updates.sort_by(|left, right| left.name.cmp(&right.name));
     report.updates = updates;
+    let local_head = pqvcs_cli_core::head::read(repo)?;
     let (target, head_commit) = match head_parent {
         None => (
             Some(unborn_head(&report.observed.head, mapping.sync_point())),
@@ -1357,6 +1358,7 @@ pub fn plan_refs(
                     mapping,
                     &branches,
                     git,
+                    local_head.as_ref(),
                     ignorecase,
                 )),
                 Some(git.clone()),

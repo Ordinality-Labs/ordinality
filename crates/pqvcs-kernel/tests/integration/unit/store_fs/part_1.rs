@@ -330,6 +330,7 @@ fn batch_get_reads_an_object_flushed_between_staged_lookup_and_read() {
     let target = item.target.clone();
     batch_get_hook::set(move || {
         drop(item.file);
+        #[allow(clippy::disallowed_methods)]
         fs::rename(&temp, &target).unwrap();
     });
 

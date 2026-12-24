@@ -7,7 +7,7 @@ use pqvcs_cli_core::CliError;
 use pqvcs_cli_git::git::atomic_write::{
     atomic_write_with_retry, atomic_write_with_retry_with_rename, WriteDurability,
 };
-use pqvcs_kernel::atomic_rename::{rename_with_retry_using, BUSY_BACKOFF_MS};
+use pqvcs_kernel::atomic_rename::{rename_with_retry_for_platform, BUSY_BACKOFF_MS};
 
 fn list_entries(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
@@ -60,6 +60,7 @@ fn durability_controls_parent_dir_flush() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn retries_transient_busy_errors_and_replaces_target() {
     let dir = TestDir::new();
     let target = dir.0.join("mapping-cache");
@@ -68,9 +69,10 @@ fn retries_transient_busy_errors_and_replaces_target() {
     let mut attempts = 0usize;
     let mut waits = Vec::new();
     atomic_write_with_retry_with_rename(&target, b"after", WriteDurability::FULL, |src, dst| {
-        rename_with_retry_using(
+        rename_with_retry_for_platform(
             src,
             dst,
+            true,
             |from, to| {
                 attempts += 1;
                 // Verify the temp file was written and is readable before rename.
@@ -105,9 +107,10 @@ fn cleans_up_temp_file_on_persistent_busy_error_and_preserves_target() {
         b"updated",
         WriteDurability::SYNC_FILE,
         |src, dst| {
-            rename_with_retry_using(
+            rename_with_retry_for_platform(
                 src,
                 dst,
+                true,
                 |_, _| {
                     attempts += 1;
                     Err(io::Error::from(io::ErrorKind::PermissionDenied))
@@ -144,9 +147,10 @@ fn cleans_up_temp_file_immediately_on_non_busy_rename_error() {
         b"discard",
         WriteDurability::FULL,
         |src, dst| {
-            rename_with_retry_using(
+            rename_with_retry_for_platform(
                 src,
                 dst,
+                true,
                 |_, _| {
                     attempts += 1;
                     Err(io::Error::from(io::ErrorKind::NotFound))

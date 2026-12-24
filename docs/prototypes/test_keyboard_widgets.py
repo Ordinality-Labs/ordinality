@@ -61,73 +61,36 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.on("pageerror", lambda err: page_errors.append(str(err)))
 
             # ------------------------------------------------------------------
-            # 1. Action Log (#action-log-tbody) keyboard row selection & focus
+            # 1. Action Log (#view-action-log) card selection & keyboard focus
             # ------------------------------------------------------------------
             page.goto(f"http://127.0.0.1:{port}/index.html#action-log", wait_until="load")
             assert page.evaluate("typeof window.OrdKeyboardWidgets === 'object'")
 
-            log_rows = page.locator("#action-log-tbody tr")
-            assert log_rows.count() >= 4, f"Expected >= 4 Action Log rows, got {log_rows.count()}"
+            card_buttons = page.locator("#action-cards .action-card-select")
+            assert card_buttons.count() == 3, f"Expected 3 Action Log cards, got {card_buttons.count()}"
 
-            first_op = log_rows.nth(0).get_attribute("data-op-id")
-            second_op = log_rows.nth(1).get_attribute("data-op-id")
-            third_op = log_rows.nth(2).get_attribute("data-op-id")
-            last_op = log_rows.nth(log_rows.count() - 1).get_attribute("data-op-id")
-
-            # Initial roving tabindex & aria-selected
-            for idx in range(log_rows.count()):
-                row = log_rows.nth(idx)
-                assert row.get_attribute("tabindex") == ("0" if idx == 0 else "-1"), (
-                    f"Action Log row {idx} expected tabindex {'0' if idx == 0 else '-1'}"
-                )
-                assert row.get_attribute("aria-selected") == ("true" if idx == 0 else "false"), (
-                    f"Action Log row {idx} expected aria-selected {'true' if idx == 0 else 'false'}"
-                )
-
-            # Tab into the selected row via keyboard so :focus-visible activates
-            log_rows.nth(0).focus()
-            page.keyboard.press("ArrowDown")
-            assert page.evaluate("document.activeElement.getAttribute('data-op-id')") == second_op
+            card_4092 = page.locator('.action-card[data-id="4092"] .action-card-select')
+            card_4092.focus()
             page.keyboard.press("Enter")
-
-            # Inspector updates & focus is preserved on the newly rendered row
-            assert (page.locator("#log-detail-op").text_content() or "").strip() == second_op
-            assert page.evaluate("document.activeElement.tagName") == "TR"
-            assert page.evaluate("document.activeElement.getAttribute('data-op-id')") == second_op
-            assert page.evaluate("document.activeElement.getAttribute('tabindex')") == "0"
-            assert page.evaluate("document.activeElement.getAttribute('aria-selected')") == "true"
-            assert log_rows.nth(0).get_attribute("tabindex") == "-1"
-            assert log_rows.nth(0).get_attribute("aria-selected") == "false"
-            _assert_visible_focus_ring(page, "Action Log selected row")
+            assert (page.locator("#inspector-action-id").text_content() or "").strip() == "#4092"
+            assert card_4092.get_attribute("aria-pressed") == "true"
+            _assert_visible_focus_ring(page, "Action Log selected card")
 
             if screenshots_dir is not None:
                 screenshots_dir.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(screenshots_dir / "action-log-row-focus.png"), full_page=False)
 
-            # ArrowDown + Space selects third row and preserves focus
-            page.keyboard.press("ArrowDown")
-            assert page.evaluate("document.activeElement.getAttribute('data-op-id')") == third_op
+            card_4091 = page.locator('.action-card[data-id="4091"] .action-card-select')
+            card_4091.focus()
             page.keyboard.press("Space")
-            assert (page.locator("#log-detail-op").text_content() or "").strip() == third_op
-            assert page.evaluate("document.activeElement.getAttribute('data-op-id')") == third_op
-
-            # Home / End / ArrowUp navigation and Tab exit (no keyboard trap)
-            page.keyboard.press("End")
-            assert page.evaluate("document.activeElement.getAttribute('data-op-id')") == last_op
-            page.keyboard.press("Home")
-            assert page.evaluate("document.activeElement.getAttribute('data-op-id')") == first_op
-            page.keyboard.press("ArrowDown")
-            page.keyboard.press("ArrowUp")
-            assert page.evaluate("document.activeElement.getAttribute('data-op-id')") == first_op
-            page.keyboard.press("Tab")
-            assert not page.evaluate("document.activeElement.closest('#action-log-tbody') !== null"), (
-                "Tab must exit #action-log-tbody without trapping focus"
-            )
+            assert (page.locator("#inspector-action-id").text_content() or "").strip() == "#4091"
+            assert card_4091.get_attribute("aria-pressed") == "true"
 
             # ------------------------------------------------------------------
             # 2. Git Bridge (#bridge-revisions-tbody) keyboard row selection
             #    and nested button independence
             # ------------------------------------------------------------------
+            page.goto("about:blank")
             page.goto(f"http://127.0.0.1:{port}/index.html#git-bridge", wait_until="load")
             footer_text = page.locator("#view-git-bridge .card-footer").first.text_content() or ""
             assert "Enter/Space" in footer_text, f"Expected keyboard hint in Git Bridge footer, got {footer_text!r}"
@@ -245,45 +208,53 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 page.screenshot(path=str(screenshots_dir / "cli-log-region-focus.png"), full_page=False)
 
             # ------------------------------------------------------------------
-            # 4. Action Log #log-detail-paths roving tabindex & arrow keys
+            # 4. Action Log Workbench .inspector-tabs roving tabindex & keys
             # ------------------------------------------------------------------
             page.locator("#close-cli-btn").click()
             page.locator('.nav-tab[data-view="action-log"]').click()
             assert page.locator("#view-action-log").is_visible()
-            page.locator('#action-log-tbody tr[data-op-id="op_91f4c2"]').click()
             assert page.evaluate("typeof window.OrdKeyboardWidgets === 'object'")
 
-            path_tabs = page.locator("#log-detail-paths .log-path-tab")
-            assert path_tabs.count() == 2, f"Expected 2 touched path tabs for op_91f4c2, got {path_tabs.count()}"
-            first_tab = path_tabs.nth(0)
-            second_tab = path_tabs.nth(1)
+            tab_diffs = page.locator("#tab-btn-diffs")
+            tab_proof = page.locator("#tab-btn-proof")
+            tab_warrant = page.locator("#tab-btn-warrant")
 
-            assert first_tab.get_attribute("tabindex") == "0"
-            assert second_tab.get_attribute("tabindex") == "-1"
+            assert tab_diffs.get_attribute("tabindex") == "0"
+            assert tab_proof.get_attribute("tabindex") == "-1"
+            assert tab_warrant.get_attribute("tabindex") == "-1"
 
-            first_tab.focus()
+            tab_diffs.focus()
             page.keyboard.press("ArrowRight")
-            assert page.evaluate("document.activeElement && document.activeElement.getAttribute('data-file-path')") == "src/session/store.rs"
-            assert second_tab.get_attribute("tabindex") == "0"
-            assert second_tab.get_attribute("aria-selected") == "true"
-            assert first_tab.get_attribute("tabindex") == "-1"
-            assert not page.locator("#log-inline-diff").evaluate("el => el.classList.contains('is-hidden')")
-            _assert_visible_focus_ring(page, '#log-detail-paths .log-path-tab[data-file-path="src/session/store.rs"]')
+            assert page.evaluate("document.activeElement && document.activeElement.id") == "tab-btn-proof"
+            assert tab_proof.get_attribute("tabindex") == "0"
+            assert tab_proof.get_attribute("aria-selected") == "true"
+            assert tab_diffs.get_attribute("tabindex") == "-1"
+            assert tab_warrant.get_attribute("tabindex") == "-1"
+            assert not page.locator("#tab-proof").evaluate("el => el.classList.contains('is-hidden')")
+            _assert_visible_focus_ring(page, "#tab-btn-proof")
 
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "inspector-tabs-focus.png"), full_page=False)
 
-            # Wrap-around ArrowRight -> first, ArrowLeft -> second
+            # Wrap-around ArrowRight -> Warrant -> Diffs, ArrowLeft -> Warrant
             page.keyboard.press("ArrowRight")
-            assert page.evaluate("document.activeElement && document.activeElement.getAttribute('data-file-path')") == "src/auth/token.rs"
+            assert page.evaluate("document.activeElement && document.activeElement.id") == "tab-btn-warrant"
+            page.keyboard.press("ArrowRight")
+            assert page.evaluate("document.activeElement && document.activeElement.id") == "tab-btn-diffs"
             page.keyboard.press("ArrowLeft")
-            assert page.evaluate("document.activeElement && document.activeElement.getAttribute('data-file-path')") == "src/session/store.rs"
+            assert page.evaluate("document.activeElement && document.activeElement.id") == "tab-btn-warrant"
 
             # Home -> first tab, End -> last tab
             page.keyboard.press("Home")
-            assert page.evaluate("document.activeElement && document.activeElement.getAttribute('data-file-path')") == "src/auth/token.rs"
+            assert page.evaluate("document.activeElement && document.activeElement.id") == "tab-btn-diffs"
             page.keyboard.press("End")
-            assert page.evaluate("document.activeElement && document.activeElement.getAttribute('data-file-path')") == "src/session/store.rs"
+            assert page.evaluate("document.activeElement && document.activeElement.id") == "tab-btn-warrant"
+
+            # Tab exits tablist directly into active tabpanel (#tab-warrant)
+            page.keyboard.press("Tab")
+            assert page.evaluate("document.activeElement && document.activeElement.closest('#tab-warrant') !== null"), (
+                "Expected Tab from #tab-btn-warrant to move directly into #tab-warrant panel"
+            )
 
             # ------------------------------------------------------------------
             # 5. Home.html #diff-container keyboard horizontal scroll at 320x640

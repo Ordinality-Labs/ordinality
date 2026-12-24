@@ -4,6 +4,7 @@ use pqvcs_server_foundation::storage::{
     StoragePath, DEFAULT_MAX_OBJECT_BYTES,
 };
 use pqvcs_server_proofs::change_proof::PccDurabilityOutcome;
+use pqvcs_wire::sha384;
 
 use std::collections::BTreeMap;
 

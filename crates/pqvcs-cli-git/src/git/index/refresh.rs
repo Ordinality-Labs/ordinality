@@ -11,6 +11,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use pqvcs_kernel::git::{git_index_checksum, git_object_id, GitObjectType, ObjectFormat};
 
@@ -45,16 +46,18 @@ struct ZeroedEntry {
     path: Vec<u8>,
 }
 
-struct StatFields {
-    ctime_sec: u32,
-    ctime_nsec: u32,
-    mtime_sec: u32,
-    mtime_nsec: u32,
-    dev: u32,
-    ino: u32,
-    uid: u32,
-    gid: u32,
-    file_size: u32,
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct StatFields {
+    pub ctime_sec: u32,
+    pub ctime_nsec: u32,
+    pub mtime_sec: u32,
+    pub mtime_nsec: u32,
+    pub dev: u32,
+    pub ino: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub file_size: u32,
 }
 
 impl StatFields {
@@ -76,20 +79,14 @@ impl StatFields {
 
     #[cfg(not(unix))]
     fn from_metadata(meta: &fs::Metadata) -> Option<Self> {
-        use std::time::UNIX_EPOCH;
-        let ctime = meta.created().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        Some(Self {
-            ctime_sec: u32::try_from(ctime.as_secs()).ok()?,
-            ctime_nsec: ctime.subsec_nanos(),
-            mtime_sec: u32::try_from(mtime.as_secs()).ok()?,
-            mtime_nsec: mtime.subsec_nanos(),
-            dev: 0,
-            ino: 0,
-            uid: 0,
-            gid: 0,
-            file_size: meta.len() as u32,
-        })
+        stat_fields_from_mtime(meta.modified().ok()?, meta.len())
+    }
+
+    #[doc(hidden)]
+    pub fn smudge_if_racy(&mut self, index_write_sec: u32) {
+        if self.mtime_sec >= index_write_sec {
+            self.file_size = 0;
+        }
     }
 
     fn write_into(&self, buf: &mut [u8], offset: usize) -> Option<()> {
@@ -105,6 +102,35 @@ impl StatFields {
         write_u32_be(buf, offset.checked_add(36)?, self.file_size)?;
         Some(())
     }
+}
+
+#[cfg(any(not(unix), debug_assertions))]
+#[doc(hidden)]
+pub fn stat_fields_from_mtime(mtime: SystemTime, file_size: u64) -> Option<StatFields> {
+    let mtime = mtime.duration_since(UNIX_EPOCH).ok()?;
+    let mtime_sec = u32::try_from(mtime.as_secs()).ok()?;
+    let mtime_nsec = mtime.subsec_nanos();
+    // Git for Windows `mingw_lstat` sets `st_ctime` from `ftLastWriteTime`
+    // (same as `st_mtime`) rather than file creation time, and filesystems
+    // that omit creation timestamps still have a valid modification time.
+    Some(StatFields {
+        ctime_sec: mtime_sec,
+        ctime_nsec: mtime_nsec,
+        mtime_sec,
+        mtime_nsec,
+        dev: 0,
+        ino: 0,
+        uid: 0,
+        gid: 0,
+        file_size: file_size as u32,
+    })
+}
+
+fn system_time_to_u32_secs(time: SystemTime) -> u32 {
+    time.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| u32::try_from(duration.as_secs()).ok())
+        .unwrap_or(0)
 }
 
 fn read_u16_be(buf: &[u8], offset: usize) -> Option<u16> {
@@ -132,7 +158,13 @@ fn write_u32_be(buf: &mut [u8], offset: usize, value: u32) -> Option<()> {
 /// delegated Git filters (`filter`, `ident`, `working-tree-encoding`) apply to
 /// a zeroed path.
 #[doc(hidden)]
-pub fn refresh_zeroed_entries(git: &Git, cfg: &GitConfig, buf: &mut [u8]) -> TargetedRefresh {
+pub fn refresh_zeroed_entries(
+    git: &Git,
+    cfg: &GitConfig,
+    buf: &mut [u8],
+    index_write_time: SystemTime,
+) -> TargetedRefresh {
+    let index_write_sec = system_time_to_u32_secs(index_write_time);
     let oid_len = match cfg.object_format {
         ObjectFormat::Sha1 => 20usize,
         ObjectFormat::Sha256 => 32usize,
@@ -403,7 +435,8 @@ pub fn refresh_zeroed_entries(git: &Git, cfg: &GitConfig, buf: &mut [u8]) -> Tar
                 if !matches_index {
                     continue;
                 }
-                if let Some(stat) = StatFields::from_metadata(&meta) {
+                if let Some(mut stat) = StatFields::from_metadata(&meta) {
+                    stat.smudge_if_racy(index_write_sec);
                     if stat.write_into(buf, entry.offset).is_some() {
                         updated = true;
                     }
@@ -431,7 +464,8 @@ pub fn refresh_zeroed_entries(git: &Git, cfg: &GitConfig, buf: &mut [u8]) -> Tar
                     if actual.bytes() != entry.oid.as_slice() {
                         continue;
                     }
-                    if let Some(stat) = StatFields::from_metadata(&meta) {
+                    if let Some(mut stat) = StatFields::from_metadata(&meta) {
+                        stat.smudge_if_racy(index_write_sec);
                         if stat.write_into(buf, entry.offset).is_some() {
                             updated = true;
                         }

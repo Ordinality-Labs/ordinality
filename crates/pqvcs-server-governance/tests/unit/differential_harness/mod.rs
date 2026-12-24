@@ -4,6 +4,7 @@ use pqvcs_server_governance::detector_provider_adapter::{
 };
 use pqvcs_server_governance::signed_rule_loader::AuthorizedRuleSet;
 use pqvcs_server_ops::rule_manifest::RuleTier;
+use pqvcs_wire::sha384;
 
 // Feature: m4-server-core, Property 11/AT-C07/AT-C09: differential harness
 use pqvcs_server_foundation::rec_codec::{put_b, Ctx, HashAlg, TypedId};

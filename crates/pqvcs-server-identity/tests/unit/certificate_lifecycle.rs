@@ -8,6 +8,7 @@ use pqvcs_server_identity::logkeycert_v2::{
     self, CertPackage, CertScope, LogKeyCertV2, ROOT_ALG_HSS,
 };
 use pqvcs_server_identity::repo_binding::RepoBinding;
+use pqvcs_wire::sha384;
 
 // Feature: m4-server-core, Property AT-06/AT-07: certificate lifecycle activation, binding, rotation and q conflict
 use aws_lc_rs::signature::{KeyPair, PqdsaKeyPair, ML_DSA_87_SIGNING};

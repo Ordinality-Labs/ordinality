@@ -6,6 +6,7 @@ use super::*;
 use pqvcs_cli_git::git::atomic_write::TestRenameHookGuard;
 
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn write_marker_retries_transient_busy_errors_and_cleans_up_temp_on_failure() {
     let scratch = Scratch::new();
     let sync = GitSyncRecord::new(

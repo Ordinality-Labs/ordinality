@@ -7,6 +7,7 @@ use pqvcs_server_ops::hosted_operations::{
     Deployment, MetricObservation, MetricPhase, MetricValue, OperationOutcome,
     OperationsObservation, ServiceOperation,
 };
+use pqvcs_wire::sha384;
 
 use std::fs;
 

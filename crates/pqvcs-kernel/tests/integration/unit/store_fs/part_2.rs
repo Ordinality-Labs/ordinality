@@ -190,14 +190,16 @@ fn publish_immutable_object_retries_transient_busy_error_without_sleeping() {
         &temp,
         &target,
         |from, to| {
-            atomic_rename::rename_with_retry_using(
+            atomic_rename::rename_with_retry_for_platform(
                 from,
                 to,
+                true,
                 |src, dst| {
                     attempts += 1;
                     if attempts <= 2 {
                         Err(io::Error::from(io::ErrorKind::PermissionDenied))
                     } else {
+                        #[allow(clippy::disallowed_methods)]
                         fs::rename(src, dst)
                     }
                 },

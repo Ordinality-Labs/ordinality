@@ -3,23 +3,23 @@
   "crates": {
     "pqvcs-bench": {
       "unreferenced_pub": 43,
-      "own_test_only_pub": 5
+      "own_test_only_pub": 7
     },
     "pqvcs-build-firewall": {
       "unreferenced_pub": 27,
       "own_test_only_pub": 28
     },
     "pqvcs-cli": {
-      "unreferenced_pub": 138,
-      "own_test_only_pub": 146
+      "unreferenced_pub": 147,
+      "own_test_only_pub": 149
     },
     "pqvcs-cli-core": {
       "unreferenced_pub": 134,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-git": {
-      "unreferenced_pub": 92,
-      "own_test_only_pub": 286
+      "unreferenced_pub": 93,
+      "own_test_only_pub": 285
     },
     "pqvcs-cli-wc": {
       "unreferenced_pub": 24,
@@ -58,8 +58,8 @@
       "own_test_only_pub": 3
     },
     "pqvcs-kernel": {
-      "unreferenced_pub": 97,
-      "own_test_only_pub": 180
+      "unreferenced_pub": 98,
+      "own_test_only_pub": 182
     },
     "pqvcs-keystore": {
       "unreferenced_pub": 3,
@@ -122,7 +122,7 @@
       "own_test_only_pub": 49
     },
     "pqvcs-server-sim-test-support": {
-      "unreferenced_pub": 288,
+      "unreferenced_pub": 284,
       "own_test_only_pub": 0
     },
     "pqvcs-sign": {

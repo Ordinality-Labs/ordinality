@@ -4,6 +4,7 @@ use pqvcs_hosted_store::recovery::{
     recovery_genesis, CustodyReceipt, IndependentRecoveryCustodian, RecoveryError,
     RecoveryJournalHead, SafetyFloors, SealedJournalEntry, SealedSnapshot, SignedSafetyFloors,
 };
+use pqvcs_wire::sha384;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

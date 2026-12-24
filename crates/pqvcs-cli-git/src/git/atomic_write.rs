@@ -74,9 +74,10 @@ fn rename_for_atomic_write(from: &Path, to: &Path) -> io::Result<()> {
     TEST_RENAME_HOOK.with(|slot| {
         let mut guard = slot.borrow_mut();
         if let Some(hook) = guard.as_mut() {
-            pqvcs_kernel::atomic_rename::rename_with_retry_using(
+            pqvcs_kernel::atomic_rename::rename_with_retry_for_platform(
                 from,
                 to,
+                true,
                 |src, dst| hook(src, dst),
                 |_| {},
             )

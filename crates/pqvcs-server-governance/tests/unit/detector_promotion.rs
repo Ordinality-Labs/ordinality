@@ -5,6 +5,7 @@ use pqvcs_server_governance::differential_harness::{
 };
 use pqvcs_server_identity::hard_authorization::PolicyScope;
 use pqvcs_server_ops::rule_manifest::RuleTier;
+use pqvcs_wire::sha384;
 
 // Feature: m4-server-core, Property 11/AT-C07/AT-C09: detector promotion
 use pqvcs_server_foundation::rec_codec::{put_b, Ctx, HashAlg, TypedId};

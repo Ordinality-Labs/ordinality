@@ -1,5 +1,6 @@
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64};
 use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedGrant, HostedPolicyPin, HostedScope};
+use pqvcs_wire::sha384;
 use std::collections::BTreeSet;
 
 use pqvcs_server_hosted::hosted_scope::*;

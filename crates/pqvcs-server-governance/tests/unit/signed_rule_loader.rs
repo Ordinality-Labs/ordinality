@@ -2,6 +2,7 @@ use pqvcs_server_foundation::rec_codec::RecordErrorKind;
 use pqvcs_server_identity::hard_authorization::PolicyScope;
 use pqvcs_server_ops::rule_manifest::{RuleManifest, RuleTier};
 use pqvcs_wire::policy::{Policy, Rule};
+use pqvcs_wire::sha384;
 
 // Feature: m4-server-core, Property 11/AT-C07/AT-C09: signed rule loader
 use pqvcs_server_foundation::rec_codec::put_b;

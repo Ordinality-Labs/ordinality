@@ -7,6 +7,7 @@ use pqvcs_server_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
 use pqvcs_wire::hosted_enrollment::HostedScope;
+use pqvcs_wire::sha384;
 use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_server_hosted::hosted_archive::*;

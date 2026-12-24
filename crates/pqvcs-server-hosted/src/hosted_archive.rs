@@ -36,6 +36,7 @@ use pqvcs_server_proofs::offline_bundle::{
     read_change_proof_bundle, ChangeProofBundleIndex, OfflineBundleBudget, SliceBundleBytes,
 };
 use pqvcs_wire::hosted_enrollment::{EvidenceClass, HostedScope};
+use pqvcs_wire::sha384;
 
 mod delta;
 pub use delta::{
@@ -80,14 +81,6 @@ pub const MAX_EXPORT_OBJECTS: usize = 2_048;
 pub const MAX_OUTSTANDING_ARCHIVE_JOBS: usize = 4;
 /// Maximum bytes in a target, object name or object-root label.
 pub const MAX_ARCHIVE_NAME_BYTES: usize = 4_096;
-
-#[doc(hidden)]
-pub fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 #[doc(hidden)]
 pub fn u64_len(len: usize) -> Result<u64, HostedArchiveError> {
