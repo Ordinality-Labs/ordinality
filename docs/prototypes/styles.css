@@ -36,6 +36,7 @@ button {
 
 button:focus-visible,
 a:focus-visible,
+input:focus-visible,
 [tabindex]:focus-visible,
 [contenteditable="true"]:focus-visible {
   outline: 2px solid var(--accent);
@@ -254,6 +255,18 @@ pre,
   background: var(--ok-tint);
   border-color: var(--ok-border);
   color: var(--ok);
+}
+
+.badge-refused {
+  background: var(--del-bg);
+  border-color: var(--del-num);
+  color: var(--del-fg);
+}
+
+.badge-incomplete {
+  background: var(--warn-tint);
+  border-color: var(--warn-border);
+  color: var(--warn);
 }
 
 .badge-mono {
@@ -1075,7 +1088,7 @@ pre,
 
 .json-viewer {
   margin: 0;
-  padding: 10px;
+  padding: 8px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -1086,8 +1099,311 @@ pre,
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
-  max-height: 360px;
+  max-height: 580px;
   overflow-y: auto;
+}
+
+/* ── Offline Proofs Interactive Verification Lab ───────────────────────── */
+
+.diagnostic-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  background: var(--surface-low);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.fault-simulator-bar {
+  background: var(--surface);
+}
+
+.fault-simulator-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.fault-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fault-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  min-height: 26px;
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+}
+
+.fault-chip:hover {
+  background: var(--surface-low);
+  border-color: var(--control-border-hover);
+}
+
+.fault-chip.is-active {
+  background: var(--del-bg);
+  border-color: var(--del-num);
+  color: var(--del-fg);
+  font-weight: 600;
+}
+
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 2px;
+  background: transparent;
+  border: none;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.link-btn:hover {
+  color: var(--ink);
+}
+
+.meta-inline-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.meta-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  background: transparent;
+  border: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.meta-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.meta-link-secondary {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.meta-link-secondary:hover {
+  color: var(--accent);
+}
+
+.meta-sep {
+  color: var(--border-strong);
+  user-select: none;
+}
+
+.meta-value-btn {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px 4px;
+  margin: -1px -4px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  text-align: right;
+  word-break: break-all;
+}
+
+.meta-value-btn:hover {
+  background: var(--accent-tint);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.warrant-tester-bar {
+  background: var(--panel);
+}
+
+.warrant-tester-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.warrant-input {
+  flex: 1 1 160px;
+  min-width: 0;
+  height: 26px;
+  padding: 2px 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+}
+
+.warrant-result {
+  margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  min-height: 16px;
+  color: var(--ink-muted);
+}
+
+.warrant-result.is-in-scope {
+  color: var(--ok);
+}
+
+.warrant-result.is-out-of-scope {
+  color: var(--del-fg);
+}
+
+.proof-check-row {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  margin-bottom: 6px;
+  color: var(--ink);
+}
+
+.proof-check-row:last-child {
+  margin-bottom: 0;
+}
+
+.proof-check-row:hover {
+  background: var(--surface-low);
+  border-color: var(--control-border);
+}
+
+.proof-check-row.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+
+.proof-check-row.is-refused {
+  background: var(--del-bg);
+  border-color: var(--del-num);
+}
+
+.proof-check-row.is-refused .proof-check-detail {
+  color: var(--del-fg);
+}
+
+.proof-check-row.is-incomplete {
+  background: var(--warn-tint);
+  border-color: var(--warn-border);
+}
+
+.proof-check-row.is-incomplete .proof-check-detail {
+  color: var(--warn);
+}
+
+.proof-check-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.proof-check-detail {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin-top: 1px;
+}
+
+.json-brace {
+  display: block;
+  padding: 0 4px;
+  color: var(--ink-muted);
+}
+
+.json-field-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 2px 6px;
+  margin: 1px 0;
+  background: transparent;
+  border: none;
+  border-left: 2px solid transparent;
+  border-radius: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.json-field-btn:hover {
+  background: var(--surface-low);
+}
+
+.json-field-btn.is-highlighted {
+  background: var(--accent-tint);
+  border-left-color: var(--accent);
+}
+
+.json-field-btn.is-highlighted-refused {
+  background: var(--del-bg);
+  border-left-color: var(--del-num);
+  color: var(--del-fg);
+}
+
+.json-field-btn.is-highlighted-incomplete {
+  background: var(--warn-tint);
+  border-left-color: var(--warn);
+  color: var(--warn);
+}
+
+.queue-verdict-refused {
+  color: var(--del-fg);
+  font-weight: 600;
+}
+
+.queue-verdict-incomplete {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.queue-verdict-accepted {
+  color: var(--ink-muted);
+  font-weight: 500;
 }
 
 .notice-bar {
