@@ -352,3 +352,41 @@ fn bounded_parallel_executes_all_items_and_propagates_errors() {
     .unwrap_err();
     assert!(matches!(err, CliError::Io { .. }));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn loose_writer_falls_back_when_syncfs_returns_enosys_or_eperm() {
+    for errno in [
+        rustix::io::Errno::NOSYS.raw_os_error(),
+        rustix::io::Errno::PERM.raw_os_error(),
+    ] {
+        let scratch = Scratch::new();
+        let objects = scratch.0.join("objects");
+        let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
+
+        let count = LINUX_SYNCFS_THRESHOLD;
+        let mut ids = Vec::with_capacity(count);
+        for i in 0..count {
+            let body = format!("fallback-{errno}-{i}");
+            ids.push(writer.write(GitObjectType::Blob, body.as_bytes()).unwrap());
+        }
+
+        let _ = pqvcs_cli_core::repo::dir_flush_log::take();
+        sync_data_hook::reset();
+        syncfs_hook::fail_with_errno(errno);
+
+        writer.flush().unwrap();
+
+        assert_eq!(syncfs_hook::take_count(), 1);
+        assert_eq!(sync_data_hook::take_count(), count);
+        let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
+        assert!(
+            flushed.contains(&objects),
+            "fallback must flush touched directories"
+        );
+        assert_eq!(count_temp_files(&objects), 0);
+        for id in &ids {
+            assert!(loose_path(&objects, id).is_file());
+        }
+    }
+}

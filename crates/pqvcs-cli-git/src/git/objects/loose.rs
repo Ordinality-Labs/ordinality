@@ -232,11 +232,19 @@ impl LooseWriter {
             if state.needs_post_publish_syncfs {
                 let objects_dir = File::open(&self.objects_dir)
                     .map_err(|source| io_error(&self.objects_dir, source))?;
-                syncfs_dir(&objects_dir).map_err(|source| io_error(&self.objects_dir, source))?;
-                state.needs_post_publish_syncfs = false;
-                state.pending_dirs.clear();
-                state.created_parents.clear();
-                return Ok(());
+                match syncfs_dir(&objects_dir) {
+                    Ok(()) => {
+                        state.needs_post_publish_syncfs = false;
+                        state.pending_dirs.clear();
+                        state.created_parents.clear();
+                        return Ok(());
+                    }
+                    Err(source) if is_syncfs_unsupported(&source) => {
+                        state.needs_post_publish_syncfs = false;
+                        return flush_pending_dirs(&mut state);
+                    }
+                    Err(source) => return Err(io_error(&self.objects_dir, source)),
+                }
             }
             return flush_pending_dirs(&mut state);
         }
@@ -244,13 +252,7 @@ impl LooseWriter {
         if state.staged.len() < LINUX_SYNCFS_THRESHOLD {
             // Phase 1: make all staged file payloads durable before publishing
             // any content-addressed entry via hard_link.
-            for item in &state.staged {
-                let sync_res = match item.file.as_ref() {
-                    Some(file) => sync_staged_file(file),
-                    None => File::open(&item.temp).and_then(|file| sync_staged_file(&file)),
-                };
-                sync_res.map_err(|source| io_error(&item.temp, source))?;
-            }
+            sync_staged_files(&state.staged)?;
 
             // Phase 2: publish all staged files, then flush touched shard
             // directories and newly created parent directories deepest-first
@@ -260,11 +262,19 @@ impl LooseWriter {
             if state.needs_post_publish_syncfs {
                 let objects_dir = File::open(&self.objects_dir)
                     .map_err(|source| io_error(&self.objects_dir, source))?;
-                syncfs_dir(&objects_dir).map_err(|source| io_error(&self.objects_dir, source))?;
-                state.needs_post_publish_syncfs = false;
-                state.pending_dirs.clear();
-                state.created_parents.clear();
-                return Ok(());
+                match syncfs_dir(&objects_dir) {
+                    Ok(()) => {
+                        state.needs_post_publish_syncfs = false;
+                        state.pending_dirs.clear();
+                        state.created_parents.clear();
+                        return Ok(());
+                    }
+                    Err(source) if is_syncfs_unsupported(&source) => {
+                        state.needs_post_publish_syncfs = false;
+                        return flush_pending_dirs(&mut state);
+                    }
+                    Err(source) => return Err(io_error(&self.objects_dir, source)),
+                }
             }
             return flush_pending_dirs(&mut state);
         }
@@ -278,17 +288,34 @@ impl LooseWriter {
             File::open(&self.objects_dir).map_err(|source| io_error(&self.objects_dir, source))?;
 
         // Phase 1: make all staged file payloads durable before publication.
-        syncfs_dir(&objects_dir).map_err(|source| io_error(&self.objects_dir, source))?;
+        match syncfs_dir(&objects_dir) {
+            Ok(()) => {}
+            Err(source) if is_syncfs_unsupported(&source) => {
+                sync_staged_files(&state.staged)?;
+                publish_staged(&mut state, false)?;
+                state.needs_post_publish_syncfs = false;
+                return flush_pending_dirs(&mut state);
+            }
+            Err(source) => return Err(io_error(&self.objects_dir, source)),
+        }
 
         // Phase 2: publish all staged files with no-replace hard_link, remove
         // temporary files, and make all published entries and newly created
         // directories durable in a second syncfs barrier.
         publish_staged(&mut state, true)?;
-        syncfs_dir(&objects_dir).map_err(|source| io_error(&self.objects_dir, source))?;
-        state.needs_post_publish_syncfs = false;
-        state.pending_dirs.clear();
-        state.created_parents.clear();
-        Ok(())
+        match syncfs_dir(&objects_dir) {
+            Ok(()) => {
+                state.needs_post_publish_syncfs = false;
+                state.pending_dirs.clear();
+                state.created_parents.clear();
+                Ok(())
+            }
+            Err(source) if is_syncfs_unsupported(&source) => {
+                state.needs_post_publish_syncfs = false;
+                flush_pending_dirs(&mut state)
+            }
+            Err(source) => Err(io_error(&self.objects_dir, source)),
+        }
     }
 
     /// Makes all staged object payloads durable, publishes them without
@@ -580,6 +607,18 @@ fn run_bounded_parallel<T: Sync>(
 }
 
 #[cfg(target_os = "linux")]
+fn sync_staged_files(staged: &[StagedWrite]) -> Result<(), CliError> {
+    for item in staged {
+        let sync_res = match item.file.as_ref() {
+            Some(file) => sync_staged_file(file),
+            None => File::open(&item.temp).and_then(|file| sync_staged_file(&file)),
+        };
+        sync_res.map_err(|source| io_error(&item.temp, source))?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn sync_staged_file(file: &File) -> io::Result<()> {
     #[cfg(test)]
     sync_data_hook::before_call()?;
@@ -591,6 +630,16 @@ fn syncfs_dir(dir: &File) -> io::Result<()> {
     #[cfg(test)]
     syncfs_hook::before_call()?;
     rustix::fs::syncfs(dir).map_err(io::Error::from)
+}
+
+#[cfg(target_os = "linux")]
+fn is_syncfs_unsupported(err: &io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(code)
+            if code == rustix::io::Errno::NOSYS.raw_os_error()
+                || code == rustix::io::Errno::PERM.raw_os_error()
+    )
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -653,6 +702,7 @@ mod syncfs_hook {
     struct State {
         calls: usize,
         fail_on_call: Option<usize>,
+        fail_errno: Option<i32>,
     }
 
     thread_local! {
@@ -668,6 +718,16 @@ mod syncfs_hook {
             let mut state = s.borrow_mut();
             state.calls = 0;
             state.fail_on_call = Some(call_index);
+            state.fail_errno = None;
+        });
+    }
+
+    pub(super) fn fail_with_errno(errno: i32) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = 0;
+            state.fail_on_call = None;
+            state.fail_errno = Some(errno);
         });
     }
 
@@ -677,6 +737,7 @@ mod syncfs_hook {
             let calls = state.calls;
             state.calls = 0;
             state.fail_on_call = None;
+            state.fail_errno = None;
             calls
         })
     }
@@ -686,6 +747,9 @@ mod syncfs_hook {
             let mut state = s.borrow_mut();
             let current = state.calls;
             state.calls = state.calls.saturating_add(1);
+            if let Some(errno) = state.fail_errno {
+                return Err(io::Error::from_raw_os_error(errno));
+            }
             if state.fail_on_call == Some(current) {
                 state.fail_on_call = None;
                 return Err(io::Error::other("injected syncfs failure"));

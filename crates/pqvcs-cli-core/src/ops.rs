@@ -388,7 +388,9 @@ fn is_undoable_op(op: &IndexedOp) -> bool {
         | op_type::REBASE
         | op_type::MERGE
         | op_type::DUPLICATE
-        | op_type::TAG => true,
+        | op_type::TAG
+        | op_type::OP_RESTORE
+        | op_type::UNDO_SELECTIVE => true,
         op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
         _ => false,
     }
@@ -468,6 +470,8 @@ fn shape(t: u64) -> Option<Shape> {
             s(OutputCount::AtLeast(1), false, false, None)
         }
         op_type::TAG => s(OutputCount::Exact(&[0]), false, false, None),
+        op_type::OP_RESTORE => s(OutputCount::Exact(&[0]), true, false, None),
+        op_type::UNDO_SELECTIVE => s(OutputCount::Exact(&[1]), true, false, None),
         _ => return None,
     })
 }
@@ -696,8 +700,13 @@ pub fn record_batch(
     }
 
     // Store any views that were not already flushed by the caller's batch.
-    for encoded_view in &unstored_views {
-        store.put(encoded_view)?;
+    if !unstored_views.is_empty() {
+        repo.with_store_batch(|batch| {
+            for encoded_view in &unstored_views {
+                batch.put(encoded_view)?;
+            }
+            Ok::<_, CliError>(())
+        })?;
     }
 
     // Step 2: signer file, sign chained records, and append durably in one batch.
