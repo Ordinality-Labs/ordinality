@@ -253,3 +253,20 @@ pub(super) fn is_lock_contention(git_dir: &Path, error: &CliError) -> bool {
 pub(super) fn lock_path(git_dir: &Path) -> PathBuf {
     git_dir.join("index.lock")
 }
+
+pub(super) fn nul_join<'a>(paths: impl IntoIterator<Item = &'a Vec<u8>>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for path in paths {
+        out.extend_from_slice(path);
+        out.push(0);
+    }
+    out
+}
+
+pub(super) fn trim_newline(output: &[u8]) -> &[u8] {
+    let end = output
+        .iter()
+        .position(|b| *b == b'\n' || *b == 0)
+        .unwrap_or(output.len());
+    output.get(..end).unwrap_or(output)
+}

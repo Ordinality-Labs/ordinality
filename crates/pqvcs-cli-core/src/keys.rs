@@ -26,6 +26,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, rename_with_retry, AtomicPublishOptions};
 use pqvcs_kernel::crypto::{
     default_composite_algorithm, KeyId, KeyPair, Profile, PublicKey, SecretKey, SigAlgorithm,
 };
@@ -86,11 +87,45 @@ impl Signer {
     }
 }
 
+/// Unforgeable witness attesting that [`ensure_key_store_outside_repo`]
+/// succeeded for a specific `(repo_root, store_dir)` pair.
+#[derive(Debug, Clone, Copy)]
+pub struct VerifiedKeyStore<'a> {
+    repo_root: &'a Path,
+    store_dir: &'a Path,
+}
+
+impl VerifiedKeyStore<'_> {
+    /// Returns `true` when this witness covers the exact `(repo_root, store)` pair.
+    pub fn matches(&self, repo_root: &Path, store: &KeyStore) -> bool {
+        self.repo_root == repo_root && self.store_dir == store.dir()
+    }
+}
+
+/// Verifies [`ensure_key_store_outside_repo`] and returns a [`VerifiedKeyStore`]
+/// witness for `(repo_root, store)`.
+fn verify_key_store_outside_repo<'a>(
+    repo_root: &'a Path,
+    store: &'a KeyStore,
+) -> Result<VerifiedKeyStore<'a>, CliError> {
+    ensure_key_store_outside_repo(repo_root, store)?;
+    Ok(VerifiedKeyStore {
+        repo_root,
+        store_dir: store.dir(),
+    })
+}
+
 /// A source of a [`Signer`] that may already be loaded or resolved lazily on
 /// the first operation that actually needs to sign.
 pub trait SignerProvider {
     /// Returns the resolved [`Signer`], loading or creating it on first use.
     fn resolve(&self) -> Result<&Signer, CliError>;
+
+    /// Returns a witness attesting that [`ensure_key_store_outside_repo`]
+    /// already succeeded, if this provider verified it at construction.
+    fn verified_key_store(&self) -> Option<VerifiedKeyStore<'_>> {
+        None
+    }
 }
 
 impl SignerProvider for Signer {
@@ -113,6 +148,7 @@ enum LazySignerMode {
 pub struct LazySigner<'a> {
     repo: &'a Repo,
     store: &'a KeyStore,
+    verified: VerifiedKeyStore<'a>,
     now: u64,
     mode: LazySignerMode,
     resolved: OnceCell<Signer>,
@@ -143,7 +179,7 @@ impl<'a> LazySigner<'a> {
         now: u64,
         env: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Self, CliError> {
-        ensure_key_store_outside_repo(repo.root(), store)?;
+        let verified = verify_key_store_outside_repo(repo.root(), store)?;
         let run = env(AGENT_RUN_VAR).filter(|v| !v.is_empty());
         // Into a clearing buffer at once, before anything can fail.
         let key = env(AGENT_KEY_VAR)
@@ -169,10 +205,17 @@ impl<'a> LazySigner<'a> {
         Ok(Self {
             repo,
             store,
+            verified,
             now,
             mode,
             resolved: OnceCell::new(),
         })
+    }
+
+    /// Returns the witness attesting that [`ensure_key_store_outside_repo`]
+    /// succeeded when this signer was constructed.
+    pub fn verified_key_store(&self) -> VerifiedKeyStore<'a> {
+        self.verified
     }
 
     /// Whether this handle is configured for an Agent_Run.
@@ -206,6 +249,10 @@ impl<'a> LazySigner<'a> {
 impl SignerProvider for LazySigner<'_> {
     fn resolve(&self) -> Result<&Signer, CliError> {
         LazySigner::resolve(self)
+    }
+
+    fn verified_key_store(&self) -> Option<VerifiedKeyStore<'_>> {
+        Some(self.verified)
     }
 }
 
@@ -446,18 +493,15 @@ pub fn ensure_signer_file(repo: &Repo, key: &PublicKey) -> Result<(), CliError> 
         Err(source) => return Err(CliError::io(path, source)),
     }
 
-    let (temp, mut file) = make_temp_file(repo.dir(), "signer.tmp")?;
-    if let Err(source) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::io(temp, source));
-    }
-    drop(file);
-
-    if let Err(source) = fs::rename(&temp, &path) {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::io(path, source));
-    }
+    atomic_publish_file(
+        &path,
+        &bytes,
+        AtomicPublishOptions::default()
+            .with_temp_prefix("signer.tmp")
+            .with_temp_dir(repo.dir())
+            .with_sync_parent_dir(false),
+    )
+    .map_err(|err| CliError::io(err.path, err.source))?;
     match path.parent() {
         Some(dir) => flush_dir(dir),
         None => Ok(()),
@@ -513,31 +557,11 @@ pub fn publish_delegation(
         let _ = fs::remove_dir_all(&staging);
         return Err(err);
     }
-    if let Err(source) = fs::rename(&staging, &dir) {
+    if let Err(source) = rename_with_retry(&staging, &dir) {
         let _ = fs::remove_dir_all(&staging);
         return Err(CliError::io(dir, source));
     }
     flush_dir(&runs)
-}
-
-/// Creates a unique staging file in `repo_dir`.
-fn make_temp_file(repo_dir: &Path, prefix: &str) -> Result<(PathBuf, File), CliError> {
-    for _ in 0..TEMP_TRIES {
-        let random = hex::encode(ChangeId::random()?.0);
-        let path = repo_dir.join(format!("{prefix}-{}-{random}", std::process::id()));
-        match File::create_new(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(CliError::io(path, source)),
-        }
-    }
-    Err(CliError::io(
-        repo_dir,
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free temporary staging file name",
-        ),
-    ))
 }
 
 /// Creates a unique staging directory in `repo_dir`.

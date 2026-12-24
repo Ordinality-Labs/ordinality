@@ -16,13 +16,12 @@ use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Change;
-use pqvcs_kernel::record::LocalOperationRecord;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::log::{
-    device_key, hex_prefix, prefix, print, read_workload, warn_unreadable_key, Listing,
-    CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX,
+    device_key, hex_prefix, prefix, print, print_paged, read_workload, warn_unreadable_key,
+    Listing, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX,
 };
 use super::verify::{self, Summary as VerifySummary};
 use super::RunContext;
@@ -32,6 +31,7 @@ use crate::json::{self, Json};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
+use crate::term::Style;
 use crate::wc::tree::TreeCache;
 
 /// Advisory notice reminding reviewers that Git metadata is unverified.
@@ -69,7 +69,7 @@ pub struct ProvenanceArgs {
         conflicts_with = "json"
     )]
     pub format: ProvenanceFormat,
-    /// Write the stable JSON envelope instead of human-readable text.
+    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
     #[arg(long, conflicts_with = "format")]
     pub json: bool,
 }
@@ -177,11 +177,15 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
     if is_json {
         print(&json::success("provenance", report_json(&report)))
     } else {
-        let output = match args.format {
-            ProvenanceFormat::Markdown => render_markdown(&report),
-            ProvenanceFormat::Text | ProvenanceFormat::Json => render_text(&report),
-        };
-        crate::term::print_human(&output, ctx.presentation())
+        match args.format {
+            ProvenanceFormat::Markdown => {
+                crate::term::print_human(&render_markdown(&report), ctx.presentation())
+            }
+            ProvenanceFormat::Text | ProvenanceFormat::Json => {
+                let output = render_text_styled(&report, ctx.presentation().style());
+                print_paged(&output, ctx)
+            }
+        }
     }
 }
 
@@ -314,11 +318,10 @@ fn lookup_workload(
     let corrupt = || KernelError::Corrupt {
         index: u64::try_from(position).unwrap_or(u64::MAX),
     };
-    let stored = idx.records().get(position).ok_or_else(corrupt)?;
-    let record = stored
-        .to_signed::<LocalOperationRecord>()
-        .and_then(|signed| signed.decode_record())
-        .map_err(|_| corrupt())?;
+    let record = idx.operation(position).map_err(|err| match err {
+        KernelError::Io(source) => CliError::Kernel(KernelError::Io(source)),
+        _ => corrupt().into(),
+    })?;
     Ok(record
         .delegation
         .as_deref()
@@ -356,12 +359,18 @@ fn file_word(count: usize) -> &'static str {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn render_text(report: &ProvenanceReport) -> String {
+    render_text_styled(report, Style::plain())
+}
+
+fn render_text_styled(report: &ProvenanceReport, style: Style) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "Provenance for {} ({} {}: {} human, {} agent)",
-        escape(report.revset.as_bytes()),
+        "{} {} ({} {}: {} human, {} agent)",
+        style.header("Provenance for"),
+        style.branch_badge(&escape(report.revset.as_bytes())),
         report.total_revisions(),
         rev_word(report.total_revisions()),
         report.human_revision_count(),
@@ -369,20 +378,36 @@ fn render_text(report: &ProvenanceReport) -> String {
     );
     let _ = writeln!(
         out,
-        "Verification: verified offline ({} operations, {} signers, {} objects)",
+        "{} {} ({} operations, {} signers, {} objects)",
+        style.header("Verification:"),
+        style.ok("verified offline"),
         report.verification.operations,
         report.verification.signers.len(),
         report.verification.objects,
     );
-    let _ = writeln!(out, "Note: {ADVISORY_NOTE}");
+    let _ = writeln!(
+        out,
+        "{} {}",
+        style.header("Note:"),
+        style.dim(ADVISORY_NOTE)
+    );
 
-    let _ = writeln!(out, "\nHuman signers ({}):", report.human_signers.len());
+    let _ = writeln!(
+        out,
+        "\n{}",
+        style.header(&format!("Human signers ({}):", report.human_signers.len()))
+    );
     if report.human_signers.is_empty() {
-        let _ = writeln!(out, "  (none)");
+        let _ = writeln!(out, "  {}", style.dim("(none)"));
     } else {
         for group in &report.human_signers {
-            let role = if group.is_you { "you" } else { "device" };
-            let key_prefix = hex_prefix(group.key_id.as_bytes(), HEX_PREFIX);
+            let role = if group.is_you {
+                style.signer_you("you")
+            } else {
+                style.signer_other("device")
+            };
+            let key_prefix =
+                style.revision_id_unique(&hex_prefix(group.key_id.as_bytes(), HEX_PREFIX));
             let _ = writeln!(
                 out,
                 "  - {role} {key_prefix} ({} {}, {} {})",
@@ -392,37 +417,44 @@ fn render_text(report: &ProvenanceReport) -> String {
                 file_word(group.changed_files.len()),
             );
             if !group.changed_files.is_empty() {
-                let _ = writeln!(out, "    changed files:");
+                let _ = writeln!(out, "    {}", style.header("changed files:"));
                 for path in &group.changed_files {
-                    let _ = writeln!(out, "      {}", escape(path));
+                    let _ = writeln!(out, "      {}", style.path(&escape(path)));
                 }
             }
             for rev in &group.revisions {
                 let desc = if rev.description.is_empty() {
-                    "(no description)".to_owned()
+                    style.dim("(no description)")
                 } else {
                     escape(&rev.description)
                 };
                 let _ = writeln!(
                     out,
                     "    rev {} {}  {}",
-                    rev.change_id_prefix, rev.revision_prefix, desc
+                    style.change_id_unique(&rev.change_id_prefix),
+                    style.revision_id_unique(&rev.revision_prefix),
+                    desc,
                 );
             }
         }
     }
 
-    let _ = writeln!(out, "\nAgent runs ({}):", report.agent_runs.len());
+    let _ = writeln!(
+        out,
+        "\n{}",
+        style.header(&format!("Agent runs ({}):", report.agent_runs.len()))
+    );
     if report.agent_runs.is_empty() {
-        let _ = writeln!(out, "  (none)");
+        let _ = writeln!(out, "  {}", style.dim("(none)"));
     } else {
         for group in &report.agent_runs {
-            let run_hex = hex::encode(&group.run_id);
-            let key_prefix = hex_prefix(group.key_id.as_bytes(), HEX_PREFIX);
+            let run_hex = style.signer_agent(&hex::encode(&group.run_id));
+            let key_prefix =
+                style.revision_id_unique(&hex_prefix(group.key_id.as_bytes(), HEX_PREFIX));
             let workload = group
                 .workload
                 .as_deref()
-                .map_or_else(|| "(workload unknown)".to_owned(), escape);
+                .map_or_else(|| style.dim("(workload unknown)"), escape);
             let _ = writeln!(
                 out,
                 "  - run {run_hex} (key {key_prefix}, workload {workload}, {} {}, {} {})",
@@ -432,21 +464,23 @@ fn render_text(report: &ProvenanceReport) -> String {
                 file_word(group.changed_files.len()),
             );
             if !group.changed_files.is_empty() {
-                let _ = writeln!(out, "    changed files:");
+                let _ = writeln!(out, "    {}", style.header("changed files:"));
                 for path in &group.changed_files {
-                    let _ = writeln!(out, "      {}", escape(path));
+                    let _ = writeln!(out, "      {}", style.path(&escape(path)));
                 }
             }
             for rev in &group.revisions {
                 let desc = if rev.description.is_empty() {
-                    "(no description)".to_owned()
+                    style.dim("(no description)")
                 } else {
                     escape(&rev.description)
                 };
                 let _ = writeln!(
                     out,
                     "    rev {} {}  {}",
-                    rev.change_id_prefix, rev.revision_prefix, desc
+                    style.change_id_unique(&rev.change_id_prefix),
+                    style.revision_id_unique(&rev.revision_prefix),
+                    desc,
                 );
             }
         }
@@ -793,5 +827,25 @@ mod tests {
         assert!(envelope.contains("\"human_revisions\":1"));
         assert!(envelope.contains("\"agent_revisions\":1"));
         assert!(envelope.contains("\"run_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""));
+    }
+
+    #[test]
+    fn render_text_styled_emits_ansi_when_colored_and_matches_plain_when_plain() {
+        let report = sample_report();
+        let plain = render_text_styled(&report, Style::plain());
+        assert_eq!(plain, render_text(&report));
+        assert!(!plain.contains('\x1b'));
+
+        let colored = render_text_styled(&report, Style::colored());
+        assert!(colored.contains("\x1b[1mProvenance for\x1b[0m"));
+        assert!(colored.contains("\x1b[1;36mmain..@\x1b[0m"));
+        assert!(colored.contains("\x1b[1;32mverified offline\x1b[0m"));
+        assert!(colored.contains("\x1b[32myou\x1b[0m"));
+        assert!(colored.contains("\x1b[1;35mkmnopqrs\x1b[0m"));
+        assert!(colored.contains("\x1b[35msrc/main.rs\x1b[0m"));
+        assert!(colored.contains("\x1b[36maaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x1b[0m"));
+
+        let md = render_markdown(&report);
+        assert!(!md.contains('\x1b'));
     }
 }

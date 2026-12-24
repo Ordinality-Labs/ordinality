@@ -6,6 +6,7 @@
   }
 
   var ALL_VIEWS = [
+    'working-copy',
     'action-log',
     'conflict-resolver',
     'offline-proofs',
@@ -17,7 +18,16 @@
     'hosted-policy-gates'
   ];
 
+  var MORE_VIEWS = [
+    'rehearsal-matrix',
+    'agent-guardrails',
+    'op-diff-evolog',
+    'key-trust-blame',
+    'hosted-policy-gates'
+  ];
+
   var VIEW_TITLES = {
+    'working-copy': 'Working Copy — Ordinality Prototype Suite',
     'action-log': 'Action Log — Ordinality Prototype Suite',
     'conflict-resolver': 'Conflict Resolver — Ordinality Prototype Suite',
     'offline-proofs': 'Offline Proofs — Ordinality Prototype Suite',
@@ -28,6 +38,146 @@
     'key-trust-blame': 'Key Trust & Blame — Ordinality Prototype Suite',
     'hosted-policy-gates': 'Hosted Policy — Ordinality Prototype Suite'
   };
+
+  var ACTION_LOG_ITEMS = {
+    '4092': {
+      id: '4092',
+      title: 'Human Checkpoint',
+      actor: 'human',
+      node: 'human:dan',
+      proofId: 'pcc_1b049a12',
+      bridgeId: 'ord-change-4b20',
+      conflictId: 'session-rs',
+      subtitle: 'actor: human:dan · device-signed checkpoint · 1 file in src/auth/',
+      proof: {
+        pccHash: 'sha384:4d19a7c2...e14f',
+        sigStatus: 'Valid (Local Keyring)',
+        verifiedAt: '2025-05-12T14:25:18Z',
+        cliCmd: 'ord proof verify .ord/proofs/4092.ocp --json',
+        rootHash: '0x4092bc81e7f09a33d5c1',
+        parent: '#4091 (Agent Run #8f2a)'
+      },
+      warrant: {
+        title: 'Direct Human Device Key',
+        desc: 'Human checkpoints are signed directly by the local device key without a delegated agent warrant.',
+        delegatedBy: 'Local Device Owner (dan)',
+        assignee: 'human:dan',
+        paths: 'repo-wide (direct checkpoint)',
+        ttl: 'n/a (device key)'
+      },
+      files: [
+        {
+          path: 'src/auth/cookie.rs',
+          stats: '+2 -1',
+          lines: [
+            { kind: 'ctx', oldNo: '18', newNo: '18', code: '  pub fn is_cookie_expired(now: u64, expires_at: u64) -> bool {' },
+            { kind: 'del', oldNo: '19', newNo: '', code: '-     now > expires_at' },
+            { kind: 'add', oldNo: '', newNo: '19', code: '+     // Fail closed at the exact expiry boundary.' },
+            { kind: 'add', oldNo: '', newNo: '20', code: '+     now >= expires_at' },
+            { kind: 'ctx', oldNo: '20', newNo: '21', code: '  }' }
+          ]
+        }
+      ]
+    },
+    '4091': {
+      id: '4091',
+      title: 'Agent Run #8f2a',
+      actor: 'agent',
+      node: 'agent:refactor-bot',
+      proofId: 'pcc_8f2a9c41',
+      bridgeId: 'ord-change-3e90',
+      conflictId: 'token-rs',
+      subtitle: 'actor: agent:refactor-bot · warrant: #w-92 · 4 files in src/auth/',
+      proof: {
+        pccHash: 'sha384:9f82c1e4...7b0a',
+        sigStatus: 'Valid (Local Keyring)',
+        verifiedAt: '2025-05-12T14:22:09Z',
+        cliCmd: 'ord proof verify .ord/proofs/4091.ocp --json',
+        rootHash: '0x8f2a99c01b4e7d22a10f',
+        parent: '#4090 (.git Bridge)'
+      },
+      warrant: {
+        title: 'Warrant #w-92',
+        desc: 'Explicit scoped authorization binding agent mutations to declared paths.',
+        delegatedBy: 'Human: dan',
+        assignee: 'agent:refactor-bot',
+        paths: 'src/auth/*',
+        ttl: '42m'
+      },
+      files: [
+        {
+          path: 'src/auth/token.rs',
+          stats: '+3 -2',
+          lines: [
+            { kind: 'ctx', oldNo: '42', newNo: '42', code: '  pub fn verify_session(&self, token: &str) -> Result<Claims, AuthError> {' },
+            { kind: 'del', oldNo: '43', newNo: '', code: '-     if token.is_legacy() { return Ok(Claims::default()); }' },
+            { kind: 'del', oldNo: '44', newNo: '', code: '-     let ttl = self.config.max_age;' },
+            { kind: 'add', oldNo: '', newNo: '43', code: '+     if token.is_legacy() { return Err(AuthError::LegacyTokenRejected); }' },
+            { kind: 'add', oldNo: '', newNo: '44', code: '+     let ttl = self.config.sliding_refresh_window();' },
+            { kind: 'add', oldNo: '', newNo: '45', code: '+     self.audit_log.record_check(token.kid());' },
+            { kind: 'ctx', oldNo: '45', newNo: '46', code: '      self.decode_with_ttl(token, ttl)' }
+          ]
+        },
+        {
+          path: 'src/auth/session.rs',
+          stats: '+2 -1',
+          lines: [
+            { kind: 'ctx', oldNo: '11', newNo: '11', code: '  pub fn sliding_refresh_window(&self) -> u64 {' },
+            { kind: 'del', oldNo: '12', newNo: '', code: '-     self.max_age' },
+            { kind: 'add', oldNo: '', newNo: '12', code: '+     self.max_age.min(self.refresh_cap)' },
+            { kind: 'add', oldNo: '', newNo: '13', code: '+     // Bounded by warrant-reviewed auth policy.' },
+            { kind: 'ctx', oldNo: '13', newNo: '14', code: '  }' }
+          ]
+        }
+      ]
+    },
+    '4090': {
+      id: '4090',
+      title: '.git Bridge Synced',
+      actor: 'human',
+      node: 'root',
+      proofId: 'pcc_7c1b02e8',
+      bridgeId: 'ord-change-7c1b',
+      conflictId: 'token-rs',
+      subtitle: 'actor: repo-root · git bridge import · 1 ref synchronized',
+      proof: {
+        pccHash: 'sha384:2a71e09b...c318',
+        sigStatus: 'Valid (Local Keyring)',
+        verifiedAt: '2025-05-12T14:13:02Z',
+        cliCmd: 'ord proof verify .ord/proofs/4090.ocp --json',
+        rootHash: '0x409077a4d2c91b00e821',
+        parent: 'Git HEAD (refs/heads/main)'
+      },
+      warrant: {
+        title: 'Local .git Bridge Record',
+        desc: 'Bridge records attest the imported Git tree state; Git author fields remain unverified claims.',
+        delegatedBy: 'Repo Root (colocated .git)',
+        assignee: 'git-bridge',
+        paths: 'refs/ord/bridge/main',
+        ttl: 'n/a (bridge sync)'
+      },
+      files: [
+        {
+          path: '.ord/bridge/refs.json',
+          stats: '+2 -0',
+          lines: [
+            { kind: 'ctx', oldNo: '1', newNo: '1', code: '  {' },
+            { kind: 'add', oldNo: '', newNo: '2', code: '+   "ref": "refs/heads/main",' },
+            { kind: 'add', oldNo: '', newNo: '3', code: '+   "ord_change": "4090"' },
+            { kind: 'ctx', oldNo: '2', newNo: '4', code: '  }' }
+          ]
+        }
+      ]
+    }
+  };
+
+  var CHANGE_TO_ACTION_ID = {
+    'ord-change-4b20': '4092',
+    'ord-change-3e90': '4091',
+    'ord-change-7c1b': '4090'
+  };
+
+  var actionLogTablist = null;
 
   function createInitialProofState(data) {
     var trusted = {};
@@ -58,7 +208,9 @@
     var initialData = cloneFixtures();
     var initialProofState = createInitialProofState(initialData);
     return {
-      activeView: 'conflict-resolver',
+      activeView: 'working-copy',
+      repoId: 'my-team/app-repo@main',
+      activeRevId: '4091',
       data: initialData,
       selectedConflictId: 'token-rs',
       selectedHunkIndex: 0,
@@ -79,7 +231,18 @@
       proofVerifications: initialProofState.proofVerifications,
       proofHighlightKey: initialProofState.proofHighlightKey,
       selectedLogActor: 'all',
+      selectedDelegationNode: 'all',
       selectedOpId: 'op_91f4c2',
+      actionLogFilter: 'all',
+      actionLogNode: 'all',
+      actionLogSelectedId: '4091',
+      actionLogTab: 'diffs',
+      actionLogFileIndex: 0,
+      actionLogDryRunOpen: false,
+      actionLogUndoConfirmed: false,
+      actionLogVerifyCount: 0,
+      cliFilterOpen: false,
+      cliFilterQuery: '',
       rehearsalSelectedPair: '#4091|#4093',
       rehearsalLastCmd: '$ ord rehearse pairs --base main --json',
       rehearsalLastJson: '',
@@ -160,9 +323,81 @@
     }).length;
   }
 
+  function parseHashRoute(rawHash) {
+    var cleaned = String(rawHash || '').replace(/^#/, '');
+    if (!cleaned) {
+      return { view: null, repo: null, rev: null };
+    }
+    var parts = cleaned.split('?');
+    var view = parts[0] || null;
+    var repo = null;
+    var rev = null;
+    if (parts[1]) {
+      var params = new URLSearchParams(parts[1]);
+      repo = params.get('repo');
+      rev = params.get('rev');
+    }
+    return { view: view, repo: repo, rev: rev };
+  }
+
+  function serializeHashRoute(viewName) {
+    var params = new URLSearchParams();
+    if (state.repoId) {
+      params.set('repo', state.repoId);
+    }
+    if (state.activeRevId) {
+      params.set('rev', state.activeRevId);
+    }
+    var qs = params.toString();
+    return '#' + viewName + (qs ? '?' + qs : '');
+  }
+
+  function mapRevToActionId(revId, revIndex) {
+    var clean = String(revId || '').replace(/^#/, '');
+    if (ACTION_LOG_ITEMS[clean]) return clean;
+    if (CHANGE_TO_ACTION_ID[clean]) return CHANGE_TO_ACTION_ID[clean];
+    var ordered = ['4092', '4091', '4090'];
+    if (typeof revIndex === 'number' && revIndex >= 0) {
+      return ordered[revIndex % ordered.length];
+    }
+    return '4091';
+  }
+
+  function syncSharedRevisionContext(revId, options) {
+    var opts = options || {};
+    var cleanRev = String(revId || '').replace(/^#/, '');
+    if (!cleanRev) return;
+    state.activeRevId = cleanRev;
+
+    var actionId = mapRevToActionId(cleanRev, opts.revIndex);
+    var action = ACTION_LOG_ITEMS[actionId];
+    if (action) {
+      state.actionLogSelectedId = action.id;
+      state.actionLogFileIndex = 0;
+      if (action.proofId) {
+        state.selectedProofId = action.proofId;
+      }
+      if (action.bridgeId) {
+        state.selectedBridgeId = action.bridgeId;
+      }
+      if (action.conflictId) {
+        state.selectedConflictId = action.conflictId;
+        state.selectedHunkIndex = 0;
+      }
+    }
+
+    if (
+      !opts.fromWorkingCopy &&
+      window.OrdWorkingCopy &&
+      typeof window.OrdWorkingCopy.selectRevisionById === 'function'
+    ) {
+      window.OrdWorkingCopy.selectRevisionById(cleanRev, { silent: true });
+    }
+  }
+
   function switchView(viewName, updateHash) {
     if (ALL_VIEWS.indexOf(viewName) === -1) {
-      viewName = 'conflict-resolver';
+      viewName = 'working-copy';
     }
     state.activeView = viewName;
     document.querySelectorAll('.nav-tab').forEach(function (tab) {
@@ -172,6 +407,11 @@
         tab.removeAttribute('aria-current');
       }
     });
+    var moreMenu = document.getElementById('more-views-menu');
+    if (moreMenu) {
+      moreMenu.open = false;
+      moreMenu.classList.toggle('has-active', MORE_VIEWS.indexOf(viewName) !== -1);
+    }
     document.querySelectorAll('.view-panel').forEach(function (panel) {
       if (panel.getAttribute('data-view-panel') === viewName) {
         panel.classList.add('is-active');
@@ -183,7 +423,27 @@
       document.title = VIEW_TITLES[viewName];
     }
     if (updateHash !== false) {
-      window.history.replaceState(null, '', '#' + viewName);
+      window.history.replaceState(null, '', serializeHashRoute(viewName));
+    }
+  }
+
+  function applyHashRoute(rawHash) {
+    var parsed = parseHashRoute(rawHash);
+    if (parsed.repo) {
+      state.repoId = parsed.repo;
+      if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.setRepo === 'function') {
+        window.OrdWorkingCopy.setRepo(parsed.repo, { silent: true });
+      }
+    }
+    if (parsed.rev) {
+      syncSharedRevisionContext(parsed.rev, {});
+      renderConflictResolver();
+      renderGitBridge();
+      renderOfflineProofs();
+      renderActionLog();
+    }
+    if (parsed.view) {
+      switchView(parsed.view, false);
     }
   }
 
@@ -1813,34 +2073,11 @@
     });
   }
 
-  function syncLogFilterButtons() {
-    var buttons = document.querySelectorAll('#log-filter-list .filter-btn');
-    if (window.OrdAriaState && typeof window.OrdAriaState.syncPressedGroup === 'function') {
-      window.OrdAriaState.syncPressedGroup(
-        buttons,
-        function (btn) {
-          return btn.getAttribute('data-actor') === state.selectedLogActor;
-        },
-        { activeClass: 'is-active' }
-      );
-    } else {
-      buttons.forEach(function (btn) {
-        var isActive = btn.getAttribute('data-actor') === state.selectedLogActor;
-        btn.classList.toggle('is-active', isActive);
-        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-      });
-    }
-  }
-
   function navigateToActionLogByChangeId(changeId) {
-    state.selectedLogActor = 'all';
-    syncLogFilterButtons();
-    var match = state.data.actionLog.find(function (op) {
-      return op.changeId === changeId;
-    });
-    if (match) {
-      state.selectedOpId = match.opId;
-    }
+    state.actionLogFilter = 'all';
+    state.actionLogNode = 'all';
+    var actionId = mapRevToActionId(changeId);
+    syncSharedRevisionContext(actionId, {});
     renderActionLog();
     switchView('action-log');
   }
@@ -2134,122 +2371,230 @@
 
   /* ── Action Log Rendering ─────────────────────────────────────────────── */
 
-  function renderActionLog() {
-    syncLogFilterButtons();
-    var allOps = state.data.actionLog;
-    document.getElementById('count-actor-all').textContent = String(allOps.length);
-    document.getElementById('count-actor-human').textContent = String(
-      allOps.filter(function (o) {
-        return o.actorType === 'human';
-      }).length
-    );
-    document.getElementById('count-actor-agent').textContent = String(
-      allOps.filter(function (o) {
-        return o.actorType === 'agent';
-      }).length
-    );
-    document.getElementById('count-actor-bridge').textContent = String(
-      allOps.filter(function (o) {
-        return o.actorType === 'bridge';
-      }).length
-    );
+  function formatActionStreamAnnouncement(visibleCount) {
+    if (visibleCount === 0) {
+      return 'No action log events match the current filter.';
+    }
+    return 'Showing ' + visibleCount + ' action log event' + (visibleCount === 1 ? '' : 's') + '.';
+  }
 
-    var filtered =
-      state.selectedLogActor === 'all'
-        ? allOps
-        : allOps.filter(function (o) {
-            return o.actorType === state.selectedLogActor;
-          });
+  function renderActionLogFilters() {
+    var panel = document.getElementById('view-action-log');
+    if (!panel) return;
+    panel.querySelectorAll('.filter-pill').forEach(function (pill) {
+      var active = pill.dataset.filter === state.actionLogFilter;
+      pill.classList.toggle('is-active', active);
+      pill.setAttribute('aria-pressed', String(active));
+    });
+    panel.querySelectorAll('.tree-node').forEach(function (nodeBtn) {
+      var active = state.actionLogNode !== 'all' && nodeBtn.dataset.node === state.actionLogNode;
+      nodeBtn.classList.toggle('is-active', active);
+      nodeBtn.setAttribute('aria-pressed', String(active));
+    });
+  }
 
-    document.getElementById('log-visible-count').textContent =
-      filtered.length + (filtered.length === 1 ? ' operation' : ' operations');
+  function renderActionLogStream() {
+    var panel = document.getElementById('view-action-log');
+    if (!panel) return 0;
+    var cards = Array.prototype.slice.call(panel.querySelectorAll('.action-card'));
+    var streamCount = document.getElementById('stream-count');
+    var emptyStream = document.getElementById('empty-stream');
+    var visibleIds = [];
 
-    var selected =
-      filtered.find(function (o) {
-        return o.opId === state.selectedOpId;
-      }) || filtered[0];
+    cards.forEach(function (card) {
+      var matchesActor =
+        state.actionLogFilter === 'all' || card.dataset.actor === state.actionLogFilter;
+      var matchesNode =
+        state.actionLogNode === 'all' ||
+        state.actionLogNode === 'root' ||
+        card.dataset.node === state.actionLogNode;
+      var visible = matchesActor && matchesNode;
+      card.classList.toggle('is-hidden', !visible);
+      if (visible) visibleIds.push(card.dataset.id);
+    });
 
-    var tbody = document.getElementById('action-log-tbody');
-    tbody.innerHTML = filtered
-      .map(function (op) {
-        var isSelected = selected && op.opId === selected.opId;
-        var badgeCls = op.status.indexOf('conflict') !== -1 || op.status.indexOf('parked') !== -1
-          ? 'badge badge-warn'
-          : 'badge badge-accent';
-        return (
-          '<tr class="' +
-          (isSelected ? 'is-selected' : '') +
-          '" data-op-id="' +
-          escapeHtml(op.opId) +
-          '">' +
-          '<td class="mono" style="font-size: 12px; font-weight: ' +
-          (isSelected ? '600' : '400') +
-          ';">' +
-          escapeHtml(op.opId) +
-          '</td>' +
-          '<td class="mono text-muted" style="font-size: 12px;">' +
-          escapeHtml(op.changeId) +
-          '</td>' +
-          '<td>' +
-          escapeHtml(op.actorLabel) +
-          '</td>' +
-          '<td><span class="' +
-          badgeCls +
-          '">' +
-          escapeHtml(op.status) +
-          '</span></td>' +
-          '<td class="mono text-muted text-right" style="font-size: 11px;">' +
-          escapeHtml(op.timestamp) +
-          '</td>' +
-          '</tr>'
-        );
-      })
-      .join('');
+    if (streamCount) {
+      streamCount.textContent =
+        visibleIds.length + ' event' + (visibleIds.length === 1 ? '' : 's');
+    }
+    if (emptyStream) {
+      if (visibleIds.length > 0 && emptyStream.contains(document.activeElement)) {
+        moveFocusSafely(function () {
+          return panel.querySelectorAll('.action-card:not(.is-hidden) .action-card-select');
+        });
+      }
+      emptyStream.classList.toggle('is-hidden', visibleIds.length > 0);
+    }
 
-    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.bindSelectableTable === 'function') {
-      window.OrdKeyboardWidgets.bindSelectableTable(tbody, {
-        rowIdAttr: 'data-op-id',
-        selectedId: selected ? selected.opId : null,
-        onSelect: function (opId) {
-          state.selectedOpId = opId;
-          document.getElementById('log-undo-feedback').textContent = '';
-          renderActionLog();
-        },
-        getAnnouncement: function (opId) {
-          var op = state.data.actionLog.find(function (o) {
-            return o.opId === opId;
-          });
-          return op
-            ? 'Selected operation ' + op.opId + ' (' + op.changeId + '), ' + op.status + '.'
-            : 'Selected operation ' + opId + '.';
-        }
-      });
+    if (visibleIds.length > 0 && visibleIds.indexOf(state.actionLogSelectedId) === -1) {
+      state.actionLogSelectedId = visibleIds[0];
+      state.actionLogFileIndex = 0;
+    }
+
+    cards.forEach(function (card) {
+      var selected = card.dataset.id === state.actionLogSelectedId;
+      card.classList.toggle('is-selected', selected);
+      var selectBtn = card.querySelector('.action-card-select');
+      if (selectBtn) {
+        selectBtn.setAttribute('aria-pressed', String(selected));
+      }
+    });
+
+    return visibleIds.length;
+  }
+
+  function renderActionLogUndoPanel() {
+    var previewUndoBtn = document.getElementById('preview-undo-btn');
+    var dryRunPanel = document.getElementById('dry-run-panel');
+    var dryRunStatus = document.getElementById('dry-run-status');
+    var confirmUndoBtn = document.getElementById('confirm-undo-btn');
+    var cancelUndoBtn = document.getElementById('cancel-undo-btn');
+    var undoFeedback = document.getElementById('undo-feedback');
+    var card4091Badge = document.getElementById('card-4091-badge');
+    if (!previewUndoBtn || !dryRunPanel) return;
+
+    if (!state.actionLogDryRunOpen && dryRunPanel.contains(document.activeElement)) {
+      moveFocusSafely([previewUndoBtn]);
+    }
+    dryRunPanel.classList.toggle('is-hidden', !state.actionLogDryRunOpen);
+    previewUndoBtn.setAttribute('aria-expanded', String(state.actionLogDryRunOpen));
+    if (undoFeedback) {
+      undoFeedback.classList.toggle('is-hidden', !state.actionLogUndoConfirmed);
+    }
+
+    if (state.actionLogUndoConfirmed) {
+      if (dryRunStatus) dryRunStatus.textContent = 'Undo applied';
+      if (confirmUndoBtn && document.activeElement === confirmUndoBtn) {
+        moveFocusSafely([cancelUndoBtn, previewUndoBtn]);
+      }
+      if (confirmUndoBtn) {
+        confirmUndoBtn.disabled = true;
+        confirmUndoBtn.textContent = 'Undo Confirmed';
+      }
+      if (card4091Badge) {
+        card4091Badge.textContent = 'Agent Run #8f2a (Reverted)';
+        card4091Badge.classList.add('card-kind-reverted');
+      }
     } else {
-      tbody.querySelectorAll('tr').forEach(function (row) {
-        row.addEventListener('click', function () {
-          state.selectedOpId = row.getAttribute('data-op-id');
-          document.getElementById('log-undo-feedback').textContent = '';
-          renderActionLog();
+      if (dryRunStatus) dryRunStatus.textContent = 'Dry-run ready';
+      if (confirmUndoBtn) {
+        confirmUndoBtn.disabled = false;
+        confirmUndoBtn.textContent = 'Confirm ord undo --run 8f2a';
+      }
+      if (card4091Badge) {
+        card4091Badge.textContent = 'Agent Run #8f2a';
+        card4091Badge.classList.remove('card-kind-reverted');
+      }
+    }
+  }
+
+  function renderActionLogInspector() {
+    var panel = document.getElementById('view-action-log');
+    var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
+    if (!panel || !action) return;
+
+    var titleSuffix =
+      state.actionLogSelectedId === '4091' && state.actionLogUndoConfirmed ? ' (Reverted)' : '';
+    var inspectorId = document.getElementById('inspector-action-id');
+    var inspectorTitle = document.getElementById('inspector-action-title');
+    var inspectorSubtitle = document.getElementById('inspector-action-subtitle');
+    var tabBtnDiffs = document.getElementById('tab-btn-diffs');
+    if (inspectorId) inspectorId.textContent = '#' + action.id;
+    if (inspectorTitle) inspectorTitle.textContent = action.title + titleSuffix;
+    if (inspectorSubtitle) inspectorSubtitle.textContent = action.subtitle;
+    if (tabBtnDiffs) tabBtnDiffs.textContent = 'File Diffs (' + action.files.length + ')';
+
+    var diffFileSwitcher = document.getElementById('diff-file-switcher');
+    if (diffFileSwitcher) {
+      preserveFocus(diffFileSwitcher, function () {
+        diffFileSwitcher.innerHTML = '';
+        action.files.forEach(function (file, idx) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'diff-file-btn' + (idx === state.actionLogFileIndex ? ' is-active' : '');
+          btn.dataset.filePath = file.path;
+          btn.textContent = file.path;
+          btn.setAttribute('aria-pressed', String(idx === state.actionLogFileIndex));
+          btn.addEventListener('click', function () {
+            state.actionLogFileIndex = idx;
+            renderActionLogInspector();
+          });
+          diffFileSwitcher.appendChild(btn);
         });
       });
     }
 
-    if (selected) {
-      document.getElementById('log-detail-op').textContent = selected.opId;
-      document.getElementById('log-detail-change').textContent = selected.changeId;
-      document.getElementById('log-detail-status').textContent = selected.status;
-      document.getElementById('log-detail-cmd').textContent = '$ ' + selected.command;
-      document.getElementById('log-detail-summary').textContent = selected.summary;
-      document.getElementById('log-detail-paths').innerHTML = selected.paths
-        .map(function (p) {
-          return (
-            '<div class="affected-file-row"><span class="mono" style="font-size: 12px;">' +
-            escapeHtml(p) +
-            '</span><span class="mono text-muted" style="font-size: 11px;">tracked</span></div>'
-          );
-        })
-        .join('');
+    var activeFile = action.files[state.actionLogFileIndex] || action.files[0];
+    var diffFilename = panel.querySelector('#diff-filename');
+    var diffStats = panel.querySelector('#diff-stats');
+    var diffLines = panel.querySelector('#diff-lines');
+    if (diffFilename) diffFilename.textContent = activeFile.path;
+    if (diffStats) diffStats.textContent = activeFile.stats;
+    if (diffLines) {
+      diffLines.setAttribute('aria-label', 'File diff code for ' + activeFile.path);
+      diffLines.innerHTML = '';
+      activeFile.lines.forEach(function (line) {
+        var row = document.createElement('div');
+        row.className = 'diff-line diff-line-' + line.kind;
+
+        var oldSpan = document.createElement('span');
+        oldSpan.className = 'diff-ln';
+        oldSpan.textContent = line.oldNo;
+
+        var newSpan = document.createElement('span');
+        newSpan.className = 'diff-ln';
+        newSpan.textContent = line.newNo;
+
+        var codeSpan = document.createElement('span');
+        codeSpan.className = 'diff-code';
+        codeSpan.textContent = line.code;
+
+        row.append(oldSpan, newSpan, codeSpan);
+        diffLines.appendChild(row);
+      });
     }
+
+    var setText = function (id, val) {
+      var node = document.getElementById(id);
+      if (node) node.textContent = val;
+    };
+    setText('summary-pcc-hash', action.proof.pccHash);
+    setText('summary-sig-status', action.proof.sigStatus);
+    setText('summary-verified-at', action.proof.verifiedAt);
+    setText('proof-title', 'Cryptographic Receipt (#' + action.id + ')');
+    setText('proof-pcc-hash', action.proof.pccHash);
+    setText('proof-sig-status', action.proof.sigStatus);
+    setText('proof-verified-at', action.proof.verifiedAt);
+    setText('proof-cli-cmd', action.proof.cliCmd);
+    setText('proof-root-hash', action.proof.rootHash);
+    setText('proof-parent', action.proof.parent);
+    setText('warrant-title', action.warrant.title);
+    setText('warrant-desc', action.warrant.desc);
+    setText('warrant-delegated-by', action.warrant.delegatedBy);
+    setText('warrant-assignee', action.warrant.assignee);
+    setText('warrant-paths', action.warrant.paths);
+    setText('warrant-ttl', action.warrant.ttl);
+
+    if (actionLogTablist) {
+      actionLogTablist.sync(state.actionLogTab);
+    }
+    panel.querySelectorAll('.inspector-tab').forEach(function (tab) {
+      var active = tab.dataset.tab === state.actionLogTab;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', String(active));
+      tab.setAttribute('tabindex', active ? '0' : '-1');
+    });
+    panel.querySelectorAll('.tab-panel').forEach(function (tabPanel) {
+      tabPanel.classList.toggle('is-hidden', tabPanel.id !== 'tab-' + state.actionLogTab);
+    });
+  }
+
+  function renderActionLog() {
+    renderActionLogFilters();
+    var visibleCount = renderActionLogStream();
+    renderActionLogUndoPanel();
+    renderActionLogInspector();
+    return visibleCount;
   }
 
   /* ── View 5: Rehearsal Matrix Rendering ───────────────────────────────── */
@@ -3142,19 +3487,230 @@
     document.getElementById('hosted-activate-policy-btn').disabled = release.activated;
   }
 
-  /* ── CLI Drawer Rendering ─────────────────────────────────────────────── */
+  /* ── CLI Drawer Rendering & Local Command Execution ───────────────────── */
+
+  function copyCliText(text, btn) {
+    var done = function () {
+      if (btn) {
+        var orig = btn.textContent;
+        btn.textContent = 'Copied';
+        setTimeout(function () {
+          if (btn.isConnected) btn.textContent = orig;
+        }, 1200);
+      }
+      announceStatus('Copied command: ' + text);
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text).then(done, done);
+    } else {
+      done();
+    }
+  }
+
+  function findActionLogOpByTarget(token) {
+    if (!token) {
+      return state.data.actionLog.find(function (o) {
+        return o.opId === state.selectedOpId;
+      }) || state.data.actionLog[0];
+    }
+    var clean = token.replace(/^#/, '');
+    return state.data.actionLog.find(function (o) {
+      return (
+        o.opId === clean ||
+        o.opId.indexOf(clean) === 0 ||
+        (o.runId && o.runId === clean) ||
+        o.changeId === clean
+      );
+    });
+  }
+
+  function executeCliCommand(rawInput) {
+    var trimmed = String(rawInput || '').trim().replace(/^\$\s*/, '');
+    if (!trimmed) return;
+
+    var tokens = trimmed.split(/\s+/);
+    var cmdHead = tokens[0] === 'ord' ? tokens[1] || '' : tokens[0];
+    var args = tokens[0] === 'ord' ? tokens.slice(2) : tokens.slice(1);
+    var displayCmd = '$ ' + (tokens[0] === 'ord' ? trimmed : 'ord ' + trimmed);
+
+    if (cmdHead === 'status') {
+      var unresolvedConflicts = state.data.conflicts.filter(function (c) {
+        return !c.saved;
+      }).length;
+      var parked = getParkedCount();
+      var drift = state.data.repo.uncommittedDrift || 0;
+      var out =
+        'colocated .ord <-> .git (' +
+        (drift > 0 ? 'drift detected' : 'synced') +
+        ') | ' +
+        unresolvedConflicts +
+        ' conflicted ' +
+        (unresolvedConflicts === 1 ? 'file' : 'files') +
+        ' | ' +
+        parked +
+        ' parked ' +
+        (parked === 1 ? 'revision' : 'revisions') +
+        ' | ' +
+        drift +
+        ' uncommitted drift | ' +
+        state.data.actionLog.length +
+        ' operations';
+      appendCliLog(displayCmd, out);
+      announceStatus(out);
+      return;
+    }
+
+    if (cmdHead === 'log') {
+      var actorIdx = args.indexOf('--actor');
+      var nodeIdx = args.indexOf('--node');
+      if (actorIdx !== -1 && args[actorIdx + 1]) {
+        var reqActor = args[actorIdx + 1].toLowerCase();
+        if (['all', 'human', 'agent'].indexOf(reqActor) !== -1) {
+          state.actionLogFilter = reqActor;
+          state.actionLogNode = 'all';
+        }
+      } else if (nodeIdx !== -1 && args[nodeIdx + 1]) {
+        state.actionLogNode = args[nodeIdx + 1];
+        state.actionLogFilter = 'all';
+      } else if (args.length === 0) {
+        state.actionLogFilter = 'all';
+        state.actionLogNode = 'all';
+      }
+      var visibleCount = renderActionLog();
+      var matchingItems = Object.keys(ACTION_LOG_ITEMS)
+        .map(function (k) {
+          return ACTION_LOG_ITEMS[k];
+        })
+        .filter(function (item) {
+          var actorMatch =
+            state.actionLogFilter === 'all' || item.actor === state.actionLogFilter;
+          var nodeMatch =
+            state.actionLogNode === 'all' ||
+            state.actionLogNode === 'root' ||
+            item.node === state.actionLogNode;
+          return actorMatch && nodeMatch;
+        });
+      var logOut =
+        matchingItems.length === 0
+          ? '0 matching action log events.'
+          : matchingItems
+              .map(function (item) {
+                return '#' + item.id + '  ' + item.node + '  ' + item.title;
+              })
+              .join('\n');
+      appendCliLog(displayCmd, logOut);
+      announceStatus(formatActionStreamAnnouncement(visibleCount));
+      return;
+    }
+
+    if (cmdHead === 'undo') {
+      var isDryRun = args.indexOf('--dry-run') !== -1 || args.indexOf('-n') !== -1;
+      syncSharedRevisionContext('4091', {});
+      state.actionLogDryRunOpen = true;
+      if (isDryRun) {
+        renderActionLog();
+        var dryMsg =
+          'Dry-run ready: 2 files restored (src/auth/token.rs, src/auth/session.rs), #4092 preserved.';
+        appendCliLog(displayCmd, dryMsg);
+        announceStatus(dryMsg);
+      } else {
+        state.actionLogUndoConfirmed = true;
+        renderActionLog();
+        var undoMsg =
+          'Executed: ord undo --run 8f2a (2 files restored, #4092 preserved)';
+        appendCliLog(displayCmd, undoMsg);
+        announceStatus(undoMsg);
+      }
+      return;
+    }
+
+    if (cmdHead === 'proof') {
+      var op = state.data.actionLog.find(function (o) {
+        return o.opId === state.selectedOpId;
+      });
+      var bundleId = (op && op.proofId) || state.selectedProofId || 'pcc_8f2a9c41';
+      var bundle =
+        state.data.proofBundles.find(function (b) {
+          return b.bundleId === bundleId;
+        }) || state.data.proofBundles[0];
+      var proofOut = bundle
+        ? bundle.bundleId +
+          ' (' +
+          bundle.changeId +
+          '): ' +
+          bundle.verdict +
+          ' | ML-DSA-87 + ECDSA P-384 ' +
+          bundle.signatureCheck +
+          ' | SHA-384 ' +
+          bundle.sha384TreeMatch +
+          ' | 0 network calls'
+        : 'ACCEPTED (EXIT 0) | 0 network calls';
+      appendCliLog(displayCmd, proofOut);
+      announceStatus(proofOut);
+      return;
+    }
+
+    var helpOut =
+      'Local prototype commands: ord status | ord log [--actor all|human|agent|bridge] | ord undo [--dry-run] [<op_id>|--op <op_id>|--run <run_id>] | ord proof verify --offline';
+    appendCliLog(displayCmd, helpOut);
+    announceStatus(helpOut);
+  }
 
   function renderCliDrawer() {
     var container = document.getElementById('cli-log-entries');
+    var filterBar = document.getElementById('cli-filter-bar');
+    var filterBtn = document.getElementById('cli-filter-btn');
+    var filterInput = document.getElementById('cli-filter-input');
+
+    if (filterBar && filterBtn) {
+      filterBar.classList.toggle('is-hidden', !state.cliFilterOpen);
+      filterBtn.setAttribute('aria-pressed', String(state.cliFilterOpen));
+    }
+    if (filterInput && filterInput.value !== state.cliFilterQuery) {
+      filterInput.value = state.cliFilterQuery;
+    }
+
     if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.enhanceScrollRegion === 'function') {
       window.OrdKeyboardWidgets.enhanceScrollRegion(container, 'ord CLI command log output');
     }
-    container.innerHTML = state.cliLog
+
+    var query = (state.cliFilterQuery || '').trim().toLowerCase();
+    var visibleEntries = query
+      ? state.cliLog.filter(function (entry) {
+          return (
+            entry.cmd.toLowerCase().indexOf(query) !== -1 ||
+            entry.out.toLowerCase().indexOf(query) !== -1
+          );
+        })
+      : state.cliLog;
+
+    if (visibleEntries.length === 0) {
+      container.innerHTML =
+        '<div class="cli-empty">' +
+        (state.cliLog.length === 0
+          ? 'CLI command log cleared. Run an ord command below or click a quick-command chip.'
+          : 'No logged commands match "' + escapeHtml(state.cliFilterQuery) + '".') +
+        '</div>';
+      return;
+    }
+
+    container.innerHTML = visibleEntries
       .map(function (entry) {
+        var rawCmd = entry.cmd.replace(/^\$\s*/, '');
         return (
           '<div class="cli-entry">' +
-          '<div class="cli-entry-cmd">' +
+          '<div class="cli-entry-head">' +
+          '<span class="cli-entry-cmd">' +
           escapeHtml(entry.cmd) +
+          '</span>' +
+          '<div class="cli-entry-actions">' +
+          '<button type="button" class="btn btn-xs cli-replay-btn" data-cli-cmd="' +
+          escapeHtml(rawCmd) +
+          '">Replay</button>' +
+          '<button type="button" class="btn btn-xs cli-copy-btn" data-cli-cmd="' +
+          escapeHtml(rawCmd) +
+          '">Copy</button>' +
+          '</div>' +
           '</div>' +
           '<div class="cli-entry-out">' +
           escapeHtml(entry.out) +
@@ -3163,6 +3719,18 @@
         );
       })
       .join('');
+
+    container.querySelectorAll('.cli-replay-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        executeCliCommand(btn.getAttribute('data-cli-cmd'));
+      });
+    });
+
+    container.querySelectorAll('.cli-copy-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        copyCliText(btn.getAttribute('data-cli-cmd'), btn);
+      });
+    });
   }
 
   /* ── Event Wiring ─────────────────────────────────────────────────────── */
@@ -3186,7 +3754,27 @@
 
     document.querySelector('.brand').addEventListener('click', function (e) {
       e.preventDefault();
-      switchView('conflict-resolver');
+      switchView('working-copy');
+    });
+
+    document.addEventListener('ord:working-copy-change', function (e) {
+      var detail = e.detail || {};
+      if (detail.repoId) {
+        state.repoId = detail.repoId;
+      }
+      if (detail.revId) {
+        syncSharedRevisionContext(detail.revId, {
+          fromWorkingCopy: true,
+          revIndex: detail.revIndex
+        });
+        renderConflictResolver();
+        renderGitBridge();
+        renderOfflineProofs();
+        renderActionLog();
+      }
+      if (detail.source !== 'init') {
+        window.history.replaceState(null, '', serializeHashRoute(state.activeView));
+      }
     });
 
     document.getElementById('prev-hunk-btn').addEventListener('click', function () {
@@ -3608,44 +4196,161 @@
       });
     }
 
-    document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        state.selectedLogActor = btn.getAttribute('data-actor');
-        syncLogFilterButtons();
-        renderActionLog();
-        var visibleCount = document.getElementById('log-visible-count').textContent;
-        var labelEl = btn.querySelector('span');
-        var filterLabel = labelEl ? labelEl.textContent : state.selectedLogActor;
-        announceStatus('Showing ' + visibleCount + ' for ' + filterLabel + '.');
+    /* Action Log Workbench Events */
+    var actionLogPanel = document.getElementById('view-action-log');
+    if (actionLogPanel) {
+      actionLogPanel.querySelectorAll('.filter-pill').forEach(function (pill) {
+        pill.addEventListener('click', function () {
+          state.actionLogFilter = pill.dataset.filter;
+          var visibleCount = renderActionLog();
+          announceStatus(formatActionStreamAnnouncement(visibleCount));
+        });
       });
-    });
 
-    document.getElementById('log-inspect-proof-btn').addEventListener('click', function () {
-      var op = state.data.actionLog.find(function (o) {
-        return o.opId === state.selectedOpId;
+      actionLogPanel.querySelectorAll('.tree-node').forEach(function (nodeBtn) {
+        nodeBtn.addEventListener('click', function () {
+          var targetNode = nodeBtn.dataset.node;
+          state.actionLogNode = state.actionLogNode === targetNode ? 'all' : targetNode;
+          var visibleCount = renderActionLog();
+          announceStatus(formatActionStreamAnnouncement(visibleCount));
+        });
       });
-      if (op && op.proofId) {
-        state.selectedProofId = op.proofId;
-        renderOfflineProofs();
+
+      actionLogPanel.querySelectorAll('.action-card').forEach(function (card) {
+        var selectCard = function () {
+          var cardId = card.dataset.id;
+          syncSharedRevisionContext(cardId, {});
+          var proofRunStatus = document.getElementById('proof-run-status');
+          if (proofRunStatus) proofRunStatus.classList.add('is-hidden');
+          renderActionLog();
+          renderConflictResolver();
+          renderGitBridge();
+          renderOfflineProofs();
+          window.history.replaceState(null, '', serializeHashRoute(state.activeView));
+        };
+        var selectBtn = card.querySelector('.action-card-select');
+        if (selectBtn) {
+          selectBtn.addEventListener('click', selectCard);
+        }
+        card.addEventListener('click', function (event) {
+          if (event.target.closest('button')) return;
+          selectCard();
+        });
+      });
+
+      var tablistEl = actionLogPanel.querySelector('.inspector-tabs');
+      if (
+        window.OrdKeyboardWidgets &&
+        typeof window.OrdKeyboardWidgets.bindTablist === 'function' &&
+        tablistEl
+      ) {
+        actionLogTablist = window.OrdKeyboardWidgets.bindTablist(tablistEl, {
+          activeId: state.actionLogTab,
+          onSelect: function (tabId) {
+            if (!tabId) return;
+            state.actionLogTab = tabId;
+            renderActionLogInspector();
+          }
+        });
+      } else {
+        actionLogPanel.querySelectorAll('.inspector-tab').forEach(function (tab) {
+          tab.addEventListener('click', function () {
+            state.actionLogTab = tab.dataset.tab;
+            renderActionLogInspector();
+          });
+        });
       }
-      switchView('offline-proofs');
-    });
 
-    document.getElementById('log-undo-preview-btn').addEventListener('click', function () {
-      var op = state.data.actionLog.find(function (o) {
-        return o.opId === state.selectedOpId;
-      });
-      if (!op) return;
-      var msg =
-        'Dry-run: ord undo --dry-run --op ' +
-        op.opId +
-        ' would restore ' +
-        op.paths.join(', ') +
-        ' without rewriting history.';
-      document.getElementById('log-undo-feedback').textContent = msg;
-      announceStatus(msg);
-      appendCliLog('$ ord undo --dry-run --op ' + op.opId, msg);
-    });
+      var previewUndoBtn = document.getElementById('preview-undo-btn');
+      if (previewUndoBtn) {
+        previewUndoBtn.addEventListener('click', function () {
+          syncSharedRevisionContext('4091', {});
+          state.actionLogDryRunOpen = !state.actionLogDryRunOpen;
+          renderActionLog();
+          appendCliLog(
+            '$ ord undo --run 8f2a --dry-run',
+            'Dry-run ready: 2 files restored (src/auth/token.rs, src/auth/session.rs), #4092 preserved.'
+          );
+        });
+      }
+
+      var cancelUndoBtn = document.getElementById('cancel-undo-btn');
+      if (cancelUndoBtn) {
+        cancelUndoBtn.addEventListener('click', function () {
+          state.actionLogDryRunOpen = false;
+          renderActionLogUndoPanel();
+        });
+      }
+
+      var confirmUndoBtn = document.getElementById('confirm-undo-btn');
+      if (confirmUndoBtn) {
+        confirmUndoBtn.addEventListener('click', function () {
+          state.actionLogUndoConfirmed = true;
+          state.actionLogDryRunOpen = true;
+          renderActionLog();
+          var feedbackEl = document.getElementById('undo-feedback');
+          var msg = feedbackEl
+            ? feedbackEl.textContent.trim()
+            : 'Executed: ord undo --run 8f2a (2 files restored, #4092 preserved)';
+          announceStatus(msg);
+          appendCliLog('$ ord undo --run 8f2a', msg);
+        });
+      }
+
+      var reverifyProofBtn = document.getElementById('reverify-proof-btn');
+      if (reverifyProofBtn) {
+        reverifyProofBtn.addEventListener('click', function () {
+          state.actionLogVerifyCount += 1;
+          var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
+          var msg =
+            'OK: Local check #' +
+            state.actionLogVerifyCount +
+            ' passed: ' +
+            action.proof.cliCmd +
+            ' -> VERIFIED (0 network calls)';
+          var proofRunStatus = document.getElementById('proof-run-status');
+          if (proofRunStatus) {
+            proofRunStatus.textContent = msg;
+            proofRunStatus.classList.remove('is-hidden');
+          }
+          announceStatus(msg);
+          appendCliLog('$ ' + action.proof.cliCmd, msg);
+        });
+      }
+
+      var openOfflineProofsBtn = document.getElementById('al-open-offline-proofs-btn');
+      if (openOfflineProofsBtn) {
+        openOfflineProofsBtn.addEventListener('click', function () {
+          var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
+          if (action && action.proofId) {
+            state.selectedProofId = action.proofId;
+            renderOfflineProofs();
+          }
+          switchView('offline-proofs');
+        });
+      }
+
+      var filterByWarrantBtn = document.getElementById('filter-by-warrant-btn');
+      if (filterByWarrantBtn) {
+        filterByWarrantBtn.addEventListener('click', function () {
+          var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
+          state.actionLogNode = action.node;
+          state.actionLogFilter = 'all';
+          var visibleCount = renderActionLog();
+          announceStatus(formatActionStreamAnnouncement(visibleCount));
+        });
+      }
+
+      var resetFiltersBtn = document.getElementById('reset-filters-btn');
+      if (resetFiltersBtn) {
+        resetFiltersBtn.addEventListener('click', function () {
+          state.actionLogFilter = 'all';
+          state.actionLogNode = 'all';
+          var visibleCount = renderActionLog();
+          announceStatus('Filters reset. ' + formatActionStreamAnnouncement(visibleCount));
+        });
+      }
+    }
 
     /* View 5: Rehearsal Matrix Events */
     document.getElementById('rehearsal-refresh-inventory-btn').addEventListener('click', function () {
@@ -3974,6 +4679,61 @@
       closeCliDrawer();
     });
 
+    var cliFilterBtn = document.getElementById('cli-filter-btn');
+    var cliFilterInput = document.getElementById('cli-filter-input');
+    var cliFilterClearBtn = document.getElementById('cli-filter-clear-btn');
+    var cliClearBtn = document.getElementById('cli-clear-btn');
+    var cliCommandForm = document.getElementById('cli-command-form');
+    var cliCommandInput = document.getElementById('cli-command-input');
+
+    if (cliFilterBtn) {
+      cliFilterBtn.addEventListener('click', function () {
+        state.cliFilterOpen = !state.cliFilterOpen;
+        renderCliDrawer();
+        if (state.cliFilterOpen && cliFilterInput) {
+          cliFilterInput.focus();
+        }
+      });
+    }
+    if (cliFilterInput) {
+      cliFilterInput.addEventListener('input', function () {
+        state.cliFilterQuery = cliFilterInput.value;
+        renderCliDrawer();
+      });
+    }
+    if (cliFilterClearBtn) {
+      cliFilterClearBtn.addEventListener('click', function () {
+        state.cliFilterQuery = '';
+        renderCliDrawer();
+        if (cliFilterInput) cliFilterInput.focus();
+      });
+    }
+    if (cliClearBtn) {
+      cliClearBtn.addEventListener('click', function () {
+        state.cliLog = [];
+        renderCliDrawer();
+        announceStatus('Cleared ord CLI command log.');
+      });
+    }
+    document.querySelectorAll('#cli-quick-chips .cli-chip-btn').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        var cmd = chip.getAttribute('data-quick-cmd');
+        if (cliCommandInput) {
+          cliCommandInput.value = cmd;
+        }
+        executeCliCommand(cmd);
+      });
+    });
+    if (cliCommandForm && cliCommandInput) {
+      cliCommandForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var raw = cliCommandInput.value.trim();
+        if (!raw) return;
+        cliCommandInput.value = '';
+        executeCliCommand(raw);
+      });
+    }
+
     toggleSettingsBtn.addEventListener('click', function () {
       if (settingsPopover.classList.contains('is-open')) {
         closeSettingsPopover();
@@ -3988,10 +4748,12 @@
       var currentView = state.activeView;
       state = createInitialState();
       state.activeView = currentView;
+      if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.reset === 'function') {
+        window.OrdWorkingCopy.reset();
+      }
       [
         'resolver-save-feedback',
         'proof-verify-feedback',
-        'log-undo-feedback',
         'rehearsal-feedback',
         'agent-action-feedback',
         'opdiff-feedback',
@@ -4002,6 +4764,11 @@
         var el = document.getElementById(id);
         if (el) el.textContent = '';
       });
+      var proofRunStatus = document.getElementById('proof-run-status');
+      if (proofRunStatus) {
+        proofRunStatus.textContent = '';
+        proofRunStatus.classList.add('is-hidden');
+      }
       moveFocusSafely([toggleSettingsBtn]);
       renderAll();
       closeSettingsPopover();
@@ -4010,6 +4777,14 @@
 
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
+      var moreMenu = document.getElementById('more-views-menu');
+      if (moreMenu && moreMenu.open) {
+        e.preventDefault();
+        moreMenu.open = false;
+        var summary = moreMenu.querySelector('summary');
+        if (summary) summary.focus();
+        return;
+      }
       if (settingsPopover.classList.contains('is-open')) {
         e.preventDefault();
         closeSettingsPopover();
@@ -4022,9 +4797,8 @@
     });
 
     window.addEventListener('hashchange', function () {
-      var hashView = window.location.hash.replace(/^#/, '');
-      if (hashView) {
-        switchView(hashView, false);
+      if (window.location.hash) {
+        applyHashRoute(window.location.hash);
       }
     });
   }
@@ -4045,9 +4819,8 @@
   wireEvents();
   renderAll();
 
-  var initialHash = window.location.hash.replace(/^#/, '');
-  if (initialHash) {
-    switchView(initialHash, false);
+  if (window.location.hash) {
+    applyHashRoute(window.location.hash);
   } else if (VIEW_TITLES[state.activeView]) {
     document.title = VIEW_TITLES[state.activeView];
   }

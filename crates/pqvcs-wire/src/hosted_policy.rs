@@ -15,7 +15,7 @@
 use std::fmt;
 use std::fmt::Write as _;
 
-use crate::change_proof::{canonical_policy_digest, Digest384};
+use crate::digest::{canonical_policy_digest, Digest384};
 use crate::hosted_enrollment::HostedPolicyPin;
 use crate::id::hex_lower;
 use crate::policy::{Policy, Rule};

@@ -34,11 +34,11 @@ use crate::regular_file;
 // Store chunks are at most 16 MiB; metadata can describe much larger trees.
 pub(super) const MAX_OBJECT_LEN: u64 = 256 << 20;
 
-fn object_too_large() -> io::Error {
+pub(super) fn object_too_large() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB")
 }
 
-fn check_object_len(len: u64) -> io::Result<()> {
+pub(super) fn check_object_len(len: u64) -> io::Result<()> {
     if len > MAX_OBJECT_LEN {
         return Err(object_too_large());
     }
@@ -314,11 +314,12 @@ impl FsStore {
     /// remaining uncached object IDs into a new compressed packfile and sorted
     /// index under `objects/packs/`, publishing both atomically with fsync.
     ///
-    /// Objects already supplied in `prepared` are written directly without
-    /// re-reading or re-hashing them from disk. Any IDs in `remaining_ids`
-    /// not covered by `prepared` are fetched and verified once via
-    /// [`ObjectStore::get_batch`]. Loose files are NOT deleted by this method;
-    /// callers may unlink superseded loose copies via
+    /// Objects already supplied in `prepared` are streamed directly without
+    /// re-reading or re-hashing them from disk and freed as they are written.
+    /// Any IDs in `remaining_ids` not covered by `prepared` are streamed,
+    /// verified, compressed, and written incrementally one object at a time.
+    /// Loose files are NOT deleted by this method; callers may unlink
+    /// superseded loose copies via
     /// [`remove_loose_objects`](Self::remove_loose_objects) only after this
     /// method returns `Ok`.
     pub fn pack_prepared_objects(
@@ -326,9 +327,9 @@ impl FsStore {
         prepared: Vec<PreparedObject>,
         remaining_ids: &[ObjectId],
     ) -> Result<PackSummary, KernelError> {
-        let mut loaded: Vec<(ObjectId, Vec<u8>)> =
+        let mut target_ids: Vec<ObjectId> =
             Vec::with_capacity(prepared.len().saturating_add(remaining_ids.len()));
-        let mut seen_ids: HashSet<ObjectId> = HashSet::with_capacity(prepared.len());
+        let mut prepared_map: HashMap<ObjectId, Vec<u8>> = HashMap::with_capacity(prepared.len());
         for obj in prepared {
             if obj.id().alg() != self.alg {
                 return Err(KernelError::InvalidParams(
@@ -336,23 +337,25 @@ impl FsStore {
                 ));
             }
             let (id, bytes) = obj.into_parts();
-            if seen_ids.insert(id.clone()) {
-                loaded.push((id, bytes));
-            }
+            target_ids.push(id.clone());
+            prepared_map.entry(id).or_insert(bytes);
         }
-        let mut to_fetch: Vec<&ObjectId> = Vec::new();
-        for id in remaining_ids {
-            if seen_ids.insert(id.clone()) {
-                to_fetch.push(id);
+        target_ids.extend(remaining_ids.iter().cloned());
+
+        let pack_snapshot = self.pack_cache.read_snapshot()?;
+        let summary = pack::write_pack_stream(&self.packs_dir(), self.alg, target_ids, |id| {
+            if let Some(bytes) = prepared_map.remove(id) {
+                return Ok(bytes);
             }
-        }
-        if !to_fetch.is_empty() {
-            let payloads = self.get_batch(&to_fetch)?;
-            for (id, bytes) in to_fetch.into_iter().zip(payloads) {
-                loaded.push((id.clone(), bytes));
+            match read_object(&self.object_path(id)) {
+                Ok(bytes) => verified(id, bytes),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => match pack_snapshot.get(id)? {
+                    Some(bytes) => Ok(bytes),
+                    None => self.get(id),
+                },
+                Err(e) => Err(e.into()),
             }
-        }
-        let summary = pack::write_pack(&self.packs_dir(), self.alg, loaded)?;
+        })?;
         self.pack_cache.notify_pack_published();
         Ok(summary)
     }

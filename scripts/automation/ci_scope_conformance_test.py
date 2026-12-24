@@ -7,7 +7,11 @@ BASE_LINUX_GATE_ENV = {
     "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
     "SCOPE_DOCS_STATIC": "false",
     "LINUX_DOCS_STATIC_RESULT": "skipped",
+    "SCOPE_VERIFY_PROOF_ACTION": "false",
+    "SCOPE_SENTRY_SIDECAR": "false",
+    "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
     "LINUX_E5_RESULT": "skipped",
+    "SCOPE_DOCTEST": "false",
 }
 
 
@@ -27,6 +31,7 @@ def docs_static_linux_gate_cases() -> tuple[tuple[str, dict[str, str], int, str 
                 "SCOPE_FAULT": "false",
                 "SCOPE_NO_DEFAULT": "false",
                 "SCOPE_E5": "false",
+                "SCOPE_DOCTEST": "false",
                 "LINUX_SECONDARY_LANES": "[]",
                 "LINUX_AUTOMATION_RESULT": "skipped",
                 "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",

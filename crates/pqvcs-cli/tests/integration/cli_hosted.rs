@@ -5,10 +5,10 @@ use std::fs;
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
-use pqvcs_wire::change_proof::canonical_policy_digest;
 use pqvcs_wire::hosted_enrollment::{HostedPolicyPin, LocalEnrollmentPin, SyncHealth};
 use pqvcs_wire::policy::{Policy, Rule, Voter};
 use pqvcs_wire::rec_codec::put_b;
+use pqvcs_wire_proofs::change_proof::canonical_policy_digest;
 
 use crate::common::{text, OrdHarness};
 
@@ -1341,6 +1341,7 @@ fn hosted_policy_import_and_status_reject_fifos_and_symlinks_without_hanging() {
 
     // Also verify read_pin rejects a FIFO and a symlink at .ord/hosted-enrollment.
     let saved_pin = ord.dir().join("saved-pin");
+    #[allow(clippy::disallowed_methods)]
     fs::rename(&pin_path, &saved_pin).unwrap();
     let mkfifo_pin = Command::new("mkfifo").arg(&pin_path).status().unwrap();
     assert!(mkfifo_pin.success(), "mkfifo for pin failed");
