@@ -93,7 +93,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check-file-size-ratchet.py": ("test_file_size_ratchet",),
     "scripts/file-size-ratchet-baseline.json": ("test_file_size_ratchet",),
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks"),
-    "scripts/naming-guard.py": ("test_naming_guard", "test_githooks"),
+    "scripts/naming-guard.py": ("test_naming_guard", "test_githooks", "test_githooks_naming_guard"),
     "scripts/naming-guard-baseline.json": ("test_naming_guard",),
     "scripts/prune-target-cache.py": ("test_check_ps1", "test_prune_target_cache"),
     "scripts/prune-gha-target-caches.py": ("test_prune_gha_target_caches",),
@@ -117,7 +117,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (".githooks/", ("test_githooks",)),
+    (".githooks/", ("test_githooks", "test_githooks_naming_guard")),
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),
 )

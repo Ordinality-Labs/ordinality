@@ -1409,7 +1409,7 @@ class CiScopeTest(unittest.TestCase):
                 ["scripts/ci-scope.sh"],
                 ["test_ci_scope", "test_githooks", "test_windows_secondary_sharding"],
             ),
-            ([".githooks/pre-commit"], ["test_githooks"]),
+            ([".githooks/pre-commit"], ["test_githooks", "test_githooks_naming_guard"]),
             (["scripts/cargo-env.sh"], ["test_githooks"]),
             (
                 ["scripts/check.sh"],
