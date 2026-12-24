@@ -961,6 +961,21 @@ impl Scan<'_> {
             Read::Stored(id, size) => (id, size),
             Read::Gone | Read::Failed => return Ok(()),
         };
+        #[cfg(unix)]
+        let fp = (size == meta.len())
+            .then(|| fingerprint_of_metadata(meta))
+            .flatten();
+        #[cfg(windows)]
+        let fp = (size == meta.len())
+            .then(|| {
+                pqvcs_cli_core::windows_file_info::regular_file_info_for_path(abs)
+                    .ok()
+                    .flatten()
+                    .filter(|info| info.size == size && info.mtime_ns == mtime)
+                    .map(|info| info.wc_fingerprint())
+            })
+            .flatten();
+        #[cfg(not(any(unix, windows)))]
         let fp = (size == meta.len())
             .then(|| fingerprint_of_metadata(meta))
             .flatten();

@@ -1,0 +1,160 @@
+//! Isolated Windows regular-file identity and metadata queries backed by
+//! `windows-sys` (`GetFileInformationByHandle` and `GetFileType`).
+//!
+//! Together with [`crate::windows_owner`], this module isolates Win32 FFI
+//! inside `pqvcs-cli-core` so downstream crates (`pqvcs-cli-wc`) remain free
+//! of `unsafe`.
+
+#![allow(unsafe_code)]
+
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::mem::MaybeUninit;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::Path;
+
+use windows_sys::Win32::Foundation::FILETIME;
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFileInformationByHandle, GetFileType, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_TYPE_DISK,
+};
+
+use crate::wc::state::WcFingerprint;
+
+/// Number of 100-nanosecond intervals between 1601-01-01 (Windows FILETIME
+/// epoch) and 1970-01-01 (Unix epoch): `11_644_473_600 * 10_000_000`.
+const WINDOWS_EPOCH_OFFSET_100NS: u64 = 116_444_736_000_000_000;
+
+/// Share mode allowing concurrent readers, writers, and deletes while querying
+/// or reading a working-copy file.
+const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+/// Non-regular file attribute mask rejected by Windows file fingerprinting.
+const NON_REGULAR_ATTRS: u32 =
+    FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE;
+
+/// Strong Windows regular-file metadata captured from an open file handle via
+/// `GetFileInformationByHandle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowsFileInfo {
+    /// Volume serial number (`dwVolumeSerialNumber`).
+    pub volume_serial: u32,
+    /// 64-bit file index (`(nFileIndexHigh << 32) | nFileIndexLow`).
+    pub file_index: u64,
+    /// File size in bytes (`(nFileSizeHigh << 32) | nFileSizeLow`).
+    pub size: u64,
+    /// Last-write time (`ftLastWriteTime`) in ns since the Unix epoch, or 0
+    /// when unknown or before the epoch.
+    pub mtime_ns: u64,
+    /// Creation time (`ftCreationTime`) in ns since the Unix epoch, or 0 when
+    /// unknown or before the epoch.
+    pub creation_time_ns: u64,
+    /// Raw file attributes (`dwFileAttributes`), verified to be a non-reparse
+    /// regular disk file.
+    pub file_attributes: u32,
+}
+
+impl WindowsFileInfo {
+    /// Converts this metadata into a persisted [`WcFingerprint::Windows`].
+    pub const fn wc_fingerprint(&self) -> WcFingerprint {
+        WcFingerprint::Windows {
+            volume_serial: self.volume_serial,
+            file_index: self.file_index,
+            creation_time_ns: self.creation_time_ns,
+            file_attributes: self.file_attributes,
+        }
+    }
+
+    /// Whether `FILE_ATTRIBUTE_READONLY` is set on this file.
+    pub const fn is_readonly(&self) -> bool {
+        (self.file_attributes & FILE_ATTRIBUTE_READONLY) != 0
+    }
+}
+
+/// Returns `true` when `attrs` describes a regular file (neither a directory,
+/// nor a reparse point, nor a device).
+pub const fn is_regular_file_attributes(attrs: u32) -> bool {
+    (attrs & NON_REGULAR_ATTRS) == 0
+}
+
+/// Converts a Windows `FILETIME` (100-ns ticks since 1601-01-01 UTC) into
+/// nanoseconds since the Unix epoch (1970-01-01 UTC), returning `0` for zero,
+/// pre-epoch, or overflowing timestamps.
+pub const fn filetime_to_unix_ns(ft: FILETIME) -> u64 {
+    let ticks = ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+    let Some(since_unix_100ns) = ticks.checked_sub(WINDOWS_EPOCH_OFFSET_100NS) else {
+        return 0;
+    };
+    match since_unix_100ns.checked_mul(100) {
+        Some(ns) => ns,
+        None => 0,
+    }
+}
+
+/// Queries [`WindowsFileInfo`] from an already-open `File` handle via
+/// `GetFileType` and `GetFileInformationByHandle`. Returns `Ok(None)` if the
+/// handle is not a non-reparse regular disk file.
+pub fn query_regular_file_info(file: &File) -> io::Result<Option<WindowsFileInfo>> {
+    let handle = file.as_raw_handle();
+    // SAFETY: `handle` is borrowed from a live `std::fs::File` for the
+    // duration of this call.
+    let file_type = unsafe { GetFileType(handle) };
+    if file_type != FILE_TYPE_DISK {
+        return Ok(None);
+    }
+
+    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: `handle` is a valid open file handle and `info.as_mut_ptr()`
+    // points to writable storage for `BY_HANDLE_FILE_INFORMATION`.
+    let ok = unsafe { GetFileInformationByHandle(handle, info.as_mut_ptr()) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `GetFileInformationByHandle` returned non-zero and initialized
+    // `info`.
+    let info = unsafe { info.assume_init() };
+    if !is_regular_file_attributes(info.dwFileAttributes) {
+        return Ok(None);
+    }
+
+    let file_index = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
+    let size = ((info.nFileSizeHigh as u64) << 32) | (info.nFileSizeLow as u64);
+    Ok(Some(WindowsFileInfo {
+        volume_serial: info.dwVolumeSerialNumber,
+        file_index,
+        size,
+        mtime_ns: filetime_to_unix_ns(info.ftLastWriteTime),
+        creation_time_ns: filetime_to_unix_ns(info.ftCreationTime),
+        file_attributes: info.dwFileAttributes,
+    }))
+}
+
+/// Queries [`WindowsFileInfo`] for `path` without following reparse points and
+/// without requesting read or write data access (`access_mode(0)`). Returns
+/// `Ok(None)` if `path` is a reparse point or non-regular file.
+pub fn regular_file_info_for_path(path: &Path) -> io::Result<Option<WindowsFileInfo>> {
+    let file = OpenOptions::new()
+        .access_mode(0)
+        .share_mode(SHARE_ALL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    query_regular_file_info(&file)
+}
+
+/// Opens `path` for reading without following reparse points and captures its
+/// [`WindowsFileInfo`] from the same handle. Returns `Ok(None)` if `path` is a
+/// reparse point or non-regular disk file.
+pub fn open_regular_file_read_nofollow(path: &Path) -> io::Result<Option<(File, WindowsFileInfo)>> {
+    let file = OpenOptions::new()
+        .access_mode(FILE_GENERIC_READ)
+        .share_mode(SHARE_ALL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    match query_regular_file_info(&file)? {
+        Some(info) => Ok(Some((file, info))),
+        None => Ok(None),
+    }
+}

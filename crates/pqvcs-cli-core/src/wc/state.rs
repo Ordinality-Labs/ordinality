@@ -153,19 +153,35 @@ impl PathState {
     }
 }
 
-/// Strong Unix file fingerprint metadata recorded alongside `size` and
+/// Strong platform file fingerprint metadata recorded alongside `size` and
 /// `mtime_ns` in local `.ord/wc-state` records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WcFingerprint {
-    /// Device ID (`st_dev`).
-    pub dev: u64,
-    /// Inode number (`st_ino`).
-    pub ino: u64,
-    /// Status-change time in ns since the Unix epoch (`st_ctime` /
-    /// `st_ctime_nsec`), or 0 when unknown or before the epoch.
-    pub ctime_ns: u64,
-    /// Raw file mode bits (`st_mode`).
-    pub mode: u32,
+pub enum WcFingerprint {
+    /// Strong Unix file fingerprint metadata (`stat` / `fstat`, tag `1`).
+    Unix {
+        /// Device ID (`st_dev`).
+        dev: u64,
+        /// Inode number (`st_ino`).
+        ino: u64,
+        /// Status-change time in ns since the Unix epoch (`st_ctime` /
+        /// `st_ctime_nsec`), or 0 when unknown or before the epoch.
+        ctime_ns: u64,
+        /// Raw file mode bits (`st_mode`).
+        mode: u32,
+    },
+    /// Strong Windows file fingerprint metadata (`GetFileInformationByHandle`,
+    /// tag `2`).
+    Windows {
+        /// Volume serial number (`dwVolumeSerialNumber`).
+        volume_serial: u32,
+        /// 64-bit file index (`(nFileIndexHigh << 32) | nFileIndexLow`).
+        file_index: u64,
+        /// Creation time in ns since the Unix epoch (`ftCreationTime`), or 0
+        /// when unknown or before the epoch.
+        creation_time_ns: u64,
+        /// Raw non-reparse regular file attributes (`dwFileAttributes`).
+        file_attributes: u32,
+    },
 }
 
 /// One path's record.
@@ -178,9 +194,9 @@ pub struct WcRecord {
     /// The disk file's modification time in ns since the Unix epoch when
     /// recorded; 0 when unknown, which never matches (see [`mtime_ns`]).
     pub mtime_ns: u64,
-    /// Strong Unix file fingerprint metadata (`dev`, `ino`, `ctime_ns`, `mode`)
-    /// when captured on Unix, or `None` on non-Unix platforms or when decoded
-    /// from records without fingerprint metadata.
+    /// Strong platform file fingerprint metadata (`Unix` or `Windows`) when
+    /// captured, or `None` when unavailable or decoded from records without
+    /// fingerprint metadata.
     pub fingerprint: Option<WcFingerprint>,
 }
 
@@ -220,7 +236,7 @@ pub fn fingerprint_of_metadata(meta: &Metadata) -> Option<WcFingerprint> {
             .and_then(|s| s.checked_add(ctime_nsec as u64))
             .unwrap_or(0)
     };
-    Some(WcFingerprint {
+    Some(WcFingerprint::Unix {
         dev: meta.dev(),
         ino: meta.ino(),
         ctime_ns,
@@ -229,10 +245,36 @@ pub fn fingerprint_of_metadata(meta: &Metadata) -> Option<WcFingerprint> {
 }
 
 /// Strong Unix file fingerprint metadata from `meta`, or `None` on non-Unix
-/// platforms.
+/// platforms (use [`fingerprint_of_path`] on Windows, where `Metadata` does
+/// not expose `GetFileInformationByHandle` volume serial or file index).
 #[cfg(not(unix))]
 pub fn fingerprint_of_metadata(_meta: &Metadata) -> Option<WcFingerprint> {
     None
+}
+
+/// Captures a strong platform file fingerprint for a regular file at `path`
+/// without following symlinks or Windows reparse points.
+pub fn fingerprint_of_path(path: &Path) -> Option<WcFingerprint> {
+    #[cfg(unix)]
+    {
+        let meta = fs::symlink_metadata(path).ok()?;
+        meta.file_type()
+            .is_file()
+            .then(|| fingerprint_of_metadata(&meta))
+            .flatten()
+    }
+    #[cfg(windows)]
+    {
+        crate::windows_file_info::regular_file_info_for_path(path)
+            .ok()
+            .flatten()
+            .map(|info| info.wc_fingerprint())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 /// The path of `.ord/wc-state`.
@@ -387,12 +429,29 @@ impl Canonical for WcState {
         });
         if self.records.values().any(|rec| rec.fingerprint.is_some()) {
             e.list_iter(self.records.values(), |e, rec| match rec.fingerprint {
-                Some(fp) => {
+                Some(WcFingerprint::Unix {
+                    dev,
+                    ino,
+                    ctime_ns,
+                    mode,
+                }) => {
                     e.u64(1);
-                    e.u64(fp.dev);
-                    e.u64(fp.ino);
-                    e.u64(fp.ctime_ns);
-                    e.u64(u64::from(fp.mode));
+                    e.u64(dev);
+                    e.u64(ino);
+                    e.u64(ctime_ns);
+                    e.u64(u64::from(mode));
+                }
+                Some(WcFingerprint::Windows {
+                    volume_serial,
+                    file_index,
+                    creation_time_ns,
+                    file_attributes,
+                }) => {
+                    e.u64(2);
+                    e.u64(u64::from(volume_serial));
+                    e.u64(file_index);
+                    e.u64(creation_time_ns);
+                    e.u64(u64::from(file_attributes));
                 }
                 None => e.u64(0),
             });
@@ -441,11 +500,25 @@ impl Canonical for WcState {
                     let ctime_ns = d.u64()?;
                     let mode = u32::try_from(d.u64()?)
                         .map_err(|_| invalid("wc-state fingerprint mode"))?;
-                    Ok(Some(WcFingerprint {
+                    Ok(Some(WcFingerprint::Unix {
                         dev,
                         ino,
                         ctime_ns,
                         mode,
+                    }))
+                }
+                2 => {
+                    let volume_serial = u32::try_from(d.u64()?)
+                        .map_err(|_| invalid("wc-state fingerprint volume_serial"))?;
+                    let file_index = d.u64()?;
+                    let creation_time_ns = d.u64()?;
+                    let file_attributes = u32::try_from(d.u64()?)
+                        .map_err(|_| invalid("wc-state fingerprint file_attributes"))?;
+                    Ok(Some(WcFingerprint::Windows {
+                        volume_serial,
+                        file_index,
+                        creation_time_ns,
+                        file_attributes,
                     }))
                 }
                 _ => Err(invalid("wc-state fingerprint")),
@@ -920,7 +993,7 @@ mod tests {
                 state: PathState::Normal(entry(EntryKind::File, 1)),
                 size: 42,
                 mtime_ns: 1_000_000_000,
-                fingerprint: Some(WcFingerprint {
+                fingerprint: Some(WcFingerprint::Unix {
                     dev: 7,
                     ino: 99,
                     ctime_ns: 2_000_000_000,
@@ -978,5 +1051,104 @@ mod tests {
         wrong_len.extend(2_000_000_000u64.to_be_bytes());
         wrong_len.extend(0o100644u64.to_be_bytes());
         assert_eq!(invalid_field(&wrong_len), "wc-state fingerprints");
+    }
+
+    #[test]
+    fn windows_and_mixed_fingerprint_tags_round_trip_and_validate() {
+        let mut s = WcState::new(12_000);
+        s.records.insert(
+            b"a_absent.txt".to_vec(),
+            WcRecord {
+                state: PathState::Normal(entry(EntryKind::File, 1)),
+                size: 10,
+                mtime_ns: 1_000_000_000,
+                fingerprint: None,
+            },
+        );
+        s.records.insert(
+            b"b_unix.txt".to_vec(),
+            WcRecord {
+                state: PathState::Normal(entry(EntryKind::File, 2)),
+                size: 20,
+                mtime_ns: 2_000_000_000,
+                fingerprint: Some(WcFingerprint::Unix {
+                    dev: 11,
+                    ino: 22,
+                    ctime_ns: 3_000_000_000,
+                    mode: 0o100755,
+                }),
+            },
+        );
+        s.records.insert(
+            b"c_windows.txt".to_vec(),
+            WcRecord {
+                state: PathState::Normal(entry(EntryKind::File, 3)),
+                size: 30,
+                mtime_ns: 4_000_000_000,
+                fingerprint: Some(WcFingerprint::Windows {
+                    volume_serial: 0xDEAD_BEEF,
+                    file_index: 0x0001_0002_0003_0004,
+                    creation_time_ns: 3_500_000_000,
+                    file_attributes: 0x20,
+                }),
+            },
+        );
+
+        let encoded = s.encode().unwrap();
+        assert_eq!(WcState::decode(&encoded).unwrap(), s);
+
+        let mut legacy = s.clone();
+        for rec in legacy.records.values_mut() {
+            rec.fingerprint = None;
+        }
+        let legacy_bytes = legacy.encode().unwrap();
+        assert_eq!(WcState::decode(&legacy_bytes).unwrap(), legacy);
+
+        // Every strict prefix except the exact v1 boundary must fail.
+        for n in 0..encoded.len() {
+            if n == legacy_bytes.len() {
+                assert_eq!(WcState::decode(&encoded[..n]).unwrap(), legacy);
+            } else {
+                assert!(WcState::decode(&encoded[..n]).is_err(), "prefix {n}");
+            }
+        }
+
+        // Unknown fingerprint tag (3) is rejected.
+        let mut bad_tag = legacy_bytes.clone();
+        bad_tag.extend(3u32.to_be_bytes());
+        bad_tag.extend(3u64.to_be_bytes());
+        bad_tag.extend(0u64.to_be_bytes());
+        bad_tag.extend(0u64.to_be_bytes());
+        assert_eq!(invalid_field(&bad_tag), "wc-state fingerprint");
+
+        // Out-of-range u32 volume_serial for Windows tag 2 is rejected.
+        let mut bad_vol = legacy_bytes.clone();
+        bad_vol.extend(3u32.to_be_bytes());
+        bad_vol.extend(0u64.to_be_bytes());
+        bad_vol.extend(0u64.to_be_bytes());
+        bad_vol.extend(2u64.to_be_bytes());
+        bad_vol.extend((u64::from(u32::MAX) + 1).to_be_bytes());
+        bad_vol.extend(1u64.to_be_bytes());
+        bad_vol.extend(1u64.to_be_bytes());
+        bad_vol.extend(0x20u64.to_be_bytes());
+        assert_eq!(
+            invalid_field(&bad_vol),
+            "wc-state fingerprint volume_serial"
+        );
+
+        // Out-of-range u32 file_attributes for Windows tag 2 is rejected.
+        let mut bad_attrs = legacy_bytes;
+        bad_attrs.extend(3u32.to_be_bytes());
+        bad_attrs.extend(0u64.to_be_bytes());
+        bad_attrs.extend(0u64.to_be_bytes());
+        bad_attrs.extend(2u64.to_be_bytes());
+        bad_attrs.extend(1u64.to_be_bytes());
+        bad_attrs.extend(1u64.to_be_bytes());
+        bad_attrs.extend(1u64.to_be_bytes());
+        bad_attrs.extend((u64::from(u32::MAX) + 1).to_be_bytes());
+        assert_eq!(
+            invalid_field(&bad_attrs),
+            "wc-state fingerprint file_attributes"
+        );
     }
 }

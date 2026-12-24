@@ -11,7 +11,9 @@
 #[cfg(target_os = "linux")]
 use std::collections::HashSet;
 use std::collections::{HashMap, VecDeque};
-use std::fs::{self, File};
+#[cfg(any(unix, test))]
+use std::fs;
+use std::fs::File;
 use std::io;
 #[cfg(target_os = "linux")]
 use std::path::Path;
@@ -21,9 +23,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use crate::wc::state::Entry;
 use pqvcs_cli_core::error::CliError;
 
+#[cfg(any(unix, test))]
+use super::is_real_dir;
 #[cfg(target_os = "linux")]
 use super::Staged;
-use super::{io_err, is_real_dir, Action, BatchGuard, Ctx, PreparedWrite};
+use super::{io_err, Action, BatchGuard, Ctx, PreparedWrite};
 
 /// Maximum number of same-depth write entries staged before running parallel
 /// `File::sync_all()` calls on the fallback / non-Linux path, capping open file
@@ -155,10 +159,8 @@ enum SyncTask {
         abs: PathBuf,
         temp: PathBuf,
     },
-    Dir {
-        idx: usize,
-        dir: PathBuf,
-    },
+    #[cfg(unix)]
+    Dir { idx: usize, dir: PathBuf },
 }
 
 fn run_sync_task(task: SyncTask) -> Result<(), (usize, CliError)> {
@@ -176,6 +178,7 @@ fn run_sync_task(task: SyncTask) -> Result<(), (usize, CliError)> {
                 res
             })
             .map_err(|err| (idx, io_err(&abs, err))),
+        #[cfg(unix)]
         SyncTask::Dir { idx, dir } => {
             pqvcs_cli_core::repo::flush_dir_raw(&dir).map_err(|err| (idx, err))
         }
@@ -316,6 +319,7 @@ impl SyncPool {
         self.run_tasks(tasks)
     }
 
+    #[cfg(unix)]
     pub(super) fn flush_dirs(&mut self, dirs: Vec<PathBuf>) -> Result<(), CliError> {
         let tasks = dirs
             .into_iter()
@@ -349,55 +353,69 @@ impl<'a> Ctx<'a> {
     /// barrier and the WC_State write both succeed, the checkout marker stays
     /// in place and recovery remains responsible for the materialization.
     pub(super) fn flush_dirty_dirs(&mut self) -> Result<(), CliError> {
-        #[cfg(target_os = "linux")]
-        use std::os::unix::fs::MetadataExt;
+        #[cfg(all(not(unix), not(test)))]
+        {
+            Ok(())
+        }
+        #[cfg(any(unix, test))]
+        {
+            #[cfg(target_os = "linux")]
+            use std::os::unix::fs::MetadataExt;
 
-        let mut surviving: Vec<PathBuf> = Vec::with_capacity(self.dirty_dirs.len());
-        #[cfg(target_os = "linux")]
-        let mut unique_devs: HashSet<u64> = HashSet::new();
-        #[cfg(target_os = "linux")]
-        let mut syncfs_dirs: Vec<PathBuf> = Vec::new();
+            let mut surviving: Vec<PathBuf> = Vec::with_capacity(self.dirty_dirs.len());
+            #[cfg(target_os = "linux")]
+            let mut unique_devs: HashSet<u64> = HashSet::new();
+            #[cfg(target_os = "linux")]
+            let mut syncfs_dirs: Vec<PathBuf> = Vec::new();
 
-        for dir in &self.dirty_dirs {
-            match fs::symlink_metadata(dir) {
-                Ok(metadata) if is_real_dir(&metadata) => {
-                    #[cfg(target_os = "linux")]
-                    if unique_devs.insert(metadata.dev()) {
-                        syncfs_dirs.push(dir.clone());
+            for dir in &self.dirty_dirs {
+                match fs::symlink_metadata(dir) {
+                    Ok(metadata) if is_real_dir(&metadata) => {
+                        #[cfg(target_os = "linux")]
+                        if unique_devs.insert(metadata.dev()) {
+                            syncfs_dirs.push(dir.clone());
+                        }
+                        surviving.push(dir.clone());
                     }
-                    surviving.push(dir.clone());
+                    // A later checkout step can replace or remove a directory
+                    // whose entries changed earlier. Its own parent is recorded
+                    // for that later mutation, so only still-existing directories
+                    // need a barrier here.
+                    Ok(_) => {}
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) => {}
+                    Err(e) => return Err(io_err(dir, e)),
                 }
-                // A later checkout step can replace or remove a directory
-                // whose entries changed earlier. Its own parent is recorded
-                // for that later mutation, so only still-existing directories
-                // need a barrier here.
-                Ok(_) => {}
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) => {}
-                Err(e) => return Err(io_err(dir, e)),
+            }
+            if surviving.is_empty() {
+                return Ok(());
+            }
+            #[cfg(test)]
+            for dir in &surviving {
+                pqvcs_cli_core::repo::dir_flush_log::record(dir);
+            }
+            #[cfg(not(unix))]
+            {
+                Ok(())
+            }
+            #[cfg(unix)]
+            {
+                #[cfg(target_os = "linux")]
+                if self.syncfs_enabled {
+                    match self.syncfs_barrier(&syncfs_dirs)? {
+                        SyncFsOutcome::Synced => return Ok(()),
+                        SyncFsOutcome::Unsupported => {}
+                    }
+                }
+                if let [only] = surviving.as_slice() {
+                    return pqvcs_cli_core::repo::flush_dir_raw(only);
+                }
+                self.sync_pool.flush_dirs(surviving)
             }
         }
-        if surviving.is_empty() {
-            return Ok(());
-        }
-        #[cfg(test)]
-        for dir in &surviving {
-            pqvcs_cli_core::repo::dir_flush_log::record(dir);
-        }
-        #[cfg(target_os = "linux")]
-        if self.syncfs_enabled {
-            match self.syncfs_barrier(&syncfs_dirs)? {
-                SyncFsOutcome::Synced => return Ok(()),
-                SyncFsOutcome::Unsupported => {}
-            }
-        }
-        if let [only] = surviving.as_slice() {
-            return pqvcs_cli_core::repo::flush_dir_raw(only);
-        }
-        self.sync_pool.flush_dirs(surviving)
     }
 
     /// Runs one `syncfs(2)` barrier per unique target filesystem directory on
