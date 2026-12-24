@@ -18,5 +18,37 @@ if ($null -eq $python) {
     exit 1
 }
 
-& $python.Source docs/m5/demo_contract.py @ContractArgs
-exit $LASTEXITCODE
+$isWindowsHost = (
+    [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform(
+        [System.Runtime.InteropServices.OSPlatform]::Windows
+    )
+)
+
+$hasOfflineRunnerArg = $false
+if ($null -ne $ContractArgs) {
+    foreach ($arg in $ContractArgs) {
+        if ($arg -eq "--offline-runner" -or $arg.StartsWith("--offline-runner=")) {
+            $hasOfflineRunnerArg = $true
+            break
+        }
+    }
+}
+
+$setOfflineRunner = $false
+if ($isWindowsHost -and -not $hasOfflineRunnerArg -and [string]::IsNullOrWhiteSpace($env:ORD_M5_OFFLINE_RUNNER)) {
+    $offlineRunnerPath = Join-Path (Join-Path $repoRoot "scripts") "m7-offline.py"
+    if (Test-Path -LiteralPath $offlineRunnerPath -PathType Leaf) {
+        $env:ORD_M5_OFFLINE_RUNNER = '"{0}" "{1}" run' -f $python.Source, $offlineRunnerPath
+        $setOfflineRunner = $true
+    }
+}
+
+try {
+    & $python.Source docs/m5/demo_contract.py @ContractArgs
+    $exitCode = $LASTEXITCODE
+} finally {
+    if ($setOfflineRunner) {
+        Remove-Item Env:ORD_M5_OFFLINE_RUNNER -ErrorAction SilentlyContinue
+    }
+}
+exit $exitCode

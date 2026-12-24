@@ -12,6 +12,7 @@
 .wb-2d-scroll,
 .diff-code,
 .unified-diff-view,
+.bridge-diff-body,
 .diff-scroll,
 .svg-dag-container,
 .hunk-card-editor {
@@ -140,6 +141,11 @@
   .bridge-grid,
   .proofs-grid,
   .log-grid,
+  .rehearsal-grid,
+  .agent-grid,
+  .opdiff-grid,
+  .keytrust-grid,
+  .hosted-grid,
   .diff-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -158,7 +164,12 @@
   .wb-grid > *,
   .bridge-grid > *,
   .proofs-grid > *,
-  .log-grid > * {
+  .log-grid > *,
+  .rehearsal-grid > *,
+  .agent-grid > *,
+  .opdiff-grid > *,
+  .keytrust-grid > *,
+  .hosted-grid > * {
     min-width: 0;
     max-width: 100%;
   }
@@ -250,7 +261,8 @@
   }
 
   /* Collapse 2-column stat/tree grids to single column at narrow widths */
-  .stat-grid-2 {
+  .stat-grid-2,
+  .drift-controls-row {
     grid-template-columns: minmax(0, 1fr);
   }
 

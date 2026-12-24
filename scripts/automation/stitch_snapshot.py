@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fnmatch
 import hashlib
 import json
 import math
@@ -55,6 +56,10 @@ ARCH_CRATE_RE = re.compile(r"^\s*-\s+`crates/([A-Za-z0-9_-]+)/`")
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 INLINE_CODE_RE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
 BRACE_GROUP_RE = re.compile(r"\{([^{}]+,[^{}]+)\}")
+CRATE_TOKEN_RE = re.compile(r"^pqvcs-[A-Za-z0-9_*?-]+/?$")
+AT_INCLUDE_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])@(\.?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.[A-Za-z0-9]+)"
+)
 REPO_PATH_ROOTS = frozenset({
     "crates", "docs", "scripts", "infra", "artifacts", "actions", "examples",
     "sidecars", "supply-chain", "src", ".github", ".githooks", ".cargo", ".config",
@@ -171,12 +176,18 @@ def _is_repo_path_token(token: str, repo_root: Path) -> bool:
     return first_segment in REPO_PATH_ROOTS or (repo_root / first_segment).is_dir()
 
 
-def _check_context_doc_paths(repo_root: Path) -> list[str]:
-    """Check relative Markdown links and backticked repo paths in `docs/agent-context/*.md`."""
+def _check_context_doc_paths(
+    repo_root: Path,
+    workspace_crates: list[str] | None = None,
+) -> list[str]:
+    """Check relative Markdown links, backticked repo paths, and crate tokens in `docs/agent-context/*.md`."""
     errors: list[str] = []
     context_dir = repo_root / "docs" / "agent-context"
     if not context_dir.is_dir():
         return errors
+
+    crates = workspace_crates if workspace_crates is not None else parse_workspace_crates(repo_root)
+    crate_set = set(crates)
 
     for md_path in sorted(context_dir.glob("*.md")):
         rel_md = md_path.relative_to(repo_root).as_posix()
@@ -208,23 +219,84 @@ def _check_context_doc_paths(repo_root: Path) -> list[str]:
 
             for match in INLINE_CODE_RE.finditer(line):
                 token = match.group(1).strip()
-                if not _is_repo_path_token(token, repo_root):
+                if _is_repo_path_token(token, repo_root):
+                    normalized = token[2:] if token.startswith("./") else token
+                    for candidate in _expand_braces(normalized):
+                        if "*" in candidate or "?" in candidate:
+                            if not any(repo_root.glob(candidate)):
+                                errors.append(
+                                    f"{rel_md}:{line_no}: broken path pattern '{candidate}' "
+                                    f"(no matching files or directories)"
+                                )
+                        else:
+                            target = repo_root / candidate.rstrip("/")
+                            exists = target.is_dir() if candidate.endswith("/") else target.exists()
+                            if not exists:
+                                errors.append(
+                                    f"{rel_md}:{line_no}: missing repository path '{candidate}'"
+                                )
                     continue
-                normalized = token[2:] if token.startswith("./") else token
-                for candidate in _expand_braces(normalized):
+
+                if CRATE_TOKEN_RE.match(token):
+                    candidate = token.rstrip("/")
                     if "*" in candidate or "?" in candidate:
-                        if not any(repo_root.glob(candidate)):
+                        if not any(fnmatch.fnmatchcase(crate, candidate) for crate in crates):
                             errors.append(
-                                f"{rel_md}:{line_no}: broken path pattern '{candidate}' "
-                                f"(no matching files or directories)"
+                                f"{rel_md}:{line_no}: unknown workspace crate pattern '{candidate}' "
+                                f"(matches no workspace crates)"
                             )
-                    else:
-                        target = repo_root / candidate.rstrip("/")
-                        exists = target.is_dir() if candidate.endswith("/") else target.exists()
-                        if not exists:
-                            errors.append(
-                                f"{rel_md}:{line_no}: missing repository path '{candidate}'"
-                            )
+                    elif candidate not in crate_set:
+                        errors.append(
+                            f"{rel_md}:{line_no}: unknown workspace crate '{candidate}'"
+                        )
+    return errors
+
+
+def _extract_at_includes(path: Path) -> list[tuple[int, str]]:
+    """Extract normalized `@`-include targets outside fenced and inline code."""
+    includes: list[tuple[int, str]] = []
+    in_fence = False
+    for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        stripped = line.lstrip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        cleaned = INLINE_CODE_RE.sub("", line)
+        for match in AT_INCLUDE_RE.finditer(cleaned):
+            raw_target = match.group(1)
+            normalized = raw_target[2:] if raw_target.startswith("./") else raw_target
+            includes.append((line_no, normalized))
+    return includes
+
+
+def _check_duplicate_agent_includes(repo_root: Path) -> list[str]:
+    """Detect duplicate `@`-includes within or across `CLAUDE.md` and `AGENTS.md`."""
+    errors: list[str] = []
+    seen_by_file: dict[str, dict[str, int]] = {}
+    for rel_name in ("CLAUDE.md", "AGENTS.md"):
+        doc_path = repo_root / rel_name
+        if not doc_path.is_file():
+            continue
+        seen: dict[str, int] = {}
+        for line_no, target in _extract_at_includes(doc_path):
+            if target in seen:
+                errors.append(
+                    f"duplicate @-include '{target}' in {rel_name}:{line_no} "
+                    f"(already included at {rel_name}:{seen[target]})"
+                )
+            else:
+                seen[target] = line_no
+        seen_by_file[rel_name] = seen
+
+    claude_includes = seen_by_file.get("CLAUDE.md", {})
+    agents_includes = seen_by_file.get("AGENTS.md", {})
+    for target in sorted(set(claude_includes) & set(agents_includes)):
+        errors.append(
+            f"duplicate @-include '{target}' across CLAUDE.md:{claude_includes[target]} "
+            f"and AGENTS.md:{agents_includes[target]}"
+        )
     return errors
 
 
@@ -257,7 +329,8 @@ def check_context_doc_drift(
                 + ", ".join(extra)
             )
 
-    errors.extend(_check_context_doc_paths(repo_root))
+    errors.extend(_check_context_doc_paths(repo_root, workspace_crates=workspace_crates))
+    errors.extend(_check_duplicate_agent_includes(repo_root))
 
     if actual_hashes is None:
         actual_hashes = collect_doc_hashes(repo_root)
@@ -548,12 +621,7 @@ def _collect_top_docs(repo_root: Path) -> list[dict[str, Any]]:
 def resolve_ord_binary(repo_root: Path, ord_bin: str | None = None) -> str | None:
     if ord_bin:
         return ord_bin
-    for rel in (
-        "target/debug/ord",
-        "target/debug/ord.exe",
-        "target/release/ord",
-        "target/release/ord.exe",
-    ):
+    for rel in ("target/debug/ord", "target/debug/ord.exe", "target/release/ord", "target/release/ord.exe"):
         candidate = repo_root / rel
         if candidate.is_file():
             return str(candidate)
@@ -562,12 +630,8 @@ def resolve_ord_binary(repo_root: Path, ord_bin: str | None = None) -> str | Non
 
 def _run_ord_json(binary: str, repo_root: Path, subcommand: str) -> dict[str, Any]:
     proc = subprocess.run(
-        [binary, subcommand, "--json"],
-        cwd=str(repo_root),
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
+        [binary, subcommand, "--json"], cwd=str(repo_root), check=False,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     raw = proc.stdout.strip() if proc.returncode == 0 else proc.stderr.strip()
     parsed, parse_err = parse_cli_envelope(raw)
@@ -589,12 +653,7 @@ def collect_ord_cli(repo_root: Path, ord_bin: str | None = None) -> dict[str, An
         rel_binary = Path(binary).resolve().relative_to(repo_root.resolve()).as_posix()
     except ValueError:
         rel_binary = Path(binary).name
-    return {
-        "available": True,
-        "binary": rel_binary,
-        "version": version_env,
-        "status": status_env,
-    }
+    return {"available": True, "binary": rel_binary, "version": version_env, "status": status_env}
 
 
 def validate_snapshot(
@@ -795,12 +854,8 @@ def run_offline_check(repo_root: Path) -> list[str]:
         "collectedAt": "2026-12-21T00:00:00+00:00",
         "repo": DEFAULT_REPO_NAME,
         "git": {
-            "branch": "main",
-            "head": "00000000",
-            "head_full": "0" * 40,
-            "dirty_count": 0,
-            "dirty_sample": [],
-            "recent_commits": [],
+            "branch": "main", "head": "00000000", "head_full": "0" * 40,
+            "dirty_count": 0, "dirty_sample": [], "recent_commits": [],
         },
         "crates": crates,
         "docHashes": doc_hashes,
@@ -808,56 +863,26 @@ def run_offline_check(repo_root: Path) -> list[str]:
             "available": True,
             "binary": "ord",
             "version": {
-                "schema": CLI_SCHEMA,
-                "command": "version",
-                "ok": True,
-                "data": {
-                    "product": "Ordinality",
-                    "binary": "ord",
-                    "version": "0.1.0",
-                    "package": "pqvcs-cli",
-                },
+                "schema": CLI_SCHEMA, "command": "version", "ok": True,
+                "data": {"product": "Ordinality", "binary": "ord", "version": "0.1.0", "package": "pqvcs-cli"},
             },
             "status": {
-                "schema": CLI_SCHEMA,
-                "command": "status",
-                "ok": True,
+                "schema": CLI_SCHEMA, "command": "status", "ok": True,
                 "data": {
-                    "working_copy": "ord-change:0000000000000000",
-                    "working_copy_prefix": "ord-chan",
-                    "parent": None,
-                    "parent_prefix": None,
-                    "changes": [],
-                    "conflicts": [],
-                    "unmaterialized_paths": [],
-                    "pending_paths": [],
-                    "too_large": [],
-                    "rescues": [],
-                    "portability_warnings": [],
-                    "git": None,
-                    "warnings": [],
+                    "working_copy": "ord-change:0000000000000000", "working_copy_prefix": "ord-chan",
+                    "parent": None, "parent_prefix": None, "changes": [], "conflicts": [],
+                    "unmaterialized_paths": [], "pending_paths": [], "too_large": [],
+                    "rescues": [], "portability_warnings": [], "git": None, "warnings": [],
                 },
             },
         },
         "spannercg": {
-            "repo": CANONICAL_SPANNERCG_REPO,
-            "project": "ordinality-spannercg",
-            "instance": "spannercg-free",
-            "status": "ready",
-            "files": 741,
-            "nodes": 39700,
-            "edges": 195000,
-            "references_resolved_pct": 99.2,
+            "repo": CANONICAL_SPANNERCG_REPO, "project": "ordinality-spannercg",
+            "instance": "spannercg-free", "status": "ready",
+            "files": 741, "nodes": 39700, "edges": 195000, "references_resolved_pct": 99.2,
         },
     }
-    errors.extend(
-        validate_snapshot(
-            fixture_payload,
-            repo_root=repo_root,
-            workspace_crates=crates,
-            doc_hashes=doc_hashes,
-        )
-    )
+    errors.extend(validate_snapshot(fixture_payload, repo_root=repo_root, workspace_crates=crates, doc_hashes=doc_hashes))
     return errors
 
 
@@ -867,67 +892,26 @@ def main(argv: list[str] | None = None) -> int:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    check_cmd = subparsers.add_parser(
-        "check",
-        help="Run offline context-doc drift and snapshot contract checks.",
-    )
+    check_cmd = subparsers.add_parser("check", help="Run offline context-doc drift and snapshot contract checks.")
     check_cmd.add_argument("--repo-root", type=Path, default=default_repo_root())
 
-    build_cmd = subparsers.add_parser(
-        "build",
-        help="Build and validate an ordinality.stitch.snapshot.v1 JSON payload.",
-    )
+    build_cmd = subparsers.add_parser("build", help="Build and validate an ordinality.stitch.snapshot.v1 JSON payload.")
     build_cmd.add_argument("--repo-root", type=Path, default=default_repo_root())
+    build_cmd.add_argument("--spannercg-json", type=Path, default=None, help="Path to a JSON file containing the spannercg status block.")
+    build_cmd.add_argument("--ord-bin", type=str, default=None, help="Path to the ord binary to invoke for version/status JSON.")
+    build_cmd.add_argument("--allow-dirty", action="store_true", help="Allow building a snapshot from a dirty working tree.")
+    build_cmd.add_argument("--allow-missing-spannercg", action="store_true", help="Allow omitting the spannercg status block (for local debugging only).")
     build_cmd.add_argument(
-        "--spannercg-json",
-        type=Path,
-        default=None,
-        help="Path to a JSON file containing the spannercg status block.",
+        "--compact", action="store_true",
+        help="Emit compact single-line JSON with no extra whitespace, cap git.recent_commits to 5 entries, and omit directory index sample lists.",
     )
     build_cmd.add_argument(
-        "--ord-bin",
-        type=str,
-        default=None,
-        help="Path to the ord binary to invoke for version/status JSON.",
+        "--recent-commits", type=int, default=None,
+        help="Maximum number of recent commits to include in git.recent_commits (default: 5 with --compact, 20 otherwise).",
     )
-    build_cmd.add_argument(
-        "--allow-dirty",
-        action="store_true",
-        help="Allow building a snapshot from a dirty working tree.",
-    )
-    build_cmd.add_argument(
-        "--allow-missing-spannercg",
-        action="store_true",
-        help="Allow omitting the spannercg status block (for local debugging only).",
-    )
-    build_cmd.add_argument(
-        "--compact",
-        action="store_true",
-        help=(
-            "Emit compact single-line JSON with no extra whitespace, cap "
-            "git.recent_commits to 5 entries, and omit directory index sample lists."
-        ),
-    )
-    build_cmd.add_argument(
-        "--recent-commits",
-        type=int,
-        default=None,
-        help=(
-            "Maximum number of recent commits to include in git.recent_commits "
-            "(default: 5 with --compact, 20 otherwise)."
-        ),
-    )
-    build_cmd.add_argument(
-        "--output",
-        type=Path,
-        default=None,
-        help="Write JSON output to this path instead of stdout.",
-    )
+    build_cmd.add_argument("--output", type=Path, default=None, help="Write JSON output to this path instead of stdout.")
 
-    validate_cmd = subparsers.add_parser(
-        "validate",
-        help="Validate an existing ordinality.stitch.snapshot.v1 JSON file.",
-    )
+    validate_cmd = subparsers.add_parser("validate", help="Validate an existing ordinality.stitch.snapshot.v1 JSON file.")
     validate_cmd.add_argument("snapshot", type=Path)
     validate_cmd.add_argument("--repo-root", type=Path, default=None)
     validate_cmd.add_argument("--allow-dirty", action="store_true")
@@ -945,26 +929,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "build":
-        spannercg_data = None
-        if args.spannercg_json is not None:
-            spannercg_data = json.loads(args.spannercg_json.read_text(encoding="utf-8"))
+        spannercg_data = json.loads(args.spannercg_json.read_text(encoding="utf-8")) if args.spannercg_json is not None else None
         try:
             payload = build_snapshot(
-                args.repo_root.resolve(),
-                spannercg=spannercg_data,
-                ord_bin=args.ord_bin,
-                require_clean=not args.allow_dirty,
-                require_spannercg=not args.allow_missing_spannercg,
-                compact=args.compact,
-                recent_commits=args.recent_commits,
+                args.repo_root.resolve(), spannercg=spannercg_data, ord_bin=args.ord_bin,
+                require_clean=not args.allow_dirty, require_spannercg=not args.allow_missing_spannercg,
+                compact=args.compact, recent_commits=args.recent_commits,
             )
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
-        if args.compact:
-            rendered = json.dumps(payload, separators=(",", ":")) + "\n"
-        else:
-            rendered = json.dumps(payload, indent=2) + "\n"
+        rendered = (json.dumps(payload, separators=(",", ":")) if args.compact else json.dumps(payload, indent=2)) + "\n"
         if args.output is not None:
             args.output.write_text(rendered, encoding="utf-8")
         else:
@@ -975,10 +950,8 @@ def main(argv: list[str] | None = None) -> int:
         payload = json.loads(args.snapshot.read_text(encoding="utf-8"))
         repo_root = args.repo_root.resolve() if args.repo_root is not None else None
         errors = validate_snapshot(
-            payload,
-            repo_root=repo_root,
-            require_clean=not args.allow_dirty,
-            require_spannercg=not args.allow_missing_spannercg,
+            payload, repo_root=repo_root,
+            require_clean=not args.allow_dirty, require_spannercg=not args.allow_missing_spannercg,
         )
         if errors:
             for err in errors:
