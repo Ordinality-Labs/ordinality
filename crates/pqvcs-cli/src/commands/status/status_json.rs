@@ -15,6 +15,19 @@ pub(super) fn print_status_json(status: &StatusReport) -> Result<(), CliError> {
     json::print_success_stream("status", |w| write_status_data(w, status))
 }
 
+pub(super) fn write_status_json(
+    out: &mut impl std::io::Write,
+    status: &StatusReport,
+) -> Result<(), CliError> {
+    pqvcs_kernel::json::write_success_envelope_stream(out, json::SCHEMA, "status", |w| {
+        write_status_data(w, status)
+    })
+    .map_err(|source| CliError::Io {
+        path: std::path::PathBuf::from("<status output>"),
+        source,
+    })
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn render_status_json(status: &StatusReport) -> String {
     let estimated = 512usize

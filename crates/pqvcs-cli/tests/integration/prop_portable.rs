@@ -2,10 +2,12 @@
 //!
 //! Requirements 10.1, 10.2, 10.9.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli::wc::portable::{
-    case_clashes, fold, portability_warnings, windows_name_problem, Problem,
+    case_clashes, fold, portability_warnings, portability_warnings_for_added, windows_name_problem,
+    Problem,
 };
 use proptest::prelude::*;
 
@@ -273,4 +275,60 @@ fn path_length_boundary() {
     let got = portability_warnings(root, &[over.as_slice()]);
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].1, Problem::PathTooLong);
+}
+
+const INCREMENTAL_POOL: &[&str] = &[
+    "a", "A", "a-1", "A-1", "a.txt", "A.txt", "b", "docs", "Docs", "DOCS", "readme", "README",
+    "nul", "Nul.txt", "ok.c", "OK.C", "x.", "é", "É", "ſ", "S", "ß", "a:b", "com¹", "sub", "SUB",
+];
+
+fn incremental_path() -> impl Strategy<Value = Vec<u8>> {
+    prop::collection::vec(prop::sample::select(INCREMENTAL_POOL.to_vec()), 1..6)
+        .prop_map(|parts| parts.join("/").into_bytes())
+}
+
+type TreeMap = BTreeMap<Vec<u8>, ()>;
+
+fn incremental_case() -> impl Strategy<Value = (PathBuf, TreeMap, TreeMap)> {
+    (
+        root(),
+        prop::collection::vec(incremental_path(), 0..24),
+        prop::collection::vec(incremental_path(), 0..12),
+        prop::bool::weighted(0.4),
+        prop::collection::vec(long_path(), 1..4),
+    )
+        .prop_map(|(root, old_paths, added_paths, add_long, long_paths)| {
+            let old: BTreeMap<Vec<u8>, ()> = old_paths.into_iter().map(|p| (p, ())).collect();
+            let mut new = old.clone();
+            // Exercise deletions alongside additions by removing every 5th old entry.
+            let to_remove: Vec<Vec<u8>> = old.keys().step_by(5).cloned().collect();
+            for p in to_remove {
+                new.remove(&p);
+            }
+            for p in added_paths {
+                new.insert(p, ());
+            }
+            if add_long {
+                for p in long_paths {
+                    new.insert(p, ());
+                }
+            }
+            (root, old, new)
+        })
+}
+
+proptest! {
+    #![proptest_config(portable_config())]
+
+    #[test]
+    fn portability_warnings_for_added_matches_full_scan_filtered(case in incremental_case()) {
+        let (root, old, new) = case;
+        let all_paths: Vec<&[u8]> = new.keys().map(Vec::as_slice).collect();
+        let want: Vec<(&[u8], Problem)> = portability_warnings(&root, &all_paths)
+            .into_iter()
+            .filter(|(p, _)| !old.contains_key(*p))
+            .collect();
+        let got = portability_warnings_for_added(&root, &old, &new);
+        prop_assert_eq!(got, want, "root {:?}, old {:?}, new {:?}", root, old.keys().collect::<Vec<_>>(), new.keys().collect::<Vec<_>>());
+    }
 }

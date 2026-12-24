@@ -2,8 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
+use std::io::Write;
+use std::path::PathBuf;
 
 use clap::Args;
+use pqvcs_cli_git::git::lfs;
 use pqvcs_kernel::chunk::{open_file, read_file};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::git::{GitId, HeadState};
@@ -13,7 +16,6 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::integrate::load_change;
 use super::log::prefix;
@@ -23,11 +25,9 @@ use crate::error::CliError;
 use crate::git::attributes::Attributes;
 use crate::git::binary::Git;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
-use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
-use crate::git::{index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
+use crate::git::{index, submodule, MAX_EXPORT_MARKER_BYTES};
 use crate::helpers::{load_view, write_warning};
-use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
@@ -36,7 +36,7 @@ use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::portable::portability_warnings;
 use crate::wc::scan::{self, Warning};
 use crate::wc::state::{Entry, PathState, WcState};
-use crate::wc::tree::{EmptyDirs, TreeCache, TreeDiffEntry};
+use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Arguments of `ord status`.
 #[derive(Debug, Default, Args)]
@@ -51,8 +51,38 @@ pub struct StatusArgs {
 
 /// Snapshots the working copy and shows what changed.
 pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
+    status_with_output(args, ctx, |report| print_status(report, args.json, ctx))
+}
+
+/// Snapshots the working copy and writes the rendered status output to `out`
+/// instead of global standard output.
+pub fn status_to_writer(
+    args: &StatusArgs,
+    ctx: &RunContext,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
+    status_with_output(args, ctx, |report| {
+        if args.json {
+            status_json::write_status_json(out, report)
+        } else {
+            let text = status_render::render_status_text(report, ctx.presentation().style());
+            out.write_all(text.as_bytes())
+                .map_err(|source| CliError::Io {
+                    path: PathBuf::from("<status output>"),
+                    source,
+                })
+        }
+    })
+}
+
+fn status_with_output(
+    args: &StatusArgs,
+    ctx: &RunContext,
+    mut emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
     if args.no_snapshot {
-        return status_read_only(args, ctx);
+        return status_read_only(args, ctx, emit);
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (mut idx, open_report) = OpIndex::open(&repo)?;
@@ -68,10 +98,10 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
             write_warning(&warning);
         }
     }
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let ops_before = idx.ops().len();
-    let snapshot = super::prepare(&repo, &mut idx, &signer, &key_store, &[]);
+    let snapshot = super::prepare_for_status(&repo, &mut idx, &signer, &key_store);
     let snapshot_op = if idx.ops().len() == ops_before {
         None
     } else {
@@ -95,7 +125,7 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
             bridge.set_wc_state(WcState::load(&repo)?);
         }
         let status_report = collect_status(&repo, &idx, &report, &mut bridge, warnings)?;
-        print_status(&status_report, args.json, ctx)?;
+        emit(&status_report)?;
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
     })();
     if let Err(source) = result {
@@ -111,7 +141,11 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 /// Inspects the working copy read-only without recording a snapshot, touching keys, or writing `.ord/`/`.git/`.
-fn status_read_only(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn status_read_only(
+    args: &StatusArgs,
+    ctx: &RunContext,
+    mut emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
+) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -129,7 +163,7 @@ fn status_read_only(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError>
         &mut bridge,
         warnings,
     )?;
-    print_status(&status_report, args.json, ctx)
+    emit(&status_report)
 }
 
 fn emit_scan_warnings(report: &scan::SnapshotReport, json: bool, warnings: &mut Vec<String>) {
@@ -153,7 +187,6 @@ fn print_status(report: &StatusReport, json: bool, ctx: &RunContext) -> Result<(
         crate::term::print_human(&text, ctx.presentation())
     }
 }
-
 struct ConflictItem {
     path: Vec<u8>,
     kind: &'static str,
@@ -262,16 +295,12 @@ fn collect_status_with_store_and_view(
     bridge: &mut BridgeContext,
     warnings: Vec<String>,
 ) -> Result<StatusReport, CliError> {
-    let view = match view_override {
-        Some(view) => view,
-        None => {
-            let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
-                "status needs the init operation first",
-            ))?;
-            load_view(store, view_id)?
-        }
-    };
-    let change = load_change(store, &view.working_copy)?;
+    let snapshot::ResolvedStatusSnapshot {
+        view,
+        change,
+        mut cache,
+        current_entries,
+    } = snapshot::resolve_status_snapshot(store, idx, view_override, bridge)?;
     let (parent_revision, parent_tree_id) = match change.parents.first() {
         Some(parent) => {
             let parent_change = load_change(store, parent)?;
@@ -279,9 +308,6 @@ fn collect_status_with_store_and_view(
         }
         None => (None, None),
     };
-    let mut cache = TreeCache::new(store);
-    let mut current_entries = BTreeMap::new();
-    cache.flatten(&change.tree, &mut current_entries, None, EmptyDirs::Omit)?;
     let git = observe_git(repo, idx, bridge)?;
     let mut lazy_attrs = match &git {
         Some(GitObservation::Active { config, .. }) => {
@@ -1068,35 +1094,12 @@ fn line_endings(
             else {
                 return Ok(LineEndings::No);
             };
-            if clean_removes_difference(attrs, config, path, &before, &after) == Some(true) {
+            if crlf::clean_removes_difference(attrs, config, path, &before, &after) == Some(true) {
                 return Ok(LineEndings::GitIgnoresOnly);
             }
         }
     }
     Ok(LineEndings::Only)
-}
-
-/// Whether Git's clean conversion makes the before and after blobs equal.
-/// `None` means Git itself would have to run a filter, so no such claim is made.
-fn clean_removes_difference(
-    attrs: &Attributes,
-    config: &GitConfig,
-    path: &[u8],
-    before: &[u8],
-    after: &[u8],
-) -> Option<bool> {
-    let path_attrs = attrs.for_path(path).ok()?;
-    let Cleaned::Bytes(before_clean) =
-        convert::clean(&path_attrs, config, before, Some(&[])).ok()?
-    else {
-        return None;
-    };
-    let parent = convert::needs_parent(&path_attrs, config, after).then_some(before);
-    let Cleaned::Bytes(after_clean) = convert::clean(&path_attrs, config, after, parent).ok()?
-    else {
-        return None;
-    };
-    Some(before_clean == after_clean)
 }
 
 fn kind_name(kind: EntryKind) -> &'static str {
@@ -1161,6 +1164,9 @@ fn line(out: &mut String, text: &str) {
 mod crlf;
 #[cfg(test)]
 mod lfs_tests;
+mod snapshot;
+#[cfg(test)]
+mod snapshot_reuse_tests;
 mod status_json;
 mod status_render;
 #[cfg(test)]

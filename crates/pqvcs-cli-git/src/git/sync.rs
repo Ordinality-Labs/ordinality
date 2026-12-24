@@ -60,42 +60,6 @@ pub mod fault;
 #[cfg(not(any(test, feature = "fault-injection")))]
 pub(crate) mod fault;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PendingStage {
-    Capture,
-    Reset,
-    Mark,
-}
-
-impl PendingStage {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Capture => "capture",
-            Self::Reset => "reset",
-            Self::Mark => "mark",
-        }
-    }
-
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "capture" => Some(Self::Capture),
-            "reset" => Some(Self::Reset),
-            "mark" => Some(Self::Mark),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingIndex {
-    stage: PendingStage,
-    target: Option<ResetTarget>,
-    sparse: Vec<Vec<u8>>,
-    /// The staged tree the capture before a pending reset decided about; the
-    /// retry resets only an index that still holds it.
-    staged: Option<GitId>,
-}
-
 /// A Rescue_Revision the marker names, with the staged Git tree it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MarkerRescue {
@@ -1412,7 +1376,7 @@ fn detect_interference(
 mod state;
 use state::{
     copy_state, first_sync_has_unreconciled_commit, logical_sync_state, marker_observed_state,
-    render_head, same_git_state, state_from_sync, sync_for_state,
+    render_head, same_git_state, state_from_sync, sync_for_state, PendingIndex, PendingStage,
 };
 
 fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
