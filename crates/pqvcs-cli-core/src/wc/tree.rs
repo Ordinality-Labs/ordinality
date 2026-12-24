@@ -2295,4 +2295,6 @@ pub fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
+mod stats_cache_tests;
+#[cfg(test)]
 mod tests;
