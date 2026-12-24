@@ -144,14 +144,6 @@ fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError> {
     store_in(repo.store(), object)
 }
 
-fn render_head(head: &HeadState) -> String {
-    match head {
-        HeadState::Attached(name) => format!("attached {}", hex::encode(name)),
-        HeadState::Unborn(name) => format!("unborn {}", hex::encode(name)),
-        HeadState::Detached(id) => format!("detached {}", hex::encode(id.bytes())),
-    }
-}
-
 fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     let path = marker_path(repo);
     let parent = path
@@ -1442,7 +1434,7 @@ fn detect_interference(
 mod state;
 use state::{
     copy_state, first_sync_has_unreconciled_commit, logical_sync_state, marker_observed_state,
-    same_git_state, state_from_sync, sync_for_state,
+    render_head, same_git_state, state_from_sync, sync_for_state,
 };
 
 fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
@@ -2200,76 +2192,6 @@ fn finish_interrupted_refs(
     refs::flush_barriers(cfg, git, &barrier_refs, barrier_head)?;
     apply_refs_and_head(cfg, git, &updates, head_update).map_err(|error| error.into_cli())?;
     Ok(interference)
-}
-
-fn operation_recorded_sync(idx: &OpIndex, marker: &Marker) -> Option<ObjectId> {
-    if let Some(cursor) = marker.operation_cursor {
-        return idx
-            .ops()
-            .iter()
-            .skip(cursor)
-            .filter(|op| op.op_type == op_type::GIT_EXPORT)
-            .find_map(|op| export_operation_sync(idx, op.position));
-    }
-    if marker.before_refs.is_some() {
-        return None;
-    }
-    match (idx.git_syncs().last(), &marker.from) {
-        (None, _) => None,
-        (Some(latest), None) => Some(latest.clone()),
-        (Some(latest), Some(from)) if latest != from => Some(latest.clone()),
-        _ => None,
-    }
-}
-
-/// The sync record of the marker's export Operation when it is in the log, so
-/// its refs and `HEAD` are done. Markers without `exported` fall back to the
-/// log check.
-fn export_recorded_sync(idx: &OpIndex, marker: &Marker) -> Option<ObjectId> {
-    marker
-        .exported
-        .clone()
-        .or_else(|| operation_recorded_sync(idx, marker))
-}
-
-struct RecoveryBaseline {
-    sync: Option<GitSyncRecord>,
-    reconciled: bool,
-}
-
-/// The baseline for interference not yet reconciled with the View. While only
-/// the index is pending, every sync after `exported` is a recovery import;
-/// using its published state (or `exported` itself when it already matches
-/// `planned`) keeps post-export Git edits from being compared with the
-/// export's original pre-transaction state again.
-fn recovery_interference_baseline(
-    repo: &Repo,
-    idx: &OpIndex,
-    marker: &Marker,
-    previous: Option<&GitSyncRecord>,
-    planned: &GitSyncRecord,
-) -> Result<RecoveryBaseline, CliError> {
-    if let Some(exported) = &marker.exported {
-        if let Some(latest) = idx.git_syncs().last() {
-            if latest != exported {
-                return load(repo, latest).map(|sync| RecoveryBaseline {
-                    sync: Some(sync),
-                    reconciled: true,
-                });
-            }
-        }
-        let exported_sync: GitSyncRecord = load(repo, exported)?;
-        if same_git_state(&state_from_sync(&exported_sync), &state_from_sync(planned)) {
-            return Ok(RecoveryBaseline {
-                sync: Some(exported_sync),
-                reconciled: true,
-            });
-        }
-    }
-    Ok(RecoveryBaseline {
-        sync: previous.cloned(),
-        reconciled: false,
-    })
 }
 
 /// Imports Git-side changes after export recovery and before the Snapshot,
