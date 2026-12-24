@@ -65,10 +65,9 @@ mod topo;
 
 pub(crate) use format::format_stat_bar;
 use format::{
-    classify_node, collect_conflicts, compute_stat_counts, empty_format_output,
-    load_git_operations, normalize_op_type, render_export_format, render_local_operation,
-    resolve_render_options, revision_patch_lines, CachedReadStore, ExportInput, ObservedIdentity,
-    StatCounts,
+    classify_node, collect_conflicts, empty_format_output, load_git_operations, normalize_op_type,
+    render_export_format, render_local_operation, resolve_render_options, CachedReadStore,
+    ExportInput, ObservedIdentity,
 };
 pub(super) use format::{render_git_operation, GitOperationInfo};
 pub use format::{GraphStyleArg, LogFormat};
@@ -81,6 +80,8 @@ use topo::{
 pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 /// Largest Delegation file read. A composite Delegation is about 6 KB.
 const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
+/// Largest blob read for line-level `--stat` diffing before reporting `Bin`.
+const MAX_STAT_BLOB_BYTES: usize = 1024 * 1024;
 
 /// Arguments of `ord log`.
 #[derive(Debug, Args)]
@@ -110,7 +111,7 @@ pub struct LogArgs {
         long = "graph-style",
         value_enum,
         default_value_t = GraphStyleArg::Auto,
-        conflicts_with = "ops"
+        conflicts_with_all = ["ops", "json"]
     )]
     pub graph_style: GraphStyleArg,
     /// Output format (`text`, `dot`, `mermaid`, or `html`).
@@ -138,7 +139,7 @@ pub struct LogArgs {
         short = 'T',
         long = "template",
         value_name = "TEMPLATE",
-        conflicts_with = "ops"
+        conflicts_with_all = ["ops", "json"]
     )]
     pub template: Option<String>,
     /// With `--ops`, show only operations of this type (e.g. `rebase`, `save`, `run start`).
@@ -167,8 +168,16 @@ pub struct LogArgs {
     pub paths: Vec<PathBuf>,
 }
 
+/// Payload schema identifier for `ord log --json`.
+pub(crate) const LOG_JSON_SCHEMA: &str = "pqvcs/log/v1";
+
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if ctx.is_json() && args.format != LogFormat::Text {
+        return Err(
+            KernelError::InvalidParams("--json cannot be combined with non-text --format").into(),
+        );
+    }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let prefs = LayeredPreferences::load(Some(repo.dir()))?;
@@ -200,15 +209,9 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
         .transpose()?;
     let idx = super::open_index_read_only(&repo)?;
-    if !ctx.is_json() {
-        crate::git::import::warn_if_git_stale(&repo, &idx);
-    }
-    let find_you = if ctx.is_json() {
-        silent_device_key
-    } else {
-        warn_unreadable_key
-    };
-    let mut listing = Listing::open_with_presentation(&repo, &idx, find_you, ctx.presentation())?;
+    crate::git::import::warn_if_git_stale(&repo, &idx);
+    let mut listing =
+        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -221,7 +224,11 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             until_ms,
             reverse: args.reverse,
         };
-        listing.operations(&query)?
+        if ctx.is_json() {
+            listing.operations_json(&query)?
+        } else {
+            listing.operations(&query)?
+        }
     } else {
         let is_terminal = io::stdout().is_terminal();
         let no_color_unset = crate::env::var_os("NO_COLOR").is_none();
@@ -239,12 +246,16 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             None if !args.all => configured_revset.as_deref(),
             None => None,
         };
-        let configured_template = prefs
-            .configured_get(&PrefKey::LogTemplate)
-            .map(|(v, _)| v.to_owned());
-        let template = match args.template.as_deref().or(configured_template.as_deref()) {
-            Some(raw) => Some(LogTemplate::parse(raw)?),
-            None => None,
+        let template = if ctx.is_json() {
+            None
+        } else {
+            let configured_template = prefs
+                .configured_get(&PrefKey::LogTemplate)
+                .map(|(v, _)| v.to_owned());
+            match args.template.as_deref().or(configured_template.as_deref()) {
+                Some(raw) => Some(LogTemplate::parse(raw)?),
+                None => None,
+            }
         };
         let query = RevisionQuery {
             limit,
@@ -263,15 +274,12 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             name_status: args.name_status,
             patch: args.patch,
             reverse: args.reverse,
+            json: ctx.is_json(),
             paths: &paths,
         };
         listing.revisions(&query)?
     };
-    if ctx.is_json() {
-        print(&text)
-    } else {
-        print_paged(&text, ctx)
-    }
+    print_paged(&text, ctx)
 }
 
 struct RevisionQuery<'a> {
@@ -291,6 +299,7 @@ struct RevisionQuery<'a> {
     name_status: bool,
     patch: bool,
     reverse: bool,
+    json: bool,
     paths: &'a [Vec<Vec<u8>>],
 }
 
@@ -379,14 +388,6 @@ pub(crate) fn warn_unreadable_key(repo: &Repo) -> Option<KeyId> {
             None
         }
     }
-}
-
-fn silent_device_key(repo: &Repo) -> Option<KeyId> {
-    KeyStore::device_default()
-        .and_then(|store| device_key(repo, &store))
-        .ok()
-        .flatten()
-        .map(|(id, _)| id)
 }
 
 /// Writes `text` directly to standard output. A closed pipe (`ord log | head`)
@@ -648,22 +649,14 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// Revisions matching `query` in deterministic topological DAG order,
     /// rendered with an ASCII DAG graph by default or flat lines with
     /// `--no-graph`.
-    fn empty_revisions_output(&self, format: LogFormat) -> String {
-        if self.presentation.json {
-            json_render::render_empty_revisions()
-        } else {
-            empty_format_output(format)
-        }
-    }
-
     fn revisions(&mut self, query: &RevisionQuery<'_>) -> Result<String, CliError> {
         let view = self.view()?;
         if query.revision.is_none() && query.limit < usize::MAX {
             if query.limit == 0 {
-                return Ok(self.empty_revisions_output(query.format));
+                return Ok(empty_revisions_output(query));
             }
             let Some(view) = view else {
-                return Ok(self.empty_revisions_output(query.format));
+                return Ok(empty_revisions_output(query));
             };
             return self.revisions_bounded(&view, query);
         }
@@ -685,12 +678,12 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 Some(view) => {
                     revset::ancestors_of_cached(store, [view.working_copy.clone()], &mut changes)?
                 }
-                None => return Ok(self.empty_revisions_output(query.format)),
+                None => return Ok(empty_revisions_output(query)),
             }
         };
 
         if query.limit == 0 || selected.is_empty() {
-            return Ok(self.empty_revisions_output(query.format));
+            return Ok(empty_revisions_output(query));
         }
 
         for id in &selected {
@@ -761,7 +754,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         if selected.is_empty() {
-            return Ok(self.empty_revisions_output(query.format));
+            return Ok(empty_revisions_output(query));
         }
 
         // Compute effective parent edges within `selected` (nearest selected
@@ -923,7 +916,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         if matched.is_empty() {
-            return Ok(self.empty_revisions_output(query.format));
+            return Ok(empty_revisions_output(query));
         }
 
         let selected: HashSet<ObjectId> = matched.into_iter().collect();
@@ -964,6 +957,10 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         view: Option<&View>,
         query: &RevisionQuery<'_>,
     ) -> Result<String, CliError> {
+        if query.json {
+            return self.render_revisions_json(ordered, effective_parents, changes, view, query);
+        }
+
         let want_details = query.stat || query.name_status || query.patch;
         let mut tree_cache = TreeCache::new(self.store);
         let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
@@ -1035,38 +1032,10 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
-        if !query.no_graph || query.format != LogFormat::Text || self.presentation.json {
+        if !query.no_graph || query.format != LogFormat::Text {
             for (name, rev) in self.ensure_git_mapping()?.remote_branches() {
                 remote_map.entry(rev).or_default().push(escape(&name));
             }
-        }
-
-        if self.presentation.json {
-            let mut rows = Vec::with_capacity(ordered.len());
-            for id in ordered {
-                let Some(change) = changes.get(id) else {
-                    continue;
-                };
-                let (time, signer, _tag) = self.revision_origin(id, change);
-                let git_commit = self
-                    .ensure_git_mapping()?
-                    .git_for_revision(id)
-                    .map(|g| hex::encode(g.bytes()));
-                rows.push(json_render::revision_row(json_render::RevisionJsonRow {
-                    id,
-                    change,
-                    time,
-                    signer,
-                    is_wc: working_copy == Some(id),
-                    has_conflict: conflict_by_rev.get(id).copied().unwrap_or(false),
-                    git_commit,
-                    branches: branch_map.get(id),
-                    remotes: remote_map.get(id),
-                    tags: tag_map.get(id),
-                    details: details_map.get(id),
-                }));
-            }
-            return Ok(json_render::render_revisions(rows));
         }
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
@@ -1282,22 +1251,10 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     .map_or_else(String::new, |summary| format!("  {summary}"))
             };
             let op_hex = hex::encode(op.op_id.digest());
-            let op_render = op.op_id.render();
-            matched.push((
-                op_hex,
-                op_render,
-                time,
-                op_type_label,
-                signer,
-                detail,
-                op.undone,
-            ));
+            matched.push((op_hex, time, op_type_label, signer, detail, op.undone));
         }
         if query.reverse {
             matched.reverse();
-        }
-        if self.presentation.json {
-            return Ok(json_render::render_ops(matched));
         }
         let op_unique =
             shortest_unique_prefixes(matched.iter().map(|m| m.0.as_str()), MIN_UNIQUE_PREFIX);
@@ -1305,7 +1262,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         let time_mode = self.presentation.time;
         let now_ms = self.now_ms;
         let mut out = String::new();
-        for (op_hex, _op_render, time, op_type_label, signer, detail, is_undone) in &matched {
+        for (op_hex, time, op_type_label, signer, detail, is_undone) in &matched {
             let undone = if *is_undone {
                 style.dim("  (undone)")
             } else {
@@ -1702,6 +1659,23 @@ impl ChangeStatus {
             Self::Conflicted => 'C',
         }
     }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Modified => "modified",
+            Self::Deleted => "deleted",
+            Self::Conflicted => "conflicted",
+        }
+    }
+}
+
+fn empty_revisions_output(query: &RevisionQuery<'_>) -> String {
+    if query.json {
+        json_output::empty_revisions_json()
+    } else {
+        empty_format_output(query.format)
+    }
 }
 
 /// Computes read-only `--name-status` and/or `--stat` summary lines for `change`,
@@ -1834,6 +1808,51 @@ fn revision_file_details(
     Ok(lines)
 }
 
+/// Computes read-only unified diff lines for `change` compared against its
+/// first parent (or an empty tree for root revisions), optionally filtered by
+/// `path_filters`.
+fn revision_patch_lines(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    change: &Change,
+    changes: &mut HashMap<ObjectId, Change>,
+    path_filters: &[Vec<u8>],
+    style: Style,
+) -> Result<Vec<String>, CliError> {
+    let parent_tree = if let Some(parent_id) = change.parents.first() {
+        let tree = if let Some(parent) = changes.get(parent_id) {
+            parent.tree.clone()
+        } else {
+            let bytes = store.get(parent_id)?;
+            let parent = Change::decode(&bytes).map_err(KernelError::from)?;
+            let tree = parent.tree.clone();
+            changes.insert(parent_id.clone(), parent);
+            tree
+        };
+        if tree == change.tree {
+            return Ok(Vec::new());
+        }
+        Some(tree)
+    } else {
+        None
+    };
+
+    let diffs = super::diff::compute_tree_diffs(
+        store,
+        parent_tree.as_ref(),
+        &change.tree,
+        path_filters,
+        repo.config().case_insensitive,
+        super::diff::DiffOptions::default(),
+    )?;
+    if diffs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rendered = String::new();
+    super::diff::render_patches_styled(&mut rendered, &diffs, style);
+    Ok(rendered.lines().map(str::to_owned).collect())
+}
+
 /// The decoded [`DelegationRecord`] in `.ord/runs/<run>/delegation`, only if
 /// its Entry_ID is `named`, the Delegation the Operation says it ran under.
 pub(crate) fn read_delegation_record(
@@ -1872,8 +1891,8 @@ pub(crate) fn format_time(ms: u64) -> String {
     format_utc_time(ms)
 }
 
-mod json_render;
-
+mod json_output;
+use json_output::{compute_stat_counts, StatCounts};
 #[cfg(test)]
 mod tests;
 

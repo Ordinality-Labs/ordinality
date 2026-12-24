@@ -2,7 +2,6 @@
 
 use std::io::{self, BufRead, IsTerminal, Write};
 
-use crate::json::{self, Json};
 use crate::term::Style;
 
 use super::*;
@@ -525,6 +524,7 @@ pub(super) fn show_conflicts(
     rev_expr: Option<&str>,
     all: bool,
     raw_paths: &[PathBuf],
+    as_json: bool,
 ) -> Result<(), CliError> {
     if all && !raw_paths.is_empty() {
         return Err(CliError::Resolve(
@@ -543,15 +543,17 @@ pub(super) fn show_conflicts(
     let case_insensitive = repo.config().case_insensitive;
     let target_paths = if all {
         if conflicts.is_empty() {
-            if ctx.is_json() {
-                return write_stdout(&json::success(
-                    "resolve",
-                    Json::Object(vec![
-                        ("mode", Json::text("show")),
-                        ("revision", Json::text(target.rev_id.render())),
-                        ("conflicts", Json::Array(Vec::new())),
-                    ]),
-                ));
+            if as_json {
+                let out = json::success_stream("resolve", 192, |w| {
+                    w.object(|obj| {
+                        obj.field_str("schema", RESOLVE_JSON_SCHEMA);
+                        obj.field_str("mode", "show");
+                        obj.field_str("revision", &target.rev_id.render());
+                        obj.field_bool("is_working_copy", target.is_wc);
+                        obj.field_array("conflicts", |_| {});
+                    });
+                });
+                return write_stdout(&out);
             }
             return write_stdout("no conflicts\n");
         }
@@ -569,7 +571,12 @@ pub(super) fn show_conflicts(
         out
     };
 
-    if ctx.is_json() {
+    if as_json {
+        let wc_state = if target.is_wc {
+            Some(WcState::load(&repo)?)
+        } else {
+            None
+        };
         let mut items = Vec::with_capacity(target_paths.len());
         for path in &target_paths {
             let entry = conflicts
@@ -577,36 +584,40 @@ pub(super) fn show_conflicts(
                 .ok_or_else(|| not_conflicted_error(path, &conflicts))?;
             let conflict = load_conflict(&repo, &entry.target)?;
             let summary = conflict::summarize_multi(repo.store(), &conflict)?;
+            let modified = match &wc_state {
+                Some(state) => is_conflict_modified_on_disk(&repo, state, path, &conflict)?,
+                None => false,
+            };
             let preview =
                 conflict::render_preview_multi(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)?;
-            items.push(Json::Object(vec![
-                ("path", Json::text(escape(path))),
-                ("kind", Json::text(summary.kind.as_str())),
-                (
-                    "origin",
-                    match conflict::origin_label(summary.origin) {
-                        Some(origin) => Json::text(origin),
-                        None => Json::Null,
-                    },
-                ),
-                (
-                    "hunk_count",
-                    match summary.hunk_count {
-                        Some(hunks) => Json::Number(hunks as u64),
-                        None => Json::Null,
-                    },
-                ),
-                ("preview", Json::text(preview)),
-            ]));
+            items.push((path.clone(), summary, modified, preview));
         }
-        return write_stdout(&json::success(
+        let out = json::success_stream(
             "resolve",
-            Json::Object(vec![
-                ("mode", Json::text("show")),
-                ("revision", Json::text(target.rev_id.render())),
-                ("conflicts", Json::Array(items)),
-            ]),
-        ));
+            256usize.saturating_add(items.len().saturating_mul(512)),
+            |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", RESOLVE_JSON_SCHEMA);
+                    obj.field_str("mode", "show");
+                    obj.field_str("revision", &target.rev_id.render());
+                    obj.field_bool("is_working_copy", target.is_wc);
+                    obj.field_array("conflicts", |arr| {
+                        for (path, summary, modified, preview) in &items {
+                            arr.object(|item| {
+                                write_conflict_summary_fields(
+                                    item,
+                                    path,
+                                    summary,
+                                    *modified,
+                                    Some(preview),
+                                );
+                            });
+                        }
+                    });
+                });
+            },
+        );
+        return write_stdout(&out);
     }
 
     let style = ctx.presentation().style();

@@ -269,6 +269,8 @@ fn validate_tool_conflict_hints_include_shell_quoted_path_and_parse_with_clap() 
 
     #[derive(Debug, Parser)]
     struct ResolveHarness {
+        #[arg(long = "json", global = true)]
+        json: bool,
         #[command(flatten)]
         args: ResolveArgs,
     }
@@ -928,4 +930,5 @@ fn wizard_tty_handles_base_theirs_mark_resolved_and_quit() {
     );
 }
 
+mod hfs_alias;
 mod wizard;

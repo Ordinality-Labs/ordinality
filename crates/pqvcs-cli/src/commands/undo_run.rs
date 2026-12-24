@@ -27,12 +27,12 @@ use crate::commands::agent::{
 };
 use crate::commands::dry_run::run_dry_run;
 use crate::commands::save::{paths_for_repo, print_snapshot_warnings};
-use crate::commands::undo::UndoArgs;
+use crate::commands::undo::{UndoArgs, UNDO_JSON_SCHEMA};
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{corrupt, load_change_from_store, load_view};
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -63,7 +63,7 @@ pub(super) enum Action {
 }
 
 impl Action {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Revert => "revert",
             Self::Remove => "remove",
@@ -124,6 +124,9 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return undo_run_dry_run(args, ctx);
     }
+    if ctx.is_json() && !args.yes {
+        return Err(CliError::NeedsYes);
+    }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
@@ -137,12 +140,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     // run lookup first: recovery, dead-run closure and the automatic Snapshot
     // are every writing command's first repository changes.
     let (report, mut bridge) = crate::commands::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    let warnings: Vec<String> = if ctx.is_json() {
-        report.warnings.iter().map(ToString::to_string).collect()
-    } else {
-        print_snapshot_warnings(&report);
-        Vec::new()
-    };
+    print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
     let prepared = prepare(
@@ -156,11 +154,22 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
-        let text = if ctx.is_json() {
-            undo_run_json(None, &prepared, None, false, false, warnings)
-        } else {
-            format!("nothing to undo for run {}\n", prepared.run_hex)
-        };
+        if ctx.is_json() {
+            let out = json::success_stream("undo", 256, |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", UNDO_JSON_SCHEMA);
+                    obj.field_str("mode", "run");
+                    obj.field_bool("dry_run", false);
+                    obj.field_bool("noop", true);
+                    obj.field_null("op_id");
+                    obj.field_str("run_id", &prepared.run_hex);
+                    obj.field_str("target_op_id", &prepared.start.op_id.render());
+                    obj.field_array("plans", |_| {});
+                });
+            });
+            return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+        }
+        let text = format!("nothing to undo for run {}\n", prepared.run_hex);
         return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
     let style = ctx.presentation().style();
@@ -182,23 +191,16 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             },
         ));
     }
-    let confirmed = if ctx.is_json() {
-        if !args.yes {
-            return Err(after_snapshot(snapshot_op.as_ref(), CliError::NeedsYes));
+    let mut diff_cache = PlanDiffCache::new(repo.store(), &prepared.plans);
+    if !ctx.is_json() && (args.stat || args.patch) {
+        let extra = render_preview_diffs(&mut diff_cache, args.stat, args.patch, style)
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+        if let Err(e) = write_stdout(&extra) {
+            return Err(after_snapshot(snapshot_op.as_ref(), e));
         }
-        true
-    } else {
-        let mut diff_cache = PlanDiffCache::new(repo.store(), &prepared.plans);
-        if args.stat || args.patch {
-            let extra = render_preview_diffs(&mut diff_cache, args.stat, args.patch, style)
-                .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-            if let Err(e) = write_stdout(&extra) {
-                return Err(after_snapshot(snapshot_op.as_ref(), e));
-            }
-        }
-        confirm(args.yes, &mut diff_cache, style)
-            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
-    };
+    }
+    let confirmed = confirm(args.yes, &mut diff_cache, style)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if !confirmed {
         return Ok(());
     }
@@ -234,17 +236,82 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     })?;
     bridge.set_wc_state(wc_state);
 
-    let text = if ctx.is_json() {
-        undo_run_json(Some(&op), &prepared, Some(&target), false, true, warnings)
-    } else {
-        render_done(&prepared, &target, &checkout_report, style)
-    };
+    if ctx.is_json() {
+        let out = render_plan_json(
+            "run",
+            false,
+            Some(&op),
+            Some(&prepared.run_hex),
+            &prepared,
+            Some(&target),
+            Some(&checkout_report),
+        );
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| write_stdout(&out))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            });
+    }
+
+    let text = render_done(&prepared, &target, &checkout_report, style);
     write_stdout(&text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
         })
+}
+
+pub(super) fn render_plan_json(
+    mode: &str,
+    dry_run: bool,
+    op: Option<&ObjectId>,
+    run_id: Option<&str>,
+    prepared: &Prepared,
+    target: Option<&Target>,
+    checkout_report: Option<&checkout::CheckoutReport>,
+) -> String {
+    json::success_stream(
+        "undo",
+        384usize.saturating_add(prepared.plans.len().saturating_mul(64)),
+        |w| {
+            w.object(|obj| {
+                obj.field_str("schema", UNDO_JSON_SCHEMA);
+                obj.field_str("mode", mode);
+                obj.field_bool("dry_run", dry_run);
+                obj.field_bool("noop", prepared.plans.is_empty());
+                match op {
+                    Some(id) => obj.field_str("op_id", &id.render()),
+                    None => obj.field_null("op_id"),
+                }
+                if let Some(run_hex) = run_id {
+                    obj.field_str("run_id", run_hex);
+                }
+                obj.field_str("target_op_id", &prepared.start.op_id.render());
+                if let Some(t) = target {
+                    obj.field_str("working_copy", &t.revision.render());
+                }
+                obj.field_array("plans", |arr| {
+                    for p in &prepared.plans {
+                        arr.object(|item| {
+                            item.field_str("path", &String::from_utf8_lossy(&p.path));
+                            item.field_str("action", p.action.name());
+                        });
+                    }
+                });
+                if let Some(co_report) = checkout_report {
+                    obj.field_object("checkout", |co| {
+                        co.field_u64("written", co_report.written.len() as u64);
+                        co.field_u64("removed", co_report.removed.len() as u64);
+                        co.field_u64("rescued", co_report.rescued.len() as u64);
+                        co.field_u64("unmaterialized", co_report.unmaterialized.len() as u64);
+                        co.field_u64("pending", co_report.pending.len() as u64);
+                    });
+                }
+            });
+        },
+    )
 }
 
 /// Read-only preview of `ord undo --run <prefix> --dry-run`. Opens under the
@@ -264,45 +331,38 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             &exclude,
             case_insensitive,
         )?;
-        if prepared.plans.is_empty() {
-            let text = if ctx.is_json() {
-                undo_run_json(None, &prepared, None, true, false, Vec::new())
-            } else {
-                format!("nothing to undo for run {}\n", prepared.run_hex)
-            };
-            return write_stdout(&text);
-        }
-        if ctx.is_json() {
-            if let Some(plan) = prepared
-                .plans
-                .iter()
-                .find(|plan| plan.action == Action::Refuse)
-            {
-                return Err(CliError::UndoRunExistingConflict {
-                    path: escape(&plan.path),
-                });
-            }
-            return write_stdout(&undo_run_json(
-                None,
-                &prepared,
-                None,
-                true,
-                false,
-                Vec::new(),
-            ));
-        }
         let style = ctx.presentation().style();
-        let preview = render_preview(&prepared.plans, style);
-        write_stdout(&preview)?;
         if let Some(plan) = prepared
             .plans
             .iter()
             .find(|plan| plan.action == Action::Refuse)
         {
+            if !ctx.is_json() {
+                let preview = render_preview(&prepared.plans, style);
+                write_stdout(&preview)?;
+            }
             return Err(CliError::UndoRunExistingConflict {
                 path: escape(&plan.path),
             });
         }
+        if ctx.is_json() {
+            let out = render_plan_json(
+                "run",
+                true,
+                None,
+                Some(&prepared.run_hex),
+                &prepared,
+                None,
+                None,
+            );
+            return write_stdout(&out);
+        }
+        if prepared.plans.is_empty() {
+            let text = format!("nothing to undo for run {}\n", prepared.run_hex);
+            return write_stdout(&text);
+        }
+        let preview = render_preview(&prepared.plans, style);
+        write_stdout(&preview)?;
         if args.stat || args.patch {
             let mut diff_cache = PlanDiffCache::new(state.overlay, &prepared.plans);
             let extra = render_preview_diffs(&mut diff_cache, args.stat, args.patch, style)?;
@@ -310,50 +370,6 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         Ok(())
     })
-}
-
-fn undo_run_json(
-    op: Option<&ObjectId>,
-    prepared: &Prepared,
-    target: Option<&Target>,
-    dry_run: bool,
-    applied: bool,
-    warnings: Vec<String>,
-) -> String {
-    let actions = prepared
-        .plans
-        .iter()
-        .map(|plan| {
-            Json::Object(vec![
-                ("path", Json::text(escape(&plan.path))),
-                ("action", Json::text(plan.action.name())),
-            ])
-        })
-        .collect();
-    let has_conflicts = prepared
-        .plans
-        .iter()
-        .any(|plan| plan.action == Action::Conflict);
-    json::success(
-        "undo",
-        Json::Object(vec![
-            ("mode", Json::text("run")),
-            ("op_id", Json::opt_text(op.map(ObjectId::render))),
-            ("run_id", Json::text(prepared.run_hex.clone())),
-            ("dry_run", Json::Bool(dry_run)),
-            ("applied", Json::Bool(applied)),
-            (
-                "revision",
-                Json::opt_text(target.map(|t| t.revision.render())),
-            ),
-            ("has_conflicts", Json::Bool(has_conflicts)),
-            ("actions", Json::Array(actions)),
-            (
-                "warnings",
-                Json::Array(warnings.into_iter().map(Json::text).collect()),
-            ),
-        ]),
-    )
 }
 
 /// Resolves the run, computes its before and after Trees, and plans every

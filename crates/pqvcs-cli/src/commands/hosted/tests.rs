@@ -3,7 +3,7 @@ use pqvcs_kernel::crypto::keys::KeyPair;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::record::SignedRecord;
-use pqvcs_wire::change_proof::canonical_policy_digest;
+use pqvcs_wire_proofs::change_proof::canonical_policy_digest;
 
 struct TempDir(PathBuf);
 

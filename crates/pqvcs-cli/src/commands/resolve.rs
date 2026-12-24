@@ -22,6 +22,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
+use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::prefs::{LayeredPreferences, PrefKey};
@@ -29,7 +30,7 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutReport};
 use crate::wc::conflict;
 use crate::wc::file_kind::{self, ConflictSideKinds};
-use crate::wc::portable::fold_key;
+use crate::wc::portable::{fold_key, is_hfs_repository_alias};
 use crate::wc::scan;
 use crate::wc::state::{mtime_ns, Entry, PathState, WcState};
 use crate::wc::tree::{build_tree, flatten, join, EmptyDirs};
@@ -113,6 +114,9 @@ impl ConflictSideArg {
 /// hunk in `ord resolve --show` and the interactive wizard preview.
 const PREVIEW_CONTEXT_LINES: usize = 3;
 
+/// Stable schema tag for `ord resolve --json` payloads.
+pub(crate) const RESOLVE_JSON_SCHEMA: &str = "pqvcs/resolve/v1";
+
 /// Arguments of `ord resolve`.
 #[derive(Debug, Args)]
 #[command(group(
@@ -164,7 +168,7 @@ pub struct ResolveArgs {
         value_name = "TOOL",
         num_args = 0..=1,
         default_missing_value = "",
-        conflicts_with_all = ["list", "show", "extract", "side", "take", "mark_resolved"]
+        conflicts_with_all = ["list", "show", "extract", "side", "take", "mark_resolved", "json"]
     )]
     pub tool: Option<String>,
 
@@ -184,13 +188,13 @@ pub struct ResolveArgs {
 pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let rev_expr = args.revision.as_deref();
     if args.list {
-        return list_conflicts(ctx, rev_expr);
+        return list_conflicts(ctx, rev_expr, ctx.is_json());
     }
     if args.show {
-        return show_conflicts(ctx, rev_expr, args.all, &args.paths);
+        return show_conflicts(ctx, rev_expr, args.all, &args.paths, ctx.is_json());
     }
     if let (Some(dest), Some(side)) = (&args.extract, args.side) {
-        return extract_side(ctx, rev_expr, dest, side, &args.paths);
+        return extract_side(ctx, rev_expr, dest, side, &args.paths, ctx.is_json());
     }
     if let Some(side) = args.take {
         return apply_resolution(
@@ -200,6 +204,7 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             args.all,
             &args.paths,
             ResolutionMode::Take(side),
+            ctx.is_json(),
         );
     }
     if args.mark_resolved {
@@ -212,14 +217,15 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             ResolutionMode::MarkResolved {
                 allow_markers: args.allow_markers,
             },
+            ctx.is_json(),
         );
     }
+    if ctx.is_json() {
+        return Err(CliError::Resolve(
+            "--json requires an explicit non-interactive mode (--list, --show, --extract, --take, or --mark-resolved)".to_owned(),
+        ));
+    }
     if let Some(raw_tool) = args.tool.as_deref() {
-        if ctx.is_json() {
-            return Err(CliError::Resolve(
-                "external merge tools (--tool) are not supported in --json mode; use --list, --show, --extract, --take, or --mark-resolved".to_owned(),
-            ));
-        }
         let (explicit_tool, effective_paths) =
             disambiguate_tool_arg(raw_tool, args.all, &args.paths);
         return apply_tool_workflow(
@@ -232,12 +238,6 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
     }
     if args.all {
-        if ctx.is_json() {
-            return Err(CliError::Resolve(
-                "choose one of --list, --show, --extract, --take, or --mark-resolved in --json mode"
-                    .to_owned(),
-            ));
-        }
         let repo_dir = Repo::discover_dir(ctx.repo_dir())?;
         let prefs = LayeredPreferences::load(repo_dir.as_deref())?;
         let configured_cmd = prefs
@@ -253,15 +253,13 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             return apply_tool_workflow(ctx, rev_expr, args.force, args.all, &args.paths, None);
         }
     }
-    if rev_expr.is_some() || ctx.is_json() {
+    if rev_expr.is_some() {
         let mut out = render_conflict_list(ctx, rev_expr, &args.paths)?;
-        if rev_expr.is_some() && !ctx.is_json() {
-            let style = ctx.presentation().style();
-            out.push_str(&format!(
-                "{} interactive resolve targets `@` only; pass --take, --show, or --tool with -r\n",
-                style.warning("note:"),
-            ));
-        }
+        let style = ctx.presentation().style();
+        out.push_str(&format!(
+            "{} interactive resolve targets `@` only; pass --take, --show, or --tool with -r\n",
+            style.warning("note:"),
+        ));
         return write_stdout(&out);
     }
     resolve_interactive(ctx, args.force, &args.paths)
@@ -382,9 +380,6 @@ fn render_conflict_list(
     let target = load_target_revision(&repo, &idx, rev_expr)?;
     let conflicts = conflict_entries(&target.flat);
     if conflicts.is_empty() {
-        if ctx.is_json() {
-            return Ok(json_render::render_empty_list(&target.rev_id));
-        }
         return Ok("no conflicts\n".to_owned());
     }
     let target_paths = if raw_paths.is_empty() {
@@ -407,22 +402,6 @@ fn render_conflict_list(
     } else {
         None
     };
-    if ctx.is_json() {
-        let mut items = Vec::with_capacity(target_paths.len());
-        for path in target_paths {
-            let Some(entry) = conflicts.get(&path) else {
-                continue;
-            };
-            let conflict = load_conflict(&repo, &entry.target)?;
-            let summary = conflict::summarize_multi(repo.store(), &conflict)?;
-            let modified = match &wc_state {
-                Some(state) => is_conflict_modified_on_disk(&repo, state, &path, &conflict)?,
-                None => false,
-            };
-            items.push(json_render::conflict_item(&path, &summary, modified));
-        }
-        return Ok(json_render::render_list(&target.rev_id, items));
-    }
     let mut out = String::new();
     for path in target_paths {
         let Some(entry) = conflicts.get(&path) else {
@@ -439,10 +418,35 @@ fn render_conflict_list(
     Ok(out)
 }
 
-fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>) -> Result<(), CliError> {
-    let out = render_conflict_list(ctx, rev_expr, &[])?;
+fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>, as_json: bool) -> Result<(), CliError> {
+    if !as_json {
+        let out = render_conflict_list(ctx, rev_expr, &[])?;
+        return write_stdout(&out);
+    }
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let idx = super::open_index_read_only(&repo)?;
+    let target = load_target_revision(&repo, &idx, rev_expr)?;
+    let conflicts = conflict_entries(&target.flat);
+    let wc_state = if target.is_wc {
+        Some(WcState::load(&repo)?)
+    } else {
+        None
+    };
+    let mut items = Vec::with_capacity(conflicts.len());
+    for (path, entry) in &conflicts {
+        let conflict = load_conflict(&repo, &entry.target)?;
+        let summary = conflict::summarize_multi(repo.store(), &conflict)?;
+        let modified = match &wc_state {
+            Some(state) => is_conflict_modified_on_disk(&repo, state, path, &conflict)?,
+            None => false,
+        };
+        items.push((path.clone(), summary, modified));
+    }
+    let out = json_output::format_list_json(&target.rev_id, target.is_wc, &items);
     write_stdout(&out)
 }
+
+use json_output::write_conflict_summary_fields;
 
 fn load_working_copy(repo: &Repo, idx: &OpIndex) -> Result<TargetRevision, CliError> {
     load_target_revision(repo, idx, None)
@@ -519,6 +523,7 @@ fn extract_side(
     dest: &Path,
     side_arg: ConflictSideArg,
     raw_paths: &[PathBuf],
+    as_json: bool,
 ) -> Result<(), CliError> {
     if raw_paths.len() != 1 {
         return Err(CliError::Resolve(
@@ -581,14 +586,18 @@ fn extract_side(
         }
     }
 
-    if ctx.is_json() {
-        return write_stdout(&json_render::render_extract(
+    if as_json {
+        let out = json_output::format_extract_json(
             &target.rev_id,
+            target.is_wc,
             &resolved,
             &side_label,
             dest,
-        ));
+            side.kind,
+        );
+        return write_stdout(&out);
     }
+
     let text = format!(
         "extracted {side_label} side of {} to {}\n",
         escape(&resolved),
@@ -604,6 +613,7 @@ fn apply_resolution(
     all: bool,
     raw_paths: &[PathBuf],
     mode: ResolutionMode,
+    as_json: bool,
 ) -> Result<(), CliError> {
     if all && !raw_paths.is_empty() {
         return Err(CliError::Resolve(
@@ -701,12 +711,7 @@ fn apply_resolution(
         preserve_paths,
         &mut bridge,
     )?;
-    let warnings = if ctx.is_json() {
-        super::save::snapshot_warning_messages(&report)
-    } else {
-        print_snapshot_warnings(&report);
-        Vec::new()
-    };
+    print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
     let result = (|| -> Result<PreparedResolution, CliError> {
@@ -813,22 +818,26 @@ fn apply_resolution(
         None
     };
 
-    let text = if ctx.is_json() {
-        let mode_label = match mode {
-            ResolutionMode::Take(_) => "take",
-            ResolutionMode::MarkResolved { .. } => "mark_resolved",
-        };
-        json_render::render_applied(
-            mode_label,
+    if as_json {
+        let out = json_output::format_apply_json(
+            mode,
+            &pre_target.rev_id,
+            pre_target.is_wc,
             &op,
             &rewrite.resolved_id,
-            &rewrite.next_view.working_copy,
+            &rewrite.created,
             &resolved_details,
-            warnings,
-        )
-    } else {
-        render_resolved(&resolved_details, checkout_report.as_ref())
-    };
+            checkout_report.as_ref(),
+        );
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| write_stdout(&out))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            });
+    }
+
+    let text = render_resolved(&resolved_details, checkout_report.as_ref());
     write_stdout(&text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -1756,6 +1765,11 @@ fn scan_dir_into_flat(
                 "path contains a name a tree cannot hold",
             )));
         }
+        if is_hfs_repository_alias(&name) {
+            return Err(CliError::Kernel(KernelError::InvalidParams(
+                "path contains a repository directory alias",
+            )));
+        }
         children.push((name, entry.path()));
     }
     children.sort_by(|a, b| a.0.cmp(&b.0));
@@ -2237,10 +2251,10 @@ fn render_resolved(resolved: &[(Vec<u8>, String)], report: Option<&CheckoutRepor
 }
 
 mod interactive;
-mod json_render;
 #[cfg(test)]
 use interactive::resolve_interactive_in;
 use interactive::{resolve_interactive, show_conflicts};
 
+mod json_output;
 #[cfg(test)]
 mod tests;

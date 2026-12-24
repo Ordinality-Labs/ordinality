@@ -21,7 +21,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::write_warning;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, LockMode, Repo};
@@ -31,6 +31,9 @@ use crate::wc::scan;
 use crate::wc::tree::{flatten, EmptyDirs};
 
 const KEY_PREFIX_CHARS: usize = 12;
+
+/// Stable schema tag for `ord init --json` payloads.
+pub(crate) const INIT_JSON_SCHEMA: &str = "pqvcs/init/v1";
 
 /// Arguments of `ord init`.
 #[derive(Debug, Args)]
@@ -82,7 +85,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
     let staging = make_staging_dir(&root)?;
-    let (op, signer) = match build_repository(&staging, &key_store, hash, profile, ctx.is_json()) {
+    let (op, signer) = match build_repository(&staging, &key_store, hash, profile) {
         Ok(built) => built,
         Err(error) => {
             let _ = fs::remove_dir_all(&staging);
@@ -102,7 +105,15 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| CliError::io(staging.as_path(), source))?;
-        finish_snapshot(&root, &signer, !args.no_git, preflight, ctx.presentation())
+        finish_snapshot(
+            &root,
+            &op,
+            &signer,
+            !args.no_git,
+            preflight,
+            ctx.is_json(),
+            ctx.presentation(),
+        )
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -140,17 +151,11 @@ fn build_repository(
     key_store: &KeyStore,
     hash: HashAlgorithm,
     profile: Profile,
-    as_json: bool,
 ) -> Result<(ObjectId, crate::keys::Signer), CliError> {
     let repo = Repo::init(staging_root, hash, profile)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = if as_json {
-        let mut sink = io::sink();
-        device_signer(&repo, key_store, &mut sink)?
-    } else {
-        let mut stderr = io::stderr();
-        device_signer(&repo, key_store, &mut stderr)?
-    };
+    let mut stderr = io::stderr();
+    let signer = device_signer(&repo, key_store, &mut stderr)?;
 
     let (revision, view) = repo.with_store_batch(|batch| {
         let tree = Tree::empty().encode()?;
@@ -186,19 +191,18 @@ fn build_repository(
 /// warning names the explicit retry command (Requirement 4).
 fn finish_snapshot(
     cwd: &Path,
+    init_op: &ObjectId,
     signer: &crate::keys::Signer,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
+    as_json: bool,
     presentation: crate::term::Presentation,
 ) -> Result<(), CliError> {
-    let as_json = presentation.json;
     let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let mut bridge = super::BridgeContext::default();
-    let mut warnings = Vec::new();
     if colocate {
-        if let Some((git, config)) = colocate_after_init(&repo, preflight, as_json, &mut warnings)?
-        {
+        if let Some((git, config)) = colocate_after_init(&repo, preflight)? {
             bridge.set_git(git);
             bridge.set_config(config);
         }
@@ -211,11 +215,7 @@ fn finish_snapshot(
     }
     let report = scan::snapshot_with_context(&repo, &mut idx, signer, &[], &mut bridge)?;
     for warning in &report.warnings {
-        if as_json {
-            warnings.push(warning.to_string());
-        } else {
-            write_warning(&warning.to_string());
-        }
+        write_warning(&warning.to_string());
     }
     let colocated = colocate && crate::git::colocate::is_colocated(&repo);
     let git_status = if !colocate {
@@ -233,51 +233,51 @@ fn finish_snapshot(
         HashAlgorithm::Sha384 => "sha384",
         HashAlgorithm::Sha512 => "sha512",
     };
-    let key_hex = hex::encode(signer.key().key_id().as_bytes());
-    let key_prefix: String = key_hex.chars().take(KEY_PREFIX_CHARS).collect();
+    let full_key_id = hex::encode(signer.key().key_id().as_bytes());
+    let key_prefix: String = full_key_id.chars().take(KEY_PREFIX_CHARS).collect();
     let tracked_files = count_tracked_files(&repo, &idx)?;
     if as_json {
-        let text = json::success(
-            "init",
-            Json::Object(vec![
-                ("root", Json::text(repo.root().display().to_string())),
-                (
-                    "repository",
-                    Json::text(hex::encode(repo.config().repository)),
-                ),
-                ("colocated", Json::Bool(colocated)),
-                ("git_colocation", Json::text(git_status)),
-                ("profile", Json::text(profile)),
-                ("hash", Json::text(hash_name)),
-                ("device_key", Json::text(key_hex)),
-                ("tracked_files", Json::Number(tracked_files as u64)),
-                (
-                    "warnings",
-                    Json::Array(warnings.into_iter().map(Json::text).collect()),
-                ),
-            ]),
-        );
-        crate::term::print_direct(&text)?;
-    } else {
-        let mut text = format_init_summary(
-            repo.root(),
-            git_status,
-            colocated,
-            profile,
-            &key_prefix,
-            tracked_files,
-            presentation.style(),
-        );
-        if colocated {
-            text.push_str(&super::git::format_colocation_interop_notices(
-                &repo,
-                &idx,
-                bridge.git().map(|g| g.git_dir()),
-                bridge.config(),
-            )?);
-        }
-        crate::term::print_human(&text, presentation)?;
+        super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))?;
+        let git_status_code = if !colocate {
+            "off_no_git"
+        } else if colocated {
+            "active"
+        } else {
+            "off_git_unavailable"
+        };
+        let out = json::success_stream("init", 320, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", INIT_JSON_SCHEMA);
+                obj.field_str("root", &repo.root().to_string_lossy());
+                obj.field_str("op_id", &init_op.render());
+                obj.field_bool("colocated", colocated);
+                obj.field_str("git_colocation", git_status_code);
+                obj.field_str("signing_profile", profile);
+                obj.field_str("hash", hash_name);
+                obj.field_str("device_key_id", &full_key_id);
+                obj.field_u64("tracked_files", tracked_files as u64);
+            });
+        });
+        return crate::term::print_direct(&out);
     }
+    let mut text = format_init_summary(
+        repo.root(),
+        git_status,
+        colocated,
+        profile,
+        &key_prefix,
+        tracked_files,
+        presentation.style(),
+    );
+    if colocated {
+        text.push_str(&super::git::format_colocation_interop_notices(
+            &repo,
+            &idx,
+            bridge.git().map(|g| g.git_dir()),
+            bridge.config(),
+        )?);
+    }
+    crate::term::print_human(&text, presentation)?;
     super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))
 }
 
@@ -335,20 +335,13 @@ fn count_tracked_files(repo: &Repo, idx: &OpIndex) -> Result<usize, CliError> {
 fn colocate_after_init(
     repo: &Repo,
     preflight: Option<crate::git::colocate::PreflightGit>,
-    as_json: bool,
-    warnings: &mut Vec<String>,
 ) -> Result<Option<(crate::git::binary::Git, crate::git::config::GitConfig)>, CliError> {
     if preflight.is_none() {
         if let Err(unavailable) = crate::git::binary::Git::find(repo.root()) {
-            let msg = format!(
+            write_warning(&format!(
                 "Git colocation is off: {}; run `ord git colocate` after installing or repairing Git",
                 unavailable.0
-            );
-            if as_json {
-                warnings.push(msg);
-            } else {
-                write_warning(&msg);
-            }
+            ));
             return Ok(None);
         }
     }

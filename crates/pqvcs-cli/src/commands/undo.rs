@@ -16,19 +16,24 @@ use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
 use super::redo::redo_target_label;
-use super::save::id_prefix;
-use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
+use super::save::{id_prefix, write_stdout};
+use crate::commands::dry_run::{
+    compute_wc_diff, render_dry_run_preview, run_dry_run, write_wc_diff_fields,
+};
 use crate::commands::{prepare, prepare_for_recovery, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::LazySigner;
 use crate::op_resolve::resolve_op;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::term::Style;
 use crate::wc::checkout;
+
+/// Stable schema tag for `ord undo --json` payloads.
+pub(crate) const UNDO_JSON_SCHEMA: &str = "pqvcs/undo/v1";
 
 /// Arguments of `ord undo`, shared with `ord undo --run` and `ord undo --op <OP> --selective`.
 #[derive(Debug, Args)]
@@ -141,13 +146,14 @@ pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         Some(prefix) => UndoTargetKind::OpPrefix(prefix),
         None => UndoTargetKind::LatestUndo,
     };
-    apply_undo_operation(kind, args.force, ctx)
+    apply_undo_operation(kind, args.force, ctx.is_json(), ctx)
 }
 
 /// Shared execution path for `ord undo`, `ord undo --op`, and `ord redo`.
 pub(crate) fn apply_undo_operation(
     kind: UndoTargetKind<'_>,
     force: bool,
+    as_json: bool,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
@@ -164,18 +170,13 @@ pub(crate) fn apply_undo_operation(
         }
         UndoTargetKind::Redo => prepare(&repo, &mut idx, &signer, &key_store, &[])?,
     };
-    let mut warnings = Vec::new();
     for warning in &report.warnings {
-        if ctx.is_json() {
-            warnings.push(warning.to_string());
-        } else {
-            eprintln!("ord: warning: {warning}");
-        }
+        eprintln!("ord: warning: {warning}");
     }
 
     // `prepare` may have appended a Snapshot; a failure before the undo/redo
     // itself is appended must still name it (Requirement 18.4).
-    let (target, current_wc, view, from, to) = (|| -> Result<_, CliError> {
+    let (target, view, from, to) = (|| -> Result<_, CliError> {
         let (target, nothing_err) = match kind {
             UndoTargetKind::OpPrefix(prefix) => {
                 (resolve_op(&idx, prefix)?, CliError::NothingToUndo)
@@ -196,7 +197,7 @@ pub(crate) fn apply_undo_operation(
         let from = working_copy_tree(repo.store(), &current_view)?;
         let to = working_copy_tree(repo.store(), &view)?;
         checkout::begin(&repo, &from, &to)?;
-        Ok((target, current_view.working_copy, view, from, to))
+        Ok((target, view, from, to))
     })()
     .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
@@ -221,6 +222,7 @@ pub(crate) fn apply_undo_operation(
         &[],
         Some(&target.op_id),
     )?;
+    let is_redo = matches!(kind, UndoTargetKind::Redo);
     let (checkout_report, wc_state) =
         checkout::checkout_with_state(&repo, &mut idx, &signer, &from, &to, bridge.take_wc_state())
             .map_err(|source| CliError::RecordedThenFailed {
@@ -229,29 +231,43 @@ pub(crate) fn apply_undo_operation(
             })?;
     bridge.set_wc_state(wc_state);
 
-    let output_result = if ctx.is_json() {
-        let cmd_name = match kind {
-            UndoTargetKind::Redo => "redo",
-            UndoTargetKind::LatestUndo | UndoTargetKind::OpPrefix(_) => "undo",
-        };
-        super::log::print(&json::success(
-            cmd_name,
-            Json::Object(vec![
-                ("op_id", Json::text(op.render())),
-                ("dry_run", Json::Bool(false)),
-                ("target_op_id", Json::text(target.op_id.render())),
-                (
-                    "target_op_type",
-                    Json::text(super::log::type_name(target.op_type)),
-                ),
-                ("working_copy_before", Json::text(current_wc.render())),
-                ("working_copy_after", Json::text(view.working_copy.render())),
-                (
-                    "warnings",
-                    Json::Array(warnings.into_iter().map(Json::text).collect()),
-                ),
-            ]),
-        ))
+    if as_json {
+        super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| {
+                let (cmd, schema) = if is_redo {
+                    ("redo", super::redo::REDO_JSON_SCHEMA)
+                } else {
+                    ("undo", UNDO_JSON_SCHEMA)
+                };
+                let out = json::success_stream(cmd, 384, |w| {
+                    w.object(|obj| {
+                        obj.field_str("schema", schema);
+                        if !is_redo {
+                            obj.field_str("mode", "op");
+                        }
+                        obj.field_bool("dry_run", false);
+                        obj.field_str("op_id", &op.render());
+                        obj.field_str("target_op_id", &target.op_id.render());
+                        obj.field_str("target_op_type", &super::log::type_name(target.op_type));
+                        obj.field_str("working_copy", &view.working_copy.render());
+                        obj.field_object("checkout", |co| {
+                            co.field_u64("written", checkout_report.written.len() as u64);
+                            co.field_u64("removed", checkout_report.removed.len() as u64);
+                            co.field_u64("rescued", checkout_report.rescued.len() as u64);
+                            co.field_u64(
+                                "unmaterialized",
+                                checkout_report.unmaterialized.len() as u64,
+                            );
+                            co.field_u64("pending", checkout_report.pending.len() as u64);
+                        });
+                    });
+                });
+                write_stdout(&out)
+            })
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })
     } else {
         let text = render_undo_done(
             action,
@@ -261,13 +277,12 @@ pub(crate) fn apply_undo_operation(
             ctx.presentation().style(),
         );
         crate::term::print_human(&text, ctx.presentation())
-    };
-    output_result
-        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })
+            .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })
+    }
 }
 
 /// Appends recovery and working-copy notices from a [`checkout::CheckoutReport`]
@@ -340,7 +355,7 @@ fn render_undo_done(
 /// or the working copy.
 fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord undo", |state| {
-        let (header, target_op_id, target_op_type, from_view, to_view) =
+        let (header, target_op, target_op_type, from_view, to_view) =
             match (&args.op, state.simulated_view.clone()) {
                 (None, Some(sim_view)) => {
                     let recorded_current = state
@@ -372,11 +387,11 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
                             load_view(state.overlay, &current)?
                         }
                     };
-                    let op_type_name = super::log::type_name(target.op_type);
+                    let op_type_str = super::log::type_name(target.op_type);
                     (
-                        format!("would undo {} ({op_type_name})", id_prefix(&target.op_id)),
-                        Some(target.op_id.render()),
-                        op_type_name,
+                        format!("would undo {} ({})", id_prefix(&target.op_id), op_type_str,),
+                        Some(target.op_id),
+                        op_type_str,
                         from_view,
                         to_view,
                     )
@@ -395,39 +410,36 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
                         .cloned()
                         .ok_or(CliError::NothingToUndo)?;
                     let from_view = load_view(state.overlay, &current)?;
-                    let op_type_name = super::log::type_name(target.op_type);
+                    let op_type_str = super::log::type_name(target.op_type);
                     (
-                        format!("would undo {} ({op_type_name})", id_prefix(&target.op_id)),
-                        Some(target.op_id.render()),
-                        op_type_name,
+                        format!("would undo {} ({})", id_prefix(&target.op_id), op_type_str,),
+                        Some(target.op_id),
+                        op_type_str,
                         from_view,
                         to_view,
                     )
                 }
             };
 
-        if ctx.is_json() {
-            return super::log::print(&json::success(
-                "undo",
-                Json::Object(vec![
-                    ("op_id", Json::Null),
-                    ("dry_run", Json::Bool(true)),
-                    ("target_op_id", Json::opt_text(target_op_id)),
-                    ("target_op_type", Json::text(target_op_type)),
-                    (
-                        "working_copy_before",
-                        Json::text(from_view.working_copy.render()),
-                    ),
-                    (
-                        "working_copy_after",
-                        Json::text(to_view.working_copy.render()),
-                    ),
-                ]),
-            ));
-        }
-
         let from = working_copy_tree(state.overlay, &from_view)?;
         let to = working_copy_tree(state.overlay, &to_view)?;
+        if ctx.is_json() {
+            let wc_diff = compute_wc_diff(state.overlay, &from, &to)?;
+            let out = json::success_stream("undo", 384, |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", UNDO_JSON_SCHEMA);
+                    obj.field_str("mode", "op");
+                    obj.field_bool("dry_run", true);
+                    match &target_op {
+                        Some(id) => obj.field_str("target_op_id", &id.render()),
+                        None => obj.field_null("target_op_id"),
+                    }
+                    obj.field_str("target_op_type", &target_op_type);
+                    write_wc_diff_fields(obj, &wc_diff);
+                });
+            });
+            return write_stdout(&out);
+        }
         let out = render_dry_run_preview(
             state.overlay,
             &header,

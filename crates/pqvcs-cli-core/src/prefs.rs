@@ -38,7 +38,7 @@ pub use agent::{
 
 /// Largest preference file read (64 KiB). Files larger than this are refused
 /// unread to keep parsing bounded.
-pub const MAX_PREFS_LEN: u64 = 64 * 1024;
+pub(crate) const MAX_PREFS_LEN: u64 = 64 * 1024;
 
 /// Maximum command alias expansion depth before failing cleanly.
 pub const MAX_COMMAND_ALIAS_DEPTH: usize = 8;

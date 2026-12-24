@@ -13,7 +13,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use super::dry_run::{render_wc_diff, run_dry_run};
+use super::dry_run::{compute_wc_diff, render_wc_diff, run_dry_run, write_wc_diff_fields};
 use super::editor;
 use super::integrate::{
     after_snapshot, dedup_preserving_order, empty_tree_id, ensure_no_existing_conflicts,
@@ -27,7 +27,7 @@ use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -37,6 +37,9 @@ use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+
+/// Stable schema tag for `ord merge --json` payloads.
+pub(crate) const MERGE_JSON_SCHEMA: &str = "pqvcs/merge/v1";
 
 /// Arguments of `ord merge`.
 #[derive(Debug, Args)]
@@ -140,12 +143,7 @@ fn merge_with_terminal(
     let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
 
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, key_store, &[])?;
-    let warnings: Vec<String> = if ctx.is_json() {
-        report.warnings.iter().map(ToString::to_string).collect()
-    } else {
-        print_snapshot_warnings(&report);
-        Vec::new()
-    };
+    print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
     apply_merge_locked(
@@ -155,9 +153,8 @@ fn merge_with_terminal(
         args,
         message.as_deref(),
         snapshot_op.as_ref(),
-        ctx.is_json(),
-        warnings,
         &mut bridge,
+        ctx.is_json(),
     )
 }
 
@@ -169,9 +166,8 @@ fn apply_merge_locked(
     args: &MergeArgs,
     message: Option<&str>,
     snapshot_op: Option<&ObjectId>,
-    as_json: bool,
-    warnings: Vec<String>,
     bridge: &mut super::BridgeContext,
+    as_json: bool,
 ) -> Result<(), CliError> {
     let plan = (|| -> Result<MergeOutcomePlan, CliError> {
         let view = load_current_view(repo.store(), idx)?;
@@ -188,12 +184,20 @@ fn apply_merge_locked(
         conflicted_revs,
     } = plan
     else {
-        let out = if as_json {
-            merge_json(None, false, true, None, &[], &[], warnings)
-        } else {
-            "already up to date\n".to_owned()
-        };
-        return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op, e));
+        if as_json {
+            let out = json::success_stream("merge", 192, |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", MERGE_JSON_SCHEMA);
+                    obj.field_bool("dry_run", false);
+                    obj.field_bool("up_to_date", true);
+                    obj.field_null("op_id");
+                    obj.field_array("created_revisions", |_| {});
+                    obj.field_array("conflicts", |_| {});
+                });
+            });
+            return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op, e));
+        }
+        return write_stdout("already up to date\n").map_err(|e| after_snapshot(snapshot_op, e));
     };
 
     let needs_checkout = old_wc_tree != new_wc_tree;
@@ -232,26 +236,50 @@ fn apply_merge_locked(
         bridge.set_wc_state(wc_state);
     }
 
-    let out = if as_json {
-        merge_json(
-            Some(&op),
-            false,
-            false,
-            Some(&next_view.working_copy),
-            &created,
+    if as_json {
+        let out = json::success_stream("merge", 384, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", MERGE_JSON_SCHEMA);
+                obj.field_bool("dry_run", false);
+                obj.field_bool("up_to_date", false);
+                obj.field_str("op_id", &op.render());
+                obj.field_str("working_copy", &next_view.working_copy.render());
+                obj.field_str("summary", summary.trim_end());
+                obj.field_array("created_revisions", |arr| {
+                    for rev in &created {
+                        arr.str(&rev.render());
+                    }
+                });
+                obj.field_array("conflicts", |arr| {
+                    for (rev, paths) in &conflicted_revs {
+                        arr.object(|c| {
+                            c.field_str("revision", &rev.render());
+                            c.field_bool("is_working_copy", *rev == next_view.working_copy);
+                            c.field_array("paths", |p_arr| {
+                                for p in paths {
+                                    p_arr.str(&String::from_utf8_lossy(p));
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+        });
+        return super::finish_with_context(repo, idx, signer, Some(bridge))
+            .and_then(|()| write_stdout(&out))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            });
+    }
+
+    let mut out = summary;
+    if !conflicted_revs.is_empty() {
+        out.push_str(&format_conflict_summary(
             &conflicted_revs,
-            warnings,
-        )
-    } else {
-        let mut out = summary;
-        if !conflicted_revs.is_empty() {
-            out.push_str(&format_conflict_summary(
-                &conflicted_revs,
-                &next_view.working_copy,
-            ));
-        }
-        out
-    };
+            &next_view.working_copy,
+        ));
+    }
 
     write_stdout(&out)
         .and_then(|()| super::finish_with_context(repo, idx, signer, Some(bridge)))
@@ -279,27 +307,49 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         let MergeOutcomePlan::Apply {
             old_wc_tree,
             new_wc_tree,
-            next_view,
-            created,
             summary,
             conflicted_revs,
+            ..
         } = plan
         else {
             if ctx.is_json() {
-                return write_stdout(&merge_json(None, true, true, None, &[], &[], Vec::new()));
+                let out = json::success_stream("merge", 192, |w| {
+                    w.object(|obj| {
+                        obj.field_str("schema", MERGE_JSON_SCHEMA);
+                        obj.field_bool("dry_run", true);
+                        obj.field_bool("up_to_date", true);
+                        obj.field_array("conflicts", |_| {});
+                    });
+                });
+                return write_stdout(&out);
             }
             return write_stdout("already up to date\n");
         };
+
         if ctx.is_json() {
-            return write_stdout(&merge_json(
-                None,
-                true,
-                false,
-                Some(&next_view.working_copy),
-                &created,
-                &conflicted_revs,
-                Vec::new(),
-            ));
+            let wc_diff = compute_wc_diff(state.overlay, &old_wc_tree, &new_wc_tree)?;
+            let out = json::success_stream("merge", 384, |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", MERGE_JSON_SCHEMA);
+                    obj.field_bool("dry_run", true);
+                    obj.field_bool("up_to_date", false);
+                    obj.field_str("summary", summary.trim_end());
+                    obj.field_array("conflicts", |arr| {
+                        for (rev, paths) in &conflicted_revs {
+                            arr.object(|c| {
+                                c.field_str("revision", &rev.render());
+                                c.field_array("paths", |p_arr| {
+                                    for p in paths {
+                                        p_arr.str(&String::from_utf8_lossy(p));
+                                    }
+                                });
+                            });
+                        }
+                    });
+                    write_wc_diff_fields(obj, &wc_diff);
+                });
+            });
+            return write_stdout(&out);
         }
 
         let mut out = summary;
@@ -312,59 +362,6 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         )?);
         write_stdout(&out)
     })
-}
-
-fn merge_json(
-    op_id: Option<&ObjectId>,
-    dry_run: bool,
-    up_to_date: bool,
-    working_copy: Option<&ObjectId>,
-    created: &[ObjectId],
-    conflicted: &[(ObjectId, Vec<Vec<u8>>)],
-    warnings: Vec<String>,
-) -> String {
-    let created_json = created
-        .iter()
-        .map(|id| Json::text(id.render()))
-        .collect::<Vec<_>>();
-    let conflicted_json = conflicted
-        .iter()
-        .map(|(rev, paths)| {
-            Json::Object(vec![
-                ("revision", Json::text(rev.render())),
-                ("conflict_count", Json::Number(paths.len() as u64)),
-                (
-                    "paths",
-                    Json::Array(paths.iter().map(|p| Json::text(escape(p))).collect()),
-                ),
-            ])
-        })
-        .collect::<Vec<_>>();
-    let warnings_json = warnings.into_iter().map(Json::text).collect::<Vec<_>>();
-    let mut fields = vec![
-        (
-            "op_id",
-            match op_id {
-                Some(id) => Json::text(id.render()),
-                None => Json::Null,
-            },
-        ),
-        ("dry_run", Json::Bool(dry_run)),
-        ("up_to_date", Json::Bool(up_to_date)),
-        (
-            "working_copy",
-            match working_copy {
-                Some(id) => Json::text(id.render()),
-                None => Json::Null,
-            },
-        ),
-        ("created", Json::Array(created_json)),
-        ("conflicted", Json::Array(conflicted_json)),
-    ];
-    if !warnings_json.is_empty() {
-        fields.push(("warnings", Json::Array(warnings_json)));
-    }
-    json::success("merge", Json::Object(fields))
 }
 
 /// Checks whether a merge will create a real multi-parent merge commit and, if

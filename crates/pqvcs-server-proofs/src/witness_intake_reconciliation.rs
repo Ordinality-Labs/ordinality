@@ -32,7 +32,7 @@ use pqvcs_server_foundation::storage::{
 use pqvcs_server_foundation::time::TimeIntervalMs;
 use pqvcs_wire::roster_transition::VerifiedRosterEpoch;
 
-pub use pqvcs_wire::witness_intake_reconciliation::{
+pub use pqvcs_wire_proofs::witness_intake_reconciliation::{
     checked_age_interval, classify_age, classify_point_age, evaluate_canonical_state_bytes,
     inc_u64, link_status_and_intersection, quorum_head_indices, quorum_intersection_size,
     uncovered_obligation_count, validate_check, validate_clock_matches_head, validate_native_id,
@@ -312,7 +312,9 @@ impl<S: StorageFs> WitnessIntakeReconciliation<S> {
 
     /// Number of unresolved intake obligations.
     pub fn uncovered_obligation_count(&self) -> usize {
-        pqvcs_wire::witness_intake_reconciliation::uncovered_obligation_count(&self.obligations)
+        pqvcs_wire_proofs::witness_intake_reconciliation::uncovered_obligation_count(
+            &self.obligations,
+        )
     }
 
     /// Rotates the witness roster pin to a verified successor epoch.
@@ -684,7 +686,7 @@ impl<S: StorageFs> WitnessIntakeReconciliation<S> {
             };
         }
         let (status, intersection) =
-            pqvcs_wire::witness_intake_reconciliation::link_status_and_intersection(
+            pqvcs_wire_proofs::witness_intake_reconciliation::link_status_and_intersection(
                 &self.pin,
                 &self.heads,
                 index,
@@ -803,7 +805,7 @@ impl<S: StorageFs> WitnessIntakeReconciliation<S> {
     }
 
     fn link_status_for_index(&self, index: usize) -> QuorumLinkStatus {
-        pqvcs_wire::witness_intake_reconciliation::link_status_and_intersection(
+        pqvcs_wire_proofs::witness_intake_reconciliation::link_status_and_intersection(
             &self.pin,
             &self.heads,
             index,
