@@ -24,7 +24,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use clap::{Args, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretKey};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::error::{DAMAGED, NO_ATOMIC_CREATE, PERMISSIONS, WRONG_OWNER};
@@ -34,8 +34,10 @@ use zeroize::Zeroizing;
 
 use crate::display::escape;
 use crate::error::ToolError;
-use crate::json::{self, Json};
+use crate::json;
+use crate::oidc::{self, AttestOidcArgs};
 use crate::output::{self, OutputMode};
+use crate::revocation::{self, KeyRevokeArgs, KeyRotateArgs};
 use crate::version::interim_key_note;
 
 pub use pqvcs_keystore::file::MAX_KEY_FILE_LEN;
@@ -94,6 +96,20 @@ pub struct KeyArgs {
     /// The profile the key must have.
     #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
+    /// Optional key lifecycle subcommand (`rotate`, `revoke`, `attest-oidc`).
+    #[command(subcommand)]
+    pub(crate) action: Option<KeyCommand>,
+}
+
+/// Lifecycle subcommands under `pqvcs-sign key`.
+#[derive(Debug, Subcommand)]
+pub(crate) enum KeyCommand {
+    /// Rotate a signing key, generating a replacement key and signed rotation manifest.
+    Rotate(KeyRotateArgs),
+    /// Revoke a signing key, emitting or updating a signed revocation manifest.
+    Revoke(KeyRevokeArgs),
+    /// Bind an ephemeral signing key to a GitHub OIDC JWT and optional RFC 3161 timestamp.
+    AttestOidc(AttestOidcArgs),
 }
 
 /// Where the signing key came from.
@@ -132,22 +148,14 @@ pub struct SelectedKey {
     pub source: KeySource,
 }
 
-/// Chooses the signing key (Requirements 3.1, 3.6, 3.8, 3.9, 4.6, 4.7).
+/// Chooses the signing key (Requirements 3.1, 3.6, 3.8, 3.9, 4.6, 4.7),
+/// reading environment variables from `env` instead of the process environment
+/// so tests can run in-process without mutating global state.
 ///
 /// A Laptop_Key is created only when no other source is given, none exists
 /// and `CI` is unset or empty; it gets `profile`, or the Default_Profile.
 /// Whatever the source, a key whose profile differs from `profile` is refused
 /// with [`ToolError::ProfileFixed`].
-pub fn select_key(
-    key_file: Option<&Path>,
-    profile: Option<Profile>,
-) -> Result<SelectedKey, ToolError> {
-    select_key_with_env(key_file, profile, |name| std::env::var_os(name))
-}
-
-/// Like [`select_key`], but reads environment variables from `env` instead of
-/// the process environment so tests can run in-process without mutating global
-/// state.
 pub fn select_key_with_env(
     key_file: Option<&Path>,
     profile: Option<Profile>,
@@ -206,6 +214,13 @@ pub fn key(args: &KeyArgs) -> Result<(), ToolError> {
 
 /// Like [`key`], formatting output according to `mode`.
 pub fn key_with_mode(args: &KeyArgs, mode: OutputMode) -> Result<(), ToolError> {
+    if let Some(action) = &args.action {
+        return match action {
+            KeyCommand::Rotate(a) => revocation::key_rotate_with_mode(a, mode),
+            KeyCommand::Revoke(a) => revocation::key_revoke_with_mode(a, mode),
+            KeyCommand::AttestOidc(a) => oidc::attest_oidc_with_mode(a, mode),
+        };
+    }
     let selected = select_key_with_env_and_mode(
         args.key_file.as_deref(),
         args.profile.map(Profile::from),
@@ -231,18 +246,20 @@ pub fn key_with_mode(args: &KeyArgs, mode: OutputMode) -> Result<(), ToolError> 
                     ("laptop_key", Some(path.display().to_string()), *created)
                 }
             };
-            let data = Json::Object(vec![
-                (
-                    "key_id",
-                    Json::text(hex::encode(selected.pair.key_id().as_bytes())),
-                ),
-                ("profile", Json::text(profile_name(selected.pair.profile()))),
-                ("algorithm", Json::text(escape(selected.pair.alg().id()))),
-                ("source_kind", Json::text(source_kind)),
-                ("source_path", Json::opt_text(source_path)),
-                ("created", Json::Bool(created)),
-            ]);
-            output::write_raw_out(&json::success("key", data))
+            let key_id_hex = hex::encode(selected.pair.key_id().as_bytes());
+            let algorithm = escape(selected.pair.alg().id());
+            let capacity = 384usize.saturating_add(source_path.as_ref().map_or(0, String::len));
+            let rendered = json::success_stream("key", capacity, |w| {
+                w.object(|data| {
+                    data.field_str("key_id", &key_id_hex);
+                    data.field_str("profile", profile_name(selected.pair.profile()));
+                    data.field_str("algorithm", &algorithm);
+                    data.field_str("source_kind", source_kind);
+                    data.field_opt_str("source_path", source_path.as_deref());
+                    data.field_bool("created", created);
+                });
+            });
+            output::write_raw_out(&rendered)
         }
     }
 }

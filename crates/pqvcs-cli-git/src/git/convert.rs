@@ -30,7 +30,7 @@ pub enum Cleaned {
 
 /// The result of deciding how to convert a Git blob to working-tree bytes.
 #[derive(Debug)]
-pub(crate) enum Smudged {
+pub enum Smudged {
     /// The bytes to write to a working file.
     Bytes(Vec<u8>),
     /// Git must perform the conversion.
@@ -176,7 +176,7 @@ fn has_text_crlf(blob: &[u8]) -> bool {
 }
 
 /// Converts bytes for the working tree, never doubling existing CRLFs.
-pub(crate) fn smudge(attrs: &PathAttrs, cfg: &GitConfig, blob: &[u8]) -> Result<Smudged, CliError> {
+pub fn smudge(attrs: &PathAttrs, cfg: &GitConfig, blob: &[u8]) -> Result<Smudged, CliError> {
     if asks_git(attrs) {
         return Ok(Smudged::AskGit);
     }
@@ -814,20 +814,6 @@ fn smudge_single_with_attributes(
     args.push(OsString::from(hex::encode(blob.bytes())));
     let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
     git.run_in(&scratch.work_tree(), &scratch.index(), &args, &[])
-}
-
-/// Answers [`Smudged::AskGit`] for the checkout, using the path to select Git's filters.
-pub fn smudge_with_git(git: &Git, path: &OsStr, blob: &GitId) -> Result<Vec<u8>, CliError> {
-    git.run(
-        &[
-            "--no-replace-objects".as_ref(),
-            "cat-file".as_ref(),
-            "--filters".as_ref(),
-            &path_arg(path),
-            hex::encode(blob.bytes()).as_ref(),
-        ],
-        &[],
-    )
 }
 
 #[cfg(test)]

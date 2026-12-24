@@ -34,7 +34,7 @@ pub struct Pointer {
 }
 
 /// Parses LFS pointer text, or `None` when `bytes` is anything else.
-pub(crate) fn parse_pointer(bytes: &[u8]) -> Option<Pointer> {
+pub fn parse_pointer(bytes: &[u8]) -> Option<Pointer> {
     if bytes.len() > MAX_POINTER_BYTES {
         return None;
     }
@@ -104,8 +104,7 @@ pub struct MissingObject {
 
 /// Lists `filter=lfs` pointer files in `entries` whose object is not in
 /// `<git_dir>/lfs/objects`. The pointer stays in the Tree untouched.
-#[cfg(test)]
-pub(crate) fn missing_objects(
+pub fn missing_objects(
     store: &dyn ObjectStore,
     git_dir: &Path,
     entries: &BTreeMap<Vec<u8>, Entry>,

@@ -29,7 +29,7 @@ const RECENT_OPS_LIMIT: usize = 10;
 
 /// Arguments of `ord bugreport`.
 #[derive(Debug, Args)]
-pub(crate) struct BugreportArgs {
+pub struct BugreportArgs {
     /// Write the diagnostic bundle to `<PATH>` instead of standard output.
     #[arg(short = 'o', long, value_name = "PATH")]
     pub output: Option<PathBuf>,
@@ -112,7 +112,7 @@ impl ConfigDiagnostic {
 }
 
 /// Generates a sanitized diagnostic bundle in Markdown or JSON.
-pub(crate) fn bugreport(args: &BugreportArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub fn bugreport(args: &BugreportArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut extra_paths: Vec<PathBuf> = Vec::new();
     let repo_diag = match Repo::open(ctx.repo_dir(), LockMode::Read) {
         Ok(repo) => {

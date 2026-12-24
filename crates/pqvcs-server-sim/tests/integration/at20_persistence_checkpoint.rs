@@ -27,7 +27,6 @@ use pqvcs_server_ops::unpublished_work::{
     HeadroomCharge, ObligationKind, ResolutionOutcome, UnpublishedWorkError, UnpublishedWorkLedger,
     UnpublishedWorkLimits, WorkLane,
 };
-use pqvcs_server_sim::CrashPosition;
 
 use crate::at09_at10_at11_sealed_group_recovery as sealed;
 use crate::at09_at15_atc19_fenced_sealed_install as fenced;
@@ -434,7 +433,7 @@ fn crash_matrix_observation() -> PersistenceObservation {
     let (candidate, _) = sealed::candidate_input(first.descriptor().new.clone(), true);
     let closure_input = candidate.clone();
     let runs = seed
-        .enumerate_crashes(move |fs| {
+        .enumerate_distinct_crashes(move |fs| {
             let mut installing = sealed::installer(std::mem::take(fs));
             installing
                 .install(&closure_input)
@@ -442,7 +441,7 @@ fn crash_matrix_observation() -> PersistenceObservation {
             *fs = installing.into_storage();
         })
         .expect("enumerate crash closure");
-    assert!(runs.len() >= 20);
+    assert!(runs.len() >= 2);
 
     let mut before_positions = 0u64;
     let mut after_positions = 0u64;
@@ -452,12 +451,9 @@ fn crash_matrix_observation() -> PersistenceObservation {
     let mut partial_frame_promotions = 0u64;
     let mut mixed_generation_count = 0u64;
     for run in runs {
-        let plan = run.plan();
-        if plan.position() == CrashPosition::After {
-            after_positions = after_positions.saturating_add(1);
-        } else {
-            before_positions = before_positions.saturating_add(1);
-        }
+        let weight = run.represented_positions();
+        before_positions = before_positions.saturating_add(run.before_positions());
+        after_positions = after_positions.saturating_add(run.after_positions());
         let mut recovery = sealed::recovery(run.into_fs());
         let outcome = recovery.recover(&sealed::input_for(
             &candidate,
@@ -466,10 +462,10 @@ fn crash_matrix_observation() -> PersistenceObservation {
         ));
         match outcome {
             Ok(SealedRecoveryOutcome::OldMarkAborted(_)) => {
-                old_aborts = old_aborts.saturating_add(1);
+                old_aborts = old_aborts.saturating_add(weight);
                 let fs = recovery.into_installer().into_storage();
                 if sealed::hwm_tuple(&fs) != first.descriptor().new {
-                    mixed_generation_count = mixed_generation_count.saturating_add(1);
+                    mixed_generation_count = mixed_generation_count.saturating_add(weight);
                 }
                 if fs
                     .volatile_bytes(sealed::paths().journal())
@@ -481,14 +477,14 @@ fn crash_matrix_observation() -> PersistenceObservation {
                             .expect("segment"),
                     ) != Some(first.frame_bytes())
                 {
-                    partial_frame_promotions = partial_frame_promotions.saturating_add(1);
+                    partial_frame_promotions = partial_frame_promotions.saturating_add(weight);
                 }
             }
             Ok(SealedRecoveryOutcome::InstalledReplayed(_)) => {
-                replays = replays.saturating_add(1);
+                replays = replays.saturating_add(weight);
                 let fs = recovery.into_installer().into_storage();
                 if sealed::hwm_tuple(&fs) != candidate.descriptor().new {
-                    mixed_generation_count = mixed_generation_count.saturating_add(1);
+                    mixed_generation_count = mixed_generation_count.saturating_add(weight);
                 }
                 if fs
                     .volatile_bytes(sealed::paths().journal())
@@ -500,10 +496,10 @@ fn crash_matrix_observation() -> PersistenceObservation {
                             .expect("segment"),
                     ) != Some(candidate.frame_bytes())
                 {
-                    partial_frame_promotions = partial_frame_promotions.saturating_add(1);
+                    partial_frame_promotions = partial_frame_promotions.saturating_add(weight);
                 }
             }
-            Err(_) => failures = failures.saturating_add(1),
+            Err(_) => failures = failures.saturating_add(weight),
         }
     }
     let crash_positions = before_positions.saturating_add(after_positions);

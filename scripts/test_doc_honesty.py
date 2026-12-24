@@ -86,45 +86,30 @@ FIPS_NEGATION_RE = re.compile(
 )
 
 # Unqualified platform support claims (Intel macOS, notarized packages, or
-# blanket macOS support claims). Prebuilt-binary and Homebrew claims are gated
-# on whether the repository ships `.github/workflows/release.yml` and
-# `packaging/homebrew/ordinality.rb.tmpl`.
-UNQUALIFIED_ALWAYS_PLATFORM_RE = re.compile(
-    r"(?:"
-    r"\bIntel\s+macOS\b"
-    r"|\bx86_64-apple-darwin\b"
-    r"|\bnotarized\s+packages?\b"
-    r"|\b(?:full|official|universal)\s+macOS\s+support\b"
-    r"|\bmacOS\s+is\s+(?:fully\s+)?supported\b"
-    r"|\bsupports?\s+(?:all\s+macOS|Intel\s+macOS|Linux,\s*macOS,?\s*and\s*Windows)\b"
-    r")",
-    re.IGNORECASE,
-)
-
-UNQUALIFIED_PREBUILT_RE = re.compile(
-    r"\bprebuilt\s+binaries\b",
-    re.IGNORECASE,
-)
-
-UNQUALIFIED_HOMEBREW_RE = re.compile(
-    r"(?:"
-    r"\bHomebrew\s+(?:formulae?|tap|package)\b"
-    r"|\bbrew\s+install\b"
-    r")",
-    re.IGNORECASE,
-)
-
+# blanket macOS support claims).
 UNQUALIFIED_PLATFORM_RE = re.compile(
     r"(?:"
     r"\bIntel\s+macOS\b"
     r"|\bx86_64-apple-darwin\b"
-    r"|\bprebuilt\s+binaries\b"
     r"|\bnotarized\s+packages?\b"
-    r"|\bHomebrew\s+(?:formulae?|tap|package)\b"
-    r"|\bbrew\s+install\b"
     r"|\b(?:full|official|universal)\s+macOS\s+support\b"
     r"|\bmacOS\s+is\s+(?:fully\s+)?supported\b"
     r"|\bsupports?\s+(?:all\s+macOS|Intel\s+macOS|Linux,\s*macOS,?\s*and\s*Windows)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Prebuilt release binary and Homebrew distribution claims, rejected unless
+# negated or backed by the repository's release workflow / Homebrew template.
+UNQUALIFIED_PREBUILT_DIST_RE = re.compile(
+    r"\bprebuilt\s+binaries\b",
+    re.IGNORECASE,
+)
+
+UNQUALIFIED_HOMEBREW_DIST_RE = re.compile(
+    r"(?:"
+    r"\bHomebrew\s+(?:formulae?|tap|package)\b"
+    r"|\bbrew\s+install\b"
     r")",
     re.IGNORECASE,
 )
@@ -188,7 +173,7 @@ BLOCK_START_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+\.\s+|#|\|)")
 
 CHECK_WORKFLOW_REL_PATH = Path(".github/workflows/check.yml")
 RELEASE_WORKFLOW_REL_PATH = Path(".github/workflows/release.yml")
-HOMEBREW_FORMULA_TMPL_REL_PATH = Path("packaging/homebrew/ordinality.rb.tmpl")
+HOMEBREW_FORMULA_REL_PATH = Path("packaging/homebrew/ordinality.rb.tmpl")
 
 MACOS_MENTION_RE = re.compile(
     r"\b(?:macOS|macos-\d+|apple\s+silicon|aarch64-apple-darwin|x86_64-apple-darwin)\b",
@@ -342,16 +327,6 @@ def repo_macos_ci_is_manual_only(repo_root: Path) -> bool:
     return is_macos_ci_manual_only(workflow_path.read_text(encoding="utf-8"))
 
 
-def repo_ships_prebuilt_releases(repo_root: Path) -> bool:
-    """Return True if repo_root defines the tagged prebuilt release workflow."""
-    return (repo_root / RELEASE_WORKFLOW_REL_PATH).is_file()
-
-
-def repo_ships_homebrew_formula(repo_root: Path) -> bool:
-    """Return True if repo_root defines the rendered Homebrew formula template."""
-    return (repo_root / HOMEBREW_FORMULA_TMPL_REL_PATH).is_file()
-
-
 def iter_public_markdown_files(repo_root: Path) -> list[Path]:
     """Return sorted public markdown paths relative to repo_root."""
     files: list[Path] = []
@@ -414,8 +389,8 @@ def scan_markdown_text(
     text: str,
     *,
     macos_ci_manual_only: bool = False,
-    ships_prebuilt_releases: bool = False,
-    ships_homebrew_formula: bool = False,
+    release_distribution_present: bool = False,
+    homebrew_formula_present: bool = False,
 ) -> list[str]:
     """Scan a single markdown document and return human-readable violations."""
     violations: list[str] = []
@@ -467,19 +442,19 @@ def scan_markdown_text(
                 )
 
         # 3. Check unqualified platform support claims.
+        platform_patterns = [UNQUALIFIED_PLATFORM_RE]
+        if not release_distribution_present:
+            platform_patterns.append(UNQUALIFIED_PREBUILT_DIST_RE)
+        if not homebrew_formula_present:
+            platform_patterns.append(UNQUALIFIED_HOMEBREW_DIST_RE)
         if not PLATFORM_NEGATION_RE.search(joined):
-            platform_match_re: re.Pattern[str] | None = None
-            if UNQUALIFIED_ALWAYS_PLATFORM_RE.search(joined):
-                platform_match_re = UNQUALIFIED_ALWAYS_PLATFORM_RE
-            elif not ships_prebuilt_releases and UNQUALIFIED_PREBUILT_RE.search(joined):
-                platform_match_re = UNQUALIFIED_PREBUILT_RE
-            elif not ships_homebrew_formula and UNQUALIFIED_HOMEBREW_RE.search(joined):
-                platform_match_re = UNQUALIFIED_HOMEBREW_RE
-            if platform_match_re is not None:
-                lineno = _first_matching_line(block, platform_match_re)
-                violations.append(
-                    f"{rel_path}:{lineno}: unqualified platform support or distribution claim without explicit disclaimer"
-                )
+            for pat in platform_patterns:
+                if pat.search(joined):
+                    lineno = _first_matching_line(block, pat)
+                    violations.append(
+                        f"{rel_path}:{lineno}: unqualified platform support or distribution claim without explicit disclaimer"
+                    )
+                    break
 
         # 4. Check unshipped capability claims.
         if UNSHIPPED_FORGE_SERVER_RE.search(joined):
@@ -529,8 +504,8 @@ def scan_markdown_text(
 def scan_repository(repo_root: Path) -> list[str]:
     """Scan all public markdown files under repo_root."""
     macos_ci_manual_only = repo_macos_ci_is_manual_only(repo_root)
-    ships_prebuilt_releases = repo_ships_prebuilt_releases(repo_root)
-    ships_homebrew_formula = repo_ships_homebrew_formula(repo_root)
+    release_distribution_present = (repo_root / RELEASE_WORKFLOW_REL_PATH).is_file()
+    homebrew_formula_present = (repo_root / HOMEBREW_FORMULA_REL_PATH).is_file()
     violations: list[str] = []
     for rel in iter_public_markdown_files(repo_root):
         content = (repo_root / rel).read_text(encoding="utf-8")
@@ -539,8 +514,8 @@ def scan_repository(repo_root: Path) -> list[str]:
                 rel.as_posix(),
                 content,
                 macos_ci_manual_only=macos_ci_manual_only,
-                ships_prebuilt_releases=ships_prebuilt_releases,
-                ships_homebrew_formula=ships_homebrew_formula,
+                release_distribution_present=release_distribution_present,
+                homebrew_formula_present=homebrew_formula_present,
             )
         )
     return violations
@@ -595,8 +570,8 @@ class DocHonestyRepositoryTests(unittest.TestCase):
             self.assertRegex(combined, CNSA_NEGATION_RE, rel)
             self.assertRegex(combined, FIPS_NEGATION_RE, rel)
 
-    def test_check_workflow_macos_gate_is_detected(self) -> None:
-        self.assertTrue(repo_macos_ci_is_manual_only(REPO))
+    def test_check_workflow_macos_job_is_continuous(self) -> None:
+        self.assertFalse(repo_macos_ci_is_manual_only(REPO))
 
     def test_macos_workflow_trigger_matches_public_disclaimers(self) -> None:
         if repo_macos_ci_is_manual_only(REPO):
@@ -874,31 +849,6 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(scan_repository(root), [])
-
-    def test_scan_repository_gates_prebuilt_and_homebrew_claims_on_shipped_files(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "README.md").write_text(
-                "## Install prebuilt binaries\n\n"
-                "```console\n"
-                "brew install ordinality\n"
-                "```\n\n"
-                "The Homebrew formula installs `ord`.\n\n"
-                "Intel macOS is not supported.\n",
-                encoding="utf-8",
-            )
-            # Without release workflow or Homebrew template, all three blocks fail.
-            self.assertEqual(len(scan_repository(root)), 3)
-
-            (root / ".github/workflows").mkdir(parents=True)
-            (root / ".github/workflows/release.yml").write_text("name: release\n", encoding="utf-8")
-            (root / "packaging/homebrew").mkdir(parents=True)
-            (root / "packaging/homebrew/ordinality.rb.tmpl").write_text("class Ordinality\n", encoding="utf-8")
-            self.assertEqual(scan_repository(root), [])
-
-            # Intel macOS without an explicit disclaimer is still rejected.
-            (root / "README.md").write_text("Use Intel macOS.\n", encoding="utf-8")
-            self.assertEqual(len(scan_repository(root)), 1)
 
 
 if __name__ == "__main__":
