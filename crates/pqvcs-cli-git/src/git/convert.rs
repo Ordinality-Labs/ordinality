@@ -120,7 +120,7 @@ impl Stats {
 
 /// Whether conversion for `attrs` must be delegated to Git (`filter`, `ident`,
 /// or `working-tree-encoding`).
-pub fn asks_git(attrs: &PathAttrs) -> bool {
+pub(crate) fn asks_git(attrs: &PathAttrs) -> bool {
     attrs.filter.is_some() || attrs.ident || attrs.encoding.is_some()
 }
 
@@ -216,7 +216,7 @@ const FILTERED_CAT_FILE_OBJECT_LIMIT: usize = 256 * 1024 * 1024;
 ///
 /// Drop this reader after any stream error or `.gitattributes` change.
 #[derive(Debug)]
-pub struct FilteredCatFile {
+pub(crate) struct FilteredCatFile {
     batch: Batch,
 }
 
@@ -391,7 +391,7 @@ fn batch_smudge_path_is_safe(path: &[u8]) -> bool {
 /// directory is created on first use, reused across commits with incremental
 /// `.gitattributes` synchronization, and removed on drop.
 #[derive(Debug)]
-pub struct AttributeScratch {
+pub(crate) struct AttributeScratch {
     dir: PathBuf,
     attributes_file: Option<PathBuf>,
     filter_commands: BTreeMap<Vec<u8>, Vec<u8>>,
@@ -469,11 +469,12 @@ impl AttributeScratch {
         if !self.created {
             match fs::remove_dir_all(&self.dir) {
                 Err(source) if source.kind() != ErrorKind::NotFound => {
-                    return Err(io_error(&self.dir, source));
+                    return Err(CliError::io(&self.dir, source));
                 }
                 _ => {}
             }
-            fs::create_dir_all(&work_tree).map_err(|source| io_error(&work_tree, source))?;
+            fs::create_dir_all(&work_tree)
+                .map_err(|source| CliError::io(work_tree.as_path(), source))?;
             self.created = true;
         }
         let mut desired: BTreeMap<&[u8], &[u8]> = BTreeMap::new();
@@ -495,7 +496,7 @@ impl AttributeScratch {
             match fs::remove_file(&file) {
                 Ok(()) => {}
                 Err(source) if source.kind() == ErrorKind::NotFound => {}
-                Err(source) => return Err(io_error(&file, source)),
+                Err(source) => return Err(CliError::io(file.as_path(), source)),
             }
             remove_empty_parents(&work_tree, &target);
             self.written.remove(&dir);
@@ -506,9 +507,9 @@ impl AttributeScratch {
                 continue;
             }
             let target = work_tree.join(os_path(dir)?);
-            fs::create_dir_all(&target).map_err(|source| io_error(&target, source))?;
+            fs::create_dir_all(&target).map_err(|source| CliError::io(target.as_path(), source))?;
             let file = target.join(".gitattributes");
-            fs::write(&file, contents).map_err(|source| io_error(&file, source))?;
+            fs::write(&file, contents).map_err(|source| CliError::io(file.as_path(), source))?;
             self.written.insert(dir.to_vec(), contents.to_vec());
             changed = true;
         }
@@ -599,13 +600,6 @@ fn attribute_dir_is_safe(dir: &[u8]) -> bool {
             .all(|name| !name.is_empty() && name != b".." && !name.contains(&0))
 }
 
-fn io_error(path: &Path, source: std::io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_owned(),
-        source,
-    }
-}
-
 /// A `/`-separated Tree path as a path Git and the host accept.
 pub(crate) fn os_path(path: &[u8]) -> Result<&OsStr, CliError> {
     os_str(path, "path for Git clean conversion is not representable")
@@ -625,7 +619,7 @@ fn os_str<'a>(bytes: &'a [u8], what: &'static str) -> Result<&'a OsStr, CliError
 
 /// Answers [`Cleaned::AskGit`] at export: store the filtered blob and return
 /// its ID, converted under `attrs`, the exported Tree's attributes.
-pub fn clean_with_git(
+pub(crate) fn clean_with_git(
     git: &Git,
     scratch: &mut AttributeScratch,
     attrs: &Attributes,
@@ -669,7 +663,7 @@ impl Drop for StagedCleanup {
 /// scratch work tree. Paths that are unsafe for the host filesystem, name
 /// `.gitattributes`, or cannot be staged cleanly fall back to per-file
 /// [`clean_with_git`].
-pub fn clean_batch_with_git(
+pub(crate) fn clean_batch_with_git(
     git: &Git,
     scratch: &mut AttributeScratch,
     attrs: &Attributes,
@@ -707,7 +701,7 @@ pub fn clean_batch_with_git(
         let target = work_tree.join(rel);
         if let Some(parent) = target.parent() {
             if let Err(source) = fs::create_dir_all(parent) {
-                return Err(io_error(parent, source));
+                return Err(CliError::io(parent, source));
             }
         }
         match OpenOptions::new()
@@ -718,7 +712,7 @@ pub fn clean_batch_with_git(
             Ok(mut file) => {
                 cleanup.files.push(target.clone());
                 file.write_all(bytes)
-                    .map_err(|source| io_error(&target, source))?;
+                    .map_err(|source| CliError::io(target.as_path(), source))?;
                 staged_indices.push(index);
                 stdin_paths.extend_from_slice(path);
                 stdin_paths.push(b'\n');
@@ -726,7 +720,7 @@ pub fn clean_batch_with_git(
             Err(source) if source.kind() == ErrorKind::AlreadyExists => {
                 fallback_indices.push(index);
             }
-            Err(source) => return Err(io_error(&target, source)),
+            Err(source) => return Err(CliError::io(target.as_path(), source)),
         }
     }
 
@@ -775,7 +769,7 @@ pub fn clean_batch_with_git(
 /// persistent [`FilteredCatFile`] batch process whenever `path` can use
 /// line-delimited batch framing, and falls back to single-file `cat-file
 /// --filters` otherwise.
-pub fn smudge_with_attributes(
+pub(crate) fn smudge_with_attributes(
     git: &Git,
     scratch: &mut AttributeScratch,
     attrs: &Attributes,
@@ -814,20 +808,6 @@ fn smudge_single_with_attributes(
     args.push(OsString::from(hex::encode(blob.bytes())));
     let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
     git.run_in(&scratch.work_tree(), &scratch.index(), &args, &[])
-}
-
-/// Answers [`Smudged::AskGit`] for the checkout, using the path to select Git's filters.
-pub fn smudge_with_git(git: &Git, path: &OsStr, blob: &GitId) -> Result<Vec<u8>, CliError> {
-    git.run(
-        &[
-            "--no-replace-objects".as_ref(),
-            "cat-file".as_ref(),
-            "--filters".as_ref(),
-            &path_arg(path),
-            hex::encode(blob.bytes()).as_ref(),
-        ],
-        &[],
-    )
 }
 
 #[cfg(test)]

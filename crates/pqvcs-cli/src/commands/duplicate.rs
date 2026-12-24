@@ -45,7 +45,7 @@ pub struct DuplicateArgs {
     )]
     pub destination: Vec<String>,
     /// Allow duplicate during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what duplicate would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
@@ -73,7 +73,8 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
 
-    let (report, _) = super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
+    let (report, mut bridge) =
+        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
@@ -104,17 +105,19 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
     if needs_checkout {
-        checkout::checkout(
+        let (_, wc_state) = checkout::checkout_with_state(
             &repo,
             &mut idx,
             &signer,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
+            bridge.take_wc_state(),
         )
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
         })?;
+        bridge.set_wc_state(wc_state);
     }
 
     let mut out = String::new();
@@ -130,7 +133,7 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
     }
 
     write_stdout(&out)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
@@ -155,6 +158,7 @@ fn duplicate_dry_run(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliEr
             state.overlay,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
+            ctx.presentation().style(),
         )?);
         write_stdout(&out)
     })

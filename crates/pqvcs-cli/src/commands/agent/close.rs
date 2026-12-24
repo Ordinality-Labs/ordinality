@@ -10,14 +10,16 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use super::{current_view, io_err, resolve_run};
+use super::{current_view, resolve_run};
 use crate::commands::RunContext;
 use crate::error::CliError;
 use crate::helpers::corrupt;
 use crate::json::{self, Json};
+#[cfg(test)]
+use crate::keys::existing_device_signer;
 use crate::keys::{
-    device_signer, existing_device_signer, existing_device_signer_verified, Signer, SignerProvider,
-    VerifiedKeyStore, AGENT_KEY_VAR, AGENT_RUN_VAR,
+    device_signer, existing_device_signer_verified, Signer, SignerProvider, VerifiedKeyStore,
+    AGENT_KEY_VAR, AGENT_RUN_VAR,
 };
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -54,7 +56,8 @@ pub struct AgentCloseArgs {
 /// exists in the key store, but otherwise leave recovery to a device-mode
 /// command: an agent-accessible key-store location must not mint or plant a
 /// substitute device identity.
-pub fn close_dead_runs(
+#[cfg(test)]
+pub(crate) fn close_dead_runs(
     repo: &Repo,
     idx: &mut OpIndex,
     key_store: &KeyStore,
@@ -105,7 +108,7 @@ fn close_dead_runs_with(
         let file = match OpenOptions::new().read(true).write(true).open(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(io_err(&path, source)),
+            Err(source) => return Err(CliError::io(path.as_path(), source)),
         };
         match file.try_lock() {
             Ok(()) => open.push(OpenRun {
@@ -113,7 +116,7 @@ fn close_dead_runs_with(
                 _active: file,
             }),
             Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(source)) => return Err(io_err(&path, source)),
+            Err(TryLockError::Error(source)) => return Err(CliError::io(path.as_path(), source)),
         }
     }
     if open.is_empty() {
@@ -213,10 +216,12 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
                 Ok(file) => match file.try_lock() {
                     Ok(()) => Some(file),
                     Err(TryLockError::WouldBlock) => continue,
-                    Err(TryLockError::Error(source)) => return Err(io_err(&path, source)),
+                    Err(TryLockError::Error(source)) => {
+                        return Err(CliError::io(path.as_path(), source))
+                    }
                 },
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(source) => return Err(io_err(&path, source)),
+                Err(source) => return Err(CliError::io(path.as_path(), source)),
             };
             targets.push(DeadRunTarget {
                 run_id,
@@ -245,10 +250,12 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
                         "agent run is still active; stop the agent before closing it",
                     ));
                 }
-                Err(TryLockError::Error(source)) => return Err(io_err(&path, source)),
+                Err(TryLockError::Error(source)) => {
+                    return Err(CliError::io(path.as_path(), source))
+                }
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(source) => return Err(io_err(&path, source)),
+            Err(source) => return Err(CliError::io(path.as_path(), source)),
         };
         targets.push(DeadRunTarget {
             run_id,
@@ -264,11 +271,11 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
     let mut closed: Vec<ClosedRunRecord> = Vec::with_capacity(targets.len());
     for target in targets {
         if args.snapshot {
-            let scan = wc::scan::scan_revision(&repo, &idx, &[])?;
+            let mut scan = wc::scan::scan_revision(&repo, &idx, &[])?;
             for warning in &scan.report.warnings {
                 eprintln!("ord: warning: {warning}");
             }
-            let (view, created) = match scan.changed {
+            let (view, created) = match scan.changed.take() {
                 Some((view, rev)) => (view, vec![rev]),
                 None => (current_view(&repo, &idx)?, Vec::new()),
             };
@@ -281,7 +288,11 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
                 &created,
                 Some(&target.start),
             )?;
-            scan.state.save(&repo)?;
+            if scan.state_delta().is_some() {
+                scan.persist_state(&repo)?;
+            } else if scan.save_state() {
+                scan.state.save(&repo)?;
+            }
             closed.push(ClosedRunRecord {
                 run_id: target.run_id,
                 op_id,

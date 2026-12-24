@@ -988,10 +988,6 @@ pub fn capture_git_publication(
 
         let prior_count = reread_idx.git_sync_entries().len().saturating_sub(1);
         let mut prior_mapping = mapping::load_prefix(repo, &reread_idx, prior_count)?;
-        let mut prior_claims: HashMap<GitId, ObjectId> = prior_mapping
-            .commits()
-            .map(|(git_id, rev_id)| (git_id.clone(), rev_id.clone()))
-            .collect();
 
         let mismatch = |field| publication_refusal(RefusalCode::PccPublicationMismatch, field);
         let mut batch_first_parents: HashMap<GitId, Option<GitId>> =
@@ -1006,7 +1002,7 @@ pub fn capture_git_publication(
                 Some(Origin::Exported),
                 &record_change,
                 &prior_mapping,
-                &prior_claims,
+                None,
                 Some(&sync_git_ids),
             )
             .map_err(|violation| match violation {
@@ -1038,7 +1034,6 @@ pub fn capture_git_publication(
                 git_tree = validated.tree.bytes().to_vec();
             }
             batch_first_parents.insert(record.id.clone(), validated.parents.first().cloned());
-            prior_claims.insert(record.id.clone(), record.revision.clone());
             prior_mapping.add_commit(record_id, record);
         }
         if matching_records != 1 {
@@ -1798,22 +1793,12 @@ pub fn capture_working_copy(
 
 pub use crate::wc::overlay::ScanOverlayStore;
 
-/// Scans and captures proof evidence without publishing newly scanned objects.
+/// Scans and captures proof evidence without publishing newly scanned objects,
+/// with an optional deterministic revision timestamp.
 ///
 /// The returned overlay owns the only copies of new scan objects. Drop it for a
 /// refusal, or call [`ScanOverlayStore::persist`] after authorization admits the
 /// exact proposal.
-pub fn capture_working_copy_ephemeral<'a>(
-    repo: &Repo,
-    idx: &OpIndex,
-    include: &[Vec<u8>],
-    input: CaptureInput<'_>,
-    backing: &'a dyn ObjectStore,
-) -> Result<(CapturedSnapshot, ScanOverlayStore<'a>), ProofSnapshotError> {
-    capture_working_copy_ephemeral_at(repo, idx, include, input, backing, None)
-}
-
-/// [`capture_working_copy_ephemeral`] with an optional deterministic revision timestamp.
 pub fn capture_working_copy_ephemeral_at<'a>(
     repo: &Repo,
     idx: &OpIndex,

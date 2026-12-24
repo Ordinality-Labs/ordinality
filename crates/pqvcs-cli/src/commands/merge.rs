@@ -51,7 +51,7 @@ pub struct MergeArgs {
     #[arg(long)]
     pub no_ff: bool,
     /// Allow merge during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what merge would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
@@ -138,7 +138,8 @@ fn merge_with_terminal(
     let mut idx = super::open_index_write(&repo)?;
     let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
 
-    let (report, _) = super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
+    let (report, mut bridge) =
+        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
@@ -149,6 +150,7 @@ fn merge_with_terminal(
         args,
         message.as_deref(),
         snapshot_op.as_ref(),
+        &mut bridge,
     )
 }
 
@@ -159,6 +161,7 @@ fn apply_merge_locked(
     args: &MergeArgs,
     message: Option<&str>,
     snapshot_op: Option<&ObjectId>,
+    bridge: &mut super::BridgeContext,
 ) -> Result<(), CliError> {
     let plan = (|| -> Result<MergeOutcomePlan, CliError> {
         let view = load_current_view(repo.store(), idx)?;
@@ -199,12 +202,19 @@ fn apply_merge_locked(
     .map_err(|e| after_snapshot(snapshot_op, e))?;
 
     if needs_checkout {
-        checkout::checkout(repo, idx, signer, &old_wc_tree, &new_wc_tree).map_err(|source| {
-            CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            }
+        let (_, wc_state) = checkout::checkout_with_state(
+            repo,
+            idx,
+            signer,
+            &old_wc_tree,
+            &new_wc_tree,
+            bridge.take_wc_state(),
+        )
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
         })?;
+        bridge.set_wc_state(wc_state);
     }
 
     let mut out = summary;
@@ -216,7 +226,7 @@ fn apply_merge_locked(
     }
 
     write_stdout(&out)
-        .and_then(|()| super::finish(repo, idx, signer))
+        .and_then(|()| super::finish_with_context(repo, idx, signer, Some(bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
@@ -251,7 +261,12 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
 
         let mut out = summary;
         out.push_str(&format_dry_run_conflicts(&conflicted_revs));
-        out.push_str(&render_wc_diff(state.overlay, &old_wc_tree, &new_wc_tree)?);
+        out.push_str(&render_wc_diff(
+            state.overlay,
+            &old_wc_tree,
+            &new_wc_tree,
+            ctx.presentation().style(),
+        )?);
         write_stdout(&out)
     })
 }

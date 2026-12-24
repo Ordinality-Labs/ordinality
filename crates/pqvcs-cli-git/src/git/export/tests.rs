@@ -542,7 +542,7 @@ mod export {
     fn catch_up_export_converts_each_revision_under_its_own_attributes() {
         let mut scratch = Scratch::new();
         let root = scratch.fixture.repo.root().to_owned();
-        let sor_dir = scratch.fixture.repo.dir().to_owned();
+        let ord_dir = scratch.fixture.repo.dir().to_owned();
         let utf16: Vec<u8> = "hi\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
         // The checkout holds the later save's rules, plus a deeper file that
         // turns the encoding off, in the work tree and the index.
@@ -561,11 +561,11 @@ mod export {
         )
         .unwrap();
         fs::write(
-            sor_dir.join("global-attributes"),
+            ord_dir.join("global-attributes"),
             b"*.glob working-tree-encoding=UTF-16LE\n",
         )
         .unwrap();
-        let relative = sor_dir
+        let relative = ord_dir
             .strip_prefix(&root)
             .unwrap()
             .join("global-attributes");
@@ -616,7 +616,7 @@ mod export {
         assert_eq!(scratch.raw("blob", &get(&nested, b"b.txt").id), b"hi\n");
         let entries = tree_of(&report.commits[1]);
         assert_eq!(scratch.raw("blob", &get(&entries, b"notes.txt").id), utf16);
-        assert!(!sor_dir.join("git/attributes").exists());
+        assert!(!ord_dir.join("git/attributes").exists());
         assert_eq!(
             scratch.git(&["ls-files"]),
             b".gitattributes\nsub/.gitattributes\n"
@@ -965,14 +965,14 @@ mod export {
         let keep = blob(&corrupt.fixture.repo, b"keep\n");
         let edit_a = blob(&corrupt.fixture.repo, b"a\n");
         let edit_b = blob(&corrupt.fixture.repo, b"b\n");
-        let parent_tree_sor = tree(
+        let parent_tree_ord = tree(
             &corrupt.fixture.repo,
             vec![
                 entry(b"keep", EntryKind::File, keep.clone()),
                 entry(b"edit", EntryKind::File, edit_a),
             ],
         );
-        let parent_rev = corrupt.revision(10, &parent_tree_sor, &[]);
+        let parent_rev = corrupt.revision(10, &parent_tree_ord, &[]);
         let writer = corrupt.writer();
         let wrong_type_id = writer.write(GitObjectType::Tree, b"").unwrap();
         let edit_git_id = writer.write(GitObjectType::Blob, b"a\n").unwrap();
@@ -999,14 +999,14 @@ mod export {
         corrupt.git(&["update-ref", "refs/heads/main", &git_hex(&bad_commit)]);
         corrupt.git(&["gc", "--prune=now", "--quiet"]);
 
-        let child_tree_sor = tree(
+        let child_tree_ord = tree(
             &corrupt.fixture.repo,
             vec![
                 entry(b"keep", EntryKind::File, keep),
                 entry(b"edit", EntryKind::File, edit_b),
             ],
         );
-        let child_rev = corrupt.revision(11, &child_tree_sor, std::slice::from_ref(&parent_rev));
+        let child_rev = corrupt.revision(11, &child_tree_ord, std::slice::from_ref(&parent_rev));
         corrupt.save(&child_rev, &[(b"main", &child_rev)]);
         let f = &mut corrupt.fixture;
         let mapping = mapping::load(&f.repo, &f.idx).unwrap();
@@ -1187,6 +1187,7 @@ mod export {
                 resolved: HashMap::new(),
                 written: HashMap::new(),
                 commits: Vec::new(),
+                warnings: Vec::new(),
             };
             exporter.resolve(&rev3, &wc).unwrap();
             assert_eq!(exporter.commits.len(), 3);
@@ -2151,4 +2152,84 @@ mod export {
             report.warnings
         );
     }
+
+    #[test]
+    fn warns_when_omitting_unmaterializable_conflicts() {
+        let mut scratch = Scratch::new();
+        let repo = &scratch.fixture.repo;
+
+        let binary_absent_current = store(
+            repo,
+            &Conflict {
+                origin: ConflictOrigin::Merge,
+                current: ConflictSide::absent(),
+                base: ConflictSide::entry(EntryKind::File, blob(repo, b"\x00\x01")),
+                other: ConflictSide::entry(EntryKind::File, blob(repo, b"\x00\x02")),
+            },
+        )
+        .unwrap();
+
+        let symlink_conflict = store(
+            repo,
+            &Conflict {
+                origin: ConflictOrigin::Merge,
+                current: ConflictSide::entry(EntryKind::Symlink, blob(repo, b"target-a")),
+                base: ConflictSide::entry(EntryKind::Symlink, blob(repo, b"target-base")),
+                other: ConflictSide::entry(EntryKind::Symlink, blob(repo, b"target-b")),
+            },
+        )
+        .unwrap();
+
+        let sub_dir = tree(
+            repo,
+            vec![entry(b"child.txt", EntryKind::File, blob(repo, b"hi\n"))],
+        );
+        let dir_vs_file_conflict = store(
+            repo,
+            &Conflict {
+                origin: ConflictOrigin::Merge,
+                current: ConflictSide::entry(EntryKind::Directory, sub_dir),
+                base: ConflictSide::absent(),
+                other: ConflictSide::entry(EntryKind::File, blob(repo, b"file\n")),
+            },
+        )
+        .unwrap();
+
+        let keep = blob(repo, b"kept\n");
+        let root = tree(
+            repo,
+            vec![
+                entry(b"bin.dat", EntryKind::Conflict, binary_absent_current),
+                entry(b"dir_or_file", EntryKind::Conflict, dir_vs_file_conflict),
+                entry(b"keep.txt", EntryKind::File, keep),
+                entry(b"link", EntryKind::Conflict, symlink_conflict),
+            ],
+        );
+        let rev = scratch.revision(1, &root, &[]);
+        scratch.save(&rev, &[(b"main", &rev)]);
+
+        let report = scratch.plan();
+        assert_eq!(report.commits.len(), 1);
+        let rev_hex = hex::encode(rev.digest());
+
+        for omitted in ["bin.dat", "dir_or_file", "link"] {
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains(omitted) && w.contains(&rev_hex)),
+                "expected warning naming {omitted} and {rev_hex}, got: {:?}",
+                report.warnings
+            );
+        }
+
+        // The exported Git tree still succeeds and keeps non-omitted entries.
+        let rec = scratch.record_of(&report.commits[0]);
+        let parsed = parse_commit_body(FORMAT, &rec.body).unwrap();
+        let entries = scratch.tree_of(&parsed.tree);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, b"keep.txt");
+    }
+
+    mod case_fold_tests;
 }

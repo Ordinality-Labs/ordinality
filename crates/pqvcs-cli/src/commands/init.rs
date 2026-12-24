@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -97,7 +97,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Err(source) = fs::rename(&staged_repo, &target) {
         let error = match exists(&target) {
             Ok(true) => CliError::RepositoryExists(target.clone()),
-            _ => io_error(&target, source),
+            _ => CliError::io(target.as_path(), source),
         };
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
@@ -105,8 +105,8 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let result = (|| {
         flush_dir(&root)?;
-        fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
-        finish_snapshot(&root, &signer, !args.no_git, preflight)
+        fs::remove_dir(&staging).map_err(|source| CliError::io(staging.as_path(), source))?;
+        finish_snapshot(&root, &signer, !args.no_git, preflight, ctx.presentation())
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -122,7 +122,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn prepare_target_dir(root: &Path) -> Result<(), CliError> {
     match fs::metadata(root) {
         Ok(metadata) if metadata.is_dir() => Ok(()),
-        Ok(_) => Err(io_error(
+        Ok(_) => Err(CliError::io(
             root,
             io::Error::new(
                 io::ErrorKind::NotADirectory,
@@ -130,9 +130,9 @@ fn prepare_target_dir(root: &Path) -> Result<(), CliError> {
             ),
         )),
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir_all(root).map_err(|err| io_error(root, err))
+            fs::create_dir_all(root).map_err(|err| CliError::io(root, err))
         }
-        Err(source) => Err(io_error(root, source)),
+        Err(source) => Err(CliError::io(root, source)),
     }
 }
 
@@ -187,6 +187,7 @@ fn finish_snapshot(
     signer: &Signer,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
+    presentation: crate::term::Presentation,
 ) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -240,7 +241,7 @@ fn finish_snapshot(
             bridge.config(),
         )?);
     }
-    write_stdout(&text)?;
+    crate::term::print_human(&text, presentation)?;
     super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))
 }
 
@@ -278,30 +279,13 @@ fn colocate_after_init(
 
 fn make_staging_dir(root: &Path) -> Result<PathBuf, CliError> {
     temp_name::create_temp_dir(root, |suffix| format!(".ord-init-{suffix}"))
-        .map_err(|(path, source)| io_error(&path, source))
+        .map_err(|(path, source)| CliError::io(path, source))
 }
 
 fn exists(path: &Path) -> Result<bool, CliError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(io_error(path, source)),
+        Err(source) => Err(CliError::io(path, source)),
     }
-}
-
-fn io_error(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
 }

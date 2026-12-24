@@ -37,13 +37,14 @@ mod metadata;
 mod policy;
 mod scope;
 use close::agent_close;
-pub(crate) use close::close_dead_runs_verified;
-pub use close::{close_dead_runs, AgentCloseArgs};
+#[cfg(test)]
+use close::close_dead_runs;
+pub(crate) use close::{close_dead_runs_verified, AgentCloseArgs};
 use metadata::{
     append_metadata_json, exit_code_for_metadata, format_list_summary, format_run_status_label,
     read_run_metadata, write_metadata_lines, write_run_metadata, RunMetadata,
 };
-pub use policy::AgentPolicyArgs;
+pub(crate) use policy::AgentPolicyArgs;
 use policy::{agent_policy, check_args, resolve_agent_policy};
 use scope::{
     append_scope_json, build_delegation_patterns, delegation_scope_patterns,
@@ -73,7 +74,7 @@ use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Lifecycle status of an agent run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum RunStatus {
+pub(crate) enum RunStatus {
     /// The run is open in the log and its active lock is currently held.
     Active,
     /// The run ended normally with a `run end` operation.
@@ -98,7 +99,7 @@ impl RunStatus {
 
 /// Subcommands of `ord agent`.
 #[derive(Debug, Subcommand)]
-pub enum AgentCommand {
+pub(crate) enum AgentCommand {
     /// List recorded agent runs.
     List(AgentListArgs),
     /// Show metadata and changed files for one agent run.
@@ -113,7 +114,7 @@ pub enum AgentCommand {
 
 /// Arguments of `ord agent list`.
 #[derive(Debug, Args)]
-pub struct AgentListArgs {
+pub(crate) struct AgentListArgs {
     /// Show at most this many agent runs.
     #[arg(short = 'n', value_name = "N")]
     pub count: Option<u64>,
@@ -130,7 +131,7 @@ pub struct AgentListArgs {
 
 /// Arguments of `ord agent show`.
 #[derive(Debug, Args)]
-pub struct AgentShowArgs {
+pub(crate) struct AgentShowArgs {
     /// The agent run to inspect (a Run_ID hex prefix).
     #[arg(value_name = "PREFIX")]
     pub run: String,
@@ -147,7 +148,7 @@ pub struct AgentShowArgs {
 
 /// Arguments of `ord agent diff`.
 #[derive(Debug, Args)]
-pub struct AgentDiffArgs {
+pub(crate) struct AgentDiffArgs {
     /// The agent run to inspect (a Run_ID hex prefix).
     #[arg(value_name = "PREFIX")]
     pub run: String,
@@ -165,7 +166,7 @@ pub struct AgentDiffArgs {
 /// Arguments of `ord agent`.
 #[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
-pub struct AgentArgs {
+pub(crate) struct AgentArgs {
     /// Optional subcommand (`list`, `show`, `diff`, `policy`, or `close`).
     #[command(subcommand)]
     pub subcommand: Option<AgentCommand>,
@@ -199,7 +200,7 @@ pub struct AgentArgs {
 /// agent run subcommands (`list` / `show` / `diff` / `policy` / `close`). The
 /// child's exit status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
-pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Some(subcommand) = &args.subcommand {
         return match subcommand {
             AgentCommand::List(list_args) => agent_list(list_args, ctx),
@@ -247,7 +248,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         .split_first()
         .ok_or(CliError::BadAgentArgs("the command is empty"))?;
     let resolved = crate::executable::resolve_executable_or_error(program, ctx.child_dir())
-        .map_err(|e| io_err(Path::new(program), e))?;
+        .map_err(|e| CliError::io(Path::new(program), e))?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
@@ -361,7 +362,9 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
             None
         }
     };
-    let status = child.wait().map_err(|e| io_err(Path::new(program), e))?;
+    let status = child
+        .wait()
+        .map_err(|e| CliError::io(Path::new(program), e))?;
     if let Some(guard) = &signal_guard {
         guard.clear_child();
     }
@@ -417,7 +420,7 @@ fn recovery_needed(repo: &Repo) -> Result<bool, CliError> {
     match fs::symlink_metadata(&marker) {
         Ok(_) => return Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(io_err(&marker, source)),
+        Err(source) => return Err(CliError::io(marker.as_path(), source)),
     }
     let state = WcState::load(repo)?;
     Ok(state
@@ -536,20 +539,20 @@ fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
         .write(true)
         .create_new(true)
         .open(&path)
-        .map_err(|e| io_err(&path, e));
+        .map_err(|e| CliError::io(path.as_path(), e));
     let file = file?;
     let ready = file.sync_all().and_then(|()| flush_dir_for_file(&path));
     if let Err(source) = ready {
         drop(file);
         let _ = fs::remove_file(&path);
-        return Err(io_err(&path, source));
+        return Err(CliError::io(path.as_path(), source));
     }
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => {
             drop(file);
             let _ = fs::remove_file(&path);
-            Err(io_err(
+            Err(CliError::io(
                 &path,
                 io::Error::new(io::ErrorKind::WouldBlock, "the run active lock is held"),
             ))
@@ -557,7 +560,7 @@ fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
         Err(TryLockError::Error(source)) => {
             drop(file);
             let _ = fs::remove_file(&path);
-            Err(io_err(&path, source))
+            Err(CliError::io(path.as_path(), source))
         }
     }
 }
@@ -596,7 +599,7 @@ fn spawn_child(
         .env(AGENT_RUN_VAR, hex::encode(run))
         .env(AGENT_KEY_VAR, secret_text.as_str())
         .spawn()
-        .map_err(|e| io_err(Path::new(program), e))
+        .map_err(|e| CliError::io(Path::new(program), e))
 }
 
 /// The current View object named by the index.
@@ -1488,7 +1491,7 @@ fn classify_run_status_with_open(
     let file = match File::open(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RunStatus::Dead),
-        Err(source) => return Err(io_err(&path, source)),
+        Err(source) => return Err(CliError::io(path.as_path(), source)),
     };
     match file.try_lock_shared() {
         Ok(()) => {
@@ -1496,7 +1499,7 @@ fn classify_run_status_with_open(
             Ok(RunStatus::Dead)
         }
         Err(TryLockError::WouldBlock) => Ok(RunStatus::Active),
-        Err(TryLockError::Error(source)) => Err(io_err(&path, source)),
+        Err(TryLockError::Error(source)) => Err(CliError::io(path.as_path(), source)),
     }
 }
 
@@ -1763,13 +1766,6 @@ fn view_root_tree_cached(
     let change = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
     cache.insert(view_id.clone(), change.tree.clone());
     Ok(change.tree)
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(test)]
