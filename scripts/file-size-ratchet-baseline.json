@@ -45,7 +45,6 @@
     "crates/pqvcs-kernel/src/crypto/keys.rs": 1136,
     "crates/pqvcs-kernel/src/history.rs": 1250,
     "crates/pqvcs-kernel/src/log/action_log.rs": 1203,
-    "crates/pqvcs-kernel/src/store/fs.rs": 1396,
     "crates/pqvcs-server-admission/src/cli_parity.rs": 1207,
     "crates/pqvcs-server-admission/src/closure_checkpoint.rs": 1623,
     "crates/pqvcs-server-admission/src/group_install.rs": 2467,
@@ -242,7 +241,7 @@
     "crates/pqvcs-wire/src/protected_proof/tests.rs": 1300,
     "docs/m4/test_python_replay.py": 1229,
     "scripts/automation/test_ci_scope.py": 4949,
-    "scripts/automation/test_githooks.py": 3018,
+    "scripts/automation/test_githooks.py": 2880,
     "scripts/automation/test_prune_target_cache.py": 1925,
     "scripts/test_artifact_schemas.py": 1334
   }
