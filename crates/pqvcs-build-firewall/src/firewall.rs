@@ -17,7 +17,7 @@ use crate::toml_input::{
 use crate::{FirewallError, QualificationReport};
 
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
-const DEV_ONLY_SUPPORT_CRATES: [&str; 2] = ["pqvcs-wire-test-support", "pqvcs-dev-feature-unify"];
+const DEV_ONLY_SUPPORT_CRATES: [&str; 1] = ["pqvcs-wire-test-support"];
 const TEST_DOUBLE_FEATURES: [&str; 6] = [
     "test-utils",
     "test-hooks",

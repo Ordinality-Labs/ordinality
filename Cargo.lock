@@ -776,7 +776,6 @@ dependencies = [
  "pqvcs-cli-core",
  "pqvcs-cli-git",
  "pqvcs-cli-wc",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-wire",
@@ -794,7 +793,6 @@ dependencies = [
  "fs-mac-unicode",
  "getrandom 0.4.3",
  "hex",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-wire",
@@ -813,7 +811,6 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "pqvcs-cli-core",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "rand",
  "rustix",
@@ -826,17 +823,9 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "pqvcs-cli-core",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "rand",
  "rustix",
-]
-
-[[package]]
-name = "pqvcs-dev-feature-unify"
-version = "0.1.0"
-dependencies = [
- "syn 3.0.10",
 ]
 
 [[package]]
@@ -933,10 +922,10 @@ dependencies = [
  "fastcdc",
  "hex",
  "lz4_flex",
- "pqvcs-dev-feature-unify",
  "proptest",
  "rand",
  "rustix",
+ "syn 3.0.10",
  "thiserror",
  "zeroize",
 ]
@@ -945,7 +934,6 @@ dependencies = [
 name = "pqvcs-keystore"
 version = "0.1.0"
 dependencies = [
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "proptest",
  "rand",
@@ -1113,7 +1101,6 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "hex",
- "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-sign",

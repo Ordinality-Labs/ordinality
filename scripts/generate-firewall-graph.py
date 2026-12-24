@@ -17,28 +17,52 @@ from pathlib import Path
 
 SCHEMA_VERSION = "1"
 
-TREE_SCOPES: dict[str, tuple[str, ...]] = {
-    "workspace": ("--workspace",),
+TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "workspace": (
+        ("--workspace",),
+        ("syn@3.0.10", "rand@0.10.4", "pqvcs-wire", "rustix@1.1.6"),
+    ),
     "interim": (
-        "-p",
-        "pqvcs-kernel",
-        "-p",
-        "pqvcs-sign",
-        "-p",
-        "pqvcs-cli-core",
-        "-p",
-        "pqvcs-cli",
-        "-p",
-        "pqvcs-keystore",
-        "--no-default-features",
+        (
+            "-p",
+            "pqvcs-kernel",
+            "-p",
+            "pqvcs-sign",
+            "-p",
+            "pqvcs-cli-core",
+            "-p",
+            "pqvcs-cli-wc",
+            "-p",
+            "pqvcs-cli-git",
+            "-p",
+            "pqvcs-cli",
+            "-p",
+            "pqvcs-keystore",
+            "--no-default-features",
+        ),
+        ("syn@3.0.10", "rand@0.10.4", "pqvcs-wire", "rustix@1.1.6"),
+    ),
+    "pqvcs-kernel": (
+        ("-p", "pqvcs-kernel"),
+        ("syn@3.0.10", "rustix@1.1.6"),
+    ),
+    "pqvcs-cli": (
+        ("-p", "pqvcs-cli"),
+        ("syn@3.0.10", "rustix@1.1.6"),
+    ),
+    "pqvcs-cli-no-dev": (
+        ("-p", "pqvcs-cli", "-e", "no-dev"),
+        ("syn@3.0.10", "rustix@1.1.6"),
+    ),
+    "pqvcs-build-firewall": (
+        ("-p", "pqvcs-build-firewall"),
+        ("rustix@1.1.6",),
+    ),
+    "pqvcs-hosted-service": (
+        ("-p", "pqvcs-hosted-service"),
+        ("rustix@1.1.6",),
     ),
 }
-
-TREE_PACKAGES: tuple[str, ...] = (
-    "syn@3.0.10",
-    "rand@0.10.4",
-    "pqvcs-wire",
-)
 
 
 def run_cargo(
@@ -112,9 +136,9 @@ def generate_bundle(repo_root: Path, cargo_args: list[str]) -> dict[str, object]
         raise ValueError("cargo metadata output is missing a non-empty workspace_root")
 
     tree_features: dict[str, dict[str, list[str]]] = {}
-    for scope_name, scope_args in TREE_SCOPES.items():
+    for scope_name, (scope_args, scope_packages) in TREE_SCOPES.items():
         scope_map: dict[str, list[str]] = {}
-        for package in TREE_PACKAGES:
+        for package in scope_packages:
             stdout = run_cargo(
                 repo_root,
                 cargo_args,
