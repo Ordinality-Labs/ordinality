@@ -228,6 +228,7 @@ SUITE_CLUTTER_PATTERNS = (
 )
 
 CORE_VIEWS = (
+    ("working-copy", 'data-view-panel="working-copy"'),
     ("action-log", 'data-view-panel="action-log"'),
     ("conflict-resolver", 'data-view-panel="conflict-resolver"'),
     ("offline-proofs", 'data-view-panel="offline-proofs"'),
@@ -287,6 +288,11 @@ def audit_html_text(path: Path, text: str) -> FileAudit:
         name: len(pattern.findall(text))
         for name, pattern in CLUTTER_PATTERNS.items()
     }
+    for name, pattern in SUITE_CLUTTER_PATTERNS:
+        clutter_counts[name] = len(pattern.findall(text))
+    for name, pattern in EXTERNAL_CDN_PATTERNS:
+        clutter_counts[name] = len(pattern.findall(text))
+
     legacy_naming = len(LEGACY_NAMING_PATTERN.findall(text))
     unshipped_counts = {
         name: len(pattern.findall(text))
@@ -298,6 +304,12 @@ def audit_html_text(path: Path, text: str) -> FileAudit:
         for name, pattern in CLUTTER_PATTERNS.items():
             for match in pattern.finditer(line):
                 findings.append(f"{path}:{line_no}: clutter[{name}]: {match.group(0)}")
+        for name, pattern in SUITE_CLUTTER_PATTERNS:
+            for match in pattern.finditer(line):
+                findings.append(f"{path}:{line_no}: clutter[{name}]: {match.group(0)}")
+        for name, pattern in EXTERNAL_CDN_PATTERNS:
+            for match in pattern.finditer(line):
+                findings.append(f"{path}:{line_no}: external_asset[{name}]: {match.group(0)}")
         for match in LEGACY_NAMING_PATTERN.finditer(line):
             findings.append(f"{path}:{line_no}: legacy_naming: {match.group(0)}")
         for name, pattern in UNSHIPPED_PATTERNS.items():
@@ -326,6 +338,18 @@ def collect_html_files(targets: list[Path]) -> list[Path]:
         elif target.is_file():
             files.append(target)
         else:
+            raise FileNotFoundError(f"Prototype path not found: {target}")
+    return files
+
+
+def collect_css_files(targets: list[Path]) -> list[Path]:
+    files: list[Path] = []
+    for target in targets:
+        if target.is_dir():
+            files.extend(sorted(target.rglob("*.css"), key=lambda path: path.as_posix()))
+        elif target.is_file() and target.suffix.lower() == ".css":
+            files.append(target)
+        elif not target.exists():
             raise FileNotFoundError(f"Prototype path not found: {target}")
     return files
 
@@ -645,14 +669,17 @@ def audit() -> dict[str, object]:
             for rule, pattern in HONESTY_PATTERNS:
                 if pattern.search(line):
                     honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
-            if rel_name in (
-                "index.html",
-                "styles.css",
-                "tokens.css",
-                "workbench-layout.css",
-                "walkthrough-chrome.css",
-            ):
-                for rule, pattern in SUITE_CLUTTER_PATTERNS:
+
+    for asset_path in collect_html_files([PROTOTYPE_DIR]) + collect_css_files([PROTOTYPE_DIR]):
+        rel_name = asset_path.relative_to(PROTOTYPE_DIR).as_posix()
+        text = asset_path.read_text(encoding="utf-8")
+        is_html = asset_path.suffix.lower() == ".html"
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in SUITE_CLUTTER_PATTERNS:
+                if pattern.search(line):
+                    clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+            if is_html:
+                for rule, pattern in EXTERNAL_CDN_PATTERNS:
                     if pattern.search(line):
                         clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
 
@@ -711,7 +738,8 @@ def audit() -> dict[str, object]:
     for feedback_id in (
         "resolver-save-feedback",
         "proof-verify-feedback",
-        "log-undo-feedback",
+        "undo-feedback",
+        "proof-run-status",
     ):
         fb_match = re.search(rf'<[^>]*\bid="{feedback_id}"[^>]*>', html_text)
         if not fb_match:
