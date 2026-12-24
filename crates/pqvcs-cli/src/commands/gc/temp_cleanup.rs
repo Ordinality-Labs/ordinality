@@ -243,6 +243,7 @@ fn remove_symlink(path: &Path) -> Result<(), CliError> {
                 source,
             }),
         },
+        #[cfg(not(windows))]
         Err(source) => Err(CliError::Io {
             path: path.to_path_buf(),
             source,

@@ -17,17 +17,17 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Prefix for abandoned repository initialization staging directories at `<root>/.ord-init-*`.
 pub const INIT_DIR_PREFIX: &str = ".ord-init-";
 /// Prefix for atomic `.ord/wc-state` staging files.
-pub const WC_STATE_TEMP_PREFIX: &str = "wc-state.tmp-";
+pub(crate) const WC_STATE_TEMP_PREFIX: &str = "wc-state.tmp-";
 /// Prefix for atomic `.ord/wc-state.journal` staging files.
-pub const WC_STATE_JOURNAL_TEMP_PREFIX: &str = "wc-state.journal.tmp-";
+pub(crate) const WC_STATE_JOURNAL_TEMP_PREFIX: &str = "wc-state.journal.tmp-";
 /// Prefix for atomic `.ord/config` staging files.
-pub const CONFIG_TEMP_PREFIX: &str = "config.tmp-";
+pub(crate) const CONFIG_TEMP_PREFIX: &str = "config.tmp-";
 /// Prefix for atomic `.ord/checkout-pending` staging files.
 pub const CHECKOUT_PENDING_TEMP_PREFIX: &str = "checkout-pending.tmp-";
 /// Prefix for atomic `.ord/preferences` (and user preferences) staging files.
-pub const PREFERENCES_TEMP_PREFIX: &str = "preferences.tmp-";
+pub(crate) const PREFERENCES_TEMP_PREFIX: &str = "preferences.tmp-";
 /// Prefix for atomic `.ord/hosted-enrollment` staging files.
-pub const HOSTED_ENROLLMENT_TEMP_PREFIX: &str = "hosted-enrollment.tmp-";
+pub(crate) const HOSTED_ENROLLMENT_TEMP_PREFIX: &str = "hosted-enrollment.tmp-";
 /// Prefix for atomic `.ord/git/export-pending` staging files.
 pub const GIT_EXPORT_PENDING_TEMP_PREFIX: &str = "export-pending.tmp-";
 /// Prefix for atomic `.ord/git/mapping-cache` staging files.
@@ -174,7 +174,7 @@ fn create_temp_file_with(
 
 /// Creates a new temporary directory in `dir` via `fs::create_dir`, retrying on
 /// `ErrorKind::AlreadyExists` with fresh monotonic suffixes.
-pub fn create_temp_dir(
+fn create_temp_dir(
     dir: &Path,
     make_name: impl Fn(&str) -> String,
 ) -> Result<PathBuf, (PathBuf, io::Error)> {
