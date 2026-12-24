@@ -2,6 +2,8 @@
 
 mod cli_branch_switch;
 mod cli_git_colocate;
+#[cfg(unix)]
+mod cli_git_colocate_editor;
 mod cli_git_export;
 mod cli_git_import;
 mod cli_git_push;
