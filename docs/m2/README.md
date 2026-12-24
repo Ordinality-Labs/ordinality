@@ -779,6 +779,29 @@ Subcommands:
 
 Tags can be referenced in revsets by exact name (when a branch and tag share a name, the branch takes precedence) or unambiguously as `tag:<name>`. `ord log` displays tag badges alongside branch badges.
 
+### `ord branch <list | set | delete>`
+
+Creates, lists, moves, or deletes local named branches stored in the repository view and synced with colocated Git `refs/heads/*`.
+
+Subcommands:
+
+- `ord branch list [--json]`: opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and lists all local branches in the current view, marking the active branch (from local `.ord/head` or colocated Git `HEAD`) with `*`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"branch list"`) with `data.active_branch` and `data.branches`.
+- `ord branch set <name> [-r <revision> | --revision <revision>] [-f | --force] [--json]`: opens with an exclusive write lock (`LockMode::Write`) and creates or moves a local branch pointing to a saved revision (defaults to `@-`; pointing a branch at the working-copy change `@` is refused). `<name>` must be a valid Git ref name under `refs/heads/`, cannot begin with `-`, cannot be `@` or `HEAD`, and cannot collide as a path prefix with an existing branch (for example `feat` and `feat/a`). Pass `-f` / `--force` to move an existing branch. Records a signed operation and syncs with colocated Git `refs/heads/*`.
+- `ord branch delete <name> [-f | --force] [--json]`: opens with an exclusive write lock (`LockMode::Write`), removes an existing branch from the current view, records a signed operation, and syncs with colocated Git `refs/heads/*`. Deleting the currently active branch is refused unless `-f` / `--force` is passed (which detaches local `.ord/head`).
+
+### `ord switch <target> [-c | --create] [--detach] [-r <revision>] [-n | --dry-run] [-f | --force] [--json]`
+
+Switches the active local branch (tracked in local-only `.ord/head`) or detaches `HEAD` at a revision, snapshotting working-copy changes first, materializing the target tree crash-safely, creating a new working-copy change parented on the target revision, and syncing colocated Git `HEAD` in one step.
+
+- `ord switch <branch>`: switches to an existing local branch `<branch>` and attaches `.ord/head` (and colocated Git `HEAD`) to it.
+- `ord switch -c <branch> [-r <revision> | --revision <revision>]` (or `--create`): creates a new local branch `<branch>` at `<revision>` (defaults to `@-`; `@` is refused) and switches to it.
+- `ord switch --detach [<revision>]`: detaches `.ord/head` (and colocated Git `HEAD`) at `<revision>` (defaults to `@-`; `@` is refused).
+- `-n` / `--dry-run`: previews the planned branch, HEAD, and working-copy changes under a shared read lock without mutating `.ord/`, `.git/`, or the working copy.
+- `-f` / `--force`: allows switching during an active Git merge or rebase (otherwise refused).
+- `--json`: emits the `ordinality.cli.v1` envelope (`"command":"switch"`).
+
+Subsequent `ord save` commands advance the active branch recorded in `.ord/head` (or leave HEAD detached when detached), and `ord undo` / `ord redo` reconcile `.ord/head` against the restored view.
+
 ### `ord key <export | list | label | trust | untrust>`
 
 Manages signer public key export, human-readable labels, and local trust decisions backed by a two-tier local-first trust store (user-global `<device_key_dir>/key-trust` honoring `PQVCS_KEY_DIR`, with optional repo-local overrides in `<repo_dir>/key-trust`).
