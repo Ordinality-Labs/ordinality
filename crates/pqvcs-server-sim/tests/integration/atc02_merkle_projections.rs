@@ -528,7 +528,7 @@ fn atc02_crash_before_or_after_every_publish_operation_exact_retry_converges() {
 
     let seed = SimFs::new();
     let runs = seed
-        .enumerate_crashes({
+        .enumerate_distinct_crashes({
             let projected = projected.clone();
             let cut = cut.clone();
             move |fs| {
@@ -546,10 +546,11 @@ fn atc02_crash_before_or_after_every_publish_operation_exact_retry_converges() {
         })
         .expect("enumerate projection publish crash points");
     assert!(
-        runs.len() >= 8,
-        "publish should expose nontrivial crash points"
+        runs.len() >= 2,
+        "publish should expose distinct pre-publish and post-publish crash states"
     );
 
+    let mut saw_published = false;
     let mut saw_already_published = false;
     for run in runs {
         let crashed = run.into_fs();
@@ -562,6 +563,7 @@ fn atc02_crash_before_or_after_every_publish_operation_exact_retry_converges() {
                 &TestHasher,
             )
             .expect("every crash point retries exactly");
+        saw_published |= matches!(outcome, ProjectionPublishOutcome::Published(_));
         saw_already_published |= matches!(outcome, ProjectionPublishOutcome::AlreadyPublished(_));
         assert_eq!(
             retry.storage().volatile_bytes(paths().head()),
@@ -580,6 +582,10 @@ fn atc02_crash_before_or_after_every_publish_operation_exact_retry_converges() {
             Some(rebuilt.tiles[0].bytes.clone())
         );
     }
+    assert!(
+        saw_published,
+        "at least one pre-publish crash point must complete publication on retry"
+    );
     assert!(
         saw_already_published,
         "at least one post-publish crash point must exercise exact retry"

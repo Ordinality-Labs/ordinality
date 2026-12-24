@@ -1492,3 +1492,4 @@ fn get_batch_over_packed_objects_validates_packs_dir_once() {
 }
 
 mod batch_delegation;
+mod batch_tests;
