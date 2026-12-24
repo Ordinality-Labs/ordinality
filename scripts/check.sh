@@ -6,16 +6,16 @@
 #   scripts/check.sh --worker <nextest args...>
 #   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-static [--active-units-file <path>] [features]
-#   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|E5> [--evidence-dir <dir>] [--active-units-file <path>] [features]
+#   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|E5> [--archive-file <path>] [--evidence-dir <dir>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-shard <1-4> [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   --worker         local static checks plus targeted tests, not full CI
-#   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, optional precomputed firewall graph at --firewall-graph-json, and the qualification adapter
+#   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, optional precomputed firewall graph at --firewall-graph-json, run doctests, and build the qualification and E5 adapters
 #   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
 #   --ci-lane        run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, or E5)
 #   --ci-shard       run a Linux CI shard (1-4) of DefaultWorkspace (plus ProductionRefusals and optional EvidenceGate on shard 1)
-#   --archive-file   path to the nextest .tar.zst archive for --ci-build or --ci-shard
+#   --archive-file   path to the nextest .tar.zst archive for --ci-build, --ci-shard, or --ci-lane E5
 #   --test-list-json path to the precomputed nextest list JSON for --ci-build or --ci-shard
 #   --firewall-graph-json path to the precomputed Cargo.lock-bound firewall graph JSON for --ci-build or --ci-shard
 #   --evidence-dir   directory for serialized qualification lane evidence JSON files
@@ -231,8 +231,8 @@ if [[ -n "$ci_shard" ]]; then
             ;;
     esac
 fi
-if [[ -n "$archive_file" && -z "$ci_build" && -z "$ci_shard" ]]; then
-    echo "--archive-file requires --ci-build or --ci-shard <1-4>." >&2
+if [[ -n "$archive_file" && -z "$ci_build" && -z "$ci_shard" && "$ci_lane" != "E5" ]]; then
+    echo "--archive-file requires --ci-build, --ci-shard <1-4>, or --ci-lane E5." >&2
     exit 2
 fi
 if [[ -n "$test_list_json" && -z "$ci_build" && -z "$ci_shard" ]]; then
@@ -276,8 +276,8 @@ clippy_message_format_args=()
 if [[ -n "$active_units_file" ]]; then
     clippy_message_format_args=(--message-format=json-render-diagnostics)
 fi
-if [[ -n "$archive_file" && -n "$ci_shard" && ${#feature_args[@]} -gt 0 ]]; then
-    echo "Extra features cannot be combined with --archive-file when running a shard; pass features to --ci-build instead." >&2
+if [[ -n "$archive_file" && ( -n "$ci_shard" || "$ci_lane" == "E5" ) && ${#feature_args[@]} -gt 0 ]]; then
+    echo "Extra features cannot be combined with --archive-file when running a shard or E5 lane; pass features to --ci-build instead." >&2
     exit 2
 fi
 
@@ -527,6 +527,18 @@ run_qualification_adapter() {
     fi
 }
 
+run_e5_test_adapter() {
+    if [[ -n "${PQVCS_E5_TEST_ADAPTER_BIN:-}" ]]; then
+        if [[ ! -x "$PQVCS_E5_TEST_ADAPTER_BIN" ]]; then
+            echo "PQVCS_E5_TEST_ADAPTER_BIN is not executable: $PQVCS_E5_TEST_ADAPTER_BIN" >&2
+            exit 1
+        fi
+        "$PQVCS_E5_TEST_ADAPTER_BIN" "$@"
+    else
+        cargo run -q --locked -p pqvcs-e5-test-adapter -- "$@"
+    fi
+}
+
 # `cargo test --doc --workspace` runs rustdoc even for crates with
 # `[lib] doctest = false`, so resolve the doctest-enabled workspace packages
 # from Cargo metadata and pass them explicitly.
@@ -771,9 +783,12 @@ if [[ -n "$ci_build" ]]; then
     fi
     if [[ -n "$active_units_file" ]]; then
         record_cargo_json_units "record active Cargo units (workspace)" cargo test --locked --no-run --message-format=json-render-diagnostics --workspace ${feature_args[@]+"${feature_args[@]}"}
-        record_cargo_json_units "cargo build (pqvcs-feature-qualification-adapter)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-feature-qualification-adapter
+    fi
+    step "cargo test --doc" run_doctests
+    if [[ -n "$active_units_file" ]]; then
+        record_cargo_json_units "cargo build (pqvcs-feature-qualification-adapter, pqvcs-e5-test-adapter)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-feature-qualification-adapter -p pqvcs-e5-test-adapter
     else
-        step "cargo build (pqvcs-feature-qualification-adapter)" cargo build --locked -p pqvcs-feature-qualification-adapter
+        step "cargo build (pqvcs-feature-qualification-adapter, pqvcs-e5-test-adapter)" cargo build --locked -p pqvcs-feature-qualification-adapter -p pqvcs-e5-test-adapter
     fi
     printf '\033[32mLinux CI build checks passed.\033[0m\n'
     exit 0
@@ -968,13 +983,32 @@ if [[ -n "$ci_lane" ]]; then
         if [[ ${#feature_args[@]} -eq 0 ]]; then
             e5_adapter_args+=(--e5-only)
         fi
-        step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter -- ${e5_adapter_args[@]+"${e5_adapter_args[@]}"} ${feature_args[@]+"${feature_args[@]}"}
-        if [[ -n "$active_units_file" ]]; then
-            record_cargo_json_units "record active Cargo units (E5 adapter)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-e5-test-adapter
-            record_cargo_json_units "record active Cargo units (E5)" cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted -p pqvcs-server-identity -p pqvcs-server-ops -p pqvcs-server-proofs -p pqvcs-server-qualification ${feature_args[@]+"${feature_args[@]}"}
+        if [[ -n "$archive_file" ]]; then
+            if [[ ! -f "$archive_file" ]]; then
+                echo "Nextest archive not found: $archive_file" >&2
+                exit 1
+            fi
+            extract_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+            extract_dir="$(mktemp -d "${extract_base%/}/nextest-extract-XXXXXX")"
+            trap 'rm -rf "$extract_dir"' EXIT
+            step "E5 qualified-test execution comparison" run_e5_test_adapter ${e5_adapter_args[@]+"${e5_adapter_args[@]}"} --archive-file "$archive_file" --extract-to "$extract_dir"
+            extracted_ord_bin="${ORD_M8_REPLAY_BIN:-$extract_dir/target/debug/ord}"
+            if [[ ! -x "$extracted_ord_bin" ]]; then
+                echo "Extracted ord binary not found or not executable: $extracted_ord_bin" >&2
+                exit 1
+            fi
+            ORD_M8_REPLAY_BIN="$extracted_ord_bin" run_binary_conformance_suites
+        else
+            step "E5 qualified-test execution comparison" run_e5_test_adapter ${e5_adapter_args[@]+"${e5_adapter_args[@]}"} ${feature_args[@]+"${feature_args[@]}"}
+            if [[ -n "$active_units_file" ]]; then
+                if [[ -z "${PQVCS_E5_TEST_ADAPTER_BIN:-}" ]]; then
+                    record_cargo_json_units "record active Cargo units (E5 adapter)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-e5-test-adapter
+                fi
+                record_cargo_json_units "record active Cargo units (E5)" cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted -p pqvcs-server-identity -p pqvcs-server-ops -p pqvcs-server-proofs -p pqvcs-server-qualification ${feature_args[@]+"${feature_args[@]}"}
+            fi
+            step "cargo test --doc" run_doctests
+            run_binary_conformance_suites
         fi
-        step "cargo test --doc" run_doctests
-        run_binary_conformance_suites
     else
         target_evidence_dir="${evidence_dir:-${PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR:-}}"
         if [[ -z "$target_evidence_dir" ]]; then
