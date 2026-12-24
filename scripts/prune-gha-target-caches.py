@@ -2,10 +2,12 @@
 """Prune superseded GitHub Actions cache entries on `main` and stale PR refs.
 
 Queries the GitHub Actions Caches API via `gh api`, groups managed entries on
-the target git ref (default: `refs/heads/main`) across three cache families:
+the target git ref (default: `refs/heads/main`) across four cache families:
   - `rust-target-<lane>-<os>-<arch>-*`
   - `v0-rust-<prefix>-<os>[-<arch>]-*` (`cargo-registry`, `shard`, `codeql`, `bench`)
   - `codeql-rust-target-<os>-<arch>-*`
+  - `action-build`: `ord-verify-proof-build-<os>-<arch>-*`, `pqvcs-sign-build-<os>-<arch>-*`,
+    and `pqvcs-build-firewall-<os>-<arch>-*`
 
 Keeps the newest `--keep` entry/entries per lane or prefix (default: 1),
 deletes all older superseded entries, and expires retained managed entries on
@@ -15,8 +17,9 @@ the target ref whose `last_accessed_at` (falling back to `created_at`) exceeds
 request is closed or exceeds the configurable inactivity threshold
 (`--pr-max-age-days`, default: 3).
 
-Pinned tool and toolchain caches (`rust-toolchain-*`, `mold-*`, `cargo-deny-*`,
-`gitleaks-cache-*`, `cargo-nextest-*`) on `refs/heads/main` are never modified.
+Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
+`rust-toolchain-*`, `mold-*`, `cargo-deny-*`, `gitleaks-cache-*`,
+`cargo-nextest-*`) on `refs/heads/main` are never modified.
 
 Usage:
     python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--keep 1] [--main-max-age-days 5] [--pr-max-age-days 3] [--max-workers 4] [--dry-run]
@@ -43,9 +46,18 @@ V0_RUST_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 CODEQL_TARGET_KEY_RE = re.compile(r"^(codeql-rust-target-[^-]+-[^-]+)-")
+ACTION_BUILD_KEY_RE = re.compile(
+    r"^((?:ord-verify-proof-build|pqvcs-sign-build|pqvcs-build-firewall)-[^-]+-[^-]+)-"
+)
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
 
-FAMILY_ORDER = ("rust-target", "v0-rust", "codeql-rust-target", "stale-pr")
+FAMILY_ORDER = (
+    "rust-target",
+    "v0-rust",
+    "codeql-rust-target",
+    "action-build",
+    "stale-pr",
+)
 
 
 @dataclass(frozen=True)
@@ -80,8 +92,8 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     """Classify a managed cache key into `(family, group_key)` or `None`.
 
     Returns `None` for unmanaged keys such as pinned tool/toolchain caches
-    (`rust-toolchain-*`, `mold-*`, `cargo-deny-*`, `gitleaks-cache-*`,
-    `cargo-nextest-*`).
+    (`ord-verify-proof-toolchain-*`, `rust-toolchain-*`, `mold-*`,
+    `cargo-deny-*`, `gitleaks-cache-*`, `cargo-nextest-*`).
     """
     if cache_key.startswith("rust-target-"):
         match = LANE_KEY_RE.match(cache_key)
@@ -92,6 +104,9 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("codeql-rust-target-"):
         match = CODEQL_TARGET_KEY_RE.match(cache_key)
         return ("codeql-rust-target", match.group(1)) if match else None
+    if cache_key.startswith(("ord-verify-proof-build-", "pqvcs-sign-build-", "pqvcs-build-firewall-")):
+        match = ACTION_BUILD_KEY_RE.match(cache_key)
+        return ("action-build", match.group(1)) if match else None
     return None
 
 
@@ -370,7 +385,8 @@ def _delete_cache_result(repo: str, cache_id: int) -> tuple[bool, str, str | Non
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Delete superseded or stale rust-target-*, v0-rust-*, and codeql-rust-target-* "
+            "Delete superseded or stale rust-target-*, v0-rust-*, codeql-rust-target-*, "
+            "ord-verify-proof-build-*, pqvcs-sign-build-*, and pqvcs-build-firewall-* "
             "GitHub Actions caches on main, plus all caches on stale PR refs."
         )
     )

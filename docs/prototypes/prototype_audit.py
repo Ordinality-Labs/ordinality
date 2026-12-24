@@ -8,7 +8,7 @@ Checks:
      - Zero legacy naming mentions.
      - Zero unsupported compliance claims.
      - Zero decorative clutter patterns (gradients, box-shadow, backdrop-filter, animations, emojis).
-     - 100% (5/5) core view prototype coverage across `ord` workflows.
+     - 100% (10/10) core view prototype coverage across all `ord` CLI workflow families.
      - Baseline accessibility landmarks and semantic attributes.
 
 Usage:
@@ -26,11 +26,67 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
-ASSET_FILES = ("index.html", "styles.css", "tokens.css", "fixtures.js", "app.js", "live-announcer.js", "README.md")
+if str(PROTOTYPE_DIR) not in sys.path:
+    sys.path.insert(0, str(PROTOTYPE_DIR))
+
+from prototype_audit_a11y import (
+    StructuralA11yParser,
+    audit_core_suite_structure,
+    audit_html_icon_and_wordmark_a11y,
+    audit_prototype_html_a11y,
+)
+ASSET_FILES = (
+    "index.html",
+    "styles.css",
+    "tokens.css",
+    "workbench-layout.css",
+    "walkthrough-chrome.css",
+    "fixtures.js",
+    "app.js",
+    "live-announcer.js",
+    "README.md",
+)
 HOME_WORKBENCH_FILES = ("Home.html", "home-fixtures.js", "home-workbench.js")
-LIVE_ANNOUNCER_PAGES = ("Home.html", "HowItWorks.html", "TryIt.html", "index.html")
+LIVE_ANNOUNCER_PAGES = (
+    "Home.html",
+    "HowItWorks.html",
+    "TryIt.html",
+    "index.html",
+    "action-log-workbench/index.html",
+)
+WALKTHROUGH_PAGES = (
+    "Home.html",
+    "HowItWorks.html",
+    "TryIt.html",
+    "index.html",
+    "action-log-workbench/index.html",
+)
+GITHUB_REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
+EXTERNAL_CDN_PATTERNS = (
+    (
+        "external_cdn_url",
+        re.compile(
+            r"https?://(?:cdn\.tailwindcss\.com|fonts\.googleapis\.com|fonts\.gstatic\.com|unpkg\.com|cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "external_script_tag",
+        re.compile(r"<script\b[^>]*\bsrc\s*=\s*[\"']https?://", re.IGNORECASE),
+    ),
+    (
+        "external_link_asset",
+        re.compile(
+            r"<link\b[^>]*\bhref\s*=\s*[\"']https?://",
+            re.IGNORECASE,
+        ),
+    ),
+)
+_HREF_ATTR_RE = re.compile(r"""<a\b[^>]*\bhref\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+_DISCLOSURE_MARKER = 'data-prototype-disclosure="static-preview"'
 
 WCAG_AA_MIN_CONTRAST = 4.5
+WCAG_NON_TEXT_MIN_CONTRAST = 3.0
 
 CONTRAST_TOKEN_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--ink", "--panel", WCAG_AA_MIN_CONTRAST),
@@ -60,6 +116,10 @@ CONTRAST_TOKEN_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--accent", "--accent-fixed", WCAG_AA_MIN_CONTRAST),
     ("--warn", "--warn-tint", WCAG_AA_MIN_CONTRAST),
     ("--warn", "--warn-fixed", WCAG_AA_MIN_CONTRAST),
+    ("--accent-border", "--panel", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--accent-border", "--accent-tint", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--accent-border", "--accent-fixed", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--accent-border", "--canvas", WCAG_NON_TEXT_MIN_CONTRAST),
 )
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -139,6 +199,11 @@ CORE_VIEWS = (
     ("conflict-resolver", 'data-view-panel="conflict-resolver"'),
     ("offline-proofs", 'data-view-panel="offline-proofs"'),
     ("git-bridge", 'data-view-panel="git-bridge"'),
+    ("rehearsal-matrix", 'data-view-panel="rehearsal-matrix"'),
+    ("agent-guardrails", 'data-view-panel="agent-guardrails"'),
+    ("op-diff-evolog", 'data-view-panel="op-diff-evolog"'),
+    ("key-trust-blame", 'data-view-panel="key-trust-blame"'),
+    ("hosted-policy-gates", 'data-view-panel="hosted-policy-gates"'),
     ("cli-command-drawer", 'id="cli-drawer"'),
 )
 
@@ -398,6 +463,92 @@ def audit_token_contrast(
     }
 
 
+def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
+    """Audit all five prototype pages for offline zero-CDN assets, cross-page nav, and static-preview disclosure."""
+    missing_files: list[str] = []
+    cdn_hits: list[dict[str, object]] = []
+    nav_errors: list[str] = []
+    disclosure_errors: list[str] = []
+    html_errors: list[str] = []
+
+    top_level_targets = (
+        "Home.html",
+        "HowItWorks.html",
+        "index.html",
+        "action-log-workbench/index.html",
+        "TryIt.html",
+    )
+    nested_targets = (
+        "../Home.html",
+        "../HowItWorks.html",
+        "../index.html",
+        "index.html",
+        "../TryIt.html",
+    )
+
+    for rel_name in WALKTHROUGH_PAGES:
+        path = prototype_dir / rel_name
+        if not path.exists():
+            missing_files.append(rel_name)
+            continue
+
+        text = path.read_text(encoding="utf-8")
+
+        # 1. Zero external CDN URLs or remote script/link assets
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in EXTERNAL_CDN_PATTERNS:
+                if pattern.search(line):
+                    cdn_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+
+        # 2. Relative cross-page navigation to all five prototype views + GitHub repository link
+        hrefs = set(_HREF_ATTR_RE.findall(text))
+        expected_targets = nested_targets if "/" in rel_name else top_level_targets
+        for target in expected_targets:
+            if target not in hrefs:
+                nav_errors.append(f"{rel_name}: missing relative navigation link to '{target}'")
+        if GITHUB_REPO_URL not in hrefs:
+            nav_errors.append(f"{rel_name}: missing GitHub repository link '{GITHUB_REPO_URL}'")
+
+        # 3. Static-preview and simulated-fixture disclosure banner
+        lower_text = text.lower()
+        if _DISCLOSURE_MARKER not in text:
+            disclosure_errors.append(
+                f"{rel_name}: missing static-preview disclosure marker ({_DISCLOSURE_MARKER})"
+            )
+        if "static prototype" not in lower_text or "simulated" not in lower_text:
+            disclosure_errors.append(
+                f"{rel_name}: disclosure must state static prototype with simulated fixtures"
+            )
+
+        # 4. Standard clutter / legacy / unshipped checks across nested pages as well
+        file_audit = audit_html_text(path, text)
+        if file_audit.findings:
+            html_errors.extend(file_audit.findings)
+
+    all_errors = (
+        [f"missing walkthrough page: {name}" for name in missing_files]
+        + [f"{hit['file']}:{hit['line']}: {hit['rule']}" for hit in cdn_hits]
+        + nav_errors
+        + disclosure_errors
+        + html_errors
+    )
+
+    return {
+        "passed": len(all_errors) == 0,
+        "pages_checked": len(WALKTHROUGH_PAGES) - len(missing_files),
+        "pages_expected": len(WALKTHROUGH_PAGES),
+        "missing_files": missing_files,
+        "external_cdn_count": len(cdn_hits),
+        "external_cdn_hits": cdn_hits,
+        "nav_error_count": len(nav_errors),
+        "nav_errors": nav_errors,
+        "disclosure_error_count": len(disclosure_errors),
+        "disclosure_errors": disclosure_errors,
+        "error_count": len(all_errors),
+        "errors": all_errors,
+    }
+
+
 def audit() -> dict[str, object]:
     legacy_hits: list[dict[str, object]] = []
     honesty_hits: list[dict[str, object]] = []
@@ -417,13 +568,23 @@ def audit() -> dict[str, object]:
             for rule, pattern in HONESTY_PATTERNS:
                 if pattern.search(line):
                     honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
-            if rel_name in ("index.html", "styles.css", "tokens.css"):
+            if rel_name in (
+                "index.html",
+                "styles.css",
+                "tokens.css",
+                "workbench-layout.css",
+                "walkthrough-chrome.css",
+            ):
                 for rule, pattern in SUITE_CLUTTER_PATTERNS:
                     if pattern.search(line):
                         clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
 
     html_path = PROTOTYPE_DIR / "index.html"
     html_text = html_path.read_text(encoding="utf-8") if html_path.exists() else ""
+    app_js_path = PROTOTYPE_DIR / "app.js"
+    app_js_text = app_js_path.read_text(encoding="utf-8") if app_js_path.exists() else ""
+    layout_css_path = PROTOTYPE_DIR / "workbench-layout.css"
+    layout_css_text = layout_css_path.read_text(encoding="utf-8") if layout_css_path.exists() else ""
 
     covered_views = [name for name, marker in CORE_VIEWS if marker in html_text]
     missing_views = [name for name, marker in CORE_VIEWS if marker not in html_text]
@@ -432,21 +593,50 @@ def audit() -> dict[str, object]:
         '<html lang="en">',
         "<header",
         '<nav aria-label="Primary"',
-        "<main>",
+        '<main id="main-content" tabindex="-1">',
         'aria-current="page"',
     ):
         if required_token not in html_text:
             a11y_errors.append(f"missing accessibility/semantic token in index.html: {required_token}")
+
+    a11y_errors.extend(audit_core_suite_structure(html_text, app_js_text, layout_css_text))
 
     sync_feedback_match = re.search(r'<[^>]*\bid="sync-rail-feedback"[^>]*>', html_text)
     if not sync_feedback_match:
         a11y_errors.append("missing #sync-rail-feedback element in index.html")
     else:
         sync_tag = sync_feedback_match.group(0)
-        if 'role="status"' not in sync_tag or 'aria-live="polite"' not in sync_tag:
+        if 'aria-live=' in sync_tag or 'role="status"' in sync_tag:
             a11y_errors.append(
-                'index.html #sync-rail-feedback must include role="status" and aria-live="polite"'
+                "index.html #sync-rail-feedback must route speech via OrdLiveAnnouncer without inline aria-live or role=\"status\""
             )
+
+    for feedback_id in (
+        "resolver-save-feedback",
+        "proof-verify-feedback",
+        "log-undo-feedback",
+    ):
+        fb_match = re.search(rf'<[^>]*\bid="{feedback_id}"[^>]*>', html_text)
+        if not fb_match:
+            a11y_errors.append(f"missing #{feedback_id} element in index.html")
+        elif "aria-live=" in fb_match.group(0) or 'role="status"' in fb_match.group(0):
+            a11y_errors.append(
+                f'index.html #{feedback_id} must not declare inline aria-live or role="status"'
+            )
+
+    action_log_html_path = PROTOTYPE_DIR / "action-log-workbench" / "index.html"
+    if action_log_html_path.exists():
+        action_log_text = action_log_html_path.read_text(encoding="utf-8")
+        for feedback_id in ("undo-feedback", "proof-run-status"):
+            fb_match = re.search(rf'<[^>]*\bid="{feedback_id}"[^>]*>', action_log_text)
+            if not fb_match:
+                a11y_errors.append(
+                    f"missing #{feedback_id} element in action-log-workbench/index.html"
+                )
+            elif "aria-live=" in fb_match.group(0) or 'role="status"' in fb_match.group(0):
+                a11y_errors.append(
+                    f'action-log-workbench/index.html #{feedback_id} must not declare inline aria-live or role="status"'
+                )
 
     announcer_path = PROTOTYPE_DIR / "live-announcer.js"
     if announcer_path.exists():
@@ -473,8 +663,11 @@ def audit() -> dict[str, object]:
         if "live-announcer.js" not in page_text:
             a11y_errors.append(f"{page_name} must load live-announcer.js")
 
+    a11y_errors.extend(audit_prototype_html_a11y(PROTOTYPE_DIR))
+
     home_report = audit_home_workbench(PROTOTYPE_DIR)
     contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
+    walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
 
     passed = (
         len(legacy_hits) == 0
@@ -484,6 +677,7 @@ def audit() -> dict[str, object]:
         and len(a11y_errors) == 0
         and bool(home_report["passed"])
         and bool(contrast_report["passed"])
+        and bool(walkthrough_report["passed"])
     )
 
     return {
@@ -497,6 +691,7 @@ def audit() -> dict[str, object]:
         },
         "home_workbench": home_report,
         "token_contrast": contrast_report,
+        "walkthrough": walkthrough_report,
         "legacy_naming_count": len(legacy_hits),
         "legacy_naming_hits": legacy_hits,
         "honesty_violation_count": len(honesty_hits),
@@ -507,6 +702,8 @@ def audit() -> dict[str, object]:
         "a11y_errors": a11y_errors,
         "contrast_error_count": contrast_report["error_count"],
         "contrast_errors": contrast_report["errors"],
+        "walkthrough_error_count": walkthrough_report["error_count"],
+        "walkthrough_errors": walkthrough_report["errors"],
     }
 
 
@@ -561,7 +758,8 @@ def main(argv: list[str] | None = None) -> int:
             f"honesty={report['honesty_violation_count']}, "
             f"clutter={report['decorative_clutter_count']}, "
             f"a11y={report['a11y_error_count']}, "
-            f"contrast={report['contrast_error_count']}"
+            f"contrast={report['contrast_error_count']}, "
+            f"walkthrough={report['walkthrough_error_count']}"
         )
         assert report["passed"], f"Core workflow prototype suite audit failed: {json.dumps(report)}"
 
