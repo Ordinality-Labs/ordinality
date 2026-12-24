@@ -44,6 +44,7 @@ jobs:
       cache_pruning: ${{ steps.scope.outputs.cache_pruning }}
       sign_action: ${{ steps.scope.outputs.sign_action }}
       verify_proof_action: ${{ steps.scope.outputs.verify_proof_action }}
+      sentry_sidecar: ${{ steps.scope.outputs.sentry_sidecar }}
       pulumi: ${{ steps.scope.outputs.pulumi }}
       tier: ${{ steps.scope.outputs.tier }}
       fault: ${{ steps.scope.outputs.fault }}
@@ -122,27 +123,83 @@ jobs:
     if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.conformance_static == 'true' && needs.scope.outputs.linux_rust != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      PQVCS_RUN_AWS_LC_INTEGRATION: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+      - name: Cache aws_lc_primitive_boundary binary
+        id: boundary_cache
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/examples/aws_lc_primitive_boundary
+          key: aws-lc-primitive-boundary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+      - name: Setup pinned Rust toolchain
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache Cargo registry and tools
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
+        uses: ./actions/cargo-registry-cache
+      - name: Prebuild aws_lc_primitive_boundary
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
+        env:
+          CARGO_INCREMENTAL: 0
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: cargo build --locked -p pqvcs-server-sim --example aws_lc_primitive_boundary
       - name: Run wire-table and static conformance suites
         shell: bash
         run: |
           set -euo pipefail
           python3 docs/m4/gen_wire_table.py --check
           python3 docs/m7/gen_wire_table.py --check
-          for suite_dir in docs/m4 docs/m5 docs/m6 docs/m7 docs/m9; do
-            python3 -m unittest discover -s "$suite_dir" -p 'test_*.py'
-          done
           mapfile -t m8_static_suites < <(LC_ALL=C find docs/m8 -maxdepth 1 -type f -name 'test_*.py' ! -name 'test_qualification_cases.py' | LC_ALL=C sort)
           if [[ ${#m8_static_suites[@]} -eq 0 ]]; then
             echo "No static conformance suites found in docs/m8." >&2
             exit 1
           fi
-          python3 -m unittest "${m8_static_suites[@]}"
-          python3 docs/prototypes/prototype_audit.py --json
-          python3 -m unittest docs/prototypes/test_prototype_audit.py
+          log_dir="$(mktemp -d)"
+          trap 'rm -rf "$log_dir"' EXIT
+
+          suites=(docs/m4 docs/m5 docs/m6 docs/m7 docs/m9 docs/m8 prototype_audit prototype_audit_tests)
+          pids=()
+          logs=()
+          for suite_dir in docs/m4 docs/m5 docs/m6 docs/m7 docs/m9; do
+            log_file="$log_dir/${suite_dir//\//_}.log"
+            python3 -m unittest discover -s "$suite_dir" -p 'test_*.py' >"$log_file" 2>&1 &
+            pids+=("$!")
+            logs+=("$log_file")
+          done
+          m8_log="$log_dir/docs_m8.log"
+          python3 -m unittest "${m8_static_suites[@]}" >"$m8_log" 2>&1 &
+          pids+=("$!")
+          logs+=("$m8_log")
+          proto_audit_log="$log_dir/prototype_audit.log"
+          python3 docs/prototypes/prototype_audit.py --json >"$proto_audit_log" 2>&1 &
+          pids+=("$!")
+          logs+=("$proto_audit_log")
+          proto_tests_log="$log_dir/prototype_audit_tests.log"
+          python3 -m unittest docs/prototypes/test_prototype_audit.py >"$proto_tests_log" 2>&1 &
+          pids+=("$!")
+          logs+=("$proto_tests_log")
+
+          rcs=()
+          for i in "${!pids[@]}"; do
+            rc=0
+            wait "${pids[$i]}" || rc=$?
+            rcs+=("$rc")
+          done
+
+          failed=0
+          for i in "${!suites[@]}"; do
+            echo "=== ${suites[$i]} (exit ${rcs[$i]}) ==="
+            cat "${logs[$i]}"
+            if [[ "${rcs[$i]}" -ne 0 ]]; then
+              failed=1
+            fi
+          done
+          exit "$failed"
 
   linux_prototype_browser:
     name: check (linux prototype browser)
@@ -1334,9 +1391,69 @@ jobs:
           assert by_file[refused_path]["status"] == "refused" and by_file[refused_path]["exit_code"] == 1
           PY
 
+  linux_sentry_sidecar:
+    name: check (linux sentry sidecar)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sentry_sidecar == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache sidecar Cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: sentry-sidecar-cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}
+          restore-keys: |
+            sentry-sidecar-cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Cache sidecar target directory
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sidecars/sentry-telemetry/target
+          key: sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.toml', 'sidecars/sentry-telemetry/src/**/*.rs', 'sidecars/sentry-telemetry/tests/**/*.rs') }}
+          restore-keys: |
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Cache cargo-nextest
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest*
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
+      - name: Check preinstalled cargo-nextest
+        id: preinstalled
+        shell: bash
+        run: |
+          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
+            echo "nextest=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install cargo-nextest
+        if: steps.preinstalled.outputs.nextest != 'true'
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
+        with:
+          tool: nextest@0.9.152
+      - name: Validate Sentry telemetry sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
+          cargo check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+          cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
+          cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_sign_action, linux_verify_proof_action, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_sign_action, linux_verify_proof_action, linux_sentry_sidecar, prune_target_caches_dry_run]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -1359,6 +1476,7 @@ jobs:
           SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_SIGN_ACTION: ${{ needs.scope.outputs.sign_action }}
           SCOPE_VERIFY_PROOF_ACTION: ${{ needs.scope.outputs.verify_proof_action }}
+          SCOPE_SENTRY_SIDECAR: ${{ needs.scope.outputs.sentry_sidecar }}
           SCOPE_PULUMI: ${{ needs.scope.outputs.pulumi }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
@@ -1377,9 +1495,10 @@ jobs:
           LINUX_E5_RESULT: ${{ needs.linux_e5.result }}
           LINUX_SIGN_ACTION_RESULT: ${{ needs.linux_sign_action.result }}
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
+          LINUX_SENTRY_SIDECAR_RESULT: ${{ needs.linux_sentry_sidecar.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, pulumi=$SCOPE_PULUMI, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, pulumi=$SCOPE_PULUMI, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
@@ -1393,6 +1512,7 @@ jobs:
           echo "linux_e5 result: $LINUX_E5_RESULT"
           echo "linux_sign_action result: $LINUX_SIGN_ACTION_RESULT"
           echo "linux_verify_proof_action result: $LINUX_VERIFY_PROOF_ACTION_RESULT"
+          echo "linux_sentry_sidecar result: $LINUX_SENTRY_SIDECAR_RESULT"
           echo "prune_target_caches_dry_run result: $PRUNE_TARGET_CACHES_DRY_RUN_RESULT"
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "Scope classification failed, was cancelled, or did not complete."
@@ -1460,6 +1580,20 @@ jobs:
               prototype_browser_ok=true
             fi
           fi
+          need_sentry_sidecar=false
+          if [[ "$SCOPE_SENTRY_SIDECAR" == "true" ]]; then
+            need_sentry_sidecar=true
+          fi
+          sentry_sidecar_ok=false
+          if [[ "$need_sentry_sidecar" == "true" ]]; then
+            if [[ "$LINUX_SENTRY_SIDECAR_RESULT" == "success" ]]; then
+              sentry_sidecar_ok=true
+            fi
+          else
+            if [[ "$LINUX_SENTRY_SIDECAR_RESULT" == "skipped" || "$LINUX_SENTRY_SIDECAR_RESULT" == "success" ]]; then
+              sentry_sidecar_ok=true
+            fi
+          fi
           need_linux_pulumi=false
           if [[ "$SCOPE_PULUMI" == "true" ]]; then
             need_linux_pulumi=true
@@ -1487,7 +1621,8 @@ jobs:
                   ( "$LINUX_REFUSALS_RESULT" == "skipped" || "$LINUX_REFUSALS_RESULT" == "success" ) &&
                   ( "$LINUX_E5_RESULT" == "skipped" || "$LINUX_E5_RESULT" == "success" ) &&
                   ( "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ) &&
-                  ( "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ) ]]; then
+                  ( "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ) &&
+                  ( "$LINUX_SENTRY_SIDECAR_RESULT" == "skipped" || "$LINUX_SENTRY_SIDECAR_RESULT" == "success" ) ]]; then
               echo "Linux checks were skipped for draft pull request."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -1537,7 +1672,8 @@ jobs:
                   ( "$LINUX_REFUSALS_RESULT" == "skipped" || "$LINUX_REFUSALS_RESULT" == "success" ) &&
                   ( "$LINUX_E5_RESULT" == "skipped" || "$LINUX_E5_RESULT" == "success" ) &&
                   "$sign_action_ok" == "true" &&
-                  "$verify_proof_action_ok" == "true" ]]; then
+                  "$verify_proof_action_ok" == "true" &&
+                  "$sentry_sidecar_ok" == "true" ]]; then
               echo "Linux Rust checks were skipped because this run did not require Linux Rust checks."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -1565,6 +1701,9 @@ jobs:
             fi
             if [[ "$verify_proof_action_ok" != "true" ]]; then
               echo "linux_verify_proof_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROOF_ACTION_RESULT, required=$need_verify_proof_action)."
+            fi
+            if [[ "$sentry_sidecar_ok" != "true" ]]; then
+              echo "linux_sentry_sidecar failed, was cancelled, or did not complete (result=$LINUX_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
             fi
             exit 1
           fi
@@ -1618,6 +1757,10 @@ jobs:
           fi
           if [[ "$prototype_browser_ok" != "true" ]]; then
             echo "linux_prototype_browser failed, was cancelled, or did not complete (result=$LINUX_PROTOTYPE_BROWSER_RESULT, required=$need_prototype_browser)."
+            failed=1
+          fi
+          if [[ "$sentry_sidecar_ok" != "true" ]]; then
+            echo "linux_sentry_sidecar failed, was cancelled, or did not complete (result=$LINUX_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
             failed=1
           fi
           if [[ "$SCOPE_FAULT" == "true" || "$SCOPE_NO_DEFAULT" == "true" ]]; then
@@ -2416,9 +2559,69 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+  windows_sentry_sidecar:
+    name: check (windows sentry sidecar)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sentry_sidecar == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache sidecar Cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: sentry-sidecar-cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}
+          restore-keys: |
+            sentry-sidecar-cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Cache sidecar target directory
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sidecars/sentry-telemetry/target
+          key: sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.toml', 'sidecars/sentry-telemetry/src/**/*.rs', 'sidecars/sentry-telemetry/tests/**/*.rs') }}
+          restore-keys: |
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Cache cargo-nextest
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest*
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
+      - name: Check preinstalled cargo-nextest
+        id: preinstalled
+        shell: bash
+        run: |
+          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
+            echo "nextest=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install cargo-nextest
+        if: steps.preinstalled.outputs.nextest != 'true'
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
+        with:
+          tool: nextest@0.9.152
+      - name: Validate Sentry telemetry sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
+          cargo check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+          cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
+          cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+
   windows:
     name: check (windows)
-    needs: [scope, windows_build, windows_static, windows_secondary, windows_shard]
+    needs: [scope, windows_build, windows_static, windows_secondary, windows_shard, windows_sentry_sidecar]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -2430,6 +2633,7 @@ jobs:
           SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
           SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}
           SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}
+          SCOPE_SENTRY_SIDECAR: ${{ needs.scope.outputs.sentry_sidecar }}
           SCOPE_TIER: ${{ needs.scope.outputs.tier }}
           EVENT_NAME: ${{ github.event_name }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
@@ -2442,21 +2646,38 @@ jobs:
           WINDOWS_STATIC_RESULT: ${{ needs.windows_static.result }}
           WINDOWS_SECONDARY_RESULT: ${{ needs.windows_secondary.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
+          WINDOWS_SENTRY_SIDECAR_RESULT: ${{ needs.windows_sentry_sidecar.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
           echo "windows_secondary result: $WINDOWS_SECONDARY_RESULT"
           echo "windows_shard result: $WINDOWS_SHARD_RESULT"
+          echo "windows_sentry_sidecar result: $WINDOWS_SENTRY_SIDECAR_RESULT"
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "Scope classification failed, was cancelled, or did not complete."
             exit 1
+          fi
+          need_sentry_sidecar=false
+          if [[ "$SCOPE_SENTRY_SIDECAR" == "true" ]]; then
+            need_sentry_sidecar=true
+          fi
+          sentry_sidecar_ok=false
+          if [[ "$need_sentry_sidecar" == "true" ]]; then
+            if [[ "$WINDOWS_SENTRY_SIDECAR_RESULT" == "success" ]]; then
+              sentry_sidecar_ok=true
+            fi
+          else
+            if [[ "$WINDOWS_SENTRY_SIDECAR_RESULT" == "skipped" || "$WINDOWS_SENTRY_SIDECAR_RESULT" == "success" ]]; then
+              sentry_sidecar_ok=true
+            fi
           fi
           if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
                   ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
+                  ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) &&
+                  ( "$WINDOWS_SENTRY_SIDECAR_RESULT" == "skipped" || "$WINDOWS_SENTRY_SIDECAR_RESULT" == "success" ) ]]; then
               echo "Windows checks were skipped for draft pull request."
               exit 0
             fi
@@ -2476,12 +2697,16 @@ jobs:
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
                   "$windows_static_ok" == "true" &&
                   ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
+                  ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) &&
+                  "$sentry_sidecar_ok" == "true" ]]; then
               echo "Windows Rust checks were skipped because this run did not require Windows Rust checks."
               exit 0
             fi
             if [[ "$windows_static_ok" != "true" ]]; then
               echo "windows_static failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_STATIC_RESULT, static_scripts=$SCOPE_STATIC_SCRIPTS)."
+            fi
+            if [[ "$sentry_sidecar_ok" != "true" ]]; then
+              echo "windows_sentry_sidecar failed, was cancelled, or did not complete (result=$WINDOWS_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
             fi
             exit 1
           fi
@@ -2539,6 +2764,10 @@ jobs:
             fi
           elif [[ "$WINDOWS_SHARD_RESULT" != "success" ]]; then
             echo "windows_shard failed, was cancelled, or did not complete (result=$WINDOWS_SHARD_RESULT)."
+            failed=1
+          fi
+          if [[ "$sentry_sidecar_ok" != "true" ]]; then
+            echo "windows_sentry_sidecar failed, was cancelled, or did not complete (result=$WINDOWS_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
             failed=1
           fi
           exit "$failed"
