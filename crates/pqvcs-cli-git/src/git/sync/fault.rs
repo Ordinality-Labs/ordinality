@@ -144,7 +144,7 @@ impl Point {
 #[cfg(feature = "fault-injection")]
 pub mod process {
     use std::fs::File;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use std::time::{Duration, Instant};
