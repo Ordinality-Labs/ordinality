@@ -578,11 +578,11 @@ fn an_unknown_operation_type_is_rejected_at_the_operation() {
     let dir = TestDir::new("verify-unknown-operation-type");
     let mut h = two_operation_history(dir.path());
     let view = h.idx().current_view().unwrap().clone();
-    let rec = forged_operation(&h, 17, vec![view.clone()], vec![view]);
+    let rec = forged_operation(&h, 18, vec![view.clone()], vec![view]);
     append_detached(&mut h, &rec);
     let (position, reason) = verify_failure(h.verify());
     assert_eq!(position, 2);
-    assert!(reason.contains("unknown operation type 17"), "{reason}");
+    assert!(reason.contains("unknown operation type 18"), "{reason}");
 }
 
 fn undecodable_git_sync_fails(operation_type: u64, name: &str) {

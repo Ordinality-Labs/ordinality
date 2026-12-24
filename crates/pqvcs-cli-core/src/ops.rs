@@ -608,7 +608,7 @@ pub fn record_batch(
                 let next_latest = if s.same_view {
                     cur_latest.clone()
                 } else {
-                    rebase_view_delta(&prev_old, spec.view, &cur_latest)?
+                    crate::ops_rebase::rebase_view_delta(&prev_old, spec.view, &cur_latest)?
                 };
                 prev_old = spec.view.clone();
                 cur_latest = next_latest.clone();
@@ -784,92 +784,6 @@ pub fn record_batch(
         }
     }
     Ok(ids)
-}
-
-/// Applies the delta between `old_base` and `proposed` onto `latest` so
-/// concurrent workspace operations compose without losing updates from other
-/// workspaces.
-fn rebase_view_delta(old_base: &View, proposed: &View, latest: &View) -> Result<View, CliError> {
-    use std::collections::BTreeMap;
-
-    let working_copy = if proposed.working_copy != old_base.working_copy {
-        proposed.working_copy.clone()
-    } else {
-        latest.working_copy.clone()
-    };
-
-    let mut branches: BTreeMap<Vec<u8>, ObjectId> = latest.branches().iter().cloned().collect();
-    let old_branches: BTreeMap<&[u8], &ObjectId> = old_base
-        .branches()
-        .iter()
-        .map(|(k, v)| (k.as_slice(), v))
-        .collect();
-    let prop_branches: BTreeMap<&[u8], &ObjectId> = proposed
-        .branches()
-        .iter()
-        .map(|(k, v)| (k.as_slice(), v))
-        .collect();
-    for (k, v) in &prop_branches {
-        if old_branches.get(k) != Some(v) {
-            branches.insert((*k).to_vec(), (*v).clone());
-        }
-    }
-    for k in old_branches.keys() {
-        if !prop_branches.contains_key(k) {
-            branches.remove(*k);
-        }
-    }
-
-    let mut tags: BTreeMap<Vec<u8>, ObjectId> = latest.tags().iter().cloned().collect();
-    let old_tags: BTreeMap<&[u8], &ObjectId> = old_base
-        .tags()
-        .iter()
-        .map(|(k, v)| (k.as_slice(), v))
-        .collect();
-    let prop_tags: BTreeMap<&[u8], &ObjectId> = proposed
-        .tags()
-        .iter()
-        .map(|(k, v)| (k.as_slice(), v))
-        .collect();
-    for (k, v) in &prop_tags {
-        if old_tags.get(k) != Some(v) {
-            tags.insert((*k).to_vec(), (*v).clone());
-        }
-    }
-    for k in old_tags.keys() {
-        if !prop_tags.contains_key(k) {
-            tags.remove(*k);
-        }
-    }
-
-    let mut workspaces: BTreeMap<Vec<u8>, ObjectId> = latest.workspaces().iter().cloned().collect();
-    let old_ws: BTreeMap<&[u8], &ObjectId> = old_base
-        .workspaces()
-        .iter()
-        .map(|(k, v)| (k.as_slice(), v))
-        .collect();
-    let prop_ws: BTreeMap<&[u8], &ObjectId> = proposed
-        .workspaces()
-        .iter()
-        .map(|(k, v)| (k.as_slice(), v))
-        .collect();
-    for (k, v) in &prop_ws {
-        if old_ws.get(k) != Some(v) {
-            workspaces.insert((*k).to_vec(), (*v).clone());
-        }
-    }
-    for k in old_ws.keys() {
-        if !prop_ws.contains_key(k) {
-            workspaces.remove(*k);
-        }
-    }
-
-    Ok(View::new_with_workspaces(
-        working_copy,
-        branches.into_iter().collect(),
-        tags.into_iter().collect(),
-        workspaces.into_iter().collect(),
-    )?)
 }
 
 /// Replays the operation log without modifying it, for commands holding
