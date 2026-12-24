@@ -7,10 +7,11 @@
 //! - Damaged or unknown-version files under `.ord/shelves/` return a clear error
 //!   including the file path rather than silently dropping shelves.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 use pqvcs_kernel::hash::ObjectId;
 
 use super::json_parse::{parse_json, JsonValue};
@@ -34,9 +35,6 @@ const MAX_SHELF_NAME_LEN: usize = 128;
 
 /// Prefix for atomic-write temporary files inside `.ord/shelves/`.
 const TEMP_PREFIX: &str = ".tmp-";
-
-/// Number of attempts to create a unique sibling temp file.
-const TEMP_TRIES: u32 = 16;
 
 /// Windows reserved device names (case-insensitive, with or without extension).
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
@@ -345,25 +343,14 @@ pub fn write_shelf(repo: &Repo, manifest: &ShelfManifest) -> Result<PathBuf, Cli
     })?;
 
     let payload = manifest.encode();
-    let (tmp_path, mut file) = create_temp_file(&dir)?;
-    let write_res = file
-        .write_all(payload.as_bytes())
-        .and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(source) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(CliError::Io {
-            path: tmp_path,
-            source,
-        });
-    }
-    if let Err(source) = fs::rename(&tmp_path, &target) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(CliError::Io {
-            path: target,
-            source,
-        });
-    }
+    atomic_publish_file(
+        &target,
+        payload.as_bytes(),
+        AtomicPublishOptions::default()
+            .with_temp_prefix(".tmp")
+            .with_sync_parent_dir(false),
+    )
+    .map_err(|err| CliError::io(err.path, err.source))?;
     flush_dir(&dir)?;
     Ok(target)
 }
@@ -450,7 +437,7 @@ pub fn load_all_shelves(repo: &Repo) -> Result<Vec<ShelfManifest>, CliError> {
 
 /// Collects all `base_tree` and `shelf_tree` object IDs from every active shelf
 /// manifest under `.ord/shelves/` so `ord gc` preserves their reachability.
-pub fn collect_gc_roots(repo: &Repo) -> Result<Vec<ObjectId>, CliError> {
+pub(crate) fn collect_gc_roots(repo: &Repo) -> Result<Vec<ObjectId>, CliError> {
     let shelves = load_all_shelves(repo)?;
     let mut roots = Vec::with_capacity(shelves.len().saturating_mul(2));
     for shelf in shelves {
@@ -458,38 +445,6 @@ pub fn collect_gc_roots(repo: &Repo) -> Result<Vec<ObjectId>, CliError> {
         roots.push(shelf.shelf_tree);
     }
     Ok(roots)
-}
-
-fn create_temp_file(dir: &Path) -> Result<(PathBuf, fs::File), CliError> {
-    for _ in 0..TEMP_TRIES {
-        let mut rand = [0u8; 8];
-        getrandom::fill(&mut rand).map_err(|e| CliError::Io {
-            path: dir.to_path_buf(),
-            source: io::Error::other(format!("random bytes unavailable: {e}")),
-        })?;
-        let candidate = dir.join(format!("{TEMP_PREFIX}{}", hex::encode(rand)));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => return Ok((candidate, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(source) => {
-                return Err(CliError::Io {
-                    path: candidate,
-                    source,
-                });
-            }
-        }
-    }
-    Err(CliError::Io {
-        path: dir.to_path_buf(),
-        source: io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "could not allocate unique temporary shelf file",
-        ),
-    })
 }
 
 #[cfg(test)]

@@ -12,7 +12,6 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use aws_lc_rs::digest::{digest, SHA384};
 use aws_lc_rs::hmac;
 use pqvcs_hosted_net::{
     HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole, ServiceHandler,
@@ -26,6 +25,7 @@ use pqvcs_hosted_store::recovery::{
     RecoveryJournalHead, SafetyFloors, SealedJournalEntry, SealedSnapshot, SignedSafetyFloors,
 };
 use pqvcs_server_foundation::rec_codec::{put_b, put_u64, Reader};
+use pqvcs_wire::sha384;
 use std::sync::Arc;
 
 use crate::daemon_config::{
@@ -61,12 +61,6 @@ pub const ACTION_PUT_FLOORS: u64 = 6;
 pub const ACTION_READ_FLOORS: u64 = 7;
 pub const ACTION_RESTORE_VERIFY: u64 = 8;
 
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let value = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(value.as_ref());
-    out
-}
 fn malformed(field: &'static str) -> TransportError {
     TransportError::MalformedFrame(field)
 }

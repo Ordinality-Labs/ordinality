@@ -282,8 +282,8 @@
       "path": "crates/pqvcs-wire/src/roster_transition.rs",
       "role": "implementation-reference",
       "required": true,
-      "bytes": 52924,
-      "sha384": "sha384:e4359719d8227f99313e5e5c7bcb49848190c6c1fc032bfeb36cd5d054b858d5dda2b90434b5d0b595fac57f693f54a1",
+      "bytes": 52742,
+      "sha384": "sha384:f7cfa2a3f130edd4340e0df63d620d7251a0523c0f468ff2cc25e3503a66208c52e86832e63cda3cb4c7230f3e244eb4",
       "notes": "Rust standalone roster-transition decoder containing the historical package ceiling"
     },
     {
