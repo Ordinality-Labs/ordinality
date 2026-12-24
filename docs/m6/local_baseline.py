@@ -281,10 +281,10 @@ def file_sha384(path: Path) -> str:
 
 
 def assert_no_hosted_configuration(repo: Path) -> dict[str, Any]:
-    ord_dir = repo / ".ord"
+    sor = repo / ".ord"
     files = []
     for relative in (Path("config"), Path("git") / "config"):
-        path = ord_dir / relative
+        path = sor / relative
         if path.is_file():
             text = path.read_text(encoding="utf-8", errors="replace").lower()
             for word in HOSTED_WORDS:
@@ -295,7 +295,7 @@ def assert_no_hosted_configuration(repo: Path) -> dict[str, Any]:
                         f"hosted-configuration marker {word!r} is present",
                     )
             files.append({"path": f".ord/{relative.as_posix()}", "digest": file_sha384(path)})
-    for path in sorted(ord_dir.iterdir() if ord_dir.is_dir() else []):
+    for path in sorted(sor.iterdir() if sor.is_dir() else []):
         lowered = path.name.lower()
         if any(word in lowered for word in HOSTED_WORDS):
             fail(
