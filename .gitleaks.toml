@@ -55,3 +55,13 @@ condition = "AND"
 commits = ["cabd50f190ce982eab37db0281f614bdc169bbd9"]
 paths = ['''^docs/prototypes/fixtures\.js$''']
 regexes = ['''^8f2a9c417e30$''']
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic DF-09 vector SHA-384 digests in commit 6bc4987"
+condition = "AND"
+commits = ["6bc4987b09bb3a62f8e873239b2af600fc5d4f44"]
+paths = ['''^docs/m4/df09-vectors/manifest\.json$''']
+regexes = [
+  '''^35cf9b4c420b3c72dd92f90c5ad1b4169f5b32ee87c31ad75c5ac5bb22dc1deb591224f5ce0cf7a5b11df92496965457$''',
+  '''^4301bceb374d2535ca45091ab77830c7e0a0a472aa49d2bf9c1ef410e57d7339e8fb8fd3b9c04f56a8fa36e575a3fa9e$''',
+]
