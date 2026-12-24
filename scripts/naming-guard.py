@@ -71,7 +71,7 @@ LEGACY_TOKEN_RE = re.compile(
 
 REPLACEMENT_HINTS: dict[str, str] = {
     "successor_ordinal": "ordinality / Ordinality",
-    "ordinalitylabs": "danielrwhitaker/ordinality / Ordinality",
+    "ordinalitylabs": "Ordinality-Labs/ordinality / Ordinality",
     "refs_legacy": "refs/ord/",
     "legacy_change": "ord-change",
     "dot_legacy": ".ord",
@@ -533,6 +533,33 @@ def run_staged(
     return len(files), errors, stale
 
 
+def collect_deleted_paths(
+    repo_root: Path,
+    rev_ranges: list[str],
+) -> list[str] | None:
+    if not rev_ranges:
+        return None
+    deleted: list[str] = []
+    seen: set[str] = set()
+    for rev_range in rev_ranges:
+        proc = git_run(
+            ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", rev_range, "--"],
+            cwd=repo_root,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        raw = proc.stdout.decode("utf-8", errors="surrogateescape")
+        for entry in raw.split("\x00"):
+            if not entry:
+                continue
+            rel_path = normalize_rel_path(entry)
+            if rel_path not in seen:
+                seen.add(rel_path)
+                deleted.append(rel_path)
+    return deleted
+
+
 def run_rev_ranges(
     repo_root: Path,
     rev_ranges: list[str],
@@ -540,6 +567,9 @@ def run_rev_ranges(
 ) -> tuple[int, list[str], list[str]] | None:
     targets = collect_diff_targets(repo_root, rev_ranges)
     if targets is None:
+        return None
+    deleted_paths = collect_deleted_paths(repo_root, rev_ranges)
+    if deleted_paths is None:
         return None
 
     errors: list[str] = []
@@ -566,6 +596,19 @@ def run_rev_ranges(
         file_errors, file_stale = evaluate_file_scan(rel_path, scan, baseline)
         errors.extend(file_errors)
         stale.extend(file_stale)
+
+    for rel_path in sorted(deleted_paths):
+        count = baseline.files.get(rel_path)
+        if count is not None:
+            stale.append(
+                f"{rel_path}: baseline allows {count}, but file is no longer tracked"
+            )
+        exemption = baseline.brand_exemptions.get(rel_path)
+        if exemption is not None:
+            stale.append(
+                f"{rel_path}: brand exemption allows {exemption.count}, "
+                "but file is no longer tracked"
+            )
 
     return len(targets), errors, stale
 
@@ -782,8 +825,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if stale:
-        stream = sys.stderr if args.strict_baseline else sys.stdout
-        prefix = "ERROR" if args.strict_baseline else "NOTICE"
+        strict_stale = args.strict_baseline or bool(args.rev_range)
+        stream = sys.stderr if strict_stale else sys.stdout
+        prefix = "ERROR" if strict_stale else "NOTICE"
         for note in stale[:MAX_REPORTED_STALE]:
             print(f"{prefix}: stale baseline entry: {note}", file=stream)
         if len(stale) > MAX_REPORTED_STALE:
@@ -795,7 +839,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{prefix}: run `python3 scripts/naming-guard.py --update-baseline` to ratchet the baseline down.",
             file=stream,
         )
-        if args.strict_baseline:
+        if strict_stale:
             return 1
 
     print(f"Naming guard passed ({checked_count} {scope_label} files checked).")

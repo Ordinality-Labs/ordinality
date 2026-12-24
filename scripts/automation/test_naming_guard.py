@@ -56,7 +56,7 @@ class NamingGuardUnitTest(unittest.TestCase):
     def test_path_checks_detect_brand_wire_and_legacy_segments(self) -> None:
         bad_cases = (
             (f"docs/{LEGACY_BRAND_A}-spec.md", "ordinality / Ordinality"),
-            (f"docs/{LEGACY_BRAND_B}/readme.md", "danielrwhitaker/ordinality"),
+            (f"docs/{LEGACY_BRAND_B}/readme.md", "Ordinality-Labs/ordinality"),
             (f"{LEGACY_REFS}heads/main", "refs/ord/"),
             (f"fixtures/{LEGACY_DOT}/config.toml", ".ord"),
             (f"docs/{LEGACY_CHANGE}.md", "ord-change"),
@@ -364,6 +364,28 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         self.assertEqual(del_res.returncode, 0, del_res.stdout + del_res.stderr)
         self.assertIn("Naming guard passed (0 changed files checked).", del_res.stdout)
 
+        # Reducing a baselined file's legacy count below baseline fails under --rev-range
+        # so pre-push catches newly stale entries without a full-tree scan.
+        self.commit_file(
+            "docs/baselined.md",
+            f"line 1: {LEGACY_DOT}\nline 2: clean ord\n",
+            "reduce baselined",
+        )
+        reduced_sha = git(self.repo, "rev-parse", "HEAD")
+        reduced_res = self.run_guard("--rev-range", f"{del_sha}..{reduced_sha}")
+        self.assertNotEqual(reduced_res.returncode, 0)
+        self.assertIn("stale baseline entry: docs/baselined.md: baseline allows 2, found 1", reduced_res.stderr)
+        self.assertIn("--update-baseline", reduced_res.stderr)
+
+        # Deleting a baselined file without updating the baseline also fails under --rev-range.
+        git(self.repo, "rm", "docs/baselined.md")
+        git(self.repo, "commit", "-m", "delete baselined")
+        del_baselined_sha = git(self.repo, "rev-parse", "HEAD")
+        del_baselined_res = self.run_guard("--rev-range", f"{reduced_sha}..{del_baselined_sha}")
+        self.assertNotEqual(del_baselined_res.returncode, 0)
+        self.assertIn("stale baseline entry: docs/baselined.md: baseline allows 2, but file is no longer tracked", del_baselined_res.stderr)
+        self.assertIn("--update-baseline", del_baselined_res.stderr)
+
         # Multi-range push scans blobs from non-HEAD branch tips as well.
         git(self.repo, "checkout", "-b", "side-branch", clean_sha)
         self.commit_file("docs/side.md", f"side brand: {LEGACY_BRAND_A}\n", "side brand")
@@ -564,16 +586,16 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         full_env = {**env, "ORD_FULL_PREPUSH": "1"}
         self.assertEqual(
             run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n", full_env),
-            ["[]"],
+            ['["--strict-baseline"]'],
         )
         self.assertEqual(
             run_and_pop_args(f"refs/heads/new-br {doc_sha} refs/heads/new-br {self.ZERO_OID}\n"),
-            ["[]"],
+            ['["--strict-baseline"]'],
         )
         git(self.repo, "checkout", "--detach", doc_sha)
         self.assertEqual(
             run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n"),
-            ["[]"],
+            ['["--strict-baseline"]'],
         )
         git(self.repo, "checkout", "main")
         base_edit = commit(
@@ -583,12 +605,12 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         )
         self.assertEqual(
             run_and_pop_args(f"refs/heads/main {base_edit} refs/heads/main {doc_sha}\n"),
-            ["[]"],
+            ['["--strict-baseline"]'],
         )
         script_edit = commit("scripts/naming-guard.py", stub + "# touch\n", "script")
         self.assertEqual(
             run_and_pop_args(f"refs/heads/main {script_edit} refs/heads/main {base_edit}\n"),
-            ["[]"],
+            ['["--strict-baseline"]'],
         )
 
         # End-to-end with real naming-guard.py: untouched legacy file is skipped on docs-only push,
@@ -631,6 +653,96 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         )
         self.assertNotEqual(det_fail.returncode, 0)
         self.assertIn("docs/preexisting.md:1:", det_fail.stderr)
+
+    def test_pre_push_enforces_strict_naming_guard_baseline(self) -> None:
+        bin_dir = self.tmp_root / "strict_bin"
+        bin_dir.mkdir()
+        self._write_executable(bin_dir / "cargo", "#!/bin/sh\nexit 0\n")
+        self._write_executable(bin_dir / "cargo-deny", "#!/bin/sh\nexit 0\n")
+        self._write_executable(bin_dir / "rustfmt", "#!/bin/sh\nexit 0\n")
+        self._write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        check_log = self.tmp_root / "strict-baseline-check.log"
+        env = os.environ.copy()
+        env.pop("OS", None)
+        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+        env["HOOK_TEST_CHECK_LOG"] = str(check_log).replace("\\", "/")
+
+        # Install real naming-guard.py and commit a baselined legacy file.
+        shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")
+        write_text(
+            self.repo / "docs" / "legacy-baselined.md",
+            f"first: {LEGACY_WORD}\nsecond: {LEGACY_DOT}\n",
+        )
+        git(self.repo, "add", "scripts/naming-guard.py", "docs/legacy-baselined.md")
+        git(self.repo, "commit", "-m", "add real guard and legacy doc")
+        subprocess.run(
+            [sys.executable, "scripts/naming-guard.py", "--update-baseline"],
+            cwd=self.repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        git(self.repo, "add", "scripts/naming-guard-baseline.json")
+        git(self.repo, "commit", "-m", "add matching naming guard baseline")
+        baselined_sha = git(self.repo, "rev-parse", "HEAD")
+
+        # Removing one legacy token without ratcheting passes --staged (used by pre-commit)
+        # so incremental local cleanup commits still work, but fails pre-push.
+        write_text(
+            self.repo / "docs" / "legacy-baselined.md",
+            f"first: {LEGACY_WORD}\nsecond: .ord\n",
+        )
+        git(self.repo, "add", "docs/legacy-baselined.md")
+        staged_res = subprocess.run(
+            [sys.executable, "scripts/naming-guard.py", "--staged"],
+            cwd=self.repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            staged_res.returncode,
+            0,
+            staged_res.stdout + staged_res.stderr,
+        )
+        self.assertIn("stale baseline entry: docs/legacy-baselined.md", staged_res.stdout)
+
+        git(self.repo, "commit", "-m", "remove one legacy token without ratcheting")
+        stale_sha = git(self.repo, "rev-parse", "HEAD")
+
+        stale_push = self._run_pre_push(
+            env, f"refs/heads/main {stale_sha} refs/heads/main {baselined_sha}\n"
+        )
+        self.assertNotEqual(stale_push.returncode, 0)
+        self.assertIn("FAILED [pre-push]: naming hygiene guard", stale_push.stderr)
+        self.assertIn(
+            "stale baseline entry: docs/legacy-baselined.md: baseline allows 2, found 1",
+            stale_push.stderr,
+        )
+        self.assertIn("--update-baseline", stale_push.stderr)
+        self.assertFalse(check_log.exists())
+
+        # Ratcheting the baseline down makes pre-push pass (full strict scan).
+        subprocess.run(
+            [sys.executable, "scripts/naming-guard.py", "--update-baseline"],
+            cwd=self.repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        git(self.repo, "add", "scripts/naming-guard-baseline.json")
+        git(self.repo, "commit", "-m", "ratchet naming guard baseline")
+        ratcheted_sha = git(self.repo, "rev-parse", "HEAD")
+
+        clean_push = self._run_pre_push(
+            env, f"refs/heads/main {ratcheted_sha} refs/heads/main {baselined_sha}\n"
+        )
+        self.assertEqual(clean_push.returncode, 0, clean_push.stdout + clean_push.stderr)
+        self.assertIn("Naming guard passed", clean_push.stdout)
+        self.assertFalse(check_log.exists())
 
 
 if __name__ == "__main__":
