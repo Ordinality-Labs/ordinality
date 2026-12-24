@@ -896,15 +896,12 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let ord = colocated_with_save_repo("runtime-symlink-parent");
-
         let link_work = ord.dir().join("work-link");
         symlink(ord.work(), &link_work).unwrap();
-
         fs::write(link_work.join("a.txt"), b"two\n").unwrap();
         let mut status_cmd = ord_command(&ord, &["status"]);
         status_cmd.current_dir(&link_work);
         ok(status_cmd);
-
         let mut save_cmd = ord_command(&ord, &["save", "-m", "via symlink parent"]);
         save_cmd.current_dir(&link_work);
         ok(save_cmd);
@@ -922,12 +919,10 @@ mod tests {
 
         let ord = OrdHarness::new("colocate-git-core-editor");
         ok(ord_command(&ord, &["init"]));
-
         // Remove any config-cache written by `ord init` to verify read-only editor lookup.
         let cache_path = ord.work().join(".ord/git/config-cache");
         let _ = fs::remove_file(&cache_path);
         assert!(!cache_path.exists());
-
         let helper_dir = pqvcs_cli_test_support::common::TestDir::new("colocate-git-editor-helper");
         let abort_editor = helper_dir.path().join("git-abort-editor.sh");
         fs::write(&abort_editor, "#!/bin/sh\nexit 1\n").unwrap();
@@ -955,6 +950,7 @@ mod tests {
             include: Vec::new(),
             allow_empty: false,
             no_verify: false,
+            amend: false,
             verbose: false,
             json: false,
             paths: Vec::new(),

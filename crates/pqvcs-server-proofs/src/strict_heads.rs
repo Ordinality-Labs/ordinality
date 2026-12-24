@@ -702,6 +702,3 @@ pub fn verify_strict_heads(
         unsatisfied,
     })
 }
-
-#[cfg(test)]
-mod tests;

@@ -132,6 +132,48 @@ class AwsLcPrefixTest(unittest.TestCase):
         self.assertNotEqual(base["key"], diff_ver["key"])
         self.assertIn("-0.48.0-", diff_ver["key"])
 
+    def test_cache_key_changes_with_no_jitter_entropy_config_and_env(self) -> None:
+        import os
+        from unittest import mock
+
+        clean_env = {k: v for k, v in os.environ.items() if k != "AWS_LC_SYS_NO_JITTER_ENTROPY"}
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            base = self.mod.compute_cache_key(
+                cargo_lock=self.cargo_lock,
+                cargo_toml=self.cargo_toml,
+                runner_os="Linux",
+                runner_arch="X64",
+                compiler_version="cc (Ubuntu 13.3.0) 13.3.0",
+            )
+            self.assertEqual(base["no_jitter_entropy"], "0")
+
+            cargo_config = self.root / ".cargo" / "config.toml"
+            cargo_config.parent.mkdir(parents=True, exist_ok=True)
+            cargo_config.write_text(
+                '[env]\nAWS_LC_SYS_NO_JITTER_ENTROPY = "1"\n',
+                encoding="utf-8",
+            )
+            no_jitter = self.mod.compute_cache_key(
+                cargo_lock=self.cargo_lock,
+                cargo_toml=self.cargo_toml,
+                runner_os="Linux",
+                runner_arch="X64",
+                compiler_version="cc (Ubuntu 13.3.0) 13.3.0",
+            )
+            self.assertEqual(no_jitter["no_jitter_entropy"], "1")
+            self.assertNotEqual(base["key"], no_jitter["key"])
+
+        with mock.patch.dict(os.environ, {"AWS_LC_SYS_NO_JITTER_ENTROPY": "0"}):
+            env_override = self.mod.compute_cache_key(
+                cargo_lock=self.cargo_lock,
+                cargo_toml=self.cargo_toml,
+                runner_os="Linux",
+                runner_arch="X64",
+                compiler_version="cc (Ubuntu 13.3.0) 13.3.0",
+            )
+        self.assertEqual(env_override["no_jitter_entropy"], "0")
+        self.assertEqual(env_override["key"], base["key"])
+
     def test_extract_and_verify_linux_and_windows_layouts(self) -> None:
         for layout in ("nested", "legacy"):
             for target_os, runner_os, expected_archive in (

@@ -1759,6 +1759,10 @@ fn proof_warrant_torn_tail_child(work: &Path) {
         let mut names: Vec<String> = fs::read_dir(&repo_dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            // `ord agent` holds its startup write lock across `spawn_child` and
+            // removes `.ord/lock.info` when dropping `Repo` concurrently with
+            // the child starting up.
+            .filter(|name| name != "lock.info")
             .collect();
         names.sort();
         names

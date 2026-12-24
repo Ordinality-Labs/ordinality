@@ -529,6 +529,7 @@ fn run_race(
         message: Some(prepared.subject.clone()),
         include: Vec::new(),
         allow_empty: false,
+        amend: false,
         no_verify: false,
         verbose: false,
         json: false,
