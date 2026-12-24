@@ -1273,75 +1273,14 @@ try {
 
         $staticMetadataPath = Join-Path $staticTmpDir "cargo-metadata.json"
         $staticFmtReceiptPath = Join-Path $staticTmpDir "fmt-parity.json"
-        Step "cargo metadata (shared static graph)" {
-            $metadata = $null
-            $offlineOk = $false
-            try {
-                $metadata = & {
-                    $PSNativeCommandUseErrorActionPreference = $false
-                    cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features --offline 2>$null
-                }
-                $offlineOk = ($LASTEXITCODE -eq 0)
-            } catch {
-                $offlineOk = $false
-            }
-            if (-not $offlineOk) {
-                $metadata = cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features
-                if ($LASTEXITCODE -ne 0) {
-                    return
-                }
-            }
-            [IO.File]::WriteAllText($staticMetadataPath, ($metadata -join "`n"), [Text.UTF8Encoding]::new($false))
-        }
 
-        # Worker A: unified formatting + 1-to-1 discovery parity and cargo-deny policy checks
-        # (do not lock target/ or package cache).
-        $workerA = Start-Job -ScriptBlock {
-            param([string]$root, [string]$tmpDir, [string]$metadataPath, [string]$fmtReceiptPath, [string]$pyCmd)
-            $ErrorActionPreference = "Continue"
-            $PSNativeCommandUseErrorActionPreference = $false
-            Set-Location -LiteralPath $root
-
-            function Invoke-BgStep([string]$prefix, [scriptblock]$cmd) {
-                $logPath = "$prefix.log"
-                $rcPath = "$prefix.rc"
-                $rc = 0
-                try {
-                    $global:LASTEXITCODE = 0
-                    & $cmd *> $logPath
-                    if ($null -ne $LASTEXITCODE) {
-                        $rc = [int]$LASTEXITCODE
-                    }
-                } catch {
-                    $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
-                    $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
-                }
-                [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
-            }
-
-            Invoke-BgStep (Join-Path $tmpDir "fmt") { & $pyCmd scripts/check_fmt.py --metadata-path $metadataPath --verify-parity --parity-receipt $fmtReceiptPath }
-
-            Invoke-BgStep (Join-Path $tmpDir "deny") {
-                $denyArgs = @("--metadata-path", $metadataPath, "--locked", "--all-features", "check")
-                for ($attempt = 1; $attempt -le 3; $attempt++) {
-                    cargo deny @denyArgs
-                    $denyExit = $LASTEXITCODE
-                    if ($denyExit -eq 0) { return }
-                    if ($attempt -lt 3) {
-                        $delay = 5 * $attempt
-                        Write-Output "cargo deny check failed (attempt $attempt/3, exit $denyExit); retrying in $delay seconds..."
-                        Start-Sleep -Seconds $delay
-                    }
-                }
-            }
-        } -ArgumentList @($workspaceRoot, $staticTmpDir, $staticMetadataPath, $staticFmtReceiptPath, $pythonCommand)
-
-        # Worker B: prebuilt firewall binary and Python conformance/corpus suites.
-        # Run independent checks concurrently with a bounded RunspacePool (longest first)
-        # while flushing results in exact deterministic order below.
+        # Worker B: metadata-independent Python conformance/corpus suites.
+        # Launch before synchronous `cargo metadata` so these suites overlap with
+        # workspace metadata resolution, running concurrently in a bounded
+        # RunspacePool (longest first) while flushing in deterministic order below.
         $workerBJobs = Get-BoundedBgJobLimit
         $workerB = Start-Job -ScriptBlock {
-            param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$metadataPath, [string]$fmtReceiptPath, [string]$pyCmd, [int]$maxJobs)
+            param([string]$root, [string]$tmpDir, [string]$metadataPath, [string]$fmtReceiptPath, [string]$pyCmd, [int]$maxJobs)
             $ErrorActionPreference = "Continue"
             $PSNativeCommandUseErrorActionPreference = $false
             $env:PYTHONDONTWRITEBYTECODE = "1"
@@ -1354,7 +1293,6 @@ try {
                 @{ Prefix = (Join-Path $tmpDir "m9_corpus"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m9", "-p", "test_*.py") },
                 @{ Prefix = (Join-Path $tmpDir "m5_m7"); Exe = $pyCmd; Args = @("-m", "unittest", "docs/m5/test_proof_fixtures.py", "docs/m5/test_verifier_contract.py", "docs/m5/test_demo_contract.py", "docs/m6/test_local_baseline.py", "docs/m7/test_m7_offline.py") },
                 @{ Prefix = (Join-Path $tmpDir "artifact_schemas"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") },
-                @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $fwBin; Args = @("--metadata-path", $metadataPath, ".") },
                 @{ Prefix = (Join-Path $tmpDir "m4"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m4", "-p", "test_standalone_format.py") },
                 @{ Prefix = (Join-Path $tmpDir "snapshot_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") },
                 @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pyCmd; Args = @("scripts/check-legacy-names.py") },
@@ -1363,8 +1301,7 @@ try {
                 @{ Prefix = (Join-Path $tmpDir "file_size_ratchet"); Exe = $pyCmd; Args = @("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100") },
                 @{ Prefix = (Join-Path $tmpDir "cli_docs"); Exe = $pyCmd; Args = @("scripts/check-cli-docs-coverage.py") },
                 @{ Prefix = (Join-Path $tmpDir "snapshot_drift"); Exe = $pyCmd; Args = @("scripts/automation/stitch_snapshot.py", "check") },
-                @{ Prefix = (Join-Path $tmpDir "doc_honesty"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") },
-                @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_check_fmt.py") }
+                @{ Prefix = (Join-Path $tmpDir "doc_honesty"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") }
             )
 
             $boundedJobs = [Math]::Max(1, [Math]::Min($maxJobs, $stepSpecs.Count))
@@ -1418,9 +1355,80 @@ try {
                 try { $pool.Close() } catch {}
                 try { $pool.Dispose() } catch {}
             }
-        } -ArgumentList @($workspaceRoot, $staticTmpDir, $firewallBin, $staticMetadataPath, $staticFmtReceiptPath, $pythonCommand, $workerBJobs)
+        } -ArgumentList @($workspaceRoot, $staticTmpDir, $staticMetadataPath, $staticFmtReceiptPath, $pythonCommand, $workerBJobs)
+        $staticJobs = @($workerB)
 
-        $staticJobs = @($workerA, $workerB)
+        Step "cargo metadata (shared static graph)" {
+            $metadata = $null
+            $offlineOk = $false
+            try {
+                $metadata = & {
+                    $PSNativeCommandUseErrorActionPreference = $false
+                    cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features --offline 2>$null
+                }
+                $offlineOk = ($LASTEXITCODE -eq 0)
+            } catch {
+                $offlineOk = $false
+            }
+            if (-not $offlineOk) {
+                $metadata = cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features
+                if ($LASTEXITCODE -ne 0) {
+                    return
+                }
+            }
+            [IO.File]::WriteAllText($staticMetadataPath, ($metadata -join "`n"), [Text.UTF8Encoding]::new($false))
+        }
+
+        # Worker A: metadata-dependent checks — unified formatting + 1-to-1 discovery
+        # parity, check_fmt unit tests (reusing metadata + parity receipt), prebuilt
+        # build firewall, and cargo-deny policy checks (do not lock target/ or package cache).
+        $workerA = Start-Job -ScriptBlock {
+            param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$metadataPath, [string]$fmtReceiptPath, [string]$pyCmd)
+            $ErrorActionPreference = "Continue"
+            $PSNativeCommandUseErrorActionPreference = $false
+            $env:PYTHONDONTWRITEBYTECODE = "1"
+            $env:ORD_CARGO_METADATA_PATH = $metadataPath
+            $env:ORD_FMT_PARITY_RECEIPT = $fmtReceiptPath
+            $env:ORD_FMT_PARITY_RC_PATH = (Join-Path $tmpDir "fmt.rc")
+            Set-Location -LiteralPath $root
+
+            function Invoke-BgStep([string]$prefix, [scriptblock]$cmd) {
+                $logPath = "$prefix.log"
+                $rcPath = "$prefix.rc"
+                $rc = 0
+                try {
+                    $global:LASTEXITCODE = 0
+                    & $cmd *> $logPath
+                    if ($null -ne $LASTEXITCODE) {
+                        $rc = [int]$LASTEXITCODE
+                    }
+                } catch {
+                    $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
+                    $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
+                }
+                [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
+            }
+
+            Invoke-BgStep (Join-Path $tmpDir "fmt") { & $pyCmd scripts/check_fmt.py --metadata-path $metadataPath --verify-parity --parity-receipt $fmtReceiptPath }
+            Invoke-BgStep (Join-Path $tmpDir "check_fmt_tests") { & $pyCmd -m unittest scripts/test_check_fmt.py }
+            Invoke-BgStep (Join-Path $tmpDir "firewall") { & $fwBin --metadata-path $metadataPath "." }
+
+            Invoke-BgStep (Join-Path $tmpDir "deny") {
+                $denyArgs = @("--metadata-path", $metadataPath, "--locked", "--all-features", "check")
+                for ($attempt = 1; $attempt -le 3; $attempt++) {
+                    cargo deny @denyArgs
+                    $denyExit = $LASTEXITCODE
+                    if ($denyExit -eq 0) { return }
+                    if ($attempt -lt 3) {
+                        $delay = 5 * $attempt
+                        Write-Output "cargo deny check failed (attempt $attempt/3, exit $denyExit); retrying in $delay seconds..."
+                        Start-Sleep -Seconds $delay
+                    }
+                }
+            }
+        } -ArgumentList @($workspaceRoot, $staticTmpDir, $firewallBin, $staticMetadataPath, $staticFmtReceiptPath, $pythonCommand)
+
+        $staticJobs = @($workerB, $workerA)
 
         $fgExit = 0
         Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit

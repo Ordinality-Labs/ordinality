@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+LEGACY_NAMES_SCRIPT = ROOT / "scripts" / "check-legacy-names.py"
 NO_PATH_SCRIPT = ROOT / "scripts" / "check-no-path-attrs.py"
 WILDCARD_SCRIPT = ROOT / "scripts" / "check-wildcard-reexports.py"
 
@@ -17,6 +18,7 @@ def _load_module(name: str, script_path: Path):
     return module
 
 
+LEGACY_NAMES = _load_module("check_legacy_names", LEGACY_NAMES_SCRIPT)
 NO_PATH = _load_module("check_no_path_attrs", NO_PATH_SCRIPT)
 WILDCARD = _load_module("check_wildcard_reexports", WILDCARD_SCRIPT)
 
@@ -72,6 +74,87 @@ class CheckNoPathAttrsPrefilterTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             rs = _write_rs(Path(temp), "clean.rs", source)
             self.assertEqual(NO_PATH.check_file(rs), [])
+
+    def test_prefilter_parity_with_unfiltered_scan(self) -> None:
+        samples = [
+            ("clean_code", '#[derive(Debug)]\npub fn load(path: &str) -> bool { path == "ok" }\n'),
+            ("standard", '#[path = "other.rs"]\nmod other;\n'),
+            ("inner", '#![path = "inner.rs"]\n'),
+            ("line_comment_interleaved", '# // c1\n[ // c2\n path // c3\n = "x.rs"]\nmod x;\n'),
+            ("nested_block_comment", '#[/* outer /* inner */ outer */ path = "x.rs"]\nmod x;\n'),
+            ("comment_before_equals", '#[path /*c*/ = "x.rs"]\nmod x;\n'),
+            (
+                "comments_and_raw_strings_only",
+                '// #[path = "a.rs"]\n/* #[path = "b.rs"] */\nconst S: &str = r#"#[path = "c.rs"]"#;\n',
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            for name, source in samples:
+                with self.subTest(case=name):
+                    rs = _write_rs(Path(temp), f"parity_{name}.rs", source)
+                    with_prefilter = NO_PATH.check_file(rs)
+                    with mock.patch.object(NO_PATH, "has_path_attr_candidate", return_value=True):
+                        without_prefilter = NO_PATH.check_file(rs)
+                    self.assertEqual(with_prefilter, without_prefilter)
+
+
+class CheckLegacyNamesPrefilterTest(unittest.TestCase):
+    def test_skips_text_prefilter_when_bytes_prefilter_rejects(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            target = _write_rs(Path(temp), "docs/clean.md", "Ordinality uses .ord and refs/ord/.\n")
+            with mock.patch.object(
+                LEGACY_NAMES,
+                "has_legacy_name_candidate_text",
+                side_effect=AssertionError("text pre-filter should not run when bytes pre-filter rejects"),
+            ):
+                self.assertEqual(LEGACY_NAMES.check_file(target), [])
+
+    def test_skips_per_line_scan_when_combined_regex_rejects(self) -> None:
+        token = "s" + "or"
+        content = f"alpha .{token}ted and refs/{token}ting and {token}t_change\n"
+        with tempfile.TemporaryDirectory() as temp:
+            target = _write_rs(Path(temp), "docs/lookalike.txt", content)
+            self.assertTrue(LEGACY_NAMES.has_legacy_name_candidate_bytes(content.encode("utf-8")))
+            self.assertFalse(LEGACY_NAMES.has_legacy_name_candidate_text(content))
+            with mock.patch.object(LEGACY_NAMES, "PATTERNS", ()):
+                self.assertEqual(LEGACY_NAMES.check_file(target), [])
+
+    def test_prefilter_parity_with_unfiltered_scan(self) -> None:
+        low = "s" + "or"
+        up = "S" + "OR"
+        mixed = "S" + "oR"
+        long_s = "\u017f" + "or"
+        samples: list[tuple[str, bytes]] = [
+            ("clean_ascii", b"Ordinality .ord refs/ord/ ord-change ORD~\n"),
+            ("lookalikes", f".{low}t refs/{low}t {low}t-change {up}T~\n".encode("utf-8")),
+            ("repo_dir_dot", f"line1\npath/.{low}/config\n".encode("utf-8")),
+            ("repo_dir_init", f"tmp .{low}-init-123\n".encode("utf-8")),
+            ("repo_dir_tmp", f"tmp .{low}-tmp-abc\n".encode("utf-8")),
+            ("git_ref_slash", f"refs/{low}/heads/main\n".encode("utf-8")),
+            ("git_ref_mixed_case", f"REFS/{mixed}\n".encode("utf-8")),
+            ("commit_header_hyphen", f"header: {low}-change\n".encode("utf-8")),
+            ("commit_header_underscore", f"header: {up}_CHANGE\n".encode("utf-8")),
+            ("short_alias", f"alias {up}~1 and {low}~2\n".encode("utf-8")),
+            ("unicode_long_s_casefold", f"refs/{long_s}/main\n.{long_s}\n".encode("utf-8")),
+            ("binary_nul", f"\x00.{low}\n".encode("utf-8")),
+            ("invalid_utf8", b"\xff\xfe." + low.encode("ascii") + b"\n"),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            for name, raw in samples:
+                with self.subTest(case=name):
+                    target = Path(temp) / f"{name}.dat"
+                    target.write_bytes(raw)
+                    with_prefilter = LEGACY_NAMES.check_file(target)
+                    with (
+                        mock.patch.object(
+                            LEGACY_NAMES, "has_legacy_name_candidate_bytes", return_value=True
+                        ),
+                        mock.patch.object(
+                            LEGACY_NAMES, "has_legacy_name_candidate_text", return_value=True
+                        ),
+                    ):
+                        without_prefilter = LEGACY_NAMES.check_file(target)
+                    self.assertEqual(with_prefilter, without_prefilter)
 
 
 class CheckWildcardReexportsPrefilterTest(unittest.TestCase):

@@ -166,6 +166,23 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         self.assertEqual(len(flushed_steps), len(set(flushed_steps)))
         self.assertEqual(set(launched), set(flushed_steps))
 
+        # Worker B must start and be tracked in $staticJobs before synchronous
+        # cargo metadata so metadata-independent suites overlap with metadata
+        # resolution and are still cleaned up in `finally` if metadata fails.
+        worker_b_pos = ci_static_block.index("$workerB = Start-Job")
+        worker_b_tracked_pos = ci_static_block.index("$staticJobs = @($workerB)")
+        metadata_pos = ci_static_block.index('Step "cargo metadata (shared static graph)"')
+        worker_a_pos = ci_static_block.index("$workerA = Start-Job")
+        self.assertLess(worker_b_pos, worker_b_tracked_pos)
+        self.assertLess(worker_b_tracked_pos, metadata_pos)
+        self.assertLess(metadata_pos, worker_a_pos)
+
+        # Metadata-dependent steps run in Worker A after cargo metadata finishes.
+        self.assertIn("firewall", worker_a_steps)
+        self.assertIn("check_fmt_tests", worker_a_steps)
+        self.assertNotIn("firewall", worker_b_steps)
+        self.assertNotIn("check_fmt_tests", worker_b_steps)
+
 
 class CheckShCiStaticBehaviorTest(unittest.TestCase):
     def setUp(self) -> None:

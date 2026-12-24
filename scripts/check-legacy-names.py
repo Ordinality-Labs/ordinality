@@ -21,6 +21,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # and needs no self-exclusion when scanning all tracked files.
 _LEGACY_LOWER = "s" + "or"
 _LEGACY_UPPER = "S" + "OR"
+_LEGACY_LOWER_BYTES = _LEGACY_LOWER.encode("ascii")
+# U+017F (LATIN SMALL LETTER LONG S) is the only non-ASCII Unicode character
+# that matches 's', 'o', or 'r' under Python's re.IGNORECASE.
+_LONG_S_UTF8 = "\u017f".encode("utf-8")
 
 PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
@@ -53,6 +57,30 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
+# Anchored on literal _LEGACY_LOWER without re.IGNORECASE so Python's C regex
+# engine uses fast prefix search to jump directly to candidate occurrences.
+COMBINED_LOWER_PATTERN: re.Pattern[str] = re.compile(
+    rf"{_LEGACY_LOWER}(?:"
+    r"[-_]change|"
+    r"~|"
+    rf"(?:(?<=\.{_LEGACY_LOWER})(?:-init-|-tmp-|(?![a-z0-9_])))|"
+    rf"(?:(?<=refs/{_LEGACY_LOWER})(?:/|(?![a-z0-9_])))"
+    r")"
+)
+
+
+def has_legacy_name_candidate_bytes(raw: bytes) -> bool:
+    """Return True if raw file bytes could match any legacy naming pattern."""
+    return _LEGACY_LOWER_BYTES in raw.lower() or _LONG_S_UTF8 in raw
+
+
+def has_legacy_name_candidate_text(text: str) -> bool:
+    """Return True if decoded file text could match any legacy naming pattern."""
+    lowered = text.lower()
+    if "\u017f" in lowered:
+        lowered = lowered.replace("\u017f", "s")
+    return COMBINED_LOWER_PATTERN.search(lowered) is not None
+
 
 def tracked_files() -> list[Path]:
     raw = subprocess.check_output(
@@ -75,9 +103,13 @@ def check_file(path: Path) -> list[str]:
         return [f"{path}: unable to read file: {exc}"]
     if b"\x00" in raw:
         return []
+    if not has_legacy_name_candidate_bytes(raw):
+        return []
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
+        return []
+    if not has_legacy_name_candidate_text(text):
         return []
 
     try:
