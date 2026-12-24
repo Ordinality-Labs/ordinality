@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pqvcs_server_admission::real_os_fault_runner::RealOsWriteStage;
 use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::storage::{
-    FenceToken, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
+    CreateExclusiveOutcome, FenceToken, PublishMode, PublishReceipt, StorageFs,
+    StorageObjectMetadata, StoragePath,
 };
 use pqvcs_server_proofs::floor_custody::FloorStorageFs;
 
@@ -398,6 +399,38 @@ impl StorageFs for RealFs {
         Ok(())
     }
 
+    fn create_exclusive_batch(
+        &mut self,
+        items: &[(&StoragePath, &[u8])],
+    ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut hosts = Vec::with_capacity(items.len());
+        for (path, _) in items {
+            if path.is_root() {
+                return Err(StorageFailure::InvalidPath);
+            }
+            hosts.push(host_path(&self.root, path)?);
+        }
+        self.maybe_exit(0, RealOsWriteStage::BeforeLock);
+        let guard = self.acquire_lock()?;
+        self.maybe_exit(0, RealOsWriteStage::LockAcquired);
+        let mut outcomes = Vec::with_capacity(items.len());
+        for ((path, bytes), host) in items.iter().zip(hosts.iter()) {
+            if host.exists() {
+                outcomes.push(CreateExclusiveOutcome::AlreadyExists);
+                continue;
+            }
+            self.write_object(path, bytes, 0, FenceToken::new(0))?;
+            self.last_target_version = 0;
+            outcomes.push(CreateExclusiveOutcome::Created);
+        }
+        drop(guard);
+        self.maybe_exit(0, RealOsWriteStage::OperationReturned);
+        Ok(outcomes)
+    }
+
     fn publish(
         &mut self,
         path: &StoragePath,
@@ -636,5 +669,191 @@ mod tests {
             storage.read_at(&path, 0, &mut buf),
             Err(StorageFailure::Corrupted)
         );
+    }
+
+    #[test]
+    fn realfs_create_exclusive_batch_preserves_durability_and_scan_invariants() {
+        let root = TempRoot::new("batch");
+        let mut storage = RealFs::new(root.path.clone());
+        let p0 = StoragePath::parse(b"objects/a").expect("valid path");
+        let p1 = StoragePath::parse(b"objects/b").expect("valid path");
+        let p2 = StoragePath::parse(b"objects/c").expect("valid path");
+
+        // Empty batch leaves root untouched.
+        assert_eq!(storage.create_exclusive_batch(&[]), Ok(Vec::new()));
+        assert_eq!(
+            RealFs::scan_readonly(&root.path).expect("scan empty"),
+            RealFsArtifactScan::default()
+        );
+
+        // Root path rejected before creating any object.
+        let root_path = StoragePath::root();
+        assert_eq!(
+            storage.create_exclusive_batch(&[(&p0, b"alpha"), (&root_path, b"bad")]),
+            Err(StorageFailure::InvalidPath)
+        );
+        assert_eq!(
+            RealFs::scan_readonly(&root.path).expect("scan after invalid"),
+            RealFsArtifactScan::default()
+        );
+
+        // Batch creates multiple objects atomically under one lock pass.
+        let outcomes = storage
+            .create_exclusive_batch(&[(&p0, b"alpha"), (&p1, b"beta")])
+            .expect("initial batch");
+        assert_eq!(
+            outcomes,
+            vec![
+                CreateExclusiveOutcome::Created,
+                CreateExclusiveOutcome::Created
+            ]
+        );
+        let expected_bytes = (HEADER_LEN + 5 + HEADER_LEN + 4) as u64;
+        assert_eq!(storage.bytes_written(), expected_bytes);
+        assert_eq!(
+            RealFs::scan_readonly(&root.path).expect("scan after initial batch"),
+            RealFsArtifactScan {
+                temporary_files: 0,
+                lock_directories: 0,
+                logical_objects: 2,
+                corrupt_objects: 0,
+                unexpected_entries: 0,
+            }
+        );
+
+        // Mixed batch with existing object, new object, and duplicate path in same batch.
+        let mixed = storage
+            .create_exclusive_batch(&[
+                (&p0, b"different-alpha"),
+                (&p2, b"gamma"),
+                (&p2, b"gamma-dup"),
+            ])
+            .expect("mixed batch");
+        assert_eq!(
+            mixed,
+            vec![
+                CreateExclusiveOutcome::AlreadyExists,
+                CreateExclusiveOutcome::Created,
+                CreateExclusiveOutcome::AlreadyExists,
+            ]
+        );
+        assert_eq!(
+            RealFs::scan_readonly(&root.path).expect("scan after mixed batch"),
+            RealFsArtifactScan {
+                temporary_files: 0,
+                lock_directories: 0,
+                logical_objects: 3,
+                corrupt_objects: 0,
+                unexpected_entries: 0,
+            }
+        );
+
+        // Existing object bytes were not overwritten.
+        let mut buf = [0u8; 16];
+        let n0 = storage.read_at(&p0, 0, &mut buf).expect("read p0");
+        assert_eq!(&buf[..n0], b"alpha");
+        let n2 = storage.read_at(&p2, 0, &mut buf).expect("read p2");
+        assert_eq!(&buf[..n2], b"gamma");
+    }
+
+    #[test]
+    fn realfs_durable_acceptance_large_reread_uses_at_most_two_read_at_calls() {
+        use pqvcs_server_proofs::durable_acceptance::{
+            capture_durable_acceptance, DurableAcceptanceBudget, DurableAcceptanceInput,
+            DurableAcceptancePaths,
+        };
+        use std::collections::BTreeMap;
+
+        struct CountingRealFs {
+            inner: RealFs,
+            read_calls: BTreeMap<StoragePath, usize>,
+        }
+
+        impl StorageFs for CountingRealFs {
+            fn max_read_bytes(&self) -> usize {
+                self.inner.max_read_bytes()
+            }
+            fn max_object_bytes(&self) -> usize {
+                self.inner.max_object_bytes()
+            }
+            fn read_at(
+                &mut self,
+                path: &StoragePath,
+                offset: u64,
+                buf: &mut [u8],
+            ) -> Result<usize, StorageFailure> {
+                *self.read_calls.entry(path.clone()).or_default() += 1;
+                self.inner.read_at(path, offset, buf)
+            }
+            fn stat(
+                &mut self,
+                path: &StoragePath,
+            ) -> Result<StorageObjectMetadata, StorageFailure> {
+                self.inner.stat(path)
+            }
+            fn create_exclusive(
+                &mut self,
+                path: &StoragePath,
+                bytes: &[u8],
+            ) -> Result<(), StorageFailure> {
+                self.inner.create_exclusive(path, bytes)
+            }
+            fn create_exclusive_batch(
+                &mut self,
+                items: &[(&StoragePath, &[u8])],
+            ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
+                self.inner.create_exclusive_batch(items)
+            }
+            fn publish(
+                &mut self,
+                path: &StoragePath,
+                bytes: &[u8],
+                mode: PublishMode,
+            ) -> Result<PublishReceipt, StorageFailure> {
+                self.inner.publish(path, bytes, mode)
+            }
+            fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
+                self.inner.sync_dir(path)
+            }
+        }
+
+        let root = TempRoot::new("wide-reread");
+        let mut storage = CountingRealFs {
+            inner: RealFs::new(root.path.clone()),
+            read_calls: BTreeMap::new(),
+        };
+        let paths = DurableAcceptancePaths::new(
+            StoragePath::parse(b"objects").unwrap(),
+            StoragePath::parse(b"staged").unwrap(),
+            StoragePath::parse(b"acceptance/head").unwrap(),
+        )
+        .unwrap();
+        let payload_4m = vec![0xABu8; 4 * 1024 * 1024];
+        let input = DurableAcceptanceInput {
+            writer: vec![3u8; 48],
+            operation_position: 1,
+            operation_bytes: b"realfs-wide-op".to_vec(),
+            object_bytes: vec![payload_4m],
+        };
+        let captured = capture_durable_acceptance(
+            &mut storage,
+            &paths,
+            &input,
+            &DurableAcceptanceBudget::default(),
+        )
+        .expect("capture durable acceptance on RealFs");
+        let obj_id: [u8; 48] = captured.facts.object_ids[0].clone().try_into().unwrap();
+        let obj_path = paths.object_path(&obj_id).unwrap();
+        let reads = storage.read_calls.get(&obj_path).copied().unwrap_or(0);
+        assert!(
+            reads <= 2,
+            "4 MiB RealFs reread should issue at most 2 read_at calls, got {reads}"
+        );
+        let scan = RealFs::scan_readonly(&root.path).expect("scan readonly");
+        assert_eq!(scan.temporary_files, 0);
+        assert_eq!(scan.lock_directories, 0);
+        assert_eq!(scan.corrupt_objects, 0);
+        assert_eq!(scan.unexpected_entries, 0);
+        assert_eq!(scan.logical_objects, 3);
     }
 }

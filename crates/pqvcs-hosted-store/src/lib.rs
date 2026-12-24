@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::{fmt, str::FromStr, time::Duration};
@@ -21,8 +22,8 @@ use pqvcs_server_error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::{
     seams::{AdapterKind, SeamAdapter},
     storage::{
-        FenceToken, FloorStorageFs, HostedArchiveStore, PublishMode, PublishReceipt, StorageFs,
-        StorageObjectMetadata, StoragePath, DEFAULT_MAX_OBJECT_BYTES,
+        CreateExclusiveOutcome, FenceToken, FloorStorageFs, HostedArchiveStore, PublishMode,
+        PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath, DEFAULT_MAX_OBJECT_BYTES,
     },
 };
 use pqvcs_wire::hosted_enrollment::HostedScope;
@@ -87,6 +88,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS pending_scope_operation_subject
 ";
 
 const LIST_PREFIX_NON_EMPTY_SQL: &str = "SELECT path FROM ((SELECT path FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path=$2) UNION ALL (SELECT path FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path>=$3 AND path<$4 ORDER BY path LIMIT $5)) AS matched ORDER BY path LIMIT $5";
+const VERIFY_CREATED_BATCH_SQL: &str = "SELECT path,generation,fence,digest FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path = ANY($2::bytea[])";
 
 const UNAVAILABLE: StorageFailure =
     StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable));
@@ -470,12 +472,12 @@ impl PgHostedStore {
         decode_object_metadata(&generation, &fence, &stored_digest)
     }
 
-    fn insert_chunk(
+    fn insert_chunk_with_digest(
         tx: &mut DurableTx<'_>,
         scope: &[u8; 48],
+        digest: [u8; 48],
         bytes: &[u8],
     ) -> Result<[u8; 48], StorageFailure> {
-        let digest = sha384(bytes);
         let inserted = tx.execute(
             "INSERT INTO pqvcs_hosted_store.chunks(scope_key,digest,body) VALUES($1,$2,$3) ON CONFLICT(scope_key,digest) DO NOTHING",
             &[&&scope[..], &&digest[..], &bytes],
@@ -494,6 +496,14 @@ impl PgHostedStore {
             return Err(CORRUPT);
         }
         Ok(digest)
+    }
+
+    fn insert_chunk(
+        tx: &mut DurableTx<'_>,
+        scope: &[u8; 48],
+        bytes: &[u8],
+    ) -> Result<[u8; 48], StorageFailure> {
+        Self::insert_chunk_with_digest(tx, scope, sha384(bytes), bytes)
     }
 
     fn publish_bytes(
@@ -658,6 +668,79 @@ impl StorageFs for PgHostedStore {
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
         self.publish_bytes(path, bytes, PublishMode::NoReplace)
             .map(|_| ())
+    }
+    fn create_exclusive_batch(
+        &mut self,
+        items: &[(&StoragePath, &[u8])],
+    ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut prepared = Vec::with_capacity(items.len());
+        for (path, bytes) in items {
+            check_file(path)?;
+            if bytes.len() > self.config.max_object_bytes {
+                return Err(StorageFailure::BoundsExceeded);
+            }
+            prepared.push((path.as_bytes(), sha384(bytes), *bytes));
+        }
+
+        let mut client = self.checkout()?;
+        let mut tx = client.begin_durable(self.config.statement_timeout)?;
+        let mut outcomes = Vec::with_capacity(prepared.len());
+        let mut created = Vec::new();
+        for (path_bytes, digest, bytes) in prepared {
+            Self::insert_chunk_with_digest(&mut tx, &self.scope_key, digest, bytes)?;
+            let fence = fresh_fence(&mut tx)?;
+            let inserted = tx.execute(
+                "INSERT INTO pqvcs_hosted_store.objects(scope_key,path,digest,generation,fence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope_key,path) DO NOTHING",
+                &[
+                    &&self.scope_key[..],
+                    &path_bytes,
+                    &&digest[..],
+                    &&0u64.to_be_bytes()[..],
+                    &&fence.to_be_bytes()[..],
+                ],
+            )?;
+            if inserted == 1 {
+                outcomes.push(CreateExclusiveOutcome::Created);
+                created.push(ExpectedBatchObject {
+                    path_bytes,
+                    digest,
+                    fence: FenceToken::new(fence),
+                });
+            } else if inserted == 0 {
+                outcomes.push(CreateExclusiveOutcome::AlreadyExists);
+            } else {
+                return Err(CORRUPT);
+            }
+        }
+
+        if created.is_empty() {
+            return Ok(outcomes);
+        }
+
+        tx.commit()?;
+        let (_held, mut fresh) = self.checkout_verification(client)?;
+        let created_paths: Vec<Vec<u8>> = created
+            .iter()
+            .map(|entry| entry.path_bytes.clone())
+            .collect();
+        let rows = fresh.query(
+            VERIFY_CREATED_BATCH_SQL,
+            &[&&self.scope_key[..], &created_paths],
+        )?;
+        let observed: Vec<ObservedBatchRow> = rows
+            .into_iter()
+            .map(|row| ObservedBatchRow {
+                path_bytes: row.get(0),
+                generation: row.get(1),
+                fence: row.get(2),
+                digest: row.get(3),
+            })
+            .collect();
+        verify_created_batch_metadata(&created, &observed)?;
+        Ok(outcomes)
     }
     fn publish(
         &mut self,
@@ -1700,6 +1783,48 @@ fn finalize_read_at_slice(
     buf[..expected].copy_from_slice(slice);
     Ok(expected)
 }
+struct ExpectedBatchObject {
+    path_bytes: Vec<u8>,
+    digest: [u8; 48],
+    fence: FenceToken,
+}
+
+#[derive(Clone)]
+struct ObservedBatchRow {
+    path_bytes: Vec<u8>,
+    generation: Vec<u8>,
+    fence: Vec<u8>,
+    digest: Vec<u8>,
+}
+
+fn verify_created_batch_metadata(
+    expected: &[ExpectedBatchObject],
+    observed_rows: &[ObservedBatchRow],
+) -> Result<(), StorageFailure> {
+    if observed_rows.len() != expected.len() {
+        return Err(StorageFailure::Corrupted);
+    }
+    let mut by_path: BTreeMap<&[u8], (StorageObjectMetadata, [u8; 48])> = BTreeMap::new();
+    for row in observed_rows {
+        let decoded = decode_object_metadata(&row.generation, &row.fence, &row.digest)?;
+        if by_path.insert(row.path_bytes.as_slice(), decoded).is_some() {
+            return Err(CORRUPT);
+        }
+    }
+    for entry in expected {
+        let Some((metadata, stored_digest)) = by_path.get(entry.path_bytes.as_slice()) else {
+            return Err(StorageFailure::Corrupted);
+        };
+        if *stored_digest != entry.digest
+            || metadata.generation != 0
+            || metadata.fence != entry.fence
+        {
+            return Err(StorageFailure::Corrupted);
+        }
+    }
+    Ok(())
+}
+
 fn fresh_fence(tx: &mut DurableTx<'_>) -> Result<u64, StorageFailure> {
     let v: i64 = tx
         .query_one("SELECT nextval('pqvcs_hosted_store.fence_seq')", &[])?
@@ -2220,5 +2345,122 @@ mod tests {
         let mut trailing = manifest;
         trailing.push(0);
         assert!(decode_chunked_export_manifest(&trailing).is_err());
+    }
+
+    #[test]
+    fn create_exclusive_batch_validates_inputs_before_database_access() {
+        let config = StoreConfig::with_limits(
+            "host=127.0.0.1 dbname=test",
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            8,
+            16,
+        )
+        .expect("valid config");
+        let repository = pqvcs_wire::hosted_enrollment::HostedRepositoryIdentity::new(
+            [0x11; 16],
+            1,
+            b"sha-384".to_vec(),
+            b"slh-dsa".to_vec(),
+        )
+        .expect("valid repository identity");
+        let scope = HostedScope::new(
+            [0x22; 16],
+            repository,
+            [0x33; 16],
+            [0x44; 16],
+            b"refs/heads/main".to_vec(),
+        )
+        .expect("valid scope");
+        let mut store = PgHostedStore::new(config, scope).expect("valid store");
+
+        // Empty batch returns immediately with no DB checkout.
+        assert_eq!(store.create_exclusive_batch(&[]), Ok(Vec::new()));
+        assert_eq!(store.pool_stats().pool_checkouts, 0);
+
+        // Root path rejected before DB access.
+        let valid_path = StoragePath::parse(b"objects/a").expect("valid path");
+        let root = StoragePath::root();
+        assert_eq!(
+            store.create_exclusive_batch(&[(&valid_path, b"ok"), (&root, b"ok")]),
+            Err(StorageFailure::InvalidPath)
+        );
+        assert_eq!(store.pool_stats().pool_checkouts, 0);
+
+        // Oversized payload rejected before DB access.
+        assert_eq!(
+            store.create_exclusive_batch(&[(&valid_path, b"123456789")]),
+            Err(StorageFailure::BoundsExceeded)
+        );
+        assert_eq!(store.pool_stats().pool_checkouts, 0);
+    }
+
+    #[test]
+    fn verify_created_batch_metadata_checks_all_rows_in_one_query() {
+        assert!(VERIFY_CREATED_BATCH_SQL.contains("path = ANY($2::bytea[])"));
+
+        let d1 = sha384(b"object-one");
+        let d2 = sha384(b"object-two");
+        let expected = vec![
+            ExpectedBatchObject {
+                path_bytes: b"objects/1".to_vec(),
+                digest: d1,
+                fence: FenceToken::new(11),
+            },
+            ExpectedBatchObject {
+                path_bytes: b"objects/2".to_vec(),
+                digest: d2,
+                fence: FenceToken::new(12),
+            },
+        ];
+        let observed = vec![
+            ObservedBatchRow {
+                path_bytes: b"objects/2".to_vec(),
+                generation: 0u64.to_be_bytes().to_vec(),
+                fence: 12u64.to_be_bytes().to_vec(),
+                digest: d2.to_vec(),
+            },
+            ObservedBatchRow {
+                path_bytes: b"objects/1".to_vec(),
+                generation: 0u64.to_be_bytes().to_vec(),
+                fence: 11u64.to_be_bytes().to_vec(),
+                digest: d1.to_vec(),
+            },
+        ];
+        assert_eq!(verify_created_batch_metadata(&expected, &observed), Ok(()));
+
+        // Missing row fails closed.
+        assert_eq!(
+            verify_created_batch_metadata(&expected, &observed[..1]),
+            Err(StorageFailure::Corrupted)
+        );
+
+        // Digest mismatch fails closed.
+        let mut wrong_digest = observed.clone();
+        wrong_digest[0].digest[0] ^= 0xFF;
+        assert_eq!(
+            verify_created_batch_metadata(&expected, &wrong_digest),
+            Err(StorageFailure::Corrupted)
+        );
+
+        // Nonzero generation fails closed.
+        let mut wrong_gen = observed.clone();
+        wrong_gen[0].generation = 1u64.to_be_bytes().to_vec();
+        assert_eq!(
+            verify_created_batch_metadata(&expected, &wrong_gen),
+            Err(StorageFailure::Corrupted)
+        );
+
+        // Fence mismatch fails closed.
+        let mut wrong_fence = observed.clone();
+        wrong_fence[0].fence = 99u64.to_be_bytes().to_vec();
+        assert_eq!(
+            verify_created_batch_metadata(&expected, &wrong_fence),
+            Err(StorageFailure::Corrupted)
+        );
+
+        // Duplicate row path fails closed.
+        let dup = vec![observed[0].clone(), observed[0].clone()];
+        assert_eq!(verify_created_batch_metadata(&expected, &dup), Err(CORRUPT));
     }
 }

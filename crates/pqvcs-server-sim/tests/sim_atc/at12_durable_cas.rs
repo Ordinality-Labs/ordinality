@@ -352,3 +352,142 @@ fn at12_mutant_nonce_reuse_with_different_bytes_conflicts_without_changing_durab
         None
     );
 }
+
+#[test]
+fn at12_put_hashes_once_on_normal_write_and_exact_staging_retry_while_get_verifies_digest() {
+    use std::cell::Cell;
+
+    struct CountingHasher {
+        calls: Cell<usize>,
+    }
+
+    impl CountingHasher {
+        fn new() -> Self {
+            Self {
+                calls: Cell::new(0),
+            }
+        }
+
+        fn reset(&self) {
+            self.calls.set(0);
+        }
+
+        fn count(&self) -> usize {
+            self.calls.get()
+        }
+    }
+
+    impl ObjectHasher for CountingHasher {
+        fn digest(&self, bytes: &[u8]) -> Digest48 {
+            self.calls.set(self.calls.get() + 1);
+            FoldHasher.digest(bytes)
+        }
+    }
+
+    // 1. Normal put hashes exactly once.
+    let mut store = CasStore::new(SimStorageFs::new(), CountingHasher::new());
+    let bytes = b"single-hash-payload";
+    let nonce = CasNonce::from_u64(71);
+    let reference = store.put(bytes, nonce).expect("normal put");
+    assert_eq!(store.hasher().count(), 1);
+
+    // 2. Exact staging retry after publish failure hashes exactly once on the retry.
+    let retry_bytes = b"exact-staging-retry-payload";
+    let retry_nonce = CasNonce::from_u64(72);
+    store
+        .storage_mut()
+        .inject_failure(SimStorageOperation::Publish, injected_failure());
+    store.hasher().reset();
+    assert_eq!(
+        store.put(retry_bytes, retry_nonce),
+        Err(CasError::Storage(injected_failure()))
+    );
+    assert_eq!(store.hasher().count(), 1);
+
+    store
+        .storage_mut()
+        .clear_failure(SimStorageOperation::Publish);
+    store.hasher().reset();
+    let retry_ref = store
+        .put(retry_bytes, retry_nonce)
+        .expect("exact staging retry succeeds");
+    assert_eq!(store.hasher().count(), 1);
+    assert_eq!(
+        store.storage().file_bytes(retry_ref.path()),
+        Some(retry_bytes.as_slice())
+    );
+
+    // 3. CasStore::get still hashes and rejects corrupt bytes with CorruptWinner.
+    let corrupt_target = b"target-for-corrupt-get";
+    let target_digest = FoldHasher.digest(corrupt_target);
+    let mut corrupt_sim = SimStorageFs::new();
+    corrupt_sim
+        .create_exclusive(&object_path(target_digest), b"corrupted-on-disk")
+        .expect("seed corrupt object");
+    let mut corrupt_store = CasStore::new(corrupt_sim, CountingHasher::new());
+    assert_eq!(
+        corrupt_store.get(target_digest),
+        Err(CasError::CorruptWinner)
+    );
+    assert_eq!(corrupt_store.hasher().count(), 1);
+    assert_eq!(store.get(reference.digest()).expect("valid get"), bytes);
+}
+
+#[test]
+fn at12_default_cas_rereads_large_objects_in_at_most_two_calls_and_clamps_to_small_adapters() {
+    use pqvcs_server_foundation::storage::{
+        BoundedStorageFs, StorageBounds, DEFAULT_MAX_OBJECT_BYTES, MAX_STORAGE_PATH_BYTES,
+    };
+
+    // 4 MiB and 16 MiB objects with default CasStore limits use at most 2 read_at calls per reread.
+    let mut wide_store = CasStore::new(SimStorageFs::new(), FoldHasher);
+
+    let payload_4m = vec![0x42u8; 4 * 1024 * 1024];
+    let ref_4m = wide_store
+        .put(&payload_4m, CasNonce::from_u64(81))
+        .expect("put 4 MiB");
+    let after_put_4m = wide_store.storage().counts().read_at;
+    assert!(
+        after_put_4m <= 2,
+        "4 MiB CasStore::put reread expected <= 2 read_at calls, got {after_put_4m}"
+    );
+    let got_4m = wide_store.get(ref_4m.digest()).expect("get 4 MiB");
+    assert_eq!(got_4m.len(), payload_4m.len());
+    let get_4m_reads = wide_store.storage().counts().read_at - after_put_4m;
+    assert!(
+        get_4m_reads <= 2,
+        "4 MiB CasStore::get expected <= 2 read_at calls, got {get_4m_reads}"
+    );
+
+    let payload_16m = vec![0x24u8; 16 * 1024 * 1024];
+    let before_put_16m = wide_store.storage().counts().read_at;
+    let ref_16m = wide_store
+        .put(&payload_16m, CasNonce::from_u64(82))
+        .expect("put 16 MiB");
+    let put_16m_reads = wide_store.storage().counts().read_at - before_put_16m;
+    assert!(
+        put_16m_reads <= 2,
+        "16 MiB CasStore::put reread expected <= 2 read_at calls, got {put_16m_reads}"
+    );
+    let got_16m = wide_store.get(ref_16m.digest()).expect("get 16 MiB");
+    assert_eq!(got_16m.len(), payload_16m.len());
+    let get_16m_reads = wide_store.storage().counts().read_at - before_put_16m - put_16m_reads;
+    assert!(
+        get_16m_reads <= 2,
+        "16 MiB CasStore::get expected <= 2 read_at calls, got {get_16m_reads}"
+    );
+
+    // Small-read adapter (64-byte max_read_bytes) still succeeds with default 16 MiB CasLimits.
+    let small_bounds =
+        StorageBounds::new(64, DEFAULT_MAX_OBJECT_BYTES, MAX_STORAGE_PATH_BYTES).unwrap();
+    let bounded = BoundedStorageFs::new(SimStorageFs::new(), small_bounds);
+    let mut small_store = CasStore::new(bounded, FoldHasher);
+    let small_payload = vec![0x77u8; 300];
+    let small_ref = small_store
+        .put(&small_payload, CasNonce::from_u64(83))
+        .expect("small-read adapter put");
+    assert_eq!(
+        small_store.get(small_ref.digest()).expect("small-read get"),
+        small_payload
+    );
+}

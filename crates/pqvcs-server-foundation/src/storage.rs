@@ -174,6 +174,15 @@ pub struct StorageObjectMetadata {
     pub fence: FenceToken,
 }
 
+/// Per-item outcome of [`StorageFs::create_exclusive_batch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreateExclusiveOutcome {
+    /// A new object was created at the path.
+    Created,
+    /// An object already existed at the path and was left untouched.
+    AlreadyExists,
+}
+
 /// The bounded storage contract used by the sans-I/O core.
 ///
 /// Implementations must preserve these semantics:
@@ -215,6 +224,34 @@ pub trait StorageFs {
 
     /// Creates a new object with exactly `bytes`, never replacing an object.
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure>;
+
+    /// Creates multiple new objects exclusively, never replacing an existing
+    /// object.
+    ///
+    /// Returns one [`CreateExclusiveOutcome`] per input item in input order.
+    /// An existing object at one path is reported as
+    /// [`CreateExclusiveOutcome::AlreadyExists`] rather than aborting the
+    /// batch, allowing callers to verify existing immutable bytes and fail
+    /// closed on conflicts. Any other storage failure aborts the call and is
+    /// returned as `Err`.
+    ///
+    /// The default implementation loops over [`StorageFs::create_exclusive`].
+    fn create_exclusive_batch(
+        &mut self,
+        items: &[(&StoragePath, &[u8])],
+    ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
+        let mut outcomes = Vec::with_capacity(items.len());
+        for (path, bytes) in items {
+            match self.create_exclusive(path, bytes) {
+                Ok(()) => outcomes.push(CreateExclusiveOutcome::Created),
+                Err(StorageFailure::AlreadyExists) => {
+                    outcomes.push(CreateExclusiveOutcome::AlreadyExists);
+                }
+                Err(failure) => return Err(failure),
+            }
+        }
+        Ok(outcomes)
+    }
 
     /// Atomically publishes `bytes` under the no-replace or compare-and-replace
     /// precondition selected by `mode`.
@@ -395,6 +432,23 @@ impl<T: StorageFs> StorageFs for BoundedStorageFs<T> {
         self.inner.create_exclusive(path, bytes)
     }
 
+    fn create_exclusive_batch(
+        &mut self,
+        items: &[(&StoragePath, &[u8])],
+    ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
+        for (path, bytes) in items {
+            self.check_file_path(path)?;
+            self.check_object(bytes)?;
+        }
+        let outcomes = self.inner.create_exclusive_batch(items)?;
+        if outcomes.len() != items.len() {
+            return Err(StorageFailure::Backend(BackendError::new(
+                BackendErrorKind::ProtocolViolation,
+            )));
+        }
+        Ok(outcomes)
+    }
+
     fn publish(
         &mut self,
         path: &StoragePath,
@@ -466,6 +520,13 @@ impl<T: StorageFs + ?Sized> StorageFs for &mut T {
 
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
         (**self).create_exclusive(path, bytes)
+    }
+
+    fn create_exclusive_batch(
+        &mut self,
+        items: &[(&StoragePath, &[u8])],
+    ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
+        (**self).create_exclusive_batch(items)
     }
 
     fn publish(
@@ -1257,5 +1318,185 @@ mod tests {
         assert_eq!(second.bytes, b"world!");
         assert_eq!(scratch.as_ptr(), ptr_after_first);
         assert_eq!(scratch.capacity(), cap_after_first);
+    }
+
+    struct StubBatchStorage {
+        create_results: std::collections::VecDeque<Result<(), StorageFailure>>,
+        batch_override: Option<Result<Vec<CreateExclusiveOutcome>, StorageFailure>>,
+        batch_calls: usize,
+        single_calls: usize,
+    }
+
+    impl StorageFs for StubBatchStorage {
+        fn read_at(
+            &mut self,
+            _path: &StoragePath,
+            _offset: u64,
+            _buf: &mut [u8],
+        ) -> Result<usize, StorageFailure> {
+            Err(StorageFailure::NotFound)
+        }
+
+        fn stat(&mut self, _path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+            Err(StorageFailure::NotFound)
+        }
+
+        fn create_exclusive(
+            &mut self,
+            _path: &StoragePath,
+            _bytes: &[u8],
+        ) -> Result<(), StorageFailure> {
+            self.single_calls += 1;
+            self.create_results.pop_front().unwrap_or(Ok(()))
+        }
+
+        fn create_exclusive_batch(
+            &mut self,
+            items: &[(&StoragePath, &[u8])],
+        ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
+            self.batch_calls += 1;
+            if let Some(override_result) = &self.batch_override {
+                return override_result.clone();
+            }
+            let mut outcomes = Vec::with_capacity(items.len());
+            for (path, bytes) in items {
+                match self.create_exclusive(path, bytes) {
+                    Ok(()) => outcomes.push(CreateExclusiveOutcome::Created),
+                    Err(StorageFailure::AlreadyExists) => {
+                        outcomes.push(CreateExclusiveOutcome::AlreadyExists);
+                    }
+                    Err(failure) => return Err(failure),
+                }
+            }
+            Ok(outcomes)
+        }
+
+        fn publish(
+            &mut self,
+            _path: &StoragePath,
+            _bytes: &[u8],
+            _mode: PublishMode,
+        ) -> Result<PublishReceipt, StorageFailure> {
+            Ok(PublishReceipt {
+                generation: 1,
+                fence: FenceToken::new(1),
+            })
+        }
+
+        fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn create_exclusive_batch_default_bounded_and_mut_ref_forwarding() {
+        use std::collections::VecDeque;
+
+        let p0 = StoragePath::parse(b"a/0").unwrap();
+        let p1 = StoragePath::parse(b"a/1").unwrap();
+        let p2 = StoragePath::parse(b"a/2").unwrap();
+
+        // Default loop fallback on StubListStorage (does not override create_exclusive_batch).
+        let mut default_storage = StubListStorage { response: Ok(None) };
+        let items: Vec<(&StoragePath, &[u8])> = vec![(&p0, b"one"), (&p1, b"two")];
+        assert_eq!(
+            default_storage.create_exclusive_batch(&items),
+            Ok(vec![
+                CreateExclusiveOutcome::Created,
+                CreateExclusiveOutcome::Created
+            ])
+        );
+        assert_eq!(default_storage.create_exclusive_batch(&[]), Ok(Vec::new()));
+
+        // Preserves AlreadyExists per-item and propagates non-AlreadyExists errors.
+        let mut mixed = StubBatchStorage {
+            create_results: VecDeque::from([Ok(()), Err(StorageFailure::AlreadyExists), Ok(())]),
+            batch_override: None,
+            batch_calls: 0,
+            single_calls: 0,
+        };
+        let three: Vec<(&StoragePath, &[u8])> = vec![(&p0, b"a"), (&p1, b"b"), (&p2, b"c")];
+        assert_eq!(
+            mixed.create_exclusive_batch(&three),
+            Ok(vec![
+                CreateExclusiveOutcome::Created,
+                CreateExclusiveOutcome::AlreadyExists,
+                CreateExclusiveOutcome::Created,
+            ])
+        );
+        mixed.create_results = VecDeque::from([Ok(()), Err(StorageFailure::Timeout)]);
+        assert_eq!(
+            mixed.create_exclusive_batch(&items),
+            Err(StorageFailure::Timeout)
+        );
+
+        // BoundedStorageFs validates every path and object before dispatching to inner.
+        let tight = StorageBounds::new(64, 4, 3).unwrap();
+        let mut bounded = BoundedStorageFs::new(
+            StubBatchStorage {
+                create_results: VecDeque::new(),
+                batch_override: None,
+                batch_calls: 0,
+                single_calls: 0,
+            },
+            tight,
+        );
+        let root = StoragePath::root();
+        let long_path = StoragePath::parse(b"a/01").unwrap();
+        assert_eq!(
+            bounded.create_exclusive_batch(&[(&p0, b"ok"), (&root, b"ok")]),
+            Err(StorageFailure::InvalidPath)
+        );
+        assert_eq!(
+            bounded.create_exclusive_batch(&[(&p0, b"ok"), (&long_path, b"ok")]),
+            Err(StorageFailure::BoundsExceeded)
+        );
+        assert_eq!(
+            bounded.create_exclusive_batch(&[(&p0, b"ok"), (&p1, b"12345")]),
+            Err(StorageFailure::BoundsExceeded)
+        );
+        assert_eq!(
+            bounded.inner().batch_calls,
+            0,
+            "inner must not be called when any batch item violates bounds"
+        );
+
+        // BoundedStorageFs rejects inner returning mismatched outcome length.
+        let mut violating = BoundedStorageFs::new(
+            StubBatchStorage {
+                create_results: VecDeque::new(),
+                batch_override: Some(Ok(vec![CreateExclusiveOutcome::Created])),
+                batch_calls: 0,
+                single_calls: 0,
+            },
+            StorageBounds::interface_default(),
+        );
+        assert_eq!(
+            violating.create_exclusive_batch(&items),
+            Err(StorageFailure::Backend(BackendError::new(
+                BackendErrorKind::ProtocolViolation
+            )))
+        );
+
+        // &mut T forwards create_exclusive_batch directly to the underlying impl.
+        let mut inner = StubBatchStorage {
+            create_results: VecDeque::new(),
+            batch_override: Some(Ok(vec![
+                CreateExclusiveOutcome::Created,
+                CreateExclusiveOutcome::AlreadyExists,
+            ])),
+            batch_calls: 0,
+            single_calls: 0,
+        };
+        let mut mut_ref: &mut StubBatchStorage = &mut inner;
+        assert_eq!(
+            StorageFs::create_exclusive_batch(&mut mut_ref, &items),
+            Ok(vec![
+                CreateExclusiveOutcome::Created,
+                CreateExclusiveOutcome::AlreadyExists
+            ])
+        );
+        assert_eq!(inner.batch_calls, 1);
+        assert_eq!(inner.single_calls, 0);
     }
 }

@@ -28,7 +28,7 @@ pub const CAS_NONCE_LEN: usize = 16;
 /// Default maximum bytes read or written for one CAS object.
 pub const DEFAULT_CAS_MAX_OBJECT_BYTES: usize = DEFAULT_MAX_OBJECT_BYTES;
 /// Default maximum bytes requested in one read while re-verifying an object.
-pub const DEFAULT_CAS_READ_CHUNK_BYTES: usize = 65_536;
+pub const DEFAULT_CAS_READ_CHUNK_BYTES: usize = DEFAULT_CAS_MAX_OBJECT_BYTES;
 
 /// Hashing boundary injected by the caller.
 ///
@@ -331,6 +331,7 @@ where
             self.limits.read_chunk_bytes(),
             Some(self.limits.max_object_bytes()),
         );
+        options.clamp_to_adapter_max = true;
         options.stop_on_short_read = true;
         match read_bounded_object(&mut self.storage, path, options) {
             Ok(output) => Ok(output.bytes),
@@ -347,17 +348,12 @@ where
         }
     }
 
-    fn ensure_staged(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        digest: Digest48,
-    ) -> Result<(), CasError> {
+    fn ensure_staged(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), CasError> {
         match self.storage.create_exclusive(path, bytes) {
             Ok(()) => Ok(()),
             Err(StorageFailure::AlreadyExists) => {
                 let staged = self.read_object(path)?;
-                if staged == bytes && self.hasher.digest(&staged) == digest {
+                if staged == bytes {
                     Ok(())
                 } else {
                     Err(CasError::StagingConflict)
@@ -392,7 +388,7 @@ where
         let staging_path = staging_path(nonce)?;
         let parent = object_path.parent();
 
-        self.ensure_staged(&staging_path, bytes, digest)?;
+        self.ensure_staged(&staging_path, bytes)?;
         match self
             .storage
             .publish(&object_path, bytes, PublishMode::NoReplace)
@@ -402,7 +398,7 @@ where
         }
 
         let winner = self.read_object(&object_path)?;
-        if winner != bytes || self.hasher.digest(&winner) != digest {
+        if winner != bytes {
             return Err(CasError::CorruptWinner);
         }
         self.storage.sync_dir(&parent).map_err(CasError::Storage)?;
