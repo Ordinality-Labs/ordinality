@@ -184,6 +184,7 @@ fn git_wc_rules_inner(
     };
     let (git, cfg) = if let Some(cfg) = cached {
         rules.symlinks_as_files |= !cfg.symlinks;
+        rules.excludes_file = Some(cfg.excludes_file.clone());
         let sparse_file = dot_git
             .join("info")
             .join("sparse-checkout")
@@ -227,6 +228,7 @@ fn git_wc_rules_inner(
             }
         };
         rules.symlinks_as_files |= !cfg.symlinks;
+        rules.excludes_file = Some(cfg.excludes_file.clone());
         (git, cfg)
     };
     let sparse = index::sparse_paths(&git, &cfg)?;

@@ -155,6 +155,52 @@ fn ignore_matches_the_reference() {
                         is_dir,
                         files
                     );
+
+                    // Verify walk-stack cursor matches the reference evaluator
+                    // when ancestor `.gitignore` scopes are pushed shallow-to-deep
+                    // and popped on exit.
+                    let mut scoped = IgnoreRules::new();
+                    for f in &files {
+                        if f.dir.is_empty() {
+                            scoped.add_file(b"", &f.lines.join(&b'\n'));
+                        }
+                    }
+                    let mut pushed = 0usize;
+                    for (i, &b) in p.iter().enumerate() {
+                        if b == b'/' {
+                            let ancestor = &p[..i];
+                            for f in &files {
+                                if f.dir.as_slice() == ancestor
+                                    && scoped.push_scope(ancestor, &f.lines.join(&b'\n'))
+                                {
+                                    pushed += 1;
+                                }
+                            }
+                        }
+                    }
+                    let basename = match p.iter().rposition(|&b| b == b'/') {
+                        Some(idx) => &p[idx + 1..],
+                        None => p.as_slice(),
+                    };
+                    prop_assert_eq!(
+                        scoped.is_ignored_in_scope(&p, is_dir),
+                        want,
+                        "is_ignored_in_scope mismatch: path {:?} (dir: {:?}), files {:?}",
+                        String::from_utf8_lossy(&p),
+                        is_dir,
+                        files
+                    );
+                    prop_assert_eq!(
+                        scoped.is_ignored_in_scope_with_basename(&p, basename, is_dir),
+                        want,
+                        "is_ignored_in_scope_with_basename mismatch: path {:?} (dir: {:?}), files {:?}",
+                        String::from_utf8_lossy(&p),
+                        is_dir,
+                        files
+                    );
+                    for _ in 0..pushed {
+                        scoped.pop_scope();
+                    }
                 }
                 if want {
                     ignored_count.fetch_add(1, Ordering::Relaxed);

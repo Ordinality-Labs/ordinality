@@ -208,18 +208,184 @@ pub enum ExcludeSource {
     ExcludesFile,
 }
 
+/// Highest-index matching rule verdict for an indexed literal or extension key.
+#[derive(Debug, Clone, Copy, Default)]
+struct RuleVerdict {
+    /// Highest matching rule index that applies to both files and directories
+    /// (`dir_only == false`): `(rule_index, ignored)`.
+    any: Option<(usize, bool)>,
+    /// Highest matching rule index that applies to directories (both
+    /// `dir_only == true` and `dir_only == false`): `(rule_index, ignored)`.
+    dir: Option<(usize, bool)>,
+}
+
+impl RuleVerdict {
+    fn record(&mut self, idx: usize, ignored: bool, dir_only: bool) {
+        self.dir = Some((idx, ignored));
+        if !dir_only {
+            self.any = Some((idx, ignored));
+        }
+    }
+
+    fn get(self, is_dir: bool) -> Option<(usize, bool)> {
+        if is_dir {
+            self.dir
+        } else {
+            self.any
+        }
+    }
+}
+
+/// A fallback pattern paired with its 0-based file order index.
+#[derive(Debug, Clone)]
+struct IndexedPattern {
+    idx: usize,
+    pattern: Pattern,
+}
+
+/// Indexed pattern list for one `.gitignore` or Git exclude file layer.
+///
+/// Common unanchored basename literals (`foo`) and leading-dot extension
+/// suffixes (`*.o`, `*.gen.rs`) are indexed in hash maps with their highest
+/// matching 0-based rule index; all other patterns live in a compact fallback
+/// vector scanned in reverse until the fallback index drops below the best
+/// indexed match.
+#[derive(Debug, Clone, Default)]
+struct RuleList {
+    count: usize,
+    literals: HashMap<Box<[u8]>, RuleVerdict>,
+    extensions: HashMap<Box<[u8]>, RuleVerdict>,
+    /// Whether any key in `extensions` contains a `.` after its leading `.`
+    /// (e.g. `.gen.rs`). When `false`, only the final `.` in a basename can
+    /// match an extension key.
+    has_multi_dot_ext: bool,
+    fallback: Vec<IndexedPattern>,
+}
+
+impl RuleList {
+    fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    fn extend(&mut self, patterns: impl IntoIterator<Item = Pattern>) {
+        for pattern in patterns {
+            let idx = self.count;
+            self.count = self.count.saturating_add(1);
+            let ignored = !pattern.negated;
+            let dir_only = pattern.dir_only;
+            match pattern.kind {
+                PatternKind::Basename(SegMatcher::Literal(lit)) => {
+                    self.literals
+                        .entry(lit)
+                        .or_default()
+                        .record(idx, ignored, dir_only);
+                }
+                PatternKind::Basename(SegMatcher::Suffix(suf)) if suf.starts_with(b".") => {
+                    if suf.get(1..).is_some_and(|rest| rest.contains(&b'.')) {
+                        self.has_multi_dot_ext = true;
+                    }
+                    self.extensions
+                        .entry(suf)
+                        .or_default()
+                        .record(idx, ignored, dir_only);
+                }
+                kind => {
+                    self.fallback.push(IndexedPattern {
+                        idx,
+                        pattern: Pattern {
+                            kind,
+                            negated: pattern.negated,
+                            dir_only,
+                        },
+                    });
+                }
+            }
+        }
+    }
+
+    fn verdict(&self, rel: &[u8], basename: &[u8], has_slash: bool, is_dir: bool) -> Option<bool> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut best: Option<(usize, bool)> = None;
+        if !self.literals.is_empty() {
+            if let Some(slot) = self.literals.get(basename) {
+                update_best(&mut best, slot.get(is_dir));
+            }
+        }
+        if !self.extensions.is_empty() {
+            if self.has_multi_dot_ext {
+                for (i, &b) in basename.iter().enumerate() {
+                    if b == b'.' {
+                        if let Some(ext) = basename.get(i..) {
+                            if let Some(slot) = self.extensions.get(ext) {
+                                update_best(&mut best, slot.get(is_dir));
+                            }
+                        }
+                    }
+                }
+            } else if let Some(dot) = basename.iter().rposition(|&b| b == b'.') {
+                if let Some(ext) = basename.get(dot..) {
+                    if let Some(slot) = self.extensions.get(ext) {
+                        update_best(&mut best, slot.get(is_dir));
+                    }
+                }
+            }
+        }
+        if !self.fallback.is_empty() {
+            let mut segs_buf: Option<SegsBuf<'_>> = None;
+            for entry in self.fallback.iter().rev() {
+                if best.is_some_and(|(best_idx, _)| entry.idx < best_idx) {
+                    break;
+                }
+                if !is_dir && entry.pattern.dir_only {
+                    continue;
+                }
+                if entry
+                    .pattern
+                    .matches(rel, basename, has_slash, &mut segs_buf)
+                {
+                    return Some(!entry.pattern.negated);
+                }
+            }
+        }
+        best.map(|(_, ignored)| ignored)
+    }
+}
+
+fn update_best(best: &mut Option<(usize, bool)>, candidate: Option<(usize, bool)>) {
+    if let Some((idx, ignored)) = candidate {
+        if best.is_none_or(|(best_idx, _)| idx > best_idx) {
+            *best = Some((idx, ignored));
+        }
+    }
+}
+
+/// An active nested `.gitignore` layer pushed onto the top-down walk stack.
+#[derive(Debug, Clone)]
+struct ScopedRules {
+    /// Byte offset into repository-relative paths where the path relative to
+    /// this `.gitignore`'s directory begins (`0` for root, `dir.len() + 1` for
+    /// a nested directory).
+    rel_offset: usize,
+    rules: RuleList,
+}
+
 /// The `.gitignore` files read so far: root rules plus any nested directory
 /// rules keyed by their repository-relative directory path (`/ `-separated,
-/// empty for the root), and Git's repository-wide files from
-/// [`IgnoreRules::add_exclude_file`].
+/// empty for the root), optional top-down walk-stack scopes, and Git's
+/// repository-wide files from [`IgnoreRules::add_exclude_file`].
 #[derive(Debug, Clone, Default)]
 pub struct IgnoreRules {
-    root: Vec<Pattern>,
-    nested: HashMap<Vec<u8>, Vec<Pattern>>,
+    root: RuleList,
+    nested: HashMap<Vec<u8>, RuleList>,
+    /// Active nested `.gitignore` scopes pushed during a top-down directory
+    /// walk via [`IgnoreRules::push_scope`].
+    walk_stack: Vec<ScopedRules>,
     /// `.git/info/exclude` (Requirement 5.1), below every `.gitignore`.
-    info_exclude: Vec<Pattern>,
+    info_exclude: RuleList,
     /// `core.excludesFile` (Requirement 5.1), below `.git/info/exclude`.
-    excludes_file: Vec<Pattern>,
+    excludes_file: RuleList,
     /// Longest directory key in `nested`, used to skip hash lookups for deeper
     /// ancestor prefixes that cannot exist in `nested`.
     max_nested_dir_len: usize,
@@ -235,6 +401,7 @@ impl IgnoreRules {
     pub fn is_empty(&self) -> bool {
         self.root.is_empty()
             && self.nested.is_empty()
+            && self.walk_stack.is_empty()
             && self.info_exclude.is_empty()
             && self.excludes_file.is_empty()
     }
@@ -270,8 +437,35 @@ impl IgnoreRules {
         if let Some(list) = self.nested.get_mut(dir) {
             list.extend(parsed);
         } else {
-            self.nested.insert(dir.to_vec(), parsed.collect());
+            let mut list = RuleList::default();
+            list.extend(parsed);
+            self.nested.insert(dir.to_vec(), list);
         }
+    }
+
+    /// Pushes a `.gitignore` layer for `dir` onto the top-down walk stack.
+    ///
+    /// Returns `true` when at least one pattern was parsed and pushed (so the
+    /// caller must balance it with [`IgnoreRules::pop_scope`] on directory
+    /// exit), or `false` when `contents` held no patterns.
+    pub fn push_scope(&mut self, dir: &[u8], contents: &[u8]) -> bool {
+        let mut rules = RuleList::default();
+        rules.extend(file_patterns(contents));
+        if rules.is_empty() {
+            return false;
+        }
+        let rel_offset = if dir.is_empty() {
+            0
+        } else {
+            dir.len().saturating_add(1)
+        };
+        self.walk_stack.push(ScopedRules { rel_offset, rules });
+        true
+    }
+
+    /// Pops the most recently pushed walk-stack `.gitignore` scope.
+    pub fn pop_scope(&mut self) {
+        self.walk_stack.pop();
     }
 
     /// Whether the rules ignore `path` (relative to the root, `/`-separated,
@@ -309,6 +503,68 @@ impl IgnoreRules {
         self.verdict_at(path, last_slash, is_dir)
     }
 
+    /// Evaluates `path` directly against the active walk-stack scopes (deepest
+    /// first), then root `.gitignore`, `.git/info/exclude`, and
+    /// `core.excludesFile`, avoiding ancestor `/` scanning and `nested` hash
+    /// lookups.
+    ///
+    /// Callers must push nested `.gitignore` layers with
+    /// [`IgnoreRules::push_scope`] upon entering a directory and pop them with
+    /// [`IgnoreRules::pop_scope`] upon leaving, and must skip ignored ancestor
+    /// directories during the walk.
+    pub fn is_ignored_in_scope(&self, path: &[u8], is_dir: bool) -> bool {
+        if path.is_empty() || self.is_empty() {
+            return false;
+        }
+        let basename = match path.iter().rposition(|&b| b == b'/') {
+            Some(idx) => path.get(idx.saturating_add(1)..).unwrap_or_default(),
+            None => path,
+        };
+        self.verdict_in_scope(path, basename, is_dir)
+    }
+
+    /// Like [`IgnoreRules::is_ignored_in_scope`], taking the pre-sliced final
+    /// path segment `basename` so callers that already know the entry name
+    /// avoid scanning `path` for `/`.
+    pub fn is_ignored_in_scope_with_basename(
+        &self,
+        path: &[u8],
+        basename: &[u8],
+        is_dir: bool,
+    ) -> bool {
+        if path.is_empty() || self.is_empty() {
+            return false;
+        }
+        self.verdict_in_scope(path, basename, is_dir)
+    }
+
+    fn verdict_in_scope(&self, path: &[u8], basename: &[u8], is_dir: bool) -> bool {
+        for scope in self.walk_stack.iter().rev() {
+            let Some(rel) = path.get(scope.rel_offset..) else {
+                continue;
+            };
+            if rel.is_empty() {
+                continue;
+            }
+            let rel_has_slash = rel.len() > basename.len();
+            if let Some(answer) = scope.rules.verdict(rel, basename, rel_has_slash, is_dir) {
+                return answer;
+            }
+        }
+        let has_slash = path.len() > basename.len();
+        if let Some(answer) = self.root.verdict(path, basename, has_slash, is_dir) {
+            return answer;
+        }
+        // Git's own files come last: either can hold a negation that a
+        // `.gitignore` overrides, but not the other way round.
+        for list in [&self.info_exclude, &self.excludes_file] {
+            if let Some(answer) = list.verdict(path, basename, has_slash, is_dir) {
+                return answer;
+            }
+        }
+        false
+    }
+
     /// The last matching pattern's answer for exactly `path`, deepest file
     /// first; `false` when none matches.
     fn verdict_at(&self, path: &[u8], last_slash: Option<usize>, is_dir: bool) -> bool {
@@ -333,8 +589,7 @@ impl IgnoreRules {
                         }
                         if let Some(list) = self.nested.get(dir) {
                             let rel_has_slash = i < last;
-                            if let Some(answer) =
-                                verdict_in_list(list, rel, basename, rel_has_slash, is_dir)
+                            if let Some(answer) = list.verdict(rel, basename, rel_has_slash, is_dir)
                             {
                                 return answer;
                             }
@@ -343,19 +598,16 @@ impl IgnoreRules {
                 }
             }
         }
-        if !self.root.is_empty() {
-            if let Some(answer) =
-                verdict_in_list(&self.root, path, basename, last_slash.is_some(), is_dir)
-            {
-                return answer;
-            }
+        if let Some(answer) = self
+            .root
+            .verdict(path, basename, last_slash.is_some(), is_dir)
+        {
+            return answer;
         }
         // Git's own files come last: either can hold a negation that a
         // `.gitignore` overrides, but not the other way round.
-        for list in [self.info_exclude.as_slice(), self.excludes_file.as_slice()] {
-            if let Some(answer) =
-                verdict_in_list(list, path, basename, last_slash.is_some(), is_dir)
-            {
+        for list in [&self.info_exclude, &self.excludes_file] {
+            if let Some(answer) = list.verdict(path, basename, last_slash.is_some(), is_dir) {
                 return answer;
             }
         }
@@ -385,15 +637,35 @@ pub fn git_excludes(root: &Path, sor_dir: &Path) -> Option<Vec<(ExcludeSource, P
     {
         return None;
     }
+    Some(exclude_file_list(root, user_excludes_file(root)))
+}
+
+/// Like [`git_excludes`], but uses a caller-supplied pre-resolved
+/// `core.excludesFile` path (e.g. from `GitConfig::excludes_file`) instead of
+/// reading Git configuration files from disk.
+pub fn git_excludes_with_resolved(
+    root: &Path,
+    sor_dir: &Path,
+    excludes_file: Option<PathBuf>,
+) -> Option<Vec<(ExcludeSource, PathBuf)>> {
+    if !crate::helpers::is_real_dir(&root.join(".git"))
+        || !crate::helpers::is_real_file(&sor_dir.join("git").join("config"))
+    {
+        return None;
+    }
+    Some(exclude_file_list(root, excludes_file))
+}
+
+fn exclude_file_list(root: &Path, excludes_file: Option<PathBuf>) -> Vec<(ExcludeSource, PathBuf)> {
     let mut files = Vec::with_capacity(2);
-    if let Some(path) = user_excludes_file(root) {
+    if let Some(path) = excludes_file {
         files.push((ExcludeSource::ExcludesFile, path));
     }
     files.push((
         ExcludeSource::InfoExclude,
         root.join(".git").join("info").join("exclude"),
     ));
-    Some(files)
+    files
 }
 
 /// What Git's configuration says about `core.excludesFile`.
@@ -640,25 +912,6 @@ fn expand_tilde(value: &str) -> PathBuf {
         Some(rest) => home_dir().map_or_else(|| PathBuf::from(value), |home| home.join(rest)),
         None => PathBuf::from(value),
     }
-}
-
-fn verdict_in_list(
-    list: &[Pattern],
-    rel: &[u8],
-    basename: &[u8],
-    has_slash: bool,
-    is_dir: bool,
-) -> Option<bool> {
-    let mut segs_buf: Option<SegsBuf<'_>> = None;
-    for p in list.iter().rev() {
-        if !is_dir && p.dir_only {
-            continue;
-        }
-        if p.matches(rel, basename, has_slash, &mut segs_buf) {
-            return Some(!p.negated);
-        }
-    }
-    None
 }
 
 impl Pattern {

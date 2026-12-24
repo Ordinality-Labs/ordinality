@@ -27,6 +27,8 @@ pub const MAX_GIT_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum size for Git exclude files (`.git/info/exclude`, `core.excludesFile`).
 pub const MAX_EXCLUDE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
+use std::path::PathBuf;
+
 /// Git's working-copy rules for one Snapshot (Requirements 11.1, 11.3).
 ///
 /// Computed by `pqvcs-cli-git` when a repository is colocated and passed into
@@ -40,6 +42,15 @@ pub struct GitWcRules {
     /// Skip-worktree paths Git's sparse checkout marked, excluding the
     /// Bridge's own marks.
     pub sparse: Vec<Vec<u8>>,
+    /// Pre-resolved `core.excludesFile` from `GitConfig::excludes_file`.
+    ///
+    /// - `None`: not pre-resolved; the scanner falls back to reading Git
+    ///   config files via [`ignore::git_excludes`].
+    /// - `Some(None)`: pre-resolved and disabled/absent; the scanner skips
+    ///   reading Git config files and reads only `.git/info/exclude`.
+    /// - `Some(Some(path))`: pre-resolved to `path`; the scanner skips reading
+    ///   Git config files and reads `path` and `.git/info/exclude`.
+    pub excludes_file: Option<Option<PathBuf>>,
 }
 
 #[allow(clippy::derivable_impls)]
@@ -48,6 +59,7 @@ impl Default for GitWcRules {
         Self {
             symlinks_as_files: cfg!(windows),
             sparse: Vec::new(),
+            excludes_file: None,
         }
     }
 }
