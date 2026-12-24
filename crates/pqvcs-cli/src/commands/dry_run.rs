@@ -141,3 +141,66 @@ pub(crate) fn render_dry_run_preview(
     out.push_str(&render_wc_diff(store, from, to)?);
     Ok(out)
 }
+
+/// Structured working-copy path diff for `--dry-run --json` payloads.
+pub(crate) struct DryRunWcDiff {
+    pub(crate) changes: Vec<(&'static str, Vec<u8>)>,
+    pub(crate) revert: usize,
+    pub(crate) remove: usize,
+    pub(crate) restore: usize,
+}
+
+/// Computes the working-copy path diff between `from` and `to`.
+pub(crate) fn compute_wc_diff(
+    store: &dyn ObjectStore,
+    from: &ObjectId,
+    to: &ObjectId,
+) -> Result<DryRunWcDiff, CliError> {
+    let mut cache = TreeCache::new(store);
+    let diff = cache.diff_trees(from, to)?;
+    let mut changes = Vec::new();
+    let mut revert = 0usize;
+    let mut remove = 0usize;
+    let mut restore = 0usize;
+    for (path, change) in diff {
+        match (&change.old, &change.new) {
+            (Some(_), Some(_)) => {
+                revert = revert.saturating_add(1);
+                changes.push(("revert", path));
+            }
+            (Some(_), None) => {
+                remove = remove.saturating_add(1);
+                changes.push(("remove", path));
+            }
+            (None, Some(_)) => {
+                restore = restore.saturating_add(1);
+                changes.push(("restore", path));
+            }
+            (None, None) => {}
+        }
+    }
+    Ok(DryRunWcDiff {
+        changes,
+        revert,
+        remove,
+        restore,
+    })
+}
+
+/// Writes `working_copy_changes` and `working_copy_summary` fields into a JSON object.
+pub(crate) fn write_wc_diff_fields(obj: &mut crate::json::JsonObject<'_>, diff: &DryRunWcDiff) {
+    obj.field_array("working_copy_changes", |arr| {
+        for (action, path) in &diff.changes {
+            arr.object(|item| {
+                item.field_str("action", action);
+                item.field_str("path", &String::from_utf8_lossy(path));
+            });
+        }
+    });
+    obj.field_object("working_copy_summary", |sum| {
+        sum.field_u64("total", diff.changes.len() as u64);
+        sum.field_u64("revert", diff.revert as u64);
+        sum.field_u64("remove", diff.remove as u64);
+        sum.field_u64("restore", diff.restore as u64);
+    });
+}

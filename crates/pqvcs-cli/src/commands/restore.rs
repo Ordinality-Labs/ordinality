@@ -14,10 +14,13 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
+use crate::commands::dry_run::{
+    compute_wc_diff, render_dry_run_preview, run_dry_run, write_wc_diff_fields,
+};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
+use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -29,6 +32,9 @@ use crate::wc::tree::{join, EmptyDirs, TreeBudget, TreeCache, TreePatch};
 use super::integrate::load_change;
 use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
 use super::RunContext;
+
+/// Stable schema tag for `ord restore --json` payloads.
+pub const RESTORE_JSON_SCHEMA: &str = "pqvcs/restore/v1";
 
 /// Arguments of `ord restore`.
 #[derive(Debug, Args)]
@@ -42,6 +48,9 @@ pub struct RestoreArgs {
     /// Show what restore would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
+    #[arg(long)]
+    pub json: bool,
     /// The paths to restore (default: every path).
     pub paths: Vec<PathBuf>,
 }
@@ -128,6 +137,35 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
     bridge.set_wc_state(wc_state);
+    if args.json {
+        let out = json::success_stream("restore", 384, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", RESTORE_JSON_SCHEMA);
+                obj.field_bool("dry_run", false);
+                obj.field_str("op_id", &op.render());
+                obj.field_str("from", from_expr);
+                obj.field_str("working_copy", &restored.render());
+                obj.field_array("paths", |arr| {
+                    for p in &plan.resolved_paths {
+                        arr.str(&String::from_utf8_lossy(p));
+                    }
+                });
+                obj.field_object("checkout", |co| {
+                    co.field_u64("written", report.written.len() as u64);
+                    co.field_u64("removed", report.removed.len() as u64);
+                    co.field_u64("rescued", report.rescued.len() as u64);
+                    co.field_u64("unmaterialized", report.unmaterialized.len() as u64);
+                    co.field_u64("pending", report.pending.len() as u64);
+                });
+            });
+        });
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| write_stdout(&out))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            });
+    }
     let text = render_restore(&plan.resolved_paths, &report);
     write_stdout(&text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
@@ -153,6 +191,23 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
             from_expr,
             &paths,
         )?;
+        if args.json {
+            let wc_diff = compute_wc_diff(state.overlay, &plan.current.tree, &plan.target_tree)?;
+            let out = json::success_stream("restore", 384, |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", RESTORE_JSON_SCHEMA);
+                    obj.field_bool("dry_run", true);
+                    obj.field_str("from", from_expr);
+                    obj.field_array("paths", |arr| {
+                        for p in &plan.resolved_paths {
+                            arr.str(&String::from_utf8_lossy(p));
+                        }
+                    });
+                    write_wc_diff_fields(obj, &wc_diff);
+                });
+            });
+            return write_stdout(&out);
+        }
         let header = if plan.resolved_paths.is_empty() {
             format!(
                 "would restore all paths from {}",

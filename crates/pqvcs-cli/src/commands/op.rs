@@ -656,7 +656,7 @@ fn write_path_changes(out: &mut String, changes: &[PathChange]) {
     }
 }
 
-fn write_op_metadata_fields(
+pub(super) fn write_op_metadata_fields(
     obj: &mut JsonObject<'_>,
     listing: &mut Listing<'_>,
     op: &IndexedOp,

@@ -49,6 +49,7 @@ use super::RunContext;
 use crate::diff_search::DiffFilter;
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
+use crate::json;
 use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::prefs::{LayeredPreferences, LogPlaceholder, LogTemplate, PrefKey, TemplateSegment};
@@ -165,13 +166,24 @@ pub struct LogArgs {
     /// Reverse output order (oldest first).
     #[arg(long)]
     pub reverse: bool,
+    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
+    #[arg(long, conflicts_with_all = ["template", "graph_style"])]
+    pub json: bool,
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
 }
 
+/// Payload schema identifier for `ord log --json`.
+pub const LOG_JSON_SCHEMA: &str = "pqvcs/log/v1";
+
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.json && args.format != LogFormat::Text {
+        return Err(
+            KernelError::InvalidParams("--json cannot be combined with non-text --format").into(),
+        );
+    }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let prefs = LayeredPreferences::load(Some(repo.dir()))?;
@@ -218,7 +230,11 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             until_ms,
             reverse: args.reverse,
         };
-        listing.operations(&query)?
+        if args.json {
+            listing.operations_json(&query)?
+        } else {
+            listing.operations(&query)?
+        }
     } else {
         let is_terminal = io::stdout().is_terminal();
         let no_color_unset = crate::env::var_os("NO_COLOR").is_none();
@@ -236,12 +252,16 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             None if !args.all => configured_revset.as_deref(),
             None => None,
         };
-        let configured_template = prefs
-            .configured_get(&PrefKey::LogTemplate)
-            .map(|(v, _)| v.to_owned());
-        let template = match args.template.as_deref().or(configured_template.as_deref()) {
-            Some(raw) => Some(LogTemplate::parse(raw)?),
-            None => None,
+        let template = if args.json {
+            None
+        } else {
+            let configured_template = prefs
+                .configured_get(&PrefKey::LogTemplate)
+                .map(|(v, _)| v.to_owned());
+            match args.template.as_deref().or(configured_template.as_deref()) {
+                Some(raw) => Some(LogTemplate::parse(raw)?),
+                None => None,
+            }
         };
         let query = RevisionQuery {
             limit,
@@ -260,6 +280,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             name_status: args.name_status,
             patch: args.patch,
             reverse: args.reverse,
+            json: args.json,
             paths: &paths,
         };
         listing.revisions(&query)?
@@ -284,6 +305,7 @@ struct RevisionQuery<'a> {
     name_status: bool,
     patch: bool,
     reverse: bool,
+    json: bool,
     paths: &'a [Vec<Vec<u8>>],
 }
 
@@ -439,6 +461,67 @@ impl<'a> Listing<'a, FsStore> {
         find_you: impl FnOnce(&Repo) -> Option<KeyId>,
     ) -> Result<Self, CliError> {
         Self::open_with_store(repo, repo.store(), idx, find_you)
+    }
+
+    /// Emits matching operations as a minified `ordinality.cli.v1` JSON envelope
+    /// with payload schema `pqvcs/log/v1` (`mode: "operations"`).
+    fn operations_json(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
+        let want_op_type = query.op_type.map(normalize_op_type);
+        let author_needle = query.author.map(str::to_lowercase);
+        let mut matched: Vec<usize> = Vec::new();
+        for op in self.idx.ops().iter().rev() {
+            if matched.len() >= query.limit {
+                break;
+            }
+            let op_type_label = type_name(op.op_type);
+            if let Some(ref want) = want_op_type {
+                if normalize_op_type(&op_type_label) != *want {
+                    continue;
+                }
+            }
+            let time = self.time(op);
+            if let Some(since) = query.since_ms {
+                if time < since {
+                    continue;
+                }
+            }
+            if let Some(until) = query.until_ms {
+                if time > until {
+                    continue;
+                }
+            }
+            let signer = self.signer(op);
+            if let Some(ref needle) = author_needle {
+                let signer_matches = signer.to_lowercase().contains(needle);
+                let run_matches = op
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| hex::encode(run).contains(needle));
+                if !signer_matches && !run_matches {
+                    continue;
+                }
+            }
+            matched.push(op.position);
+        }
+        if query.reverse {
+            matched.reverse();
+        }
+        let capacity = 160usize.saturating_add(matched.len().saturating_mul(512));
+        json::try_success_stream("log", capacity, |w| {
+            w.object(|data| -> Result<(), CliError> {
+                data.field_str("schema", LOG_JSON_SCHEMA);
+                data.field_str("mode", "operations");
+                data.field_array("operations", |arr| -> Result<(), CliError> {
+                    for pos in matched {
+                        let Some(op) = self.idx.ops().get(pos) else {
+                            continue;
+                        };
+                        arr.object(|item| super::op::write_op_metadata_fields(item, self, op))?;
+                    }
+                    Ok(())
+                })
+            })
+        })
     }
 
     /// Reads each Operation's time and Delegation from the index's replay with
@@ -638,10 +721,10 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         let view = self.view()?;
         if query.revision.is_none() && query.limit < usize::MAX {
             if query.limit == 0 {
-                return Ok(empty_format_output(query.format));
+                return Ok(empty_revisions_output(query));
             }
             let Some(view) = view else {
-                return Ok(empty_format_output(query.format));
+                return Ok(empty_revisions_output(query));
             };
             return self.revisions_bounded(&view, query);
         }
@@ -663,12 +746,12 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 Some(view) => {
                     revset::ancestors_of_cached(store, [view.working_copy.clone()], &mut changes)?
                 }
-                None => return Ok(empty_format_output(query.format)),
+                None => return Ok(empty_revisions_output(query)),
             }
         };
 
         if query.limit == 0 || selected.is_empty() {
-            return Ok(empty_format_output(query.format));
+            return Ok(empty_revisions_output(query));
         }
 
         for id in &selected {
@@ -739,7 +822,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         if selected.is_empty() {
-            return Ok(empty_format_output(query.format));
+            return Ok(empty_revisions_output(query));
         }
 
         // Compute effective parent edges within `selected` (nearest selected
@@ -901,7 +984,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         if matched.is_empty() {
-            return Ok(empty_format_output(query.format));
+            return Ok(empty_revisions_output(query));
         }
 
         let selected: HashSet<ObjectId> = matched.into_iter().collect();
@@ -932,6 +1015,184 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         )
     }
 
+    fn render_revisions_json(
+        &mut self,
+        ordered: &[ObjectId],
+        effective_parents: &HashMap<ObjectId, Vec<ObjectId>>,
+        changes: &mut HashMap<ObjectId, Change>,
+        view: Option<&View>,
+        query: &RevisionQuery<'_>,
+    ) -> Result<String, CliError> {
+        let mut tree_cache = TreeCache::new(self.store);
+        let conflict_by_rev = collect_conflicts(&mut tree_cache, ordered, changes);
+        let working_copy = view.map(|v| &v.working_copy);
+        let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        if let Some(view) = view {
+            for (name, rev) in view.branches() {
+                branch_map
+                    .entry(rev.clone())
+                    .or_default()
+                    .push(escape(name));
+            }
+            for (name, rev) in view.tags() {
+                tag_map.entry(rev.clone()).or_default().push(escape(name));
+            }
+        }
+        for (name, rev) in self.ensure_git_mapping()?.remote_branches() {
+            remote_map.entry(rev).or_default().push(escape(&name));
+        }
+
+        let want_files = query.stat || query.name_status;
+        let mut file_summaries: HashMap<ObjectId, RevisionFileSummary> = HashMap::new();
+        if want_files {
+            for id in ordered {
+                let Some(change) = changes.get(id).cloned() else {
+                    continue;
+                };
+                let summary = revision_file_summary(
+                    self.repo,
+                    &change,
+                    changes,
+                    &mut tree_cache,
+                    query.stat,
+                )?;
+                file_summaries.insert(id.clone(), summary);
+            }
+        }
+
+        let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
+        let capacity = 160usize.saturating_add(ordered.len().saturating_mul(512));
+        json::try_success_stream("log", capacity, |w| {
+            w.object(|data| -> Result<(), CliError> {
+                data.field_str("schema", LOG_JSON_SCHEMA);
+                data.field_str("mode", "revisions");
+                data.field_array("revisions", |arr| -> Result<(), CliError> {
+                    for id in ordered {
+                        let Some(change) = changes.get(id) else {
+                            continue;
+                        };
+                        let (time, signer, raw_tag) = self.revision_origin(id, change);
+                        let tag_clean = raw_tag.trim().trim_matches(['[', ']']);
+                        let creator = self.idx.creator(id);
+                        let signer_key_id = creator.map(|op| hex::encode(op.signer.as_bytes()));
+                        let agent_run = creator.and_then(|op| op.run.as_deref()).map(hex::encode);
+                        let is_wc = working_copy == Some(id);
+                        let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
+                        let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
+                        let remotes = remote_map.get(id).map_or(&[][..], Vec::as_slice);
+                        let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
+                        let eff_parents = effective_parents.get(id).map_or(&[][..], Vec::as_slice);
+                        let file_summary = file_summaries.get(id);
+
+                        arr.object(|item| {
+                            item.field_str("change_id", &change.id.render());
+                            item.field_str("revision", &id.render());
+                            item.field_array("parents", |ps| {
+                                for parent in &change.parents {
+                                    ps.str(&parent.render());
+                                }
+                            });
+                            item.field_array("effective_parents", |ps| {
+                                for parent in eff_parents {
+                                    if displayed_set.contains(parent) {
+                                        ps.str(&parent.render());
+                                    }
+                                }
+                            });
+                            item.field_u64("time", time);
+                            item.field_str("timestamp", &format_time(time));
+                            item.field_str("signer", &signer);
+                            item.field_opt_str("signer_key_id", signer_key_id.as_deref());
+                            item.field_opt_str("agent_run", agent_run.as_deref());
+                            item.field_opt_str("tag", (!tag_clean.is_empty()).then_some(tag_clean));
+                            item.field_str("description", &escape(&change.description));
+                            item.field_bool("working_copy", is_wc);
+                            item.field_bool("has_conflict", has_conflict);
+                            item.field_array("branches", |bs| {
+                                for b in branches {
+                                    bs.str(b);
+                                }
+                            });
+                            item.field_array("remotes", |rs| {
+                                for r in remotes {
+                                    rs.str(r);
+                                }
+                            });
+                            item.field_array("tags", |ts| {
+                                for t in tags {
+                                    ts.str(t);
+                                }
+                            });
+                            if let Some(summary) = file_summary {
+                                item.field_array("files", |fs| {
+                                    for f in &summary.files {
+                                        fs.object(|fo| {
+                                            fo.field_str("path", &f.path);
+                                            fo.field_str("status", f.status.as_str());
+                                            fo.field_str("code", &f.status.code().to_string());
+                                            match f.counts {
+                                                None => {
+                                                    fo.field_null("binary");
+                                                    fo.field_null("insertions");
+                                                    fo.field_null("deletions");
+                                                }
+                                                Some(StatCounts::Binary) => {
+                                                    fo.field_bool("binary", true);
+                                                    fo.field_null("insertions");
+                                                    fo.field_null("deletions");
+                                                }
+                                                Some(StatCounts::Text {
+                                                    insertions,
+                                                    deletions,
+                                                }) => {
+                                                    fo.field_bool("binary", false);
+                                                    fo.field_u64(
+                                                        "insertions",
+                                                        u64::try_from(insertions)
+                                                            .unwrap_or(u64::MAX),
+                                                    );
+                                                    fo.field_u64(
+                                                        "deletions",
+                                                        u64::try_from(deletions)
+                                                            .unwrap_or(u64::MAX),
+                                                    );
+                                                }
+                                            }
+                                        });
+                                    }
+                                });
+                                if let Some((ins, del)) = summary.stat_totals {
+                                    item.field_object("stat", |st| {
+                                        st.field_u64(
+                                            "files_changed",
+                                            u64::try_from(summary.files.len()).unwrap_or(u64::MAX),
+                                        );
+                                        st.field_u64(
+                                            "insertions",
+                                            u64::try_from(ins).unwrap_or(u64::MAX),
+                                        );
+                                        st.field_u64(
+                                            "deletions",
+                                            u64::try_from(del).unwrap_or(u64::MAX),
+                                        );
+                                    });
+                                } else {
+                                    item.field_null("stat");
+                                }
+                            } else {
+                                item.field_null("files");
+                                item.field_null("stat");
+                            }
+                        });
+                    }
+                    Ok(())
+                })
+            })
+        })
+    }
+
     /// Formats `ordered` revisions either as flat `--no-graph` rows or as an
     /// ASCII DAG graph.
     fn render_revisions(
@@ -942,6 +1203,10 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         view: Option<&View>,
         query: &RevisionQuery<'_>,
     ) -> Result<String, CliError> {
+        if query.json {
+            return self.render_revisions_json(ordered, effective_parents, changes, view, query);
+        }
+
         let want_details = query.stat || query.name_status || query.patch;
         let mut tree_cache = TreeCache::new(self.store);
         let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
@@ -1633,6 +1898,111 @@ impl ChangeStatus {
             Self::Conflicted => 'C',
         }
     }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Modified => "modified",
+            Self::Deleted => "deleted",
+            Self::Conflicted => "conflicted",
+        }
+    }
+}
+
+fn empty_revisions_output(query: &RevisionQuery<'_>) -> String {
+    if query.json {
+        json::success_stream("log", 128, |w| {
+            w.object(|data| {
+                data.field_str("schema", LOG_JSON_SCHEMA);
+                data.field_str("mode", "revisions");
+                data.field_array("revisions", |_| {});
+            });
+        })
+    } else {
+        empty_format_output(query.format)
+    }
+}
+
+struct RevisionFileEntry {
+    path: String,
+    status: ChangeStatus,
+    counts: Option<StatCounts>,
+}
+
+struct RevisionFileSummary {
+    files: Vec<RevisionFileEntry>,
+    stat_totals: Option<(usize, usize)>,
+}
+
+fn revision_file_summary(
+    repo: &Repo,
+    change: &Change,
+    changes: &mut HashMap<ObjectId, Change>,
+    tree_cache: &mut TreeCache<'_>,
+    include_stat: bool,
+) -> Result<RevisionFileSummary, CliError> {
+    let diff = if let Some(parent_id) = change.parents.first() {
+        let parent_tree = if let Some(parent) = changes.get(parent_id) {
+            parent.tree.clone()
+        } else {
+            let bytes = repo.store().get(parent_id)?;
+            let parent = Change::decode(&bytes).map_err(KernelError::from)?;
+            let tree = parent.tree.clone();
+            changes.insert(parent_id.clone(), parent);
+            tree
+        };
+        if parent_tree == change.tree {
+            return Ok(RevisionFileSummary {
+                files: Vec::new(),
+                stat_totals: include_stat.then_some((0, 0)),
+            });
+        }
+        tree_cache.diff_trees_with(&parent_tree, &change.tree, EmptyDirs::Omit)?
+    } else {
+        tree_cache.diff_from_empty_with(&change.tree, EmptyDirs::Omit)?
+    };
+
+    let mut files = Vec::new();
+    let mut total_ins = 0usize;
+    let mut total_del = 0usize;
+    for (path, entry) in &diff {
+        let b = entry.old.as_ref();
+        let a = entry.new.as_ref();
+        if b == a {
+            continue;
+        }
+        let status = match (b, a) {
+            (None, Some(entry)) if entry.kind == EntryKind::Conflict => ChangeStatus::Conflicted,
+            (None, Some(_)) => ChangeStatus::Added,
+            (Some(_), None) => ChangeStatus::Deleted,
+            (Some(_), Some(entry)) if entry.kind == EntryKind::Conflict => ChangeStatus::Conflicted,
+            (Some(_), Some(_)) => ChangeStatus::Modified,
+            (None, None) => continue,
+        };
+        let counts = if include_stat {
+            let c = compute_stat_counts(repo, b, a)?;
+            if let StatCounts::Text {
+                insertions,
+                deletions,
+            } = c
+            {
+                total_ins = total_ins.saturating_add(insertions);
+                total_del = total_del.saturating_add(deletions);
+            }
+            Some(c)
+        } else {
+            None
+        };
+        files.push(RevisionFileEntry {
+            path: escape(path),
+            status,
+            counts,
+        });
+    }
+    Ok(RevisionFileSummary {
+        files,
+        stat_totals: include_stat.then_some((total_ins, total_del)),
+    })
 }
 
 enum StatCounts {

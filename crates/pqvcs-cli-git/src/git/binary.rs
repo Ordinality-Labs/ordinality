@@ -354,6 +354,30 @@ impl Git {
         execute(command, &name, stdin)
     }
 
+    /// Runs one Git command without inheriting stdio, keeping repository hooks
+    /// enabled (unlike [`Git::run`], which passes `core.hooksPath=/dev/null`).
+    /// Used by `ord git push --json` when opt-in `pre-push` hooks are active so
+    /// Git output cannot pollute stdout.
+    pub fn run_with_hooks(&self, args: &[&OsStr], stdin: &[u8]) -> Result<Vec<u8>, CliError> {
+        let mut command = Command::new(&self.exe);
+        command
+            .arg(prefixed_os("--git-dir=", &self.git_dir))
+            .arg(prefixed_os("--work-tree=", &self.work_tree))
+            .args(args)
+            .current_dir(&self.work_tree)
+            .stdin(if stdin.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        pqvcs_cli_core::env::apply_to_command(&mut command);
+        scrub_environment(&mut command);
+        let name = command_name(args);
+        execute(command, &name, stdin)
+    }
+
     /// Runs one Git command on the same repository, with `work_tree` as the
     /// work tree and current directory and `index` as the index file. The
     /// real work tree is in [`WORK_TREE_ENV`].

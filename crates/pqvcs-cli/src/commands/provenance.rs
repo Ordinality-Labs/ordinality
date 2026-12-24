@@ -64,6 +64,9 @@ pub struct ProvenanceArgs {
     /// Output format (`text`, `markdown`, or `json`).
     #[arg(long, value_enum, default_value_t = ProvenanceFormat::Text)]
     pub format: ProvenanceFormat,
+    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
+    #[arg(long, conflicts_with = "format")]
+    pub json: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,7 +137,12 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
 
     let report = collect_report(&repo, &idx, you, &args.revset, &selected, verification)?;
 
-    let output = match args.format {
+    let effective_format = if args.json {
+        ProvenanceFormat::Json
+    } else {
+        args.format
+    };
+    let output = match effective_format {
         ProvenanceFormat::Text => render_text(&report),
         ProvenanceFormat::Markdown => render_markdown(&report),
         ProvenanceFormat::Json => json::success("provenance", report_json(&report)),

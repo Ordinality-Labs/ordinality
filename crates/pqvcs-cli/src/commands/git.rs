@@ -27,13 +27,22 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::tree::{flatten, EmptyDirs};
 use crate::CliError;
 
+/// Stable schema tag for `ord git colocate --json` payloads.
+pub const GIT_COLOCATE_JSON_SCHEMA: &str = "pqvcs/git-colocate/v1";
+/// Stable schema tag for `ord git sync --json` payloads.
+pub const GIT_SYNC_JSON_SCHEMA: &str = "pqvcs/git-sync/v1";
+/// Stable schema tag for `ord git fetch --json` payloads.
+pub const GIT_FETCH_JSON_SCHEMA: &str = "pqvcs/git-fetch/v1";
+/// Stable schema tag for `ord git push --json` payloads.
+pub const GIT_PUSH_JSON_SCHEMA: &str = "pqvcs/git-push/v1";
+
 /// Commands for the colocated Git bridge.
 #[derive(Debug, Subcommand)]
 pub enum GitCommand {
     /// Set up colocation with Git.
-    Colocate,
+    Colocate(ColocateArgs),
     /// Import from and export to colocated Git.
-    Sync,
+    Sync(SyncArgs),
     /// Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality.
     Fetch(FetchArgs),
     /// Export local changes, push to a Git remote, and sync updated remote-tracking refs.
@@ -46,6 +55,22 @@ pub enum GitCommand {
     Mapping(MappingArgs),
 }
 
+/// Arguments of `ord git colocate`.
+#[derive(Debug, Default, Args)]
+pub struct ColocateArgs {
+    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments of `ord git sync`.
+#[derive(Debug, Default, Args)]
+pub struct SyncArgs {
+    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
+    #[arg(long)]
+    pub json: bool,
+}
+
 /// Arguments of `ord git fetch`.
 #[derive(Debug, Args)]
 pub struct FetchArgs {
@@ -55,6 +80,9 @@ pub struct FetchArgs {
     /// Fetch all configured remotes.
     #[arg(long, conflicts_with = "remote")]
     pub all: bool,
+    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
+    #[arg(long)]
+    pub json: bool,
     /// Remote name to fetch from (defaults to Git's configured remote).
     pub remote: Option<String>,
     /// Optional refspecs to fetch.
@@ -82,6 +110,9 @@ pub struct PushArgs {
     /// Skip repository `pre-push` hooks (allowed for human device signers only; refused in `ord agent` runs).
     #[arg(long)]
     pub no_verify: bool,
+    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
+    #[arg(long)]
+    pub json: bool,
     /// Remote name to push to (defaults to the branch's configured remote or `origin`).
     pub remote: Option<String>,
     /// Optional refspecs to push (defaults to the current branch).
@@ -153,8 +184,8 @@ pub struct MappingArgs {
 /// Runs a Git bridge command.
 pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
-        GitCommand::Colocate => colocate(ctx),
-        GitCommand::Sync => sync(ctx),
+        GitCommand::Colocate(args) => colocate(args, ctx),
+        GitCommand::Sync(args) => sync(args, ctx),
         GitCommand::Fetch(args) => fetch(args, ctx),
         GitCommand::Push(args) => push(args, ctx),
         GitCommand::Lfs(args) => git_lfs(args, ctx),
@@ -208,10 +239,20 @@ fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 }
 
-fn colocate(ctx: &RunContext) -> Result<(), CliError> {
+fn colocate(args: &ColocateArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (repo, mut idx, key_store) = open_write(ctx)?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     if crate::git::colocate::read_config(&repo)?.is_some() {
+        if args.json {
+            let out = json::success_stream("git colocate", 192, |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", GIT_COLOCATE_JSON_SCHEMA);
+                    obj.field_bool("already_colocated", true);
+                    obj.field_bool("colocated", true);
+                });
+            });
+            return super::save::write_stdout(&out);
+        }
         return super::save::write_stdout("already colocated with Git; nothing to do\n");
     }
     crate::git::colocate::colocate(&repo)?;
@@ -220,6 +261,16 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
     let git_dir = bridge.git().map(|g| g.git_dir().to_path_buf());
     let git_config = bridge.config().cloned();
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+    if args.json {
+        let out = json::success_stream("git colocate", 256, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", GIT_COLOCATE_JSON_SCHEMA);
+                obj.field_bool("already_colocated", false);
+                obj.field_bool("colocated", true);
+            });
+        });
+        return super::save::write_stdout(&out);
+    }
     let notices =
         format_colocation_interop_notices(&repo, &idx, git_dir.as_deref(), git_config.as_ref())?;
     let mut out = String::from(
@@ -229,7 +280,7 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
     super::save::write_stdout(&out)
 }
 
-fn sync(ctx: &RunContext) -> Result<(), CliError> {
+fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (repo, mut idx, key_store) = open_write(ctx)?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     if !crate::git::colocate::is_colocated(&repo) {
@@ -240,6 +291,42 @@ fn sync(ctx: &RunContext) -> Result<(), CliError> {
     super::save::print_snapshot_warnings(&report);
     let export_summary =
         super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+    if args.json {
+        let mut combined_import = import_summary.clone();
+        combined_import.extend(export_summary.reimported.clone());
+        let changed = !(combined_import.is_empty()
+            && export_summary.commits == 0
+            && export_summary.updates.is_empty()
+            && export_summary.head.is_none()
+            && export_summary.warnings.is_empty());
+        let out = json::success_stream("git sync", 384, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", GIT_SYNC_JSON_SCHEMA);
+                obj.field_bool("changed", changed);
+                obj.field_u64("imported_commits", combined_import.commits as u64);
+                obj.field_array("parked_refs", |arr| {
+                    for r in &combined_import.parked_refs {
+                        arr.str(&String::from_utf8_lossy(r));
+                    }
+                });
+                obj.field_u64("exported_commits", export_summary.commits as u64);
+                obj.field_array("updated_refs", |arr| {
+                    for update in &export_summary.updates {
+                        let action = match update.kind {
+                            RefChangeKind::Created => "created",
+                            RefChangeKind::Updated => "updated",
+                            RefChangeKind::Deleted => "deleted",
+                        };
+                        arr.object(|u| {
+                            u.field_str("action", action);
+                            u.field_str("name", &String::from_utf8_lossy(&update.name));
+                        });
+                    }
+                });
+            });
+        });
+        return super::save::write_stdout(&out);
+    }
     let output = format_sync_summary(&import_summary, &export_summary);
     super::save::write_stdout(&output)
 }
@@ -307,7 +394,11 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
     drop(signer);
     drop(idx);
     drop(repo);
-    git.run_interactive(&git_args)?;
+    if args.json {
+        let _ = git.run(&git_args, b"")?;
+    } else {
+        git.run_interactive(&git_args)?;
+    }
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -319,6 +410,31 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
         &signer,
         &mut post_bridge,
     )?;
+    if args.json {
+        let out = json::success_stream("git fetch", 256, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", GIT_FETCH_JSON_SCHEMA);
+                obj.field_bool("prune", args.prune);
+                obj.field_bool("all", args.all);
+                match &args.remote {
+                    Some(remote) => obj.field_str("remote", remote),
+                    None => obj.field_null("remote"),
+                }
+                obj.field_array("refspecs", |arr| {
+                    for spec in &args.refspecs {
+                        arr.str(spec);
+                    }
+                });
+                obj.field_u64("imported_commits", imported.commits as u64);
+                obj.field_array("parked_refs", |arr| {
+                    for r in &imported.parked_refs {
+                        arr.str(&String::from_utf8_lossy(r));
+                    }
+                });
+            });
+        });
+        return super::save::write_stdout(&out);
+    }
     let output = format_fetch_summary(&imported);
     super::save::write_stdout(&output)
 }
@@ -372,6 +488,25 @@ fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     crate::git::import::warn_if_git_stale(&repo, &idx);
 
     let plan = resolve_push_plan(&repo, &idx, args)?;
+    if args.json {
+        let up_to_date = args.stack && plan.push_specs.is_empty();
+        let out = json::success_stream("git push", 256, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", GIT_PUSH_JSON_SCHEMA);
+                obj.field_bool("dry_run", true);
+                obj.field_bool("up_to_date", up_to_date);
+                obj.field_str("remote", &plan.remote);
+                obj.field_bool("force_with_lease", plan.use_force_with_lease);
+                obj.field_array("refspecs", |arr| {
+                    for spec in &plan.push_specs {
+                        arr.str(spec);
+                    }
+                });
+                obj.field_u64("exported_commits", 0);
+            });
+        });
+        return super::save::write_stdout(&out);
+    }
     if args.stack && plan.push_specs.is_empty() {
         return super::save::write_stdout("Git push: stack is already up to date.\n");
     }
@@ -414,6 +549,20 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         use_force_with_lease,
     } = resolve_push_plan(&repo, &idx, args)?;
     if args.stack && push_specs.is_empty() {
+        if args.json {
+            let out = json::success_stream("git push", 256, |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", GIT_PUSH_JSON_SCHEMA);
+                    obj.field_bool("dry_run", false);
+                    obj.field_bool("up_to_date", true);
+                    obj.field_str("remote", &remote);
+                    obj.field_bool("force_with_lease", use_force_with_lease);
+                    obj.field_array("refspecs", |_| {});
+                    obj.field_u64("exported_commits", export_summary.commits as u64);
+                });
+            });
+            return super::save::write_stdout(&out);
+        }
         return super::save::write_stdout("Git push: stack is already up to date.\n");
     }
 
@@ -441,7 +590,13 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     drop(signer);
     drop(idx);
     drop(repo);
-    if run_push_hooks {
+    if args.json {
+        if run_push_hooks {
+            let _ = git.run_with_hooks(&git_args, b"")?;
+        } else {
+            let _ = git.run(&git_args, b"")?;
+        }
+    } else if run_push_hooks {
         git.run_interactive_with_hooks(&git_args)?;
     } else {
         git.run_interactive(&git_args)?;
@@ -457,6 +612,24 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         &signer,
         &mut post_bridge,
     )?;
+    if args.json {
+        let out = json::success_stream("git push", 320, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", GIT_PUSH_JSON_SCHEMA);
+                obj.field_bool("dry_run", false);
+                obj.field_bool("up_to_date", false);
+                obj.field_str("remote", &remote);
+                obj.field_bool("force_with_lease", use_force_with_lease);
+                obj.field_array("refspecs", |arr| {
+                    for spec in &push_specs {
+                        arr.str(spec);
+                    }
+                });
+                obj.field_u64("exported_commits", export_summary.commits as u64);
+            });
+        });
+        return super::save::write_stdout(&out);
+    }
     let output = format_push_summary(&remote, &push_specs, use_force_with_lease, &export_summary);
     super::save::write_stdout(&output)
 }

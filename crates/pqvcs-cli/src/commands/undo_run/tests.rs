@@ -180,6 +180,7 @@ fn prepare_skips_untouched_sibling_directories() {
         yes: false,
         force: false,
         dry_run: true,
+        json: false,
         exclude: Vec::new(),
         paths: Vec::new(),
     };

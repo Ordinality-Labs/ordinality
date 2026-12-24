@@ -22,6 +22,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
+use crate::json::{self, JsonObject};
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::prefs::{LayeredPreferences, PrefKey};
@@ -113,6 +114,9 @@ impl ConflictSideArg {
 /// hunk in `ord resolve --show` and the interactive wizard preview.
 const PREVIEW_CONTEXT_LINES: usize = 3;
 
+/// Stable schema tag for `ord resolve --json` payloads.
+pub const RESOLVE_JSON_SCHEMA: &str = "pqvcs/resolve/v1";
+
 /// Arguments of `ord resolve`.
 #[derive(Debug, Args)]
 #[command(group(
@@ -176,6 +180,10 @@ pub struct ResolveArgs {
     #[arg(long)]
     pub force: bool,
 
+    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
+    #[arg(long, conflicts_with = "tool")]
+    pub json: bool,
+
     /// Conflicted paths to inspect or resolve.
     pub paths: Vec<PathBuf>,
 }
@@ -184,13 +192,13 @@ pub struct ResolveArgs {
 pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let rev_expr = args.revision.as_deref();
     if args.list {
-        return list_conflicts(ctx, rev_expr);
+        return list_conflicts(ctx, rev_expr, args.json);
     }
     if args.show {
-        return show_conflicts(ctx, rev_expr, args.all, &args.paths);
+        return show_conflicts(ctx, rev_expr, args.all, &args.paths, args.json);
     }
     if let (Some(dest), Some(side)) = (&args.extract, args.side) {
-        return extract_side(ctx, rev_expr, dest, side, &args.paths);
+        return extract_side(ctx, rev_expr, dest, side, &args.paths, args.json);
     }
     if let Some(side) = args.take {
         return apply_resolution(
@@ -200,6 +208,7 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             args.all,
             &args.paths,
             ResolutionMode::Take(side),
+            args.json,
         );
     }
     if args.mark_resolved {
@@ -212,7 +221,13 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             ResolutionMode::MarkResolved {
                 allow_markers: args.allow_markers,
             },
+            args.json,
         );
+    }
+    if args.json {
+        return Err(CliError::Resolve(
+            "--json requires an explicit non-interactive mode (--list, --show, --extract, --take, or --mark-resolved)".to_owned(),
+        ));
     }
     if let Some(raw_tool) = args.tool.as_deref() {
         let (explicit_tool, effective_paths) =
@@ -405,9 +420,123 @@ fn render_conflict_list(
     Ok(out)
 }
 
-fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>) -> Result<(), CliError> {
-    let out = render_conflict_list(ctx, rev_expr, &[])?;
+fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>, as_json: bool) -> Result<(), CliError> {
+    if !as_json {
+        let out = render_conflict_list(ctx, rev_expr, &[])?;
+        return write_stdout(&out);
+    }
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let idx = super::open_index_read_only(&repo)?;
+    let target = load_target_revision(&repo, &idx, rev_expr)?;
+    let conflicts = conflict_entries(&target.flat);
+    let wc_state = if target.is_wc {
+        Some(WcState::load(&repo)?)
+    } else {
+        None
+    };
+    let mut items = Vec::with_capacity(conflicts.len());
+    for (path, entry) in &conflicts {
+        let conflict = load_conflict(&repo, &entry.target)?;
+        let summary = conflict::summarize_multi(repo.store(), &conflict)?;
+        let modified = match &wc_state {
+            Some(state) => is_conflict_modified_on_disk(&repo, state, path, &conflict)?,
+            None => false,
+        };
+        items.push((path.clone(), summary, modified));
+    }
+    let out = json::success_stream(
+        "resolve",
+        256usize.saturating_add(items.len().saturating_mul(256)),
+        |w| {
+            w.object(|obj| {
+                obj.field_str("schema", RESOLVE_JSON_SCHEMA);
+                obj.field_str("mode", "list");
+                obj.field_str("revision", &target.rev_id.render());
+                obj.field_bool("is_working_copy", target.is_wc);
+                obj.field_array("conflicts", |arr| {
+                    for (path, summary, modified) in &items {
+                        arr.object(|item| {
+                            write_conflict_summary_fields(item, path, summary, *modified, None);
+                        });
+                    }
+                });
+            });
+        },
+    );
     write_stdout(&out)
+}
+
+pub(super) fn conflict_origin_str(origin: ConflictOrigin) -> &'static str {
+    match origin {
+        ConflictOrigin::UndoRun => "undo_run",
+        ConflictOrigin::Merge => "merge",
+        ConflictOrigin::Rebase => "rebase",
+    }
+}
+
+pub(super) fn write_conflict_summary_fields(
+    obj: &mut JsonObject<'_>,
+    path: &[u8],
+    summary: &conflict::ConflictSummary,
+    modified: bool,
+    preview: Option<&str>,
+) {
+    obj.field_str("path", &String::from_utf8_lossy(path));
+    obj.field_str("kind", summary.kind.as_str());
+    obj.field_str("origin", conflict_origin_str(summary.origin));
+    obj.field_bool("multi_sided", summary.is_multi_sided());
+    obj.field_bool("modified_on_disk", modified);
+    match summary.hunk_count {
+        Some(n) => obj.field_u64("hunk_count", n as u64),
+        None => obj.field_null("hunk_count"),
+    }
+    obj.field_array("sides", |arr| {
+        if summary.is_multi_sided() {
+            for (idx, side) in summary.adds.iter().enumerate() {
+                let label = format!("side {}", idx.saturating_add(1));
+                arr.object(|s| write_side_summary_fields(s, "add", &label, side));
+            }
+            for (idx, base) in summary.bases.iter().enumerate() {
+                let label = format!("base {}", idx.saturating_add(1));
+                arr.object(|s| write_side_summary_fields(s, "base", &label, base));
+            }
+        } else {
+            let (cur_label, base_label, oth_label) = conflict::side_labels(summary.origin);
+            arr.object(|s| write_side_summary_fields(s, "add", cur_label, &summary.current));
+            arr.object(|s| write_side_summary_fields(s, "base", base_label, &summary.after));
+            arr.object(|s| write_side_summary_fields(s, "add", oth_label, &summary.before));
+        }
+    });
+    if let Some(preview_text) = preview {
+        obj.field_str("preview", preview_text);
+    }
+}
+
+fn write_side_summary_fields(
+    obj: &mut JsonObject<'_>,
+    role: &str,
+    label: &str,
+    side: &conflict::SideSummary,
+) {
+    obj.field_str("role", role);
+    obj.field_str("label", label);
+    obj.field_str("kind", side.kind_name);
+    match &side.detail {
+        Some(detail) => obj.field_str("detail", detail),
+        None => obj.field_null("detail"),
+    }
+}
+
+fn entry_kind_label(kind: Option<EntryKind>) -> &'static str {
+    match kind {
+        None => "absent",
+        Some(EntryKind::File) => "file",
+        Some(EntryKind::Executable) => "executable",
+        Some(EntryKind::Symlink) => "symlink",
+        Some(EntryKind::Directory) => "directory",
+        Some(EntryKind::Submodule) => "submodule",
+        Some(EntryKind::Conflict) => "conflict",
+    }
 }
 
 fn load_working_copy(repo: &Repo, idx: &OpIndex) -> Result<TargetRevision, CliError> {
@@ -480,6 +609,7 @@ fn extract_side(
     dest: &Path,
     side_arg: ConflictSideArg,
     raw_paths: &[PathBuf],
+    as_json: bool,
 ) -> Result<(), CliError> {
     if raw_paths.len() != 1 {
         return Err(CliError::Resolve(
@@ -542,6 +672,22 @@ fn extract_side(
         }
     }
 
+    if as_json {
+        let out = json::success_stream("resolve", 256, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", RESOLVE_JSON_SCHEMA);
+                obj.field_str("mode", "extract");
+                obj.field_str("revision", &target.rev_id.render());
+                obj.field_bool("is_working_copy", target.is_wc);
+                obj.field_str("path", &String::from_utf8_lossy(&resolved));
+                obj.field_str("side", &side_label);
+                obj.field_str("destination", &dest.to_string_lossy());
+                obj.field_str("kind", entry_kind_label(side.kind));
+            });
+        });
+        return write_stdout(&out);
+    }
+
     let text = format!(
         "extracted {side_label} side of {} to {}\n",
         escape(&resolved),
@@ -557,6 +703,7 @@ fn apply_resolution(
     all: bool,
     raw_paths: &[PathBuf],
     mode: ResolutionMode,
+    as_json: bool,
 ) -> Result<(), CliError> {
     if all && !raw_paths.is_empty() {
         return Err(CliError::Resolve(
@@ -760,6 +907,56 @@ fn apply_resolution(
     } else {
         None
     };
+
+    if as_json {
+        let mode_str = match mode {
+            ResolutionMode::Take(_) => "take",
+            ResolutionMode::MarkResolved { .. } => "mark_resolved",
+        };
+        let out = json::success_stream(
+            "resolve",
+            384usize.saturating_add(resolved_details.len().saturating_mul(96)),
+            |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", RESOLVE_JSON_SCHEMA);
+                    obj.field_str("mode", mode_str);
+                    obj.field_str("revision", &pre_target.rev_id.render());
+                    obj.field_bool("is_working_copy", pre_target.is_wc);
+                    obj.field_str("op_id", &op.render());
+                    obj.field_str("resolved_revision", &rewrite.resolved_id.render());
+                    obj.field_array("created_revisions", |arr| {
+                        for rev in &rewrite.created {
+                            arr.str(&rev.render());
+                        }
+                    });
+                    obj.field_array("resolved", |arr| {
+                        for (path, how) in &resolved_details {
+                            arr.object(|item| {
+                                item.field_str("path", &String::from_utf8_lossy(path));
+                                item.field_str("action", how);
+                            });
+                        }
+                    });
+                    match &checkout_report {
+                        Some(report) => obj.field_object("checkout", |co| {
+                            co.field_u64("written", report.written.len() as u64);
+                            co.field_u64("removed", report.removed.len() as u64);
+                            co.field_u64("rescued", report.rescued.len() as u64);
+                            co.field_u64("unmaterialized", report.unmaterialized.len() as u64);
+                            co.field_u64("pending", report.pending.len() as u64);
+                        }),
+                        None => obj.field_null("checkout"),
+                    }
+                });
+            },
+        );
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| write_stdout(&out))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            });
+    }
 
     let text = render_resolved(&resolved_details, checkout_report.as_ref());
     write_stdout(&text)

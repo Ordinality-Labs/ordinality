@@ -2,12 +2,18 @@
 
 use clap::Args;
 
-use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
-use crate::commands::save::id_prefix;
+use crate::commands::dry_run::{
+    compute_wc_diff, render_dry_run_preview, run_dry_run, write_wc_diff_fields,
+};
+use crate::commands::save::{id_prefix, write_stdout};
 use crate::commands::undo::{apply_undo_operation, working_copy_tree, UndoTargetKind};
 use crate::commands::RunContext;
 use crate::error::CliError;
 use crate::helpers::load_view;
+use crate::json;
+
+/// Stable schema tag for `ord redo --json` payloads.
+pub const REDO_JSON_SCHEMA: &str = "pqvcs/redo/v1";
 
 /// Arguments of `ord redo`.
 #[derive(Debug, Args)]
@@ -18,6 +24,9 @@ pub struct RedoArgs {
     /// Show what redo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Reverses the latest active `ord undo` operation, restoring its prior view
@@ -26,7 +35,7 @@ pub fn redo(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return redo_dry_run(args, ctx);
     }
-    apply_undo_operation(UndoTargetKind::Redo, args.force, ctx)
+    apply_undo_operation(UndoTargetKind::Redo, args.force, args.json, ctx)
 }
 
 /// Read-only preview of `ord redo --dry-run`. Opens under the shared lock and
@@ -49,6 +58,19 @@ fn redo_dry_run(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let from_view = state.effective_view()?;
         let from = working_copy_tree(state.overlay, &from_view)?;
         let to = working_copy_tree(state.overlay, &to_view)?;
+        if args.json {
+            let wc_diff = compute_wc_diff(state.overlay, &from, &to)?;
+            let out = json::success_stream("redo", 384, |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", REDO_JSON_SCHEMA);
+                    obj.field_bool("dry_run", true);
+                    obj.field_str("target_op_id", &target.op_id.render());
+                    obj.field_str("target_op_type", &super::log::type_name(target.op_type));
+                    write_wc_diff_fields(obj, &wc_diff);
+                });
+            });
+            return write_stdout(&out);
+        }
         let header = format!(
             "would redo {} ({})",
             id_prefix(&target.op_id),
