@@ -302,7 +302,7 @@ fn undo_op_refuses_a_prefix_matching_two_operations() {
 
     let log_path = ord.work().join(".ord/oplog");
     let (mut log, _) = OpLogFile::open(&log_path).unwrap();
-    let duplicate = log.records().last().unwrap().clone();
+    let duplicate = log.get(log.len() - 1).unwrap();
     log.append(&duplicate).unwrap();
     drop(log);
 
@@ -761,24 +761,25 @@ fn undo_dry_run_warns_on_pending_markers_and_colocated_git_drift() {
 
 #[test]
 fn redo_restores_undone_state_and_clears_undone_flags() {
-    let sor = OrdHarness::shared("redo-single");
-    init_repo(&sor);
-    write_work(&sor, "a.txt", b"one\n");
-    let first = snapshot(&sor);
-    write_work(&sor, "a.txt", b"two\n");
-    let second = snapshot(&sor);
+    let ord = OrdHarness::shared("redo-single");
+    init_repo(&ord);
+    write_work(&ord, "a.txt", b"one\n");
+    let first = snapshot(&ord);
+    write_work(&ord, "a.txt", b"two\n");
+    let second = snapshot(&ord);
 
-    run_undo(&sor);
-    assert_eq!(read_work(&sor, "a.txt"), b"one\n");
-    inspect(&sor, |_, idx| {
+    run_undo(&ord);
+    assert_eq!(read_work(&ord, "a.txt"), b"one\n");
+    inspect(&ord, |_, idx| {
         assert!(idx.by_id(&second.op).unwrap().undone);
         assert_eq!(idx.current_view(), Some(&first.view));
     });
 
     // Dry-run redo previews the change without mutating repository or files.
-    let state_before = ord_store_snapshot(&sor);
+    let second_prefix = op_prefix(&second.op);
+    let state_before = ord_store_snapshot(&ord);
     for flag in ["--dry-run", "-n"] {
-        let dry = sor.run(["redo", flag]);
+        let dry = ord.run(["redo", flag]);
         assert_eq!(
             dry.status.code(),
             Some(0),
@@ -786,33 +787,46 @@ fn redo_restores_undone_state_and_clears_undone_flags() {
             String::from_utf8_lossy(&dry.stderr)
         );
         let stdout = String::from_utf8(dry.stdout).unwrap();
-        assert!(stdout.contains("would redo "), "flag={flag}: {stdout}");
+        assert!(
+            stdout.contains(&format!("would redo sha384:{second_prefix} (snapshot)\n")),
+            "flag={flag}: {stdout}"
+        );
+        assert!(!stdout.contains("(undo)"), "flag={flag}: {stdout}");
         assert!(stdout.contains("revert a.txt\n"), "flag={flag}: {stdout}");
         assert!(
             stdout.contains("1 path to change: 1 revert, 0 remove, 0 restore\n"),
             "flag={flag}: {stdout}"
         );
-        assert_eq!(ord_store_snapshot(&sor), state_before);
-        assert_eq!(read_work(&sor, "a.txt"), b"one\n");
+        assert_eq!(ord_store_snapshot(&ord), state_before);
+        assert_eq!(read_work(&ord, "a.txt"), b"one\n");
     }
 
-    // Real `ord redo` restores the pre-undo view and clears `undone`.
-    let redo = sor.run(["redo"]);
+    // Real `ord redo` restores the pre-undo view, prints completion feedback, and clears `undone`.
+    let redo = ord.run(["redo"]);
     assert_eq!(
         redo.status.code(),
         Some(0),
         "ord redo failed: {}",
         String::from_utf8_lossy(&redo.stderr)
     );
-    assert_eq!(read_work(&sor, "a.txt"), b"two\n");
-    inspect(&sor, |_, idx| {
+    let redo_stdout = String::from_utf8(redo.stdout).unwrap();
+    assert!(
+        redo_stdout.contains(&format!("redid sha384:{second_prefix} (snapshot)\n")),
+        "stdout: {redo_stdout}"
+    );
+    assert!(
+        redo_stdout.contains("1 path changed: 1 written, 0 removed\n"),
+        "stdout: {redo_stdout}"
+    );
+    assert_eq!(read_work(&ord, "a.txt"), b"two\n");
+    inspect(&ord, |_, idx| {
         assert!(!idx.by_id(&second.op).unwrap().undone);
         assert_eq!(idx.current_view(), Some(&second.view));
         assert!(idx.redo_target().is_none());
     });
 
     // Running `ord redo` again fails with exit 1 and "nothing to redo".
-    let again = sor.run(["redo"]);
+    let again = ord.run(["redo"]);
     assert_eq!(again.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&again.stderr);
     assert!(stderr.contains("nothing to redo"), "stderr: {stderr}");
@@ -820,11 +834,11 @@ fn redo_restores_undone_state_and_clears_undone_flags() {
 
 #[test]
 fn redo_reverses_repeated_undo_chain_and_stops_when_superseded() {
-    let sor = OrdHarness::shared("redo-chain");
-    init_repo(&sor);
+    let ord = OrdHarness::shared("redo-chain");
+    init_repo(&ord);
 
     // Nothing to redo right after init.
-    let empty = sor.run(["redo"]);
+    let empty = ord.run(["redo"]);
     assert_eq!(empty.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&empty.stderr).contains("nothing to redo"),
@@ -832,67 +846,67 @@ fn redo_reverses_repeated_undo_chain_and_stops_when_superseded() {
         String::from_utf8_lossy(&empty.stderr)
     );
 
-    write_work(&sor, "a.txt", b"v1\n");
-    snapshot(&sor);
-    write_work(&sor, "a.txt", b"v2\n");
-    snapshot(&sor);
-    write_work(&sor, "a.txt", b"v3\n");
-    snapshot(&sor);
+    write_work(&ord, "a.txt", b"v1\n");
+    snapshot(&ord);
+    write_work(&ord, "a.txt", b"v2\n");
+    snapshot(&ord);
+    write_work(&ord, "a.txt", b"v3\n");
+    snapshot(&ord);
 
     // Undo twice: v3 -> v2 -> v1.
-    run_undo(&sor);
-    assert_eq!(read_work(&sor, "a.txt"), b"v2\n");
-    run_undo(&sor);
-    assert_eq!(read_work(&sor, "a.txt"), b"v1\n");
+    run_undo(&ord);
+    assert_eq!(read_work(&ord, "a.txt"), b"v2\n");
+    run_undo(&ord);
+    assert_eq!(read_work(&ord, "a.txt"), b"v1\n");
 
     // Redo twice: v1 -> v2 -> v3.
-    let r1 = sor.run(["redo"]);
+    let r1 = ord.run(["redo"]);
     assert_eq!(r1.status.code(), Some(0));
-    assert_eq!(read_work(&sor, "a.txt"), b"v2\n");
-    let r2 = sor.run(["redo"]);
+    assert_eq!(read_work(&ord, "a.txt"), b"v2\n");
+    let r2 = ord.run(["redo"]);
     assert_eq!(r2.status.code(), Some(0));
-    assert_eq!(read_work(&sor, "a.txt"), b"v3\n");
+    assert_eq!(read_work(&ord, "a.txt"), b"v3\n");
 
     // Third redo has nothing left.
-    let r3 = sor.run(["redo"]);
+    let r3 = ord.run(["redo"]);
     assert_eq!(r3.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&r3.stderr).contains("nothing to redo"));
 
     // Undo once, then make a new edit: redo (both dry-run and real) must fail.
-    run_undo(&sor);
-    assert_eq!(read_work(&sor, "a.txt"), b"v2\n");
-    write_work(&sor, "a.txt", b"diverged\n");
+    run_undo(&ord);
+    assert_eq!(read_work(&ord, "a.txt"), b"v2\n");
+    write_work(&ord, "a.txt", b"diverged\n");
 
-    let state_before = ord_store_snapshot(&sor);
-    let dry_superseded = sor.run(["redo", "--dry-run"]);
+    let state_before = ord_store_snapshot(&ord);
+    let dry_superseded = ord.run(["redo", "--dry-run"]);
     assert_eq!(dry_superseded.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&dry_superseded.stderr).contains("nothing to redo"));
-    assert_eq!(ord_store_snapshot(&sor), state_before);
+    assert_eq!(ord_store_snapshot(&ord), state_before);
 
-    let real_superseded = sor.run(["redo"]);
+    let real_superseded = ord.run(["redo"]);
     assert_eq!(real_superseded.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&real_superseded.stderr).contains("nothing to redo"));
-    assert_eq!(read_work(&sor, "a.txt"), b"diverged\n");
+    assert_eq!(read_work(&ord, "a.txt"), b"diverged\n");
 }
 
 #[test]
 fn redo_dry_run_warns_with_command_name_and_respects_git_in_progress() {
-    let sor = OrdHarness::shared("redo-dry-run-preflight");
-    crate::common::git::init_git(&sor, "false");
+    let ord = OrdHarness::shared("redo-dry-run-preflight");
+    crate::common::git::init_git(&ord, "false");
     let run_isolated = |args: &[&str]| {
-        let mut cmd = sor.command(args);
-        crate::common::git::isolate_git(&mut cmd, &sor);
+        let mut cmd = ord.command(args);
+        crate::common::git::isolate_git(&mut cmd, &ord);
         cmd.output().unwrap()
     };
 
     assert!(run_isolated(&["init", "--git"]).status.success());
-    write_work(&sor, "a.txt", b"v1\n");
+    write_work(&ord, "a.txt", b"v1\n");
     assert!(run_isolated(&["save", "-m", "first"]).status.success());
     assert!(run_isolated(&["undo"]).status.success());
 
     // Plant a pending checkout marker and check preflight warning names `ord redo`.
-    fs::write(sor.work().join(".ord/checkout-pending"), b"pending\n").unwrap();
-    let state_before = ord_store_snapshot(&sor);
+    fs::write(ord.work().join(".ord/checkout-pending"), b"pending\n").unwrap();
+    let state_before = ord_store_snapshot(&ord);
     let dry = run_isolated(&["redo", "--dry-run"]);
     assert_eq!(
         dry.status.code(),
@@ -905,11 +919,11 @@ fn redo_dry_run_warns_with_command_name_and_respects_git_in_progress() {
         stderr.contains("real 'ord redo' will recover it"),
         "stderr: {stderr}"
     );
-    assert_eq!(ord_store_snapshot(&sor), state_before);
+    assert_eq!(ord_store_snapshot(&ord), state_before);
 
     // Active Git merge blocks `ord redo --dry-run` unless `--force` is passed.
     fs::write(
-        sor.work().join(".git/MERGE_HEAD"),
+        ord.work().join(".git/MERGE_HEAD"),
         b"0123456789abcdef0123456789abcdef01234567\n",
     )
     .unwrap();
@@ -918,5 +932,61 @@ fn redo_dry_run_warns_with_command_name_and_respects_git_in_progress() {
     assert!(String::from_utf8_lossy(&blocked.stderr).contains("Git merge is in progress"));
     let forced = run_isolated(&["redo", "--dry-run", "--force"]);
     assert_eq!(forced.status.code(), Some(0));
-    assert_eq!(ord_store_snapshot(&sor), state_before);
+    assert_eq!(ord_store_snapshot(&ord), state_before);
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            let _ = chars.by_ref().find(|&ch| ch == 'm');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[test]
+fn undo_and_redo_emit_color_aware_feedback_matching_plain_output() {
+    let ord = OrdHarness::shared("undo-redo-color-feedback");
+    init_repo(&ord);
+    write_work(&ord, "a.txt", b"v1\n");
+    snapshot(&ord);
+    write_work(&ord, "a.txt", b"v2\n");
+    write_work(&ord, "b.txt", b"new\n");
+    let prefix = op_prefix(&snapshot(&ord).op);
+
+    let dry_plain = String::from_utf8(ord.run(["--color=never", "undo", "-n"]).stdout).unwrap();
+    let dry_color = String::from_utf8(ord.run(["--color=always", "undo", "-n"]).stdout).unwrap();
+    assert!(!dry_plain.contains('\x1b') && dry_color.contains("\x1b["));
+    assert_eq!(strip_ansi(&dry_color), dry_plain);
+
+    let undo_out = ord.run(["--color=always", "undo"]);
+    assert_eq!(undo_out.status.code(), Some(0));
+    let undo_color = String::from_utf8(undo_out.stdout).unwrap();
+    assert!(undo_color.contains("\x1b["));
+    assert_eq!(
+        strip_ansi(&undo_color),
+        format!("undid sha384:{prefix} (snapshot)\n2 paths changed: 1 written, 1 removed\n")
+    );
+
+    let redo_dry_plain =
+        String::from_utf8(ord.run(["--color=never", "redo", "-n"]).stdout).unwrap();
+    let redo_dry_color =
+        String::from_utf8(ord.run(["--color=always", "redo", "-n"]).stdout).unwrap();
+    assert!(!redo_dry_plain.contains('\x1b') && redo_dry_color.contains("\x1b["));
+    assert_eq!(strip_ansi(&redo_dry_color), redo_dry_plain);
+    assert!(redo_dry_plain.contains(&format!("would redo sha384:{prefix} (snapshot)\n")));
+
+    let redo_out = ord.run(["--color=always", "redo"]);
+    assert_eq!(redo_out.status.code(), Some(0));
+    let redo_color = String::from_utf8(redo_out.stdout).unwrap();
+    assert!(redo_color.contains("\x1b["));
+    assert_eq!(
+        strip_ansi(&redo_color),
+        format!("redid sha384:{prefix} (snapshot)\n2 paths changed: 2 written, 0 removed\n")
+    );
 }

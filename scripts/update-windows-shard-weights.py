@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Refresh .config/windows-shard-weights.json from cargo-nextest JUnit XML reports.
 
-Parses one or more nextest JUnit XML files (typically `target/nextest/ci/junit.xml`
-collected from Windows CI shard runs) or directories containing JUnit XML files,
-aggregates per-test and per-module durations, and writes a deterministic timing
-manifest consumed by `scripts/check.ps1` for LPT bin-packing across 8 shards.
+Parses one or more nextest JUnit XML files (such as `windows-shard-junit-*`
+artifacts uploaded from Windows CI `main` runs or
+`target/nextest/ci-windows-shard-combined/junit.xml`) or directories containing
+JUnit XML files, aggregates per-test and per-module durations, and writes a
+deterministic timing manifest consumed by `scripts/check.ps1` for
+concurrency-aware LPT bin-packing across 8 shards.
 
 Usage:
     python3 scripts/update-windows-shard-weights.py path/to/junit.xml [...]
@@ -29,7 +31,7 @@ SCHEMA_VERSION = 1
 DEFAULT_WEIGHT_SECS = 0.25
 DEFAULT_MIN_TEST_WEIGHT_SECS = 0.5
 DEFAULT_MIN_MODULE_WEIGHT_SECS = 0.5
-DEFAULT_SHARD_OVERHEAD_SECS = {"1": 15.0}
+DEFAULT_SHARD_OVERHEAD_SECS = {"1": 0.0}
 
 
 def discover_junit_files(inputs: Iterable[Path]) -> list[Path]:

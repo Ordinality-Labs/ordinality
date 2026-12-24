@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -23,8 +23,9 @@ use crate::error::CliError;
 use crate::helpers::write_warning;
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
 use crate::ops::{record, OpIndex};
-use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
+use crate::repo::{flush_dir, LockMode, Repo};
 use crate::temp_name;
+use crate::term::Style;
 use crate::wc::scan;
 use crate::wc::tree::{flatten, EmptyDirs};
 
@@ -80,22 +81,18 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
     let staging = make_staging_dir(&root)?;
-    let op = match build_repository(&staging, &key_store, hash, profile) {
-        Ok(op) => op,
+    let (op, signer) = match build_repository(&staging, &key_store, hash, profile) {
+        Ok(built) => built,
         Err(error) => {
             let _ = fs::remove_dir_all(&staging);
             return Err(error);
         }
     };
     let staged_repo = staging.join(".ord");
-    if let Err(error) = validate_repo_owner(&staged_repo) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error);
-    }
     if let Err(source) = fs::rename(&staged_repo, &target) {
         let error = match exists(&target) {
             Ok(true) => CliError::RepositoryExists(target.clone()),
-            _ => io_error(&target, source),
+            _ => CliError::io(target.as_path(), source),
         };
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
@@ -103,8 +100,8 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let result = (|| {
         flush_dir(&root)?;
-        fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
-        finish_snapshot(&root, &key_store, !args.no_git, preflight)
+        fs::remove_dir(&staging).map_err(|source| CliError::io(staging.as_path(), source))?;
+        finish_snapshot(&root, &signer, !args.no_git, preflight, ctx.presentation())
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -120,7 +117,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn prepare_target_dir(root: &Path) -> Result<(), CliError> {
     match fs::metadata(root) {
         Ok(metadata) if metadata.is_dir() => Ok(()),
-        Ok(_) => Err(io_error(
+        Ok(_) => Err(CliError::io(
             root,
             io::Error::new(
                 io::ErrorKind::NotADirectory,
@@ -128,9 +125,9 @@ fn prepare_target_dir(root: &Path) -> Result<(), CliError> {
             ),
         )),
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir_all(root).map_err(|err| io_error(root, err))
+            fs::create_dir_all(root).map_err(|err| CliError::io(root, err))
         }
-        Err(source) => Err(io_error(root, source)),
+        Err(source) => Err(CliError::io(root, source)),
     }
 }
 
@@ -142,25 +139,29 @@ fn build_repository(
     key_store: &KeyStore,
     hash: HashAlgorithm,
     profile: Profile,
-) -> Result<ObjectId, CliError> {
+) -> Result<(ObjectId, crate::keys::Signer), CliError> {
     let repo = Repo::init(staging_root, hash, profile)?;
     let mut idx = super::open_index_write(&repo)?;
     let mut stderr = io::stderr();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
 
-    let tree = Tree::empty().encode()?;
-    let tree_id = repo.store().put(&tree)?;
-    let change = Change {
-        id: ChangeId::random()?,
-        parents: Vec::new(),
-        predecessors: Vec::new(),
-        tree: tree_id,
-        description: Vec::new(),
-        time: SystemClock.now(),
-    };
-    let revision = repo.store().put(&change.encode()?)?;
-    let view = View::new(revision.clone(), Vec::new())?;
-    record(
+    let (revision, view) = repo.with_store_batch(|batch| {
+        let tree = Tree::empty().encode()?;
+        let tree_id = batch.put(&tree)?;
+        let change = Change {
+            id: ChangeId::random()?,
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree: tree_id,
+            description: Vec::new(),
+            time: SystemClock.now(),
+        };
+        let revision = batch.put(&change.encode()?)?;
+        let view = View::new(revision.clone(), Vec::new())?;
+        batch.put(&view.encode()?)?;
+        Ok::<_, CliError>((revision, view))
+    })?;
+    let op = record(
         &repo,
         &mut idx,
         &signer,
@@ -168,7 +169,8 @@ fn build_repository(
         &view,
         std::slice::from_ref(&revision),
         None,
-    )
+    )?;
+    Ok((op, signer))
 }
 
 /// Opens the renamed repository, colocates with Git unless the user opted
@@ -177,14 +179,13 @@ fn build_repository(
 /// warning names the explicit retry command (Requirement 4).
 fn finish_snapshot(
     cwd: &Path,
-    key_store: &KeyStore,
+    signer: &crate::keys::Signer,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
+    presentation: crate::term::Presentation,
 ) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let mut stderr = io::stderr();
-    let signer = device_signer(&repo, key_store, &mut stderr)?;
     let mut bridge = super::BridgeContext::default();
     if colocate {
         if let Some((git, config)) = colocate_after_init(&repo, preflight)? {
@@ -194,17 +195,18 @@ fn finish_snapshot(
         crate::git::sync::import_before_snapshot_with_context(
             &repo,
             &mut idx,
-            &signer,
+            signer,
             &mut bridge,
         )?;
     }
-    let report = scan::snapshot_with_context(&repo, &mut idx, &signer, &[], &mut bridge)?;
+    let report = scan::snapshot_with_context(&repo, &mut idx, signer, &[], &mut bridge)?;
     for warning in &report.warnings {
         write_warning(&warning.to_string());
     }
+    let colocated = colocate && crate::git::colocate::is_colocated(&repo);
     let git_status = if !colocate {
         "off (skipped with --no-git)"
-    } else if crate::git::colocate::is_colocated(&repo) {
+    } else if colocated {
         "active"
     } else {
         "off (git unavailable)"
@@ -218,17 +220,61 @@ fn finish_snapshot(
         .take(KEY_PREFIX_CHARS)
         .collect();
     let tracked_files = count_tracked_files(&repo, &idx)?;
-    let root_shown = escape(repo.root().as_os_str().as_encoded_bytes());
-    let text = format!(
-        "initialized ord repository at {root_shown}\n\
-         \x20 git colocation: {git_status}\n\
-         \x20 signing profile: {profile}\n\
-         \x20 device key: {key_prefix}\n\
-         \x20 tracked files: {tracked_files}\n\
-         next: ord status, ord save -m \"<message>\", ord verify\n"
+    let mut text = format_init_summary(
+        repo.root(),
+        git_status,
+        colocated,
+        profile,
+        &key_prefix,
+        tracked_files,
+        presentation.style(),
     );
-    write_stdout(&text)?;
-    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+    if colocated {
+        text.push_str(&super::git::format_colocation_interop_notices(
+            &repo,
+            &idx,
+            bridge.git().map(|g| g.git_dir()),
+            bridge.config(),
+        )?);
+    }
+    crate::term::print_human(&text, presentation)?;
+    super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))
+}
+
+fn format_init_summary(
+    root: &Path,
+    git_status: &str,
+    colocated: bool,
+    profile: &str,
+    key_prefix: &str,
+    tracked_files: usize,
+    style: Style,
+) -> String {
+    let root_shown = escape(root.as_os_str().as_encoded_bytes());
+    let styled_status = if colocated {
+        style.ok(git_status)
+    } else if git_status.contains("unavailable") {
+        style.warning(git_status)
+    } else {
+        style.dim(git_status)
+    };
+    format!(
+        "{} {}\n\
+         \x20 {} {styled_status}\n\
+         \x20 {} {profile}\n\
+         \x20 {} {}\n\
+         \x20 {} {tracked_files}\n\
+         {} {}\n",
+        style.ok("initialized ord repository at"),
+        style.path(&root_shown),
+        style.header("git colocation:"),
+        style.header("signing profile:"),
+        style.header("device key:"),
+        style.revision_id_unique(key_prefix),
+        style.header("tracked files:"),
+        style.header("next:"),
+        style.dim("ord status, ord save -m \"<message>\", ord verify"),
+    )
 }
 
 fn count_tracked_files(repo: &Repo, idx: &OpIndex) -> Result<usize, CliError> {
@@ -265,30 +311,69 @@ fn colocate_after_init(
 
 fn make_staging_dir(root: &Path) -> Result<PathBuf, CliError> {
     temp_name::create_temp_dir(root, |suffix| format!(".ord-init-{suffix}"))
-        .map_err(|(path, source)| io_error(&path, source))
+        .map_err(|(path, source)| CliError::io(path, source))
 }
 
 fn exists(path: &Path) -> Result<bool, CliError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(io_error(path, source)),
+        Err(source) => Err(CliError::io(path, source)),
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn io_error(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
+    #[test]
+    fn format_init_summary_preserves_plain_and_emits_ansi_when_colored() {
+        let root = Path::new("/tmp/demo-repo");
+        let plain = format_init_summary(
+            root,
+            "active",
+            true,
+            "default",
+            "000000000001",
+            3,
+            Style::plain(),
+        );
+        assert_eq!(
+            plain,
+            concat!(
+                "initialized ord repository at /tmp/demo-repo\n",
+                "  git colocation: active\n",
+                "  signing profile: default\n",
+                "  device key: 000000000001\n",
+                "  tracked files: 3\n",
+                "next: ord status, ord save -m \"<message>\", ord verify\n",
+            )
+        );
+        assert!(!plain.contains('\x1b'));
+
+        let colored = format_init_summary(
+            root,
+            "active",
+            true,
+            "default",
+            "000000000001",
+            3,
+            Style::colored(),
+        );
+        assert!(colored.contains("\x1b[1;32minitialized ord repository at\x1b[0m"));
+        assert!(colored.contains("\x1b[35m/tmp/demo-repo\x1b[0m"));
+        assert!(colored.contains("\x1b[1mgit colocation:\x1b[0m \x1b[1;32mactive\x1b[0m"));
+        assert!(colored.contains("\x1b[1;34m000000000001\x1b[0m"));
+        assert!(colored.contains("\x1b[1mnext:\x1b[0m"));
+
+        let off = format_init_summary(
+            root,
+            "off (skipped with --no-git)",
+            false,
+            "strict",
+            "000000000002",
+            0,
+            Style::colored(),
+        );
+        assert!(off.contains("\x1b[2moff (skipped with --no-git)\x1b[0m"));
     }
-}
-
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
 }

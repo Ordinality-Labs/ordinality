@@ -64,6 +64,42 @@ impl<'a> ScanOverlayStore<'a> {
     pub fn persist(&self) -> Result<(), KernelError> {
         self.persist_into(self.backing)
     }
+
+    /// Detaches the staged in-memory objects from the backing store reference
+    /// so they can outlive a dropped repository lock and be persisted into a
+    /// write batch later via [`DetachedOverlay::persist_into`].
+    pub fn into_detached(self) -> DetachedOverlay {
+        DetachedOverlay {
+            written: self.written.into_inner(),
+        }
+    }
+}
+
+/// Owned staged objects extracted from a [`ScanOverlayStore`].
+#[derive(Default)]
+pub struct DetachedOverlay {
+    written: HashMap<ObjectId, PreparedObject>,
+}
+
+impl DetachedOverlay {
+    /// Writes every staged object into `target` in a single
+    /// [`ObjectStore::put_prepared_batch`] call.
+    pub fn persist_into(&self, target: &dyn ObjectStore) -> Result<(), KernelError> {
+        if self.written.is_empty() {
+            return Ok(());
+        }
+        let objects: Vec<PreparedObject> = self.written.values().cloned().collect();
+        target.put_prepared_batch(objects)?;
+        Ok(())
+    }
+}
+
+impl fmt::Debug for DetachedOverlay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DetachedOverlay")
+            .field("written", &self.written.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl fmt::Debug for ScanOverlayStore<'_> {
@@ -340,5 +376,19 @@ mod tests {
 
         assert_eq!(fs_store.get(&id_a).unwrap(), extra_a);
         assert_eq!(fs_store.get(&id_b).unwrap(), extra_b);
+
+        // DetachedOverlay outlives the backing store reference and persists via put_prepared_batch.
+        let detached_bytes = encoded_blob(b"detached-overlay-object");
+        let (detached_id, detached) = {
+            let ephemeral_backing = MemoryStore::new(HashAlgorithm::Sha384);
+            let overlay3 = ScanOverlayStore::new(&ephemeral_backing, HashAlgorithm::Sha384);
+            let id = overlay3.put(&detached_bytes).unwrap();
+            (id, overlay3.into_detached())
+        };
+        let target = BatchSpyStore::new(HashAlgorithm::Sha384);
+        detached.persist_into(&target).unwrap();
+        assert_eq!(target.prepared_batch_puts.get(), 1);
+        assert_eq!(target.batch_puts.get(), 0);
+        assert_eq!(target.get(&detached_id).unwrap(), detached_bytes);
     }
 }
