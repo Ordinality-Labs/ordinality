@@ -13,6 +13,7 @@ mod cli_git_colocate;
 mod cli_git_export;
 mod cli_git_import;
 mod cli_git_push;
+mod cli_git_reshape;
 mod cli_git_status_log;
 mod cli_git_verify;
 mod cli_hooks;
@@ -30,6 +31,7 @@ mod cli_provenance;
 mod cli_recovery_bugreport;
 mod cli_rehearse;
 mod cli_rehearse_pairs;
+mod cli_reshape;
 mod cli_resolve;
 #[cfg(unix)]
 mod cli_resolve_symlink;
