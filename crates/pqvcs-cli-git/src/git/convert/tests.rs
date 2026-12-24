@@ -485,3 +485,67 @@ fn batch_smudge_handles_ident_encoding_empty_fallback_and_error_recovery() {
     );
     assert!(scratch.batch_smudge.is_some());
 }
+
+#[test]
+fn deterministic_clean_filter_classification() {
+    let make_cfg = |entries: &[(&[u8], &[u8])]| {
+        let mut cfg = config(AutoCrlf::False, Eol::Native);
+        for &(k, v) in entries {
+            cfg.filters.insert(k.to_vec(), v.to_vec());
+        }
+        cfg
+    };
+
+    // Standard Git LFS configurations are deterministic.
+    for entries in [
+        &[(
+            b"filter.lfs.clean".as_slice(),
+            b"git-lfs clean -- %f".as_slice(),
+        )][..],
+        &[(b"filter.lfs.clean", b"git-lfs clean %f")],
+        &[(b"filter.lfs.clean", b"git lfs clean -- %f")],
+        &[(b"filter.lfs.clean", b"git lfs clean %f")],
+        &[(b"filter.lfs.process", b"git-lfs filter-process")],
+        &[(b"filter.lfs.process", b"git lfs filter-process")],
+        &[
+            (b"filter.lfs.clean", b"git-lfs clean -- %f"),
+            (b"filter.lfs.process", b"git-lfs filter-process"),
+        ],
+    ] {
+        let cfg = make_cfg(entries);
+        assert!(
+            is_deterministic_clean_filter(b"lfs", &cfg),
+            "expected deterministic classification for {entries:?}"
+        );
+    }
+
+    // Unconfigured, empty-name, custom, or mixed custom/LFS configs are opaque.
+    let empty_cfg = make_cfg(&[]);
+    assert!(!is_deterministic_clean_filter(b"lfs", &empty_cfg));
+    assert!(!is_deterministic_clean_filter(b"", &empty_cfg));
+
+    for entries in [
+        &[(
+            b"filter.lfs.clean".as_slice(),
+            b"sh tools/custom.sh".as_slice(),
+        )][..],
+        &[(
+            b"filter.lfs.clean",
+            b"git-lfs clean -- %f && echo side-effect",
+        )],
+        &[
+            (b"filter.lfs.clean", b"git-lfs clean -- %f"),
+            (b"filter.lfs.process", b"sh tools/custom-process.sh"),
+        ],
+        &[
+            (b"filter.lfs.clean", b"sh tools/custom.sh"),
+            (b"filter.lfs.process", b"git-lfs filter-process"),
+        ],
+    ] {
+        let cfg = make_cfg(entries);
+        assert!(
+            !is_deterministic_clean_filter(b"lfs", &cfg),
+            "expected opaque classification for {entries:?}"
+        );
+    }
+}

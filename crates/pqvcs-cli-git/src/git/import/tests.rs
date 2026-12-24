@@ -2859,6 +2859,80 @@ fn import_failure_before_oplog_commit_leaves_wc_state_intact() {
     assert!(!cached.records.contains_key(b"conflict.txt".as_slice()));
 }
 
+#[test]
+fn import_reuses_sibling_directories_when_subdir_has_delegated_rules() {
+    let (mut f, _env) = start_repo("import-scoped-delegated-sibling-reuse");
+    let root = root(&f);
+    fs::write(root.join("root.txt"), b"v1\n").unwrap();
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("sub/.gitattributes"), b"*.txt ident\n").unwrap();
+    fs::write(root.join("sub/id.txt"), b"$Id$\n").unwrap();
+
+    let dir_count = 32_usize;
+    for i in 0..dir_count {
+        let dir = root.join(format!("d{i:02}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("file.txt"), format!("sibling {i}\n")).unwrap();
+    }
+    git(&root, &["add", "."]);
+    commit_empty(&f, "initial with delegated subdir and 32 siblings");
+    super::super::colocate::colocate(&f.repo).unwrap();
+    import_now(&mut f);
+
+    // Case 1: Edit inside the delegated subdirectory while all 32 siblings are unchanged.
+    // The pruned subtrees contain no delegated rules in scope, so the second probe
+    // is skipped completely and all 32 sibling directories are reused.
+    fs::write(root.join("sub/id.txt"), b"v2 $Id$\n").unwrap();
+    git(&root, &["add", "sub/id.txt"]);
+    commit_empty(&f, "edit delegated subdir only");
+
+    let _ = take_attribute_probe_tree_reads();
+    let _ = take_conversion_dir_enters();
+    import_now(&mut f);
+    let probe_reads_1 = take_attribute_probe_tree_reads();
+    let dir_enters_1 = take_conversion_dir_enters();
+    assert!(
+        probe_reads_1 < dir_count,
+        "expected skipped second probe (< {dir_count} probe tree reads), got {probe_reads_1}"
+    );
+    assert_eq!(
+        dir_enters_1, 2,
+        "expected Conversion to enter only root and sub/, got {dir_enters_1}"
+    );
+
+    // Case 2: Edit an unrelated root file so both `sub/` and all 32 siblings are
+    // unchanged. The targeted second probe enters only `sub/` while keeping all
+    // 32 sibling directories pruned and reused.
+    fs::write(root.join("root.txt"), b"v2\n").unwrap();
+    git(&root, &["add", "root.txt"]);
+    commit_empty(&f, "unrelated root edit");
+
+    let _ = take_attribute_probe_tree_reads();
+    let _ = take_conversion_dir_enters();
+    import_now(&mut f);
+    let probe_reads_2 = take_attribute_probe_tree_reads();
+    let dir_enters_2 = take_conversion_dir_enters();
+    assert!(
+        probe_reads_2 < dir_count,
+        "expected targeted second probe (< {dir_count} probe tree reads), got {probe_reads_2}"
+    );
+    assert_eq!(
+        dir_enters_2, 2,
+        "expected Conversion to enter only root and sub/, got {dir_enters_2}"
+    );
+
+    let tip = branch_revision(&f, b"main");
+    let flat_tip = flat(&f, &change(&f, &tip).tree);
+    let expanded =
+        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat_tip[b"sub/id.txt".as_slice()].target)
+            .unwrap();
+    let expanded_str = String::from_utf8(expanded).unwrap();
+    assert!(
+        expanded_str.starts_with("v2 $Id: ") && expanded_str.ends_with(" $\n"),
+        "expected ident expansion in sub/id.txt, got {expanded_str:?}"
+    );
+}
+
 fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
     match fast_files_state_with_mapping(repo, format, None) {
         FastFilesRead::State(state) => Some(state),

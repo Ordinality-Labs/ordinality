@@ -492,3 +492,69 @@ fn from_tree_in_reads_staged_uncommitted_batch_objects() {
     let committed = Attributes::from_tree(&repo, &root_id, &cfg).unwrap();
     assert_eq!(committed.for_path(b"sub/note.txt").unwrap(), attrs);
 }
+
+#[test]
+fn delegated_rule_scopes_isolate_sibling_directories_and_prefix_boundaries() {
+    let mut attrs = Attributes::new(false);
+    attrs.add_file(b"sub", b"*.txt ident\n");
+    attrs.add_file(b"assets", b"*.bin filter=lfs -text\n");
+
+    // Repo-wide check still sees delegated rules.
+    assert!(attrs.has_delegated_rules());
+
+    // Subtree checks affect root, the directory itself, and descendants,
+    // but never sibling directories or prefix-colliding names like `sub2`.
+    assert!(attrs.has_delegated_rules_in_subtree(b""));
+    assert!(attrs.has_delegated_rules_in_subtree(b"sub"));
+    assert!(attrs.has_delegated_rules_in_subtree(b"sub/nested"));
+    assert!(attrs.has_delegated_rules_in_subtree(b"assets"));
+    assert!(attrs.has_delegated_rules_in_subtree(b"assets/deep"));
+    assert!(!attrs.has_delegated_rules_in_subtree(b"other"));
+    assert!(!attrs.has_delegated_rules_in_subtree(b"sub2"));
+    assert!(!attrs.has_delegated_rules_in_subtree(b"assets_extra"));
+
+    // Per-directory checks only match rules at that directory or an ancestor.
+    assert!(!attrs.has_delegated_rules_for_dir(b""));
+    assert!(attrs.has_delegated_rules_for_dir(b"sub"));
+    assert!(attrs.has_delegated_rules_for_dir(b"sub/nested"));
+    assert!(!attrs.has_delegated_rules_for_dir(b"other"));
+    assert!(!attrs.has_delegated_rules_for_dir(b"sub2"));
+
+    // For export, `ident` is non-opaque, and `filter=lfs` is non-opaque only
+    // when GitConfig configures standard Git LFS commands.
+    let mut lfs_cfg = config(AutoCrlf::False, Eol::Native);
+    lfs_cfg.filters.insert(
+        b"filter.lfs.clean".to_vec(),
+        b"git-lfs clean -- %f".to_vec(),
+    );
+    lfs_cfg.filters.insert(
+        b"filter.lfs.process".to_vec(),
+        b"git-lfs filter-process".to_vec(),
+    );
+    assert!(!attrs.has_opaque_delegated_rules_in_subtree(b"", &lfs_cfg));
+    assert!(!attrs.has_opaque_delegated_rules_in_subtree(b"sub", &lfs_cfg));
+    assert!(!attrs.has_opaque_delegated_rules_in_subtree(b"assets", &lfs_cfg));
+    assert!(!attrs.has_opaque_delegated_rules_in_subtree(b"other", &lfs_cfg));
+
+    // If `filter.lfs.clean` is changed to a custom command (or unset), `assets`
+    // becomes opaque while `other` and `sub` remain reusable.
+    let mut custom_cfg = config(AutoCrlf::False, Eol::Native);
+    custom_cfg
+        .filters
+        .insert(b"filter.lfs.clean".to_vec(), b"sh tools/custom.sh".to_vec());
+    assert!(attrs.has_opaque_delegated_rules_in_subtree(b"", &custom_cfg));
+    assert!(attrs.has_opaque_delegated_rules_in_subtree(b"assets", &custom_cfg));
+    assert!(attrs.has_opaque_delegated_rules_in_subtree(b"assets/deep", &custom_cfg));
+    assert!(!attrs.has_opaque_delegated_rules_in_subtree(b"sub", &custom_cfg));
+    assert!(!attrs.has_opaque_delegated_rules_in_subtree(b"other", &custom_cfg));
+    assert!(!attrs.has_opaque_delegated_rules_in_subtree(b"assets2", &custom_cfg));
+
+    // Root macros and `.git/info/attributes` with opaque filters apply repo-wide.
+    let mut macro_attrs = Attributes::new(false);
+    macro_attrs.add_file(b"", b"[attr]custom filter=demo\n");
+    assert!(macro_attrs.has_opaque_delegated_rules_in_subtree(b"other", &lfs_cfg));
+
+    let mut info_attrs = Attributes::new(false);
+    info_attrs.info = info_attrs.parse(b"*.x filter=demo\n", true);
+    assert!(info_attrs.has_opaque_delegated_rules_in_subtree(b"other", &lfs_cfg));
+}

@@ -46,8 +46,12 @@ mod tree_cache;
 pub use self::overlay_tree::{convert_git_tree, Converted};
 #[cfg(test)]
 use self::probe::{attribute_probe_tree, take_attribute_probe_tree_reads};
-use self::probe::{attribute_probe_tree_inner, probe_attributes, ProbeOutcome};
-pub(in crate::git) use self::probe::{probe_attributes_for_rescue, ProbeCache};
+use self::probe::{
+    attribute_probe_tree_inner, probe_attributes, probe_attributes_with_filter, ProbeOutcome,
+};
+pub(in crate::git) use self::probe::{
+    probe_attributes_for_rescue, probe_attributes_for_rescue_with_filter, ProbeCache,
+};
 #[cfg(test)]
 use tree_budget::take_tree_budget_reads;
 use tree_budget::{validate_git_tree_budget, TreeBudgetCache};
@@ -350,6 +354,7 @@ std::thread_local! {
     static CHECKOUT_MOVE_GIT_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CHECKOUT_MOVE_ORD_TREE_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static FLATTEN_TREE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CONVERSION_DIR_ENTERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -389,6 +394,16 @@ fn record_flatten_tree_call() {
 #[cfg(test)]
 fn take_flatten_tree_calls() -> usize {
     FLATTEN_TREE_CALLS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+fn record_conversion_dir_enter() {
+    CONVERSION_DIR_ENTERS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_conversion_dir_enters() -> usize {
+    CONVERSION_DIR_ENTERS.with(|count| count.replace(0))
 }
 
 #[cfg(test)]
@@ -593,6 +608,8 @@ impl Conversion<'_> {
         parent_sor: Option<&ObjectId>,
         ancestor_attr_changed: bool,
     ) -> Result<ConvertFrame, CliError> {
+        #[cfg(test)]
+        record_conversion_dir_enter();
         let entries = self
             .tree_cache
             .get_or_parse(self.reader, self.cfg.object_format, tree_id)?;
@@ -696,10 +713,12 @@ impl Conversion<'_> {
                                 AttrReuse::Check { parent_attrs, .. } => {
                                     if entry.mode == 0o040000 {
                                         !frame.ancestor_attr_changed
-                                            && !self.attrs.has_delegated_rules()
+                                            && !self.attrs.has_delegated_rules_in_subtree(&path)
                                     } else if matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) {
                                         if !frame.ancestor_attr_changed
-                                            && !self.attrs.has_delegated_rules()
+                                            && !self
+                                                .attrs
+                                                .has_delegated_rules_for_dir(&frame.prefix)
                                         {
                                             true
                                         } else {
@@ -1388,26 +1407,33 @@ fn prepare_import(
             } else {
                 None
             };
-        if probe.pruned
-            && (attrs.has_delegated_rules()
+        let pruned_has_delegated = probe.pruned_dirs.iter().any(|dir| {
+            attrs.has_delegated_rules_in_subtree(dir)
                 || parent_attrs
                     .as_deref()
-                    .is_some_and(Attributes::has_delegated_rules))
-        {
-            let full_probe = probe_attributes(
+                    .is_some_and(|parent| parent.has_delegated_rules_in_subtree(dir))
+        });
+        if pruned_has_delegated {
+            let scoped_probe = probe_attributes_with_filter(
                 repo,
                 object_store,
                 &mut reader,
                 cfg.object_format,
                 &parsed.tree,
-                None,
-                None,
+                parent_git_tree.as_ref(),
+                parent_tree.as_ref(),
                 &mut probe_cache,
                 &mut tree_cache,
                 false,
+                &|dir| {
+                    attrs.has_delegated_rules_in_subtree(dir)
+                        || parent_attrs
+                            .as_deref()
+                            .is_some_and(|parent| parent.has_delegated_rules_in_subtree(dir))
+                },
             )?;
-            let full_attrs_tree = full_probe.tree.unwrap_or_else(|| empty_tree.clone());
-            attrs = attrs_loader.load_in(object_store, &full_attrs_tree)?;
+            let scoped_attrs_tree = scoped_probe.tree.unwrap_or_else(|| empty_tree.clone());
+            attrs = attrs_loader.load_in(object_store, &scoped_attrs_tree)?;
         }
         let mut conversion = Conversion {
             repo,

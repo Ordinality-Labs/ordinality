@@ -583,7 +583,6 @@ struct TreeBuilder<'a, 'repo> {
     attrs: &'a Attributes,
     parent_attrs: Option<&'a Attributes>,
     same_tree_attrs: bool,
-    reusable_subtrees: bool,
     scratch: &'a mut AttributeScratch,
     inherited: &'a [ForeignEntry],
     kept: Vec<ForeignEntry>,
@@ -600,26 +599,31 @@ impl<'a, 'repo> TreeBuilder<'a, 'repo> {
         scratch: &'a mut AttributeScratch,
         inherited: &'a [ForeignEntry],
     ) -> Self {
-        let same_tree_attrs = parent_attrs.is_some_and(|parent| {
-            std::ptr::eq(parent, attrs) || parent.tree_files() == attrs.tree_files()
-        });
-        let reusable_subtrees = same_tree_attrs
-            && !attrs.has_delegated_rules()
-            && parent_attrs
-                .is_some_and(|parent| std::ptr::eq(parent, attrs) || !parent.has_delegated_rules());
+        let same_tree_attrs = parent_attrs
+            .is_some_and(|parent| std::ptr::eq(parent, attrs) || parent.same_attr_sources(attrs));
         Self {
             objects,
             attrs_loader,
             attrs,
             parent_attrs,
             same_tree_attrs,
-            reusable_subtrees,
             scratch,
             inherited,
             kept: Vec::new(),
             pending_clean: Vec::new(),
             pending_trees: Vec::new(),
         }
+    }
+
+    fn can_reuse_subtree(&self, path: &[u8]) -> bool {
+        self.same_tree_attrs
+            && !self
+                .attrs
+                .has_opaque_delegated_rules_in_subtree(path, self.objects.cfg)
+            && self.parent_attrs.is_some_and(|parent| {
+                std::ptr::eq(parent, self.attrs)
+                    || !parent.has_opaque_delegated_rules_in_subtree(path, self.objects.cfg)
+            })
     }
 }
 
@@ -660,7 +664,7 @@ impl TreeBuilder<'_, '_> {
         let parent_git = if let Some(parent) = &parent {
             if sor == parent.ord.as_ref()
                 && foreign == below(self.inherited, &prefix)
-                && self.reusable_subtrees
+                && self.can_reuse_subtree(&path)
             {
                 if self.objects.exists(&parent.git, GitObjectType::Tree)? {
                     for entry in foreign {
@@ -1001,7 +1005,11 @@ impl TreeBuilder<'_, '_> {
         let body = match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let attrs = self.attrs.for_path(path)?;
-                if attrs.filter.is_none() {
+                let filter_reusable = match attrs.filter.as_deref() {
+                    None => true,
+                    Some(name) => convert::is_deterministic_clean_filter(name, self.objects.cfg),
+                };
+                if filter_reusable {
                     if let (Some(prev), Some(had), Some(parent_attrs)) =
                         (parent_sor, parent, self.parent_attrs)
                     {
