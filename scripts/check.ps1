@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -30,6 +30,9 @@
 #   -ArchiveFile  path to the nextest .tar.zst archive to write (with -CiBuild)
 #                 or execute via --archive-file and --workspace-remap (with
 #                 -CiShard, optionally combined with -CiLane FaultTests).
+#   -TestListJson optional path to the precomputed nextest list JSON to write
+#                 (with -CiBuild) or read (with -CiShard) so shards skip
+#                 re-running `cargo-nextest nextest list`.
 #   -FirewallGraphJson optional path to the precomputed Cargo.lock-bound
 #                 firewall graph JSON to write (with -CiBuild) or pass via
 #                 PQVCS_FIREWALL_PRECOMPUTED_GRAPH (with -CiShard).
@@ -49,6 +52,7 @@ param(
     [ValidateRange(1, [int]::MaxValue)]
     [int]$CiShardCount = 4,
     [string]$ArchiveFile = "",
+    [string]$TestListJson = "",
     [string]$FirewallGraphJson = "",
     [string]$ActiveUnitsFile = "",
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -95,6 +99,15 @@ if ($ArchiveFile -ne "" -and $CiShard -ne 0 -and $Features -ne "") {
 }
 if ($ArchiveFile -ne "" -and -not [IO.Path]::IsPathRooted($ArchiveFile)) {
     $ArchiveFile = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ArchiveFile))
+}
+if ($TestListJson -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
+    throw "-TestListJson requires -CiBuild or -CiShard <1-N>."
+}
+if ($TestListJson -ne "" -and $CiLane -ne "") {
+    throw "-TestListJson cannot be combined with -CiLane $CiLane."
+}
+if ($TestListJson -ne "" -and -not [IO.Path]::IsPathRooted($TestListJson)) {
+    $TestListJson = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $TestListJson))
 }
 if ($FirewallGraphJson -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
     throw "-FirewallGraphJson requires -CiBuild or -CiShard <1-N>."
@@ -491,6 +504,7 @@ try {
         NoPathAttrs = "static"
         WildcardReexports = "static"
         FileSizeRatchet = "static"
+        VisibilityRatchet = "static"
         BuildFirewall = "static"
         ClippyDefault = "static"
         ClippyFaultHostedClient = "static"
@@ -506,6 +520,8 @@ try {
         ArtifactSchemas = "static"
         CheckFmtTests = "static"
         DocHonesty = "static"
+        PrototypeAudit = "static"
+        PrototypeWorkbenchAudit = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
         CargoDeny = "static"
@@ -517,7 +533,7 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if ($Worker) {
-            return ($name -in @("Format", "NoPathAttrs", "FileSizeRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
+            return ($name -in @("Format", "NoPathAttrs", "FileSizeRatchet", "VisibilityRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
         }
         if (-not $isCiMode) {
             if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab" -or $name -eq "SnapshotTests" -or $name -eq "SnapshotDrift" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
@@ -1390,9 +1406,12 @@ try {
             @{ Prefix = (Join-Path $tmpDir "no_path_attrs"); Exe = $pythonCommand; Args = @("scripts/check-no-path-attrs.py") },
             @{ Prefix = (Join-Path $tmpDir "wildcard_reexports"); Exe = $pythonCommand; Args = @("scripts/check-wildcard-reexports.py") },
             @{ Prefix = (Join-Path $tmpDir "file_size_ratchet"); Exe = $pythonCommand; Args = @("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100") },
+            @{ Prefix = (Join-Path $tmpDir "visibility_ratchet"); Exe = $pythonCommand; Args = @("scripts/check-visibility-ratchet.py") },
             @{ Prefix = (Join-Path $tmpDir "cli_docs"); Exe = $pythonCommand; Args = @("scripts/check-cli-docs-coverage.py") },
             @{ Prefix = (Join-Path $tmpDir "snapshot_drift"); Exe = $pythonCommand; Args = @("scripts/automation/stitch_snapshot.py", "check") },
             @{ Prefix = (Join-Path $tmpDir "doc_honesty"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") },
+            @{ Prefix = (Join-Path $tmpDir "prototype_audit"); Exe = $pythonCommand; Args = @("docs/prototypes/prototype_audit.py") },
+            @{ Prefix = (Join-Path $tmpDir "prototype_workbench_audit"); Exe = $pythonCommand; Args = @("docs/prototypes/action-log-workbench/prototype_audit.py") },
             @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pythonCommand; Args = @("-m", "unittest", "scripts/test_check_fmt.py") }
         )
 
@@ -1520,6 +1539,7 @@ try {
             @{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs") },
             @{ Name = "wildcard re-export check"; Prefix = (Join-Path $staticTmpDir "wildcard_reexports") },
             @{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet") },
+            @{ Name = "visibility ratchet"; Prefix = (Join-Path $staticTmpDir "visibility_ratchet") },
             @{ Name = "locked dependency qualification and build firewall"; Prefix = (Join-Path $staticTmpDir "firewall") },
             @{ Name = "standalone format publication conformance"; Prefix = (Join-Path $staticTmpDir "m4") },
             @{ Name = "CLI user-guide documentation coverage"; Prefix = (Join-Path $staticTmpDir "cli_docs") },
@@ -1530,6 +1550,8 @@ try {
             @{ Name = "artifact JSON Schema validation"; Prefix = (Join-Path $staticTmpDir "artifact_schemas") },
             @{ Name = "parallel rustfmt helper unit tests"; Prefix = (Join-Path $staticTmpDir "check_fmt_tests") },
             @{ Name = "documentation honesty check"; Prefix = (Join-Path $staticTmpDir "doc_honesty") },
+            @{ Name = "prototype suite audit"; Prefix = (Join-Path $staticTmpDir "prototype_audit") },
+            @{ Name = "action-log workbench prototype audit"; Prefix = (Join-Path $staticTmpDir "prototype_workbench_audit") },
             @{ Name = "cargo deny check"; Prefix = (Join-Path $staticTmpDir "deny") }
         )
         foreach ($bgStep in $bgSteps) {
@@ -1736,6 +1758,7 @@ if not fail_closed:
             $workerStaticSteps.Add(@{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs"); Script = "scripts/check-no-path-attrs.py"; Args = $existingArgs })
             $ratchetArgs = @("--check-slack", "--slack-tolerance", "100") + $existingArgs
             $workerStaticSteps.Add(@{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet"); Script = "scripts/check-file-size-ratchet.py"; Args = $ratchetArgs })
+            $workerStaticSteps.Add(@{ Name = "visibility ratchet"; Prefix = (Join-Path $staticTmpDir "visibility_ratchet"); Script = "scripts/check-visibility-ratchet.py"; Args = @() })
             if (-not $workerScoped -or $wildcardArgs.Count -gt 0) {
                 $workerStaticSteps.Add(@{ Name = "wildcard re-export check"; Prefix = (Join-Path $staticTmpDir "wildcard_reexports"); Script = "scripts/check-wildcard-reexports.py"; Args = $wildcardArgs })
             }
@@ -1811,10 +1834,11 @@ if not fail_closed:
     $runNoPathAttrs = Test-StepEnabled "NoPathAttrs"
     $runWildcardReexports = Test-StepEnabled "WildcardReexports"
     $runFileSizeRatchet = Test-StepEnabled "FileSizeRatchet"
+    $runVisibilityRatchet = Test-StepEnabled "VisibilityRatchet"
     $runBuildFirewall = Test-StepEnabled "BuildFirewall"
     $runCargoDeny = Test-StepEnabled "CargoDeny"
     $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runCargoDeny
-    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runFileSizeRatchet -or $runBuildFirewall -or $runCargoDeny
+    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runCargoDeny
 
     $firewallExe = $null
     if ($runBuildFirewall) {
@@ -1876,7 +1900,7 @@ if not fail_closed:
         }
 
         $localPreClippyPython = $null
-        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runFileSizeRatchet) {
+        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runFileSizeRatchet -or $runVisibilityRatchet) {
             $localPreClippyPython = Resolve-PythonCommand "the static Python guard and formatting checks"
         }
 
@@ -1905,6 +1929,11 @@ if not fail_closed:
             $prefix = Join-Path $localPreClippyTmpDir "file_size_ratchet"
             $localPreClippyOrderedSteps.Add(@{ Name = "file-size ratchet"; Prefix = $prefix })
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100") })
+        }
+        if ($runVisibilityRatchet) {
+            $prefix = Join-Path $localPreClippyTmpDir "visibility_ratchet"
+            $localPreClippyOrderedSteps.Add(@{ Name = "visibility ratchet"; Prefix = $prefix })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-visibility-ratchet.py") })
         }
         if ($runBuildFirewall) {
             $prefix = Join-Path $localPreClippyTmpDir "firewall"
@@ -2143,6 +2172,14 @@ if not fail_closed:
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the documentation honesty checks" }
         $localStaticSteps.Add(@{ Name = "documentation honesty check"; Key = "doc_honesty"; Weight = 1; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") })
     }
+    if (Test-StepEnabled "PrototypeAudit") {
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the prototype suite audit" }
+        $localStaticSteps.Add(@{ Name = "prototype suite audit"; Key = "prototype_audit"; Weight = 1; Args = @("docs/prototypes/prototype_audit.py") })
+    }
+    if (Test-StepEnabled "PrototypeWorkbenchAudit") {
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the action-log workbench prototype audit" }
+        $localStaticSteps.Add(@{ Name = "action-log workbench prototype audit"; Key = "prototype_workbench_audit"; Weight = 1; Args = @("docs/prototypes/action-log-workbench/prototype_audit.py") })
+    }
     if ($localStaticSteps.Count -gt 0) {
         $pythonCommand = Resolve-PythonCommand $localStaticPythonPurpose
         $localBgTmpBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
@@ -2211,6 +2248,18 @@ if not fail_closed:
                 "--exclude", "pqvcs-server-qualification"
             )
             Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
+            if ($TestListJson -ne "") {
+                $testListParent = Split-Path -Parent $TestListJson
+                if ($testListParent -and -not (Test-Path -LiteralPath $testListParent)) {
+                    New-Item -ItemType Directory -Force -Path $testListParent | Out-Null
+                }
+                Step "cargo nextest list (precomputed windows shard list)" {
+                    $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs --message-format json | Out-String)
+                    if ($LASTEXITCODE -eq 0) {
+                        [IO.File]::WriteAllText($TestListJson, $listOut, (New-Object Text.UTF8Encoding $false))
+                    }
+                }
+            }
             if ($FirewallGraphJson -ne "") {
                 $pythonCommand = Resolve-PythonCommand "precomputed firewall graph generation"
                 $genArgs = @("scripts/generate-firewall-graph.py", "--output", $FirewallGraphJson)
@@ -2297,7 +2346,8 @@ if not fail_closed:
             if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
                 throw "Nextest archive not found: $ArchiveFile"
             }
-            $extractDir = Join-Path $extractBase ("nextest-extract-" + [Guid]::NewGuid().ToString("N"))
+            $shardWorkDir = Join-Path $extractBase ("nextest-extract-" + [Guid]::NewGuid().ToString("N"))
+            $extractDir = Join-Path $shardWorkDir "extracted"
             New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
             try {
                 $extractedTargetDir = Join-Path $extractDir "target"
@@ -2305,10 +2355,19 @@ if not fail_closed:
                 $cargoMetadataPath = Join-Path $extractedNextestDir "cargo-metadata.json"
                 $binariesMetadataPath = Join-Path $extractedNextestDir "binaries-metadata.json"
                 if ($CiShardCount -eq 8) {
-                    $listJson = (cargo-nextest nextest list --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard --message-format json | Out-String)
-                    if ($LASTEXITCODE -ne 0) {
-                        Write-Host "FAILED: cargo nextest list (archive)$nextestShardSuffix" -ForegroundColor Red
-                        exit $LASTEXITCODE
+                    $usedPrecomputedTestList = $false
+                    if ($TestListJson -ne "") {
+                        if (-not (Test-Path -LiteralPath $TestListJson -PathType Leaf)) {
+                            throw "Precomputed nextest list not found: $TestListJson"
+                        }
+                        $listJson = [IO.File]::ReadAllText($TestListJson)
+                        $usedPrecomputedTestList = $true
+                    } else {
+                        $listJson = (cargo-nextest nextest list --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard --message-format json | Out-String)
+                        if ($LASTEXITCODE -ne 0) {
+                            Write-Host "FAILED: cargo nextest list (archive)$nextestShardSuffix" -ForegroundColor Red
+                            exit $LASTEXITCODE
+                        }
                     }
                     $partition = Resolve-WindowsShardPartition -listJson $listJson -shard $CiShard -shardCount $CiShardCount -workspaceRoot $workspaceRoot
                     $estLoadSecs = [Math]::Round($partition.EstimatedLoadMs / 1000.0, 2)
@@ -2330,11 +2389,15 @@ if not fail_closed:
                     } else {
                         Write-Host "==> shard $CiShard/$CiShardCount has no pqvcs-server-sim offline tests; skipping M7 offline isolation preflight probe" -ForegroundColor Cyan
                     }
-                    $shardConfigPath = Join-Path $extractDir "nextest-shard.toml"
+                    $shardConfigPath = Join-Path $shardWorkDir "nextest-shard.toml"
                     New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
                     try {
                         $env:ORD_TEST_WORKERS = "1"
-                        Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo-nextest nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
+                        if ($usedPrecomputedTestList) {
+                            Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
+                        } else {
+                            Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo-nextest nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
+                        }
                     } finally {
                         if ($hadOrdTestWorkers) {
                             $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
@@ -2355,7 +2418,7 @@ if not fail_closed:
                     }
                 }
             } finally {
-                Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $shardWorkDir -Recurse -Force -ErrorAction SilentlyContinue
             }
         } else {
             $shardConfigDir = $null
@@ -2374,10 +2437,17 @@ if not fail_closed:
                 if ($CiShardCount -eq 8) {
                     $shardConfigDir = Join-Path $extractBase ("nextest-shard-config-" + [Guid]::NewGuid().ToString("N"))
                     New-Item -ItemType Directory -Force -Path $shardConfigDir | Out-Null
-                    $listJson = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs --message-format json | Out-String)
-                    if ($LASTEXITCODE -ne 0) {
-                        Write-Host "FAILED: cargo nextest list$nextestShardSuffix" -ForegroundColor Red
-                        exit $LASTEXITCODE
+                    if ($TestListJson -ne "") {
+                        if (-not (Test-Path -LiteralPath $TestListJson -PathType Leaf)) {
+                            throw "Precomputed nextest list not found: $TestListJson"
+                        }
+                        $listJson = [IO.File]::ReadAllText($TestListJson)
+                    } else {
+                        $listJson = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs --message-format json | Out-String)
+                        if ($LASTEXITCODE -ne 0) {
+                            Write-Host "FAILED: cargo nextest list$nextestShardSuffix" -ForegroundColor Red
+                            exit $LASTEXITCODE
+                        }
                     }
                     $partition = Resolve-WindowsShardPartition -listJson $listJson -shard $CiShard -shardCount $CiShardCount -workspaceRoot $workspaceRoot
                     $estLoadSecs = [Math]::Round($partition.EstimatedLoadMs / 1000.0, 2)

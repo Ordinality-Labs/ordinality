@@ -8,7 +8,8 @@
 use std::path::PathBuf;
 
 use crate::error::ToolError;
-pub use pqvcs_kernel::json::{Json, JsonArray, JsonObject, JsonWriter};
+pub use pqvcs_kernel::json::Json;
+pub(crate) use pqvcs_kernel::json::{JsonArray, JsonObject, JsonWriter};
 
 /// The JSON envelope version. Additive fields do not change it; a breaking
 /// change needs a new value.
@@ -27,7 +28,7 @@ pub fn success(command: &str, data: Json) -> String {
 
 /// One success envelope, terminated by a newline, streamed directly into a
 /// pre-sized buffer without materializing a [`Json`] DOM tree.
-pub fn success_stream(
+pub(crate) fn success_stream(
     command: &str,
     capacity: usize,
     write_data: impl FnOnce(&mut JsonWriter),
@@ -37,7 +38,7 @@ pub fn success_stream(
 
 /// One error envelope, terminated by a newline, streamed directly into a
 /// pre-sized buffer without materializing a [`Json`] DOM tree.
-pub fn error_stream(
+pub(crate) fn error_stream(
     command: &str,
     kind: &str,
     message: &str,
