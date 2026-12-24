@@ -45,3 +45,11 @@ pub(crate) mod test_helpers;
 pub mod verify;
 
 pub use error::{ArtifactError, DecodeError, DelegationError, KernelError, ProofError, SigError};
+
+/// Computes the Castagnoli CRC-32C checksum of `data`.
+///
+/// This is a non-cryptographic integrity check (delegated to the workspace
+/// `crc32c` crate) used for local framing and journal headers.
+pub fn crc32c(data: &[u8]) -> u32 {
+    ::crc32c::crc32c(data)
+}

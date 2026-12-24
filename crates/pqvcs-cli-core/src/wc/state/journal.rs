@@ -110,7 +110,7 @@ pub(super) fn encode_header(
     hdr[16..24].copy_from_slice(&base_len.to_be_bytes());
     hdr[24..32].copy_from_slice(&base_written_ms.to_be_bytes());
     hdr[32..36].copy_from_slice(&base_crc32c.to_be_bytes());
-    let crc = crc32c::crc32c(&hdr[..36]);
+    let crc = pqvcs_kernel::crc32c(&hdr[..36]);
     hdr[36..40].copy_from_slice(&crc.to_be_bytes());
     hdr
 }
@@ -173,7 +173,7 @@ pub(super) fn encode_frame(delta: &WcStateDelta) -> Result<Vec<u8>, KernelError>
     let mut frame = Vec::with_capacity(payload.len().saturating_add(8));
     frame.extend_from_slice(&payload_len.to_be_bytes());
     frame.extend_from_slice(&payload);
-    let crc = crc32c::crc32c(&frame);
+    let crc = pqvcs_kernel::crc32c(&frame);
     frame.extend_from_slice(&crc.to_be_bytes());
     Ok(frame)
 }
@@ -209,7 +209,7 @@ pub(super) fn replay_journal(
     let hdr_crc_arr: [u8; 4] = hdr_crc_slice
         .try_into()
         .map_err(|_| DecodeError::Truncated)?;
-    if crc32c::crc32c(hdr_body) != u32::from_be_bytes(hdr_crc_arr) {
+    if pqvcs_kernel::crc32c(hdr_body) != u32::from_be_bytes(hdr_crc_arr) {
         return Err(invalid("wc-state journal header checksum"));
     }
     let mut hdr_reader = Reader { rest: after_magic };
@@ -245,7 +245,7 @@ pub(super) fn replay_journal(
             .checked_add(4)
             .ok_or(DecodeError::LengthExceedsInput)?;
         let covered = rest.get(..covered_len).ok_or(DecodeError::Truncated)?;
-        if crc32c::crc32c(covered) != expected_crc {
+        if pqvcs_kernel::crc32c(covered) != expected_crc {
             return Err(invalid("wc-state journal frame checksum"));
         }
         apply_frame_payload(state, payload)?;
