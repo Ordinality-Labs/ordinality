@@ -23,8 +23,8 @@
     "crates/pqvcs-server-qualification/src/conformance_index.rs": 1,
     "crates/pqvcs-server-qualification/src/contract_vector_checkpoint.rs": 1,
     "crates/pqvcs-server-qualification/src/m4_experiment2.rs": 9,
-    "crates/pqvcs-server-sim/tests/sim_recovery/at04_at06_artifact_ingest.rs": 1,
-    "crates/pqvcs-server-sim/tests/sim_recovery/atc04_enrollment_pins.rs": 2,
+    "crates/pqvcs-server-sim/tests/integration/at04_at06_artifact_ingest.rs": 1,
+    "crates/pqvcs-server-sim/tests/integration/atc04_enrollment_pins.rs": 2,
     "docs/m2/format.md": 2,
     "docs/m6/local_baseline.py": 4
   }
