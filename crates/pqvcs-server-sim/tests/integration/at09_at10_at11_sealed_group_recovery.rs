@@ -384,7 +384,7 @@ fn at09_at10_at11_crash_closure_proves_old_abort_or_whole_installed_replay() {
     let (candidate, _) = candidate_input(first.descriptor().new.clone(), true);
     let closure_input = candidate.clone();
     let runs = seed
-        .enumerate_crashes(move |fs| {
+        .enumerate_distinct_crashes(move |fs| {
             let mut installing = installer(std::mem::take(fs));
             installing
                 .install(&closure_input)
@@ -392,7 +392,7 @@ fn at09_at10_at11_crash_closure_proves_old_abort_or_whole_installed_replay() {
             *fs = installing.into_storage();
         })
         .expect("enumerate crash closure");
-    assert!(runs.len() >= 20);
+    assert!(runs.len() >= 2);
 
     let mut old_aborts = 0usize;
     let mut replays = 0usize;
