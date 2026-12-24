@@ -456,6 +456,7 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
                         }
                         None
                     }
+                    Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
                     Err(CliError::AgentWindow) => {
                         delegation_expired();
                         return Ok(());
@@ -470,6 +471,7 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
                 Err(error) => return Err(error),
             }
         }
+        Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
         Err(CliError::AgentWindow) => {
             delegation_expired();
             return Ok(());
@@ -1306,16 +1308,14 @@ fn style_file_action(action: FileAction, style: crate::term::Style) -> String {
 
 fn write_run_summary_fields<S: JsonSink>(obj: &mut JsonObject<'_, S>, summary: &RunSummary) {
     let workload = summary.workload.as_deref().map(crate::display::escape_cow);
-    let started_at = super::log::format_time(summary.started_at);
     let ended_at = summary.ended_at.map(super::log::format_time);
-    let start_op = summary.start_op.render();
-    let end_op = summary.end_op.as_ref().map(|id| id.render());
+    let end_op = summary.end_op.as_ref().map(ObjectId::render);
     obj.field_str("run_id", &summary.run_id);
     obj.field_opt_str("workload", workload.as_deref());
     obj.field_str("status", summary.status.as_str());
-    obj.field_str("started_at", &started_at);
+    obj.field_str("started_at", &super::log::format_time(summary.started_at));
     obj.field_opt_str("ended_at", ended_at.as_deref());
-    obj.field_str("start_op", &start_op);
+    obj.field_str("start_op", &summary.start_op.render());
     obj.field_opt_str("end_op", end_op.as_deref());
     obj.field_u64("operations", summary.operations);
     obj.field_bool("undone", summary.undone);

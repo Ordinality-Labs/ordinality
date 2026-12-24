@@ -1,6 +1,7 @@
 //! `ord git colocate`, `ord git sync`, `ord git fetch`, `ord git push`, and
 //! the machine-readable `ord git mapping`.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 
@@ -8,7 +9,7 @@ use clap::{Args, Subcommand};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::HeadState;
-use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::history::{Change, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
@@ -18,10 +19,12 @@ use crate::display::escape;
 use crate::git::binary::Git;
 use crate::git::import::ImportSummary;
 use crate::git::sync::{ExportSummary, RefChangeKind};
+use crate::git::{lfs, submodule};
 use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
+use crate::wc::tree::{flatten, EmptyDirs};
 use crate::CliError;
 
 /// Commands for the colocated Git bridge.
@@ -35,6 +38,10 @@ pub enum GitCommand {
     Fetch(FetchArgs),
     /// Export local changes, push to a Git remote, and sync updated remote-tracking refs.
     Push(PushArgs),
+    /// Delegate Git LFS operations and keep Ordinality synchronized.
+    Lfs(LfsArgs),
+    /// Delegate Git submodule operations and keep Ordinality synchronized.
+    Submodule(SubmoduleArgs),
     /// List every Git commit the Repository records, with its Revision.
     Mapping(MappingArgs),
 }
@@ -72,10 +79,67 @@ pub struct PushArgs {
     /// Include the remote's trunk branch when pushing with `--stack`.
     #[arg(long, requires = "stack")]
     pub include_trunk: bool,
+    /// Skip repository `pre-push` hooks (allowed for human device signers only; refused in `ord agent` runs).
+    #[arg(long)]
+    pub no_verify: bool,
     /// Remote name to push to (defaults to the branch's configured remote or `origin`).
     pub remote: Option<String>,
     /// Optional refspecs to push (defaults to the current branch).
     pub refspecs: Vec<String>,
+}
+
+/// Arguments of `ord git lfs`.
+#[derive(Debug, Args)]
+pub struct LfsArgs {
+    /// Git LFS subcommand to run.
+    #[command(subcommand)]
+    pub command: LfsCommand,
+}
+
+/// Subcommands of `ord git lfs`.
+#[derive(Debug, Subcommand)]
+pub enum LfsCommand {
+    /// Download and check out Git LFS objects, then sync Ordinality.
+    Pull(GitPassthroughArgs),
+    /// Download Git LFS objects without modifying the working tree.
+    Fetch(GitPassthroughArgs),
+    /// Upload Git LFS objects to a Git remote.
+    Push(GitPassthroughArgs),
+    /// Populate working-tree files from local Git LFS storage, then sync Ordinality.
+    Checkout(GitPassthroughArgs),
+    /// Show Git LFS status for the working tree.
+    Status(GitPassthroughArgs),
+}
+
+/// Arguments of `ord git submodule`.
+#[derive(Debug, Args)]
+pub struct SubmoduleArgs {
+    /// Git submodule subcommand to run.
+    #[command(subcommand)]
+    pub command: SubmoduleCommand,
+}
+
+/// Subcommands of `ord git submodule`.
+#[derive(Debug, Subcommand)]
+pub enum SubmoduleCommand {
+    /// Initialize recorded submodules, then sync Ordinality.
+    Init(GitPassthroughArgs),
+    /// Update registered submodules to match recorded commits, then sync Ordinality.
+    Update(GitPassthroughArgs),
+    /// Synchronize submodules' remote URL configuration, then sync Ordinality.
+    Sync(GitPassthroughArgs),
+    /// Show the status of submodules.
+    Status(GitPassthroughArgs),
+    /// Add a new Git submodule, then sync Ordinality.
+    Add(GitPassthroughArgs),
+}
+
+/// Trailing arguments forwarded directly to a delegated Git subcommand.
+#[derive(Debug, Args)]
+pub struct GitPassthroughArgs {
+    /// Additional arguments forwarded directly to Git.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub args: Vec<String>,
 }
 
 /// Arguments of `ord git mapping`.
@@ -93,6 +157,8 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
         GitCommand::Sync => sync(ctx),
         GitCommand::Fetch(args) => fetch(args, ctx),
         GitCommand::Push(args) => push(args, ctx),
+        GitCommand::Lfs(args) => git_lfs(args, ctx),
+        GitCommand::Submodule(args) => git_submodule(args, ctx),
         GitCommand::Mapping(args) => mapping(args, ctx),
     }
 }
@@ -150,10 +216,16 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
     crate::git::colocate::colocate(&repo)?;
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     super::save::print_snapshot_warnings(&report);
+    let git_dir = bridge.git().map(|g| g.git_dir().to_path_buf());
+    let git_config = bridge.config().cloned();
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
-    super::save::write_stdout(
+    let notices =
+        format_colocation_interop_notices(&repo, &idx, git_dir.as_deref(), git_config.as_ref())?;
+    let mut out = String::from(
         "colocated with Git; use Git normally, or run 'ord git sync' for an explicit sync\n",
-    )
+    );
+    out.push_str(&notices);
+    super::save::write_stdout(&out)
 }
 
 fn sync(ctx: &RunContext) -> Result<(), CliError> {
@@ -179,6 +251,16 @@ fn validate_git_arg(value: &str, label: &'static str) -> Result<(), CliError> {
 }
 
 fn find_checked_git(repo: &Repo, command: &str) -> Result<Git, CliError> {
+    if repo.lock_mode() == LockMode::Read {
+        return match crate::git::config::find_and_read_read_only(repo)? {
+            crate::git::config::FoundGitConfig::Ready(git, _cfg) => Ok(git),
+            crate::git::config::FoundGitConfig::Unavailable(reason) => Err(CliError::Git {
+                command: command.to_owned(),
+                status: None,
+                stderr: reason.0.to_owned(),
+            }),
+        };
+    }
     let git = Git::find(repo.root()).map_err(|reason| CliError::Git {
         command: command.to_owned(),
         status: None,
@@ -240,28 +322,15 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
     super::save::write_stdout(&output)
 }
 
-fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
-    if let Some(remote) = &args.remote {
-        validate_git_arg(
-            remote,
-            "remote name must be non-empty and not start with '-'",
-        )?;
-    }
-    for refspec in &args.refspecs {
-        validate_git_arg(refspec, "refspec must be non-empty and not start with '-'")?;
-    }
-    let (repo, mut idx, key_store) = open_write(ctx)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
-    if !crate::git::colocate::is_colocated(&repo) {
-        return Err(CliError::NotColocated);
-    }
-    let (report, _pre_import, mut bridge) =
-        super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
-    super::save::print_snapshot_warnings(&report);
-    let export_summary =
-        super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+struct PushPlan {
+    git: Git,
+    remote: String,
+    push_specs: Vec<String>,
+    use_force_with_lease: bool,
+}
 
-    let git = find_checked_git(&repo, "push")?;
+fn resolve_push_plan(repo: &Repo, idx: &OpIndex, args: &PushArgs) -> Result<PushPlan, CliError> {
+    let git = find_checked_git(repo, "push")?;
     let current_branch = current_attached_branch(&git);
     let remote = resolve_push_remote(&git, args.remote.as_deref(), current_branch.as_deref())?;
 
@@ -269,10 +338,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let use_force_with_lease;
     if args.stack {
         use_force_with_lease = true;
-        push_specs = collect_stack_branches(&repo, &idx, &git, &remote, args.include_trunk)?;
-        if push_specs.is_empty() {
-            return super::save::write_stdout("Git push: stack is already up to date.\n");
-        }
+        push_specs = collect_stack_branches(repo, idx, &git, &remote, args.include_trunk)?;
     } else {
         use_force_with_lease = args.force;
         if !args.refspecs.is_empty() {
@@ -288,10 +354,66 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
 
+    Ok(PushPlan {
+        git,
+        remote,
+        push_specs,
+        use_force_with_lease,
+    })
+}
+
+fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let idx = super::open_index_read_only(&repo)?;
+    if !crate::git::colocate::is_colocated(&repo) {
+        return Err(CliError::NotColocated);
+    }
+    crate::git::import::warn_if_git_stale(&repo, &idx);
+
+    let plan = resolve_push_plan(&repo, &idx, args)?;
+    if args.stack && plan.push_specs.is_empty() {
+        return super::save::write_stdout("Git push: stack is already up to date.\n");
+    }
+    let output = format_push_dry_run(&plan.remote, &plan.push_specs, plan.use_force_with_lease);
+    super::save::write_stdout(&output)
+}
+
+fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if let Some(remote) = &args.remote {
+        validate_git_arg(
+            remote,
+            "remote name must be non-empty and not start with '-'",
+        )?;
+    }
+    for refspec in &args.refspecs {
+        validate_git_arg(refspec, "refspec must be non-empty and not start with '-'")?;
+    }
     if args.dry_run {
-        let output =
-            format_push_dry_run(&remote, &push_specs, use_force_with_lease, &export_summary);
-        return super::save::write_stdout(&output);
+        return push_dry_run(args, ctx);
+    }
+    let (repo, mut idx, key_store) = open_write(ctx)?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    if args.no_verify && signer.is_agent() {
+        return Err(CliError::AgentNoVerify);
+    }
+    if !crate::git::colocate::is_colocated(&repo) {
+        return Err(CliError::NotColocated);
+    }
+    let push_hooks_enabled = repo.config().git_pre_push_enabled();
+    let (report, _pre_import, mut bridge) =
+        super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
+    super::save::print_snapshot_warnings(&report);
+    let export_summary =
+        super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+
+    let PushPlan {
+        git,
+        remote,
+        push_specs,
+        use_force_with_lease,
+    } = resolve_push_plan(&repo, &idx, args)?;
+    if args.stack && push_specs.is_empty() {
+        return super::save::write_stdout("Git push: stack is already up to date.\n");
     }
 
     let mut git_args: Vec<&OsStr> = vec![OsStr::new("push")];
@@ -301,16 +423,28 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.set_upstream {
         git_args.push(OsStr::new("--set-upstream"));
     }
+    if args.no_verify {
+        eprintln!("ord: warning: skipping pre-push hooks (--no-verify)");
+        git_args.push(OsStr::new("--no-verify"));
+    }
     git_args.push(OsStr::new(remote.as_str()));
     for spec in &push_specs {
         git_args.push(OsStr::new(spec.as_str()));
+    }
+    let run_push_hooks = push_hooks_enabled && !args.no_verify;
+    if run_push_hooks {
+        crate::hooks::validate_git_hook(repo.root(), "pre-push")?;
     }
     // Release the repository write lock during remote network I/O so concurrent
     // `ord` commands do not block until `LOCK_WAIT`.
     drop(signer);
     drop(idx);
     drop(repo);
-    git.run_interactive(&git_args)?;
+    if run_push_hooks {
+        git.run_interactive_with_hooks(&git_args)?;
+    } else {
+        git.run_interactive(&git_args)?;
+    }
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -324,6 +458,142 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
     let output = format_push_summary(&remote, &push_specs, use_force_with_lease, &export_summary);
     super::save::write_stdout(&output)
+}
+
+fn git_lfs(args: &LfsArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let (subcmd, passthrough, mutating) = match &args.command {
+        LfsCommand::Pull(extra) => ("pull", extra, true),
+        LfsCommand::Fetch(extra) => ("fetch", extra, false),
+        LfsCommand::Push(extra) => ("push", extra, false),
+        LfsCommand::Checkout(extra) => ("checkout", extra, true),
+        LfsCommand::Status(extra) => ("status", extra, false),
+    };
+    run_delegated_git_subcommand("lfs", subcmd, &passthrough.args, mutating, ctx)
+}
+
+fn git_submodule(args: &SubmoduleArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let (subcmd, passthrough, mutating) = match &args.command {
+        SubmoduleCommand::Init(extra) => ("init", extra, true),
+        SubmoduleCommand::Update(extra) => ("update", extra, true),
+        SubmoduleCommand::Sync(extra) => ("sync", extra, true),
+        SubmoduleCommand::Status(extra) => ("status", extra, false),
+        SubmoduleCommand::Add(extra) => ("add", extra, true),
+    };
+    run_delegated_git_subcommand("submodule", subcmd, &passthrough.args, mutating, ctx)
+}
+
+fn run_delegated_git_subcommand(
+    group: &str,
+    subcmd: &str,
+    extra_args: &[String],
+    mutating: bool,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
+    let lock_mode = if mutating {
+        LockMode::Write
+    } else {
+        LockMode::Read
+    };
+    let repo = Repo::open(ctx.repo_dir(), lock_mode)?;
+    if !crate::git::colocate::is_colocated(&repo) {
+        return Err(CliError::NotColocated);
+    }
+    let git = find_checked_git(&repo, group)?;
+
+    let mut git_args: Vec<&OsStr> = Vec::with_capacity(extra_args.len().saturating_add(2));
+    git_args.push(OsStr::new(group));
+    git_args.push(OsStr::new(subcmd));
+    for arg in extra_args {
+        git_args.push(OsStr::new(arg.as_str()));
+    }
+
+    // Release the repository lock during Git execution / network I/O so
+    // concurrent `ord` commands do not block until `LOCK_WAIT`.
+    drop(repo);
+    git.run_interactive(&git_args)?;
+
+    if mutating {
+        let (repo, mut idx, key_store) = open_write(ctx)?;
+        let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+        let (report, import_summary, mut bridge) =
+            super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
+        super::save::print_snapshot_warnings(&report);
+        let export_summary =
+            super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+        let summary = format_sync_summary(&import_summary, &export_summary);
+        if summary != "Git sync: nothing changed.\n" {
+            super::save::write_stdout(&summary)?;
+        }
+    }
+    Ok(())
+}
+
+/// Inspects a newly initialized or colocated repository for active Git hooks,
+/// submodules, and Git LFS pointers, returning actionable opt-in guidance when
+/// any are detected.
+pub(crate) fn format_colocation_interop_notices(
+    repo: &Repo,
+    idx: &OpIndex,
+    git_dir: Option<&std::path::Path>,
+    git_config: Option<&crate::git::config::GitConfig>,
+) -> Result<String, CliError> {
+    let mut out = String::new();
+    if !repo.config().git_hooks {
+        let detected_hooks = match (git_dir, git_config) {
+            (Some(git_dir), Some(config)) => crate::hooks::detect_git_hooks_in(
+                repo.root(),
+                git_dir,
+                config.hooks_path.as_deref(),
+            ),
+            _ => crate::hooks::detect_git_hooks(repo.root()),
+        };
+        if !detected_hooks.is_empty() {
+            let _ = writeln!(
+                out,
+                "note: detected Git hooks ({}); run `ord config set git_hooks true` to enable them during `ord save` and `ord git push`",
+                detected_hooks.join(", ")
+            );
+        }
+    }
+
+    let Some(view_id) = idx.current_view() else {
+        return Ok(out);
+    };
+    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
+    let change =
+        Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
+    let tree = Tree::decode(&repo.store().get(&change.tree)?).map_err(KernelError::from)?;
+    let mut entries = BTreeMap::new();
+    flatten(repo.store(), &tree, &mut entries, None, EmptyDirs::Omit)?;
+
+    let submodules = submodule::report(repo.store(), repo.root(), &entries)?;
+    if !submodules.is_empty() {
+        let noun = if submodules.len() == 1 {
+            "submodule"
+        } else {
+            "submodules"
+        };
+        let _ = writeln!(
+            out,
+            "note: detected {} Git {noun}; run `ord git submodule update --init` to manage them with automatic sync",
+            submodules.len()
+        );
+    }
+
+    let lfs_count = lfs::count_pointers(repo.store(), &entries);
+    if lfs_count > 0 {
+        let noun = if lfs_count == 1 {
+            "pointer"
+        } else {
+            "pointers"
+        };
+        let _ = writeln!(
+            out,
+            "note: detected {lfs_count} Git LFS {noun}; run `ord git lfs pull` to fetch objects (and `ord config set git_hooks true` for `pre-push` uploads)"
+        );
+    }
+
+    Ok(out)
 }
 
 fn current_attached_branch(git: &Git) -> Option<String> {
@@ -426,6 +696,7 @@ fn collect_stack_branches(
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
     let wc = Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
     let reachable = crate::revset::ancestors_of(repo, wc.parents)?;
+    let mapping = crate::git::mapping::load_read_only(repo, idx)?;
     let remote_trunk = (!include_trunk)
         .then(|| resolve_remote_trunk(git, remote))
         .flatten();
@@ -445,33 +716,54 @@ fn collect_stack_branches(
             continue;
         }
         let local_ref = format!("refs/heads/{branch}");
-        let remote_ref = format!("refs/remotes/{remote}/{branch}");
-        // Skip branches that are already equal to or behind their remote-tracking ref.
-        let remote_exists = git
+        let exported_hex = mapping
+            .git_for_revision(rev)
+            .map(|git_id| hex::encode(git_id.bytes()));
+        let local_head_hex = git
             .run(
                 &[
                     OsStr::new("rev-parse"),
                     OsStr::new("--verify"),
                     OsStr::new("--quiet"),
-                    OsStr::new(remote_ref.as_str()),
+                    OsStr::new(local_ref.as_str()),
                 ],
                 b"",
             )
-            .is_ok();
-        if remote_exists
-            && git
+            .ok()
+            .and_then(|out| std::str::from_utf8(&out).ok().map(|s| s.trim().to_owned()));
+        let needs_export = match (&exported_hex, &local_head_hex) {
+            (Some(expected), Some(actual)) => expected != actual,
+            _ => true,
+        };
+        if !needs_export {
+            let remote_ref = format!("refs/remotes/{remote}/{branch}");
+            // Skip branches that are already equal to or behind their remote-tracking ref.
+            let remote_exists = git
                 .run(
                     &[
-                        OsStr::new("merge-base"),
-                        OsStr::new("--is-ancestor"),
-                        OsStr::new(local_ref.as_str()),
+                        OsStr::new("rev-parse"),
+                        OsStr::new("--verify"),
+                        OsStr::new("--quiet"),
                         OsStr::new(remote_ref.as_str()),
                     ],
                     b"",
                 )
-                .is_ok()
-        {
-            continue;
+                .is_ok();
+            if remote_exists
+                && git
+                    .run(
+                        &[
+                            OsStr::new("merge-base"),
+                            OsStr::new("--is-ancestor"),
+                            OsStr::new(local_ref.as_str()),
+                            OsStr::new(remote_ref.as_str()),
+                        ],
+                        b"",
+                    )
+                    .is_ok()
+            {
+                continue;
+            }
         }
         branches.push(branch.to_owned());
     }
@@ -502,21 +794,8 @@ fn format_fetch_summary(imported: &ImportSummary) -> String {
     out
 }
 
-fn format_push_dry_run(
-    remote: &str,
-    specs: &[String],
-    force_with_lease: bool,
-    export: &ExportSummary,
-) -> String {
+fn format_push_dry_run(remote: &str, specs: &[String], force_with_lease: bool) -> String {
     let mut out = String::new();
-    if export.commits > 0 {
-        let _ = writeln!(
-            out,
-            "Exported {} {} to Git.",
-            export.commits,
-            commit_noun(export.commits)
-        );
-    }
     let mode = if force_with_lease {
         " (--force-with-lease)"
     } else {
@@ -640,86 +919,4 @@ fn format_sync_summary(import: &ImportSummary, export: &ExportSummary) -> String
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::git::sync::ExportRefChange;
-
-    #[test]
-    fn format_sync_summary_reports_nothing_changed_when_empty() {
-        let out = format_sync_summary(&ImportSummary::default(), &ExportSummary::default());
-        assert_eq!(out, "Git sync: nothing changed.\n");
-    }
-
-    #[test]
-    fn format_sync_summary_reports_imports_exports_refs_head_and_warnings() {
-        let import = ImportSummary {
-            commits: 2,
-            parked_refs: vec![b"refs/ord/parked/main/1".to_vec()],
-        };
-        let export = ExportSummary {
-            commits: 1,
-            updates: vec![
-                ExportRefChange {
-                    name: b"refs/heads/main".to_vec(),
-                    kind: RefChangeKind::Updated,
-                },
-                ExportRefChange {
-                    name: b"refs/heads/old".to_vec(),
-                    kind: RefChangeKind::Deleted,
-                },
-            ],
-            head: Some(HeadState::Attached(b"refs/heads/main".to_vec())),
-            warnings: vec!["could not export parent".to_owned()],
-            reimported: ImportSummary {
-                commits: 1,
-                parked_refs: Vec::new(),
-            },
-        };
-        let out = format_sync_summary(&import, &export);
-        assert_eq!(
-            out,
-            concat!(
-                "Imported 3 commits from Git.\n",
-                "Parked refs:\n",
-                "  refs/ord/parked/main/1\n",
-                "Exported 1 commit to Git.\n",
-                "Updated refs:\n",
-                "  updated refs/heads/main\n",
-                "  deleted refs/heads/old\n",
-                "Updated HEAD: refs/heads/main\n",
-                "Warnings (1):\n",
-                "  could not export parent\n",
-            )
-        );
-    }
-
-    #[test]
-    fn is_excluded_trunk_uses_remote_head_or_falls_back_to_main_and_master() {
-        assert!(is_excluded_trunk("main", None));
-        assert!(is_excluded_trunk("master", None));
-        assert!(!is_excluded_trunk("develop", None));
-        assert!(!is_excluded_trunk("feat-1", None));
-
-        assert!(is_excluded_trunk("develop", Some("develop")));
-        assert!(!is_excluded_trunk("main", Some("develop")));
-        assert!(!is_excluded_trunk("master", Some("develop")));
-    }
-
-    #[test]
-    fn format_push_dry_run_includes_remote_branches_and_force_mode() {
-        let specs = vec!["feat-1".to_owned(), "feat-2".to_owned()];
-        let out = format_push_dry_run("origin", &specs, true, &ExportSummary::default());
-        assert_eq!(
-            out,
-            "Would push feat-1, feat-2 to origin (--force-with-lease).\n"
-        );
-
-        let plain = format_push_dry_run(
-            "upstream",
-            &["feat-1".to_owned()],
-            false,
-            &ExportSummary::default(),
-        );
-        assert_eq!(plain, "Would push feat-1 to upstream.\n");
-    }
-}
+mod tests;

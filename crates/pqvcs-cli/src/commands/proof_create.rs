@@ -29,7 +29,6 @@ use pqvcs_wire::rec_codec::{put_b, put_id, put_id_list, put_n, put_u64, HashAlg,
 use super::proof_output;
 use super::RunContext;
 use crate::error::CliError;
-use crate::json::JsonWriter;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::proof::{self, AuthorityScope, CaptureInput};
@@ -56,9 +55,12 @@ pub struct ProofCreateArgs {
 /// Arguments of `ord proof warrant`.
 #[derive(Debug, Args)]
 pub struct ProofWarrantArgs {
-    /// Active agent run ID (32-digit hex) to authorize.
-    #[arg(long, value_name = "RUN_ID")]
-    pub run: String,
+    /// Agent run ID or unambiguous hex prefix to authorize.
+    #[arg(long, value_name = "RUN_ID", conflicts_with = "latest")]
+    pub run: Option<String>,
+    /// Authorize the newest open agent run.
+    #[arg(long, conflicts_with = "run")]
+    pub latest: bool,
     /// Write the signed `.acw` warrant to this path.
     #[arg(long, value_name = "PATH")]
     pub output: PathBuf,
@@ -67,10 +69,6 @@ pub struct ProofWarrantArgs {
     pub json: bool,
 }
 const POLICY_BYTES: &[u8] = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
-
-fn digest_text(bytes: &[u8]) -> String {
-    format!("sha384:{}", hex::encode(bytes))
-}
 
 fn id48(digest: &[u8]) -> Result<ObjectId, CliError> {
     Ok(ObjectId::from_digest(HashAlgorithm::Sha384, digest)?)
@@ -105,16 +103,61 @@ fn policy_snapshot(repo: &Repo) -> Result<proof::PolicySnapshot, CliError> {
     .map_err(|error| CliError::Proof(error.to_string()))
 }
 
-fn parse_run_hex(text: &str) -> Result<[u8; 16], CliError> {
-    if text.len() != 32 {
-        return Err(CliError::Proof(
-            "proof warrant --run must be a 32-digit hex Run_ID".to_owned(),
-        ));
+fn extract_run_id(op: &crate::ops::IndexedOp) -> Result<[u8; 16], CliError> {
+    op.run
+        .as_deref()
+        .and_then(|r| <[u8; 16]>::try_from(r).ok())
+        .ok_or_else(|| {
+            KernelError::Corrupt {
+                index: u64::try_from(op.position).unwrap_or(u64::MAX),
+            }
+            .into()
+        })
+}
+
+fn resolve_warrant_run(idx: &OpIndex, args: &ProofWarrantArgs) -> Result<[u8; 16], CliError> {
+    if let Some(prefix) = args.run.as_deref() {
+        let start = crate::ops::resolve_run(idx, prefix)?;
+        return extract_run_id(start);
     }
-    let mut run = [0u8; 16];
-    hex::decode_to_slice(text, &mut run)
-        .map_err(|_| CliError::Proof("proof warrant --run must be valid hex".to_owned()))?;
-    Ok(run)
+    if args.latest {
+        let newest = idx
+            .ops()
+            .iter()
+            .rev()
+            .find(|op| {
+                op.op_type == pqvcs_kernel::record::op_type::RUN_START && idx.run_is_open(&op.op_id)
+            })
+            .ok_or_else(|| {
+                CliError::Proof(
+                    "no open agent run found; run 'ord agent list' to inspect runs or pass --run <RUN_ID>"
+                        .to_owned(),
+                )
+            })?;
+        return extract_run_id(newest);
+    }
+    let mut open_runs = std::collections::BTreeSet::new();
+    for op in idx.ops().iter().filter(|op| {
+        op.op_type == pqvcs_kernel::record::op_type::RUN_START && idx.run_is_open(&op.op_id)
+    }) {
+        open_runs.insert(extract_run_id(op)?);
+    }
+    match open_runs.len() {
+        0 => Err(CliError::Proof(
+            "no open agent run found; run 'ord agent list' to inspect runs or pass --run <RUN_ID>"
+                .to_owned(),
+        )),
+        1 => open_runs.into_iter().next().ok_or_else(|| {
+            CliError::Proof(
+                "no open agent run found; run 'ord agent list' to inspect runs or pass --run <RUN_ID>"
+                    .to_owned(),
+            )
+        }),
+        _ => Err(CliError::Proof(
+            "multiple open agent runs found; run 'ord agent list' to choose one, then pass --run <RUN_ID> or --latest"
+                .to_owned(),
+        )),
+    }
 }
 
 /// Issues a device-signed `AgentChangeWarrant` for an active agent run from
@@ -133,7 +176,7 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
-    let run = parse_run_hex(&args.run)?;
+    let run = resolve_warrant_run(&idx, args)?;
     let delegation = crate::keys::read_delegation(&repo, &run)?;
     let delegation_id = delegation.entry_id(repo.config().hash);
     let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
@@ -214,13 +257,9 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
     let stored_warrant = StoredRecord::from_signed(&signed_warrant).encode()?;
     write_atomic(&output_path, &stored_warrant, false)?;
     if args.json {
-        let mut w = JsonWriter::with_capacity(256);
-        w.object(|obj| {
-            obj.field_str("warrant_id", &hex::encode(&warrant_id));
-            obj.field_str("warrant_path", &args.output.to_string_lossy());
-        });
-        w.newline();
-        crate::term::print_direct(&w.into_string())?;
+        let rendered =
+            proof_output::format_warrant_created(&warrant_id, &args.output.to_string_lossy());
+        crate::term::print_direct(&rendered)?;
     } else {
         println!("warrant {}", args.output.display());
     }
@@ -452,13 +491,14 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         Signer::Agent {
             key: agent_key,
             delegation,
+            run,
             ..
         } => {
+            let run_prefix = super::log::hex_prefix(run, crate::term::RUN_PREFIX);
             let path = args.warrant.as_ref().ok_or_else(|| {
-                CliError::Proof(
-                    "proof create in an active agent run requires --warrant <PATH> signed by the delegation delegator"
-                        .to_owned(),
-                )
+                CliError::Proof(format!(
+                    "proof create in an active agent run requires --warrant <PATH> signed by the delegation delegator; issue one outside the agent run with 'ord proof warrant --run {run_prefix} --output <path>'"
+                ))
             })?;
             let signed_warrant = load_warrant(path)?;
             let warrant = proof::capture_warrant(&signed_warrant)
@@ -470,14 +510,24 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
                         "the run's delegation names a delegator key with no signer file".to_owned(),
                     )
                 })?;
-            proof::verify_warrant_authority(
+            if let Err(error) = proof::verify_warrant_authority(
                 &signed_warrant,
                 &warrant,
                 &delegator_key,
                 &agent_key.key_id(),
                 repo.config().profile,
-            )
-            .map_err(|error| CliError::Proof(error.to_string()))?;
+            ) {
+                if args.json {
+                    return Err(proof_output::create_refused(
+                        proof_output::format_create_refusal(
+                            &error,
+                            &warrant.fields.paths,
+                            args.json,
+                        ),
+                    ));
+                }
+                return Err(CliError::Proof(error.to_string()));
+            }
             Some((signed_warrant, warrant, delegation_record))
         }
     };
@@ -520,41 +570,45 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             (None, warrant)
         }
         Some((signed_warrant, warrant, delegation_record)) => {
+            let emit_refusal = |refusal: PccRefusal| {
+                if refusal.code == RefusalCode::AcwScope || args.json {
+                    proof_output::create_refused(proof_output::format_create_refusal(
+                        &refusal,
+                        &warrant.fields.paths,
+                        args.json,
+                    ))
+                } else {
+                    CliError::Proof(refusal.to_string())
+                }
+            };
             if let Err(error) = proof::validate_warrant_binding(
                 &warrant,
                 &snapshot.repository,
                 &snapshot.proposal,
                 &policy,
             ) {
-                if error.code == RefusalCode::AcwScope {
-                    return Err(proof_output::create_refused(
-                        proof_output::format_create_refusal(
-                            &error,
-                            &warrant.fields.paths,
-                            args.json,
-                        ),
-                    ));
-                }
-                return Err(CliError::Proof(error.to_string()));
+                return Err(emit_refusal(error));
             }
             let now = SystemClock.now();
             if now < warrant.fields.not_before {
-                return Err(CliError::Proof(
-                    PccRefusal::new(RefusalCode::AcwNotYetValid, "warrant.notBefore").to_string(),
-                ));
+                return Err(emit_refusal(PccRefusal::new(
+                    RefusalCode::AcwNotYetValid,
+                    "warrant.notBefore",
+                )));
             }
             if now > warrant.fields.expiry {
-                return Err(CliError::Proof(
-                    PccRefusal::new(RefusalCode::AcwExpired, "warrant.expiry").to_string(),
-                ));
+                return Err(emit_refusal(PccRefusal::new(
+                    RefusalCode::AcwExpired,
+                    "warrant.expiry",
+                )));
             }
             if warrant.fields.not_before < delegation_record.not_before
                 || warrant.fields.expiry > delegation_record.expiry
             {
-                return Err(CliError::Proof(
-                    PccRefusal::new(RefusalCode::AcwDelegationRejected, "warrant.expiry")
-                        .to_string(),
-                ));
+                return Err(emit_refusal(PccRefusal::new(
+                    RefusalCode::AcwDelegationRejected,
+                    "warrant.expiry",
+                )));
             }
             (Some(signed_warrant), warrant)
         }
@@ -1002,75 +1056,20 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             |path| path.display().to_string(),
         );
         if args.json {
-            let mut w = JsonWriter::with_capacity(1024);
-            w.object(|obj| {
-                obj.field_str("schema", proof_output::CREATE_SCHEMA);
-                obj.field_bool("accepted", true);
-                obj.field_str("code", "OK");
-                if human {
-                    obj.field_null("warrant_id");
-                } else {
-                    obj.field_str("warrant_id", &hex::encode(&warrant.fields.warrant_id));
-                }
-                match warrant_object.as_ref() {
-                    Some(object) => obj.field_str(
-                        "warrant_path",
-                        &format!(".ord/proofs/warrants/{}.acw", hex::encode(object.digest())),
-                    ),
-                    None => obj.field_null("warrant_path"),
-                }
-                obj.field_str("proof_path", &reported_proof_path);
-                obj.field_str("proof_digest", &digest_text(&proof_digest));
-                obj.field_str("capsule_digest", &digest_text(&capsule_digest_value));
-                obj.field_object("durable_receipt", |dr| {
-                    dr.field_str("operation_id", &hex::encode(operation_digest));
-                    dr.field_u64("position", save_position);
-                });
-                obj.field_object("git_mapping", |gm| {
-                    gm.field_bool("present", snapshot.repository.git.present);
-                    gm.field_str(
-                        "branch",
-                        &String::from_utf8_lossy(&snapshot.repository.git.branch),
-                    );
-                });
-                obj.field_object("evidence", |ev| {
-                    ev.field_object("repository", |repo_ev| {
-                        repo_ev.field_str("status", "verified");
-                        repo_ev.field_str(
-                            "repository_id",
-                            &hex::encode(snapshot.repository.repository_id),
-                        );
-                        repo_ev.field_str(
-                            "authoritative_revision",
-                            &digest_text(&snapshot.repository.previous_revision),
-                        );
-                        repo_ev.field_str(
-                            "authoritative_tree",
-                            &digest_text(&snapshot.repository.previous_tree),
-                        );
-                    });
-                    ev.field_object("proposal", |p| p.field_str("status", "verified"));
-                    ev.field_object("policy", |pol| {
-                        pol.field_str("status", "verified");
-                        pol.field_str("policy_id", &hex::encode(&policy.fields.policy_id));
-                        pol.field_u64("policy_epoch", policy.fields.epoch);
-                        pol.field_str("policy_digest", &digest_text(&policy.fields.policy_digest));
-                    });
-                    ev.field_object("warrant", |w_ev| {
-                        w_ev.field_str("status", "verified");
-                        if human {
-                            w_ev.field_bool("present", false);
-                            w_ev.field_str("absence", "explicit_human_device");
-                        }
-                    });
-                    ev.field_object("authorization", |p| p.field_str("status", "verified"));
-                    ev.field_object("integration", |p| p.field_str("status", "verified"));
-                    ev.field_object("durability", |p| p.field_str("status", "verified"));
-                    ev.field_object("publication", |p| p.field_str("status", "verified"));
-                });
-            });
-            w.newline();
-            Ok(w.into_string())
+            Ok(proof_output::format_create_accepted(
+                &proof_output::CreateAcceptedSummary {
+                    human,
+                    warrant_id: &warrant.fields.warrant_id,
+                    warrant_digest: warrant_object.as_ref().map(ObjectId::digest),
+                    reported_proof_path: &reported_proof_path,
+                    proof_digest: &proof_digest,
+                    capsule_digest: &capsule_digest_value,
+                    operation_digest: &operation_digest,
+                    save_position,
+                    repository: &snapshot.repository,
+                    policy: &policy,
+                },
+            ))
         } else {
             Ok(format!("proof {}\n", proof_path.display()))
         }
