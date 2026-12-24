@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 /// Environment variable that opts out of Linux `/dev/shm` tmpfs test roots.
-pub const DISK_TMP_ENV: &str = "ORD_TEST_DISK_TMP";
+const DISK_TMP_ENV: &str = "ORD_TEST_DISK_TMP";
 
 #[cfg(target_os = "linux")]
 const DEV_SHM: &str = "/dev/shm";
