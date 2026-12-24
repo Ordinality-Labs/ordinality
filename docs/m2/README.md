@@ -595,6 +595,38 @@ With `--ops`, operations are listed newest first:
 
 `ord log` is a listing, not a proof. A tampered operation log can make a false claim about a signer. Use `ord verify` to check it.
 
+### `ord show [<revision>] [--stat] [--no-patch] [-U <N>] [--json] [<path>...]`
+
+Opens the repository with a shared read lock (`LockMode::Read`), takes no persisted snapshot, and displays signed metadata, optional file stats, and unified patch hunks for one revision (default `@`). When inspecting `@`, unsaved working-copy edits are scanned into an ephemeral overlay without mutating `.ord/`.
+
+Flags:
+
+- `<revision>` / `-r <revision>` / `--revision <revision>`: revision expression to inspect (default `@`).
+- `--stat`: include per-file change kinds, line counts, and summary.
+- `--no-patch`: omit unified patch hunks.
+- `-U <N>` / `--context <N>`: number of unchanged context lines around each hunk (default `3`).
+- `--json`: emit an `ordinality.cli.v1` envelope (`"command":"show"`).
+- `<path>...`: optional file or directory path filters.
+
+### `ord range-diff (<range1> <range2> | <base> <rev1> <rev2> | -r <revision>) [--stat] [--no-patch] [-U <N>] [--json]`
+
+Opens the repository with a shared read lock (`LockMode::Read`), takes no persisted snapshot, and compares two revision ranges or a revision against its first `Change.predecessors` entry. Revisions are paired by stable `Change_ID` first, falling back to line-level patch similarity for unpaired or duplicated revisions.
+
+Input forms:
+
+- `<range1> <range2>`: compare two revset ranges (for example, `old_base..old_tip new_base..new_tip`).
+- `<base> <rev1> <rev2>`: shorthand for `<base>..<rev1>` against `<base>..<rev2>`.
+- `-r <revision>` / `--revision <revision>`: compare `<revision>` against its first predecessor in `Change.predecessors`.
+
+Flags:
+
+- `--stat`: include per-revision file stats.
+- `--no-patch`: omit unified inter-diff hunks for modified (`!`) entries.
+- `-U <N>` / `--context <N>`: number of unchanged context lines around each hunk (default `3`).
+- `--json`: emit an `ordinality.cli.v1` envelope (`"command":"range-diff"`).
+
+Each entry is classified as equal (`=`), modified (`!`), removed (`<`), or added (`>`). Modified entries display a unified inter-diff of the normalized per-revision patches.
+
 ### `ord evolog [-r <revision>] [-n <count>] [--no-graph] [--stat] [--json]`
 
 Opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and traces the predecessor evolution history (`Change.predecessors`) of a revision (default `@`) newest first.

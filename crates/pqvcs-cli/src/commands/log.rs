@@ -1385,7 +1385,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// The workload ID of the Delegation `op` names, read from the run's
     /// `delegation` file, if that file is the one `op` names.
-    pub(super) fn workload(&mut self, op: &IndexedOp, run: &[u8]) -> Option<Vec<u8>> {
+    pub(crate) fn workload(&mut self, op: &IndexedOp, run: &[u8]) -> Option<Vec<u8>> {
         if let Some(known) = self.workloads.get(run) {
             return known.clone();
         }

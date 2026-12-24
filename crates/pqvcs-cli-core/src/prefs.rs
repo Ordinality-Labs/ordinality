@@ -63,6 +63,8 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "init",
     "status",
     "diff",
+    "show",
+    "range-diff",
     "save",
     "rebase",
     "merge",

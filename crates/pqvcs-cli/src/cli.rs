@@ -24,12 +24,14 @@ use crate::commands::merge::{self, MergeArgs};
 use crate::commands::op::{self, OpCommand};
 use crate::commands::proof_show::{self, ProofCommand};
 use crate::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
+use crate::commands::range_diff::{self, RangeDiffArgs};
 use crate::commands::rebase::{self, RebaseArgs};
 use crate::commands::redo::{self, RedoArgs};
 use crate::commands::rehearse::{self, RehearseCommand};
 use crate::commands::resolve::{self, ResolveArgs};
 use crate::commands::restore::{self, RestoreArgs};
 use crate::commands::save::{self, SaveArgs};
+use crate::commands::show::{self, ShowArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
@@ -97,6 +99,11 @@ enum Command {
     Status(StatusArgs),
     /// Show line-level changes in the working copy or between revisions.
     Diff(DiffArgs),
+    /// Show metadata, file stats, and unified patch for one revision.
+    Show(ShowArgs),
+    /// Compare two revision ranges or a revision against its predecessor using Change_IDs.
+    #[command(name = "range-diff")]
+    RangeDiff(RangeDiffArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
@@ -270,6 +277,8 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
         Command::Diff(a) => diff::diff(a, &ctx),
+        Command::Show(a) => show::show(a, &ctx),
+        Command::RangeDiff(a) => range_diff::range_diff(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
@@ -306,6 +315,8 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Apply(args) if args.json => Some("apply"),
         Command::Status(args) if args.json => Some("status"),
         Command::Diff(args) if args.json => Some("diff"),
+        Command::Show(args) if args.json => Some("show"),
+        Command::RangeDiff(args) if args.json => Some("range-diff"),
         Command::Evolog(args) if args.json => Some("evolog"),
         Command::Op(command) => match command {
             OpCommand::Log(args) if args.json => Some("op log"),

@@ -259,7 +259,7 @@ fn resolve_endpoints(
 /// Filters `changed` by optional `include` path prefixes, matching both files
 /// and directories and respecting `case_insensitive` repositories. Unmatched
 /// filters simply select no paths without returning an error.
-fn select_changed_paths(
+pub(crate) fn select_changed_paths(
     changed: &BTreeSet<Vec<u8>>,
     include: &[Vec<u8>],
     case_insensitive: bool,

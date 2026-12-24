@@ -126,6 +126,8 @@ and Git colocation.
 
 | Command | Description |
 | --- | --- |
+| `ord show` | Inspect one revision's metadata, optional file stats, and unified patch (defaults to `@`). |
+| `ord range-diff` | Compare two revision ranges or a revision against its predecessor using `Change_ID`s. |
 | `ord log` | List revisions or signed operations. |
 | `ord evolog` | Trace how a change evolved across rewrites (`save`, `restore`, `rebase`). |
 | `ord op` | Inspect signed operations and compare repository views between operations (`log`, `show`, `diff`). |
