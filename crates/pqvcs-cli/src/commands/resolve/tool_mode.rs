@@ -3,14 +3,14 @@
 use std::fs;
 use std::io;
 
+use pqvcs_cli_core::wc::conflict;
+use pqvcs_cli_core::wc::file_kind::{self, ConflictSideKinds};
 use pqvcs_kernel::history::{EntryKind, MultiConflict};
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::repo::Repo;
-use crate::wc::conflict;
-use crate::wc::file_kind::{self, ConflictSideKinds};
 
 use super::disk_path;
 
