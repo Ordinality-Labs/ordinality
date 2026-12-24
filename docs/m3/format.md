@@ -10,7 +10,7 @@ Sources, highest first: the kernel ([Git formats](../../crates/pqvcs-kernel/src/
 
 The three objects use the [M1 canonical encoding](../format-spec/01-encoding.md): ASCII tag and one NUL byte, then the fields in table order. `bytes` is a 4-byte big-endian length followed by that many bytes; `u64` is an 8-byte big-endian unsigned integer; `list<T>` is a 4-byte big-endian count followed by the items. A compound list item is its fields in order with no prefix of its own. An embedded [Object_ID](../format-spec/02-objects.md#22-object_id) is the algorithm name and raw digest, each encoded as `bytes`.
 
-Byte sorting is lexicographic on unsigned bytes, with a proper prefix before the longer value. The M1 [decoder rules](../format-spec/01-encoding.md#12-decoder-rules) apply. In particular, a strict prefix of a valid object can fail with `Truncated`, `LengthExceedsInput` or `CountExceedsInput`, depending on where it ends; extra bytes fail with `TrailingBytes`. The list prechecks use minimum item sizes of 16 bytes for a Foreign_Entry and 8 bytes each for a ref pair and an Object_ID. The value errors added here are `InvalidValue`.
+Byte sorting is lexicographic on unsigned bytes, with a proper prefix before the longer value. The M1 [decoder rules](../format-spec/01-encoding.md#12-decoder-rules) apply. In particular, a strict prefix of a valid object can fail with `Truncated`, `LengthExceedsInput` or `CountExceedsInput`, depending on where it ends; extra bytes fail with `TrailingBytes`. The list prechecks use minimum item sizes of 16 bytes for a Foreign_Entry, 4 bytes for a boundary parent Git_ID, and 8 bytes each for a ref pair and an Object_ID. The value errors added here are `InvalidValue`.
 
 **Worked examples.** A block opened with ```` ```hex <vector file> <tcId> <field> ```` names a case and field in `crates/pqvcs-kernel/vectors/git/`. Remove each `;` comment and join the hex across spaces and lines to recover exactly that field. The short Git known answers give the same fields in a table, with `(empty)` for zero bytes.
 
@@ -118,6 +118,7 @@ One Git commit, with its exact body, tied to one Revision (Requirement 2.2).
 | 4 | revision | Object_ID | The Revision (a Change) |
 | 5 | origin | `u64` | 1 exported (the bridge wrote it), 2 observed (written outside the bridge) |
 | 6 | foreign entries | `list<Foreign_Entry>` | Strictly ascending by path bytes, no repeated path |
+| 7 | boundary parents | `list<Git_ID>` | Raw `bytes` matching the record's Object_Format; strictly ascending by Git_ID bytes, no repeats |
 
 Each Foreign_Entry records a Git tree entry that the [M2 Tree](../m2/format.md#3-tree-pqvcstreev1) cannot hold:
 
@@ -127,7 +128,7 @@ Each Foreign_Entry records a Git tree entry that the [M2 Tree](../m2/format.md#3
 | 2 | mode | `u64` | Numeric Git mode; must fit in `u32`, with no check for specific Git modes |
 | 3 | Git_ID | `bytes` | Raw entry ID, length fits the record's object format |
 
-In addition to an undefined format, wrong Git_ID length or invalid Object_ID, the decoder rejects an undefined origin, a mode above `u32::MAX`, or out-of-order or repeated paths. Path order is checked after the end-of-record check. The writer's constructor sorts by path and refuses duplicate paths and foreign Git_IDs of another format.
+In addition to an undefined format, wrong Git_ID length or invalid Object_ID, the decoder rejects an undefined origin, a mode above `u32::MAX`, out-of-order or repeated foreign entry paths, or out-of-order or repeated boundary parent Git_IDs. Both foreign path order and boundary parent order are checked after the end-of-record check. The writer's constructor (`GitCommitRecord::with_boundary_parents`) sorts foreign entries by path and boundary parents by Git_ID bytes, and refuses duplicates and foreign or boundary parent Git_IDs of another format.
 
 Decoding does not parse the body, recompute the Git_ID or resolve the Revision. Those are verification checks: hash the body as a `commit`, parse it as in section 5, resolve the Revision as a Change, and compare its parents in order with the body's parents that were mapped when the record was added. Across the Operation_Log one Git_ID must not map to two Revisions (Requirement 15; [design's Verify rules](../../.kiro/specs/m3-colocated-git/design.md#cli-verify-requirement-15)).
 
@@ -151,14 +152,15 @@ Decoding does not parse the body, recompute the Git_ID or resolve the Revision. 
 00000030 414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141 ; 4 Revision Object_ID: digest
 0000000000000001         ; 5 origin: exported
 00000000                 ; 6 foreign entry count
+00000000                 ; 7 boundary parent count
 ```
 
 ```hex commit-records.txt sha1-exported-empty sha384
-0834db27cb66ea6f79f424fc367f6bcf1e0849853cc0550d8faa1f0a816bea3726724381d1c10537107398be30c7cc6f ; SHA-384 Object_ID digest
+4f6c57b3c3afb1acbc7748f970e975d0a778fad8df747bb901512bf24a9202885737c847a4b2cbe8a7bcd8470ea5f905 ; SHA-384 Object_ID digest
 ```
 
 ```hex commit-records.txt sha1-exported-empty sha512
-f217597f3457af4bb6aa5e5a3b961f40f2b21e3b3485b5a6d29a792d2189c69378baca67a2141e34e08d47e353898c7f56f9c3c4dabac910648cc9be8c8fbe58 ; SHA-512 Object_ID digest
+50dd2153d0d72b06e09473cc0051157f3cb54b12d69ecd3145d72afe33f2c566b0370158a081cd946632341819c000797542f3563d23d90714ffe65d683afb77 ; SHA-512 Object_ID digest
 ```
 
 **Case `sha1-exported-foreign` (`commit-records.txt`).**
@@ -183,14 +185,15 @@ f217597f3457af4bb6aa5e5a3b961f40f2b21e3b3485b5a6d29a792d2189c69378baca67a2141e34
 0000000d 76656e646f722f6d6f64756c65 ;   path
 000000000000e000         ;   Git mode
 00000014 64ae1fb64118eb18ff1b9ba6924a86923bcf276e ;   Git_ID
+00000000                 ; 7 boundary parent count
 ```
 
 ```hex commit-records.txt sha1-exported-foreign sha384
-aa09c1753f698f429f33ed4c6c0dcfa4d0885b7613ff679512873f584a96d846d1f800fe4a4919d741e205753c9b7f31 ; SHA-384 Object_ID digest
+ce713fa11480d0425e8629512c46a3f9367bc09acf3816ff5313d3415fde9cf162a61dee1d25800ccf5a422b46c6b650 ; SHA-384 Object_ID digest
 ```
 
 ```hex commit-records.txt sha1-exported-foreign sha512
-c06475309f21e9c2cb42a17b2a672de9fa9fb5aa5c1da99a9ac0c41a0d04750986efb3a1d594e65ceb37011581ba72f975586536e5eb6a250b8dae7ee8414326 ; SHA-512 Object_ID digest
+5f72e6caa248e9d186f3432086c647b462fbba5e1f6c5da6fc9ceb2e86141c1aba840e374d24713a02917b40b4f407fa5f74c99a3fdc2186a91ac89b4bdb2df5 ; SHA-512 Object_ID digest
 ```
 
 **Case `sha1-observed-empty` (`commit-records.txt`).**
@@ -209,14 +212,15 @@ c06475309f21e9c2cb42a17b2a672de9fa9fb5aa5c1da99a9ac0c41a0d04750986efb3a1d594e65c
 00000030 414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141 ; 4 Revision Object_ID: digest
 0000000000000002         ; 5 origin: observed
 00000000                 ; 6 foreign entry count
+00000000                 ; 7 boundary parent count
 ```
 
 ```hex commit-records.txt sha1-observed-empty sha384
-2547b3d2409d51105d617e3e6d567435ba59269c3025dccef399731ff4abbe10aeee1759c945d716499b459f634dafd3 ; SHA-384 Object_ID digest
+9b2eab9922544dc8eac4b94107ca62733df870c29a513614c13c25d16ffe1fd33ff2c0ac5062d142da4e29eebeaaac78 ; SHA-384 Object_ID digest
 ```
 
 ```hex commit-records.txt sha1-observed-empty sha512
-a74e594c8423043e5863728838d6c0b6301e210b31c131f2992e183cd2329b5588f32583aa76b32d1d7f4e037831bd6f8dd5c2772b6c3e0d264c17d5e2a03497 ; SHA-512 Object_ID digest
+74e0bedba459e3956ba5eb8c54c4321cddccf5f8125c2e7b4dacb92f94c85cdec2e77fc75c8a69d984fafaa621471d9cadec65c0d4993bd9187997d7ea516aae ; SHA-512 Object_ID digest
 ```
 
 **Case `sha1-observed-foreign` (`commit-records.txt`).**
@@ -241,14 +245,15 @@ a74e594c8423043e5863728838d6c0b6301e210b31c131f2992e183cd2329b5588f32583aa76b32d
 0000000d 76656e646f722f6d6f64756c65 ;   path
 000000000000e000         ;   Git mode
 00000014 64ae1fb64118eb18ff1b9ba6924a86923bcf276e ;   Git_ID
+00000000                 ; 7 boundary parent count
 ```
 
 ```hex commit-records.txt sha1-observed-foreign sha384
-7f10f1c059cc342d9e40d84391d3217b520a42699018b449c96bc6bbaf1fb843a32fd43541cbe669f17312fbd0419009 ; SHA-384 Object_ID digest
+c109bf17791249a120f9a78ce26c092e8cd78d63fb9f557ba20f0390bc3f3d91364142445427d5f40bd2210715ada6de ; SHA-384 Object_ID digest
 ```
 
 ```hex commit-records.txt sha1-observed-foreign sha512
-0dcc7c086372fe4359732b13dc57ad9db087704ddf3c32709f929a4aa330a13525832b2617f6f77fff1f53db0afc723dddbb620435afb1d901c501bf277945c2 ; SHA-512 Object_ID digest
+6a7c6ec6666f2231cefff44218dc17a56c21cc9d7093f0e0a3a8b89613742bba9e014786a31bf1011ecdc631d8a575854e146a7cdabce5ad52ead6d6bac9f754 ; SHA-512 Object_ID digest
 ```
 
 ### Worked examples: SHA-256 commit records
@@ -272,14 +277,15 @@ The same coverage in `commit-records.txt`, with the SHA-256 commit body and 32-b
 00000030 414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141 ; 4 Revision Object_ID: digest
 0000000000000001         ; 5 origin: exported
 00000000                 ; 6 foreign entry count
+00000000                 ; 7 boundary parent count
 ```
 
 ```hex commit-records.txt sha256-exported-empty sha384
-83a6fabedaac48a1e339112499798748b32bbc5e5af0c7cfb4566478cb9097bb7744378ddf844fb09143e2e6d50447d3 ; SHA-384 Object_ID digest
+1e2a4a21b0e29668982159973db379b8c0f4f9f9922be343b363e079549db9c88895c89a6e59737aa8f528fcd29a4bde ; SHA-384 Object_ID digest
 ```
 
 ```hex commit-records.txt sha256-exported-empty sha512
-c136328e91a390179c7c3353a53a112b823d233865460999e300e6a37558ee332ffbce747cb69107489f19544531200a2b72c242ebb5a6525ccb1f2579a944b8 ; SHA-512 Object_ID digest
+926b1348f20dbaec0ebf56878b831ede5fbebe2ea158fa06afa1fbf1c14e6b382f23a633aa0ebc89e9062783abf0cec25ea96cb3d96d91742e6a9b0bd7638f95 ; SHA-512 Object_ID digest
 ```
 
 **Case `sha256-exported-foreign` (`commit-records.txt`).**
@@ -305,14 +311,15 @@ c136328e91a390179c7c3353a53a112b823d233865460999e300e6a37558ee332ffbce747cb69107
 0000000d 76656e646f722f6d6f64756c65 ;   path
 000000000000e000         ;   Git mode
 00000020 7e998dcf5805813c48774ec4a3b9cfc712418bdf699ad84a4aa1ff41d8e0fc6a ;   Git_ID
+00000000                 ; 7 boundary parent count
 ```
 
 ```hex commit-records.txt sha256-exported-foreign sha384
-5718b3b9329846df8278b55e0debfcad55182147fe00831804a824b66c82868d9d6d169177b520ba69ecfa150a146082 ; SHA-384 Object_ID digest
+79fcbd621fffbc6400caf3a97f1fbbf01854d0fbfbd542868e85f7a9a2f11d8012f18fbfd7b1e9a39170fcbac433295b ; SHA-384 Object_ID digest
 ```
 
 ```hex commit-records.txt sha256-exported-foreign sha512
-03ec1be2149d8d9cbc1e3c5aac2053a638a128477836f14926b16f13cb584c0ada0bd2f3dd36d3bb7d81e440075f9bf18fdd5437362e742371019f403579fbbd ; SHA-512 Object_ID digest
+803753658c562515c3a0e7be27796a2ba3c295939ee49bdd37ef1795dacc000637929b2bfcee7ebb8eb30710ed9323549dab6148f68d842a1884f2aed4d41d4b ; SHA-512 Object_ID digest
 ```
 
 **Case `sha256-observed-empty` (`commit-records.txt`).**
@@ -332,14 +339,15 @@ c136328e91a390179c7c3353a53a112b823d233865460999e300e6a37558ee332ffbce747cb69107
 00000030 414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141 ; 4 Revision Object_ID: digest
 0000000000000002         ; 5 origin: observed
 00000000                 ; 6 foreign entry count
+00000000                 ; 7 boundary parent count
 ```
 
 ```hex commit-records.txt sha256-observed-empty sha384
-a517403df2d9ec72ae2471097a636ae66fa5f07267902322f55d44d8f5be1e64040cb33860442c1bb880af51f6ffddab ; SHA-384 Object_ID digest
+90cefe994b4b20488d02bc90a1d9077f8845a98df61e59fb2ea2985aee8eba8d9e0498b4a816f0a4e95b29259eda9da9 ; SHA-384 Object_ID digest
 ```
 
 ```hex commit-records.txt sha256-observed-empty sha512
-f3090ed6b9e9f3e4ac36a43dfbeb96c43bc81968cc7bffde34ce85d17b5c44a598623e13c793734bbda67bc58cf5a98b2b38543d814280c123ac2c68f1563c33 ; SHA-512 Object_ID digest
+3c28a02427730e8d911ac9dd4b3e78719587d115c51ae9407b3c3bd2967ca0dc3224239c5fa99510b29508260ac9a2cd4d57b59cd5edb0a980acd2cae3692888 ; SHA-512 Object_ID digest
 ```
 
 **Case `sha256-observed-foreign` (`commit-records.txt`).**
@@ -365,14 +373,15 @@ f3090ed6b9e9f3e4ac36a43dfbeb96c43bc81968cc7bffde34ce85d17b5c44a598623e13c793734b
 0000000d 76656e646f722f6d6f64756c65 ;   path
 000000000000e000         ;   Git mode
 00000020 7e998dcf5805813c48774ec4a3b9cfc712418bdf699ad84a4aa1ff41d8e0fc6a ;   Git_ID
+00000000                 ; 7 boundary parent count
 ```
 
 ```hex commit-records.txt sha256-observed-foreign sha384
-8084bef667334657574c3550651e335f771f7583041d2eaf2263e64452992396c6cc2dd2d912766ec4477f569643936f ; SHA-384 Object_ID digest
+d513ba251bf0029a3708fadf6f919c9602cf68e1c6ea6552a58d34c6b245b14774214addb64bff899651d8948a1ea13e ; SHA-384 Object_ID digest
 ```
 
 ```hex commit-records.txt sha256-observed-foreign sha512
-f3d5a509e7f8579ba9efba252c1ef42474afbcaa5846582ddb16509d8ab1c7768d4006c9a13407ca6ddabf69d7e207da8c0784364cb9b555d902ca6732c91c39 ; SHA-512 Object_ID digest
+06050d72a99dc80ac597fc50db5df0cb30bc79c12b2698bb20678f92391491c30754830d919401ba4c29037657a4d47fd65203a8afcf6ae1de80715a81f639ac ; SHA-512 Object_ID digest
 ```
 
 ## 5. Parsing a Git commit body
@@ -432,7 +441,7 @@ Git-side state read back after a sync, and what its Operation added (Requirement
 | 5 | commits | `list<Object_ID>` | Git_Commit_Records added by this Operation, parents first |
 | 6 | revisions | `list<Object_ID>` | Revisions created by this Operation, in creation order |
 
-Attached `HEAD` names its ref; unborn `HEAD` names the ref that does not yet exist. A ref in field 4 must be `refs/heads/<name>` with a nonempty suffix, or `refs/ord/parked/<branch>/<n>` with a nonempty branch and a nonempty suffix of ASCII decimal digits. Split the parked suffix at its **last** slash, so the branch can itself contain slashes. The decoder does not parse the digits as an integer or apply Git's general refname rules. It does not apply this check to `HEAD` values of kinds 1 and 3, which are accepted as raw bytes. Nor does it check that `HEAD` agrees with the ref list.
+Attached `HEAD` names its ref; unborn `HEAD` names the ref that does not yet exist. A ref in field 4 must be one of four Managed_Ref forms (`is_managed_ref_name` and `is_remote_tracking_ref_name` in `crates/pqvcs-kernel/src/git.rs`): `refs/heads/<name>` with a nonempty suffix; `refs/tags/<name>` with a nonempty suffix; `refs/remotes/<remote>/<branch>` (split at the **first** slash after `refs/remotes/`) with a nonempty `<remote>` and a nonempty `<branch>` excluding `HEAD`; or `refs/ord/parked/<branch>/<n>` with a nonempty branch and a nonempty suffix of ASCII decimal digits. Split the parked suffix at its **last** slash, so the branch can itself contain slashes. The decoder does not parse the digits as an integer or apply Git's general refname rules. It does not apply this check to `HEAD` values of kinds 1 and 3, which are accepted as raw bytes. Nor does it check that `HEAD` agrees with the ref list.
 
 An undefined object format or `HEAD` kind, an incorrect detached or ref Git_ID length, an invalid Object_ID, or a ref name outside the above rule is a decode error. The decoder checks ref order and then ref names after the end-of-record check. The writer's constructor sorts refs by name and refuses duplicates, invalid names and detached or ref Git_IDs of another format. Lists 5 and 6 are not sorted by Object_ID; the decoder preserves their order and checks only the encoding of each ID, not uniqueness, ancestry, object kind or existence. It does not require empty lists for unborn `HEAD`.
 
@@ -454,18 +463,18 @@ In [vector `sync-records.txt`](../../crates/pqvcs-kernel/vectors/git/sync-record
 00000014 64ae1fb64118eb18ff1b9ba6924a86923bcf276e ;   Git_ID
 00000001                 ; 5 Git_Commit_Record count
 00000006 736861333834    ;   Git_Commit_Record Object_ID: hash algorithm
-00000030 aa09c1753f698f429f33ed4c6c0dcfa4d0885b7613ff679512873f584a96d846d1f800fe4a4919d741e205753c9b7f31 ;   Git_Commit_Record Object_ID: digest
+00000030 ce713fa11480d0425e8629512c46a3f9367bc09acf3816ff5313d3415fde9cf162a61dee1d25800ccf5a422b46c6b650 ;   Git_Commit_Record Object_ID: digest
 00000001                 ; 6 Revision count
 00000006 736861333834    ;   Revision Object_ID: hash algorithm
 00000030 444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444 ;   Revision Object_ID: digest
 ```
 
 ```hex sync-records.txt sha1-attached sha384
-4aed20cb4a7d176ac7bc37807f942ec656ce9f2bc6584c364ba6dcabe6657b7e9d5576ed2928b29b322068da47b321b8 ; SHA-384 Object_ID digest
+880ffb44ea1a0d81976ac08e2cc8b3df88f531d03d3e46c437ee1d200cb737de7d7462df1d3e4bb1d09bb9b0f14de024 ; SHA-384 Object_ID digest
 ```
 
 ```hex sync-records.txt sha1-attached sha512
-7180b558576ad44f550bca63cd3d629134371f3de73dead131ac263273a300364b5429e1720fb19fc0568c84d0397c884bab0f3dc0e0153fc260fb919c9f8edf ; SHA-512 Object_ID digest
+979716b58ad5cd55848aac653780ff6244b2d1bdcd2cd65639d680d7c28c5b6cdedb7ba220938440f7ef1ad06838a5683cb4bb824bc1534f077f2d882dc8d5b1 ; SHA-512 Object_ID digest
 ```
 
 **Case `sha1-detached` (`sync-records.txt`).**
@@ -482,18 +491,18 @@ In [vector `sync-records.txt`](../../crates/pqvcs-kernel/vectors/git/sync-record
 00000014 64ae1fb64118eb18ff1b9ba6924a86923bcf276e ;   Git_ID
 00000001                 ; 5 Git_Commit_Record count
 00000006 736861333834    ;   Git_Commit_Record Object_ID: hash algorithm
-00000030 aa09c1753f698f429f33ed4c6c0dcfa4d0885b7613ff679512873f584a96d846d1f800fe4a4919d741e205753c9b7f31 ;   Git_Commit_Record Object_ID: digest
+00000030 ce713fa11480d0425e8629512c46a3f9367bc09acf3816ff5313d3415fde9cf162a61dee1d25800ccf5a422b46c6b650 ;   Git_Commit_Record Object_ID: digest
 00000001                 ; 6 Revision count
 00000006 736861333834    ;   Revision Object_ID: hash algorithm
 00000030 444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444 ;   Revision Object_ID: digest
 ```
 
 ```hex sync-records.txt sha1-detached sha384
-5435273c95556df8494e9f361c634c4c9c6bc25b67148d4b08d06e326711e23aaa7e33cb49117d8977b5b2df861d21c8 ; SHA-384 Object_ID digest
+eb72b81d930c2d05eed06b266f3070a76a411c3d8632359eded1d6eefca634c7f55884dac63adf1664f10ebfd085527c ; SHA-384 Object_ID digest
 ```
 
 ```hex sync-records.txt sha1-detached sha512
-a9ced1eebaf664f709a2523b3b811335b161902d36bb258420651da71ffa9e001e5546a7033541b3498baa40d2d94183772711e1fc300117fa36d05704a4f815 ; SHA-512 Object_ID digest
+be4a531c0bc070db4d01a92f3621da912cd349bba129e041ea6cb3cbf5e3bb6f39515789a69a3205fdaaf21a5dab5c216067f001e760675abedaa2cca5ce4ae5 ; SHA-512 Object_ID digest
 ```
 
 **Case `sha1-unborn` (`sync-records.txt`).**
@@ -534,18 +543,18 @@ The corresponding `sync-records.txt` cases use the SHA-256 Git_ID in the ref lis
 00000020 7e998dcf5805813c48774ec4a3b9cfc712418bdf699ad84a4aa1ff41d8e0fc6a ;   Git_ID
 00000001                 ; 5 Git_Commit_Record count
 00000006 736861333834    ;   Git_Commit_Record Object_ID: hash algorithm
-00000030 5718b3b9329846df8278b55e0debfcad55182147fe00831804a824b66c82868d9d6d169177b520ba69ecfa150a146082 ;   Git_Commit_Record Object_ID: digest
+00000030 79fcbd621fffbc6400caf3a97f1fbbf01854d0fbfbd542868e85f7a9a2f11d8012f18fbfd7b1e9a39170fcbac433295b ;   Git_Commit_Record Object_ID: digest
 00000001                 ; 6 Revision count
 00000006 736861333834    ;   Revision Object_ID: hash algorithm
 00000030 444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444 ;   Revision Object_ID: digest
 ```
 
 ```hex sync-records.txt sha256-attached sha384
-f85fcd49998b95d0f12ec38c014dce33eb7f2b3c2c3fdcddd8869d86bdce6f4843214016f8d71f00719c340e3c4c5591 ; SHA-384 Object_ID digest
+ddc1e0c326d22d04799438007144b1d05cfee401e111ccd91a20b47ef4a0ded8ce174517f82466390e121981ddb0830c ; SHA-384 Object_ID digest
 ```
 
 ```hex sync-records.txt sha256-attached sha512
-e760bd8ebd80aea52d07b9e6cdd63e8591ddc798a046f8d81476390a0de6894b187cf543b04e8f137659aa080491e3f20c436f773af706b121b4ea7180b5b5ea ; SHA-512 Object_ID digest
+e2a3837f6ccbdd4f43982033a187bbb034fcdf99bd7f7308e920c54873b499ec00438c48d5e1663e625d6f3b35a9028ff7a85f2741066e5e422546e1deb3ca5d ; SHA-512 Object_ID digest
 ```
 
 **Case `sha256-detached` (`sync-records.txt`).**
@@ -562,18 +571,18 @@ e760bd8ebd80aea52d07b9e6cdd63e8591ddc798a046f8d81476390a0de6894b187cf543b04e8f13
 00000020 7e998dcf5805813c48774ec4a3b9cfc712418bdf699ad84a4aa1ff41d8e0fc6a ;   Git_ID
 00000001                 ; 5 Git_Commit_Record count
 00000006 736861333834    ;   Git_Commit_Record Object_ID: hash algorithm
-00000030 5718b3b9329846df8278b55e0debfcad55182147fe00831804a824b66c82868d9d6d169177b520ba69ecfa150a146082 ;   Git_Commit_Record Object_ID: digest
+00000030 79fcbd621fffbc6400caf3a97f1fbbf01854d0fbfbd542868e85f7a9a2f11d8012f18fbfd7b1e9a39170fcbac433295b ;   Git_Commit_Record Object_ID: digest
 00000001                 ; 6 Revision count
 00000006 736861333834    ;   Revision Object_ID: hash algorithm
 00000030 444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444 ;   Revision Object_ID: digest
 ```
 
 ```hex sync-records.txt sha256-detached sha384
-6caaef7fd0efce57590a50f2b33bdf532b9fa5696281ca1527f0086fcaaf86eaf93df28bc013314cb34065f9e7495b8b ; SHA-384 Object_ID digest
+6ad7633ac0c6d5ec1a05893a1bd95a8acf5139bed8fd30be52b8b3b66ee4b939783eaefabba7608e787da943912feb6a ; SHA-384 Object_ID digest
 ```
 
 ```hex sync-records.txt sha256-detached sha512
-3ed524814accbddc4d92a28386007756fc928ba3cabe02707f37cc1fef7a391d4dbf71a28b490fd9ba6376f83472e7e0ae5f48aa88a6f90696f7ca8a5e7884cf ; SHA-512 Object_ID digest
+23be2e25f0b7189c07378a84ab985906316d75d173b9e84a5f010d0d950ed5bc51d0eb59a1eff5690fa9d3c156afd6e3f3f7c18d302943d90d24e79c896167c6 ; SHA-512 Object_ID digest
 ```
 
 **Case `sha256-unborn` (`sync-records.txt`).**
@@ -704,16 +713,16 @@ The second output names the sync object, not a Revision. Use that object's `comm
 00000006 736861333834    ;   changed View Object_ID: hash algorithm
 00000030 111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111 ;   changed View Object_ID: digest
 00000006 736861333834    ;   Git_Sync_Record Object_ID: hash algorithm
-00000030 4aed20cb4a7d176ac7bc37807f942ec656ce9f2bc6584c364ba6dcabe6657b7e9d5576ed2928b29b322068da47b321b8 ;   Git_Sync_Record Object_ID: digest
+00000030 880ffb44ea1a0d81976ac08e2cc8b3df88f531d03d3e46c437ee1d200cb737de7d7462df1d3e4bb1d09bb9b0f14de024 ;   Git_Sync_Record Object_ID: digest
 000001a249f01300         ; 9 client time
 ```
 
 ```hex operations.txt git-import sha384
-ddbbf5934e1d28d4d94e0966c435e0b830c9a7779783ec860d2e1626a19ff5193e12d56289161c3a9c6fe1141b8b780c ; SHA-384 Op_ID digest
+ee7d03842fcafe81ba9cf5ebe8e318a0620f605288e1db96924cc3f283d468264f846b3fca7b3b69f3d35306faec1795 ; SHA-384 Op_ID digest
 ```
 
 ```hex operations.txt git-import sha512
-f062a4301a0dfd86badc68ae4cea1192749d852e92fce33b823f1c34484c2365ebb1fe13e3d1261e3b76c6dd4b129d211b9d3c863d688a6b4bb298fc334a114f ; SHA-512 Op_ID digest
+93a42f34d00691f7ba72847fbf0e96a41da51cf147efddc3132a7db96f70d13c44668262dabe467624d1e46d1ff10ee894a870715031aafae2786b6c0f261674 ; SHA-512 Op_ID digest
 ```
 
 **Case `git-export` (`operations.txt`).**
@@ -729,7 +738,7 @@ f062a4301a0dfd86badc68ae4cea1192749d852e92fce33b823f1c34484c2365ebb1fe13e3d1261e
 00000030 4e5859bce2977f8937d496d48484c197d85ba17dd7b9aa1a3ec2c8ee78786101464b43d30069b63847b96ae8ac363394 ; 3 device signer Key_ID
 00000000                 ; 4 delegation: absent
 00000000                 ; 5 agent run: absent
-00000030 ddbbf5934e1d28d4d94e0966c435e0b830c9a7779783ec860d2e1626a19ff5193e12d56289161c3a9c6fe1141b8b780c ; 6 previous: git import Op_ID
+00000030 ee7d03842fcafe81ba9cf5ebe8e318a0620f605288e1db96924cc3f283d468264f846b3fca7b3b69f3d35306faec1795 ; 6 previous: git import Op_ID
 00000001                 ; 7 input count
 00000006 736861333834    ;   previous View Object_ID: hash algorithm
 00000030 111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111 ;   previous View Object_ID: digest
@@ -737,28 +746,28 @@ f062a4301a0dfd86badc68ae4cea1192749d852e92fce33b823f1c34484c2365ebb1fe13e3d1261e
 00000006 736861333834    ;   unchanged View Object_ID: hash algorithm
 00000030 111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111 ;   unchanged View Object_ID: digest
 00000006 736861333834    ;   Git_Sync_Record Object_ID: hash algorithm
-00000030 5435273c95556df8494e9f361c634c4c9c6bc25b67148d4b08d06e326711e23aaa7e33cb49117d8977b5b2df861d21c8 ;   Git_Sync_Record Object_ID: digest
+00000030 eb72b81d930c2d05eed06b266f3070a76a411c3d8632359eded1d6eefca634c7f55884dac63adf1664f10ebfd085527c ;   Git_Sync_Record Object_ID: digest
 000001a249f016e8         ; 9 client time
 ```
 
 ```hex operations.txt git-export sha384
-80f34db4465d34a2b92bfe1ba2a08ce5a4873682aa239db9398f1c9c04cad102fbf025ed3e0f14d5ab8c0a4319cd1434 ; SHA-384 Op_ID digest
+beab5bf037da2913bffd8870c5b997b7e5156d5ecc54fe42e87b45e93907986480655db96faece5a78d3bd9e38cdfed1 ; SHA-384 Op_ID digest
 ```
 
 ```hex operations.txt git-export sha512
-c9420ccb0b63e5ed275ad3ef92852682e7af3d7d0d6edfea286c1baef161689934ddcd015ac8ce82232ef881d033bf964ffafef6dbeacb6ba04eabccf7d18da8 ; SHA-512 Op_ID digest
+4ae7a9aa70df57fa11c05e7b7f0f93e1d709a8d1ce5661f581113ff17ad14b110e38273115f890a739757c330ad748e817e62b3030e026b75a95b45f50f397b7 ; SHA-512 Op_ID digest
 ```
 
-## 9. Local bridge files (design)
+## 9. Local bridge files
 
-The [M3 Data Models](../../.kiro/specs/m3-colocated-git/design.md#data-models) also specify these local files. They are not canonical objects or inputs to offline verification. The CLI readers and writers for these layouts are not in this snapshot.
+The CLI bridge (`crates/pqvcs-cli-git/src/git/sync.rs` and `crates/pqvcs-cli-git/src/git/config.rs`) reads and writes these local files. They are not canonical objects or inputs to offline verification.
 
 | File | Text layout | Notes |
 | --- | --- | --- |
 | `.ord/git/config` | `format = 1`, then `object_format = sha1` or `object_format = sha256` | `key = value` lines with LF endings; unknown and repeated keys refused |
-| `.ord/git/export-pending` | `sync = <planned Git_Sync_Record Object_ID>`, `from = <previous Git_Sync_Record Object_ID or none>`, `before-head = attached\|unborn <hex ref>` or `detached <hex Git_ID>`, one `before-ref = <hex ref> <hex Git_ID or none>` per ref in the transaction, `rescue = <Object_ID>` with `rescue-tree = <hex Git tree ID>` once a rescue is taken, then optionally `index = pending` | Local export recovery marker; recovery replays a ref or `HEAD` only while it still holds its `before-` value |
-| `.ord/git/config-cache` | `key = value` lines of parsed values, plus one `file = <size> <mtime ns> <escaped path>` line per configuration file | Rebuildable; an unparseable cache is ignored and rewritten. The design also calls for the Git version and binary path, size and modification time, but does not define all cache keys or the path escaping |
+| `.ord/git/export-pending` | `sync = <planned Git_Sync_Record Object_ID>`, `from = <previous Git_Sync_Record Object_ID or none>`, optional `before-head = attached\|unborn <hex ref>` or `detached <hex Git_ID>`, optional `before-head-commit = <hex Git_ID or none>`, zero or more `before-ref = <hex ref> <hex Git_ID or none>`, optional `rescue = <Object_ID>` with optional `rescue-tree = <hex Git tree ID>`, optional `exported = <recorded Git_Sync_Record Object_ID>`, optional `operation-cursor = <decimal Operation_Log index>`, and when index work is pending: `index = pending`, `index-stage = capture\|reset\|mark`, optional `index-head = <hex Git_ID>\|empty`, optional `index-staged = <hex Git tree ID>`, and zero or more `index-sparse = <hex path>` | Local export recovery marker (`write_marker` in `crates/pqvcs-cli-git/src/git/sync.rs`); recovery replays a ref or `HEAD` only while it still holds its `before-` value, and tracks post-export index capture/reset/mark stages |
+| `.ord/git/config-cache` | Deterministic `format = 3` `key = value` lines with LF endings: `format = 3`, `version = <major>.<minor>.<patch>`, `binary = <size> <mtime ns> <escaped path>`, `autocrlf = false\|true\|input`, `eol = native\|lf\|crlf`, `symlinks = true\|false`, `ignorecase = true\|false`, `name`, `email`, `editor`, `excludes_file`, `attributes_file` (each `some <escaped>` or `none`), `object_format = sha1\|sha256`, `ref_storage = files\|reftable`, `sparse_checkout = true\|false`, `worktree = some <escaped>\|none`, `bare = true\|false`, zero or more `filter = <escaped key>=<escaped command>`, `home`, `xdg_config_home`, `git_config_nosystem`, `userprofile` (each `some <escaped>` or `none`), zero or more `file = <size> <mtime ns> <escaped path>`, and zero or more `candidate = present <size> <mtime ns> <escaped path>\|absent <escaped path>` | Rebuildable (`render_cache` in `crates/pqvcs-cli-git/src/git/config.rs`); arbitrary bytes and paths use `display::escape_ascii` so the file is printable ASCII, and an unparseable or stale cache is ignored and rewritten |
 
 ## 10. How the worked examples were checked
 
-All 27 cases in the six vector files are shown (Requirements 2.10, 19.2). The worked blocks and known-answer table were compared with the named fields byte for byte. The object and payload digests were recomputed over the canonical encodings; the Git_IDs were recomputed over the Git object headers and bodies and checked with `git hash-object`. The cross-references between the vectors were checked separately. The repository's [golden tests](../../crates/pqvcs-kernel/tests/golden_git.rs) check the vectors against both the reference encoder and the kernel; they do not read this document.
+All 27 cases in the six vector files are shown (Requirements 2.10, 19.2). The worked blocks and known-answer table are verified byte for byte against `crates/pqvcs-kernel/vectors/git/` by the automated integration test in [`format_doc_git.rs`](../../crates/pqvcs-kernel/tests/integration/format_doc_git.rs). The object and payload digests were recomputed over the canonical encodings; the Git_IDs were recomputed over the Git object headers and bodies and checked with `git hash-object`. The repository's [golden tests](../../crates/pqvcs-kernel/tests/integration/golden_git.rs) check all six vector files against both the reference encoder and the kernel.

@@ -35,6 +35,7 @@ mod backend_prop_oplog;
 mod backend_prop_signing;
 mod backend_prop_verify;
 mod backend_rfc10073_kat;
+mod format_doc_git;
 mod golden_chunking;
 mod golden_git;
 mod golden_objects;
