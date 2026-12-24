@@ -154,12 +154,15 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
             import sys
             from pathlib import Path
 
+            args = sys.argv[1:]
             log_file = Path(os.environ["STUB_CARGO_LOG"])
             with log_file.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps({
-                    "args": sys.argv[1:],
+                    "args": args,
                     "ord_test_workers": os.environ.get("ORD_TEST_WORKERS"),
                 }) + "\\n")
+            if len(args) >= 2 and args[0] == "nextest" and args[1] == "run":
+                print("Summary [ 0.010s] 1 test run: 1 passed, 0 skipped")
             raise SystemExit(0)
             """
         )
