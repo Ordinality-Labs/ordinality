@@ -3645,4 +3645,5 @@ fn drift_import_and_export_avoids_case_colliding_parked_ref_on_ignorecase_files_
     assert_ne!(resolved_new, resolved_old);
 }
 
+mod case_fold_tests;
 mod recovery_baseline_tests;
