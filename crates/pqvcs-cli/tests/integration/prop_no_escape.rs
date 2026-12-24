@@ -816,8 +816,10 @@ fn assert_ord_not_written(f: &Fixture<'_>) {
         "lock.info",
         "objects",
         "oplog",
+        "oplog.lock",
         "runs",
         "signers",
+        "wc-rev",
         "wc-state",
     ];
     for entry in fs::read_dir(f.repo.dir()).unwrap() {

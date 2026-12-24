@@ -976,7 +976,6 @@ mod tests {
             fs::read(ord.work().join(".ord/oplog")).unwrap(),
             oplog_before
         );
-
         // Now point Git's `core.editor` at the succeeding script and verify it wins over PATH.
         git_ok(
             &ord,

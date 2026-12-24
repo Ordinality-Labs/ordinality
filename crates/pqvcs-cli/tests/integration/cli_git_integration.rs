@@ -20,6 +20,7 @@ mod cli_resolve_parity;
 mod cli_resolve_symlink;
 mod cli_submodule;
 mod cli_tag;
+mod cli_workspace;
 mod git_commands;
 #[allow(dead_code)]
 mod git_common;
