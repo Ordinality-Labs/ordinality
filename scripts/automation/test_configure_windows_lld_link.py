@@ -57,7 +57,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
         self.assertIn("GITHUB_ENV", step_body)
 
         # Verify check.yml wires all three Windows jobs through the composite action
-        # right after Swatinem/rust-cache and before Restore target cache.
+        # right after ./actions/cargo-registry-cache and before Restore target cache.
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         self.assertNotIn("rust-lld.exe", workflow_text)
         self.assertNotIn("Get-Command lld-link.exe", workflow_text)
@@ -72,7 +72,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 assert job_match is not None
                 job_body = job_match.group(1)
 
-                rust_cache_idx = job_body.find("uses: Swatinem/rust-cache@")
+                rust_cache_idx = job_body.find("uses: ./actions/cargo-registry-cache")
                 action_call = (
                     "      - name: Configure lld-link\n"
                     "        uses: ./actions/configure-windows-lld-link\n"

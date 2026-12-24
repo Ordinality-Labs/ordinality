@@ -11,12 +11,13 @@ on:
       - 'rust-toolchain.toml'
       - '.cargo/**'
       - 'actions/setup-rust-toolchain/**'
+      - 'actions/cargo-registry-cache/**'
       - 'scripts/prune-target-cache.py'
       - 'scripts/prune_target_cache_units.py'
       - '.github/workflows/bencher.yml'
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'crates/pqvcs-bench/**'
       - 'crates/pqvcs-kernel/**'
@@ -25,6 +26,7 @@ on:
       - 'rust-toolchain.toml'
       - '.cargo/**'
       - 'actions/setup-rust-toolchain/**'
+      - 'actions/cargo-registry-cache/**'
       - 'scripts/prune-target-cache.py'
       - 'scripts/prune_target_cache_units.py'
       - '.github/workflows/bencher.yml'
@@ -36,13 +38,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: bencher-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: bencher-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'run-bench')) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   bench:
     name: Benchmark smoke & Bencher
-    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'run-bench'))
+    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && ((github.event.action == 'labeled' && github.event.label.name == 'run-bench') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'run-bench'))))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -52,12 +54,7 @@ jobs:
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
+        uses: ./actions/cargo-registry-cache
       - name: Restore target cache
         id: target_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
