@@ -175,6 +175,7 @@ class ReproWorkflowPathsTest(unittest.TestCase):
                     "pqvcs-hosted-net",
                     "pqvcs-kernel",
                     "pqvcs-keystore",
+                    "pqvcs-proof-verifier",
                     "pqvcs-server-error",
                     "pqvcs-sign",
                     "pqvcs-wire",

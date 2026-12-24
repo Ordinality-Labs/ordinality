@@ -60,8 +60,7 @@ use pqvcs_hosted_store::transaction::{
     TransactionSuccess,
 };
 use pqvcs_hosted_store::{HostedAuditReplay, HostedStateStore, PendingResolution};
-use pqvcs_kernel::crypto::keys::{Profile, PublicKey, SigAlgorithm};
-use pqvcs_kernel::crypto::{verify_signature, Signature};
+use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, StoredRecord};
 use pqvcs_server_error::StorageFailure;
@@ -87,7 +86,7 @@ use pqvcs_server_ops::hosted_operations::{
 };
 use pqvcs_server_proofs::change_proof::{
     self, sha384, ProofRecord, ProofSignatureVerifier, ProofTrustAnchors, RecordKind,
-    SignatureVerificationRefusal, TrustedProofKey,
+    TrustedProofKey,
 };
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, HostedGrant, HostedScope, HostedScope as CoreScope,
@@ -103,30 +102,11 @@ const EV_ENROLL: u64 = 1;
 const EV_POLICY: u64 = 2;
 const EV_REVIEW: u64 = 3;
 
-#[derive(Debug)]
-struct KernelProofSignatureVerifier;
-
-impl ProofSignatureVerifier for KernelProofSignatureVerifier {
-    fn verify_signature(
-        &self,
-        algorithm: &[u8],
-        public_key_bytes: &[u8],
-        payload: &[u8],
-        signature: &[u8],
-    ) -> Result<(), SignatureVerificationRefusal> {
-        let alg = SigAlgorithm::from_id(algorithm)
-            .ok_or(SignatureVerificationRefusal::UnsupportedAlgorithm)?;
-        let pk = PublicKey::from_encoded(alg, public_key_bytes)
-            .map_err(|_| SignatureVerificationRefusal::Malformed)?;
-        let sig = Signature::new(alg, signature.to_vec());
-        verify_signature(&pk, payload, &sig).map_err(|_| SignatureVerificationRefusal::Invalid)
-    }
-}
-
-/// Returns a kernel-backed proof signature verifier supporting strict, interim,
-/// and RFC composite algorithms.
+/// Returns the shared kernel-backed proof signature verifier supporting strict,
+/// interim, and RFC composite algorithms with cached parsed keys and batch
+/// worker-pool verification.
 pub fn kernel_proof_verifier() -> Arc<dyn ProofSignatureVerifier> {
-    Arc::new(KernelProofSignatureVerifier)
+    pqvcs_proof_verifier::shared_kernel_proof_verifier()
 }
 const R_PROOF: u64 = 1;
 const R_REPORT: u64 = 2;
