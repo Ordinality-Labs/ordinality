@@ -15,6 +15,7 @@ mod tests;
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
+use crate::commands::branch::{self, BranchCommand};
 use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::describe::{self, DescribeArgs};
@@ -45,6 +46,7 @@ use crate::commands::show::{self, ShowArgs};
 use crate::commands::split::{self, SplitArgs};
 use crate::commands::squash::{self, SquashArgs};
 use crate::commands::status::{self, StatusArgs};
+use crate::commands::switch::{self, SwitchArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
 use crate::commands::verify::VerifyArgs;
@@ -309,6 +311,11 @@ enum Command {
     File(FileCommand),
     /// Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`).
     Blame(FileAnnotateArgs),
+    /// Create, list, move, or delete local branches.
+    #[command(subcommand)]
+    Branch(BranchCommand),
+    /// Switch branches or detach HEAD at a revision.
+    Switch(SwitchArgs),
     /// Create, list, or delete lightweight tags.
     #[command(subcommand)]
     Tag(TagCommand),
@@ -466,6 +473,8 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Git(command) => git::git(command, &ctx),
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
+        Command::Branch(command) => branch::branch(command, &ctx),
+        Command::Switch(a) => switch::switch(a, &ctx),
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
@@ -537,6 +546,13 @@ fn json_command(command: &Command) -> Option<&'static str> {
             _ => None,
         },
         Command::Blame(args) if args.json => Some("file annotate"),
+        Command::Branch(command) => match command {
+            BranchCommand::List(args) if args.json => Some("branch list"),
+            BranchCommand::Set(args) if args.json => Some("branch set"),
+            BranchCommand::Delete(args) if args.json => Some("branch delete"),
+            _ => None,
+        },
+        Command::Switch(args) if args.json => Some("switch"),
         Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
         Command::Shelve(command) => match command {
             ShelveCommand::Push(args) if args.json => Some("shelve push"),
