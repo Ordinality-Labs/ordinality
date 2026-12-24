@@ -2,7 +2,6 @@
 
 mod cli_branch_switch;
 mod cli_git_colocate;
-mod cli_git_colocate_runtime;
 mod cli_git_export;
 mod cli_git_import;
 mod cli_git_push;

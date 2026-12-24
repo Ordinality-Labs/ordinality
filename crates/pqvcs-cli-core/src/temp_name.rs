@@ -29,9 +29,9 @@ pub(crate) const PREFERENCES_TEMP_PREFIX: &str = "preferences.tmp-";
 /// Prefix for atomic `.ord/hosted-enrollment` staging files.
 pub(crate) const HOSTED_ENROLLMENT_TEMP_PREFIX: &str = "hosted-enrollment.tmp-";
 /// Prefix for atomic `.ord/git/export-pending` staging files.
-pub(crate) const GIT_EXPORT_PENDING_TEMP_PREFIX: &str = "export-pending.tmp-";
+pub const GIT_EXPORT_PENDING_TEMP_PREFIX: &str = "export-pending.tmp-";
 /// Prefix for atomic `.ord/git/mapping-cache` staging files.
-pub(crate) const GIT_MAPPING_CACHE_TEMP_PREFIX: &str = "mapping-cache.tmp-";
+pub const GIT_MAPPING_CACHE_TEMP_PREFIX: &str = "mapping-cache.tmp-";
 /// Prefix for atomic `.ord/runs/<run_id>/metadata` staging files.
 pub const RUN_METADATA_TEMP_PREFIX: &str = "metadata.tmp-";
 
