@@ -115,7 +115,8 @@ impl HostedArchiveService {
         self.pending_deltas.clear();
     }
 
-    pub(super) fn record_mutation(&mut self, scope: &HostedScope, operation: &'static str) {
+    #[doc(hidden)]
+    pub fn record_mutation(&mut self, scope: &HostedScope, operation: &'static str) {
         self.mutation_counts
             .entry(scope.clone())
             .and_modify(|count| *count = count.saturating_add(1))

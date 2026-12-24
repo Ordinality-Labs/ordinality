@@ -59,14 +59,16 @@ const DEFAULT_MAX_FINDINGS_PER_FILE: usize = 4_096;
 const DEFAULT_MAX_RECORDED_DISAGREEMENTS: usize = 4_096;
 const DEFAULT_MAX_TOTAL_LOGICAL_BYTES: usize = pqvcs_server_ops::scan_input::MAX_LOGICAL_BYTES;
 
-fn sha384(bytes: &[u8]) -> [u8; 48] {
+#[doc(hidden)]
+pub fn sha384(bytes: &[u8]) -> [u8; 48] {
     let digest = digest::digest(&digest::SHA384, bytes);
     let mut out = [0u8; 48];
     out.copy_from_slice(digest.as_ref());
     out
 }
 
-fn u64_len(len: usize) -> u64 {
+#[doc(hidden)]
+pub fn u64_len(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
 }
 
@@ -358,7 +360,8 @@ impl ComparatorIdentity {
     }
 }
 
-fn authorized_rule_ids(rules: &AuthorizedRuleSet<'_>) -> Vec<Vec<u8>> {
+#[doc(hidden)]
+pub fn authorized_rule_ids(rules: &AuthorizedRuleSet<'_>) -> Vec<Vec<u8>> {
     rules
         .rules()
         .iter()
@@ -2106,6 +2109,3 @@ fn maximum_bar(dimension: BarDimension, bar: u64, actual: u64) -> BarEvaluation 
         passed: actual <= bar,
     }
 }
-
-#[cfg(test)]
-mod tests;

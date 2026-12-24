@@ -949,6 +949,3 @@ impl LegalHoldOrderSequencer {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

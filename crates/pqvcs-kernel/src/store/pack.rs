@@ -28,7 +28,8 @@ use crate::regular_file;
 const PACK_MAGIC: &[u8; 8] = b"ORDPACK\x01";
 const IDX_MAGIC: &[u8; 8] = b"ORDPIDX\x01";
 
-const HEADER_LEN: usize = 16;
+#[doc(hidden)]
+pub const HEADER_LEN: usize = 16;
 const TRAILER_LEN: usize = 4;
 const ENTRY_HEADER_LEN: usize = 9; // comp (1) + uncompressed_len (4) + stored_len (4)
 const ENTRY_CRC_LEN: usize = 4;
@@ -69,7 +70,8 @@ struct IndexEntry {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct LookupHit {
+#[doc(hidden)]
+pub struct LookupHit {
     offset: u64,
     stored_len: u32,
     uncompressed_len: u32,
@@ -77,7 +79,8 @@ pub(super) struct LookupHit {
 
 /// A verified `.idx` table retained in memory for repeated binary search.
 #[derive(Debug)]
-pub(super) struct LoadedPackIndex {
+#[doc(hidden)]
+pub struct LoadedPackIndex {
     idx_path: PathBuf,
     pack_path: PathBuf,
     alg: HashAlgorithm,
@@ -157,7 +160,8 @@ impl LoadedPackIndex {
 
 /// A `.pack` file handle whose header magic and algorithm were verified on open.
 #[derive(Debug)]
-pub(super) struct VerifiedPackFile {
+#[doc(hidden)]
+pub struct VerifiedPackFile {
     file: File,
     alg: HashAlgorithm,
 }
@@ -213,7 +217,8 @@ pub(crate) fn list_index_files(packs_dir: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// Lists orphaned `.pack` files under `packs_dir` that have no sibling `.idx` file.
-pub(crate) fn list_orphaned_packs(packs_dir: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
+#[doc(hidden)]
+pub fn list_orphaned_packs(packs_dir: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
     let entries = match fs::read_dir(packs_dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -318,7 +323,7 @@ pub(super) fn load_index(idx_path: &Path) -> io::Result<LoadedPackIndex> {
 }
 
 /// Reads and validates an `.idx` file, then binary-searches it for `id`.
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn lookup_in_index(idx_path: &Path, id: &ObjectId) -> io::Result<Option<LookupHit>> {
     load_index(idx_path)?.lookup(id)
 }
@@ -467,7 +472,7 @@ pub(super) fn read_pack_entry_from_file(
 }
 
 /// Reads and decompresses a single object entry from a `.pack` file at `hit`.
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn read_pack_entry(
     pack_path: &Path,
     id: &ObjectId,
@@ -478,11 +483,9 @@ fn read_pack_entry(
 }
 
 /// Looks up `id` across all published packs in `packs_dir`.
-#[cfg(test)]
-pub(crate) fn get_from_packs(
-    packs_dir: &Path,
-    id: &ObjectId,
-) -> Result<Option<Vec<u8>>, KernelError> {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn get_from_packs(packs_dir: &Path, id: &ObjectId) -> Result<Option<Vec<u8>>, KernelError> {
     for idx_path in list_index_files(packs_dir)? {
         if let Some(hit) = lookup_in_index(&idx_path, id)? {
             let pack_path = idx_path.with_extension("pack");
@@ -494,8 +497,9 @@ pub(crate) fn get_from_packs(
 }
 
 /// Returns whether `id` exists in any published pack index under `packs_dir`.
-#[cfg(test)]
-pub(crate) fn contains_in_packs(packs_dir: &Path, id: &ObjectId) -> Result<bool, KernelError> {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn contains_in_packs(packs_dir: &Path, id: &ObjectId) -> Result<bool, KernelError> {
     for idx_path in list_index_files(packs_dir)? {
         if lookup_in_index(&idx_path, id)?.is_some() {
             return Ok(true);
@@ -504,8 +508,9 @@ pub(crate) fn contains_in_packs(packs_dir: &Path, id: &ObjectId) -> Result<bool,
     Ok(false)
 }
 
-#[cfg(test)]
-pub(crate) mod publish_hook {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod publish_hook {
     use std::cell::RefCell;
     use std::io;
 
@@ -513,7 +518,8 @@ pub(crate) mod publish_hook {
         static FAIL_BEFORE_IDX: RefCell<bool> = const { RefCell::new(false) };
     }
 
-    pub(crate) fn fail_before_idx() {
+    #[doc(hidden)]
+    pub fn fail_before_idx() {
         FAIL_BEFORE_IDX.with(|f| *f.borrow_mut() = true);
     }
 
@@ -559,7 +565,8 @@ fn write_pack_chunk(
 /// publishing `.pack` then `.idx` atomically with fsync.
 ///
 /// Every object in `objects` must use `alg`. Duplicate `ObjectId`s are deduplicated.
-pub(crate) fn write_pack(
+#[doc(hidden)]
+pub fn write_pack(
     packs_dir: &Path,
     alg: HashAlgorithm,
     mut objects: Vec<(ObjectId, Vec<u8>)>,
@@ -724,7 +731,7 @@ pub(crate) fn write_pack(
     }
     sync_dir(packs_dir)?;
 
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     publish_hook::check_before_idx()?;
 
     // Build and atomically publish the sorted index.
@@ -790,189 +797,4 @@ pub(crate) fn write_pack(
         pack_bytes,
         idx_bytes,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::encoding::Canonical;
-    use crate::object::Blob;
-    use crate::store::test_dir::TestDir;
-
-    #[test]
-    fn round_trip_compressed_and_raw_objects() {
-        let dir = TestDir::new("pack-roundtrip");
-        let packs = dir.path().join("packs");
-
-        // Highly compressible blob
-        let compressible = Blob {
-            content: vec![b'A'; 16_384],
-        }
-        .encode()
-        .unwrap();
-        let id1 = ObjectId::of_encoded(HashAlgorithm::Sha384, &compressible);
-
-        // Tiny / incompressible blob
-        let tiny = Blob {
-            content: b"hi".to_vec(),
-        }
-        .encode()
-        .unwrap();
-        let id2 = ObjectId::of_encoded(HashAlgorithm::Sha384, &tiny);
-
-        // Random incompressible blob
-        let mut rand_bytes = vec![0u8; 4096];
-        aws_lc_rs::rand::fill(&mut rand_bytes).unwrap();
-        let random_blob = Blob {
-            content: rand_bytes,
-        }
-        .encode()
-        .unwrap();
-        let id3 = ObjectId::of_encoded(HashAlgorithm::Sha384, &random_blob);
-
-        let summary = write_pack(
-            &packs,
-            HashAlgorithm::Sha384,
-            vec![
-                (id1.clone(), compressible.clone()),
-                (id2.clone(), tiny.clone()),
-                (id3.clone(), random_blob.clone()),
-                // Duplicate should be deduplicated
-                (id1.clone(), compressible.clone()),
-            ],
-        )
-        .unwrap();
-
-        assert_eq!(summary.object_count, 3);
-        assert!(
-            summary.pack_bytes < summary.uncompressed_bytes,
-            "expected compression: pack={} uncompressed={}",
-            summary.pack_bytes,
-            summary.uncompressed_bytes
-        );
-
-        assert!(contains_in_packs(&packs, &id1).unwrap());
-        assert!(contains_in_packs(&packs, &id2).unwrap());
-        assert!(contains_in_packs(&packs, &id3).unwrap());
-        assert_eq!(get_from_packs(&packs, &id1).unwrap(), Some(compressible));
-        assert_eq!(get_from_packs(&packs, &id2).unwrap(), Some(tiny));
-        assert_eq!(get_from_packs(&packs, &id3).unwrap(), Some(random_blob));
-
-        let missing = ObjectId::of_encoded(HashAlgorithm::Sha384, b"missing");
-        assert!(!contains_in_packs(&packs, &missing).unwrap());
-        assert_eq!(get_from_packs(&packs, &missing).unwrap(), None);
-    }
-
-    #[test]
-    fn corrupt_pack_payload_returns_integrity_error() {
-        let dir = TestDir::new("pack-corrupt");
-        let packs = dir.path().join("packs");
-
-        let blob = Blob {
-            content: b"hello packfile world ".repeat(100),
-        }
-        .encode()
-        .unwrap();
-        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &blob);
-
-        let summary = write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), blob)]).unwrap();
-
-        // Flip a byte inside the pack payload
-        let mut data = fs::read(&summary.pack_path).unwrap();
-        let mid = data.len() / 2;
-        data[mid] ^= 0xFF;
-        fs::write(&summary.pack_path, &data).unwrap();
-
-        assert!(matches!(
-            get_from_packs(&packs, &id),
-            Err(KernelError::Integrity(ref got)) if *got == id
-        ));
-    }
-
-    #[test]
-    fn corrupt_index_returns_invalid_data() {
-        let dir = TestDir::new("idx-corrupt");
-        let packs = dir.path().join("packs");
-
-        let blob = Blob {
-            content: b"indexed".to_vec(),
-        }
-        .encode()
-        .unwrap();
-        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &blob);
-
-        let summary = write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), blob)]).unwrap();
-
-        let mut idx = fs::read(&summary.idx_path).unwrap();
-        idx[HEADER_LEN + 1] ^= 0x01;
-        fs::write(&summary.idx_path, &idx).unwrap();
-
-        assert!(matches!(
-            get_from_packs(&packs, &id),
-            Err(KernelError::Io(e)) if e.kind() == io::ErrorKind::InvalidData
-        ));
-    }
-
-    #[test]
-    fn simulated_crash_before_idx_publish_leaves_pack_orphaned() {
-        let dir = TestDir::new("pack-crash");
-        let packs = dir.path().join("packs");
-
-        let blob = Blob {
-            content: b"crash test".to_vec(),
-        }
-        .encode()
-        .unwrap();
-        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &blob);
-
-        publish_hook::fail_before_idx();
-        assert!(write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), blob)]).is_err());
-
-        // No published index exists, so readers ignore the orphaned .pack.
-        assert!(!contains_in_packs(&packs, &id).unwrap());
-        assert_eq!(get_from_packs(&packs, &id).unwrap(), None);
-
-        // Orphaned .pack is discoverable for GC cleanup.
-        let orphans = list_orphaned_packs(&packs).unwrap();
-        assert_eq!(orphans.len(), 1);
-    }
-
-    #[test]
-    fn write_pack_produces_byte_identical_pack_and_index_across_orders() {
-        let dir_a = TestDir::new("pack-det-a");
-        let dir_b = TestDir::new("pack-det-b");
-        let packs_a = dir_a.path().join("packs");
-        let packs_b = dir_b.path().join("packs");
-
-        let mut objects: Vec<(ObjectId, Vec<u8>)> = (0..64)
-            .map(|i| {
-                let content = if i % 3 == 0 {
-                    vec![u8::try_from(i).unwrap(); 2048]
-                } else {
-                    format!("deterministic-entry-{i}").into_bytes()
-                };
-                let encoded = Blob { content }.encode().unwrap();
-                let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &encoded);
-                (id, encoded)
-            })
-            .collect();
-
-        let sum_a = write_pack(&packs_a, HashAlgorithm::Sha384, objects.clone()).unwrap();
-        objects.reverse();
-        objects.push(objects[0].clone());
-        let sum_b = write_pack(&packs_b, HashAlgorithm::Sha384, objects).unwrap();
-
-        assert_eq!(sum_a.object_count, sum_b.object_count);
-        assert_eq!(sum_a.pack_bytes, sum_b.pack_bytes);
-        assert_eq!(sum_a.idx_bytes, sum_b.idx_bytes);
-        assert_eq!(sum_a.pack_path.file_name(), sum_b.pack_path.file_name());
-        assert_eq!(
-            fs::read(&sum_a.pack_path).unwrap(),
-            fs::read(&sum_b.pack_path).unwrap()
-        );
-        assert_eq!(
-            fs::read(&sum_a.idx_path).unwrap(),
-            fs::read(&sum_b.idx_path).unwrap()
-        );
-    }
 }

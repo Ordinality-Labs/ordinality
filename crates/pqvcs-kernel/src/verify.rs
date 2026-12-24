@@ -987,6 +987,3 @@ impl Verifier {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod backend_tests;

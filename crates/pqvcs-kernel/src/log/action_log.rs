@@ -61,7 +61,8 @@ use std::fmt;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-mod waiter;
+#[doc(hidden)]
+pub mod waiter;
 use waiter::{
     notify_next_leader, CompletedAppend, ExclusiveOutcome, ExclusiveWaiter, FollowerHandle,
     LeaderGuard, NextLeader, PendingAppend, QueueState, VerifiedAppend, Waiter, WaiterOutcome,
@@ -136,12 +137,15 @@ pub struct ActionLog<S: LogStorage> {
     log_id: Vec<u8>,
     storage: S,
     clock: Box<dyn Clock>,
-    state: LogState,
+    #[doc(hidden)]
+    pub state: LogState,
 }
 
 /// Everything a log derives from its stored entries.
 #[derive(Debug, Clone)]
-struct LogState {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct LogState {
     profile: Profile,
     alg: HashAlgorithm,
     entry_ids: HashMap<Vec<u8>, u64>,
@@ -151,7 +155,8 @@ struct LogState {
     /// Present exactly for identity logs.
     identity: Option<IdentityState>,
     /// Bounded cache of verified delegations keyed by Entry_ID (repo logs).
-    delegations: DelegationCache,
+    #[doc(hidden)]
+    pub delegations: DelegationCache,
 }
 
 impl LogState {
@@ -607,10 +612,13 @@ pub struct ConcurrentActionLog<S: LogStorage> {
     is_identity: bool,
     profile: Profile,
     alg: HashAlgorithm,
-    max_batch_size: usize,
-    log: Mutex<ActionLog<S>>,
+    #[doc(hidden)]
+    pub max_batch_size: usize,
+    #[doc(hidden)]
+    pub log: Mutex<ActionLog<S>>,
     delegation_cache: RwLock<DelegationCache>,
-    queue: Mutex<QueueState>,
+    #[doc(hidden)]
+    pub queue: Mutex<QueueState>,
 }
 
 impl<S: LogStorage> fmt::Debug for ConcurrentActionLog<S> {
@@ -804,7 +812,8 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         self.queue.lock().map_err(|_| lock_poisoned())
     }
 
-    fn lock_log(&self) -> Result<MutexGuard<'_, ActionLog<S>>, KernelError> {
+    #[doc(hidden)]
+    pub fn lock_log(&self) -> Result<MutexGuard<'_, ActionLog<S>>, KernelError> {
         self.log.lock().map_err(|_| lock_poisoned())
     }
 
@@ -820,7 +829,10 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         Ok(next)
     }
 
-    fn read_delegation_cache(&self) -> Result<RwLockReadGuard<'_, DelegationCache>, KernelError> {
+    #[doc(hidden)]
+    pub fn read_delegation_cache(
+        &self,
+    ) -> Result<RwLockReadGuard<'_, DelegationCache>, KernelError> {
         self.delegation_cache.read().map_err(|_| lock_poisoned())
     }
 
@@ -828,7 +840,8 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         self.delegation_cache.write().map_err(|_| lock_poisoned())
     }
 
-    fn with_exclusive_log<R>(
+    #[doc(hidden)]
+    pub fn with_exclusive_log<R>(
         &self,
         f: impl FnOnce(&mut ActionLog<S>) -> Result<R, KernelError>,
     ) -> Result<R, KernelError> {
@@ -1098,6 +1111,3 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         Ok(completed)
     }
 }
-
-#[cfg(test)]
-mod backend_tests;

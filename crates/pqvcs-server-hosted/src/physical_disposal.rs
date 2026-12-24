@@ -52,14 +52,18 @@ pub const MAX_PHYSICAL_DISPOSAL_ATTEMPTS: usize = 3;
 
 const HEADER_LEN: usize = 4;
 const FRAME_CRC_LEN: usize = 4;
-const KIND_INTENT: u64 = 1;
-const KIND_OUTCOME: u64 = 2;
+#[doc(hidden)]
+pub const KIND_INTENT: u64 = 1;
+#[doc(hidden)]
+pub const KIND_OUTCOME: u64 = 2;
 const KIND_PROGRESS: u64 = 3;
-const OUTCOME_INTENT: u64 = 1;
+#[doc(hidden)]
+pub const OUTCOME_INTENT: u64 = 1;
 const OUTCOME_REMOVED: u64 = 2;
 const OUTCOME_RETAINED_UNDER_HOLD: u64 = 3;
 const OUTCOME_MISSING: u64 = 4;
-const OUTCOME_ERROR: u64 = 5;
+#[doc(hidden)]
+pub const OUTCOME_ERROR: u64 = 5;
 const PROGRESS_UNLINK_DISPATCHED: u64 = 1;
 const PROGRESS_UNLINKED_SYNC_PENDING: u64 = 2;
 
@@ -74,7 +78,8 @@ const FACT_BACKUP_INVENTORY_COMPLETE: u64 = 1 << 7;
 const FACT_RESTORE_FENCE_DURABLE: u64 = 1 << 8;
 const FACT_WITNESSED_RESULT: u64 = 1 << 9;
 const FACTS_MASK: u64 = (1 << 10) - 1;
-const BASE_OUTCOME_FACTS: u64 = FACT_PRIOR_AUTHORIZATION_BINDING
+#[doc(hidden)]
+pub const BASE_OUTCOME_FACTS: u64 = FACT_PRIOR_AUTHORIZATION_BINDING
     | FACT_REGIONAL_SERVICE_ENDORSED
     | FACT_AUTHENTICATED_STORAGE_RESULT
     | FACT_COPY_ACKNOWLEDGEMENTS_VALID;
@@ -281,23 +286,40 @@ impl From<StorageFailure> for PhysicalDisposalError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct DisposalRecord {
-    kind: u64,
-    original: TypedId,
-    original_seq: u64,
-    intent_payload: TypedId,
-    witness_entry_index: u64,
-    generation: u64,
-    copy_id: [u8; 16],
-    ack_key: [u8; 48],
-    copy_generation: u64,
-    copy_fence: u64,
-    hold_digest: Vec<u8>,
-    outcome: u64,
-    ack: Vec<u8>,
-    attempt: u64,
-    copy_path: Vec<u8>,
-    status_fact_flags: u64,
+#[doc(hidden)]
+pub struct DisposalRecord {
+    #[doc(hidden)]
+    pub kind: u64,
+    #[doc(hidden)]
+    pub original: TypedId,
+    #[doc(hidden)]
+    pub original_seq: u64,
+    #[doc(hidden)]
+    pub intent_payload: TypedId,
+    #[doc(hidden)]
+    pub witness_entry_index: u64,
+    #[doc(hidden)]
+    pub generation: u64,
+    #[doc(hidden)]
+    pub copy_id: [u8; 16],
+    #[doc(hidden)]
+    pub ack_key: [u8; 48],
+    #[doc(hidden)]
+    pub copy_generation: u64,
+    #[doc(hidden)]
+    pub copy_fence: u64,
+    #[doc(hidden)]
+    pub hold_digest: Vec<u8>,
+    #[doc(hidden)]
+    pub outcome: u64,
+    #[doc(hidden)]
+    pub ack: Vec<u8>,
+    #[doc(hidden)]
+    pub attempt: u64,
+    #[doc(hidden)]
+    pub copy_path: Vec<u8>,
+    #[doc(hidden)]
+    pub status_fact_flags: u64,
 }
 
 impl DisposalRecord {
@@ -527,7 +549,8 @@ impl PhysicalDisposalJournal {
     }
 }
 
-fn validate_journal(
+#[doc(hidden)]
+pub fn validate_journal(
     records: Vec<DisposalRecord>,
 ) -> Result<PhysicalDisposalJournal, PhysicalDisposalError> {
     let mut attempts: BTreeMap<(u64, [u8; 16]), Vec<CopyAttempt>> = BTreeMap::new();
@@ -1399,86 +1422,5 @@ impl<S: PhysicalDisposalFs> PhysicalDisposalStore<S> {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pqvcs_server_foundation::rec_codec::HashAlg;
-
-    fn typed(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
-    fn intent(payload_fill: u8, witness_entry_index: u64, attempt: u64) -> DisposalRecord {
-        DisposalRecord {
-            kind: KIND_INTENT,
-            original: typed(0x06),
-            original_seq: 42,
-            intent_payload: typed(payload_fill),
-            witness_entry_index,
-            generation: 9,
-            copy_id: [0x10; 16],
-            ack_key: [0x20; 48],
-            copy_generation: 1,
-            copy_fence: 1,
-            hold_digest: vec![0x55; 48],
-            outcome: OUTCOME_INTENT,
-            ack: Vec::new(),
-            attempt,
-            copy_path: b"region/copy-10.bin".to_vec(),
-            status_fact_flags: 0,
-        }
-    }
-
-    fn error_outcome(intent: &DisposalRecord) -> DisposalRecord {
-        let mut outcome = intent.clone();
-        outcome.kind = KIND_OUTCOME;
-        outcome.outcome = OUTCOME_ERROR;
-        outcome.ack = b"ack".to_vec();
-        outcome.status_fact_flags = BASE_OUTCOME_FACTS;
-        outcome
-    }
-
-    #[test]
-    fn replay_rejects_nonforward_supersession() {
-        let error = validate_journal(vec![intent(0x12, 3, 1), intent(0x11, 1, 2)])
-            .expect_err("older witness must not supersede a newer open intent");
-        assert_eq!(
-            error,
-            PhysicalDisposalError::Corrupt("nonforward supersession")
-        );
-    }
-
-    #[test]
-    fn replay_rejects_witness_regression_after_closed_attempt() {
-        let newer = intent(0x12, 3, 1);
-        let error = validate_journal(vec![
-            newer.clone(),
-            error_outcome(&newer),
-            intent(0x11, 1, 2),
-        ])
-        .expect_err("an older witness must not restart a closed newer attempt");
-        assert_eq!(
-            error,
-            PhysicalDisposalError::Corrupt("nonforward supersession")
-        );
-    }
-
-    #[test]
-    fn replay_accepts_exact_retry_witness_and_forward_supersession() {
-        let first = intent(0x11, 1, 1);
-        validate_journal(vec![
-            first.clone(),
-            error_outcome(&first),
-            intent(0x11, 1, 2),
-        ])
-        .expect("exact witness retry remains valid");
-        validate_journal(vec![intent(0x11, 1, 1), intent(0x12, 3, 2)])
-            .expect("forward witness supersession remains valid");
     }
 }

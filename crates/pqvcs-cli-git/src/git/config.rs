@@ -259,7 +259,8 @@ pub(crate) fn cached_version(root: &Path, exe: &Path) -> Option<(u32, u32, u32)>
 /// version. Returns `Ok(None)` when anything does not match; the caller can
 /// then use [`read`] for a fresh reading. Fails closed if `.git` is invalid or
 /// the cached configuration describes an unsupported layout.
-pub(crate) fn read_cache_valid(repo: &Repo) -> Result<Option<GitConfig>, CliError> {
+#[doc(hidden)]
+pub fn read_cache_valid(repo: &Repo) -> Result<Option<GitConfig>, CliError> {
     super::colocate::validate_dot_git(repo.root())?;
     let cache_path = repo.dir().join("git").join("config-cache");
     let Some(cache) = read_cache(&cache_path) else {
@@ -325,45 +326,68 @@ pub fn read_uncached(git: &Git) -> Result<GitConfig, CliError> {
 
 /// One NUL-terminated origin/key/value pair in `git config -z` output.
 #[derive(Debug)]
-struct ConfigEntry {
-    origin: Vec<u8>,
-    key: Vec<u8>,
-    value: Vec<u8>,
-    has_value: bool,
+#[doc(hidden)]
+pub struct ConfigEntry {
+    #[doc(hidden)]
+    pub origin: Vec<u8>,
+    #[doc(hidden)]
+    pub key: Vec<u8>,
+    #[doc(hidden)]
+    pub value: Vec<u8>,
+    #[doc(hidden)]
+    pub has_value: bool,
 }
 
 /// One file whose identity keys a cached Git configuration reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FileKey {
-    path: PathBuf,
-    size: u64,
-    mtime_ns: u128,
+#[doc(hidden)]
+pub struct FileKey {
+    #[doc(hidden)]
+    pub path: PathBuf,
+    #[doc(hidden)]
+    pub size: u64,
+    #[doc(hidden)]
+    pub mtime_ns: u128,
 }
 
 /// One configuration file Git would read if it existed, with its stat key
 /// when it existed at the reading and an absent marker when it did not.
 #[derive(Debug)]
-struct CandidateFile {
-    path: PathBuf,
-    key: Option<FileKey>,
+#[doc(hidden)]
+pub struct CandidateFile {
+    #[doc(hidden)]
+    pub path: PathBuf,
+    #[doc(hidden)]
+    pub key: Option<FileKey>,
 }
 
 /// The serialized configuration cache.
 #[derive(Debug)]
-struct Cache {
-    version: (u32, u32, u32),
-    binary: FileKey,
-    files: Vec<FileKey>,
-    candidates: Vec<CandidateFile>,
-    home: Option<Vec<u8>>,
-    xdg_config_home: Option<Vec<u8>>,
-    git_config_nosystem: Option<Vec<u8>>,
-    userprofile: Option<Vec<u8>>,
-    config: GitConfig,
+#[doc(hidden)]
+pub struct Cache {
+    #[doc(hidden)]
+    pub version: (u32, u32, u32),
+    #[doc(hidden)]
+    pub binary: FileKey,
+    #[doc(hidden)]
+    pub files: Vec<FileKey>,
+    #[doc(hidden)]
+    pub candidates: Vec<CandidateFile>,
+    #[doc(hidden)]
+    pub home: Option<Vec<u8>>,
+    #[doc(hidden)]
+    pub xdg_config_home: Option<Vec<u8>>,
+    #[doc(hidden)]
+    pub git_config_nosystem: Option<Vec<u8>>,
+    #[doc(hidden)]
+    pub userprofile: Option<Vec<u8>>,
+    #[doc(hidden)]
+    pub config: GitConfig,
 }
 
 /// Parses `git config -z --list --show-origin` output.
-fn parse_config_output(output: &[u8]) -> Result<Vec<ConfigEntry>, CliError> {
+#[doc(hidden)]
+pub fn parse_config_output(output: &[u8]) -> Result<Vec<ConfigEntry>, CliError> {
     let mut rest = output;
     let mut entries = Vec::new();
     while !rest.is_empty() {
@@ -406,7 +430,8 @@ fn nul_field(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
 
 /// Applies the keys the bridge reads, in the order Git reports them. Later
 /// entries win, matching Git's configuration precedence.
-fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
+#[doc(hidden)]
+pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
     let mut config = GitConfig {
         autocrlf: AutoCrlf::False,
         eol: Eol::Native,
@@ -592,7 +617,8 @@ fn parse_entry_bool(entry: &ConfigEntry) -> Result<bool, CliError> {
 
 /// Parses Git's Boolean syntax: an explicitly empty value is false, words
 /// are case-insensitive, and a number is true when nonzero.
-fn parse_bool(value: &[u8]) -> Result<bool, CliError> {
+#[doc(hidden)]
+pub fn parse_bool(value: &[u8]) -> Result<bool, CliError> {
     if value.is_empty() {
         return Ok(false);
     }
@@ -609,7 +635,8 @@ fn parse_bool(value: &[u8]) -> Result<bool, CliError> {
 }
 
 /// Parses one `core.autocrlf` entry, including the no-`=` Boolean form.
-fn parse_entry_autocrlf(entry: &ConfigEntry) -> Result<AutoCrlf, CliError> {
+#[doc(hidden)]
+pub fn parse_entry_autocrlf(entry: &ConfigEntry) -> Result<AutoCrlf, CliError> {
     if entry.has_value && ascii_lower(&entry.value) == b"input" {
         return Ok(AutoCrlf::Input);
     }
@@ -734,10 +761,8 @@ fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
 /// Verifies that `git_dir` is a real local directory and `.git/config` is a
 /// bounded regular file (refusing missing `.git/config` when `require_exists`
 /// is true, i.e., for an already-colocated repository).
-pub(crate) fn check_repo_config_regular(
-    git_dir: &Path,
-    require_exists: bool,
-) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn check_repo_config_regular(git_dir: &Path, require_exists: bool) -> Result<(), CliError> {
     super::colocate::validate_git_dir(git_dir)?;
     let path = git_dir.join("config");
     match read_bounded(&path, MAX_GIT_CONFIG_BYTES) {
@@ -770,7 +795,8 @@ fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 
 /// Renders the cache. Arbitrary bytes use `display::escape_ascii`, so the text
 /// is printable ASCII even when a path or identity is not.
-fn render_cache(cache: &Cache) -> String {
+#[doc(hidden)]
+pub fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
     line(&mut out, "format", "3");
     line(
@@ -934,7 +960,8 @@ fn render_candidate(candidate: &CandidateFile) -> String {
 }
 
 /// Parses a cache file. Anything unexpected makes the whole cache invalid.
-fn parse_cache(bytes: &[u8]) -> Option<Cache> {
+#[doc(hidden)]
+pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let text = std::str::from_utf8(bytes).ok()?;
     let body = text.strip_suffix('\n')?;
     let mut format = None;
@@ -1205,6 +1232,3 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
         source,
     }
 }
-
-#[cfg(test)]
-mod tests;

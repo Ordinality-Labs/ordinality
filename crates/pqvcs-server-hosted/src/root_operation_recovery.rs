@@ -9,9 +9,6 @@
 
 #![allow(missing_docs)]
 
-#[cfg(test)]
-mod tests;
-
 use std::fmt;
 
 use pqvcs_server_error::error::{BackendErrorKind, StorageFailure};
@@ -108,23 +105,31 @@ pub trait RootBurnEvidenceVerifier {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LeafState {
+#[doc(hidden)]
+pub enum LeafState {
     Reserved,
     Issued,
     Burned,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct LeafEntry {
-    q: u32,
-    state: LeafState,
-    purpose: SignPurpose,
-    request_id: SignRequestId,
-    digest48: [u8; 48],
+#[doc(hidden)]
+pub struct LeafEntry {
+    #[doc(hidden)]
+    pub q: u32,
+    #[doc(hidden)]
+    pub state: LeafState,
+    #[doc(hidden)]
+    pub purpose: SignPurpose,
+    #[doc(hidden)]
+    pub request_id: SignRequestId,
+    #[doc(hidden)]
+    pub digest48: [u8; 48],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HeadState {
+#[doc(hidden)]
+pub enum HeadState {
     Idle,
     InFlight(SignRequestId),
     Quarantined,
@@ -132,10 +137,13 @@ enum HeadState {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Head {
+#[doc(hidden)]
+pub struct Head {
     sequence: u64,
-    state: Option<HeadState>,
-    leaves: Vec<LeafEntry>,
+    #[doc(hidden)]
+    pub state: Option<HeadState>,
+    #[doc(hidden)]
+    pub leaves: Vec<LeafEntry>,
 }
 
 /// Exact root-operation recovery failure.
@@ -296,7 +304,8 @@ fn intent_path(root: &[u8; 48], id: SignRequestId) -> Result<StoragePath, RootOp
     spath(format!("{}/intents/{}.bin", root_dir(root), id.hex()))
 }
 
-fn result_path(root: &[u8; 48], id: SignRequestId) -> Result<StoragePath, RootOperationError> {
+#[doc(hidden)]
+pub fn result_path(root: &[u8; 48], id: SignRequestId) -> Result<StoragePath, RootOperationError> {
     spath(format!("{}/results/{}.bin", root_dir(root), id.hex()))
 }
 
@@ -484,7 +493,8 @@ fn decode_intent(bytes: &[u8]) -> Result<RootOperationIntent, RootOperationError
     })
 }
 
-fn encode_result(
+#[doc(hidden)]
+pub fn encode_result(
     root: &[u8; 48],
     id: SignRequestId,
     purpose: SignPurpose,
@@ -607,7 +617,8 @@ pub struct RootOperationRecovery<S> {
     root: [u8; 48],
     key_type: RootKeyType,
     policy: RootOperationPolicy,
-    head: Head,
+    #[doc(hidden)]
+    pub head: Head,
     version: Option<(u64, pqvcs_server_foundation::storage::FenceToken)>,
     strict_root_binding: bool,
     // A published head is visible before its parent directory is durable.
@@ -654,7 +665,8 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
     }
 
     /// Opens a strict ledger after the readiness module has validated its permit.
-    pub(crate) fn open_admitted(
+    #[doc(hidden)]
+    pub fn open_admitted(
         storage: S,
         root: [u8; 48],
         key_type: RootKeyType,
@@ -832,7 +844,8 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         Ok(Some((purpose, digest48, outcome)))
     }
 
-    pub(crate) fn durable_outcome_for_operation(
+    #[doc(hidden)]
+    pub fn durable_outcome_for_operation(
         &mut self,
         request_id: SignRequestId,
         purpose: SignPurpose,

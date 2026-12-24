@@ -22,12 +22,14 @@ use crate::object::{
 };
 use crate::store::{available_parallel_workers, try_map_parallel, ObjectStore};
 
-mod pipeline;
+#[doc(hidden)]
+pub mod pipeline;
 
 use pipeline::{prepare_chunk, run_pipelined_chunks, slice_chunk, store_chunks_serial};
 
 /// Maximum number of chunks processed in one parallel batch window.
-const MAX_BATCH_CHUNKS: usize = 64;
+#[doc(hidden)]
+pub const MAX_BATCH_CHUNKS: usize = 64;
 
 /// Soft byte cap per parallel batch window to keep peak memory bounded.
 const MAX_BATCH_BYTES: u64 = 32 << 20;
@@ -105,7 +107,8 @@ impl ChunkerParams {
         self.level().map(|_| ())
     }
 
-    fn level(&self) -> Result<Normalization, KernelError> {
+    #[doc(hidden)]
+    pub fn level(&self) -> Result<Normalization, KernelError> {
         match self.normalization {
             0 => Ok(Normalization::Level0),
             1 => Ok(Normalization::Level1),
@@ -119,7 +122,8 @@ impl ChunkerParams {
 }
 
 /// Encodes `content` as a [`Chunk`] without copying it into a `Chunk` first.
-fn encode_chunk(content: &[u8]) -> Result<Vec<u8>, KernelError> {
+#[doc(hidden)]
+pub fn encode_chunk(content: &[u8]) -> Result<Vec<u8>, KernelError> {
     encode_content(DomainTag::CHUNK, content)
 }
 
@@ -972,6 +976,3 @@ pub fn verify_chunk(
         Err(KernelError::Integrity(id.clone()))
     }
 }
-
-#[cfg(test)]
-mod tests;

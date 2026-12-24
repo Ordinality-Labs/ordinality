@@ -55,7 +55,8 @@ fn parse_lifecycle_journal_head(bytes: &[u8]) -> Result<(u64, u64, [u8; 48]), Li
     Ok((checkpoint_seq, entry_count, chain_hash))
 }
 
-pub(super) struct CachedArchiveState {
+#[doc(hidden)]
+pub struct CachedArchiveState {
     pub(super) service: HostedArchiveService,
     pub(super) revision: u64,
     pub(super) fence: FenceToken,
@@ -66,7 +67,8 @@ pub(super) struct CachedArchiveState {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct CachedTimeHighWater {
+#[doc(hidden)]
+pub struct CachedTimeHighWater {
     high_water_ms: u64,
     revision: u64,
     fence: FenceToken,

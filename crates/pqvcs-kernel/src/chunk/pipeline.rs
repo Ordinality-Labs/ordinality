@@ -12,21 +12,16 @@ use crate::store::{ObjectStore, PreparedObject};
 use super::{encode_chunk, MAX_BATCH_BYTES, MAX_BATCH_CHUNKS};
 
 /// Encodes and hashes `content` as a validated [`PreparedObject`] chunk.
-pub(super) fn prepare_chunk(
-    alg: HashAlgorithm,
-    content: &[u8],
-) -> Result<PreparedObject, KernelError> {
+#[doc(hidden)]
+pub fn prepare_chunk(alg: HashAlgorithm, content: &[u8]) -> Result<PreparedObject, KernelError> {
     let bytes = encode_chunk(content)?;
     let id = ObjectId::of_encoded(alg, &bytes);
     Ok(PreparedObject::new_validated(id, bytes))
 }
 
 /// Extracts a checked slice and length for one FastCDC chunk.
-pub(super) fn slice_chunk(
-    data: &[u8],
-    offset: usize,
-    length: usize,
-) -> Result<(&[u8], u64), KernelError> {
+#[doc(hidden)]
+pub fn slice_chunk(data: &[u8], offset: usize, length: usize) -> Result<(&[u8], u64), KernelError> {
     let end = offset
         .checked_add(length)
         .ok_or(KernelError::InvalidParams("chunk past end of file"))?;
@@ -121,7 +116,8 @@ impl<'a> PreparedWindowBatcher<'a> {
 }
 
 /// Encodes, hashes, and stores chunks serially without spawning any threads.
-pub(super) fn store_chunks_serial<'a>(
+#[doc(hidden)]
+pub fn store_chunks_serial<'a>(
     store: &dyn ObjectStore,
     alg: HashAlgorithm,
     chunks_iter: impl Iterator<Item = Result<(&'a [u8], u64), KernelError>>,
@@ -137,7 +133,8 @@ pub(super) fn store_chunks_serial<'a>(
 
 /// Overlaps chunk production with parallel chunk preparation in one worker scope
 /// and flushes contiguous bounded windows to `store` on the calling thread.
-pub(super) fn run_pipelined_chunks<'a, I, F>(
+#[doc(hidden)]
+pub fn run_pipelined_chunks<'a, I, F>(
     store: &dyn ObjectStore,
     alg: HashAlgorithm,
     mut chunks_iter: I,

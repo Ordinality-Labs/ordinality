@@ -353,7 +353,8 @@ fn decode_ticket_path(path: Span<'_>) -> Result<TicketPath, RecordError> {
     })
 }
 
-fn decode_ticket_item(item: Span<'_>) -> Result<TicketEvidence, RecordError> {
+#[doc(hidden)]
+pub fn decode_ticket_item(item: Span<'_>) -> Result<TicketEvidence, RecordError> {
     check_record_size(item.bytes)?;
     let mut r = Reader::within(item);
     let leaf_span = r.b_max(MAX_RECORD_BYTES)?;
@@ -1324,7 +1325,8 @@ fn node_digest(
 }
 
 /// RFC 9162 section 2.1.4.2 over width-checked digests.
-fn verify_consistency_math(
+#[doc(hidden)]
+pub fn verify_consistency_math(
     digester: &dyn NativeDigest,
     algorithm: HashAlg,
     old_size: u64,
@@ -2035,6 +2037,3 @@ pub fn verify_note_time(input: &NoteTimeInput<'_>) -> Result<VerifiedNoteTime, N
         time_tier,
     })
 }
-
-#[cfg(test)]
-mod tests;

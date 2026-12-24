@@ -1,0 +1,22 @@
+//! Consolidated unit tests relocated from `src/`.
+
+mod daemon_backup;
+mod daemon_config;
+mod daemon_telemetry;
+mod daemon_witness;
+mod lib_tests;
+mod m8_adapter_test_support;
+mod m8_production_adapter;
+mod m8_production_adapter_m8_adapter_backup;
+mod m8_production_adapter_m8_adapter_exit;
+mod m8_production_adapter_m8_adapter_incident;
+mod m8_production_adapter_m8_adapter_lifecycle;
+mod m8_production_adapter_m8_adapter_network;
+mod m8_production_adapter_m8_adapter_policy;
+mod m8_production_adapter_m8_adapter_protected;
+mod m8_production_adapter_m8_adapter_restore;
+mod m8_production_adapter_m8_adapter_review;
+mod m8_production_adapter_m8_adapter_rollout;
+mod m8_production_adapter_m8_adapter_store;
+mod m8_production_adapter_m8_adapter_witness;
+mod m8_production_service_m8_service_ext;

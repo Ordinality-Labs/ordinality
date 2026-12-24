@@ -1737,7 +1737,7 @@ if not fail_closed:
         $review = (& $pythonCommand scripts/automation/review_check.py | Out-String).Trim()
         if ($review) {
             Write-Host $review
-            Step-TestRun "worker: M4 binding, retry and durability regressions" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-server-proofs -p pqvcs-server-sim --lib --test integration -E 'test(/^proof_composition::tests::(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)' }
+            Step-TestRun "worker: M4 binding, retry and durability regressions" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-server-proofs -p pqvcs-server-sim --lib --test unit --test integration -E 'test(/^proof_composition::(tests::)?(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)' }
         }
         Write-Host "Worker checks passed (targeted tests only; full CI still required)." -ForegroundColor Green
         exit 0

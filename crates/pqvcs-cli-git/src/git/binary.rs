@@ -16,13 +16,16 @@ const MINIMUM_VERSION: (u32, u32, u32) = (2, 34, 0);
 const STDERR_LIMIT: usize = 4096;
 /// Git resolves hooks below the configured path; the null device is not a directory.
 #[cfg(not(windows))]
-const HOOKS_OVERRIDE: &str = "core.hooksPath=/dev/null";
+#[doc(hidden)]
+pub const HOOKS_OVERRIDE: &str = "core.hooksPath=/dev/null";
 #[cfg(windows)]
-const HOOKS_OVERRIDE: &str = r"core.hooksPath=\\.\NUL";
+#[doc(hidden)]
+pub const HOOKS_OVERRIDE: &str = r"core.hooksPath=\\.\NUL";
 
 /// Variables that can redirect Git's repository, object or configuration
 /// lookup, plus the agent secret that no Git child needs.
-pub(crate) const REMOVED_ENVIRONMENT: &[&str] = &[
+#[doc(hidden)]
+pub const REMOVED_ENVIRONMENT: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -45,7 +48,8 @@ pub(crate) const REMOVED_ENVIRONMENT: &[&str] = &[
 /// Effective `core.hooksPath` setting read from Git configuration without
 /// applying [`HOOKS_OVERRIDE`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum GitHooksPath {
+#[doc(hidden)]
+pub enum GitHooksPath {
     /// `core.hooksPath` is not configured; Git uses `.git/hooks`.
     Unset,
     /// `core.hooksPath` is explicitly set to an empty value.
@@ -280,7 +284,8 @@ impl Git {
         self.run_interactive_with_tty(args, io::stdin().is_terminal())
     }
 
-    pub(crate) fn run_interactive_with_tty(
+    #[doc(hidden)]
+    pub fn run_interactive_with_tty(
         &self,
         args: &[&OsStr],
         stdin_is_tty: bool,
@@ -374,19 +379,22 @@ impl Git {
     }
 
     /// The resolved Git executable path.
-    pub(crate) fn exe(&self) -> &Path {
+    #[doc(hidden)]
+    pub fn exe(&self) -> &Path {
         &self.exe
     }
 
     /// The version read from this Git executable.
-    pub(crate) fn version(&self) -> (u32, u32, u32) {
+    #[doc(hidden)]
+    pub fn version(&self) -> (u32, u32, u32) {
         self.version
     }
 
     /// Runs Git's repository discovery in the work tree, without naming the
     /// repository, so Git applies its `safe.directory` ownership check and
     /// confirms discovery resolves to the expected local `.git` directory.
-    pub(crate) fn check_discovery(&self) -> Result<(), CliError> {
+    #[doc(hidden)]
+    pub fn check_discovery(&self) -> Result<(), CliError> {
         let args = [OsStr::new("rev-parse"), OsStr::new("--absolute-git-dir")];
         let mut command = Command::new(&self.exe);
         command
@@ -520,7 +528,8 @@ impl Git {
 /// The Git executable the next lookup would use, resolved like [`Git::find`]
 /// resolves it, without starting the executable. Positive results are cached
 /// per environment selection key for this process.
-pub(crate) fn selected_executable() -> Option<PathBuf> {
+#[doc(hidden)]
+pub fn selected_executable() -> Option<PathBuf> {
     let key = ExecutableEnvKey::current();
     if let Some(cached) = SELECTED_EXECUTABLES
         .lock()
@@ -552,7 +561,7 @@ pub(crate) fn parse_version(output: &[u8]) -> Option<(u32, u32, u32)> {
 /// Spawns `command`, retrying `ETXTBSY` briefly during parallel Unix unit tests
 /// where another thread's `fork()` can transiently inherit a newly written
 /// fake-Git script's writable file descriptor until its child calls `execve()`.
-#[cfg(all(test, unix))]
+#[cfg(all(debug_assertions, unix))]
 fn spawn_command(command: &mut Command) -> io::Result<Child> {
     for attempt in 0..8 {
         match command.spawn() {
@@ -566,7 +575,7 @@ fn spawn_command(command: &mut Command) -> io::Result<Child> {
     command.spawn()
 }
 
-#[cfg(not(all(test, unix)))]
+#[cfg(not(all(debug_assertions, unix)))]
 fn spawn_command(command: &mut Command) -> io::Result<Child> {
     command.spawn()
 }
@@ -755,7 +764,7 @@ pub fn find_on_path() -> Option<PathBuf> {
 }
 
 /// Whether `sh.exe` is already reachable on `path`.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, debug_assertions))]
 fn has_sh_on_path(path: &OsStr) -> bool {
     std::env::split_paths(path)
         .any(|directory| pqvcs_cli_core::executable::is_executable(&directory.join("sh.exe")))
@@ -770,8 +779,9 @@ fn has_sh_on_path(path: &OsStr) -> bool {
 /// unset or empty, so keep the trampoline when `MSYSTEM` is set unless
 /// `sh.exe` is already on `PATH`; otherwise filters and other shell commands
 /// could fail to find `sh`.
-#[cfg(any(windows, test))]
-fn unwrap_cmd_trampoline(candidate: PathBuf, path: &OsStr) -> PathBuf {
+#[cfg(any(windows, debug_assertions))]
+#[doc(hidden)]
+pub fn unwrap_cmd_trampoline(candidate: PathBuf, path: &OsStr) -> PathBuf {
     if pqvcs_cli_core::env::var_os("MSYSTEM").is_some_and(|value| !value.is_empty())
         && !has_sh_on_path(path)
     {
@@ -802,7 +812,8 @@ fn unwrap_cmd_trampoline(candidate: PathBuf, path: &OsStr) -> PathBuf {
 }
 
 /// The resolved form of an executable path used as a cache key.
-fn resolved_path(path: &Path) -> PathBuf {
+#[doc(hidden)]
+pub fn resolved_path(path: &Path) -> PathBuf {
     fs::canonicalize(path)
         .or_else(|_| std::path::absolute(path))
         .unwrap_or_else(|_| path.to_path_buf())
@@ -826,7 +837,7 @@ fn digits_prefix(text: &str) -> Option<u32> {
         .flatten()
 }
 
-#[cfg(any(test, debug_assertions))]
+#[cfg(debug_assertions)]
 #[allow(
     missing_docs,
     clippy::unwrap_used,
@@ -907,8 +918,9 @@ pub mod test_support {
     }
 
     /// Writes a fake Git script and returns its path.
-    #[cfg(test)]
-    pub(crate) fn fake_git(dir: &Path, name: &str, _unix: &str, _windows: &str) -> PathBuf {
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn fake_git(dir: &Path, name: &str, _unix: &str, _windows: &str) -> PathBuf {
         #[cfg(windows)]
         let path = dir.join(format!("{name}.bat"));
         #[cfg(not(windows))]
@@ -950,11 +962,9 @@ pub mod test_support {
     }
 
     /// Single-quotes a path for a Unix shell script.
-    #[cfg(all(test, not(windows)))]
-    pub(crate) fn shell_quote(path: &Path) -> String {
+    #[cfg(all(debug_assertions, not(windows)))]
+    #[doc(hidden)]
+    pub fn shell_quote(path: &Path) -> String {
         format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
     }
 }
-
-#[cfg(test)]
-mod tests;

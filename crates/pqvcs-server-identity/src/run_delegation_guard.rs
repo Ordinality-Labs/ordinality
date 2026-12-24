@@ -1299,6 +1299,3 @@ pub fn guard_closed_agent_land(input: GuardInput<'_>) -> Result<GuardVerdict, Gu
         guarded_acceptance: input.acceptance,
     })
 }
-
-#[cfg(test)]
-mod tests;

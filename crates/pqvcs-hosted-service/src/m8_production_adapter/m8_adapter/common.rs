@@ -32,16 +32,19 @@ use serde_json::{json, Map, Value};
 
 use super::unsupported;
 
-pub(crate) const BACKUP_CUSTODY_LOGICAL_ID: &str = "BACKUP-CUSTODY-01";
+#[doc(hidden)]
+pub const BACKUP_CUSTODY_LOGICAL_ID: &str = "BACKUP-CUSTODY-01";
 
-pub(crate) fn sha384(bytes: &[u8]) -> [u8; 48] {
+#[doc(hidden)]
+pub fn sha384(bytes: &[u8]) -> [u8; 48] {
     let digest = digest(&SHA384, bytes);
     let mut out = [0u8; 48];
     out.copy_from_slice(digest.as_ref());
     out
 }
 
-pub(crate) fn hex_lower(bytes: &[u8]) -> String {
+#[doc(hidden)]
+pub fn hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -72,17 +75,20 @@ pub(crate) fn hex_decode(text: &str, field: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-pub(crate) fn fixed_hex<const N: usize>(text: &str, field: &str) -> Result<[u8; N], String> {
+#[doc(hidden)]
+pub fn fixed_hex<const N: usize>(text: &str, field: &str) -> Result<[u8; N], String> {
     hex_decode(text, field)?
         .try_into()
         .map_err(|_| format!("ERR_M8_ADAPTER_CONFIG: {field} must be {N} bytes"))
 }
 
-pub(crate) fn digest_text(bytes: &[u8]) -> String {
+#[doc(hidden)]
+pub fn digest_text(bytes: &[u8]) -> String {
     format!("sha384:{}", hex_lower(&sha384(bytes)))
 }
 
-pub(crate) fn digest_file(path: &Path) -> Result<String, String> {
+#[doc(hidden)]
+pub fn digest_file(path: &Path) -> Result<String, String> {
     let bytes = fs::read(path).map_err(|_| {
         format!(
             "ERR_M8_ADAPTER_PREREQUISITE: cannot read pinned executable {}",
@@ -92,52 +98,61 @@ pub(crate) fn digest_file(path: &Path) -> Result<String, String> {
     Ok(digest_text(&bytes))
 }
 
-pub(crate) fn canonical_json(value: &Value) -> Result<Vec<u8>, String> {
+#[doc(hidden)]
+pub fn canonical_json(value: &Value) -> Result<Vec<u8>, String> {
     serde_json::to_vec(value)
         .map_err(|_| "ERR_M8_ADAPTER_REQUEST: canonical JSON encoding".to_owned())
 }
 
-pub(crate) fn digest_json(value: &Value) -> Result<String, String> {
+#[doc(hidden)]
+pub fn digest_json(value: &Value) -> Result<String, String> {
     Ok(digest_text(&canonical_json(value)?))
 }
 
-pub(crate) fn error<T>(code: &'static str, detail: impl AsRef<str>) -> Result<T, String> {
+#[doc(hidden)]
+pub fn error<T>(code: &'static str, detail: impl AsRef<str>) -> Result<T, String> {
     Err(format!("{code}: {}", detail.as_ref()))
 }
 
-pub(crate) fn object<'a>(value: &'a Value, path: &str) -> Result<&'a Map<String, Value>, String> {
+#[doc(hidden)]
+pub fn object<'a>(value: &'a Value, path: &str) -> Result<&'a Map<String, Value>, String> {
     value
         .as_object()
         .ok_or_else(|| format!("ERR_M8_ADAPTER_REQUEST: {path} must be an object"))
 }
 
-pub(crate) fn field<'a>(value: &'a Value, key: &str, path: &str) -> Result<&'a Value, String> {
+#[doc(hidden)]
+pub fn field<'a>(value: &'a Value, key: &str, path: &str) -> Result<&'a Value, String> {
     value
         .get(key)
         .ok_or_else(|| format!("ERR_M8_ADAPTER_REQUEST: missing {path}.{key}"))
 }
 
-pub(crate) fn string(value: &Value, key: &str, path: &str) -> Result<String, String> {
+#[doc(hidden)]
+pub fn string(value: &Value, key: &str, path: &str) -> Result<String, String> {
     field(value, key, path)?
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| format!("ERR_M8_ADAPTER_REQUEST: {path}.{key} must be a string"))
 }
 
-pub(crate) fn boolean(value: &Value, key: &str, path: &str) -> Result<bool, String> {
+#[doc(hidden)]
+pub fn boolean(value: &Value, key: &str, path: &str) -> Result<bool, String> {
     field(value, key, path)?
         .as_bool()
         .ok_or_else(|| format!("ERR_M8_ADAPTER_REQUEST: {path}.{key} must be a boolean"))
 }
 
-pub(crate) fn array<'a>(value: &'a Value, key: &str, path: &str) -> Result<&'a [Value], String> {
+#[doc(hidden)]
+pub fn array<'a>(value: &'a Value, key: &str, path: &str) -> Result<&'a [Value], String> {
     field(value, key, path)?
         .as_array()
         .map(Vec::as_slice)
         .ok_or_else(|| format!("ERR_M8_ADAPTER_REQUEST: {path}.{key} must be an array"))
 }
 
-pub(crate) fn digest_string(value: &Value, key: &str, path: &str) -> Result<String, String> {
+#[doc(hidden)]
+pub fn digest_string(value: &Value, key: &str, path: &str) -> Result<String, String> {
     let text = string(value, key, path)?;
     if text.len() != 103 && !(text.starts_with("sha384:") && text.len() == 103) {
         // sha384: plus 96 lowercase hex characters is 103 bytes. Keep this
@@ -158,78 +173,86 @@ pub(crate) fn digest_string(value: &Value, key: &str, path: &str) -> Result<Stri
 }
 
 #[derive(Debug)]
-pub(crate) struct ServiceRuntimePin {
-    pub(crate) logical_id: String,
-    pub(crate) pid_files: Vec<PathBuf>,
-    pub(crate) binary_pin: String,
+#[doc(hidden)]
+pub struct ServiceRuntimePin {
+    pub logical_id: String,
+    pub pid_files: Vec<PathBuf>,
+    pub binary_pin: String,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct PostgresRuntime {
-    pub(crate) connection_env: String,
-    pub(crate) root_certificate_pem: Option<PathBuf>,
+#[doc(hidden)]
+pub struct PostgresRuntime {
+    pub connection_env: String,
+    pub root_certificate_pem: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct TlsClientBinding {
-    pub(crate) binding_id: String,
-    pub(crate) logical_id: String,
-    pub(crate) role: PeerRole,
-    pub(crate) identity: String,
-    pub(crate) service_identity: String,
-    pub(crate) secret_file: PathBuf,
-    pub(crate) certificate_chain_der: Vec<PathBuf>,
-    pub(crate) private_key_pkcs8_der: PathBuf,
-    pub(crate) root_certificates_der: Vec<PathBuf>,
-    pub(crate) service_leaf_digests: BTreeSet<[u8; 48]>,
-    pub(crate) revoked_leaf_digests: BTreeSet<[u8; 48]>,
-    pub(crate) negative_control: bool,
+#[doc(hidden)]
+pub struct TlsClientBinding {
+    pub binding_id: String,
+    pub logical_id: String,
+    pub role: PeerRole,
+    pub identity: String,
+    pub service_identity: String,
+    pub secret_file: PathBuf,
+    pub certificate_chain_der: Vec<PathBuf>,
+    pub private_key_pkcs8_der: PathBuf,
+    pub root_certificates_der: Vec<PathBuf>,
+    pub service_leaf_digests: BTreeSet<[u8; 48]>,
+    pub revoked_leaf_digests: BTreeSet<[u8; 48]>,
+    pub negative_control: bool,
 }
 
 #[derive(Debug)]
-pub(crate) struct RuntimeConfig {
-    pub(crate) services: Vec<ServiceRuntimePin>,
-    pub(crate) scope: Option<WireScope>,
-    pub(crate) core_scope: Option<CoreScope>,
-    pub(crate) postgres: Option<PostgresRuntime>,
-    pub(crate) client_bindings: Vec<TlsClientBinding>,
-    pub(crate) revoked_worker_binding_id: Option<String>,
+#[doc(hidden)]
+pub struct RuntimeConfig {
+    pub services: Vec<ServiceRuntimePin>,
+    pub scope: Option<WireScope>,
+    pub core_scope: Option<CoreScope>,
+    pub postgres: Option<PostgresRuntime>,
+    pub client_bindings: Vec<TlsClientBinding>,
+    pub revoked_worker_binding_id: Option<String>,
 }
 
 #[derive(Debug)]
-pub(crate) struct CaseExecution {
-    pub(crate) before_state_digest: String,
-    pub(crate) after_state_digest: String,
-    pub(crate) durable_effect_count: u64,
-    pub(crate) assertion_details: BTreeMap<String, String>,
-    pub(crate) evidence_refs: Vec<Value>,
-    pub(crate) authoritative_rereads: Vec<Value>,
-    pub(crate) database_sequences: Vec<String>,
-    pub(crate) custody_sequences: Vec<String>,
-    pub(crate) state_before_after: Vec<String>,
-    pub(crate) faults_injected: Vec<String>,
+#[doc(hidden)]
+pub struct CaseExecution {
+    pub before_state_digest: String,
+    pub after_state_digest: String,
+    pub durable_effect_count: u64,
+    pub assertion_details: BTreeMap<String, String>,
+    pub evidence_refs: Vec<Value>,
+    pub authoritative_rereads: Vec<Value>,
+    pub database_sequences: Vec<String>,
+    pub custody_sequences: Vec<String>,
+    pub state_before_after: Vec<String>,
+    pub faults_injected: Vec<String>,
 }
 
 #[derive(Debug)]
-pub(crate) struct ChannelObservation {
-    pub(crate) logical_id: String,
-    pub(crate) outcome: String,
-    pub(crate) response_digest: String,
-    pub(crate) endpoint_record_digest: String,
-    pub(crate) endpoint_fact: String,
+#[doc(hidden)]
+pub struct ChannelObservation {
+    pub logical_id: String,
+    pub outcome: String,
+    pub response_digest: String,
+    pub endpoint_record_digest: String,
+    pub endpoint_fact: String,
 }
 
 #[derive(Debug)]
-pub(crate) struct PostgresObservation {
-    pub(crate) resolution_digest: String,
-    pub(crate) state_digest: String,
-    pub(crate) fresh_fact: String,
-    pub(crate) tls_endpoint_digest: String,
-    pub(crate) tls_session_digest: String,
-    pub(crate) tls_fact: String,
+#[doc(hidden)]
+pub struct PostgresObservation {
+    pub resolution_digest: String,
+    pub state_digest: String,
+    pub fresh_fact: String,
+    pub tls_endpoint_digest: String,
+    pub tls_session_digest: String,
+    pub tls_fact: String,
 }
 
-pub(crate) fn endpoint_socket(endpoint: &str) -> Result<SocketAddr, String> {
+#[doc(hidden)]
+pub fn endpoint_socket(endpoint: &str) -> Result<SocketAddr, String> {
     let without_scheme = endpoint
         .split_once("://")
         .map(|(_, rest)| rest)
@@ -250,7 +273,8 @@ pub(crate) fn endpoint_socket(endpoint: &str) -> Result<SocketAddr, String> {
     Ok(socket)
 }
 
-pub(crate) fn endpoint_for_logical(request: &Value, logical: &str) -> Result<String, String> {
+#[doc(hidden)]
+pub fn endpoint_for_logical(request: &Value, logical: &str) -> Result<String, String> {
     let services = field(
         field(request, "operatorProfile", "$")?,
         "services",
@@ -423,7 +447,8 @@ fn tls_client_cache() -> &'static Mutex<BTreeMap<TlsClientCacheKey, TlsClient>> 
     CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-pub(crate) fn tls_client(
+#[doc(hidden)]
+pub fn tls_client(
     binding: &TlsClientBinding,
     endpoint: SocketAddr,
     wrong_service_pin: bool,
@@ -431,7 +456,8 @@ pub(crate) fn tls_client(
     tls_client_for_server(binding, endpoint, binding, wrong_service_pin)
 }
 
-pub(crate) fn tls_client_for_server(
+#[doc(hidden)]
+pub fn tls_client_for_server(
     binding: &TlsClientBinding,
     endpoint: SocketAddr,
     server_binding: &TlsClientBinding,
@@ -479,7 +505,8 @@ pub(crate) fn tls_client_for_server(
     Ok(client.with_fresh_observations())
 }
 
-pub(crate) fn endpoint_record_fact(logical_id: &str, record: &EndpointRecord) -> String {
+#[doc(hidden)]
+pub fn endpoint_record_fact(logical_id: &str, record: &EndpointRecord) -> String {
     format!(
         "m8-endpoint-record/v1\0{logical_id}\0{:?}\0{}\0alpn={}\0role={:?}\0peer={}\0pin={}\0reached={:?}\0failure={:?}\0detail={}",
         record.end,
@@ -494,7 +521,8 @@ pub(crate) fn endpoint_record_fact(logical_id: &str, record: &EndpointRecord) ->
     )
 }
 
-pub(crate) fn validate_positive_endpoint_record(
+#[doc(hidden)]
+pub fn validate_positive_endpoint_record(
     logical_id: &str,
     records: &[EndpointRecord],
 ) -> Result<(String, String), String> {
@@ -522,7 +550,8 @@ pub(crate) fn validate_positive_endpoint_record(
     Ok((digest_text(fact.as_bytes()), fact))
 }
 
-pub(crate) fn case_wire_scope(base: &WireScope, label: &str) -> Result<WireScope, String> {
+#[doc(hidden)]
+pub fn case_wire_scope(base: &WireScope, label: &str) -> Result<WireScope, String> {
     let candidate = format!("{}/{label}", base.target);
     let target = if candidate.len() <= 256 {
         candidate
@@ -542,7 +571,8 @@ pub(crate) fn case_wire_scope(base: &WireScope, label: &str) -> Result<WireScope
     .map_err(|err| format!("ERR_M8_ADAPTER_CASE: invalid case scope: {err}"))
 }
 
-pub(crate) fn probe_payload(
+#[doc(hidden)]
+pub fn probe_payload(
     logical_id: &str,
     wire_scope: &WireScope,
 ) -> Result<(&'static str, Vec<u8>, &'static str), String> {
@@ -573,7 +603,8 @@ pub(crate) fn probe_payload(
     }
 }
 
-pub(crate) fn profile_identity_digest(request: &Value, logical_id: &str) -> Result<String, String> {
+#[doc(hidden)]
+pub fn profile_identity_digest(request: &Value, logical_id: &str) -> Result<String, String> {
     for pin in array(field(request, "profile", "$")?, "endpointPins", "$.profile")? {
         if pin.get("logicalId").and_then(Value::as_str) == Some(logical_id) {
             return digest_string(pin, "identityDigest", "$.profile.endpointPins[]");
@@ -585,7 +616,8 @@ pub(crate) fn profile_identity_digest(request: &Value, logical_id: &str) -> Resu
     )
 }
 
-pub(crate) fn validate_binding_endpoint_pin(
+#[doc(hidden)]
+pub fn validate_binding_endpoint_pin(
     request: &Value,
     binding: &TlsClientBinding,
 ) -> Result<(), String> {
@@ -622,7 +654,8 @@ pub(crate) fn validate_binding_endpoint_pin(
     Ok(())
 }
 
-pub(crate) fn perform_channel_probe(
+#[doc(hidden)]
+pub fn perform_channel_probe(
     runtime: &RuntimeConfig,
     request: &Value,
     case_id: &str,
@@ -707,7 +740,8 @@ pub(crate) fn perform_channel_probe(
     })
 }
 
-pub(crate) fn probe_postgres(
+#[doc(hidden)]
+pub fn probe_postgres(
     runtime: &RuntimeConfig,
     request: &Value,
     case_id: &str,
@@ -796,7 +830,8 @@ pub(crate) fn probe_postgres(
     })
 }
 
-pub(crate) fn topology_refs(case: &Value) -> Result<Vec<String>, String> {
+#[doc(hidden)]
+pub fn topology_refs(case: &Value) -> Result<Vec<String>, String> {
     array(case, "topologyRefs", "$.cases")?
         .iter()
         .map(|value| {
@@ -807,7 +842,8 @@ pub(crate) fn topology_refs(case: &Value) -> Result<Vec<String>, String> {
         .collect()
 }
 
-pub(crate) struct AllowCoverage;
+#[doc(hidden)]
+pub struct AllowCoverage;
 
 impl TransactionCoverage for AllowCoverage {
     fn covers_commit(&mut self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
@@ -815,13 +851,15 @@ impl TransactionCoverage for AllowCoverage {
     }
 }
 
-pub(crate) struct LiveTopologyObservation {
-    pub(crate) before_pg: PostgresObservation,
-    pub(crate) channels: Vec<ChannelObservation>,
-    pub(crate) after_pg: PostgresObservation,
+#[doc(hidden)]
+pub struct LiveTopologyObservation {
+    pub before_pg: PostgresObservation,
+    pub channels: Vec<ChannelObservation>,
+    pub after_pg: PostgresObservation,
 }
 
-pub(crate) fn require_live_runtime(runtime: &RuntimeConfig, suite: &str) -> Result<(), String> {
+#[doc(hidden)]
+pub fn require_live_runtime(runtime: &RuntimeConfig, suite: &str) -> Result<(), String> {
     if runtime.postgres.is_none()
         || runtime.scope.is_none()
         || runtime.core_scope.is_none()
@@ -837,7 +875,8 @@ pub(crate) fn require_live_runtime(runtime: &RuntimeConfig, suite: &str) -> Resu
     Ok(())
 }
 
-pub(crate) fn validate_distinct_endpoint_identities(
+#[doc(hidden)]
+pub fn validate_distinct_endpoint_identities(
     request: &Value,
     refs: &[String],
 ) -> Result<(), String> {
@@ -853,7 +892,8 @@ pub(crate) fn validate_distinct_endpoint_identities(
     Ok(())
 }
 
-pub(crate) fn validate_required_topology_refs(
+#[doc(hidden)]
+pub fn validate_required_topology_refs(
     refs: &[String],
     suite: &str,
     required_refs: &[&str],
@@ -869,7 +909,8 @@ pub(crate) fn validate_required_topology_refs(
     Ok(())
 }
 
-pub(crate) fn validate_backup_custody_separation(
+#[doc(hidden)]
+pub fn validate_backup_custody_separation(
     request: &Value,
     refs: &[String],
     suite: &str,
@@ -901,7 +942,8 @@ pub(crate) fn validate_backup_custody_separation(
     Ok(())
 }
 
-pub(crate) fn find_binding<'a>(
+#[doc(hidden)]
+pub fn find_binding<'a>(
     runtime: &'a RuntimeConfig,
     logical_id: &str,
 ) -> Result<&'a TlsClientBinding, String> {
@@ -914,7 +956,8 @@ pub(crate) fn find_binding<'a>(
         })
 }
 
-pub(crate) fn probe_topology_channels(
+#[doc(hidden)]
+pub fn probe_topology_channels(
     runtime: &RuntimeConfig,
     request: &Value,
     case_id: &str,
@@ -938,7 +981,8 @@ pub(crate) fn probe_topology_channels(
     Ok(channels)
 }
 
-pub(crate) fn run_live_probes(
+#[doc(hidden)]
+pub fn run_live_probes(
     case: &Value,
     request: &Value,
     runtime: &RuntimeConfig,
@@ -957,7 +1001,8 @@ pub(crate) fn run_live_probes(
     })
 }
 
-pub(crate) fn now_ms() -> u64 {
+#[doc(hidden)]
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -965,10 +1010,8 @@ pub(crate) fn now_ms() -> u64 {
         .max(1)
 }
 
-pub(crate) fn case_scope(
-    runtime: &RuntimeConfig,
-    label: &str,
-) -> Result<(WireScope, [u8; 48]), String> {
+#[doc(hidden)]
+pub fn case_scope(runtime: &RuntimeConfig, label: &str) -> Result<(WireScope, [u8; 48]), String> {
     let base = runtime.scope.as_ref().ok_or_else(|| {
         "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
     })?;
@@ -977,16 +1020,15 @@ pub(crate) fn case_scope(
     Ok((wire, digest))
 }
 
-pub(crate) fn runtime_core_scope(runtime: &RuntimeConfig) -> Result<CoreScope, String> {
+#[doc(hidden)]
+pub fn runtime_core_scope(runtime: &RuntimeConfig) -> Result<CoreScope, String> {
     runtime.core_scope.clone().ok_or_else(|| {
         "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted store scope".to_owned()
     })
 }
 
-pub(crate) fn open_pg_store(
-    runtime: &RuntimeConfig,
-    scope: CoreScope,
-) -> Result<PgHostedStore, String> {
+#[doc(hidden)]
+pub fn open_pg_store(runtime: &RuntimeConfig, scope: CoreScope) -> Result<PgHostedStore, String> {
     let postgres = runtime.postgres.as_ref().ok_or_else(|| {
         "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no PostgreSQL connection environment reference"
             .to_owned()
@@ -1010,7 +1052,8 @@ pub(crate) fn open_pg_store(
         .map_err(|_| "ERR_M8_ADAPTER_CONFIG: invalid PostgreSQL hosted scope".to_owned())
 }
 
-pub(crate) fn foreign_scope_copy(scope: &WireScope) -> Result<WireScope, String> {
+#[doc(hidden)]
+pub fn foreign_scope_copy(scope: &WireScope) -> Result<WireScope, String> {
     let mut foreign_team = scope.team;
     foreign_team[0] ^= 0xff;
     let target = if scope.target.len() + "-beta-copy".len() <= 256 {
@@ -1028,7 +1071,8 @@ pub(crate) fn foreign_scope_copy(scope: &WireScope) -> Result<WireScope, String>
     .map_err(|_| "ERR_M8_ADAPTER_CASE: could not construct foreign scope copy".to_owned())
 }
 
-pub(crate) fn wrong_scope_probe(
+#[doc(hidden)]
+pub fn wrong_scope_probe(
     runtime: &RuntimeConfig,
     request: &Value,
     logical_id: &str,
@@ -1085,7 +1129,8 @@ pub(crate) fn wrong_scope_probe(
     Ok(digest_text(fact.as_bytes()))
 }
 
-pub(crate) fn validate_frame_limit_bounds(
+#[doc(hidden)]
+pub fn validate_frame_limit_bounds(
     scope: &WireScope,
     at_limit_request_id: &[u8],
     one_over_request_id: &[u8],
@@ -1133,7 +1178,8 @@ pub(crate) fn validate_frame_limit_bounds(
     Ok(digest_text(fact.as_bytes()))
 }
 
-pub(crate) fn send_service_action(
+#[doc(hidden)]
+pub fn send_service_action(
     runtime: &RuntimeConfig,
     request: &Value,
     logical_id: &str,
@@ -1165,7 +1211,8 @@ pub(crate) fn send_service_action(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn send_backup_expect_rejected(
+#[doc(hidden)]
+pub fn send_backup_expect_rejected(
     runtime: &RuntimeConfig,
     request: &Value,
     wire_scope: &WireScope,
@@ -1209,17 +1256,16 @@ pub(crate) fn send_backup_expect_rejected(
     }
 }
 
-pub(crate) fn unsupported_assertion(
-    suite: &str,
-    id: &str,
-) -> Result<BTreeMap<String, String>, String> {
+#[doc(hidden)]
+pub fn unsupported_assertion(suite: &str, id: &str) -> Result<BTreeMap<String, String>, String> {
     error(
         "ERR_M8_ADAPTER_UNSUPPORTED",
         format!("no real {suite} execution is registered for assertion {id}"),
     )
 }
 
-pub(crate) fn build_assertion_details(
+#[doc(hidden)]
+pub fn build_assertion_details(
     case: &Value,
     known: &BTreeMap<&'static str, String>,
     suite: &str,
@@ -1235,7 +1281,8 @@ pub(crate) fn build_assertion_details(
     Ok(details)
 }
 
-pub(crate) fn map_assertions(
+#[doc(hidden)]
+pub fn map_assertions(
     case: &Value,
     resolved: &BTreeMap<&'static str, String>,
     suite: &str,
@@ -1255,7 +1302,8 @@ pub(crate) fn map_assertions(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build_case_execution(
+#[doc(hidden)]
+pub fn build_case_execution(
     before_pg: &PostgresObservation,
     after_pg: &PostgresObservation,
     channels: &[ChannelObservation],
@@ -1305,7 +1353,8 @@ pub(crate) fn build_case_execution(
     }
 }
 
-pub(crate) fn build_execution(
+#[doc(hidden)]
+pub fn build_execution(
     case: &Value,
     obs: &LiveTopologyObservation,
     case_digest: &str,

@@ -1,0 +1,29 @@
+//! Consolidated unit tests for `pqvcs-server-proofs`.
+
+mod bootstrap_validator;
+mod bounded_proof_harness;
+mod change_proof;
+mod cold_trust;
+mod durable_acceptance;
+mod external_pin;
+mod genesis_container;
+mod hosted_witness;
+mod intake_fence;
+mod issuance_seal;
+mod m8_wire;
+mod manifest_subject_replay;
+mod marker_verifier;
+mod merkle_projection;
+mod native_role_paths;
+mod note_time;
+mod object_role_closure;
+mod offline_bundle;
+mod projected_carrier;
+mod proof_checkpoints;
+mod proof_composition;
+mod proof_preimage;
+mod proof_serving;
+mod publication_roles;
+mod strict_heads;
+mod suffix_preimages;
+mod witness_intake_reconciliation;

@@ -3,11 +3,17 @@
 use super::*;
 use crate::git::objects::GitTreeEntry;
 
-pub(super) struct CheckoutMove<'a> {
-    pub(super) old_commit: Option<&'a GitId>,
-    pub(super) new_commit: &'a GitId,
-    pub(super) old_working_tree: &'a ObjectId,
-    pub(super) fallback_tree: &'a ObjectId,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct CheckoutMove<'a> {
+    #[doc(hidden)]
+    pub old_commit: Option<&'a GitId>,
+    #[doc(hidden)]
+    pub new_commit: &'a GitId,
+    #[doc(hidden)]
+    pub old_working_tree: &'a ObjectId,
+    #[doc(hidden)]
+    pub fallback_tree: &'a ObjectId,
 }
 
 enum MoveOutcome {
@@ -93,7 +99,7 @@ impl MoveCheckout<'_> {
                 continue;
             }
             self.new_budget.check_depth(d)?;
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             record_checkout_move_git_tree_read();
             let new_entries =
                 self.tree_cache
@@ -103,7 +109,7 @@ impl MoveCheckout<'_> {
 
             let old_map: HashMap<Vec<u8>, (u64, GitId)> = if let Some(oid) = old_id {
                 self.old_budget.check_depth(d)?;
-                #[cfg(test)]
+                #[cfg(debug_assertions)]
                 record_checkout_move_git_tree_read();
                 match self.tree_cache.get_or_parse_optional(
                     self.reader,
@@ -177,7 +183,7 @@ impl MoveCheckout<'_> {
                 )?;
             }
             self.new_budget.check_depth(depth)?;
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             record_checkout_move_git_tree_read();
             let entries =
                 self.tree_cache
@@ -199,7 +205,7 @@ impl MoveCheckout<'_> {
             (Some(old_id), Some(new_id)) if old_id == new_id => new_entries.as_ref().map(Rc::clone),
             (Some(old_id), _) => {
                 self.old_budget.check_depth(depth)?;
-                #[cfg(test)]
+                #[cfg(debug_assertions)]
                 record_checkout_move_git_tree_read();
                 match self.tree_cache.get_or_parse_optional(
                     self.reader,
@@ -221,7 +227,7 @@ impl MoveCheckout<'_> {
         };
 
         let old_wc_entries = if let Some(ref wc_id) = old_wc {
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             record_checkout_move_ord_tree_load();
             let wc_tree: Tree = load(self.store, wc_id)?;
             self.wc_budget.enter(&wc_tree, &prefix)?;
@@ -659,7 +665,8 @@ impl MoveCheckout<'_> {
 /// their existing Ordinality `ObjectId` directly without reading Git or
 /// Ordinality child trees; only changed or newly added entries are converted.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn checkout_tree_for_move(
+#[doc(hidden)]
+pub fn checkout_tree_for_move(
     repo: &Repo,
     object_store: &dyn ObjectStore,
     git: &Git,
@@ -673,7 +680,7 @@ pub(super) fn checkout_tree_for_move(
     attrs_loader: &mut AttributesLoader,
     scratch: &mut AttributeScratch,
 ) -> Result<ObjectId, CliError> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     let _scope = CheckoutMoveScope::enter();
 
     let old_git_tree = match checkout.old_commit {

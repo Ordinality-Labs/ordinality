@@ -64,7 +64,8 @@ pub(super) fn set_logical_ref(logical: &mut GitState, name: &[u8], value: Option
 /// makes the Repository's own export look like the old `HEAD` commit, while
 /// resolving through the post-export ref loses the attached/detached
 /// distinction when both commits are the same.
-pub(super) fn logical_sync_state(
+#[doc(hidden)]
+pub fn logical_sync_state(
     source: Option<&GitState>,
     actual: &GitState,
     interference: &Interference,

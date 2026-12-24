@@ -17,7 +17,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(debug_assertions, not(target_os = "linux")))]
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -32,7 +32,8 @@ use crate::object::check_object;
 use crate::regular_file;
 
 // Store chunks are at most 16 MiB; metadata can describe much larger trees.
-pub(super) const MAX_OBJECT_LEN: u64 = 256 << 20;
+#[doc(hidden)]
+pub const MAX_OBJECT_LEN: u64 = 256 << 20;
 
 fn object_too_large() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB")
@@ -50,7 +51,8 @@ fn read_object(path: &Path) -> io::Result<Vec<u8>> {
     read_object_from(file, metadata.len())
 }
 
-fn read_object_from(mut reader: impl Read, hinted_len: u64) -> io::Result<Vec<u8>> {
+#[doc(hidden)]
+pub fn read_object_from(mut reader: impl Read, hinted_len: u64) -> io::Result<Vec<u8>> {
     check_object_len(hinted_len)?;
     let hinted_usize = usize::try_from(hinted_len).map_err(|_| {
         io::Error::new(
@@ -100,7 +102,8 @@ fn read_object_from(mut reader: impl Read, hinted_len: u64) -> io::Result<Vec<u8
 }
 
 /// Temporary file names start with this; object file names are pure hex, so they never collide.
-const TEMP_PREFIX: &str = ".tmp-";
+#[doc(hidden)]
+pub const TEMP_PREFIX: &str = ".tmp-";
 
 /// Distinguishes temporary files made by one process.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -169,8 +172,9 @@ impl FsStore {
         self.pack_cache.snapshot()
     }
 
-    #[cfg(test)]
-    fn pack_cache(&self) -> &PackCache {
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn pack_cache(&self) -> &PackCache {
         &self.pack_cache
     }
 
@@ -376,11 +380,12 @@ impl FsStore {
 ///
 /// Keeps open file descriptors well below common OS limits (such as `ulimit -n`
 /// of 256 or 1024) even when a batch writes tens of thousands of objects.
-#[cfg(any(test, not(target_os = "linux")))]
-const BATCH_CHUNK_SIZE: usize = 64;
+#[cfg(any(debug_assertions, not(target_os = "linux")))]
+#[doc(hidden)]
+pub const BATCH_CHUNK_SIZE: usize = 64;
 
 /// Maximum number of concurrent sync workers used on non-Linux platforms.
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(debug_assertions, not(target_os = "linux")))]
 const MAX_SYNC_WORKERS: usize = 8;
 
 /// Minimum number of staged objects on Linux before [`FsStoreBatch::finish`]
@@ -392,22 +397,32 @@ const MAX_SYNC_WORKERS: usize = 8;
 /// batches retain two-phase `syncfs(2)` throughput and hold zero open
 /// per-object file descriptors.
 #[cfg(target_os = "linux")]
-const LINUX_SYNCFS_THRESHOLD: usize = 4;
+#[doc(hidden)]
+pub const LINUX_SYNCFS_THRESHOLD: usize = 4;
 
 /// A staged temporary file waiting to be flushed and renamed into place.
-struct StagedWrite {
-    temp: PathBuf,
-    target: PathBuf,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct StagedWrite {
+    #[doc(hidden)]
+    pub temp: PathBuf,
+    #[doc(hidden)]
+    pub target: PathBuf,
     dir: PathBuf,
     #[cfg(target_os = "linux")]
-    file: Option<File>,
+    #[doc(hidden)]
+    pub file: Option<File>,
     #[cfg(not(target_os = "linux"))]
-    file: File,
+    #[doc(hidden)]
+    pub file: File,
 }
 
 #[derive(Default)]
-struct BatchState {
-    staged: Vec<StagedWrite>,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct BatchState {
+    #[doc(hidden)]
+    pub staged: Vec<StagedWrite>,
     staged_paths: HashMap<ObjectId, PathBuf>,
     known_dirs: HashSet<PathBuf>,
     touched_dirs: HashSet<PathBuf>,
@@ -439,7 +454,8 @@ struct BatchState {
 #[must_use = "call finish() to flush staged objects before the commit point"]
 pub struct FsStoreBatch<'a> {
     store: &'a FsStore,
-    state: Mutex<BatchState>,
+    #[doc(hidden)]
+    pub state: Mutex<BatchState>,
 }
 
 impl fmt::Debug for FsStoreBatch<'_> {
@@ -587,15 +603,17 @@ impl Drop for FsStoreBatch<'_> {
     }
 }
 
-#[cfg(test)]
-mod batch_get_hook {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod batch_get_hook {
     use std::cell::RefCell;
 
     thread_local! {
         static HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     }
 
-    pub(super) fn set(f: impl FnOnce() + 'static) {
+    #[doc(hidden)]
+    pub fn set(f: impl FnOnce() + 'static) {
         HOOK.with(|hook| *hook.borrow_mut() = Some(Box::new(f)));
     }
 
@@ -697,7 +715,7 @@ impl FsStoreBatch<'_> {
         staged_path: Option<&Path>,
     ) -> Result<Vec<u8>, KernelError> {
         if let Some(temp) = staged_path {
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             batch_get_hook::run();
             let bytes = match read_object(temp) {
                 Ok(bytes) => bytes,
@@ -820,13 +838,14 @@ fn cleanup_staged(staged: impl IntoIterator<Item = StagedWrite>) {
 
 #[cfg(target_os = "linux")]
 fn sync_staged_file(file: &File) -> io::Result<()> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     sync_data_hook::before_call()?;
     file.sync_data()
 }
 
-#[cfg(all(test, target_os = "linux"))]
-mod sync_data_hook {
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[doc(hidden)]
+pub mod sync_data_hook {
     use std::cell::RefCell;
     use std::io;
 
@@ -840,11 +859,13 @@ mod sync_data_hook {
         static STATE: RefCell<State> = RefCell::new(State::default());
     }
 
-    pub(super) fn reset() {
+    #[doc(hidden)]
+    pub fn reset() {
         STATE.with(|s| *s.borrow_mut() = State::default());
     }
 
-    pub(super) fn fail_on_call(call_index: usize) {
+    #[doc(hidden)]
+    pub fn fail_on_call(call_index: usize) {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             state.calls = 0;
@@ -852,7 +873,8 @@ mod sync_data_hook {
         });
     }
 
-    pub(super) fn take_count() -> usize {
+    #[doc(hidden)]
+    pub fn take_count() -> usize {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             let calls = state.calls;
@@ -862,7 +884,8 @@ mod sync_data_hook {
         })
     }
 
-    pub(super) fn before_call() -> io::Result<()> {
+    #[doc(hidden)]
+    pub fn before_call() -> io::Result<()> {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             let current = state.calls;
@@ -878,13 +901,14 @@ mod sync_data_hook {
 
 #[cfg(target_os = "linux")]
 fn syncfs_dir(dir: &File) -> io::Result<()> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     syncfs_hook::before_call()?;
     rustix::fs::syncfs(dir).map_err(io::Error::from)
 }
 
-#[cfg(all(test, target_os = "linux"))]
-mod syncfs_hook {
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[doc(hidden)]
+pub mod syncfs_hook {
     use std::cell::RefCell;
     use std::io;
 
@@ -898,11 +922,13 @@ mod syncfs_hook {
         static STATE: RefCell<State> = RefCell::new(State::default());
     }
 
-    pub(super) fn reset() {
+    #[doc(hidden)]
+    pub fn reset() {
         STATE.with(|s| *s.borrow_mut() = State::default());
     }
 
-    pub(super) fn fail_on_call(call_index: usize) {
+    #[doc(hidden)]
+    pub fn fail_on_call(call_index: usize) {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             state.calls = 0;
@@ -910,7 +936,8 @@ mod syncfs_hook {
         });
     }
 
-    pub(super) fn take_count() -> usize {
+    #[doc(hidden)]
+    pub fn take_count() -> usize {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             let calls = state.calls;
@@ -920,7 +947,8 @@ mod syncfs_hook {
         })
     }
 
-    pub(super) fn before_call() -> io::Result<()> {
+    #[doc(hidden)]
+    pub fn before_call() -> io::Result<()> {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             let current = state.calls;
@@ -937,7 +965,8 @@ mod syncfs_hook {
 /// Records every parent directory that will receive a new subdirectory entry
 /// when `dir` is created via [`fs::create_dir_all`], walking up to the first
 /// already-existing ancestor.
-fn record_missing_parents(dir: &Path, parents: &mut HashSet<PathBuf>) -> io::Result<()> {
+#[doc(hidden)]
+pub fn record_missing_parents(dir: &Path, parents: &mut HashSet<PathBuf>) -> io::Result<()> {
     let mut cur = dir;
     while let Some(parent) = cur.parent() {
         if parent.as_os_str().is_empty() {
@@ -952,8 +981,9 @@ fn record_missing_parents(dir: &Path, parents: &mut HashSet<PathBuf>) -> io::Res
     Ok(())
 }
 
-#[cfg(any(test, not(target_os = "linux")))]
-fn run_bounded_parallel<T: Sync>(
+#[cfg(any(debug_assertions, not(target_os = "linux")))]
+#[doc(hidden)]
+pub fn run_bounded_parallel<T: Sync>(
     items: &[T],
     f: impl Fn(&T) -> io::Result<()> + Sync,
 ) -> io::Result<()> {
@@ -1056,13 +1086,15 @@ fn sync_dirs(_dirs: &[PathBuf]) -> io::Result<()> {
 }
 
 /// Creates a new, uniquely named temporary file in `dir`.
-pub(super) fn create_temp(dir: &Path) -> io::Result<(PathBuf, File)> {
+#[doc(hidden)]
+pub fn create_temp(dir: &Path) -> io::Result<(PathBuf, File)> {
     create_temp_with(dir, |path| {
         OpenOptions::new().write(true).create_new(true).open(path)
     })
 }
 
-fn create_temp_with(
+#[doc(hidden)]
+pub fn create_temp_with(
     dir: &Path,
     open: impl Fn(&Path) -> io::Result<File>,
 ) -> io::Result<(PathBuf, File)> {
@@ -1097,11 +1129,13 @@ fn publish_immutable_object(temp: &Path, target: &Path) -> io::Result<()> {
     )
 }
 
-fn is_existing_regular_file(path: &Path) -> bool {
+#[doc(hidden)]
+pub fn is_existing_regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
-fn publish_immutable_object_with(
+#[doc(hidden)]
+pub fn publish_immutable_object_with(
     temp: &Path,
     target: &Path,
     rename_op: impl FnOnce(&Path, &Path) -> io::Result<()>,
@@ -1121,7 +1155,8 @@ fn publish_immutable_object_with(
 }
 
 /// Writes `bytes` to `target` through a fsynced temporary file and a rename.
-fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
+#[doc(hidden)]
+pub fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = target
         .parent()
         .ok_or_else(|| io::Error::other("object path has no parent directory"))?;
@@ -1141,7 +1176,8 @@ fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
 /// each directory it creates so the new entry survives a power cut. A
 /// directory another process created first is synced the same way, since its
 /// entry may not be durable yet.
-pub(super) fn create_dirs_durably(dir: &Path) -> io::Result<()> {
+#[doc(hidden)]
+pub fn create_dirs_durably(dir: &Path) -> io::Result<()> {
     let missing: Vec<&Path> = dir
         .ancestors()
         .take_while(|d| !d.as_os_str().is_empty() && !d.is_dir())
@@ -1166,8 +1202,9 @@ pub(super) fn create_dirs_durably(dir: &Path) -> io::Result<()> {
 
 /// Makes a new directory entry durable. Windows offers no portable way to
 /// fsync a directory, so there it does nothing.
-pub(super) fn sync_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(test)]
+#[doc(hidden)]
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(debug_assertions)]
     synced::record(dir);
     #[cfg(unix)]
     return File::open(dir)?.sync_all();
@@ -1179,8 +1216,9 @@ pub(super) fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Test hook: the directories this thread passed to [`sync_dir`].
-#[cfg(test)]
-mod synced {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod synced {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
 
@@ -1193,7 +1231,8 @@ mod synced {
     }
 
     /// Returns and clears the list.
-    pub(super) fn take() -> Vec<PathBuf> {
+    #[doc(hidden)]
+    pub fn take() -> Vec<PathBuf> {
         SYNCED.with(|s| std::mem::take(&mut *s.borrow_mut()))
     }
 }
@@ -1291,6 +1330,3 @@ impl ObjectStore for FsStore {
         try_map_parallel(ids, |id| self.get(id))
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -39,41 +39,46 @@ use pqvcs_cli_core::wc::tree::{validate_ord_tree_budget_cached, TreeBudget, Tree
 use pqvcs_cli_core::CliError;
 
 mod overlay_tree;
-mod probe;
-mod tree_budget;
-mod tree_cache;
+#[doc(hidden)]
+pub mod probe;
+#[doc(hidden)]
+pub mod tree_budget;
+#[doc(hidden)]
+pub mod tree_cache;
 
 pub use self::overlay_tree::{convert_git_tree, Converted};
-#[cfg(test)]
-use self::probe::{attribute_probe_tree, take_attribute_probe_tree_reads};
 use self::probe::{attribute_probe_tree_inner, probe_attributes, ProbeOutcome};
 pub(in crate::git) use self::probe::{probe_attributes_for_rescue, ProbeCache};
-#[cfg(test)]
-use tree_budget::take_tree_budget_reads;
 use tree_budget::{validate_git_tree_budget, TreeBudgetCache};
-#[cfg(test)]
-use tree_cache::take_parsed_git_tree_misses;
 pub(in crate::git) use tree_cache::ParsedGitTreeCache;
 
 const IMPORT_LIMIT: usize = 10_000;
-const IMPORT_LIMIT_ENV: &str = "ORD_TEST_IMPORT_LIMIT";
+#[doc(hidden)]
+pub const IMPORT_LIMIT_ENV: &str = "ORD_TEST_IMPORT_LIMIT";
 
 fn print_warning(message: &str) {
     eprintln!("ord: warning: {message}");
 }
 
-mod fast_files;
+#[doc(hidden)]
+pub mod fast_files;
 use fast_files::{fast_files_state_with_mapping, same_git_dir, FastFilesRead};
 
-fn load<T: Canonical>(object_store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
+#[doc(hidden)]
+pub fn load<T: Canonical>(object_store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&object_store.get(id)?).map_err(KernelError::from)?)
 }
 
-fn store<T: Canonical>(object_store: &dyn ObjectStore, object: &T) -> Result<ObjectId, CliError> {
+#[doc(hidden)]
+pub fn store<T: Canonical>(
+    object_store: &dyn ObjectStore,
+    object: &T,
+) -> Result<ObjectId, CliError> {
     Ok(object_store.put(&object.encode()?)?)
 }
 
-fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError> {
+#[doc(hidden)]
+pub fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError> {
     let mut e = Encoder::new(DomainTag::BLOB);
     e.bytes(data);
     Ok(store.put(&e.finish()?)?)
@@ -205,7 +210,7 @@ fn available_commit_root_tree(
     let tree = parse_commit_body(commit.format(), &body)
         .map_err(KernelError::from)?
         .tree;
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     record_checkout_move_git_tree_read();
     match tree_cache.get_or_parse_optional(reader, commit.format(), &tree)? {
         Some(_) => Ok(Some(tree)),
@@ -216,7 +221,11 @@ fn available_commit_root_tree(
 /// The tree of a commit only when the commit and every tree below it are
 /// still present. Missing objects return `None`; malformed objects and type
 /// mismatches remain import errors.
-fn available_commit_tree(reader: &mut CatFile, commit: &GitId) -> Result<Option<GitId>, CliError> {
+#[doc(hidden)]
+pub fn available_commit_tree(
+    reader: &mut CatFile,
+    commit: &GitId,
+) -> Result<Option<GitId>, CliError> {
     fn trees_present(
         reader: &mut CatFile,
         format: ObjectFormat,
@@ -341,10 +350,11 @@ fn reachable_from_sync(
     Ok(reachable)
 }
 
-mod walk;
+#[doc(hidden)]
+pub mod walk;
 use walk::{foreign_warning, object, walk_commits};
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 std::thread_local! {
     static IN_CHECKOUT_MOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CHECKOUT_MOVE_GIT_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -352,7 +362,7 @@ std::thread_local! {
     static FLATTEN_TREE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_checkout_move_git_tree_read_if_active() {
     IN_CHECKOUT_MOVE.with(|active| {
         if active.get() {
@@ -361,40 +371,43 @@ fn record_checkout_move_git_tree_read_if_active() {
     });
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_checkout_move_git_tree_read() {
     CHECKOUT_MOVE_GIT_TREE_READS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-fn take_checkout_move_git_tree_reads() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_checkout_move_git_tree_reads() -> usize {
     CHECKOUT_MOVE_GIT_TREE_READS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_checkout_move_ord_tree_load() {
     CHECKOUT_MOVE_ORD_TREE_LOADS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-fn take_checkout_move_ord_tree_loads() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_checkout_move_ord_tree_loads() -> usize {
     CHECKOUT_MOVE_ORD_TREE_LOADS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn record_flatten_tree_call() {
     FLATTEN_TREE_CALLS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[cfg(test)]
-fn take_flatten_tree_calls() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_flatten_tree_calls() -> usize {
     FLATTEN_TREE_CALLS.with(|count| count.replace(0))
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 struct CheckoutMoveScope(bool);
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 impl CheckoutMoveScope {
     fn enter() -> Self {
         let prev = IN_CHECKOUT_MOVE.with(|active| active.replace(true));
@@ -402,7 +415,7 @@ impl CheckoutMoveScope {
     }
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 impl Drop for CheckoutMoveScope {
     fn drop(&mut self) {
         IN_CHECKOUT_MOVE.with(|active| active.set(self.0));
@@ -504,10 +517,12 @@ fn convert_git_leaf(
         _ => Err(CliError::GitData("unsupported mode in Git tree")),
     }
 }
-enum AttrReuse<'a> {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub enum AttrReuse<'a> {
     /// Keep Git checkout semantics: reuse any entry whose raw Git `(mode, id)`
     /// matches the previous tree, regardless of attribute changes.
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     Ignore,
     /// Gate directory and file reuse on attribute equivalence and absence of
     /// delegated conversion rules.
@@ -516,21 +531,36 @@ enum AttrReuse<'a> {
         changed_dirs: &'a HashSet<Vec<u8>>,
     },
 }
-struct Conversion<'a> {
-    repo: &'a Repo,
-    store: &'a dyn ObjectStore,
-    git: &'a Git,
-    cfg: &'a GitConfig,
-    attrs: &'a Attributes,
-    attr_reuse: AttrReuse<'a>,
-    reader: &'a mut CatFile,
-    budget_cache: &'a mut TreeBudgetCache,
-    tree_cache: &'a mut ParsedGitTreeCache,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct Conversion<'a> {
+    #[doc(hidden)]
+    pub repo: &'a Repo,
+    #[doc(hidden)]
+    pub store: &'a dyn ObjectStore,
+    #[doc(hidden)]
+    pub git: &'a Git,
+    #[doc(hidden)]
+    pub cfg: &'a GitConfig,
+    #[doc(hidden)]
+    pub attrs: &'a Attributes,
+    #[doc(hidden)]
+    pub attr_reuse: AttrReuse<'a>,
+    #[doc(hidden)]
+    pub reader: &'a mut CatFile,
+    #[doc(hidden)]
+    pub budget_cache: &'a mut TreeBudgetCache,
+    #[doc(hidden)]
+    pub tree_cache: &'a mut ParsedGitTreeCache,
     /// The first parent's foreign entries, carried into reused directories.
-    inherited: &'a [ForeignEntry],
-    scratch: &'a mut AttributeScratch,
-    foreign: Vec<ForeignEntry>,
-    warnings: Vec<String>,
+    #[doc(hidden)]
+    pub inherited: &'a [ForeignEntry],
+    #[doc(hidden)]
+    pub scratch: &'a mut AttributeScratch,
+    #[doc(hidden)]
+    pub foreign: Vec<ForeignEntry>,
+    #[doc(hidden)]
+    pub warnings: Vec<String>,
 }
 
 impl Conversion<'_> {
@@ -631,7 +661,8 @@ impl Conversion<'_> {
         })
     }
 
-    fn directory(
+    #[doc(hidden)]
+    pub fn directory(
         &mut self,
         tree_id: &GitId,
         prefix: &[u8],
@@ -655,7 +686,7 @@ impl Conversion<'_> {
             prefix.split(|&b| b == b'/').count()
         };
         let root_attr_changed = match self.attr_reuse {
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             AttrReuse::Ignore => false,
             AttrReuse::Check { changed_dirs, .. } => changed_dirs.contains(prefix),
         };
@@ -691,7 +722,7 @@ impl Conversion<'_> {
                     {
                         if let Some(parent_sor_entry) = parent_sor_entry {
                             let can_reuse = match self.attr_reuse {
-                                #[cfg(test)]
+                                #[cfg(debug_assertions)]
                                 AttrReuse::Ignore => true,
                                 AttrReuse::Check { parent_attrs, .. } => {
                                     if entry.mode == 0o040000 {
@@ -734,7 +765,7 @@ impl Conversion<'_> {
                             .filter(|entry| entry.kind == EntryKind::Directory)
                             .map(|entry| entry.target.clone());
                         let child_attr_changed = match self.attr_reuse {
-                            #[cfg(test)]
+                            #[cfg(debug_assertions)]
                             AttrReuse::Ignore => false,
                             AttrReuse::Check { changed_dirs, .. } => {
                                 frame.ancestor_attr_changed || changed_dirs.contains(&path)
@@ -813,17 +844,22 @@ struct ConvertFrame {
 }
 
 #[derive(Default)]
-struct GitTreeShape {
-    leaves: BTreeMap<Vec<u8>, (u64, GitId)>,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct GitTreeShape {
+    #[doc(hidden)]
+    pub leaves: BTreeMap<Vec<u8>, (u64, GitId)>,
     /// Directories whose representable Git entries are all foreign or absent.
     /// Conversion still puts such a directory in the ord Tree, so the checkout
     /// overlay has to carry it even though no leaf path names it.
     #[cfg_attr(not(test), allow(dead_code))]
-    empty_dirs: BTreeSet<Vec<u8>>,
+    #[doc(hidden)]
+    pub empty_dirs: BTreeSet<Vec<u8>>,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn flatten_git_tree(
+#[doc(hidden)]
+pub fn flatten_git_tree(
     reader: &mut CatFile,
     format: ObjectFormat,
     tree: &GitId,
@@ -892,13 +928,15 @@ fn flatten_git_tree(
     Ok(())
 }
 
-mod move_checkout;
+#[doc(hidden)]
+pub mod move_checkout;
 
 mod checkout;
 use checkout::checkout_tree_for_unborn;
 use move_checkout::{checkout_tree_for_move, CheckoutMove};
 
-mod import_tree;
+#[doc(hidden)]
+pub mod import_tree;
 use import_tree::*;
 
 fn latest_revisions(
@@ -962,7 +1000,8 @@ fn revision_for_git(
 /// Whether `target` is `start` itself or one of its first-class Revision
 /// ancestors. Predecessor links are snapshot history inside one Change, not
 /// commit ancestry, so they are not followed here.
-fn revision_reaches(
+#[doc(hidden)]
+pub fn revision_reaches(
     object_store: &dyn ObjectStore,
     start: &ObjectId,
     target: &ObjectId,
@@ -1174,7 +1213,8 @@ fn is_special_path_state(state: &PathState) -> bool {
     )
 }
 
-fn filter_wc_state(
+#[doc(hidden)]
+pub fn filter_wc_state(
     repo: &Repo,
     object_store: &dyn ObjectStore,
     tree: &ObjectId,
@@ -1226,16 +1266,23 @@ impl ImportSummary {
     }
 }
 
-struct Prepared {
-    view: View,
-    commits: Vec<ObjectId>,
-    revisions: Vec<ObjectId>,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct Prepared {
+    #[doc(hidden)]
+    pub view: View,
+    #[doc(hidden)]
+    pub commits: Vec<ObjectId>,
+    #[doc(hidden)]
+    pub revisions: Vec<ObjectId>,
     parked: Vec<Parked>,
-    wc_state: Option<WcState>,
+    #[doc(hidden)]
+    pub wc_state: Option<WcState>,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn prepare_import(
+#[doc(hidden)]
+pub fn prepare_import(
     repo: &Repo,
     object_store: &dyn ObjectStore,
     idx: &OpIndex,
@@ -1939,6 +1986,3 @@ pub(crate) fn import_transient(
 ) -> Result<Option<(GitState, ImportSummary)>, CliError> {
     import_impl(repo, idx, signer, baseline, publish, None)
 }
-
-#[cfg(test)]
-mod tests;

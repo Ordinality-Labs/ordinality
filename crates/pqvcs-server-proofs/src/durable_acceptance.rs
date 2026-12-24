@@ -250,7 +250,8 @@ struct PreparedAcceptance<'a> {
     staged_path: StoragePath,
 }
 
-fn sha384(bytes: &[u8]) -> [u8; 48] {
+#[doc(hidden)]
+pub fn sha384(bytes: &[u8]) -> [u8; 48] {
     let digest = digest::digest(&digest::SHA384, bytes);
     let mut out = [0u8; 48];
     out.copy_from_slice(digest.as_ref());
@@ -309,7 +310,8 @@ fn indeterminate(stage: &'static str, failure: StorageFailure) -> DurableAccepta
     DurableAcceptanceError::Indeterminate { stage, failure }
 }
 
-fn encode_acceptance_record(
+#[doc(hidden)]
+pub fn encode_acceptance_record(
     writer: &[u8],
     operation_position: u64,
     operation_bytes: &[u8],
@@ -327,14 +329,18 @@ fn encode_acceptance_record(
     Ok(out)
 }
 
-struct DecodedAcceptance {
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct DecodedAcceptance {
     writer: Vec<u8>,
     operation_position: u64,
-    operation_bytes: Vec<u8>,
+    #[doc(hidden)]
+    pub operation_bytes: Vec<u8>,
     object_ids: Vec<Vec<u8>>,
 }
 
-fn decode_acceptance_record(bytes: &[u8]) -> Result<DecodedAcceptance, RecordError> {
+#[doc(hidden)]
+pub fn decode_acceptance_record(bytes: &[u8]) -> Result<DecodedAcceptance, RecordError> {
     if bytes.len() > MAX_DURABLE_ACCEPTANCE_BYTES {
         return Err(RecordError::new(RecordErrorKind::Malformed, 0));
     }
@@ -945,6 +951,3 @@ pub fn capture_durable_acceptance<S: StorageFs + ?Sized>(
         published_reread,
     ))
 }
-
-#[cfg(test)]
-mod tests;

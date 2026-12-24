@@ -4,7 +4,8 @@ use super::*;
 /// from their stored `GitCommitRecord`s and Sor `Change`s, verifying each
 /// rebuilt tree and commit ID against the record. Returns warnings for any
 /// commit that could not be rebuilt because an external dependency is missing.
-pub(crate) fn rehydrate_commits(
+#[doc(hidden)]
+pub fn rehydrate_commits(
     repo: &Repo,
     git: &Git,
     cfg: &GitConfig,

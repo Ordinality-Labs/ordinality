@@ -99,7 +99,8 @@ impl ArtifactDigest {
     }
 
     /// Writes the hash name (bytes), then the raw digest (bytes).
-    fn encode_into(&self, e: &mut Encoder) {
+    #[doc(hidden)]
+    pub fn encode_into(&self, e: &mut Encoder) {
         e.bytes(self.alg.name().as_bytes());
         e.bytes(&self.digest);
     }
@@ -204,7 +205,8 @@ impl Claims {
 }
 
 /// Field names for decode errors, in encoding order.
-const CLAIM_FIELDS: [&str; 5] = [
+#[doc(hidden)]
+pub const CLAIM_FIELDS: [&str; 5] = [
     "artifact name",
     "source repository",
     "source revision",
@@ -466,9 +468,12 @@ impl ArtifactVerifyScratch {
 }
 
 #[derive(Debug)]
-struct CachedVerifyKey {
-    public_key: PublicKey,
-    parsed: Arc<ParsedVerifyKey>,
+#[doc(hidden)]
+pub struct CachedVerifyKey {
+    #[doc(hidden)]
+    pub public_key: PublicKey,
+    #[doc(hidden)]
+    pub parsed: Arc<ParsedVerifyKey>,
 }
 
 /// Reusable, thread-safe (`Send + Sync`) artifact verifier that caches parsed
@@ -479,7 +484,8 @@ struct CachedVerifyKey {
 /// and `EVP_MD_CTX` allocation during multi-file verification.
 #[derive(Debug, Default)]
 pub struct ArtifactVerifier {
-    keys: RwLock<HashMap<KeyId, CachedVerifyKey>>,
+    #[doc(hidden)]
+    pub keys: RwLock<HashMap<KeyId, CachedVerifyKey>>,
 }
 
 impl ArtifactVerifier {
@@ -758,6 +764,3 @@ fn verify_artifact_core(
         claims: record.claims,
     })
 }
-
-#[cfg(test)]
-mod backend_tests;

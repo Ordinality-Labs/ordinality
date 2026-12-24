@@ -619,7 +619,8 @@ fn publication_node_hash(
     sha256_concat(&[&[1u8], left, right])
 }
 
-fn verify_inclusion_math(
+#[doc(hidden)]
+pub fn verify_inclusion_math(
     leaf: [u8; PUBLICATION_DIGEST_BYTES],
     index: u64,
     size: u64,
@@ -1369,6 +1370,3 @@ pub fn verify_publication_roles(
         log_states,
     })
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

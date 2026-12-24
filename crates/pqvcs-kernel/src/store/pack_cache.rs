@@ -5,7 +5,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-#[cfg(test)]
+#[cfg(debug_assertions)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -130,16 +130,17 @@ impl Default for PackCacheState {
 }
 
 /// Thread-safe in-process cache of verified pack indexes and bounded open `.pack` handles.
-pub(super) struct PackCache {
+#[doc(hidden)]
+pub struct PackCache {
     packs_dir: PathBuf,
     generation: AtomicU64,
     use_clock: AtomicU64,
     max_open_handles: usize,
     refresh_lock: Mutex<()>,
     state: RwLock<PackCacheState>,
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     index_loads: AtomicUsize,
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     pack_opens: AtomicUsize,
 }
 
@@ -157,11 +158,13 @@ impl fmt::Debug for PackCache {
 }
 
 impl PackCache {
-    pub(super) fn new(packs_dir: PathBuf) -> Self {
+    #[doc(hidden)]
+    pub fn new(packs_dir: PathBuf) -> Self {
         Self::with_max_open_handles(packs_dir, DEFAULT_MAX_OPEN_HANDLES)
     }
 
-    pub(super) fn with_max_open_handles(packs_dir: PathBuf, max_open_handles: usize) -> Self {
+    #[doc(hidden)]
+    pub fn with_max_open_handles(packs_dir: PathBuf, max_open_handles: usize) -> Self {
         Self {
             packs_dir,
             generation: AtomicU64::new(0),
@@ -169,9 +172,9 @@ impl PackCache {
             max_open_handles,
             refresh_lock: Mutex::new(()),
             state: RwLock::new(PackCacheState::default()),
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             index_loads: AtomicUsize::new(0),
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             pack_opens: AtomicUsize::new(0),
         }
     }
@@ -183,7 +186,8 @@ impl PackCache {
 
     /// Returns an immutable snapshot of all verified pack indexes currently
     /// published under `packs_dir`, refreshing incrementally if needed.
-    pub(super) fn snapshot(&self) -> Result<PackIndexSnapshot, KernelError> {
+    #[doc(hidden)]
+    pub fn snapshot(&self) -> Result<PackIndexSnapshot, KernelError> {
         let Some(current_stamp) = read_metadata_stamp(&self.packs_dir)? else {
             self.clear_if_nonempty();
             return Ok(PackIndexSnapshot::empty());
@@ -211,12 +215,14 @@ impl PackCache {
     }
 
     /// Returns whether `id` exists in any published packfile.
-    pub(super) fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+    #[doc(hidden)]
+    pub fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
         Ok(self.lookup_hit(id, false)?.is_some())
     }
 
     /// Reads and verifies `id` from the cached packfiles, or returns `Ok(None)` if absent.
-    pub(super) fn get(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, KernelError> {
+    #[doc(hidden)]
+    pub fn get(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, KernelError> {
         let Some((pack_path, hit)) = self.lookup_hit(id, true)? else {
             return Ok(None);
         };
@@ -225,18 +231,21 @@ impl PackCache {
         Ok(Some(bytes))
     }
 
-    #[cfg(test)]
-    pub(super) fn index_load_count(&self) -> usize {
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn index_load_count(&self) -> usize {
         self.index_loads.load(Ordering::Relaxed)
     }
 
-    #[cfg(test)]
-    pub(super) fn pack_open_count(&self) -> usize {
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn pack_open_count(&self) -> usize {
         self.pack_opens.load(Ordering::Relaxed)
     }
 
-    #[cfg(test)]
-    pub(super) fn open_handle_count(&self) -> usize {
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn open_handle_count(&self) -> usize {
         self.state
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -373,7 +382,7 @@ impl PackCache {
                 continue;
             }
             let loaded = pack::load_index(path)?;
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             self.index_loads.fetch_add(1, Ordering::Relaxed);
             if existing_stamps.contains_key(path) {
                 replaced_paths.insert(path.clone());
@@ -444,7 +453,7 @@ impl PackCache {
 
         // Open and verify the `.pack` header outside the cache write lock.
         let opened = Arc::new(pack::open_verified_pack(pack_path, id)?);
-        #[cfg(test)]
+        #[cfg(debug_assertions)]
         self.pack_opens.fetch_add(1, Ordering::Relaxed);
 
         if self.max_open_handles == 0 {
@@ -480,252 +489,5 @@ impl PackCache {
             },
         );
         Ok(opened)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::encoding::Canonical;
-    use crate::hash::HashAlgorithm;
-    use crate::object::Blob;
-    use crate::store::test_dir::TestDir;
-
-    fn make_blob(content: &[u8]) -> (ObjectId, Vec<u8>) {
-        let encoded = Blob {
-            content: content.to_vec(),
-        }
-        .encode()
-        .unwrap();
-        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &encoded);
-        (id, encoded)
-    }
-
-    #[test]
-    fn repeated_lookups_verify_index_and_open_pack_once() {
-        let dir = TestDir::new("pack-cache-reuse");
-        let packs = dir.path().join("packs");
-        let objects: Vec<(ObjectId, Vec<u8>)> = (0..16)
-            .map(|i| make_blob(format!("cached-object-{i}-payload").as_bytes()))
-            .collect();
-        pack::write_pack(&packs, HashAlgorithm::Sha384, objects.clone()).unwrap();
-
-        let cache = PackCache::new(packs);
-        for (id, expected) in &objects {
-            assert!(cache.contains(id).unwrap());
-            assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
-        }
-        // Repeat a second pass to confirm hits reuse cached index and handle.
-        for (id, expected) in &objects {
-            assert!(cache.contains(id).unwrap());
-            assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
-        }
-
-        assert_eq!(cache.index_load_count(), 1);
-        assert_eq!(cache.pack_open_count(), 1);
-        assert_eq!(cache.open_handle_count(), 1);
-    }
-
-    #[test]
-    fn incremental_refresh_discovers_external_pack_without_reloading_existing() {
-        let dir = TestDir::new("pack-cache-incremental");
-        let packs = dir.path().join("packs");
-        let (id1, b1) = make_blob(b"first-pack-blob");
-        let (id2, b2) = make_blob(b"second-pack-blob");
-
-        pack::write_pack(
-            &packs,
-            HashAlgorithm::Sha384,
-            vec![(id1.clone(), b1.clone())],
-        )
-        .unwrap();
-        let cache = PackCache::new(packs.clone());
-        assert_eq!(cache.get(&id1).unwrap(), Some(b1.clone()));
-        assert_eq!(cache.index_load_count(), 1);
-        assert_eq!(cache.pack_open_count(), 1);
-
-        // External writer publishes a second pack without calling notify_pack_published.
-        pack::write_pack(
-            &packs,
-            HashAlgorithm::Sha384,
-            vec![(id2.clone(), b2.clone())],
-        )
-        .unwrap();
-
-        assert!(cache.contains(&id2).unwrap());
-        assert_eq!(cache.get(&id2).unwrap(), Some(b2));
-        assert_eq!(cache.get(&id1).unwrap(), Some(b1));
-        // Only the new index was loaded; the first index was reused.
-        assert_eq!(cache.index_load_count(), 2);
-        assert_eq!(cache.pack_open_count(), 2);
-    }
-
-    #[test]
-    fn bounded_handle_cache_evicts_lru_handles() {
-        let dir = TestDir::new("pack-cache-evict");
-        let packs = dir.path().join("packs");
-
-        let mut items = Vec::new();
-        for i in 0..4 {
-            let (id, bytes) = make_blob(format!("pack-{i}-object").as_bytes());
-            pack::write_pack(
-                &packs,
-                HashAlgorithm::Sha384,
-                vec![(id.clone(), bytes.clone())],
-            )
-            .unwrap();
-            items.push((id, bytes));
-        }
-
-        let cache = PackCache::with_max_open_handles(packs, 2);
-        for (id, expected) in &items {
-            assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
-            assert!(cache.open_handle_count() <= 2);
-        }
-        assert_eq!(cache.open_handle_count(), 2);
-        assert_eq!(cache.index_load_count(), 4);
-        assert_eq!(cache.pack_open_count(), 4);
-
-        // Reading the two most recently used packs hits the handle cache without reopening.
-        assert_eq!(cache.get(&items[3].0).unwrap(), Some(items[3].1.clone()));
-        assert_eq!(cache.get(&items[2].0).unwrap(), Some(items[2].1.clone()));
-        assert_eq!(cache.pack_open_count(), 4);
-
-        // Reading an evicted pack reopens it while keeping open handles bounded at 2.
-        assert_eq!(cache.get(&items[0].0).unwrap(), Some(items[0].1.clone()));
-        assert_eq!(cache.open_handle_count(), 2);
-        assert_eq!(cache.pack_open_count(), 5);
-    }
-
-    #[test]
-    fn corrupt_index_is_not_cached_and_returns_invalid_data() {
-        let dir = TestDir::new("pack-cache-corrupt-idx");
-        let packs = dir.path().join("packs");
-        let (id, bytes) = make_blob(b"corrupt-idx-blob");
-        let summary =
-            pack::write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), bytes)]).unwrap();
-
-        let mut idx = fs::read(&summary.idx_path).unwrap();
-        idx[17] ^= 0x01;
-        fs::write(&summary.idx_path, &idx).unwrap();
-
-        let cache = PackCache::new(packs);
-        for _ in 0..2 {
-            assert!(matches!(
-                cache.get(&id),
-                Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
-            ));
-            assert!(matches!(
-                cache.contains(&id),
-                Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
-            ));
-        }
-        assert_eq!(cache.index_load_count(), 0);
-    }
-
-    #[test]
-    fn corrupt_pack_returns_integrity_error() {
-        let dir = TestDir::new("pack-cache-corrupt-pack");
-        let packs = dir.path().join("packs");
-        let (id, bytes) = make_blob(&b"corrupt-pack-payload ".repeat(64));
-        let summary =
-            pack::write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), bytes)]).unwrap();
-
-        let mut data = fs::read(&summary.pack_path).unwrap();
-        let mid = data.len() / 2;
-        data[mid] ^= 0xFF;
-        fs::write(&summary.pack_path, &data).unwrap();
-
-        let cache = PackCache::new(packs);
-        assert!(matches!(
-            cache.get(&id),
-            Err(KernelError::Integrity(ref got)) if *got == id
-        ));
-    }
-
-    #[test]
-    fn concurrent_reads_share_cached_index_and_pack_handle() {
-        let dir = TestDir::new("pack-cache-concurrent");
-        let packs = dir.path().join("packs");
-        let objects: Vec<(ObjectId, Vec<u8>)> = (0..32)
-            .map(|i| make_blob(format!("concurrent-blob-{i}-{}", "x".repeat(256)).as_bytes()))
-            .collect();
-        pack::write_pack(&packs, HashAlgorithm::Sha384, objects.clone()).unwrap();
-
-        let cache = Arc::new(PackCache::new(packs));
-        std::thread::scope(|scope| {
-            for _ in 0..8 {
-                let cache = Arc::clone(&cache);
-                let objects = &objects;
-                scope.spawn(move || {
-                    for (id, expected) in objects {
-                        assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
-                    }
-                });
-            }
-        });
-        assert_eq!(cache.index_load_count(), 1);
-        assert_eq!(cache.open_handle_count(), 1);
-    }
-
-    #[test]
-    fn snapshot_reuses_cached_indexes_for_hits_and_misses() {
-        let dir = TestDir::new("pack-cache-snapshot");
-        let packs = dir.path().join("packs");
-        let cache = PackCache::new(packs.clone());
-
-        // Missing packs directory returns an empty snapshot without loading anything.
-        let empty = cache.snapshot().unwrap();
-        let (id1, b1) = make_blob(b"snapshot-object-1");
-        let (missing_id, _) = make_blob(b"snapshot-missing");
-        assert!(!empty.contains(&id1).unwrap());
-        assert_eq!(cache.index_load_count(), 0);
-
-        pack::write_pack(&packs, HashAlgorithm::Sha384, vec![(id1.clone(), b1)]).unwrap();
-        let snap1 = cache.snapshot().unwrap();
-        assert!(snap1.contains(&id1).unwrap());
-        assert!(!snap1.contains(&missing_id).unwrap());
-        assert_eq!(cache.index_load_count(), 1);
-
-        // Second snapshot reuses the cached index without reloading from disk.
-        let snap2 = cache.snapshot().unwrap();
-        assert!(snap2.contains(&id1).unwrap());
-        assert!(!snap2.contains(&missing_id).unwrap());
-        assert_eq!(cache.index_load_count(), 1);
-    }
-
-    #[test]
-    fn in_place_corrupt_cached_index_returns_invalid_data() {
-        let dir = TestDir::new("pack-cache-inplace-corrupt");
-        let packs = dir.path().join("packs");
-        let (id, bytes) = make_blob(b"in-place-corrupt-blob");
-        let summary =
-            pack::write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), bytes)]).unwrap();
-
-        let cache = PackCache::new(packs);
-        assert!(cache.contains(&id).unwrap());
-        assert_eq!(cache.index_load_count(), 1);
-
-        // Corrupt the already-cached .idx file in place (changing its length so
-        // per-file metadata changes even on coarse mtime filesystems, without
-        // modifying the parent directory's entry list or mtime).
-        let mut idx = fs::read(&summary.idx_path).unwrap();
-        idx.push(0xAA);
-        fs::write(&summary.idx_path, &idx).unwrap();
-
-        for _ in 0..2 {
-            assert!(matches!(
-                cache.contains(&id),
-                Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
-            ));
-            assert!(matches!(
-                cache.get(&id),
-                Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
-            ));
-            assert!(matches!(
-                cache.snapshot(),
-                Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
-            ));
-        }
     }
 }

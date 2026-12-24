@@ -124,9 +124,6 @@ impl fmt::Display for RootActivationError {
 }
 impl std::error::Error for RootActivationError {}
 
-#[cfg(test)]
-mod tests;
-
 fn approvals_meet_threshold(event: &AuthorityEvent, evidence: &RootActivationEvidence<'_>) -> bool {
     if evidence.threshold == 0 {
         return false;

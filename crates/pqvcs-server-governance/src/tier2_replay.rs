@@ -285,7 +285,8 @@ pub struct ReplayError {
 }
 
 impl ReplayError {
-    fn new(kind: ReplayErrorKind, position: ReplayPosition) -> Self {
+    #[doc(hidden)]
+    pub fn new(kind: ReplayErrorKind, position: ReplayPosition) -> Self {
         Self {
             kind,
             position,
@@ -1033,6 +1034,3 @@ where
         applied_resolutions,
     })
 }
-
-#[cfg(test)]
-mod tests;

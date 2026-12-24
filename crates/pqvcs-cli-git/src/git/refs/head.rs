@@ -37,7 +37,8 @@ pub(super) fn rev_parse_head_commit(
     }
 }
 
-pub(super) fn read_head_fallback(
+#[doc(hidden)]
+pub fn read_head_fallback(
     git_dir: &Path,
     cfg: &GitConfig,
     git: &Git,

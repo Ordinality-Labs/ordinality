@@ -110,7 +110,8 @@ pub struct ReviewCarryRelation {
 }
 
 impl ReviewCarryRelation {
-    pub(crate) fn from_replay(
+    #[doc(hidden)]
+    pub fn from_replay(
         source_candidate: TypedId,
         target_candidate: TypedId,
         policy_scope: PolicyScope,
@@ -799,6 +800,3 @@ impl ReviewAdmission {
             .map(|record| &record.witness.decision_id)
     }
 }
-
-#[cfg(test)]
-mod tests;

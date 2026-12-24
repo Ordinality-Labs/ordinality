@@ -717,6 +717,3 @@ pub fn verify_delegation(
     }
     Ok(record)
 }
-
-#[cfg(test)]
-mod backend_tests;

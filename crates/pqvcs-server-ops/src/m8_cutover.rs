@@ -62,7 +62,8 @@ pub const MAX_ROLLOUT_INVENTORY_INSTANCES: usize = 1024;
 
 const CHECKPOINT_EVIDENCE_MAX_BYTES: usize = MAX_TRANSITION_EVIDENCE_BYTES;
 
-fn sha384(bytes: &[u8]) -> [u8; 48] {
+#[doc(hidden)]
+pub fn sha384(bytes: &[u8]) -> [u8; 48] {
     let digest = digest::digest(&digest::SHA384, bytes);
     let mut out = [0u8; 48];
     out.copy_from_slice(digest.as_ref());
@@ -79,7 +80,8 @@ fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-fn nonzero48(bytes: &[u8; 48]) -> bool {
+#[doc(hidden)]
+pub fn nonzero48(bytes: &[u8; 48]) -> bool {
     bytes.iter().any(|byte| *byte != 0)
 }
 
@@ -1774,7 +1776,8 @@ pub struct CutoverDurableState {
     writer_floor: u64,
     phase: CutoverPhase,
     plan: Option<CutoverPlan>,
-    activation: Option<ActivationRecord>,
+    #[doc(hidden)]
+    pub activation: Option<ActivationRecord>,
     last_abort: Option<AbortRecord>,
     finalized_reviews: BTreeSet<[u8; 48]>,
 }
@@ -2329,6 +2332,3 @@ pub fn evaluate_restore(
     }
     RestoreDisposition::ForwardRecovered(Box::new(authoritative.clone()))
 }
-
-#[cfg(test)]
-mod tests;

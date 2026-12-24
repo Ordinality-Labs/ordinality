@@ -326,8 +326,8 @@ impl RecoveryAuthorization {
             && self.bound_prestate == *prestate
     }
 
-    #[cfg(test)]
-    pub(crate) fn test_replay_witness(
+    #[doc(hidden)]
+    pub fn test_replay_witness(
         subject: &[u8],
         owner: [u8; 16],
         scope: RecoveryScope,
@@ -530,7 +530,8 @@ impl fmt::Display for RecoveryAuthorizationError {
 
 impl std::error::Error for RecoveryAuthorizationError {}
 
-type RecoveryResult<T> = Result<T, RecoveryAuthorizationError>;
+#[doc(hidden)]
+pub type RecoveryResult<T> = Result<T, RecoveryAuthorizationError>;
 type AdminRoster = BTreeMap<[u8; 16], (Vec<u8>, [u8; 48])>;
 type PopKeys = (Option<[u8; 48]>, Option<[u8; 48]>);
 
@@ -538,7 +539,8 @@ fn error<T>(kind: RecoveryAuthorizationErrorKind, position: usize) -> RecoveryRe
     Err(RecoveryAuthorizationError::new(kind, position))
 }
 
-fn typed_parts(typed_pk: &[u8], position: usize) -> RecoveryResult<(&[u8], &[u8])> {
+#[doc(hidden)]
+pub fn typed_parts(typed_pk: &[u8], position: usize) -> RecoveryResult<(&[u8], &[u8])> {
     let malformed = |_| {
         RecoveryAuthorizationError::new(RecoveryAuthorizationErrorKind::MalformedTypedKey, position)
     };
@@ -997,6 +999,3 @@ pub fn authorize_recovery<K: KeyIdDerivation + ?Sized>(
         },
     })
 }
-
-#[cfg(test)]
-mod tests;

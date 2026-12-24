@@ -198,7 +198,8 @@ impl IntakeLeaf {
         })
     }
 
-    fn build(&self) -> Result<Vec<u8>, RecordError> {
+    #[doc(hidden)]
+    pub fn build(&self) -> Result<Vec<u8>, RecordError> {
         let mut out = Vec::new();
         put_u64(&mut out, self.serial);
         write_d(&mut out, &self.lineage)?;
@@ -239,7 +240,8 @@ struct TicketOffsets {
 }
 
 impl TicketOffsets {
-    fn of(ticket: &MonitorTicket) -> Self {
+    #[doc(hidden)]
+    pub fn of(ticket: &MonitorTicket) -> Self {
         let mut at = add(TICKET_CONTEXT.len(), sh_encoded_len(&ticket.header));
         let domain = content_after_prefix(at);
         at = add(at, 20);
@@ -322,7 +324,8 @@ impl MonitorTicket {
         })
     }
 
-    fn build(&self) -> Result<Vec<u8>, RecordError> {
+    #[doc(hidden)]
+    pub fn build(&self) -> Result<Vec<u8>, RecordError> {
         let mut out = Vec::new();
         out.extend_from_slice(TICKET_CONTEXT);
         self.header.encode(&mut out)?;
@@ -392,23 +395,31 @@ pub struct IntakeResponse {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct IntakeOffsets {
+#[doc(hidden)]
+pub struct IntakeOffsets {
     domain: usize,
     operator: usize,
-    account: usize,
+    #[doc(hidden)]
+    pub account: usize,
     lineage: usize,
     roster_epoch: usize,
-    nonce: usize,
+    #[doc(hidden)]
+    pub nonce: usize,
     intake_root: usize,
-    note_digest: usize,
-    j_head: usize,
-    cut_size: usize,
-    cut_root: usize,
+    #[doc(hidden)]
+    pub note_digest: usize,
+    #[doc(hidden)]
+    pub j_head: usize,
+    #[doc(hidden)]
+    pub cut_size: usize,
+    #[doc(hidden)]
+    pub cut_root: usize,
     policy: usize,
 }
 
 impl IntakeOffsets {
-    fn of(response: &IntakeResponse) -> Self {
+    #[doc(hidden)]
+    pub fn of(response: &IntakeResponse) -> Self {
         let mut at = add(INTAKE_CONTEXT.len(), sh_encoded_len(&response.header));
         let domain = content_after_prefix(at);
         at = add(at, 20);
@@ -501,7 +512,8 @@ impl IntakeResponse {
         })
     }
 
-    fn build(&self) -> Result<Vec<u8>, RecordError> {
+    #[doc(hidden)]
+    pub fn build(&self) -> Result<Vec<u8>, RecordError> {
         let mut out = Vec::new();
         out.extend_from_slice(INTAKE_CONTEXT);
         self.header.encode(&mut out)?;
@@ -582,7 +594,8 @@ pub struct Signed<T> {
     pub signature: Vec<u8>,
 }
 
-fn encode_signed_role(
+#[doc(hidden)]
+pub fn encode_signed_role(
     payload: &[u8],
     algorithm: &[u8],
     signature: &[u8],
@@ -785,7 +798,8 @@ impl DenyEntry {
         })
     }
 
-    fn build(&self) -> Result<Vec<u8>, RecordError> {
+    #[doc(hidden)]
+    pub fn build(&self) -> Result<Vec<u8>, RecordError> {
         let mut out = Vec::new();
         write_d(&mut out, &self.domain)?;
         put_u64(&mut out, self.fence);
@@ -972,7 +986,8 @@ impl FloorReadResponse {
         encode_signed_role(&self.encode()?, &self.floor.header.algorithm, signature)
     }
 
-    fn nonce_offset(&self) -> usize {
+    #[doc(hidden)]
+    pub fn nonce_offset(&self) -> usize {
         let mut at = add(FLOOR_READ_CONTEXT.len(), sh_encoded_len(&self.floor.header));
         at = add(at, 40);
         at = add(at, 8);
@@ -1433,7 +1448,8 @@ pub(crate) struct FloorOffsets {
 }
 
 impl FloorOffsets {
-    fn of(statement: &FloorStatement, context_len: usize) -> Self {
+    #[doc(hidden)]
+    pub fn of(statement: &FloorStatement, context_len: usize) -> Self {
         let mut at = add(context_len, sh_encoded_len(&statement.header));
         let operator = content_after_prefix(at);
         at = add(at, 20);
@@ -1992,6 +2008,3 @@ impl DispositionDictionary {
         self.entries.values()
     }
 }
-
-#[cfg(test)]
-mod tests;

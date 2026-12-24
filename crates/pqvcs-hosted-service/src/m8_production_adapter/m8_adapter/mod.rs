@@ -1,18 +1,29 @@
-pub(crate) mod backup;
-pub(crate) mod common;
-pub(crate) mod exit;
-pub(crate) mod incident;
-pub(crate) mod lifecycle;
-pub(crate) mod network;
-pub(crate) mod policy;
-pub(crate) mod protected;
-pub(crate) mod restore;
-pub(crate) mod review;
-pub(crate) mod rollout;
-pub(crate) mod store;
-#[cfg(test)]
-pub(crate) mod test_support;
-pub(crate) mod witness;
+#[doc(hidden)]
+pub mod backup;
+#[doc(hidden)]
+pub mod common;
+#[doc(hidden)]
+pub mod exit;
+#[doc(hidden)]
+pub mod incident;
+#[doc(hidden)]
+pub mod lifecycle;
+#[doc(hidden)]
+pub mod network;
+#[doc(hidden)]
+pub mod policy;
+#[doc(hidden)]
+pub mod protected;
+#[doc(hidden)]
+pub mod restore;
+#[doc(hidden)]
+pub mod review;
+#[doc(hidden)]
+pub mod rollout;
+#[doc(hidden)]
+pub mod store;
+#[doc(hidden)]
+pub mod witness;
 
 use serde_json::Value;
 
@@ -39,7 +50,8 @@ pub(crate) fn unsupported_reason(case_id: &str, suite: &str) -> String {
     }
 }
 
-pub(crate) fn unsupported(case_id: &str, suite: &str) -> Result<CaseExecution, String> {
+#[doc(hidden)]
+pub fn unsupported(case_id: &str, suite: &str) -> Result<CaseExecution, String> {
     error(
         "ERR_M8_ADAPTER_UNSUPPORTED",
         format!("{case_id}: {}", unsupported_reason(case_id, suite)),
@@ -52,7 +64,8 @@ pub(crate) fn unsupported(case_id: &str, suite: &str) -> Result<CaseExecution, S
 /// negative control and required observation is really executed against
 /// independent processes. Unimplemented or missing fault-injection primitives
 /// deliberately fail closed and are never converted into PASS evidence.
-pub(crate) fn execute_case(
+#[doc(hidden)]
+pub fn execute_case(
     case: &Value,
     request: &Value,
     runtime: &RuntimeConfig,

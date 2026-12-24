@@ -49,8 +49,10 @@ pub const MERKLE_TILE_HASHES: usize = 256;
 pub const MAX_REBUILD_LEAVES: usize = 1_000_000;
 /// Maximum bytes accepted for the mutable projection-head object.
 pub const MAX_PROJECTION_HEAD_BYTES: usize = 524_288;
-const HEAD_TAG: &[u8] = b"pqvcs/projection-head/v1\0";
-const LEAF_PREFIX: u8 = 0x00;
+#[doc(hidden)]
+pub const HEAD_TAG: &[u8] = b"pqvcs/projection-head/v1\0";
+#[doc(hidden)]
+pub const LEAF_PREFIX: u8 = 0x00;
 const NODE_PREFIX: u8 = 0x01;
 
 fn hash_alg(native: NativeHash) -> HashAlg {
@@ -1234,6 +1236,3 @@ fn lower_hex(bytes: &[u8]) -> Vec<u8> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests;

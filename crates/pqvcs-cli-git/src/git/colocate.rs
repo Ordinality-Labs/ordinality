@@ -17,9 +17,11 @@ use pqvcs_cli_core::CliError;
 /// The bridge format version in `.ord/git/config`.
 const FORMAT: &str = "1";
 /// The line that hides the Repo_Dir from Git.
-const EXCLUDE_LINE: &[u8] = b"/.ord/";
+#[doc(hidden)]
+pub const EXCLUDE_LINE: &[u8] = b"/.ord/";
 /// Maximum bytes read from `.git/info/exclude` before refusing as oversized.
-const MAX_EXCLUDE_BYTES: usize = 1 << 20;
+#[doc(hidden)]
+pub const MAX_EXCLUDE_BYTES: usize = 1 << 20;
 #[cfg(windows)]
 use pqvcs_cli_core::helpers::is_reparse_point;
 pub use pqvcs_cli_core::helpers::{is_real_dir, is_real_dir_metadata, is_real_file};
@@ -271,7 +273,8 @@ pub fn colocate_with_preflight(
     Ok((bridge, Some(git), Some(git_config)))
 }
 
-fn config_path(repo: &Repo) -> PathBuf {
+#[doc(hidden)]
+pub fn config_path(repo: &Repo) -> PathBuf {
     repo.dir().join("git").join("config")
 }
 
@@ -459,7 +462,8 @@ fn write_config(bridge_dir: &Path, bridge: &BridgeConfig) -> Result<(), CliError
     flush_dir(bridge_dir)
 }
 
-fn render_config(bridge: &BridgeConfig) -> String {
+#[doc(hidden)]
+pub fn render_config(bridge: &BridgeConfig) -> String {
     format!(
         "format = {FORMAT}\nobject_format = {}\n",
         format_name(bridge.object_format)
@@ -468,7 +472,8 @@ fn render_config(bridge: &BridgeConfig) -> String {
 
 /// Parses `key = value` lines in the fixed order, LF endings, refusing
 /// unknown, repeated or missing keys.
-fn parse_config(bytes: &[u8]) -> Result<BridgeConfig, CliError> {
+#[doc(hidden)]
+pub fn parse_config(bytes: &[u8]) -> Result<BridgeConfig, CliError> {
     const MALFORMED: CliError = CliError::GitData("malformed .ord/git/config");
     let text = std::str::from_utf8(bytes).map_err(|_| MALFORMED)?;
     let mut lines = text.strip_suffix('\n').ok_or(MALFORMED)?.split('\n');
@@ -507,6 +512,3 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
         source,
     }
 }
-
-#[cfg(test)]
-mod tests;

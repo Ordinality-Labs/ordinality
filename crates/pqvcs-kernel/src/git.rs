@@ -10,7 +10,8 @@ use crate::error::{DecodeError, KernelError};
 use crate::hash::ObjectId;
 use crate::history::ChangeId;
 
-fn invalid(field: &'static str) -> DecodeError {
+#[doc(hidden)]
+pub fn invalid(field: &'static str) -> DecodeError {
     DecodeError::InvalidValue { field }
 }
 
@@ -772,6 +773,3 @@ pub fn parse_commit_body(format: ObjectFormat, body: &[u8]) -> Result<CommitBody
         message,
     })
 }
-
-#[cfg(test)]
-mod tests;

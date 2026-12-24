@@ -15,23 +15,22 @@ use super::mapping::Mapping;
 use pqvcs_cli_core::wc::portable::fold_key;
 use pqvcs_cli_core::CliError;
 
-mod barriers;
-mod txn;
+#[doc(hidden)]
+pub mod barriers;
+#[doc(hidden)]
+pub mod txn;
 
-#[cfg(test)]
-pub(crate) use barriers::file_sync_log;
 pub use barriers::flush_barriers;
 use barriers::{flush_transaction_dirs_scoped, BarrierSnapshot};
 pub(crate) use txn::can_unify_transaction;
-#[cfg(test)]
-use txn::moved_error;
 use txn::{
     head_link_matches, plan_unified_head, ref_error, transaction_input,
     transaction_input_with_head, update_head, HeadTxnOp,
 };
 
 /// Git 2.46 added `symref-update` and `symref-verify` to `update-ref --stdin`.
-const SYMREF_TXN_VERSION: (u32, u32, u32) = (2, 46, 0);
+#[doc(hidden)]
+pub const SYMREF_TXN_VERSION: (u32, u32, u32) = (2, 46, 0);
 /// Git 2.52 checks dangling symrefs under its own ref lock during `update-ref --stdin`.
 const DANGLING_SYMREF_CHECK_VERSION: (u32, u32, u32) = (2, 52, 0);
 
@@ -98,13 +97,15 @@ pub enum RefError {
 }
 
 #[derive(Debug)]
-enum FastRead {
+#[doc(hidden)]
+pub enum FastRead {
     State(GitState),
     Fallback,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum HeadLink {
+#[doc(hidden)]
+pub enum HeadLink {
     Symbolic(Vec<u8>),
     Detached(GitId),
 }
@@ -136,7 +137,8 @@ fn is_valid_hex_id(format: ObjectFormat, text: &[u8]) -> bool {
     text.len() == hex_len(format) && text.iter().all(u8::is_ascii_hexdigit)
 }
 
-fn parse_git_id(format: ObjectFormat, text: &[u8]) -> Option<GitId> {
+#[doc(hidden)]
+pub fn parse_git_id(format: ObjectFormat, text: &[u8]) -> Option<GitId> {
     if text.len() != hex_len(format) {
         return None;
     }
@@ -217,7 +219,9 @@ pub(crate) fn is_managed_ref_name(name: &[u8]) -> bool {
 
 type RefMaps = (BTreeMap<Vec<u8>, GitId>, BTreeMap<Vec<u8>, GitId>);
 
-fn packed_refs(data: &[u8], format: ObjectFormat) -> Result<RefMaps, ()> {
+#[doc(hidden)]
+#[allow(clippy::result_unit_err)]
+pub fn packed_refs(data: &[u8], format: ObjectFormat) -> Result<RefMaps, ()> {
     let mut refs = BTreeMap::new();
     let mut raw_tag_oids = BTreeMap::new();
     let mut has_peeled_header = false;
@@ -294,15 +298,21 @@ fn os_name(c: &[u8]) -> Option<&OsStr> {
     std::str::from_utf8(c).ok().map(OsStr::new)
 }
 
-const MAX_REF_FILE_BYTES: u64 = 8 << 10;
-const MAX_PACKED_REFS_BYTES: u64 = 32 << 20;
-const MAX_LOOSE_REF_DEPTH: usize = 64;
+#[doc(hidden)]
+pub const MAX_REF_FILE_BYTES: u64 = 8 << 10;
+#[doc(hidden)]
+pub const MAX_PACKED_REFS_BYTES: u64 = 32 << 20;
+#[doc(hidden)]
+pub const MAX_LOOSE_REF_DEPTH: usize = 64;
 const MAX_LOOSE_REF_ENTRIES: usize = 100_000;
 
 #[derive(Debug)]
-struct LooseRefBudget {
-    max_depth: usize,
-    remaining_entries: usize,
+#[doc(hidden)]
+pub struct LooseRefBudget {
+    #[doc(hidden)]
+    pub max_depth: usize,
+    #[doc(hidden)]
+    pub remaining_entries: usize,
 }
 
 impl Default for LooseRefBudget {
@@ -698,23 +708,26 @@ fn parse_files_head(
     }
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 std::thread_local! {
     static FILES_STATE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
-pub(crate) fn reset_files_state_scan_count() {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn reset_files_state_scan_count() {
     FILES_STATE_SCANS.with(|count| count.set(0));
 }
 
-#[cfg(test)]
-pub(crate) fn files_state_scan_count() -> usize {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn files_state_scan_count() -> usize {
     FILES_STATE_SCANS.with(std::cell::Cell::get)
 }
 
-#[cfg(test)]
-fn read_files_state(
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn read_files_state(
     git_dir: &Path,
     format: ObjectFormat,
     ignorecase: bool,
@@ -722,7 +735,8 @@ fn read_files_state(
     read_files_state_with_mapping(git_dir, format, ignorecase, None)
 }
 
-fn read_files_state_with_mapping(
+#[doc(hidden)]
+pub fn read_files_state_with_mapping(
     git_dir: &Path,
     format: ObjectFormat,
     ignorecase: bool,
@@ -738,7 +752,8 @@ fn read_files_state_with_mapping(
     )
 }
 
-fn read_files_state_with_limits(
+#[doc(hidden)]
+pub fn read_files_state_with_limits(
     git_dir: &Path,
     format: ObjectFormat,
     ignorecase: bool,
@@ -746,7 +761,7 @@ fn read_files_state_with_limits(
     mapping: Option<&Mapping>,
     budget: &mut LooseRefBudget,
 ) -> Result<FastRead, CliError> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     FILES_STATE_SCANS.with(|count| count.set(count.get().saturating_add(1)));
 
     let packed_path = git_dir.join("packed-refs");
@@ -807,7 +822,8 @@ fn read_files_state_with_limits(
     }))
 }
 
-fn parse_for_each_ref(data: &[u8], format: ObjectFormat) -> Result<RefMaps, CliError> {
+#[doc(hidden)]
+pub fn parse_for_each_ref(data: &[u8], format: ObjectFormat) -> Result<RefMaps, CliError> {
     let mut refs = BTreeMap::new();
     let mut raw_tag_oids = BTreeMap::new();
     for line in byte_lines(data) {
@@ -868,7 +884,8 @@ fn parse_for_each_ref(data: &[u8], format: ObjectFormat) -> Result<RefMaps, CliE
     Ok((refs, raw_tag_oids))
 }
 
-fn parse_symbolic_ref(data: &[u8]) -> Result<Vec<u8>, CliError> {
+#[doc(hidden)]
+pub fn parse_symbolic_ref(data: &[u8]) -> Result<Vec<u8>, CliError> {
     let lines = byte_lines(data);
     if lines.len() != 1 {
         return Err(CliError::GitData("malformed Git symbolic-ref output"));
@@ -890,7 +907,8 @@ fn cli_git_status(error: &CliError) -> Option<i32> {
     }
 }
 
-fn head_ref_exists(git: &Git, name: &[u8]) -> Result<bool, CliError> {
+#[doc(hidden)]
+pub fn head_ref_exists(git: &Git, name: &[u8]) -> Result<bool, CliError> {
     let Some(name_os) = os_name(name) else {
         return Err(CliError::GitData("Git ref name is not representable"));
     };
@@ -967,7 +985,8 @@ fn read_files_managed_ref(
 /// Mirrors `(state.head, state.head_commit().cloned())` from [`read_state`],
 /// resolving an existing unmanaged symbolic `HEAD` target to its commit and
 /// returning `HeadState::Unborn` with `None` if dangling or non-commit.
-pub(crate) fn read_head_and_commit(
+#[doc(hidden)]
+pub fn read_head_and_commit(
     git_dir: &Path,
     cfg: &GitConfig,
     git: &Git,
@@ -1058,7 +1077,8 @@ fn trim_ascii_whitespace(mut data: &[u8]) -> &[u8] {
     data
 }
 
-fn parse_head_file(data: &[u8]) -> Result<HeadLink, CliError> {
+#[doc(hidden)]
+pub fn parse_head_file(data: &[u8]) -> Result<HeadLink, CliError> {
     let data = trim_ascii_whitespace(data);
     if let Some(target) = data.strip_prefix(b"ref:") {
         let target = trim_ascii_whitespace(target);
@@ -1072,7 +1092,8 @@ fn parse_head_file(data: &[u8]) -> Result<HeadLink, CliError> {
         .ok_or(CliError::GitData("malformed Git HEAD"))
 }
 
-fn read_files_head_link(git_dir: &Path) -> Result<HeadLink, CliError> {
+#[doc(hidden)]
+pub fn read_files_head_link(git_dir: &Path) -> Result<HeadLink, CliError> {
     let path = git_dir.join("HEAD");
     let data = match read_bounded(&path, MAX_REF_FILE_BYTES) {
         Ok(BoundedFile::Bytes(data)) => data,
@@ -1091,7 +1112,8 @@ fn read_files_head_link(git_dir: &Path) -> Result<HeadLink, CliError> {
 }
 
 /// Reads what `HEAD` names, one level deep, without following a symbolic branch.
-fn read_head_link(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<HeadLink, CliError> {
+#[doc(hidden)]
+pub fn read_head_link(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<HeadLink, CliError> {
     match &cfg.ref_storage {
         RefStorage::Files => read_files_head_link(git_dir),
         // Reftable needs Git 2.45 or later, so `--no-recurse` (Git 2.39) is always there.
@@ -1112,10 +1134,12 @@ fn read_head_link(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<HeadLink
     }
 }
 
-mod head;
+#[doc(hidden)]
+pub mod head;
 use head::read_head_fallback;
 
-pub(crate) fn read_state_fallback(
+#[doc(hidden)]
+pub fn read_state_fallback(
     git_dir: &Path,
     cfg: &GitConfig,
     git: &Git,
@@ -1251,7 +1275,8 @@ fn exact_loose_ref_spelling(git_dir: &Path, name: &[u8]) -> Result<bool, CliErro
 // `for-each-ref` leaves it out. On case-insensitive filesystems, verify exact
 // on-disk component spelling so a case-colliding loose ref does not trigger
 // false `RefError::Moved` retry loops.
-fn files_ref_present(git_dir: &Path, name: &[u8], ignorecase: bool) -> Result<bool, CliError> {
+#[doc(hidden)]
+pub fn files_ref_present(git_dir: &Path, name: &[u8], ignorecase: bool) -> Result<bool, CliError> {
     let path = loose_ref_path(git_dir, name)?;
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_dir() => Ok(false),
@@ -1303,7 +1328,8 @@ fn raw_ref_present(cfg: &GitConfig, git: &Git, name: &[u8]) -> Result<bool, CliE
 // expected to be absent is checked without following it before the batch is
 // sent. Git 2.52 also checks under its ref lock; older Git leaves the window
 // between this check and `prepare`.
-fn expected_absence_holds(
+#[doc(hidden)]
+pub fn expected_absence_holds(
     updates: &[RefUpdate],
     mut present: impl FnMut(&[u8]) -> Result<bool, CliError>,
 ) -> Result<bool, CliError> {
@@ -1458,6 +1484,3 @@ pub fn transaction(
         .map_err(RefError::Cli)?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

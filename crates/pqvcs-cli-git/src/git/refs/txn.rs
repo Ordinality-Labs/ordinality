@@ -86,7 +86,8 @@ pub(crate) fn can_unify_transaction(
 
 // Every command is `no-deref`: a symbolic Managed_Ref is written or deleted by
 // its own name and never redirects the write to its target.
-pub(super) fn transaction_input(updates: &[RefUpdate]) -> Vec<u8> {
+#[doc(hidden)]
+pub fn transaction_input(updates: &[RefUpdate]) -> Vec<u8> {
     transaction_input_with_head(updates, None)
 }
 
@@ -170,7 +171,8 @@ pub(super) fn transaction_input_with_head(
     input
 }
 
-pub(super) fn moved_error(error: &CliError) -> bool {
+#[doc(hidden)]
+pub fn moved_error(error: &CliError) -> bool {
     let CliError::Git { stderr, .. } = error else {
         return false;
     };
@@ -196,7 +198,8 @@ pub(super) fn ref_error(error: CliError) -> RefError {
 
 // Attached and unborn compare only the branch name: whether that branch
 // exists is a ref value, checked by the branch transaction.
-pub(super) fn head_link_matches(link: &HeadLink, state: &HeadState, ignorecase: bool) -> bool {
+#[doc(hidden)]
+pub fn head_link_matches(link: &HeadLink, state: &HeadState, ignorecase: bool) -> bool {
     match (link, state) {
         (HeadLink::Symbolic(now), HeadState::Attached(name) | HeadState::Unborn(name)) => {
             now == name || (ignorecase && fold_key(now) == fold_key(name))

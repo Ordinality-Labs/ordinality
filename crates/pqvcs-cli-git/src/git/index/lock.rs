@@ -11,12 +11,16 @@ use pqvcs_cli_core::repo::flush_dir;
 use pqvcs_cli_core::CliError;
 
 /// A temporary index file inside `.git/`, removed on drop.
-pub(super) struct TempIndex {
-    pub(super) path: PathBuf,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct TempIndex {
+    #[doc(hidden)]
+    pub path: PathBuf,
 }
 
 impl TempIndex {
-    pub(super) fn new(git_dir: &Path) -> Self {
+    #[doc(hidden)]
+    pub fn new(git_dir: &Path) -> Self {
         let seq = TEMP_INDEX_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = git_dir.join(format!("ord-index.{}.{seq}.tmp", std::process::id()));
         Self { path }
@@ -35,7 +39,8 @@ impl Drop for TempIndex {
 /// The first bytes of a Bridge-owned `.git/index.lock`. Git index data starts
 /// with `DIRC`, so this text prefix cannot be mistaken for a lock Git itself
 /// was writing when it died.
-pub(super) const INDEX_LOCK_OWNER_MAGIC: &[u8] = b"ord-index-lock/v1\n";
+#[doc(hidden)]
+pub const INDEX_LOCK_OWNER_MAGIC: &[u8] = b"ord-index-lock/v1\n";
 
 /// A Bridge-owned `.git/index.lock` held only as a mutual-exclusion marker.
 ///
@@ -52,7 +57,9 @@ fn is_lock_acquire_contention(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::AlreadyExists || windows_in_use
 }
 
-pub(super) struct OwnedIndexLock {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct OwnedIndexLock {
     path: Option<PathBuf>,
 }
 
@@ -62,7 +69,8 @@ impl OwnedIndexLock {
     /// atomically hard-linked into place, so the lock never appears empty or
     /// partially identified on filesystems with hard links. Other filesystems
     /// fall back to `create_new` plus an immediate write.
-    pub(super) fn acquire(git_dir: &Path) -> Result<Option<Self>, CliError> {
+    #[doc(hidden)]
+    pub fn acquire(git_dir: &Path) -> Result<Option<Self>, CliError> {
         let lock = lock_path(git_dir);
         let seq = TEMP_INDEX_COUNTER.fetch_add(1, Ordering::Relaxed);
         let temp = git_dir.join(format!("ord-index-lock.{}.{seq}.tmp", std::process::id()));
@@ -107,7 +115,8 @@ impl OwnedIndexLock {
 
     /// Removes the lock. The caller flushes `.git` once after this removal
     /// and the index rename together.
-    pub(super) fn remove(mut self) -> Result<(), CliError> {
+    #[doc(hidden)]
+    pub fn remove(mut self) -> Result<(), CliError> {
         if let Some(path) = self.path.take() {
             match fs::remove_file(&path) {
                 Ok(()) => {}
@@ -163,7 +172,8 @@ pub(super) fn is_owned_index_lock(path: &Path) -> Result<bool, CliError> {
 /// `sor-index-lock.<pid>.<seq>.tmp`, where `<pid>` and `<seq>` are decimal.
 /// Anything else, such as a user's alternate `GIT_INDEX_FILE` that merely
 /// shares the prefix and suffix, is not Bridge-owned and is left alone.
-pub(super) fn is_index_temp_name(name: &str) -> bool {
+#[doc(hidden)]
+pub fn is_index_temp_name(name: &str) -> bool {
     fn pid_seq_tmp(rest: &str) -> bool {
         let Some(core) = rest.strip_suffix(".tmp") else {
             return false;
@@ -240,7 +250,8 @@ pub(super) fn recover_interrupted_index_update(git_dir: &Path) -> Result<bool, C
     Ok(recovered)
 }
 
-pub(super) fn is_lock_contention(git_dir: &Path, error: &CliError) -> bool {
+#[doc(hidden)]
+pub fn is_lock_contention(git_dir: &Path, error: &CliError) -> bool {
     if lock_path(git_dir).try_exists().unwrap_or(false) {
         return true;
     }

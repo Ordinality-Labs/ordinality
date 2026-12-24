@@ -5,8 +5,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
+autotests = false
 
 [lib]
+test = false
 doctest = false
 
 [features]
@@ -34,3 +36,7 @@ rustix.workspace = true
 pqvcs-dev-feature-unify.workspace = true
 proptest.workspace = true
 rand.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

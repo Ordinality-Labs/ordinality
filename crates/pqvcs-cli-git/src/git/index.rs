@@ -60,9 +60,8 @@ pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
     }
 }
 
-mod lock;
-#[cfg(test)]
-use lock::{is_index_temp_name, INDEX_LOCK_OWNER_MAGIC};
+#[doc(hidden)]
+pub mod lock;
 use lock::{
     is_lock_contention, lock_path, recover_interrupted_index_update, OwnedIndexLock, TempIndex,
 };
@@ -115,7 +114,8 @@ pub(crate) struct IndexSession {
 }
 
 impl IndexSession {
-    pub(crate) fn new() -> Self {
+    #[doc(hidden)]
+    pub fn new() -> Self {
         Self::default()
     }
 
@@ -323,7 +323,9 @@ pub(crate) fn retry_pending_reset_in_session(
 }
 
 /// Whether the sparse set is listed fresh or carried in from the first try.
-enum ResetPlan<'a> {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub enum ResetPlan<'a> {
     Fresh,
     Resume(&'a [Vec<u8>]),
 }
@@ -404,7 +406,8 @@ pub fn sparse_paths(git: &Git, cfg: &GitConfig) -> Result<Vec<Vec<u8>>, CliError
 }
 
 /// Parses `git ls-files -z -t` output into the paths tagged `S`, sorted.
-fn parse_ls_files_t(output: &[u8]) -> Result<Vec<Vec<u8>>, CliError> {
+#[doc(hidden)]
+pub fn parse_ls_files_t(output: &[u8]) -> Result<Vec<Vec<u8>>, CliError> {
     let mut paths = BTreeSet::new();
     for record in output.split(|&b| b == 0) {
         if record.is_empty() {
@@ -440,7 +443,8 @@ enum CaptureRead {
     Written(Vec<u8>),
 }
 
-fn capture_staged_with(
+#[doc(hidden)]
+pub fn capture_staged_with(
     git: &Git,
     old_head_tree: Option<&GitId>,
     working_copy_tree: Option<&GitId>,
@@ -516,7 +520,8 @@ fn capture_staged_with_session(
     Ok(CaptureOutcome::Rescue(captured))
 }
 
-fn reset_with(
+#[doc(hidden)]
+pub fn reset_with(
     git: &Git,
     cfg: &GitConfig,
     target: &ResetTarget,
@@ -705,7 +710,8 @@ pub(crate) fn replacement_refs_may_apply(git: &Git, cfg: &GitConfig) -> bool {
     }
 }
 
-fn mark_with(
+#[doc(hidden)]
+pub fn mark_with(
     git: &Git,
     repo: &Repo,
     mark: &[Vec<u8>],
@@ -931,7 +937,8 @@ tree = {}
     Ok(())
 }
 
-fn state_path(repo: &Repo) -> PathBuf {
+#[doc(hidden)]
+pub fn state_path(repo: &Repo) -> PathBuf {
     repo.dir().join("git").join(SKIP_WORKTREE_FILE)
 }
 
@@ -998,6 +1005,3 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 mod refresh;
-
-#[cfg(test)]
-mod tests;

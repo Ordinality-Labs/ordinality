@@ -1,3 +1,4 @@
+#![allow(missing_debug_implementations)]
 //! Per-waiter completion channels and single-leader handoff state for
 //! [`super::ConcurrentActionLog`].
 
@@ -10,7 +11,8 @@ use crate::crypto::Signature;
 use crate::error::KernelError;
 use crate::record::ActionRecord;
 
-pub(super) struct VerifiedAppend {
+#[doc(hidden)]
+pub struct VerifiedAppend {
     pub(super) payload: Vec<u8>,
     pub(super) signature: Signature,
     pub(super) entry_id: Vec<u8>,
@@ -20,7 +22,8 @@ pub(super) struct VerifiedAppend {
     pub(super) verified_delegation: Option<Arc<VerifiedDelegation>>,
 }
 
-pub(super) type CompletedAppend = (Option<FollowerHandle>, Result<ServerEnvelope, KernelError>);
+#[doc(hidden)]
+pub type CompletedAppend = (Option<FollowerHandle>, Result<ServerEnvelope, KernelError>);
 
 enum WaiterState {
     Waiting,
@@ -29,13 +32,15 @@ enum WaiterState {
     Poisoned,
 }
 
-pub(super) enum WaiterOutcome {
+#[doc(hidden)]
+pub enum WaiterOutcome {
     PromoteToLeader,
     Completed(Result<ServerEnvelope, KernelError>),
     Poisoned,
 }
 
-pub(super) struct Waiter {
+#[doc(hidden)]
+pub struct Waiter {
     state: Mutex<WaiterState>,
     cv: Condvar,
 }
@@ -104,7 +109,8 @@ impl Waiter {
 /// leader's batch. If dropped without [`complete`](Self::complete) (for
 /// example due to a panic or poisoned log lock), it poisons the follower's
 /// waiter so the follower never hangs.
-pub(super) struct FollowerHandle(Option<Arc<Waiter>>);
+#[doc(hidden)]
+pub struct FollowerHandle(Option<Arc<Waiter>>);
 
 impl FollowerHandle {
     pub(super) fn new(waiter: Arc<Waiter>) -> Self {
@@ -132,12 +138,14 @@ enum ExclusiveState {
     Poisoned,
 }
 
-pub(super) enum ExclusiveOutcome {
+#[doc(hidden)]
+pub enum ExclusiveOutcome {
     Granted,
     Poisoned,
 }
 
-pub(super) struct ExclusiveWaiter {
+#[doc(hidden)]
+pub struct ExclusiveWaiter {
     state: Mutex<ExclusiveState>,
     cv: Condvar,
 }
@@ -192,13 +200,15 @@ impl ExclusiveWaiter {
     }
 }
 
-pub(super) enum NextLeader {
+#[doc(hidden)]
+pub enum NextLeader {
     None,
     Batch(Arc<Waiter>),
     Exclusive(Arc<ExclusiveWaiter>),
 }
 
-pub(super) fn notify_next_leader(next: NextLeader) {
+#[doc(hidden)]
+pub fn notify_next_leader(next: NextLeader) {
     match next {
         NextLeader::None => {}
         NextLeader::Batch(waiter) => waiter.promote(),
@@ -206,17 +216,21 @@ pub(super) fn notify_next_leader(next: NextLeader) {
     }
 }
 
-pub(super) struct PendingAppend {
+#[doc(hidden)]
+pub struct PendingAppend {
     pub(super) waiter: Arc<Waiter>,
     pub(super) item: VerifiedAppend,
 }
 
 #[derive(Default)]
-pub(super) struct QueueState {
+#[doc(hidden)]
+pub struct QueueState {
     pub(super) leader_active: bool,
     pub(super) poisoned: bool,
-    pub(super) pending: VecDeque<PendingAppend>,
-    pub(super) exclusive_waiters: VecDeque<Arc<ExclusiveWaiter>>,
+    #[doc(hidden)]
+    pub pending: VecDeque<PendingAppend>,
+    #[doc(hidden)]
+    pub exclusive_waiters: VecDeque<Arc<ExclusiveWaiter>>,
 }
 
 impl QueueState {
@@ -241,7 +255,8 @@ impl QueueState {
     }
 }
 
-pub(super) struct LeaderGuard<'a> {
+#[doc(hidden)]
+pub struct LeaderGuard<'a> {
     queue: &'a Mutex<QueueState>,
     active: bool,
 }

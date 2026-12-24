@@ -1,6 +1,8 @@
 use super::*;
 
-pub(super) enum FastFilesRead {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub enum FastFilesRead {
     State(GitState),
     Fallback {
         git_dir: std::path::PathBuf,
@@ -9,7 +11,8 @@ pub(super) enum FastFilesRead {
     Skipped,
 }
 
-pub(super) fn fast_files_state_with_mapping(
+#[doc(hidden)]
+pub fn fast_files_state_with_mapping(
     repo: &Repo,
     format: pqvcs_kernel::git::ObjectFormat,
     mapping: Option<&Mapping>,

@@ -100,11 +100,15 @@ pub struct VerifiedHead {
 /// Complete canonical trust-pin state for one remote binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnrollmentPins {
-    assurance: PinAssurance,
-    pin: PinFile,
-    policy_epoch: u64,
+    #[doc(hidden)]
+    pub assurance: PinAssurance,
+    #[doc(hidden)]
+    pub pin: PinFile,
+    #[doc(hidden)]
+    pub policy_epoch: u64,
     policy_digest: [u8; 48],
-    write_floor: u64,
+    #[doc(hidden)]
+    pub write_floor: u64,
     heads: Vec<VerifiedHead>,
 }
 
@@ -741,6 +745,3 @@ pub fn evaluate_first_land<R: EnrollmentRoster + ?Sized, V: PopVerifier + ?Sized
         .map_err(|_| EnrollmentPinError::PopInvalid { key })?;
     Ok(facts)
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

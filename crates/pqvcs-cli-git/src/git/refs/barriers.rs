@@ -13,8 +13,9 @@ use super::{io_err, loose_ref_path, valid_update_name, HeadUpdate, RefUpdate};
 use pqvcs_cli_core::repo::flush_dir;
 use pqvcs_cli_core::CliError;
 
-#[cfg(test)]
-pub(crate) mod file_sync_log {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod file_sync_log {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
 
@@ -26,7 +27,8 @@ pub(crate) mod file_sync_log {
         LOG.with(|log| log.borrow_mut().push(path.to_path_buf()));
     }
 
-    pub(crate) fn take() -> Vec<PathBuf> {
+    #[doc(hidden)]
+    pub fn take() -> Vec<PathBuf> {
         LOG.with(|log| std::mem::take(&mut *log.borrow_mut()))
     }
 }
@@ -130,7 +132,7 @@ fn sync_file_if_present(path: &Path) -> Result<(), CliError> {
             .write(true)
             .open(path)
             .and_then(|file| {
-                #[cfg(test)]
+                #[cfg(debug_assertions)]
                 file_sync_log::record(path);
                 file.sync_all()
             })

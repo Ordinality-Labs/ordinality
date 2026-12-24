@@ -398,7 +398,8 @@ pub struct AttributeScratch {
     filters: Option<Vec<OsString>>,
     written: BTreeMap<Vec<u8>, Vec<u8>>,
     created: bool,
-    batch_smudge: Option<FilteredCatFile>,
+    #[doc(hidden)]
+    pub batch_smudge: Option<FilteredCatFile>,
 }
 
 impl AttributeScratch {
@@ -433,7 +434,8 @@ impl AttributeScratch {
     /// the real work tree, with its work tree and index, as Git runs them
     /// without the scratch context (filters may name repository-relative
     /// scripts). Emits nothing when no `filter.*` commands are configured.
-    fn filter_settings(&mut self) -> Result<&[OsString], CliError> {
+    #[doc(hidden)]
+    pub fn filter_settings(&mut self) -> Result<&[OsString], CliError> {
         if self.filters.is_none() {
             let mut settings = Vec::new();
             for (key, command) in &self.filter_commands {
@@ -519,7 +521,7 @@ impl AttributeScratch {
     }
 
     /// Makes the scratch work tree hold the safe `.gitattributes` files of `attrs`.
-    #[cfg(all(test, windows))]
+    #[cfg(all(debug_assertions, windows))]
     fn prepare(&mut self, attrs: &Attributes, _path: &[u8]) -> Result<(), CliError> {
         self.sync_attributes(attrs)
     }
@@ -550,7 +552,8 @@ const UNREPRESENTABLE_FILTER: &str = "Git filter setting is not representable";
 
 /// Whether Git resolves a configured path from its work tree: relative to
 /// Git, and not a `~` or `%(prefix)/` path that Git expands itself.
-fn from_work_tree(file: &Path) -> bool {
+#[doc(hidden)]
+pub fn from_work_tree(file: &Path) -> bool {
     let bytes = file.as_os_str().as_encoded_bytes();
     let rooted = cfg!(windows) && matches!(bytes.first(), Some(b'/' | b'\\'));
     file.is_relative()
@@ -829,6 +832,3 @@ pub fn smudge_with_git(git: &Git, path: &OsStr, blob: &GitId) -> Result<Vec<u8>,
         &[],
     )
 }
-
-#[cfg(test)]
-mod tests;

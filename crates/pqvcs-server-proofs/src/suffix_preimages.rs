@@ -363,30 +363,45 @@ pub struct VerifiedHistory {
 }
 
 #[derive(Debug)]
-struct SuffixRow {
-    seq: u64,
-    header: Vec<u8>,
-    event: AuthorityEvent,
+#[doc(hidden)]
+pub struct SuffixRow {
+    #[doc(hidden)]
+    pub seq: u64,
+    #[doc(hidden)]
+    pub header: Vec<u8>,
+    #[doc(hidden)]
+    pub event: AuthorityEvent,
 }
 
 #[derive(Debug, Clone)]
-struct PolicyState {
-    payload: Vec<u8>,
-    digest: Vec<u8>,
-    decoded: Policy,
+#[doc(hidden)]
+pub struct PolicyState {
+    #[doc(hidden)]
+    pub payload: Vec<u8>,
+    #[doc(hidden)]
+    pub digest: Vec<u8>,
+    #[doc(hidden)]
+    pub decoded: Policy,
 }
 
 #[derive(Debug)]
-struct ReplayState {
+#[doc(hidden)]
+pub struct ReplayState {
     native: HashAlg,
     domain: [u8; 16],
-    journal: [u8; 16],
-    genesis_policy: PolicyState,
+    #[doc(hidden)]
+    pub journal: [u8; 16],
+    #[doc(hidden)]
+    pub genesis_policy: PolicyState,
     genesis_region: Vec<u8>,
-    bindings: BTreeMap<[u8; 16], [u8; 16]>,
-    identity_size: u64,
-    identity_root: Vec<u8>,
-    policies: BTreeMap<Option<[u8; 16]>, PolicyState>,
+    #[doc(hidden)]
+    pub bindings: BTreeMap<[u8; 16], [u8; 16]>,
+    #[doc(hidden)]
+    pub identity_size: u64,
+    #[doc(hidden)]
+    pub identity_root: Vec<u8>,
+    #[doc(hidden)]
+    pub policies: BTreeMap<Option<[u8; 16]>, PolicyState>,
 }
 
 fn hash(
@@ -417,7 +432,8 @@ fn encode_typed_id(id: &TypedId) -> Vec<u8> {
     out
 }
 
-fn encode_id_list(ids: &[TypedId]) -> Vec<u8> {
+#[doc(hidden)]
+pub fn encode_id_list(ids: &[TypedId]) -> Vec<u8> {
     counted(&ids.iter().map(encode_typed_id).collect::<Vec<_>>())
 }
 
@@ -430,11 +446,13 @@ fn encode_package(package: &Package) -> Vec<u8> {
     out
 }
 
-fn encode_package_list(packages: &[Package]) -> Vec<u8> {
+#[doc(hidden)]
+pub fn encode_package_list(packages: &[Package]) -> Vec<u8> {
     counted(&packages.iter().map(encode_package).collect::<Vec<_>>())
 }
 
-fn evidence_preimage(evidence: &[TypedId], packages: &[Package]) -> Vec<u8> {
+#[doc(hidden)]
+pub fn evidence_preimage(evidence: &[TypedId], packages: &[Package]) -> Vec<u8> {
     let mut out = encode_id_list(evidence);
     out.extend_from_slice(&encode_package_list(packages));
     out
@@ -604,7 +622,12 @@ fn decode_dictionary(capsule: &Capsule<'_>) -> Result<ProofPreimageDictionary, H
     Ok(ProofPreimageDictionary { preimages, objects })
 }
 
-fn items_at(dictionary: &ProofPreimageDictionary, seq: u64, form: PreimageForm) -> &[PreimageItem] {
+#[doc(hidden)]
+pub fn items_at(
+    dictionary: &ProofPreimageDictionary,
+    seq: u64,
+    form: PreimageForm,
+) -> &[PreimageItem] {
     let key = (seq, form.code());
     let start = dictionary
         .preimages
@@ -617,7 +640,8 @@ fn items_at(dictionary: &ProofPreimageDictionary, seq: u64, form: PreimageForm) 
     dictionary.preimages.get(start..end).unwrap_or_default()
 }
 
-fn exactly_one<'a>(
+#[doc(hidden)]
+pub fn exactly_one<'a>(
     dictionary: &'a ProofPreimageDictionary,
     seq: u64,
     form: PreimageForm,
@@ -668,7 +692,8 @@ fn decode_policy(
     Ok(policy)
 }
 
-fn policy_state(
+#[doc(hidden)]
+pub fn policy_state(
     payload: Vec<u8>,
     profiles: &ProfileSet,
     hasher: &dyn NativeHasher,
@@ -788,7 +813,8 @@ fn authorize_occurrence(
     Ok(())
 }
 
-fn check_primary_slot(
+#[doc(hidden)]
+pub fn check_primary_slot(
     row_spec: &CarrierRow,
     item: &PreimageItem,
     envelope: &EnvelopeV2,
@@ -872,7 +898,8 @@ fn check_primary_slot(
     Ok(())
 }
 
-fn check_projection_evidence(
+#[doc(hidden)]
+pub fn check_projection_evidence(
     spec: &CarrierRow,
     item: &PreimageItem,
     dictionary: &ProofPreimageDictionary,
@@ -1011,7 +1038,8 @@ fn decode_time_material(bytes: &[u8], seq: u64) -> Result<(u64, u64, u64, TypedI
 }
 
 #[allow(clippy::too_many_arguments)]
-fn validate_projection(
+#[doc(hidden)]
+pub fn validate_projection(
     row: &SuffixRow,
     pb: &ProjectionBody,
     dictionary: &ProofPreimageDictionary,
@@ -1321,7 +1349,8 @@ fn unsigned_sidecar(header: &[u8]) -> &[u8] {
         .unwrap_or(&[])
 }
 
-fn validate_sidecar_shape<'a>(
+#[doc(hidden)]
+pub fn validate_sidecar_shape<'a>(
     row: &SuffixRow,
     payload: &[u8],
     auth_digest: [u8; 48],
@@ -1383,7 +1412,8 @@ fn validate_sidecar_shape<'a>(
     Ok(item)
 }
 
-fn validate_sidecar(
+#[doc(hidden)]
+pub fn validate_sidecar(
     row: &SuffixRow,
     payload: &[u8],
     auth_digest: [u8; 48],
@@ -1454,7 +1484,8 @@ fn validate_domain_policy(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn validate_receipt(
+#[doc(hidden)]
+pub fn validate_receipt(
     row: &SuffixRow,
     land_seq: u64,
     receipt_envelope: &[u8],
@@ -1617,7 +1648,8 @@ fn validate_receipt(
     Ok(())
 }
 
-fn install_bound_repo_policy(
+#[doc(hidden)]
+pub fn install_bound_repo_policy(
     binding_payload: &[u8],
     row: &SuffixRow,
     state: &mut ReplayState,
@@ -1694,7 +1726,8 @@ fn install_bound_repo_policy(
     Ok(())
 }
 
-fn initialize_state(
+#[doc(hidden)]
+pub fn initialize_state(
     first: &SuffixRow,
     input: &HistoryInput<'_>,
 ) -> Result<ReplayState, HistoryError> {
@@ -1855,7 +1888,8 @@ fn initialize_state(
     }
 }
 
-fn header_digest(
+#[doc(hidden)]
+pub fn header_digest(
     hasher: &dyn NativeHasher,
     native: HashAlg,
     row: &SuffixRow,
@@ -1877,7 +1911,8 @@ fn header_digest(
     )
 }
 
-fn validate_stop(
+#[doc(hidden)]
+pub fn validate_stop(
     row: &SuffixRow,
     stop_payload: &(Vec<u8>, Vec<u8>),
     dictionary: &ProofPreimageDictionary,
@@ -2214,6 +2249,3 @@ pub fn verify_history(
         end_start,
     })
 }
-
-#[cfg(test)]
-mod tests;

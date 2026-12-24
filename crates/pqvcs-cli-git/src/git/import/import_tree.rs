@@ -1,18 +1,20 @@
 use super::*;
 
-pub(super) fn flatten_tree(
+#[doc(hidden)]
+pub fn flatten_tree(
     object_store: &dyn ObjectStore,
     tree: &ObjectId,
     prefix: &[u8],
     out: &mut BTreeMap<Vec<u8>, Entry>,
 ) -> Result<(), CliError> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     record_flatten_tree_call();
     let mut cache = TreeCache::new(object_store);
     flatten_tree_cached(&mut cache, tree, prefix, out)
 }
 
-pub(super) fn flatten_tree_cached(
+#[doc(hidden)]
+pub fn flatten_tree_cached(
     cache: &mut TreeCache<'_>,
     tree: &ObjectId,
     prefix: &[u8],

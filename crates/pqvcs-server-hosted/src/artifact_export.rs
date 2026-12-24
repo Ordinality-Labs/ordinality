@@ -735,6 +735,3 @@ where
         signer_key,
     })
 }
-
-#[cfg(test)]
-mod tests;

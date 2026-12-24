@@ -3,16 +3,16 @@
 //! Active only for unit tests and builds with the `fault-injection` feature;
 //! normal builds compile to no-op stubs.
 
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 use std::cell::RefCell;
 
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 use pqvcs_kernel::KernelError;
 
 use pqvcs_cli_core::error::CliError;
 
 /// Where the hook is called.
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Point {
     /// The export marker was written and flushed.
@@ -44,28 +44,28 @@ pub enum Point {
     OperationRecorded,
 }
 
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 type Hook = Box<dyn FnMut(&Point) -> bool>;
 
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 thread_local! {
     static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
 }
 
 /// Installs `hook` for this thread. It returns `true` to stop the command
 /// at that point with an error.
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 pub fn set(hook: impl FnMut(&Point) -> bool + 'static) {
     HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
 }
 
 /// Removes this thread's hook.
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 pub fn clear() {
     HOOK.with(|h| *h.borrow_mut() = None);
 }
 
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 pub(crate) fn hit(point: Point) -> Result<(), CliError> {
     let stop = HOOK.with(|h| h.borrow_mut().as_mut().is_some_and(|f| f(&point)));
     if stop {
@@ -78,7 +78,7 @@ pub(crate) fn hit(point: Point) -> Result<(), CliError> {
     Ok(())
 }
 
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 pub(crate) fn split_refs_and_head() -> bool {
     let hook_active = HOOK.with(|h| h.borrow().is_some());
     #[cfg(feature = "fault-injection")]
@@ -91,7 +91,7 @@ pub(crate) fn split_refs_and_head() -> bool {
     }
 }
 
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 impl Point {
     /// The point's name in [`process::FAULT_ENV`].
     pub fn name(&self) -> &'static str {
@@ -234,7 +234,7 @@ pub mod process {
     }
 }
 
-#[cfg(not(any(test, feature = "fault-injection")))]
+#[cfg(not(any(debug_assertions, feature = "fault-injection")))]
 #[allow(dead_code)]
 pub(crate) enum Point {
     MarkerWritten,
@@ -252,12 +252,12 @@ pub(crate) enum Point {
     OperationRecorded,
 }
 
-#[cfg(not(any(test, feature = "fault-injection")))]
+#[cfg(not(any(debug_assertions, feature = "fault-injection")))]
 pub(crate) fn hit(_point: Point) -> Result<(), CliError> {
     Ok(())
 }
 
-#[cfg(not(any(test, feature = "fault-injection")))]
+#[cfg(not(any(debug_assertions, feature = "fault-injection")))]
 pub(crate) const fn split_refs_and_head() -> bool {
     false
 }

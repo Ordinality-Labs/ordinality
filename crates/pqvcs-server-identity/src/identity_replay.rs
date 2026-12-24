@@ -176,12 +176,15 @@ struct StopRequestRecord {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct IdentityState {
+#[doc(hidden)]
+pub struct IdentityState {
     lineages: BTreeMap<[u8; 16], Lineage>,
     by_key: BTreeMap<[u8; 48], [u8; 16]>,
     used_keys: BTreeSet<[u8; 48]>,
-    approvals: Vec<ApprovalV2>,
-    pending: BTreeMap<[u8; 16], (IdentityKind, Vec<u8>, [u8; 16])>,
+    #[doc(hidden)]
+    pub approvals: Vec<ApprovalV2>,
+    #[doc(hidden)]
+    pub pending: BTreeMap<[u8; 16], (IdentityKind, Vec<u8>, [u8; 16])>,
     stops: LineageStops,
     stop_requests: BTreeMap<Vec<u8>, StopRequestRecord>,
     retired_stop_requests: BTreeSet<Vec<u8>>,
@@ -310,7 +313,8 @@ fn split_point(len: usize) -> Option<usize> {
     None
 }
 
-fn merkle_root<D: NativeDigest + ?Sized>(
+#[doc(hidden)]
+pub fn merkle_root<D: NativeDigest + ?Sized>(
     digester: &D,
     algorithm: &[u8],
     leaves: &[&[u8]],
@@ -344,14 +348,16 @@ fn merkle_root<D: NativeDigest + ?Sized>(
     }
 }
 
-#[derive(Default)]
-struct IdentityMerkleFrontier {
+#[derive(Default, Debug)]
+#[doc(hidden)]
+pub struct IdentityMerkleFrontier {
     slots: Vec<Option<Vec<u8>>>,
     scratch: Vec<u8>,
 }
 
 impl IdentityMerkleFrontier {
-    fn push<D: NativeDigest + ?Sized>(
+    #[doc(hidden)]
+    pub fn push<D: NativeDigest + ?Sized>(
         &mut self,
         digester: &D,
         algorithm: &[u8],
@@ -388,7 +394,8 @@ impl IdentityMerkleFrontier {
         }
     }
 
-    fn root<D: NativeDigest + ?Sized>(
+    #[doc(hidden)]
+    pub fn root<D: NativeDigest + ?Sized>(
         &mut self,
         digester: &D,
         algorithm: &[u8],
@@ -802,7 +809,8 @@ fn cancel_recovery_requests(
 /// increments are all decided up front. Only then are revocations/restorations,
 /// the replacement, edge burns, stale-request cancellation, counter consumption
 /// and freeze recomputation installed as one logical transition.
-fn apply_recovery<K: KeyIdDerivation + ?Sized>(
+#[doc(hidden)]
+pub fn apply_recovery<K: KeyIdDerivation + ?Sized>(
     state: &mut IdentityState,
     tx: &IdentityV2,
     keys: &K,
@@ -1258,7 +1266,8 @@ pub struct Prestate {
     pub identity_size: u64,
     /// Recomputed native identity root.
     pub identity_root: Vec<u8>,
-    identity: IdentityState,
+    #[doc(hidden)]
+    pub identity: IdentityState,
 }
 
 impl Prestate {
@@ -1711,6 +1720,3 @@ pub fn validate_publication_suffix<D: NativeDigest + ?Sized>(
         max_cut,
     })
 }
-
-#[cfg(test)]
-mod tests;

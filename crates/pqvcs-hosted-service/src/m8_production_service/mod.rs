@@ -10,7 +10,8 @@
 
 #![forbid(unsafe_code)]
 
-mod m8_service_ext;
+#[doc(hidden)]
+pub mod m8_service_ext;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -83,7 +84,8 @@ use serde_json::Value;
 
 const CONFIG_SCHEMA: &str = "pqvcs/m8-production-service-config/v1";
 const AUDIT_SUBJECT: &[u8] = b"hosted-service-operations-audit";
-const AUDIT_HEAD_TAG: &[u8] = b"pqvcs/hosted-service-operations-audit/v2\0";
+#[doc(hidden)]
+pub const AUDIT_HEAD_TAG: &[u8] = b"pqvcs/hosted-service-operations-audit/v2\0";
 
 fn audit_journal_head(entry_count: u64) -> Vec<u8> {
     let mut out = AUDIT_HEAD_TAG.to_vec();
@@ -161,13 +163,15 @@ fn hex_bytes(value: &Value, field: &str) -> Result<Vec<u8>, String> {
     hex_bytes_direct(&string(value, field)?, field)
 }
 
-fn fixed_hex<const N: usize>(value: &Value, field: &str) -> Result<[u8; N], String> {
+#[doc(hidden)]
+pub fn fixed_hex<const N: usize>(value: &Value, field: &str) -> Result<[u8; N], String> {
     hex_bytes(value, field)?
         .try_into()
         .map_err(|_| format!("ERR_M8_SERVICE_CONFIG: {field} must be {} bytes", N))
 }
 
-fn fixed_hex_array<const N: usize>(
+#[doc(hidden)]
+pub fn fixed_hex_array<const N: usize>(
     values: &[Value],
     field: &str,
 ) -> Result<BTreeSet<[u8; N]>, String> {
@@ -229,7 +233,8 @@ fn core_scope(wire: &WireScope, value: &Value) -> Result<CoreScope, String> {
     .map_err(|_| "ERR_M8_SERVICE_CONFIG: invalid core scope".to_owned())
 }
 
-fn parse_scope_pair(value: &Value) -> Result<(WireScope, CoreScope), String> {
+#[doc(hidden)]
+pub fn parse_scope_pair(value: &Value) -> Result<(WireScope, CoreScope), String> {
     let wire = parse_wire_scope(value, "scope")?;
     let core = core_scope(&wire, value)?;
     Ok((wire, core))
@@ -250,7 +255,8 @@ fn decode_embedded_wire_key(bytes: &[u8]) -> Result<WireScope, PayloadScopeError
 /// Production control-plane embedded-scope extractor. It performs no payload
 /// mutation and runs only after admission has already passed.
 #[derive(Debug, Default, Clone, Copy)]
-struct ControlPlaneScopeExtractor;
+#[doc(hidden)]
+pub struct ControlPlaneScopeExtractor;
 
 impl PayloadScopeExtractor for ControlPlaneScopeExtractor {
     fn extract_scope(
@@ -333,7 +339,8 @@ impl ServiceHandler for SharedControlPlane {
     }
 }
 
-const MUTATION_GATE_SUBJECT: &[u8] = b"hosted-mutation-custody-gate";
+#[doc(hidden)]
+pub const MUTATION_GATE_SUBJECT: &[u8] = b"hosted-mutation-custody-gate";
 const R_GET: u64 = 20;
 const R_LIST: u64 = 21;
 
@@ -354,7 +361,8 @@ fn is_mutating_request(request: &HostedRequest) -> bool {
     }
 }
 
-fn control_plane_transactional_request(request: &HostedRequest) -> bool {
+#[doc(hidden)]
+pub fn control_plane_transactional_request(request: &HostedRequest) -> bool {
     match request.operation.as_str() {
         "enroll" | "policy-publish" => true,
         "review" => {
@@ -390,7 +398,8 @@ fn audit_subject_for(operation: &str) -> &'static [u8] {
     }
 }
 
-fn actor_alias(scope_digest: &[u8; 48], identity: &str) -> [u8; 16] {
+#[doc(hidden)]
+pub fn actor_alias(scope_digest: &[u8; 48], identity: &str) -> [u8; 16] {
     let mut preimage = b"pqvcs/hosted-mutation-gate-actor/v1\0".to_vec();
     preimage.extend_from_slice(scope_digest);
     put_u64(&mut preimage, identity.len() as u64);
@@ -417,7 +426,8 @@ fn mutation_gate_effect_digest(
     sha384(&preimage)
 }
 
-fn decode_audit_payloads(payloads: &[Vec<u8>]) -> Result<Vec<AuditEvent>, String> {
+#[doc(hidden)]
+pub fn decode_audit_payloads(payloads: &[Vec<u8>]) -> Result<Vec<AuditEvent>, String> {
     payloads
         .iter()
         .map(|payload| {
@@ -429,11 +439,10 @@ fn decode_audit_payloads(payloads: &[Vec<u8>]) -> Result<Vec<AuditEvent>, String
 
 /// Fail-closed safety-floor authenticator placeholder used when no external
 /// floor pin verifier is bound in the local synthetic service config.
-#[cfg(test)]
 #[derive(Debug, Clone, Copy, Default)]
-struct UnconfiguredFloorAuth;
+#[doc(hidden)]
+pub struct UnconfiguredFloorAuth;
 
-#[cfg(test)]
 impl SafetyFloorAuthenticator for UnconfiguredFloorAuth {
     fn verify(&self, _signing_bytes: &[u8], _signature: &[u8]) -> bool {
         false
@@ -442,11 +451,10 @@ impl SafetyFloorAuthenticator for UnconfiguredFloorAuth {
 
 /// Fail-closed key-custody placeholder used when no external KMS/HSM custody
 /// port is bound in the local synthetic service config.
-#[cfg(test)]
 #[derive(Debug, Clone, Copy, Default)]
-struct UnconfiguredKeyCustody;
+#[doc(hidden)]
+pub struct UnconfiguredKeyCustody;
 
-#[cfg(test)]
 impl RecoveryKeyCustody for UnconfiguredKeyCustody {
     fn active_key_version(
         &self,
@@ -495,12 +503,14 @@ impl RecoveryKeyCustody for UnconfiguredKeyCustody {
 /// HMAC-authenticated safety-floor pins for the isolated synthetic custody
 /// boundary. The verifier is still the established `SafetyFloorAuthenticator`
 /// port; the symmetric fixture key never appears in logs or diagnostics.
-struct HmacFloorAuth {
+#[doc(hidden)]
+pub struct HmacFloorAuth {
     key: hmac::Key,
 }
 
 impl HmacFloorAuth {
-    fn new(secret: &[u8]) -> Result<Self, String> {
+    #[doc(hidden)]
+    pub fn new(secret: &[u8]) -> Result<Self, String> {
         if !(32..=256).contains(&secret.len()) {
             return fail(
                 "ERR_M8_SERVICE_CONFIG",
@@ -526,14 +536,16 @@ impl SafetyFloorAuthenticator for HmacFloorAuth {
 /// Scoped AES-256-GCM recovery-key custody for the synthetic local service.
 /// The key bytes are loaded from operator-pinned disposable fixture material
 /// and are never emitted. Unknown scopes/versions and rotation fail closed.
-struct ScopedRecoveryKeyCustody {
+#[doc(hidden)]
+pub struct ScopedRecoveryKeyCustody {
     scope: [u8; 48],
     version: u64,
     key: [u8; 32],
 }
 
 impl ScopedRecoveryKeyCustody {
-    fn new(scope: [u8; 48], version: u64, key_bytes: &[u8]) -> Result<Self, String> {
+    #[doc(hidden)]
+    pub fn new(scope: [u8; 48], version: u64, key_bytes: &[u8]) -> Result<Self, String> {
         if version == 0 {
             return fail(
                 "ERR_M8_SERVICE_CONFIG",
@@ -700,7 +712,8 @@ fn parse_backup_response(response: &HostedResponse, expected_action: u64) -> Res
 }
 
 #[allow(clippy::too_many_arguments)]
-fn seed_backup_custody(
+#[doc(hidden)]
+pub fn seed_backup_custody(
     service: &Arc<BackupCustodyService>,
     wire_scope: &WireScope,
     scope_digest: [u8; 48],
@@ -763,7 +776,8 @@ fn seed_backup_custody(
     parse_backup_response(&floor_response, ACTION_PUT_FLOORS)
 }
 
-fn validate_recovery_scope_key(
+#[doc(hidden)]
+pub fn validate_recovery_scope_key(
     recovery_scope: [u8; 48],
     store_scope_key: [u8; 48],
 ) -> Result<(), String> {
@@ -807,18 +821,30 @@ fn custody_separation(operator_values: &[Value]) -> Result<CustodyOperatorSepara
 /// Coverage adapter invoked by [`TransactionCoordinator`] before any mutation
 /// may be acknowledged. It runs [`cover_journal_entry_before_ack`] and binds the
 /// resulting receipt via [`PendingCustodyAcknowledgement::acknowledge`].
-struct CustodyBeforeAckCoverage<R, Cu, F, K, V> {
-    scope: [u8; 48],
-    recovery_store: R,
-    custodian: Cu,
-    floor_auth: F,
-    keys: K,
-    receipt_verifier: V,
-    separation: CustodyOperatorSeparation,
-    key_version: u64,
-    floors: SafetyFloors,
-    last_acknowledgement: Option<CustodyAcknowledgement>,
-    last_covered_receipt: Option<FencedCommitReceipt>,
+#[doc(hidden)]
+pub struct CustodyBeforeAckCoverage<R, Cu, F, K, V> {
+    #[doc(hidden)]
+    pub scope: [u8; 48],
+    #[doc(hidden)]
+    pub recovery_store: R,
+    #[doc(hidden)]
+    pub custodian: Cu,
+    #[doc(hidden)]
+    pub floor_auth: F,
+    #[doc(hidden)]
+    pub keys: K,
+    #[doc(hidden)]
+    pub receipt_verifier: V,
+    #[doc(hidden)]
+    pub separation: CustodyOperatorSeparation,
+    #[doc(hidden)]
+    pub key_version: u64,
+    #[doc(hidden)]
+    pub floors: SafetyFloors,
+    #[doc(hidden)]
+    pub last_acknowledgement: Option<CustodyAcknowledgement>,
+    #[doc(hidden)]
+    pub last_covered_receipt: Option<FencedCommitReceipt>,
 }
 
 enum CoveredEntryLookup {
@@ -830,7 +856,8 @@ enum CoveredEntryLookup {
     CorruptOrUnavailable,
 }
 
-fn commit_coverage_digest(commit: &FencedCommitReceipt) -> [u8; 48] {
+#[doc(hidden)]
+pub fn commit_coverage_digest(commit: &FencedCommitReceipt) -> [u8; 48] {
     let mut preimage = Vec::from(b"pqvcs/m8/custody-commit-coverage/v1\0".as_slice());
     preimage.extend_from_slice(&commit.revision.to_be_bytes());
     preimage.extend_from_slice(&commit.fence.get().to_be_bytes());
@@ -1135,9 +1162,12 @@ type AuditChainSource =
     Arc<dyn Fn() -> Result<BTreeMap<[u8; 48], AuditChain>, TransportError> + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct DurableCoordinates {
-    revision: u64,
-    fence: u64,
+#[doc(hidden)]
+pub struct DurableCoordinates {
+    #[doc(hidden)]
+    pub revision: u64,
+    #[doc(hidden)]
+    pub fence: u64,
 }
 
 fn map_tx_failure(error: TransactionFailure) -> TransportError {
@@ -1157,12 +1187,16 @@ fn map_tx_failure(error: TransactionFailure) -> TransportError {
 ///
 /// Any missing, unavailable or failed custody/transaction/audit check fails
 /// closed so the caller never receives `host-accepted`.
-struct ProductionMutationGate<H, C, S, St, Cv> {
-    inner: H,
+#[doc(hidden)]
+pub struct ProductionMutationGate<H, C, S, St, Cv> {
+    #[doc(hidden)]
+    pub inner: H,
     scope_digest: [u8; 48],
-    scope_digests: BTreeMap<WireScope, [u8; 48]>,
+    #[doc(hidden)]
+    pub scope_digests: BTreeMap<WireScope, [u8; 48]>,
     commit_time_ms: u64,
-    operations: Mutex<ServiceOperationsAdapter<C, S>>,
+    #[doc(hidden)]
+    pub operations: Mutex<ServiceOperationsAdapter<C, S>>,
     audit_source: Option<AuditChainSource>,
     lifecycle_audit_source: Option<AuditChainSource>,
     operator_bindings: IndependentOperatorBindings,
@@ -1180,8 +1214,8 @@ where
     St: FencedTransactionStore,
     Cv: TransactionCoverage,
 {
-    #[cfg(test)]
-    fn new(
+    #[doc(hidden)]
+    pub fn new(
         inner: H,
         scope_digest: [u8; 48],
         commit_time_ms: u64,
@@ -1203,7 +1237,8 @@ where
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn with_coordinates(
+    #[doc(hidden)]
+    pub fn with_coordinates(
         inner: H,
         scope_digest: [u8; 48],
         commit_time_ms: u64,
@@ -1229,12 +1264,14 @@ where
         }
     }
 
-    fn with_inline_lifecycle_transactions(mut self) -> Self {
+    #[doc(hidden)]
+    pub fn with_inline_lifecycle_transactions(mut self) -> Self {
         self.inline_lifecycle_transactions = true;
         self
     }
 
-    fn with_configured_scopes(
+    #[doc(hidden)]
+    pub fn with_configured_scopes(
         mut self,
         configured_scopes: &BTreeMap<WireScope, CoreScope>,
     ) -> Result<Self, TransportError> {
@@ -1246,13 +1283,15 @@ where
         Ok(self)
     }
 
-    fn with_audit_source(mut self, source: AuditChainSource) -> Result<Self, TransportError> {
+    #[doc(hidden)]
+    pub fn with_audit_source(mut self, source: AuditChainSource) -> Result<Self, TransportError> {
         self.audit_source = Some(source);
         self.sync_inline_audit_chains()?;
         Ok(self)
     }
 
-    fn with_lifecycle_audit_source(
+    #[doc(hidden)]
+    pub fn with_lifecycle_audit_source(
         mut self,
         source: AuditChainSource,
     ) -> Result<Self, TransportError> {
@@ -1261,7 +1300,8 @@ where
         Ok(self)
     }
 
-    fn sync_inline_audit_chains(&self) -> Result<(), TransportError> {
+    #[doc(hidden)]
+    pub fn sync_inline_audit_chains(&self) -> Result<(), TransportError> {
         let Some(source) = self.audit_source.as_ref() else {
             return Ok(());
         };
@@ -1280,7 +1320,8 @@ where
         Ok(())
     }
 
-    fn sync_inline_lifecycle_audit_chains(&self) -> Result<(), TransportError> {
+    #[doc(hidden)]
+    pub fn sync_inline_lifecycle_audit_chains(&self) -> Result<(), TransportError> {
         let Some(source) = self.lifecycle_audit_source.as_ref() else {
             return Ok(());
         };
@@ -1578,16 +1619,26 @@ where
     }
 }
 
-struct ControlPlaneAdmissionProvider<S = PgHostedStore> {
-    service: Arc<ControlPlaneService<S>>,
-    credential: ControlCredential,
-    tenant_id: [u8; 16],
-    terms_revision: u64,
-    terms_digest: [u8; 48],
-    build_digest: Option<[u8; 48]>,
-    trusted_time: TimeIntervalMs,
-    revoked_signer_keys: BTreeSet<[u8; 48]>,
-    configured_scopes: BTreeMap<WireScope, CoreScope>,
+#[doc(hidden)]
+pub struct ControlPlaneAdmissionProvider<S = PgHostedStore> {
+    #[doc(hidden)]
+    pub service: Arc<ControlPlaneService<S>>,
+    #[doc(hidden)]
+    pub credential: ControlCredential,
+    #[doc(hidden)]
+    pub tenant_id: [u8; 16],
+    #[doc(hidden)]
+    pub terms_revision: u64,
+    #[doc(hidden)]
+    pub terms_digest: [u8; 48],
+    #[doc(hidden)]
+    pub build_digest: Option<[u8; 48]>,
+    #[doc(hidden)]
+    pub trusted_time: TimeIntervalMs,
+    #[doc(hidden)]
+    pub revoked_signer_keys: BTreeSet<[u8; 48]>,
+    #[doc(hidden)]
+    pub configured_scopes: BTreeMap<WireScope, CoreScope>,
 }
 
 impl<S: HostedStateStore + Send + 'static> IngressContextProvider
@@ -1647,14 +1698,17 @@ impl<S: HostedStateStore + Send + 'static> IngressContextProvider
 /// transaction contract as the hosted control plane. Each mutation fact and
 /// exact audit event payload is appended as one journal entry in one
 /// `HostedStateStore::append_journal` transaction.
-struct DurableAuditCommitter<S = PgHostedStore> {
-    store: S,
+#[doc(hidden)]
+pub struct DurableAuditCommitter<S = PgHostedStore> {
+    #[doc(hidden)]
+    pub store: S,
     revision: u64,
     fence: u64,
 }
 
 impl<S: HostedStateStore + HostedAuditReplay> DurableAuditCommitter<S> {
-    fn open(mut store: S) -> Result<(Self, Vec<AuditEvent>), String> {
+    #[doc(hidden)]
+    pub fn open(mut store: S) -> Result<(Self, Vec<AuditEvent>), String> {
         let loaded = store
             .load(AUDIT_SUBJECT)
             .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: operations audit store load".to_owned())?;
@@ -1729,7 +1783,8 @@ impl<S: HostedStateStore> AuditAtomicCommitter for DurableAuditCommitter<S> {
     }
 }
 
-fn operator_alias(operator: &[u8; 16], role_index: usize, backup: bool) -> [u8; 16] {
+#[doc(hidden)]
+pub fn operator_alias(operator: &[u8; 16], role_index: usize, backup: bool) -> [u8; 16] {
     let mut preimage = b"pqvcs/m8-service/oncall-alias/v1\0".to_vec();
     preimage.extend_from_slice(operator);
     preimage.extend_from_slice(&(role_index as u64).to_be_bytes());
@@ -2348,7 +2403,8 @@ pub fn main() -> ExitCode {
     }
 }
 
-fn ensure_configured_scopes_enrolled(
+#[doc(hidden)]
+pub fn ensure_configured_scopes_enrolled(
     configured_scopes: &BTreeMap<WireScope, CoreScope>,
     enrolled_scopes: &BTreeMap<WireScope, CoreScope>,
 ) -> Result<(), String> {
