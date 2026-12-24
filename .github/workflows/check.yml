@@ -92,6 +92,10 @@ jobs:
         run: python3 scripts/automation/run_tests.py
       - name: Test M8 lab harness
         run: python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+      - name: Audit prototype content and CLI syntax
+        run: |
+          python3 docs/prototypes/prototype_audit.py
+          python3 -m unittest docs/prototypes/test_prototype_audit.py
       - name: Check M4 review risks
         if: github.event_name == 'pull_request'
         run: |

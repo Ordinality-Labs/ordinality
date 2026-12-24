@@ -89,7 +89,7 @@
             <div class="file-header">
               <div class="file-header-left">
                 <span class="file-header-path" id="resolver-file-path">src/auth/token.rs</span>
-                <span class="code-chip">ord resolve --3way</span>
+                <span class="code-chip">ord resolve --show</span>
               </div>
               <div class="file-header-right">
                 <span id="resolver-hunk-indicator">Hunk 1 of 2</span>
@@ -133,7 +133,7 @@
                 <h2 class="section-label">OFFLINE PROOF &amp; RECEIPT</h2>
               </div>
               <div class="proof-cmd-strip">
-                <span class="code-chip">ord proof verify --offline</span>
+                <span class="code-chip" id="resolver-proof-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp</span>
               </div>
               <div class="kv-table">
                 <div class="kv-row">
@@ -141,11 +141,11 @@
                   <span class="kv-val" id="resolver-proof-id">pcc_8f2a9c41</span>
                 </div>
                 <div class="kv-row">
-                  <span class="kv-label">Ed25519 signature check</span>
+                  <span class="kv-label">ML-DSA-87 + ECDSA P-384 signature</span>
                   <span class="badge badge-accent badge-mono" id="resolver-proof-sig">PASS</span>
                 </div>
                 <div class="kv-row">
-                  <span class="kv-label">BLAKE3 tree hash match</span>
+                  <span class="kv-label">SHA-384 tree hash match</span>
                   <span class="badge badge-accent badge-mono" id="resolver-proof-hash">PASS</span>
                 </div>
                 <div class="kv-row">
@@ -221,7 +221,7 @@
                   <h2 class="panel-heading">Parked &amp; Diverged Revisions</h2>
                   <span class="badge" id="bridge-revisions-count">3 revisions</span>
                 </div>
-                <span class="mono text-muted" style="font-size: 11px;">ord log --bridge</span>
+                <span class="mono text-muted" style="font-size: 11px;">ord log --all</span>
               </div>
               <div class="wb-2d-scroll" style="overflow-x: auto;">
                 <table class="data-table">
@@ -281,11 +281,11 @@
               </div>
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 6px; border-bottom: none;">
-                  <span class="section-label" id="inspector-preview-label">DRY-RUN PREVIEW</span>
-                  <span class="mono text-muted" style="font-size: 11px;">ord git sync</span>
+                  <span class="section-label" id="inspector-preview-label">BRIDGE MAPPING PREVIEW</span>
+                  <span class="mono text-muted" style="font-size: 11px;">ord git mapping</span>
                 </div>
                 <div class="dry-run-box">
-                  <div class="dry-run-cmd" id="dry-run-cmd">$ ord git sync --dry-run</div>
+                  <div class="dry-run-cmd" id="dry-run-cmd">$ ord git mapping</div>
                   <div class="dry-run-out" id="dry-run-output"></div>
                 </div>
                 <div class="action-row-end">
@@ -298,7 +298,7 @@
         </div>
       </section>
 
-      <!-- VIEW 3: Offline Proofs Inspector (ord proof show / ord proof verify --offline) -->
+      <!-- VIEW 3: Offline Proofs Inspector (ord proof show / ord proof verify) -->
       <section class="view-panel" id="view-offline-proofs" data-view-panel="offline-proofs" aria-label="Offline Proofs Inspector">
         <div class="workbench-container">
           <div class="proofs-grid wb-grid">
@@ -311,7 +311,7 @@
               <ul class="queue-list" id="proof-bundles-list"></ul>
               <div class="card-section">
                 <div class="notice-bar">
-                  Local-first offline verification only. Evaluates canonical <code class="mono">.ocp</code> digests, Ed25519 signatures, and local ACW scopes without network access.
+                  Local-first offline verification only. Evaluates canonical <code class="mono">.ocp</code> SHA-384 digests, composite ML-DSA-87 + ECDSA P-384 signatures, and local ACW scopes without network access.
                 </div>
               </div>
             </aside>
@@ -321,7 +321,7 @@
               <div class="card-header">
                 <div class="file-header-left">
                   <h2 class="panel-heading" id="proof-detail-title">pcc_8f2a9c41</h2>
-                  <span class="code-chip">ord proof verify --offline</span>
+                  <span class="code-chip" id="proof-detail-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json</span>
                 </div>
                 <span class="badge badge-accent badge-mono" id="proof-detail-verdict">VERIFIED (OFFLINE)</span>
               </div>
@@ -388,7 +388,7 @@
                   <h2 class="panel-heading">Operation History</h2>
                   <span class="badge" id="log-visible-count">4 operations</span>
                 </div>
-                <span class="mono text-muted" style="font-size: 11px;">ord log --limit 20</span>
+                <span class="mono text-muted" style="font-size: 11px;">ord log -n 20</span>
               </div>
               <div class="wb-2d-scroll" style="overflow-x: auto;">
                 <table class="data-table">
@@ -418,7 +418,7 @@
               <div class="card-section">
                 <div class="section-label mb-2">RECORDED COMMAND</div>
                 <div class="dry-run-box">
-                  <div class="dry-run-cmd" id="log-detail-cmd">$ ord agent run --warrant acw_4092_8f2a</div>
+                  <div class="dry-run-cmd" id="log-detail-cmd">$ ord agent --scope "src/auth/*" -- claude "update ttl clock"</div>
                   <div class="dry-run-out" id="log-detail-summary"></div>
                 </div>
               </div>

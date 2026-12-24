@@ -1,5 +1,5 @@
 /* Realistic local JSON fixtures modeled on `ord resolve`, `ord proof show`,
- * `ord proof verify --offline`, `ord git sync`, `ord git mapping`, and `ord log`.
+ * `ord proof verify`, `ord git sync`, `ord git mapping`, and `ord log`.
  * Strictly uses post-migration `ord` / `.ord` / `refs/ord/` / `ord-change` naming
  * and local-first preview honesty (no unshipped compliance or daemon claims).
  */
@@ -34,8 +34,9 @@ window.ORD_FIXTURES = {
       saved: false,
       proof: {
         bundleId: 'pcc_8f2a9c41',
-        ed25519Check: 'PASS',
-        blake3TreeMatch: 'PASS',
+        filePath: '.ord/proofs/pcc_8f2a9c41.ocp',
+        signatureCheck: 'PASS',
+        sha384TreeMatch: 'PASS',
         warrantScope: 'src/auth/*',
         signer: 'agent-runner-04',
         parent: '4a91e0c..8f2a',
@@ -121,8 +122,9 @@ window.ORD_FIXTURES = {
       saved: false,
       proof: {
         bundleId: 'pcc_7c1b02e8',
-        ed25519Check: 'PASS',
-        blake3TreeMatch: 'PASS',
+        filePath: '.ord/proofs/pcc_7c1b02e8.ocp',
+        signatureCheck: 'PASS',
+        sha384TreeMatch: 'PASS',
         warrantScope: 'src/session/*',
         signer: 'agent-runner-04',
         parent: '4a91e0c..8f2a',
@@ -221,20 +223,20 @@ window.ORD_FIXTURES = {
       filePath: '.ord/proofs/pcc_8f2a9c41.ocp',
       changeId: 'ord-change-3e90',
       verdict: 'VERIFIED (OFFLINE)',
-      ed25519Check: 'PASS',
-      blake3TreeMatch: 'PASS',
+      signatureCheck: 'PASS',
+      sha384TreeMatch: 'PASS',
       warrantScope: 'src/auth/*',
       signer: 'agent-runner-04',
       parent: '4a91e0c..8f2a',
       mode: 'airgapped / offline',
-      treeDigest: 'blake3:4c8b19f2e10a77d4910e22b38c1a5f90',
+      treeDigest: 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
       envelopeBytes: 2840,
       recordedAt: '2026-12-21T15:52:10Z',
       acwId: 'acw_4092_8f2a',
       checks: [
         { name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: '2,840 bytes <= 1,048,576 limit' },
-        { name: 'Ed25519 signature check', status: 'PASS', detail: 'device key agent-runner-04' },
-        { name: 'BLAKE3 tree hash match', status: 'PASS', detail: 'matches working-copy snapshot' },
+        { name: 'ML-DSA-87 + ECDSA P-384 signature check', status: 'PASS', detail: 'device key agent-runner-04' },
+        { name: 'SHA-384 tree hash match', status: 'PASS', detail: 'matches working-copy snapshot' },
         { name: 'Local ACW warrant scope', status: 'PASS', detail: 'all touched paths within src/auth/*' },
         { name: 'Parent chain continuity', status: 'PASS', detail: 'parent 4a91e0c present in .ord/objects' }
       ],
@@ -247,8 +249,8 @@ window.ORD_FIXTURES = {
         warrant_id: 'acw_4092_8f2a',
         warrant_scope: ['src/auth/*'],
         parent_revision: '4a91e0c8f2a',
-        tree_hash: 'blake3:4c8b19f2e10a77d4910e22b38c1a5f90',
-        signature_algorithm: 'ed25519',
+        tree_hash: 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
+        signature_algorithm: 'ml-dsa-87+ecdsa-p384',
         offline_verdict: 'pass'
       }
     },
@@ -257,20 +259,20 @@ window.ORD_FIXTURES = {
       filePath: '.ord/proofs/pcc_7c1b02e8.ocp',
       changeId: 'ord-change-7c1b',
       verdict: 'VERIFIED (OFFLINE)',
-      ed25519Check: 'PASS',
-      blake3TreeMatch: 'PASS',
+      signatureCheck: 'PASS',
+      sha384TreeMatch: 'PASS',
       warrantScope: 'src/session/*',
       signer: 'agent-runner-04',
       parent: '4a91e0c..8f2a',
       mode: 'airgapped / offline',
-      treeDigest: 'blake3:9f2e10a4c8b133e2801f55a91d2c7e04',
+      treeDigest: 'sha384:9f2e10a4c8b133e2801f55a91d2c7e04',
       envelopeBytes: 2412,
       recordedAt: '2026-12-21T15:48:03Z',
       acwId: 'acw_4092_7c1b',
       checks: [
         { name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: '2,412 bytes <= 1,048,576 limit' },
-        { name: 'Ed25519 signature check', status: 'PASS', detail: 'device key agent-runner-04' },
-        { name: 'BLAKE3 tree hash match', status: 'PASS', detail: 'matches session snapshot' },
+        { name: 'ML-DSA-87 + ECDSA P-384 signature check', status: 'PASS', detail: 'device key agent-runner-04' },
+        { name: 'SHA-384 tree hash match', status: 'PASS', detail: 'matches session snapshot' },
         { name: 'Local ACW warrant scope', status: 'PASS', detail: 'all touched paths within src/session/*' },
         { name: 'Parent chain continuity', status: 'PASS', detail: 'parent 4a91e0c present in .ord/objects' }
       ],
@@ -283,8 +285,8 @@ window.ORD_FIXTURES = {
         warrant_id: 'acw_4092_7c1b',
         warrant_scope: ['src/session/*'],
         parent_revision: '4a91e0c8f2a',
-        tree_hash: 'blake3:9f2e10a4c8b133e2801f55a91d2c7e04',
-        signature_algorithm: 'ed25519',
+        tree_hash: 'sha384:9f2e10a4c8b133e2801f55a91d2c7e04',
+        signature_algorithm: 'ml-dsa-87+ecdsa-p384',
         offline_verdict: 'pass'
       }
     },
@@ -293,20 +295,20 @@ window.ORD_FIXTURES = {
       filePath: '.ord/proofs/pcc_1b049a12.ocp',
       changeId: 'ord-change-1b04',
       verdict: 'VERIFIED (OFFLINE)',
-      ed25519Check: 'PASS',
-      blake3TreeMatch: 'PASS',
+      signatureCheck: 'PASS',
+      sha384TreeMatch: 'PASS',
       warrantScope: 'README.md',
       signer: 'human-local-4092',
       parent: '72b09f3..1b04',
       mode: 'airgapped / offline',
-      treeDigest: 'blake3:72b09f3e55c08a19b2d04e67c1f33a88',
+      treeDigest: 'sha384:72b09f3e55c08a19b2d04e67c1f33a88',
       envelopeBytes: 1980,
       recordedAt: '2026-12-21T15:20:41Z',
       acwId: 'human-direct-sign',
       checks: [
         { name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: '1,980 bytes <= 1,048,576 limit' },
-        { name: 'Ed25519 signature check', status: 'PASS', detail: 'local device key human-local-4092' },
-        { name: 'BLAKE3 tree hash match', status: 'PASS', detail: 'matches synced tree 72b09f3e55c0' },
+        { name: 'ML-DSA-87 + ECDSA P-384 signature check', status: 'PASS', detail: 'local device key human-local-4092' },
+        { name: 'SHA-384 tree hash match', status: 'PASS', detail: 'matches synced tree 72b09f3e55c0' },
         { name: 'Local ACW warrant scope', status: 'PASS', detail: 'human direct operation' },
         { name: 'Parent chain continuity', status: 'PASS', detail: 'root chain verified locally' }
       ],
@@ -319,8 +321,8 @@ window.ORD_FIXTURES = {
         warrant_id: 'human-direct-sign',
         warrant_scope: ['README.md'],
         parent_revision: '72b09f31b04',
-        tree_hash: 'blake3:72b09f3e55c08a19b2d04e67c1f33a88',
-        signature_algorithm: 'ed25519',
+        tree_hash: 'sha384:72b09f3e55c08a19b2d04e67c1f33a88',
+        signature_algorithm: 'ml-dsa-87+ecdsa-p384',
         offline_verdict: 'pass'
       }
     }
@@ -329,7 +331,7 @@ window.ORD_FIXTURES = {
   actionLog: [
     {
       opId: 'op_91f4c2',
-      command: 'ord agent run --warrant acw_4092_8f2a',
+      command: 'ord agent --scope "src/auth/*" -- claude "update ttl clock"',
       changeId: 'ord-change-3e90',
       actorType: 'agent',
       actorLabel: 'Agent Run #8f2a',
@@ -348,7 +350,7 @@ window.ORD_FIXTURES = {
       timestamp: '15:49:22',
       status: 'Signed',
       paths: ['src/auth/token.rs', 'src/session/store.rs'],
-      summary: 'Saved local working-copy snapshot with Ed25519 operation signature to .ord/objects.',
+      summary: 'Saved local working-copy snapshot with ML-DSA-87 + ECDSA P-384 operation signature to .ord/objects.',
       proofId: 'pcc_7c1b02e8'
     },
     {

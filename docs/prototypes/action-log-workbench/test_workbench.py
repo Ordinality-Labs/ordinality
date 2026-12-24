@@ -179,7 +179,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#tab-proof").is_visible()
             proof_text = page.locator("#tab-proof").text_content() or ""
             assert "PCC Receipt Hash" in proof_text
-            assert "Ed25519 Signature Status" in proof_text
+            assert "ML-DSA-87 + ECDSA P-384 Signature" in proof_text
             assert "Local-Only Verification Timestamp" in proof_text
             assert "ord proof verify" in proof_text
 

@@ -293,9 +293,11 @@
     });
 
     /* Right Offline Proof & Receipt Pane */
+    document.getElementById('resolver-proof-cmd').textContent =
+      'ord proof verify ' + file.proof.filePath;
     document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
-    document.getElementById('resolver-proof-sig').textContent = file.proof.ed25519Check;
-    document.getElementById('resolver-proof-hash').textContent = file.proof.blake3TreeMatch;
+    document.getElementById('resolver-proof-sig').textContent = file.proof.signatureCheck;
+    document.getElementById('resolver-proof-hash').textContent = file.proof.sha384TreeMatch;
     document.getElementById('resolver-proof-scope').textContent = file.proof.warrantScope;
     document.getElementById('resolver-proof-signer').textContent = file.proof.signer;
     document.getElementById('resolver-proof-parent').textContent = file.proof.parent;
@@ -378,14 +380,14 @@
         var primaryAction = '';
         if (rev.status === 'Parked') {
           primaryAction =
-            '<button type="button" class="btn btn-sm" data-row-action="preview-import" data-change-id="' +
+            '<button type="button" class="btn btn-sm" data-row-action="preview-mapping" data-change-id="' +
             escapeHtml(rev.changeId) +
-            '">Preview Import</button>';
+            '">Inspect Mapping</button>';
         } else if (rev.status === 'Ahead by 1') {
           primaryAction =
-            '<button type="button" class="btn btn-sm" data-row-action="re-park" data-change-id="' +
+            '<button type="button" class="btn btn-sm" data-row-action="sync-bridge" data-change-id="' +
             escapeHtml(rev.changeId) +
-            '">Re-park</button>';
+            '">Sync Bridge</button>';
         }
         return (
           '<tr class="' +
@@ -437,22 +439,23 @@
         if (!rev) return;
         state.selectedBridgeId = changeId;
 
-        if (action === 'preview-import') {
+        if (action === 'preview-mapping') {
           state.bridgeInspectorMode = 'dry-run';
-          appendCliLog('$ ord git sync --dry-run ' + rev.changeId, rev.dryRunOutput);
-        } else if (action === 're-park') {
-          rev.status = 'Parked';
+          appendCliLog('$ ord git mapping', rev.dryRunOutput);
+        } else if (action === 'sync-bridge') {
+          rev.status = 'Synced';
+          rev.ordTree = rev.gitTree;
           rev.dryRunOutput =
-            '+ re-parked ' +
+            '= ' +
             rev.changeId +
             ' (' +
             rev.gitSha +
-            ')\n~ awaiting explicit ord git sync to export refs/ord/heads/main -> refs/heads/main';
+            ') synced\n~ refs/ord/heads/main == refs/heads/main\nNo changes required.';
           state.bridgeInspectorMode = 'dry-run';
-          appendCliLog('$ ord git park ' + rev.changeId, 'Parked ' + rev.changeId + ' (' + rev.gitSha + ')');
+          appendCliLog('$ ord git sync', 'Synchronized ' + rev.changeId + ' (' + rev.gitSha + ')');
         } else if (action === 'inspect-diff') {
           state.bridgeInspectorMode = 'diff';
-          appendCliLog('$ ord diff --bridge ' + rev.changeId, rev.diffSummary);
+          appendCliLog('$ ord diff -r ' + rev.changeId, rev.diffSummary);
         }
         renderGitBridge();
         renderConflictQueue();
@@ -496,11 +499,11 @@
 
     if (state.bridgeInspectorMode === 'diff') {
       document.getElementById('inspector-preview-label').textContent = 'TREE DIFF INSPECTOR';
-      document.getElementById('dry-run-cmd').textContent = '$ ord diff --bridge ' + selected.changeId;
+      document.getElementById('dry-run-cmd').textContent = '$ ord diff -r ' + selected.changeId;
       document.getElementById('dry-run-output').textContent = selected.diffSummary;
     } else {
-      document.getElementById('inspector-preview-label').textContent = 'DRY-RUN PREVIEW';
-      document.getElementById('dry-run-cmd').textContent = '$ ord git sync --dry-run';
+      document.getElementById('inspector-preview-label').textContent = 'BRIDGE MAPPING PREVIEW';
+      document.getElementById('dry-run-cmd').textContent = '$ ord git mapping';
       document.getElementById('dry-run-output').textContent = selected.dryRunOutput;
     }
   }
@@ -536,7 +539,7 @@
           escapeHtml(b.warrantScope) +
           '</span>' +
           '<span class="mono text-muted">' +
-          escapeHtml(b.ed25519Check) +
+          escapeHtml(b.signatureCheck) +
           '</span>' +
           '</div>' +
           '</button>' +
@@ -554,6 +557,8 @@
     });
 
     document.getElementById('proof-detail-title').textContent = selected.bundleId;
+    document.getElementById('proof-detail-cmd').textContent =
+      'ord proof verify ' + selected.filePath + ' --json';
     document.getElementById('proof-detail-verdict').textContent = selected.verdict;
     document.getElementById('proof-detail-meta').innerHTML =
       '<div class="kv-row"><span class="kv-label">Bundle file</span><span class="kv-val">' +
@@ -753,8 +758,12 @@
         hunk.choice = choice;
         hunk.status = 'resolved';
         hunk.resolvedText = hunk.snippets[choice];
+        var resolveCmd =
+          choice === 'both'
+            ? '$ ord resolve --mark-resolved ' + file.path + ' # combined hunk ' + hunk.index
+            : '$ ord resolve --take ' + choice + ' ' + file.path + ' # hunk ' + hunk.index;
         appendCliLog(
-          '$ ord resolve --take ' + choice + ' ' + file.path + ' # hunk ' + hunk.index,
+          resolveCmd,
           'Applied ' + choice + ' to ' + file.path + ' (Hunk ' + hunk.index + ')'
         );
         renderConflictResolver();
@@ -825,7 +834,7 @@
       state.bridgeInspectorMode = 'dry-run';
       announceSyncFeedback('Synced ' + selected.changeId + ' via ord git sync.');
       appendCliLog(
-        '$ ord git sync ' + selected.changeId,
+        '$ ord git sync',
         'Imported ' + selected.changeId + ' and updated refs/ord/heads/main -> refs/heads/main (0 conflicts)'
       );
       renderGitBridge();
@@ -835,7 +844,7 @@
     document.getElementById('refresh-dry-run-btn').addEventListener('click', function () {
       var selected = getSelectedBridgeRevision();
       state.bridgeInspectorMode = 'dry-run';
-      appendCliLog('$ ord git sync --dry-run', selected.dryRunOutput);
+      appendCliLog('$ ord git mapping', selected.dryRunOutput);
       renderGitBridge();
     });
 
@@ -868,11 +877,11 @@
       var msg =
         'Offline verification PASS for ' +
         bundle.bundleId +
-        ' (Ed25519 + BLAKE3 + ACW ' +
+        ' (ML-DSA-87 + ECDSA P-384 + SHA-384 + ACW ' +
         bundle.warrantScope +
         ').';
       document.getElementById('proof-verify-feedback').textContent = msg;
-      appendCliLog('$ ord proof verify --offline ' + bundle.filePath, msg);
+      appendCliLog('$ ord proof verify ' + bundle.filePath + ' --json', msg);
     });
 
     document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (btn) {
@@ -902,13 +911,13 @@
       });
       if (!op) return;
       var msg =
-        'Dry-run: ord undo ' +
+        'Dry-run: ord undo --dry-run --op ' +
         op.opId +
         ' would restore ' +
         op.paths.join(', ') +
         ' without rewriting history.';
       document.getElementById('log-undo-feedback').textContent = msg;
-      appendCliLog('$ ord undo --dry-run ' + op.opId, msg);
+      appendCliLog('$ ord undo --dry-run --op ' + op.opId, msg);
     });
 
     /* CLI Drawer & Settings Popover */

@@ -1,0 +1,683 @@
+#!/usr/bin/env python3
+"""Recursive crypto-honesty and `ord` CLI syntax audit helpers for Ordinality prototypes.
+
+Sourced directly from:
+  - `crates/pqvcs-build-firewall/src/firewall.rs` (`is_secondary_crypto`)
+  - `crates/pqvcs-cli/src/cli.rs` and `crates/pqvcs-cli/src/commands/` (`clap` definitions)
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import shlex
+
+PROTOTYPE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = PROTOTYPE_DIR.parent.parent
+FIREWALL_RS = REPO_ROOT / "crates" / "pqvcs-build-firewall" / "src" / "firewall.rs"
+CLI_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs"
+CLI_COMMANDS_DIR = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "commands"
+
+PROTOTYPE_TEXT_EXTENSIONS = (".html", ".js", ".css", ".md")
+CLI_SCAN_EXTENSIONS = (".html", ".js", ".md")
+
+HOME_STAGING_PATTERNS = (
+    ("git_stage_hunk_label", re.compile(r"\b(?:Un)?Stage\s+Hunk\b", re.IGNORECASE)),
+    ("git_stage_checkbox", re.compile(r"(?:data-)?stage-checkbox(?:-target)?", re.IGNORECASE)),
+    ("git_staged_counter", re.compile(r"\bstaged-counter\b", re.IGNORECASE)),
+    ("git_staged_term", re.compile(r"\b(?:un)?staged\b", re.IGNORECASE)),
+)
+
+# Shipped Ordinality primitives (ML-DSA-87 + ECDSA P-384 + SHA-384 via aws-lc-rs) and
+# generic short English tokens from firewall.rs crate names that are not secondary crypto claims in prose.
+_FIREWALL_TOKEN_EXCLUSIONS = frozenset({
+    "ml-dsa",
+    "ecdsa",
+    "p384",
+    "idea",
+    "ring",
+    "des",
+    "ctr",
+    "cbc",
+    "ecb",
+    "ofb",
+    "boring",
+})
+
+_EXTRA_FORBIDDEN_CRYPTO_PATTERNS = (
+    ("forbidden_crypto_blake3_prefix", re.compile(r"(?<![a-zA-Z0-9_-])blake3:", re.IGNORECASE)),
+    ("forbidden_crypto_b3_prefix", re.compile(r"(?<![a-zA-Z0-9_-])b3:[0-9a-f]{4,}", re.IGNORECASE)),
+)
+
+_NON_COMMAND_ORD_SECOND_TOKENS = frozenset({
+    "is", "are", "was", "were", "will", "can", "could", "does", "do", "has", "have",
+    "in", "on", "to", "for", "with", "and", "or", "the", "a", "an", "of", "at", "by", "from",
+    "binary", "cli", "command", "commands", "verb", "verbs", "workflow", "workflows",
+    "prototype", "prototypes", "repository", "repositories", "repo", "operation", "operations",
+    "output", "outputs", "snapshot", "snapshots", "working", "local", "proofs", "receipt",
+    "change", "changes", "tree", "graph", "bridge", "colocation", "colocated", "syntax",
+    "unknown-cmd",
+})
+
+
+def collect_prototype_files(
+    prototype_dir: Path,
+    extensions: tuple[str, ...] = PROTOTYPE_TEXT_EXTENSIONS,
+) -> list[Path]:
+    """Recursively collect non-Python prototype asset files under prototype_dir."""
+    if not prototype_dir.is_dir():
+        return []
+    files = [
+        path
+        for path in prototype_dir.rglob("*")
+        if path.is_file() and path.suffix.lower() in extensions
+    ]
+    return sorted(files, key=lambda path: path.relative_to(prototype_dir).as_posix())
+
+
+def _strip_rust_comments(text: str) -> str:
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    text = re.sub(r"//[^\n]*", "", text)
+    return text
+
+
+def _extract_brace_block(text: str, start_brace_idx: int) -> str:
+    depth = 0
+    for idx in range(start_brace_idx, len(text)):
+        ch = text[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start_brace_idx + 1 : idx]
+    return ""
+
+
+def _pascal_to_kebab(name: str) -> str:
+    s1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1-\2", name)
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", s1).lower()
+
+
+def load_forbidden_crypto_tokens(firewall_path: Path = FIREWALL_RS) -> list[str]:
+    """Parse forbidden secondary crypto tokens from crates/pqvcs-build-firewall/src/firewall.rs."""
+    if not firewall_path.exists():
+        raise FileNotFoundError(f"Build firewall source not found: {firewall_path}")
+    text = _strip_rust_comments(firewall_path.read_text(encoding="utf-8"))
+    fn_match = re.search(r"fn\s+is_secondary_crypto\s*\([^)]*\)\s*->\s*bool\s*\{", text)
+    if not fn_match:
+        raise ValueError(f"Could not locate fn is_secondary_crypto in {firewall_path}")
+    body = _extract_brace_block(text, fn_match.end() - 1)
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for match in re.finditer(r'"([a-zA-Z0-9_-]+)"', body):
+        token = match.group(1).lower()
+        if token in _FIREWALL_TOKEN_EXCLUSIONS or token in seen:
+            continue
+        seen.add(token)
+        tokens.append(token)
+    return tokens
+
+
+def audit_forbidden_crypto(
+    prototype_dir: Path = PROTOTYPE_DIR,
+    firewall_path: Path = FIREWALL_RS,
+) -> dict[str, object]:
+    """Recursively scan prototype assets for forbidden secondary crypto identifiers."""
+    tokens = load_forbidden_crypto_tokens(firewall_path)
+    patterns: list[tuple[str, re.Pattern[str]]] = [
+        (
+            f"forbidden_crypto_{token}",
+            re.compile(rf"(?<![a-zA-Z0-9_-]){re.escape(token)}(?![a-zA-Z0-9_-])", re.IGNORECASE),
+        )
+        for token in tokens
+    ]
+    patterns.extend(_EXTRA_FORBIDDEN_CRYPTO_PATTERNS)
+
+    violations: list[dict[str, object]] = []
+    scanned_files: list[str] = []
+    for path in collect_prototype_files(prototype_dir, PROTOTYPE_TEXT_EXTENSIONS):
+        rel = path.relative_to(prototype_dir).as_posix()
+        scanned_files.append(rel)
+        text = path.read_text(encoding="utf-8")
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in patterns:
+                for match in pattern.finditer(line):
+                    violations.append(
+                        {
+                            "file": rel,
+                            "line": line_no,
+                            "rule": rule,
+                            "match": match.group(0),
+                        }
+                    )
+
+    return {
+        "passed": len(violations) == 0,
+        "scanned_file_count": len(scanned_files),
+        "token_count": len(tokens),
+        "violation_count": len(violations),
+        "violations": violations,
+    }
+
+
+@dataclass
+class _StructSpec:
+    flags: dict[str, bool]  # flag string ("--foo" or "-f") -> takes_value
+    has_positional: bool
+    positional_requires: str | None
+    subcommand_enum: str | None
+    flattened_structs: list[str]
+
+
+@dataclass
+class CommandSpec:
+    name: str
+    flags: dict[str, bool]  # "--flag" / "-f" -> takes_value
+    has_positional: bool
+    positional_requires: str | None
+    subcommands: dict[str, "CommandSpec"]
+
+
+def _parse_rust_structs_and_enums(
+    cli_rs: Path,
+    commands_dir: Path,
+) -> tuple[dict[str, _StructSpec], dict[str, dict[str, tuple[str | None, bool]]]]:
+    """Parse clap Parser/Args structs and Subcommand enums from crates/pqvcs-cli."""
+    rust_files = [cli_rs] + sorted(commands_dir.rglob("*.rs"))
+    structs: dict[str, _StructSpec] = {}
+    enums: dict[str, dict[str, tuple[str | None, bool]]] = {}
+
+    for rs_path in rust_files:
+        if not rs_path.exists():
+            continue
+        text = _strip_rust_comments(rs_path.read_text(encoding="utf-8"))
+
+        for sm in re.finditer(r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z][A-Za-z0-9_]*)\s*\{", text):
+            struct_name = sm.group(1)
+            body = _extract_brace_block(text, sm.end() - 1)
+            flags: dict[str, bool] = {}
+            has_positional = False
+            positional_requires: str | None = None
+            subcommand_enum: str | None = None
+            flattened: list[str] = []
+
+            attrs: list[str] = []
+            idx = 0
+            n = len(body)
+            while idx < n:
+                while idx < n and body[idx].isspace():
+                    idx += 1
+                if idx >= n:
+                    break
+                if body.startswith("#[", idx):
+                    depth = 0
+                    start = idx
+                    while idx < n:
+                        if body[idx] == "[":
+                            depth += 1
+                        elif body[idx] == "]":
+                            depth -= 1
+                            if depth == 0:
+                                idx += 1
+                                break
+                        idx += 1
+                    attrs.append(body[start:idx])
+                    continue
+
+                start = idx
+                angle = 0
+                paren = 0
+                while idx < n:
+                    ch = body[idx]
+                    if ch == "<":
+                        angle += 1
+                    elif ch == ">":
+                        angle = max(0, angle - 1)
+                    elif ch == "(":
+                        paren += 1
+                    elif ch == ")":
+                        paren = max(0, paren - 1)
+                    elif ch == "," and angle == 0 and paren == 0:
+                        idx += 1
+                        break
+                    idx += 1
+                field_decl = body[start:idx].strip().rstrip(",").strip()
+                attr_blob = "\n".join(attrs)
+                attrs = []
+
+                fm = re.match(
+                    r"^(?:pub(?:\([^)]*\))?\s+)?(?:r#)?([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*(.+)$",
+                    field_decl,
+                    re.DOTALL,
+                )
+                if not fm:
+                    continue
+                field_name = fm.group(1)
+                field_type = re.sub(r"\s+", " ", fm.group(2).strip())
+
+                if re.search(r"#\[command\([^)]*\bsubcommand\b", attr_blob):
+                    tm = re.search(r"(?:Option\s*<\s*)?(?:Box\s*<\s*)?([A-Z][A-Za-z0-9_]*)", field_type)
+                    if tm:
+                        subcommand_enum = tm.group(1)
+                    continue
+
+                if re.search(r"#\[command\([^)]*\bflatten\b", attr_blob):
+                    tm = re.search(r"([A-Z][A-Za-z0-9_]*)", field_type)
+                    if tm:
+                        flattened.append(tm.group(1))
+                    continue
+
+                arg_attrs = re.findall(r"#\[arg\((.*?)\)\]", attr_blob, flags=re.DOTALL)
+                combined_arg = ", ".join(arg_attrs)
+
+                longs: set[str] = set()
+                shorts: set[str] = set()
+
+                for lm in re.finditer(r'\blong\s*=\s*"([^"]+)"', combined_arg):
+                    longs.add("--" + lm.group(1))
+                if re.search(r"(?<![a-zA-Z0-9_])long(?![a-zA-Z0-9_=\"])", combined_arg):
+                    longs.add("--" + field_name.replace("_", "-"))
+
+                for am in re.finditer(r'\b(?:visible_)?alias\s*=\s*"([^"]+)"', combined_arg):
+                    alias = am.group(1)
+                    longs.add("--" + alias if not alias.startswith("-") else alias)
+
+                for shm in re.finditer(r"\bshort\s*=\s*'([^'])'", combined_arg):
+                    shorts.add("-" + shm.group(1))
+                if re.search(r"(?<![a-zA-Z0-9_])short(?![a-zA-Z0-9_='])", combined_arg):
+                    shorts.add("-" + field_name[0])
+
+                is_bool_action = bool(
+                    re.search(r"ArgAction::(?:SetTrue|SetFalse|Count)", combined_arg)
+                    or field_type == "bool"
+                )
+                takes_value = not is_bool_action
+
+                if longs or shorts:
+                    for flag in longs | shorts:
+                        flags[flag] = takes_value
+                else:
+                    has_positional = True
+                    req_match = re.search(r'\brequires\s*=\s*"([^"]+)"', combined_arg)
+                    if req_match:
+                        positional_requires = "--" + req_match.group(1).replace("_", "-")
+
+            structs[struct_name] = _StructSpec(
+                flags=flags,
+                has_positional=has_positional,
+                positional_requires=positional_requires,
+                subcommand_enum=subcommand_enum,
+                flattened_structs=flattened,
+            )
+
+        for em in re.finditer(r"\b(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Z][A-Za-z0-9_]*)\s*\{", text):
+            enum_name = em.group(1)
+            body = _extract_brace_block(text, em.end() - 1)
+            variants: dict[str, tuple[str | None, bool]] = {}
+
+            attrs = []
+            idx = 0
+            n = len(body)
+            while idx < n:
+                while idx < n and body[idx].isspace():
+                    idx += 1
+                if idx >= n:
+                    break
+                if body.startswith("#[", idx):
+                    depth = 0
+                    start = idx
+                    while idx < n:
+                        if body[idx] == "[":
+                            depth += 1
+                        elif body[idx] == "]":
+                            depth -= 1
+                            if depth == 0:
+                                idx += 1
+                                break
+                        idx += 1
+                    attrs.append(body[start:idx])
+                    continue
+
+                start = idx
+                paren = 0
+                brace = 0
+                while idx < n:
+                    ch = body[idx]
+                    if ch == "(":
+                        paren += 1
+                    elif ch == ")":
+                        paren = max(0, paren - 1)
+                    elif ch == "{":
+                        brace += 1
+                    elif ch == "}":
+                        brace = max(0, brace - 1)
+                    elif ch == "," and paren == 0 and brace == 0:
+                        idx += 1
+                        break
+                    idx += 1
+                variant_decl = body[start:idx].strip().rstrip(",").strip()
+                attr_blob = "\n".join(attrs)
+                attrs = []
+
+                vm = re.match(r"^([A-Z][A-Za-z0-9_]*)\s*(?:\(([^)]*)\)|\{.*\})?$", variant_decl, re.DOTALL)
+                if not vm:
+                    continue
+                variant_ident = vm.group(1)
+                payload_raw = (vm.group(2) or "").strip()
+
+                name_override = re.search(r'#\[command\([^)]*\bname\s*=\s*"([^"]+)"', attr_blob)
+                cmd_name = name_override.group(1) if name_override else _pascal_to_kebab(variant_ident)
+                is_subcmd = bool(re.search(r"#\[command\([^)]*\bsubcommand\b", attr_blob))
+
+                payload_type: str | None = None
+                if payload_raw:
+                    pm = re.search(r"(?:Box\s*<\s*)?([A-Z][A-Za-z0-9_]*)", payload_raw)
+                    if pm:
+                        payload_type = pm.group(1)
+
+                variants[cmd_name] = (payload_type, is_subcmd)
+                for am in re.finditer(r'#\[command\([^)]*\b(?:visible_)?alias\s*=\s*"([^"]+)"', attr_blob):
+                    variants[am.group(1)] = (payload_type, is_subcmd)
+
+            if variants:
+                enums[enum_name] = variants
+
+    return structs, enums
+
+
+def load_ord_cli_schema(
+    cli_rs: Path = CLI_RS,
+    commands_dir: Path = CLI_COMMANDS_DIR,
+) -> tuple[dict[str, bool], dict[str, CommandSpec]]:
+    """Build the authoritative `ord` CLI schema from crates/pqvcs-cli."""
+    if not cli_rs.exists():
+        raise FileNotFoundError(f"CLI definition not found: {cli_rs}")
+    structs, enums = _parse_rust_structs_and_enums(cli_rs, commands_dir)
+
+    global_flags: dict[str, bool] = {"-h": False, "--help": False, "-V": False, "--version": False}
+    if "Cli" in structs:
+        global_flags.update(structs["Cli"].flags)
+
+    def resolve_struct(
+        struct_name: str, seen: set[str] | None = None
+    ) -> tuple[dict[str, bool], bool, str | None, str | None]:
+        visited = set() if seen is None else set(seen)
+        if struct_name in visited or struct_name not in structs:
+            return {}, False, None, None
+        visited.add(struct_name)
+        spec = structs[struct_name]
+        merged_flags = dict(spec.flags)
+        has_pos = spec.has_positional
+        pos_req = spec.positional_requires
+        sub_enum = spec.subcommand_enum
+        for flat in spec.flattened_structs:
+            fflags, fpos, fpos_req, fsub = resolve_struct(flat, visited)
+            merged_flags.update(fflags)
+            has_pos = has_pos or fpos
+            if pos_req is None:
+                pos_req = fpos_req
+            if sub_enum is None:
+                sub_enum = fsub
+        return merged_flags, has_pos, pos_req, sub_enum
+
+    def build_enum_commands(enum_name: str, seen_enums: set[str] | None = None) -> dict[str, CommandSpec]:
+        visited = set() if seen_enums is None else set(seen_enums)
+        if enum_name in visited or enum_name not in enums:
+            return {}
+        visited.add(enum_name)
+        result: dict[str, CommandSpec] = {}
+        for cmd_name, (payload_type, is_subcmd) in enums[enum_name].items():
+            if payload_type is None:
+                result[cmd_name] = CommandSpec(
+                    name=cmd_name, flags={}, has_positional=False, positional_requires=None, subcommands={}
+                )
+            elif is_subcmd and payload_type in enums:
+                result[cmd_name] = CommandSpec(
+                    name=cmd_name,
+                    flags={},
+                    has_positional=False,
+                    positional_requires=None,
+                    subcommands=build_enum_commands(payload_type, visited),
+                )
+            elif payload_type in structs:
+                sflags, spos, spos_req, ssub = resolve_struct(payload_type)
+                subcmds = build_enum_commands(ssub, visited) if ssub else {}
+                result[cmd_name] = CommandSpec(
+                    name=cmd_name,
+                    flags=sflags,
+                    has_positional=spos,
+                    positional_requires=spos_req,
+                    subcommands=subcmds,
+                )
+            else:
+                result[cmd_name] = CommandSpec(
+                    name=cmd_name, flags={}, has_positional=True, positional_requires=None, subcommands={}
+                )
+        return result
+
+    return global_flags, build_enum_commands("Command")
+
+
+def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str]]:
+    """Extract `ord ...` CLI invocations from HTML, JS, or Markdown prototype files."""
+    ext = path.suffix.lower()
+    extracted: list[tuple[int, str]] = []
+    seen: set[tuple[int, str]] = set()
+
+    def record(line_no: int, raw: str) -> None:
+        cleaned = raw.strip()
+        cleaned = re.sub(r"^\$\s*", "", cleaned)
+        cleaned = cleaned.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
+        cleaned = re.sub(r"\$\{[^}]+\}", "PLACEHOLDER", cleaned)
+        for segment in re.split(r"\s*(?:&&|;|\|)\s*", cleaned):
+            seg = segment.strip()
+            if not re.match(r"^ord\s+", seg):
+                continue
+            seg = seg.rstrip(".,;:)").strip()
+            parts = seg.split()
+            if len(parts) < 2:
+                continue
+            second = parts[1].lower()
+            if second in _NON_COMMAND_ORD_SECOND_TOKENS:
+                continue
+            if re.search(r"\bexited\s+\d+\b", seg):
+                continue
+            if second.startswith("<") or second.startswith("..."):
+                continue
+            key = (line_no, seg)
+            if key not in seen:
+                seen.add(key)
+                extracted.append(key)
+
+    if ext == ".html":
+        for m in re.finditer(r'data-(?:ord-)?(?:cmd|command)\s*=\s*"([^"]+)"', text):
+            line_no = text.count("\n", 0, m.start()) + 1
+            record(line_no, m.group(1))
+        for m in re.finditer(r"<(code|pre)\b[^>]*>(.*?)</\1>", text, flags=re.DOTALL | re.IGNORECASE):
+            base_line = text.count("\n", 0, m.start()) + 1
+            inner = re.sub(r"<[^>]+>", "", m.group(2))
+            for offset, line in enumerate(inner.splitlines()):
+                stripped = line.strip()
+                if re.match(r"^(?:\$\s*)?ord\s+", stripped):
+                    record(base_line + offset, stripped)
+        for sm in re.finditer(r"<script\b[^>]*>(.*?)</script>", text, flags=re.DOTALL | re.IGNORECASE):
+            script_base = text.count("\n", 0, sm.start()) + 1
+            script_body = sm.group(1)
+            for lm in re.finditer(r"""(['"`])(ord\s+[^'"`\n\\]+)\1""", script_body):
+                line_no = script_base + script_body.count("\n", 0, lm.start())
+                record(line_no, lm.group(2))
+
+    elif ext == ".js":
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for lm in re.finditer(r"""(['"`])(ord\s+[^'"`\n\\]+)\1""", line):
+                candidate = lm.group(2)
+                after = line[lm.end() :].lstrip()
+                before = line[: lm.start()].rstrip()
+                tokens_so_far = candidate.split()
+                ends_with_flag = bool(tokens_so_far and tokens_so_far[-1].startswith("-"))
+                if candidate.endswith(" ") and (
+                    after.startswith("+")
+                    or (ends_with_flag and (before.endswith("indexOf(") or before.endswith("startsWith(")))
+                ):
+                    candidate = candidate + "PLACEHOLDER"
+                record(line_no, candidate)
+
+    elif ext == ".md":
+        in_fence = False
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            stripped = line.strip()
+            if stripped.startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                if re.match(r"^(?:\$\s*)?ord\s+", stripped):
+                    record(line_no, stripped)
+            else:
+                for bm in re.finditer(r"`([^`\n]+)`", line):
+                    inner = bm.group(1).strip()
+                    if re.match(r"^(?:\$\s*)?ord\s+", inner):
+                        record(line_no, inner)
+
+    return extracted
+
+
+def validate_ord_command(
+    command: str,
+    global_flags: dict[str, bool],
+    commands: dict[str, CommandSpec],
+) -> str | None:
+    """Validate a single `ord ...` invocation against the parsed CLI schema. Returns error string or None."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        tokens = command.split()
+
+    if not tokens or tokens[0] != "ord":
+        return None
+    args = tokens[1:]
+    if not args:
+        return None
+
+    idx = 0
+    while idx < len(args) and args[idx].startswith("-"):
+        tok = args[idx]
+        if tok in ("-h", "--help", "-V", "--version"):
+            return None
+        flag_name = tok.split("=", 1)[0]
+        if flag_name not in global_flags:
+            return f"unknown global flag `{flag_name}` in `{command}`"
+        takes_value = global_flags[flag_name]
+        if takes_value and "=" not in tok:
+            if idx + 1 >= len(args):
+                return f"global flag `{flag_name}` requires a value in `{command}`"
+            idx += 2
+        else:
+            idx += 1
+
+    if idx >= len(args):
+        return None
+
+    sub_name = args[idx]
+    if sub_name not in commands:
+        return f"unknown `ord` subcommand `{sub_name}` in `{command}`"
+    spec = commands[sub_name]
+    idx += 1
+
+    if spec.subcommands and idx < len(args) and not args[idx].startswith("-"):
+        child_name = args[idx]
+        if child_name not in spec.subcommands:
+            return f"unknown `{sub_name}` subcommand `{child_name}` in `{command}`"
+        spec = spec.subcommands[child_name]
+        idx += 1
+    elif spec.subcommands and not spec.flags and not spec.has_positional:
+        if idx < len(args) and args[idx] not in ("-h", "--help"):
+            return f"missing `{sub_name}` subcommand before `{args[idx]}` in `{command}`"
+
+    allowed_flags = dict(global_flags)
+    allowed_flags.update(spec.flags)
+    seen_flags: set[str] = set()
+    positionals: list[str] = []
+
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "--":
+            break
+        if tok.startswith("--"):
+            flag_name = tok.split("=", 1)[0]
+            if flag_name not in allowed_flags:
+                return f"unknown flag `{flag_name}` for `ord {sub_name}` in `{command}`"
+            seen_flags.add(flag_name)
+            takes_value = allowed_flags[flag_name]
+            if takes_value and "=" not in tok:
+                if idx + 1 >= len(args) or args[idx + 1] == "--":
+                    return f"flag `{flag_name}` requires a value in `{command}`"
+                idx += 2
+            else:
+                idx += 1
+        elif tok.startswith("-") and len(tok) > 1:
+            flag_name = tok[:2]
+            if flag_name not in allowed_flags:
+                return f"unknown short flag `{flag_name}` for `ord {sub_name}` in `{command}`"
+            seen_flags.add(flag_name)
+            takes_value = allowed_flags[flag_name]
+            if takes_value and len(tok) == 2:
+                if idx + 1 >= len(args) or args[idx + 1] == "--":
+                    return f"flag `{flag_name}` requires a value in `{command}`"
+                idx += 2
+            else:
+                idx += 1
+        else:
+            if spec.subcommands and tok in spec.subcommands:
+                spec = spec.subcommands[tok]
+                allowed_flags = dict(global_flags)
+                allowed_flags.update(spec.flags)
+                idx += 1
+                continue
+            if not spec.has_positional:
+                return f"unexpected positional argument `{tok}` for `ord {sub_name}` in `{command}`"
+            positionals.append(tok)
+            idx += 1
+
+    if positionals and spec.positional_requires and spec.positional_requires not in seen_flags:
+        return (
+            f"positional argument `{positionals[0]}` for `ord {sub_name}` requires "
+            f"`{spec.positional_requires}` in `{command}`"
+        )
+
+    return None
+
+
+def audit_cli_commands(
+    prototype_dir: Path = PROTOTYPE_DIR,
+    cli_rs: Path = CLI_RS,
+    commands_dir: Path = CLI_COMMANDS_DIR,
+) -> dict[str, object]:
+    """Extract and validate all `ord` CLI invocations recursively across prototype files."""
+    global_flags, commands = load_ord_cli_schema(cli_rs, commands_dir)
+    errors: list[dict[str, object]] = []
+    checked_count = 0
+
+    for path in collect_prototype_files(prototype_dir, CLI_SCAN_EXTENSIONS):
+        rel = path.relative_to(prototype_dir).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for line_no, cmd in extract_ord_commands_from_text(path, text):
+            checked_count += 1
+            err = validate_ord_command(cmd, global_flags, commands)
+            if err is not None:
+                errors.append(
+                    {
+                        "file": rel,
+                        "line": line_no,
+                        "command": cmd,
+                        "error": err,
+                    }
+                )
+
+    return {
+        "passed": len(errors) == 0,
+        "checked_command_count": checked_count,
+        "error_count": len(errors),
+        "errors": errors,
+    }
