@@ -228,6 +228,7 @@ fn a_missing_signature_file_is_rejected() {
 #[test]
 fn sig_names_another_signature_file() {
     let s = signed(Profile::Strict, "a", b"a", &[]);
+    #[allow(clippy::disallowed_methods)]
     std::fs::rename(s.tool.dir().join("a.pqsig"), s.tool.dir().join("elsewhere")).unwrap();
     let out = s.verify("a", &["--sig", "elsewhere"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -237,7 +238,9 @@ fn sig_names_another_signature_file() {
 fn a_renamed_file_is_rejected_unless_name_is_given() {
     let s = signed(Profile::Strict, "app-1.0.zip", b"old release", &[]);
     let dir = s.tool.dir();
+    #[allow(clippy::disallowed_methods)]
     std::fs::rename(dir.join("app-1.0.zip"), dir.join("app-2.0.zip")).unwrap();
+    #[allow(clippy::disallowed_methods)]
     std::fs::rename(dir.join("app-1.0.zip.pqsig"), dir.join("app-2.0.zip.pqsig")).unwrap();
     assert_not_verified(&s.verify("app-2.0.zip", &[]), "name mismatch");
     let out = s.verify("app-2.0.zip", &["--name", "app-1.0.zip"]);

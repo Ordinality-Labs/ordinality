@@ -17,6 +17,7 @@ use std::time::Duration;
 use pqvcs_hosted_net::tls::PeerPin;
 use pqvcs_hosted_net::tls::{cert_digest, TlsIdentityMaterial, TlsServiceConfig, TlsTrust};
 use pqvcs_hosted_net::{HostedScope, PeerCredential, PeerRole, ServiceConfig, TransportError};
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 
 /// Exact configuration schema accepted by the three daemon binaries.
 pub const DAEMON_CONFIG_SCHEMA: &str = "pqvcs/m8-daemon-config/v1";
@@ -310,6 +311,7 @@ fn apply_private_open_options(options: &mut fs::OpenOptions) {
 #[cfg(not(unix))]
 fn apply_private_open_options(_options: &mut fs::OpenOptions) {}
 
+#[cfg(all(test, unix))]
 fn open_private_new(path: &Path) -> std::io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -328,6 +330,7 @@ fn write_and_sync_file(path: &Path, mut file: fs::File, bytes: &[u8]) -> Result<
     Ok(())
 }
 
+#[cfg(all(test, unix))]
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), DaemonError> {
     if let Some(parent) = path.parent() {
         create_private_dir_all(parent)?;
@@ -752,38 +755,21 @@ pub fn resolve_config_path(root: &Path, text: &str) -> Result<PathBuf, DaemonErr
 /// temporary file and rename. This is for mutable daemon state, never immutable
 /// evidence objects.
 pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), DaemonError> {
-    const MAX_TEMP_ATTEMPTS: usize = 16;
-
     let parent = path.parent().ok_or_else(|| config_error("state path"))?;
     create_private_dir_all(parent)?;
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("state");
-
-    let mut attempts = 0usize;
-    let temporary = loop {
-        let mut random_bytes = [0u8; 16];
-        aws_lc_rs::rand::fill(&mut random_bytes)
-            .map_err(|_| DaemonError::new("ERR_M8_DAEMON_IO", "random temp suffix unavailable"))?;
-        let candidate = parent.join(format!(".{name}.tmp-{}", hex_encode(&random_bytes)));
-        attempts = attempts.saturating_add(1);
-        match write_private(&candidate, bytes) {
-            Ok(()) => break candidate,
-            Err(error)
-                if error
-                    .detail
-                    .ends_with(&format!(": {}", std::io::ErrorKind::AlreadyExists))
-                    && attempts < MAX_TEMP_ATTEMPTS => {}
-            Err(error) => return Err(error),
-        }
-    };
-
-    if let Err(error) = fs::rename(&temporary, path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(io_error(path, &error));
-    }
-    Ok(())
+    let prefix = format!(".{name}.tmp");
+    atomic_publish_file(
+        path,
+        bytes,
+        AtomicPublishOptions::default()
+            .with_temp_prefix(&prefix)
+            .with_private_mode(true),
+    )
+    .map_err(|err| io_error(&err.path, &err.source))
 }
 
 #[cfg(test)]

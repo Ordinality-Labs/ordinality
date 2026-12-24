@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
+use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::HashAlgorithm;
 
@@ -655,8 +656,7 @@ fn reset_with_session(
     }
 
     let index = git.git_dir().join("index");
-    pqvcs_kernel::atomic_rename::rename_with_retry(&temp.path, &index)
-        .map_err(|e| CliError::io(index.as_path(), e))?;
+    rename_with_retry(&temp.path, &index).map_err(|e| CliError::io(index.as_path(), e))?;
     fault::hit(fault::Point::IndexRenamed)?;
     lock.remove()?;
     flush_dir(git.git_dir())?;
