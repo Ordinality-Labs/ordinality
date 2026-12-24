@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Single-tenant self-hosted Ordinality governance appliance image.
-# Intentionally builds ONLY production appliance binaries and omits the
-# qualification/dev `pqvcs-hosted-service --echo` binary.
+# Builds the production service, consolidated daemon runner, and appliance CLI
+# with PostgreSQL support enabled.
 
 ARG RUST_IMAGE=rust:1.86-bookworm
 ARG RUNTIME_IMAGE=debian:bookworm-slim
@@ -20,11 +20,9 @@ COPY . .
 
 ENV LC_ALL=C
 RUN cargo build --release --locked \
-    -p pqvcs-m8-production-service --bin pqvcs-m8-production-service \
-    -p pqvcs-hosted-service \
-    --bin witness_operator \
-    --bin backup_custody \
-    --bin telemetry_server \
+    -p pqvcs-m8-production-service --features postgres --bin pqvcs-m8-production-service \
+    -p pqvcs-hosted-service --features postgres \
+    --bin pqvcs-hosted-service \
     --bin pqvcs-appliance
 
 FROM ${RUNTIME_IMAGE} AS runtime
@@ -36,16 +34,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd --system --uid 1001 --gid 1001 --home-dir /var/lib/ordinality --create-home ordinality
 
 COPY --from=builder /src/target/release/pqvcs-m8-production-service /usr/local/bin/pqvcs-m8-production-service
-COPY --from=builder /src/target/release/witness_operator /usr/local/bin/witness_operator
-COPY --from=builder /src/target/release/backup_custody /usr/local/bin/backup_custody
-COPY --from=builder /src/target/release/telemetry_server /usr/local/bin/telemetry_server
+COPY --from=builder /src/target/release/pqvcs-hosted-service /usr/local/bin/pqvcs-hosted-service
 COPY --from=builder /src/target/release/pqvcs-appliance /usr/local/bin/pqvcs-appliance
 
 RUN chmod 0755 \
     /usr/local/bin/pqvcs-m8-production-service \
-    /usr/local/bin/witness_operator \
-    /usr/local/bin/backup_custody \
-    /usr/local/bin/telemetry_server \
+    /usr/local/bin/pqvcs-hosted-service \
     /usr/local/bin/pqvcs-appliance \
     && mkdir -p /var/lib/ordinality \
     && chown -R ordinality:ordinality /var/lib/ordinality

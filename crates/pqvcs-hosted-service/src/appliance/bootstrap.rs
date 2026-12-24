@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+#[cfg(feature = "postgres")]
 use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
@@ -398,13 +399,8 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
     write_file(&enrollment_bundle_path, bundle_text.as_bytes(), false)?;
 
     // 6. Compute store scope key for recovery config
-    let scope_key = {
-        let dummy_cfg = StoreConfig::new("postgres://localhost/ordinality")
-            .map_err(|err| format!("store config: {err}"))?;
-        let store = PgHostedStore::new(dummy_cfg, core_scope.clone())
-            .map_err(|err| format!("compute store scope key: {err}"))?;
-        store.scope_key()
-    };
+    let scope_key = crate::hosted_scope_digest(&core_scope)
+        .map_err(|err| format!("compute store scope key: {err}"))?;
 
     // 7. Build 6 independent operators for custody separation
     let mut operators_json = Vec::new();
@@ -695,13 +691,24 @@ private_key_pkcs8_der_hex = {}\n",
     // 10. Optional PostgreSQL schema initialization
     if !opts.skip_db {
         if let Some(url) = opts.postgres_url.as_deref() {
-            let store_cfg = StoreConfig::new(url.to_owned())
-                .map_err(|err| format!("invalid PostgreSQL URL: {err}"))?;
-            let store = PgHostedStore::new(store_cfg, core_scope.clone())
-                .map_err(|err| format!("failed to initialize PostgreSQL store: {err}"))?;
-            store
-                .install_schema()
-                .map_err(|err| format!("PostgreSQL schema install failed: {err}"))?;
+            #[cfg(feature = "postgres")]
+            {
+                let store_cfg = StoreConfig::new(url.to_owned())
+                    .map_err(|err| format!("invalid PostgreSQL URL: {err}"))?;
+                let store = PgHostedStore::new(store_cfg, core_scope.clone())
+                    .map_err(|err| format!("failed to initialize PostgreSQL store: {err}"))?;
+                store
+                    .install_schema()
+                    .map_err(|err| format!("PostgreSQL schema install failed: {err}"))?;
+            }
+            #[cfg(not(feature = "postgres"))]
+            {
+                let _ = url;
+                return Err(
+                    "PostgreSQL schema initialization requires building pqvcs-hosted-service with --features postgres (or pass --skip-db)"
+                        .to_owned(),
+                );
+            }
         }
     }
 

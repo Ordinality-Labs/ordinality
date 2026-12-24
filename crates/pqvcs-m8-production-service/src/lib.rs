@@ -9,6 +9,7 @@
 //! loopback bind address.
 
 #![forbid(unsafe_code)]
+#![cfg(feature = "postgres")]
 
 mod m8_service_ext;
 

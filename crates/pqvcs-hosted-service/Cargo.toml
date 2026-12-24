@@ -13,6 +13,7 @@ doctest = false
 [features]
 default = ["mldsa-context"]
 mldsa-context = ["pqvcs-kernel/mldsa-context"]
+postgres = ["pqvcs-hosted-store/postgres"]
 
 [dependencies]
 aws-lc-rs.workspace = true
@@ -45,24 +46,6 @@ bench = false
 [[bin]]
 name = "pqvcs-hosted-service"
 path = "src/main.rs"
-test = false
-bench = false
-
-[[bin]]
-name = "backup_custody"
-path = "src/bin/backup_custody.rs"
-test = false
-bench = false
-
-[[bin]]
-name = "telemetry_server"
-path = "src/bin/telemetry_server.rs"
-test = false
-bench = false
-
-[[bin]]
-name = "witness_operator"
-path = "src/bin/witness_operator.rs"
 test = false
 bench = false
 

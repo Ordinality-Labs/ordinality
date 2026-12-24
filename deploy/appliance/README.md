@@ -10,10 +10,12 @@ operations CLI.
 - **Zero-network offline `ord` by default**: Default `ord` builds do not link
   any networking crate. Online sync commands (`policy-pull`, `proof-push`,
   `sync-status`) are strictly opt-in via `--features hosted-client`.
-- **No dev/echo mode**: The container image builds only
-  `pqvcs-m8-production-service`, `witness_operator`, `backup_custody`,
-  `telemetry_server`, and `pqvcs-appliance`. The qualification `--echo` binary
-  (`pqvcs-hosted-service`) is never built or shipped.
+- **Production service & daemon subcommands**: The container image builds
+  `pqvcs-m8-production-service`, `pqvcs-hosted-service` (invoked solely via
+  `daemon witness-operator`, `daemon backup-custody`, and
+  `daemon telemetry-server` subcommands), and `pqvcs-appliance` with
+  `--features postgres`. The `hosted-service` entrypoint runs
+  `pqvcs-m8-production-service`, never `--echo` mode.
 - **Mutual TLS 1.3 + Pinned Digests**: Every service-to-service and
   client-to-service connection enforces TLS 1.3 mutual authentication,
   certificate leaf SHA-384 pinning, and scoped peer credentials.

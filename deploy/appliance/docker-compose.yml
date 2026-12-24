@@ -63,7 +63,7 @@ services:
     depends_on:
       appliance-bootstrap:
         condition: service_completed_successfully
-    entrypoint: ["/usr/local/bin/witness_operator"]
+    entrypoint: ["/usr/local/bin/pqvcs-hosted-service", "daemon", "witness-operator"]
     command: ["--config", "/var/lib/ordinality/daemons/witness-1.conf"]
     volumes:
       - appliance_state:/var/lib/ordinality
@@ -78,7 +78,7 @@ services:
     depends_on:
       appliance-bootstrap:
         condition: service_completed_successfully
-    entrypoint: ["/usr/local/bin/witness_operator"]
+    entrypoint: ["/usr/local/bin/pqvcs-hosted-service", "daemon", "witness-operator"]
     command: ["--config", "/var/lib/ordinality/daemons/witness-2.conf"]
     volumes:
       - appliance_state:/var/lib/ordinality
@@ -93,7 +93,7 @@ services:
     depends_on:
       appliance-bootstrap:
         condition: service_completed_successfully
-    entrypoint: ["/usr/local/bin/backup_custody"]
+    entrypoint: ["/usr/local/bin/pqvcs-hosted-service", "daemon", "backup-custody"]
     command: ["--config", "/var/lib/ordinality/daemons/backup.conf"]
     volumes:
       - appliance_state:/var/lib/ordinality
@@ -108,7 +108,7 @@ services:
     depends_on:
       appliance-bootstrap:
         condition: service_completed_successfully
-    entrypoint: ["/usr/local/bin/telemetry_server"]
+    entrypoint: ["/usr/local/bin/pqvcs-hosted-service", "daemon", "telemetry-server"]
     command: ["--config", "/var/lib/ordinality/daemons/telemetry.conf"]
     volumes:
       - appliance_state:/var/lib/ordinality

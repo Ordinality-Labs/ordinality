@@ -2,26 +2,55 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitId, GitSyncRecord, ObjectFormat};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId};
-use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
+use pqvcs_kernel::history::Change;
+use pqvcs_kernel::regular_file::{open_read_only, read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::{colocate, validate, MAX_MAPPING_CACHE_BYTES};
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::{flush_dir, LockMode, Repo};
+use pqvcs_cli_core::temp_name;
 use pqvcs_cli_core::CliError;
 
 /// Magic header and draft format version for `.ord/git/mapping-cache`.
 /// This file is a purely derived cache with no format stability guarantee.
-const CACHE_MAGIC: &[u8; 8] = b"ORDMAP\x00\x01";
-const TEMP_TRIES: u32 = 16;
+const CACHE_MAGIC: &[u8; 8] = b"ORDMAP\x00\x02";
+
+#[cfg(test)]
+std::thread_local! {
+    static FULL_CACHE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static HEADER_CACHE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LAST_HEADER_READ_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_cache_read_counts() {
+    FULL_CACHE_READS.with(|c| c.set(0));
+    HEADER_CACHE_READS.with(|c| c.set(0));
+    LAST_HEADER_READ_BYTES.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn full_cache_read_count() -> usize {
+    FULL_CACHE_READS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn header_cache_read_count() -> usize {
+    HEADER_CACHE_READS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn last_header_read_bytes() -> usize {
+    LAST_HEADER_READ_BYTES.with(std::cell::Cell::get)
+}
 
 /// The mapping and most recent sync point, replayed from the operation log.
 #[derive(Debug)]
@@ -135,18 +164,73 @@ pub(crate) fn load_with_format(
     load_inner(repo, repo.store(), idx, true, Some(config_format))
 }
 
+/// Reads only the checksummed sync-point header prefix from
+/// `.ord/git/mapping-cache` without reading, hashing, or decoding the commit
+/// maps.
+///
+/// Strictly read-only: never writes or creates files under `.ord/git/`.
+/// Returns `Ok(Some(sync_point))` when the cache header is valid, matches
+/// `repo.config().repository`, `config_format`, and is exactly up to date with
+/// `idx.git_sync_entries()`. Returns `Ok(None)` when there are no sync entries
+/// or when the cache is missing, outdated, uses an older format version, or
+/// fails header validation (in which case callers should fall back to full
+/// mapping loading).
+pub(crate) fn load_cached_sync_point(
+    repo: &Repo,
+    idx: &OpIndex,
+) -> Result<Option<GitSyncRecord>, CliError> {
+    load_cached_sync_point_inner(repo, idx, None)
+}
+
+/// Like [`load_cached_sync_point`], reusing a pre-read `.ord/git/config`
+/// [`ObjectFormat`] when the caller already loaded [`BridgeConfig`](colocate::BridgeConfig).
+pub(crate) fn load_cached_sync_point_with_format(
+    repo: &Repo,
+    idx: &OpIndex,
+    config_format: Option<ObjectFormat>,
+) -> Result<Option<GitSyncRecord>, CliError> {
+    load_cached_sync_point_inner(repo, idx, Some(config_format))
+}
+
+fn load_cached_sync_point_inner(
+    repo: &Repo,
+    idx: &OpIndex,
+    known_config_format: Option<Option<ObjectFormat>>,
+) -> Result<Option<GitSyncRecord>, CliError> {
+    let entries = idx.git_sync_entries();
+    let Some((_, last_sync_id)) = entries.last() else {
+        return Ok(None);
+    };
+    let config_format = match known_config_format {
+        Some(fmt) => fmt,
+        None => colocate::read_config(repo)?.map(|bridge| bridge.object_format),
+    };
+    let Some(cached) = read_cache_header(repo) else {
+        return Ok(None);
+    };
+    let format_matches_config = config_format.is_none_or(|fmt| cached.sync_point.format == fmt);
+    if !format_matches_config {
+        return Ok(None);
+    }
+    if usize::try_from(cached.sync_count).ok() == Some(entries.len())
+        && &cached.last_sync_id == last_sync_id
+    {
+        Ok(Some(cached.sync_point))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Loads and validates the first `count` Git sync operations from `idx`.
 pub fn load_prefix(repo: &Repo, idx: &OpIndex, count: usize) -> Result<Mapping, CliError> {
     let entries = idx.git_sync_entries();
     let prefix = entries.get(..count.min(entries.len())).unwrap_or(entries);
     let mut mapping = Mapping::empty();
     let mut expected_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
-    let mut claims = HashMap::new();
     replay_entries(
         repo.store(),
         &mut mapping,
         &mut expected_format,
-        &mut claims,
         prefix,
         0,
         |_, _, _| Ok(()),
@@ -189,12 +273,10 @@ where
 {
     let mut mapping = Mapping::empty();
     let mut expected_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
-    let mut claims = HashMap::new();
     replay_entries(
         store,
         &mut mapping,
         &mut expected_format,
-        &mut claims,
         idx.git_sync_entries(),
         0,
         on_sync,
@@ -240,12 +322,10 @@ fn load_inner<S: ObjectStore>(
                             let mut mapping = cached.mapping;
                             let mut expected_format = config_format
                                 .or_else(|| mapping.sync_point().map(|sync| sync.format));
-                            let mut claims = mapping.by_git.clone();
                             replay_entries(
                                 store,
                                 &mut mapping,
                                 &mut expected_format,
-                                &mut claims,
                                 tail,
                                 cached_count,
                                 |_, _, _| Ok(()),
@@ -264,12 +344,10 @@ fn load_inner<S: ObjectStore>(
 
     let mut mapping = Mapping::empty();
     let mut expected_format = config_format;
-    let mut claims = HashMap::new();
     replay_entries(
         store,
         &mut mapping,
         &mut expected_format,
-        &mut claims,
         entries,
         0,
         |_, _, _| Ok(()),
@@ -286,7 +364,6 @@ fn replay_entries<S, FSync, FCommit>(
     store: &S,
     mapping: &mut Mapping,
     expected_format: &mut Option<ObjectFormat>,
-    claims: &mut HashMap<GitId, ObjectId>,
     entries: &[(u64, ObjectId)],
     start_index: usize,
     mut on_sync: FSync,
@@ -326,11 +403,10 @@ where
                 expected_origin,
                 &change,
                 mapping,
-                claims,
+                None,
                 Some(&sync_git_ids),
             )
             .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
-            claims.insert(commit.id.clone(), commit.revision.clone());
             mapping.add_commit(commit_id, commit);
             on_commit(&sync, commit_id, commit)?;
         }
@@ -344,6 +420,12 @@ where
     Ok(())
 }
 
+struct CachedSyncPointHeader {
+    sync_count: u64,
+    last_sync_id: ObjectId,
+    sync_point: GitSyncRecord,
+}
+
 struct CachedMappingFile {
     sync_count: u64,
     last_sync_id: ObjectId,
@@ -354,11 +436,87 @@ fn cache_path(repo: &Repo) -> PathBuf {
     repo.dir().join("git").join("mapping-cache")
 }
 
+fn read_cache_header(repo: &Repo) -> Option<CachedSyncPointHeader> {
+    let path = cache_path(repo);
+    let mut file = open_read_only(&path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    if file_len > MAX_MAPPING_CACHE_BYTES {
+        return None;
+    }
+
+    // Fixed preamble: magic (8) + repository (16) + sync_count (8) + last_sync_id alg tag (1).
+    const PREAMBLE_LEN: usize = 8 + 16 + 8 + 1;
+    let mut preamble = [0u8; PREAMBLE_LEN];
+    file.read_exact(&mut preamble).ok()?;
+    let mut pre_cursor = preamble.as_slice();
+    if take_bytes(&mut pre_cursor, CACHE_MAGIC.len())? != CACHE_MAGIC {
+        return None;
+    }
+    if take_bytes(&mut pre_cursor, 16)? != repo.config().repository {
+        return None;
+    }
+    let sync_count = take_u64(&mut pre_cursor)?;
+    if sync_count == 0 {
+        return None;
+    }
+    let alg = match *take_bytes(&mut pre_cursor, 1)?.first()? {
+        0 => HashAlgorithm::Sha384,
+        1 => HashAlgorithm::Sha512,
+        _ => return None,
+    };
+
+    // Next: last_sync_id digest (48 or 64) + sync_len (4).
+    let alg_len = alg.len();
+    let mid_len = alg_len.checked_add(4)?;
+    let mut mid_buf = [0u8; 64 + 4];
+    let mid_slice = mid_buf.get_mut(..mid_len)?;
+    file.read_exact(mid_slice).ok()?;
+    let mut mid_cursor: &[u8] = mid_slice;
+    let last_sync_id = ObjectId::from_digest(alg, take_bytes(&mut mid_cursor, alg_len)?).ok()?;
+    let sync_len = usize::try_from(take_u32(&mut mid_cursor)?).ok()?;
+
+    let prefix_len = PREAMBLE_LEN.checked_add(mid_len)?;
+    let header_payload_len = prefix_len.checked_add(sync_len)?;
+    let digest_len = repo.config().hash.len();
+    let total_header_len = header_payload_len.checked_add(digest_len)?;
+    let max_allowed = file_len.min(MAX_MAPPING_CACHE_BYTES);
+    if u64::try_from(total_header_len).ok()? > max_allowed {
+        return None;
+    }
+
+    let mut header_buf = Vec::new();
+    header_buf.try_reserve_exact(total_header_len).ok()?;
+    header_buf.extend_from_slice(&preamble);
+    header_buf.extend_from_slice(mid_buf.get(..mid_len)?);
+    header_buf.resize(total_header_len, 0);
+    file.read_exact(header_buf.get_mut(prefix_len..)?).ok()?;
+
+    #[cfg(test)]
+    {
+        HEADER_CACHE_READS.with(|c| c.set(c.get().saturating_add(1)));
+        LAST_HEADER_READ_BYTES.with(|c| c.set(total_header_len));
+    }
+
+    let (header_payload, expected_header_digest) =
+        header_buf.split_at_checked(header_payload_len)?;
+    if repo.config().hash.digest(header_payload).as_slice() != expected_header_digest {
+        return None;
+    }
+    let sync_point = GitSyncRecord::decode(header_payload.get(prefix_len..)?).ok()?;
+    Some(CachedSyncPointHeader {
+        sync_count,
+        last_sync_id,
+        sync_point,
+    })
+}
+
 fn read_cache(repo: &Repo) -> Option<CachedMappingFile> {
     let path = cache_path(repo);
     let BoundedFile::Bytes(bytes) = read_bounded(&path, MAX_MAPPING_CACHE_BYTES).ok()? else {
         return None;
     };
+    #[cfg(test)]
+    FULL_CACHE_READS.with(|c| c.set(c.get().saturating_add(1)));
     parse_cache(repo, &bytes)
 }
 
@@ -390,22 +548,8 @@ fn write_cache(
 }
 
 fn make_temp_file(dir: &Path) -> Result<(PathBuf, File), CliError> {
-    for _ in 0..TEMP_TRIES {
-        let random = ChangeId::random()?;
-        let path = dir.join(format!("mapping-cache.tmp-{}", hex::encode(random.0)));
-        match File::create_new(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(CliError::io(path.as_path(), e)),
-        }
-    }
-    Err(CliError::io(
-        dir,
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free temporary mapping cache file name",
-        ),
-    ))
+    temp_name::create_prefixed_temp_file(dir, temp_name::GIT_MAPPING_CACHE_TEMP_PREFIX)
+        .map_err(|(path, source)| CliError::io(path, source))
 }
 
 fn encode_cache(
@@ -418,11 +562,20 @@ fn encode_cache(
         return Err(CliError::GitData("mapping cache requires a sync point"));
     };
     let sync_bytes = sync_point.encode()?;
+    let sync_len = u32::try_from(sync_bytes.len())
+        .map_err(|_| CliError::GitData("mapping cache sync point overflow"))?;
+
     let mut out = Vec::new();
     out.extend_from_slice(CACHE_MAGIC);
     out.extend_from_slice(&repo.config().repository);
     out.extend_from_slice(&sync_count.to_le_bytes());
     encode_object_id(&mut out, last_sync_id);
+    out.extend_from_slice(&sync_len.to_le_bytes());
+    out.extend_from_slice(&sync_bytes);
+
+    let header_payload_len = out.len();
+    let header_digest = repo.config().hash.digest(&out);
+    out.extend_from_slice(&header_digest);
 
     let commit_count = u32::try_from(mapping.by_git.len())
         .map_err(|_| CliError::GitData("mapping cache commit count overflow"))?;
@@ -445,29 +598,27 @@ fn encode_cache(
         encode_git_id(&mut out, git_id);
     }
 
-    let sync_len = u32::try_from(sync_bytes.len())
-        .map_err(|_| CliError::GitData("mapping cache sync point overflow"))?;
-    out.extend_from_slice(&sync_len.to_le_bytes());
-    out.extend_from_slice(&sync_bytes);
-
-    let digest = repo.config().hash.digest(&out);
-    out.extend_from_slice(&digest);
+    // Bind the body to the header by hashing `header_digest || body_payload`.
+    let body_hash_input = out.get(header_payload_len..).ok_or(CliError::GitData(
+        "mapping cache header slice out of bounds",
+    ))?;
+    let body_digest = repo.config().hash.digest(body_hash_input);
+    out.extend_from_slice(&body_digest);
     Ok(out)
 }
 
 fn parse_cache(repo: &Repo, bytes: &[u8]) -> Option<CachedMappingFile> {
     let digest_len = repo.config().hash.len();
-    let min_len = CACHE_MAGIC.len().checked_add(16)?.checked_add(digest_len)?;
+    let min_len = CACHE_MAGIC
+        .len()
+        .checked_add(16)?
+        .checked_add(digest_len)?
+        .checked_add(digest_len)?;
     if bytes.len() < min_len {
         return None;
     }
-    let split_at = bytes.len().checked_sub(digest_len)?;
-    let (payload, expected_digest) = bytes.split_at_checked(split_at)?;
-    if repo.config().hash.digest(payload).as_slice() != expected_digest {
-        return None;
-    }
 
-    let mut cursor = payload;
+    let mut cursor = bytes;
     if take_bytes(&mut cursor, CACHE_MAGIC.len())? != CACHE_MAGIC {
         return None;
     }
@@ -479,33 +630,52 @@ fn parse_cache(repo: &Repo, bytes: &[u8]) -> Option<CachedMappingFile> {
         return None;
     }
     let last_sync_id = decode_object_id(&mut cursor)?;
+    let sync_len = usize::try_from(take_u32(&mut cursor)?).ok()?;
+    let sync_bytes = take_bytes(&mut cursor, sync_len)?;
 
-    let commit_count = usize::try_from(take_u32(&mut cursor)?).ok()?;
+    let header_payload_len = bytes.len().checked_sub(cursor.len())?;
+    let expected_header_digest = take_bytes(&mut cursor, digest_len)?;
+    let header_payload = bytes.get(..header_payload_len)?;
+    if repo.config().hash.digest(header_payload).as_slice() != expected_header_digest {
+        return None;
+    }
+
+    let body_start = header_payload_len.checked_add(digest_len)?;
+    let body_digest_start = bytes.len().checked_sub(digest_len)?;
+    if body_digest_start < body_start {
+        return None;
+    }
+    let expected_body_digest = bytes.get(body_digest_start..)?;
+    let body_hash_input = bytes.get(header_payload_len..body_digest_start)?;
+    if repo.config().hash.digest(body_hash_input).as_slice() != expected_body_digest {
+        return None;
+    }
+
+    let mut body_cursor = bytes.get(body_start..body_digest_start)?;
+    let commit_count = usize::try_from(take_u32(&mut body_cursor)?).ok()?;
     let mut by_git = HashMap::with_capacity(commit_count.min(4096));
     let mut records = HashMap::with_capacity(commit_count.min(4096));
     for _ in 0..commit_count {
-        let git_id = decode_git_id(&mut cursor)?;
-        let rev_id = decode_object_id(&mut cursor)?;
-        let record_id = decode_object_id(&mut cursor)?;
+        let git_id = decode_git_id(&mut body_cursor)?;
+        let rev_id = decode_object_id(&mut body_cursor)?;
+        let record_id = decode_object_id(&mut body_cursor)?;
         if by_git.insert(git_id.clone(), rev_id).is_some() {
             return None;
         }
         records.insert(git_id, record_id);
     }
 
-    let rev_count = usize::try_from(take_u32(&mut cursor)?).ok()?;
+    let rev_count = usize::try_from(take_u32(&mut body_cursor)?).ok()?;
     let mut by_rev = HashMap::with_capacity(rev_count.min(4096));
     for _ in 0..rev_count {
-        let rev_id = decode_object_id(&mut cursor)?;
-        let git_id = decode_git_id(&mut cursor)?;
+        let rev_id = decode_object_id(&mut body_cursor)?;
+        let git_id = decode_git_id(&mut body_cursor)?;
         if by_rev.insert(rev_id, git_id).is_some() {
             return None;
         }
     }
 
-    let sync_len = usize::try_from(take_u32(&mut cursor)?).ok()?;
-    let sync_bytes = take_bytes(&mut cursor, sync_len)?;
-    if !cursor.is_empty() {
+    if !body_cursor.is_empty() {
         return None;
     }
     let sync_point = GitSyncRecord::decode(sync_bytes).ok()?;
@@ -579,6 +749,16 @@ fn take_u32(cursor: &mut &[u8]) -> Option<u32> {
 fn take_u64(cursor: &mut &[u8]) -> Option<u64> {
     let bytes: [u8; 8] = take_bytes(cursor, 8)?.try_into().ok()?;
     Some(u64::from_le_bytes(bytes))
+}
+
+#[cfg(test)]
+pub(crate) fn write_cache_for_test(
+    repo: &Repo,
+    sync_count: u64,
+    last_sync_id: &ObjectId,
+    mapping: &Mapping,
+) -> Result<(), CliError> {
+    write_cache(repo, sync_count, last_sync_id, mapping)
 }
 
 #[cfg(test)]
