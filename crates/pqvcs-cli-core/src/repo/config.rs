@@ -9,7 +9,7 @@ use crate::error::CliError;
 use crate::wc::portable::{NameFolding, Normalization};
 
 /// The only `format` value this build knows.
-pub(super) const FORMAT: u64 = 1;
+pub(crate) const FORMAT: u64 = 1;
 /// `max_new_file_size` when `ord init` writes the config (Requirement 6.2).
 pub const DEFAULT_MAX_NEW_FILE_SIZE: u64 = 1_048_576;
 /// `git_provenance_trailers` when `ord init` writes the config (opt-in, off by default).

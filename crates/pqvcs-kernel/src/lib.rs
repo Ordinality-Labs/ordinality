@@ -31,6 +31,7 @@ pub mod error;
 pub mod git;
 pub mod hash;
 pub mod history;
+mod history_workspace;
 pub mod identity;
 pub mod json;
 pub mod log;

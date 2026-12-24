@@ -70,6 +70,8 @@ impl DomainTag {
     pub const VIEW: Self = Self("pqvcs/view/v1");
     /// `pqvcs/view/v2`: a View object with lightweight tags.
     pub const VIEW_V2: Self = Self("pqvcs/view/v2");
+    /// `pqvcs/view/v3`: a View object with named secondary workspaces.
+    pub const VIEW_V3: Self = Self("pqvcs/view/v3");
     /// `pqvcs/conflict/v1`: an M2 Conflict object.
     pub const CONFLICT: Self = Self("pqvcs/conflict/v1");
     /// `pqvcs/conflict/v2`: a multi-sided Conflict object.
@@ -95,7 +97,7 @@ impl DomainTag {
     pub const HOSTED_POLICY_DECISION: Self = Self("pqvcs/hosted-policy-decision/v1");
 
     /// Every tag the kernel defines.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::BLOB,
         Self::CHUNK,
         Self::FILE_MANIFEST,
@@ -116,6 +118,7 @@ impl DomainTag {
         Self::CHANGE,
         Self::VIEW,
         Self::VIEW_V2,
+        Self::VIEW_V3,
         Self::CONFLICT,
         Self::CONFLICT_V2,
         Self::STORED_RECORD,
