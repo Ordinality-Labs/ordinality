@@ -151,7 +151,10 @@ pub fn status_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::status::S
 pub fn try_git_sync_in_process(ord: &OrdHarness) -> Result<(), pqvcs_cli::CliError> {
     let _env = isolate_git_env(ord);
     let ctx = super::run_context(ord);
-    pqvcs_cli::commands::git::git(&pqvcs_cli::commands::git::GitCommand::Sync, &ctx)
+    pqvcs_cli::commands::git::git(
+        &pqvcs_cli::commands::git::GitCommand::Sync(pqvcs_cli::commands::git::SyncArgs::default()),
+        &ctx,
+    )
 }
 
 /// Runs `ord git sync` in-process with isolated Git environment overrides and

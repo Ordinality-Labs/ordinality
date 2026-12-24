@@ -905,19 +905,7 @@ fn render_parked_branches(
 
 /// The Git ref name for a well-formed Parked_Branch `parked:<branch>:<n>`.
 fn parked_git_ref(name: &[u8]) -> Option<Vec<u8>> {
-    let rest = name.strip_prefix(b"parked:")?;
-    let pos = rest.iter().rposition(|byte| *byte == b':')?;
-    let branch = rest.get(..pos)?;
-    let number = rest.get(pos.checked_add(1)?..)?;
-    if branch.is_empty() || number.is_empty() || !number.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    let mut out = Vec::new();
-    out.extend_from_slice(b"refs/ord/parked/");
-    out.extend_from_slice(branch);
-    out.push(b'/');
-    out.extend_from_slice(number);
-    Some(out)
+    crate::git::drift::parked_ref_for_branch(name)
 }
 
 fn git_prefix(id: &GitId) -> String {
