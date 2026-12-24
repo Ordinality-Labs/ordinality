@@ -117,13 +117,39 @@ fn snapshot_tree_handoff_reuses_view_change_and_trees_and_matches_uncached() {
 fn status_skips_duplicate_portability_in_scan_and_reports_once_in_collect_status() {
     let mut f = fixture();
     init(&mut f);
-    // Add a newly unportable reserved name; prepare_for_status must skip
-    // Step 6's Warning::Portability because collect_status reports it once.
+    // Add a newly unportable path (>260 UTF-16 code units, with each component
+    // <= 150 ASCII chars so it can be created on disk on Linux, macOS, and
+    // Windows); prepare_for_status must skip Step 6's Warning::Portability
+    // because collect_status reports it once.
     let key_store = pqvcs_keystore::KeyStore::file(std::env::temp_dir().join(format!(
         "ord-status-portability-keys-{}",
         std::process::id()
     )));
-    std::fs::write(f.repo.root().join("NUL"), b"reserved\n").unwrap();
+    let base_units = f
+        .repo
+        .root()
+        .join("x")
+        .to_str()
+        .unwrap()
+        .encode_utf16()
+        .count()
+        .saturating_sub(1);
+    let mut remaining = 261usize.saturating_sub(base_units).max(1);
+    let mut parts = Vec::new();
+    while remaining > 150 {
+        parts.push("d".repeat(80));
+        remaining = remaining.saturating_sub(81);
+    }
+    parts.push("a".repeat(remaining.max(1)));
+    let rel_path = parts.join("/");
+    let mut disk_path = f.repo.root().to_path_buf();
+    for part in &parts {
+        disk_path.push(part);
+    }
+    if let Some(parent) = disk_path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(&disk_path, b"long\n").unwrap();
     let (report, mut cached_bridge) =
         crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &key_store).unwrap();
     assert!(
@@ -137,8 +163,8 @@ fn status_skips_duplicate_portability_in_scan_and_reports_once_in_collect_status
     let cached_status =
         collect_status(&f.repo, &f.idx, &report, &mut cached_bridge, Vec::new()).unwrap();
     assert_eq!(cached_status.portability.len(), 1);
-    assert_eq!(cached_status.portability[0].path, b"NUL");
-    assert_eq!(cached_status.portability[0].reason, "reserved name");
+    assert_eq!(cached_status.portability[0].path, rel_path.as_bytes());
+    assert_eq!(cached_status.portability[0].reason, "path too long");
 
     // Verify byte-identical text and JSON output vs uncached BridgeContext.
     let mut cold_bridge = BridgeContext::default();
