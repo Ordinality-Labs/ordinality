@@ -57,7 +57,7 @@ impl Problem {
 
 /// The longest path Win32 accepts without long-path opt-in, in UTF-16 code
 /// units (Requirement 10.9).
-pub const MAX_PATH_CHARS: usize = 260;
+const MAX_PATH_CHARS: usize = 260;
 
 /// The longest name NTFS accepts, in UTF-16 code units (Requirement 10.2).
 const MAX_NAME_UNITS: usize = 255;
@@ -455,7 +455,7 @@ fn path_too_long_with_base(root: &Path, base_units: usize, path: &[u8]) -> bool 
 /// [`windows_name_problem`] (the first such component from the root), a
 /// component that loses a case clash against a sibling of the same parent (a
 /// losing directory flags every path below it), or a length over
-/// [`MAX_PATH_CHARS`] UTF-16 code units once joined to `root`, measured as the
+/// `MAX_PATH_CHARS` (260) UTF-16 code units once joined to `root`, measured as the
 /// operating system will see the path.
 pub fn portability_warnings<'a>(root: &Path, tree_paths: &[&'a [u8]]) -> Vec<(&'a [u8], Problem)> {
     if tree_paths.is_empty() {
