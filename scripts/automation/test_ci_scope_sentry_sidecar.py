@@ -262,6 +262,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             "SCOPE_M8_LAB": "false",
             "SCOPE_CACHE_PRUNING": "false",
             "SCOPE_SIGN_ACTION": "false",
+            "SCOPE_VERIFY_PROOF_ACTION": "false",
             "SCOPE_SENTRY_SIDECAR": "false",
             "LINUX_AUTOMATION_RESULT": "skipped",
             "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
