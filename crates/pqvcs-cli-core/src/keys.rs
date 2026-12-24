@@ -86,11 +86,45 @@ impl Signer {
     }
 }
 
+/// Unforgeable witness attesting that [`ensure_key_store_outside_repo`]
+/// succeeded for a specific `(repo_root, store_dir)` pair.
+#[derive(Debug, Clone, Copy)]
+pub struct VerifiedKeyStore<'a> {
+    repo_root: &'a Path,
+    store_dir: &'a Path,
+}
+
+impl VerifiedKeyStore<'_> {
+    /// Returns `true` when this witness covers the exact `(repo_root, store)` pair.
+    pub fn matches(&self, repo_root: &Path, store: &KeyStore) -> bool {
+        self.repo_root == repo_root && self.store_dir == store.dir()
+    }
+}
+
+/// Verifies [`ensure_key_store_outside_repo`] and returns a [`VerifiedKeyStore`]
+/// witness for `(repo_root, store)`.
+fn verify_key_store_outside_repo<'a>(
+    repo_root: &'a Path,
+    store: &'a KeyStore,
+) -> Result<VerifiedKeyStore<'a>, CliError> {
+    ensure_key_store_outside_repo(repo_root, store)?;
+    Ok(VerifiedKeyStore {
+        repo_root,
+        store_dir: store.dir(),
+    })
+}
+
 /// A source of a [`Signer`] that may already be loaded or resolved lazily on
 /// the first operation that actually needs to sign.
 pub trait SignerProvider {
     /// Returns the resolved [`Signer`], loading or creating it on first use.
     fn resolve(&self) -> Result<&Signer, CliError>;
+
+    /// Returns a witness attesting that [`ensure_key_store_outside_repo`]
+    /// already succeeded, if this provider verified it at construction.
+    fn verified_key_store(&self) -> Option<VerifiedKeyStore<'_>> {
+        None
+    }
 }
 
 impl SignerProvider for Signer {
@@ -185,6 +219,7 @@ enum LazySignerMode {
 pub struct LazySigner<'a> {
     repo: &'a Repo,
     store: &'a KeyStore,
+    verified: VerifiedKeyStore<'a>,
     now: u64,
     mode: LazySignerMode,
     resolved: OnceCell<Signer>,
@@ -220,17 +255,18 @@ impl<'a> LazySigner<'a> {
         match credentials {
             None => Self::from_env(repo, store, now, crate::env::var_os),
             Some(AgentCredentials::DeviceOnly) => {
-                ensure_key_store_outside_repo(repo.root(), store)?;
+                let verified = verify_key_store_outside_repo(repo.root(), store)?;
                 Ok(Self {
                     repo,
                     store,
+                    verified,
                     now,
                     mode: LazySignerMode::Device,
                     resolved: OnceCell::new(),
                 })
             }
             Some(AgentCredentials::Agent { run, key }) => {
-                ensure_key_store_outside_repo(repo.root(), store)?;
+                let verified = verify_key_store_outside_repo(repo.root(), store)?;
                 let mode = match (run.is_empty(), key.is_empty()) {
                     (true, true) => LazySignerMode::Device,
                     (false, false) => LazySignerMode::Agent {
@@ -251,6 +287,7 @@ impl<'a> LazySigner<'a> {
                 Ok(Self {
                     repo,
                     store,
+                    verified,
                     now,
                     mode,
                     resolved: OnceCell::new(),
@@ -266,7 +303,7 @@ impl<'a> LazySigner<'a> {
         now: u64,
         env: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Self, CliError> {
-        ensure_key_store_outside_repo(repo.root(), store)?;
+        let verified = verify_key_store_outside_repo(repo.root(), store)?;
         let run = env(AGENT_RUN_VAR).filter(|v| !v.is_empty());
         // Into a clearing buffer at once, before anything can fail.
         let key = env(AGENT_KEY_VAR)
@@ -292,10 +329,17 @@ impl<'a> LazySigner<'a> {
         Ok(Self {
             repo,
             store,
+            verified,
             now,
             mode,
             resolved: OnceCell::new(),
         })
+    }
+
+    /// Returns the witness attesting that [`ensure_key_store_outside_repo`]
+    /// succeeded when this signer was constructed.
+    pub fn verified_key_store(&self) -> VerifiedKeyStore<'a> {
+        self.verified
     }
 
     /// Whether this handle is configured for an Agent_Run.
@@ -329,6 +373,10 @@ impl<'a> LazySigner<'a> {
 impl SignerProvider for LazySigner<'_> {
     fn resolve(&self) -> Result<&Signer, CliError> {
         LazySigner::resolve(self)
+    }
+
+    fn verified_key_store(&self) -> Option<VerifiedKeyStore<'_>> {
+        Some(self.verified)
     }
 }
 

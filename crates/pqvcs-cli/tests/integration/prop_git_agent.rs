@@ -509,7 +509,8 @@ fn validate_agent_imports(
             .collect();
         assert!(!imports.is_empty(), "the run recorded no Git import");
         let sync_ids: Vec<ObjectId> = idx
-            .records()
+            .read_all_records()
+            .unwrap()
             .iter()
             .filter_map(|stored| {
                 let payload = Payload::<LocalOperationRecord>::decode(&stored.payload).ok()?;
@@ -638,6 +639,8 @@ fn run_case(case: u64, template: &Template) {
             yes: true,
             force: false,
             dry_run: false,
+            patch: false,
+            stat: false,
             paths: Vec::new(),
             exclude: Vec::new(),
         },

@@ -53,6 +53,12 @@ pub struct UndoArgs {
     /// Show what undo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Show per-file diffstat for the undo preview.
+    #[arg(long, requires = "run", conflicts_with = "op")]
+    pub stat: bool,
+    /// Show unified patches for the undo preview.
+    #[arg(long, requires = "run", conflicts_with = "op")]
+    pub patch: bool,
     /// Exclude these file or directory paths when undoing an agent run.
     #[arg(
         long = "exclude",
@@ -666,6 +672,7 @@ mod tests {
                 second_input,
                 output_view: ObjectId::of_encoded(HashAlgorithm::Sha384, b"out"),
                 created: Vec::new(),
+                client_time: 0,
                 undone: false,
             };
 

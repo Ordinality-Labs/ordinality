@@ -458,6 +458,35 @@ fn run_context_key_store_agent_credentials_and_git_executable_overrides() {
 }
 
 #[test]
+fn prepare_rejects_keystore_inside_repo_without_matching_witness() {
+    let mut f = crate::ops::test_support::fixture();
+    crate::ops::test_support::init(&mut f);
+
+    let inside_store = KeyStore::file(f.repo.root().join(".keys"));
+
+    // 1. Raw Signer has no witness, so prepare must reject inside_store.
+    let err = prepare(&f.repo, &mut f.idx, &f.device, &inside_store, &[]).unwrap_err();
+    assert!(
+        matches!(err, CliError::KeyStoreInWorkingCopy { .. }),
+        "raw Signer must not bypass keystore check: {err:?}"
+    );
+
+    // 2. LazySigner verified for a different (outside) keystore must NOT bypass
+    //    the check when prepare is passed inside_store.
+    let outside_dir = crate::ops::test_support::TestDir::new();
+    let outside_store = KeyStore::file(outside_dir.0.clone());
+    let lazy = crate::keys::LazySigner::new(&f.repo, &outside_store, 0).unwrap();
+    let err = prepare(&f.repo, &mut f.idx, &lazy, &inside_store, &[]).unwrap_err();
+    assert!(
+        matches!(err, CliError::KeyStoreInWorkingCopy { .. }),
+        "mismatched LazySigner witness must not bypass keystore check: {err:?}"
+    );
+
+    // 3. LazySigner verified for (f.repo, outside_store) succeeds.
+    prepare(&f.repo, &mut f.idx, &lazy, &outside_store, &[]).unwrap();
+}
+
+#[test]
 fn restore_decodes_wc_state_once_across_prepare_checkout_and_finish() {
     use pqvcs_kernel::clock::{Clock, SystemClock};
     use pqvcs_kernel::history::Change;

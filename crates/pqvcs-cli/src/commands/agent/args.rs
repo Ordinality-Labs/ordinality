@@ -34,6 +34,9 @@ pub struct AgentArgs {
     /// Clear inherited preference and profile deny paths for this run only.
     #[arg(long = "no-default-deny")]
     pub no_default_deny: bool,
+    /// Preserve the child process exit status even if the delegation expires before the run closes.
+    #[arg(long = "allow-expired-exit")]
+    pub allow_expired_exit: bool,
     /// The command to run, after `--`.
     #[arg(last = true, required = true)]
     pub command: Vec<OsString>,
@@ -51,6 +54,7 @@ impl AgentArgs {
             deny_path: Vec::new(),
             message: None,
             no_default_deny: false,
+            allow_expired_exit: false,
             command,
         }
     }
