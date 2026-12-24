@@ -7,7 +7,10 @@
 //! scanned into an ephemeral [`ScanOverlayStore`] so pre-save review reflects
 //! the live working tree without mutating `.ord/` or `.git/`.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod plan;
+mod render;
+
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -19,7 +22,8 @@ use pqvcs_kernel::history::{EntryKind, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::file_diff::{diff_text_lines, DEFAULT_CONTEXT_LINES};
+use super::difftool;
+use super::file_diff::{diff_text_lines, diff_text_words, DEFAULT_CONTEXT_LINES};
 use super::integrate::load_change;
 use super::save::{paths_for_repo, print_snapshot_warnings};
 use super::{open_index_read_only, RunContext};
@@ -31,18 +35,22 @@ use crate::revset;
 use crate::term::{print_direct, print_paged};
 use crate::wc::merge::is_utf8_text;
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::portable::fold_key;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::state::Entry;
-use crate::wc::tree::{EmptyDirs, TreeCache};
 
-mod render;
-
-use render::{render_name_only, render_name_status_styled};
-pub(crate) use render::{
-    render_patches, render_patches_styled, render_stat_entries, render_stat_entries_styled,
-    render_stat_summary, render_stat_summary_styled,
+/// Maximum blob size considered for fuzzy rename/copy similarity scoring.
+use self::plan::{plan_tree_diffs, PlannedDiffEntry};
+pub(crate) use self::render::{
+    collect_matching_paths, diff_files_json, diff_summary_json, render_patches,
+    render_patches_styled, render_patches_styled_with_options, render_stat_entries,
+    render_stat_entries_styled, render_stat_summary, render_stat_summary_styled,
+    resolve_changed_filter,
 };
+use self::render::{render_name_only, render_name_status_styled};
+
+const MAX_SIMILARITY_BLOB_BYTES: usize = 1024 * 1024;
+/// Maximum number of candidate files scored pairwise for fuzzy rename/copy detection.
+const MAX_FUZZY_CANDIDATES: usize = 256;
 
 /// Arguments of `ord diff`.
 #[derive(Debug, Default, Args)]
@@ -73,11 +81,41 @@ pub struct DiffArgs {
     #[arg(long, conflicts_with_all = ["name_only", "name_status"])]
     pub stat: bool,
     /// Show only the paths of changed files instead of unified hunks.
-    #[arg(long = "name-only", conflicts_with_all = ["stat", "name_status"])]
+    #[arg(long = "name-only", conflicts_with_all = ["stat", "name_status", "word_diff", "tool"])]
     pub name_only: bool,
-    /// Show changed file paths with their status codes (A/M/D) instead of unified hunks.
-    #[arg(long = "name-status", conflicts_with_all = ["stat", "name_only"])]
+    /// Show changed file paths with their status codes (A/M/D/R/C) instead of unified hunks.
+    #[arg(long = "name-status", conflicts_with_all = ["stat", "name_only", "word_diff", "tool"])]
     pub name_status: bool,
+    /// Show inline word-level diffs (`[-removed-]{+added+}`) instead of whole-line hunks.
+    #[arg(long = "word-diff", conflicts_with_all = ["stat", "name_only", "name_status"])]
+    pub word_diff: bool,
+    /// Detect renamed files (optional similarity percentage 0..=100, default 50).
+    #[arg(
+        short = 'M',
+        long = "find-renames",
+        value_name = "PERCENT",
+        num_args = 0..=1,
+        default_missing_value = "50",
+        value_parser = clap::value_parser!(u8).range(0..=100)
+    )]
+    pub find_renames: Option<u8>,
+    /// Detect copied files as well as renames (optional similarity percentage 0..=100, default 50).
+    #[arg(
+        short = 'c',
+        long = "find-copies",
+        value_name = "PERCENT",
+        num_args = 0..=1,
+        default_missing_value = "50",
+        value_parser = clap::value_parser!(u8).range(0..=100)
+    )]
+    pub find_copies: Option<u8>,
+    /// Launch an external 2-way diff tool (`vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, `opendiff`, `custom`, or `env`).
+    #[arg(
+        long = "tool",
+        value_name = "TOOL",
+        conflicts_with_all = ["stat", "name_only", "name_status", "json", "word_diff"]
+    )]
+    pub tool: Option<String>,
     /// Write the JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
     #[arg(long)]
     pub json: bool,
@@ -92,6 +130,8 @@ pub(crate) enum DiffChangeKind {
     Added,
     Deleted,
     Modified,
+    Renamed,
+    Copied,
 }
 
 impl DiffChangeKind {
@@ -100,6 +140,8 @@ impl DiffChangeKind {
             Self::Added => "added",
             Self::Deleted => "deleted",
             Self::Modified => "modified",
+            Self::Renamed => "renamed",
+            Self::Copied => "copied",
         }
     }
 
@@ -108,6 +150,8 @@ impl DiffChangeKind {
             Self::Added => 'A',
             Self::Deleted => 'D',
             Self::Modified => 'M',
+            Self::Renamed => 'R',
+            Self::Copied => 'C',
         }
     }
 }
@@ -116,6 +160,8 @@ impl DiffChangeKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileDiff {
     pub(crate) path: Vec<u8>,
+    pub(crate) old_path: Option<Vec<u8>>,
+    pub(crate) similarity: Option<u8>,
     pub(crate) change: DiffChangeKind,
     pub(crate) before_kind: Option<EntryKind>,
     pub(crate) after_kind: Option<EntryKind>,
@@ -125,9 +171,42 @@ pub(crate) struct FileDiff {
     pub(crate) patch: Option<String>,
 }
 
+/// Options controlling tree diff computation across `ord diff`, `ord show`, and
+/// `ord log -p`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DiffOptions {
+    pub(crate) context: usize,
+    pub(crate) include_patch: bool,
+    pub(crate) word_diff: bool,
+    pub(crate) find_renames: Option<u8>,
+    pub(crate) find_copies: Option<u8>,
+}
+
+impl Default for DiffOptions {
+    fn default() -> Self {
+        Self {
+            context: DEFAULT_CONTEXT_LINES,
+            include_patch: true,
+            word_diff: false,
+            find_renames: None,
+            find_copies: None,
+        }
+    }
+}
+
 /// Shows unified diffs or file stats for the working copy or between revisions
 /// under a shared read lock.
 pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let effective_tool =
+        if args.json || args.stat || args.name_only || args.name_status || args.word_diff {
+            None
+        } else {
+            difftool::resolve_effective_tool(args.tool.as_deref())
+        };
+    if let Some((ref tool, ref env_tmpl)) = effective_tool {
+        difftool::validate_tool(tool, env_tmpl.as_deref())?;
+    }
+
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
@@ -161,33 +240,36 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         None => None,
     };
 
-    let mut tree_cache = TreeCache::new(&overlay);
-    let tree_diff = match &from_tree {
-        Some(old_tree) => tree_cache.diff_trees(old_tree, &to_change.tree)?,
-        None => tree_cache.diff_from_empty_with(&to_change.tree, EmptyDirs::Keep)?,
-    };
-
-    let changed_paths: BTreeSet<Vec<u8>> = tree_diff.keys().cloned().collect();
-    let selected = select_changed_paths(&changed_paths, &include, repo.config().case_insensitive)?;
+    if let Some((ref tool, ref env_tmpl)) = effective_tool {
+        return launch_external_difftool(
+            &overlay,
+            from_tree.as_ref(),
+            &to_change.tree,
+            &include,
+            repo.config().case_insensitive,
+            args.find_renames,
+            args.find_copies,
+            tool,
+            env_tmpl.as_deref(),
+        );
+    }
 
     let include_patch = !(args.stat || args.name_only || args.name_status);
-    let mut diffs = Vec::with_capacity(selected.len());
-    for path in &selected {
-        let Some(entry) = tree_diff.get(path) else {
-            continue;
-        };
-        if entry.old == entry.new {
-            continue;
-        }
-        diffs.push(diff_path_entries(
-            &overlay,
-            path,
-            entry.old.as_ref(),
-            entry.new.as_ref(),
-            args.context,
-            include_patch,
-        )?);
-    }
+    let options = DiffOptions {
+        context: args.context,
+        include_patch,
+        word_diff: args.word_diff,
+        find_renames: args.find_renames,
+        find_copies: args.find_copies,
+    };
+    let diffs = compute_tree_diffs(
+        &overlay,
+        from_tree.as_ref(),
+        &to_change.tree,
+        &include,
+        repo.config().case_insensitive,
+        options,
+    )?;
 
     if args.json {
         return print_direct(&json::success(
@@ -220,9 +302,71 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else if args.name_status {
         render_name_status_styled(&mut out, &diffs, style);
     } else {
-        render_patches_styled(&mut out, &diffs, style);
+        render_patches_styled_with_options(&mut out, &diffs, style, args.word_diff);
     }
     print_paged(&out, ctx.presentation())
+}
+
+/// Computes changed file diffs between `from_tree` (or empty tree when `None`)
+/// and `to_tree`, optionally applying path filters and rename/copy detection.
+pub(crate) fn compute_tree_diffs(
+    store: &dyn ObjectStore,
+    from_tree: Option<&ObjectId>,
+    to_tree: &ObjectId,
+    include: &[Vec<u8>],
+    case_insensitive: bool,
+    options: DiffOptions,
+) -> Result<Vec<FileDiff>, CliError> {
+    let planned = plan_tree_diffs(
+        store,
+        from_tree,
+        to_tree,
+        include,
+        case_insensitive,
+        options.find_renames,
+        options.find_copies,
+    )?;
+
+    let mut diffs = Vec::with_capacity(planned.len());
+    for item in &planned {
+        diffs.push(diff_planned_entry(store, item, options)?);
+    }
+    Ok(diffs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_external_difftool(
+    store: &dyn ObjectStore,
+    from_tree: Option<&ObjectId>,
+    to_tree: &ObjectId,
+    include: &[Vec<u8>],
+    case_insensitive: bool,
+    find_renames: Option<u8>,
+    find_copies: Option<u8>,
+    tool: &str,
+    env_template: Option<&str>,
+) -> Result<(), CliError> {
+    let planned = plan_tree_diffs(
+        store,
+        from_tree,
+        to_tree,
+        include,
+        case_insensitive,
+        find_renames,
+        find_copies,
+    )?;
+    for item in &planned {
+        let left_bytes = match &item.before {
+            Some(entry) if is_regular_file(entry.kind) => read_file(store, &entry.target)?,
+            _ => Vec::new(),
+        };
+        let right_bytes = match &item.after {
+            Some(entry) if is_regular_file(entry.kind) => read_file(store, &entry.target)?,
+            _ => Vec::new(),
+        };
+        difftool::run_diff_tool(tool, env_template, &item.path, &left_bytes, &right_bytes)?;
+    }
+    Ok(())
 }
 
 /// Returns `true` when the requested diff may read `@` (default arguments, an
@@ -332,9 +476,41 @@ pub(crate) fn diff_path_entries(
         (Some(_), None) => DiffChangeKind::Deleted,
         _ => DiffChangeKind::Modified,
     };
+    let item = PlannedDiffEntry {
+        path: path.to_vec(),
+        old_path: None,
+        similarity: None,
+        change,
+        before: before.cloned(),
+        after: after.cloned(),
+    };
+    diff_planned_entry(
+        store,
+        &item,
+        DiffOptions {
+            context,
+            include_patch,
+            word_diff: false,
+            find_renames: None,
+            find_copies: None,
+        },
+    )
+}
+
+fn diff_planned_entry(
+    store: &dyn ObjectStore,
+    item: &PlannedDiffEntry,
+    options: DiffOptions,
+) -> Result<FileDiff, CliError> {
+    let path = item.path.as_slice();
+    let old_path = item.old_path.as_deref();
+    let before = item.before.as_ref();
+    let after = item.after.as_ref();
+    let change = item.change;
     let before_kind = before.map(|entry| entry.kind);
     let after_kind = after.map(|entry| entry.kind);
-    let escaped = escape(path);
+    let escaped_new = escape(path);
+    let escaped_old = old_path.map_or_else(|| escaped_new.clone(), escape);
 
     let both_regular = before.is_none_or(|entry| is_regular_file(entry.kind))
         && after.is_none_or(|entry| is_regular_file(entry.kind));
@@ -354,21 +530,35 @@ pub(crate) fn diff_path_entries(
         if is_text {
             let old_slice = before_bytes.as_deref().unwrap_or(&[]);
             let new_slice = after_bytes.as_deref().unwrap_or(&[]);
-            let text_diff = diff_text_lines(old_slice, new_slice, context);
-            let patch = if include_patch {
+            let text_diff = if options.word_diff {
+                diff_text_words(old_slice, new_slice, options.context)
+            } else {
+                diff_text_lines(old_slice, new_slice, options.context)
+            };
+            let patch = if options.include_patch {
                 let mut text = String::new();
-                let _ = writeln!(text, "diff --ord a/{escaped} b/{escaped}");
+                let _ = writeln!(text, "diff --ord a/{escaped_old} b/{escaped_new}");
+                write_rename_copy_headers(
+                    &mut text,
+                    change,
+                    item.similarity,
+                    &escaped_old,
+                    &escaped_new,
+                );
                 write_mode_headers(&mut text, before_kind, after_kind);
-                if old_slice != new_slice || before.is_none() || after.is_none() {
+                if old_slice != new_slice
+                    || (before.is_none() || after.is_none())
+                        && !matches!(change, DiffChangeKind::Renamed | DiffChangeKind::Copied)
+                {
                     if before.is_none() {
                         let _ = writeln!(text, "--- /dev/null");
                     } else {
-                        let _ = writeln!(text, "--- a/{escaped}");
+                        let _ = writeln!(text, "--- a/{escaped_old}");
                     }
                     if after.is_none() {
                         let _ = writeln!(text, "+++ /dev/null");
                     } else {
-                        let _ = writeln!(text, "+++ b/{escaped}");
+                        let _ = writeln!(text, "+++ b/{escaped_new}");
                     }
                     text.push_str(&text_diff.hunks);
                 }
@@ -378,6 +568,8 @@ pub(crate) fn diff_path_entries(
             };
             return Ok(FileDiff {
                 path: path.to_vec(),
+                old_path: item.old_path.clone(),
+                similarity: item.similarity,
                 change,
                 before_kind,
                 after_kind,
@@ -388,27 +580,40 @@ pub(crate) fn diff_path_entries(
             });
         }
 
-        let patch = if include_patch {
+        let patch = if options.include_patch {
             let mut text = String::new();
-            let _ = writeln!(text, "diff --ord a/{escaped} b/{escaped}");
+            let _ = writeln!(text, "diff --ord a/{escaped_old} b/{escaped_new}");
+            write_rename_copy_headers(
+                &mut text,
+                change,
+                item.similarity,
+                &escaped_old,
+                &escaped_new,
+            );
             write_mode_headers(&mut text, before_kind, after_kind);
-            let old_label = if before.is_none() {
-                "/dev/null".to_owned()
-            } else {
-                format!("a/{escaped}")
-            };
-            let new_label = if after.is_none() {
-                "/dev/null".to_owned()
-            } else {
-                format!("b/{escaped}")
-            };
-            let _ = writeln!(text, "Binary files {old_label} and {new_label} differ");
+            if before_bytes != after_bytes
+                || !matches!(change, DiffChangeKind::Renamed | DiffChangeKind::Copied)
+            {
+                let old_label = if before.is_none() {
+                    "/dev/null".to_owned()
+                } else {
+                    format!("a/{escaped_old}")
+                };
+                let new_label = if after.is_none() {
+                    "/dev/null".to_owned()
+                } else {
+                    format!("b/{escaped_new}")
+                };
+                let _ = writeln!(text, "Binary files {old_label} and {new_label} differ");
+            }
             Some(text)
         } else {
             None
         };
         return Ok(FileDiff {
             path: path.to_vec(),
+            old_path: item.old_path.clone(),
+            similarity: item.similarity,
             change,
             before_kind,
             after_kind,
@@ -419,9 +624,9 @@ pub(crate) fn diff_path_entries(
         });
     }
 
-    let patch = if include_patch {
+    let patch = if options.include_patch {
         let mut text = String::new();
-        let _ = writeln!(text, "diff --ord a/{escaped} b/{escaped}");
+        let _ = writeln!(text, "diff --ord a/{escaped_old} b/{escaped_new}");
         match (before, after) {
             (None, Some(entry)) if entry.kind == EntryKind::Symlink => {
                 let target = read_file(store, &entry.target)?;
@@ -474,6 +679,8 @@ pub(crate) fn diff_path_entries(
 
     Ok(FileDiff {
         path: path.to_vec(),
+        old_path: item.old_path.clone(),
+        similarity: item.similarity,
         change,
         before_kind,
         after_kind,
@@ -482,6 +689,32 @@ pub(crate) fn diff_path_entries(
         deletions: None,
         patch,
     })
+}
+
+fn write_rename_copy_headers(
+    out: &mut String,
+    change: DiffChangeKind,
+    similarity: Option<u8>,
+    escaped_old: &str,
+    escaped_new: &str,
+) {
+    match change {
+        DiffChangeKind::Renamed => {
+            if let Some(sim) = similarity {
+                let _ = writeln!(out, "similarity index {sim}%");
+            }
+            let _ = writeln!(out, "rename from {escaped_old}");
+            let _ = writeln!(out, "rename to {escaped_new}");
+        }
+        DiffChangeKind::Copied => {
+            if let Some(sim) = similarity {
+                let _ = writeln!(out, "similarity index {sim}%");
+            }
+            let _ = writeln!(out, "copy from {escaped_old}");
+            let _ = writeln!(out, "copy to {escaped_new}");
+        }
+        _ => {}
+    }
 }
 
 fn write_mode_headers(
@@ -510,234 +743,4 @@ fn write_mode_headers(
         }
         _ => {}
     }
-}
-
-/// Serializes changed file diffs into the `files` JSON array.
-pub(crate) fn diff_files_json(diffs: &[FileDiff], include_patch: bool) -> Json {
-    let items = diffs
-        .iter()
-        .map(|entry| {
-            let mut fields = vec![
-                ("path", Json::text(escape(&entry.path))),
-                ("change", Json::text(entry.change.as_str())),
-                (
-                    "before_kind",
-                    entry
-                        .before_kind
-                        .map_or(Json::Null, |kind| Json::text(entry_kind_str(kind))),
-                ),
-                (
-                    "after_kind",
-                    entry
-                        .after_kind
-                        .map_or(Json::Null, |kind| Json::text(entry_kind_str(kind))),
-                ),
-                ("binary", Json::Bool(entry.binary)),
-                (
-                    "insertions",
-                    entry.insertions.map_or(Json::Null, |n| {
-                        Json::Number(u64::try_from(n).unwrap_or(u64::MAX))
-                    }),
-                ),
-                (
-                    "deletions",
-                    entry.deletions.map_or(Json::Null, |n| {
-                        Json::Number(u64::try_from(n).unwrap_or(u64::MAX))
-                    }),
-                ),
-            ];
-            if include_patch {
-                fields.push((
-                    "patch",
-                    entry
-                        .patch
-                        .as_ref()
-                        .map_or(Json::Null, |patch| Json::text(patch.clone())),
-                ));
-            }
-            Json::Object(fields)
-        })
-        .collect();
-    Json::Array(items)
-}
-
-/// Serializes aggregate file/insertion/deletion counts into the `summary` JSON object.
-pub(crate) fn diff_summary_json(diffs: &[FileDiff]) -> Json {
-    let total_ins: usize = diffs
-        .iter()
-        .filter_map(|d| d.insertions)
-        .fold(0usize, usize::saturating_add);
-    let total_del: usize = diffs
-        .iter()
-        .filter_map(|d| d.deletions)
-        .fold(0usize, usize::saturating_add);
-    Json::Object(vec![
-        (
-            "files",
-            Json::Number(u64::try_from(diffs.len()).unwrap_or(u64::MAX)),
-        ),
-        (
-            "insertions",
-            Json::Number(u64::try_from(total_ins).unwrap_or(u64::MAX)),
-        ),
-        (
-            "deletions",
-            Json::Number(u64::try_from(total_del).unwrap_or(u64::MAX)),
-        ),
-    ])
-}
-
-pub(crate) fn collect_matching_paths(
-    changed: &BTreeSet<Vec<u8>>,
-    prefix: &[u8],
-    out: &mut BTreeSet<Vec<u8>>,
-) {
-    if prefix.is_empty() {
-        out.extend(changed.iter().cloned());
-        return;
-    }
-    for path in changed {
-        if path_matches_prefix(path, prefix) {
-            out.insert(path.clone());
-        }
-    }
-}
-
-fn path_matches_prefix(path: &[u8], prefix: &[u8]) -> bool {
-    if prefix.is_empty() {
-        return true;
-    }
-    path == prefix
-        || (path.len() > prefix.len()
-            && path.starts_with(prefix)
-            && path.get(prefix.len()) == Some(&b'/'))
-}
-
-enum PathComponentMatcher {
-    Exact(Vec<u8>),
-    Folded(Vec<u8>),
-}
-
-impl PathComponentMatcher {
-    fn matches(&self, comp: &[u8]) -> bool {
-        match self {
-            Self::Exact(exact) => comp == exact.as_slice(),
-            Self::Folded(key) => fold_key(comp) == *key,
-        }
-    }
-}
-
-/// Resolves a user-supplied filter path against `changed`, preferring exact
-/// matches and falling back to unambiguous case-folded matches when
-/// `case_insensitive` is enabled.
-pub(crate) fn resolve_changed_filter(
-    changed: &BTreeSet<Vec<u8>>,
-    filter: &[u8],
-    case_insensitive: bool,
-) -> Result<Option<Vec<u8>>, CliError> {
-    if filter.is_empty() {
-        return Ok(Some(Vec::new()));
-    }
-    if changed.iter().any(|path| path_matches_prefix(path, filter)) {
-        return Ok(Some(filter.to_vec()));
-    }
-    if !case_insensitive {
-        return Ok(None);
-    }
-
-    let wanted = build_changed_matchers(changed, filter);
-    let mut spellings = BTreeSet::new();
-    for path in changed {
-        if let Some(spelling) = folded_changed_prefix(path, &wanted) {
-            spellings.insert(spelling.to_vec());
-        }
-    }
-    match spellings.len() {
-        0 => Ok(None),
-        1 => Ok(spellings.into_iter().next()),
-        _ => Err(CliError::Kernel(KernelError::InvalidParams(
-            "ambiguous path differing only in case; pass the exact spelling",
-        ))),
-    }
-}
-
-fn build_changed_matchers(changed: &BTreeSet<Vec<u8>>, filter: &[u8]) -> Vec<PathComponentMatcher> {
-    let mut out = Vec::new();
-    for comp in filter.split(|&b| b == b'/') {
-        let key = fold_key(comp);
-        let pinned = has_changed_sibling_case_variant(changed, &out, comp, &key);
-        out.push(if pinned {
-            PathComponentMatcher::Exact(comp.to_vec())
-        } else {
-            PathComponentMatcher::Folded(key)
-        });
-    }
-    out
-}
-
-fn has_changed_sibling_case_variant(
-    changed: &BTreeSet<Vec<u8>>,
-    parents: &[PathComponentMatcher],
-    comp: &[u8],
-    key: &[u8],
-) -> bool {
-    let mut seen: BTreeMap<&[u8], (bool, bool)> = BTreeMap::new();
-    for path in changed {
-        let Some((prefix, found)) = changed_component_after(path, parents) else {
-            continue;
-        };
-        let is_exact = found == comp;
-        if !is_exact && fold_key(found).as_slice() != key {
-            continue;
-        }
-        let flags = seen.entry(prefix).or_insert((false, false));
-        if is_exact {
-            flags.0 = true;
-        } else {
-            flags.1 = true;
-        }
-        if flags.0 && flags.1 {
-            return true;
-        }
-    }
-    false
-}
-
-fn changed_component_after<'a>(
-    path: &'a [u8],
-    parents: &[PathComponentMatcher],
-) -> Option<(&'a [u8], &'a [u8])> {
-    let mut start = 0usize;
-    for parent in parents {
-        let rest = path.get(start..)?;
-        let sep = rest.iter().position(|&b| b == b'/')?;
-        let end = start.saturating_add(sep);
-        if !parent.matches(path.get(start..end)?) {
-            return None;
-        }
-        start = end.saturating_add(1);
-    }
-    let rest = path.get(start..)?;
-    let len = rest.iter().position(|&b| b == b'/').unwrap_or(rest.len());
-    let prefix = path.get(..start.saturating_sub(1))?;
-    Some((prefix, rest.get(..len)?))
-}
-
-fn folded_changed_prefix<'a>(path: &'a [u8], wanted: &[PathComponentMatcher]) -> Option<&'a [u8]> {
-    let mut start = 0usize;
-    for (i, want) in wanted.iter().enumerate() {
-        let rest = path.get(start..)?;
-        let sep = rest.iter().position(|&b| b == b'/');
-        let end = start.saturating_add(sep.unwrap_or(rest.len()));
-        let comp = path.get(start..end)?;
-        if !want.matches(comp) {
-            return None;
-        }
-        if i.saturating_add(1) == wanted.len() {
-            return path.get(..end);
-        }
-        sep?;
-        start = end.saturating_add(1);
-    }
-    None
 }
