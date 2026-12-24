@@ -617,6 +617,7 @@ fn at_c20_forward_server_core_boundary_mutants_are_typed() {
         "pqvcs-server-error",
         "pqvcs-server-qualification",
         "pqvcs-wire",
+        "pqvcs-wire-proofs",
     ] {
         let safe_root = SourceFile {
             path: PathBuf::from(format!("/workspace/crates/{crate_name}/src/lib.rs")),

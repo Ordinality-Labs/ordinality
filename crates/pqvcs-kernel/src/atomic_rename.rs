@@ -40,7 +40,9 @@ pub fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
     rename_with_retry_using(from, to, |src, dst| fs::rename(src, dst), wait_for_retry)
 }
 
-pub(crate) fn rename_with_retry_using<F, W>(
+/// Renames `from` to `to` using custom `rename_op` and `wait` callbacks,
+/// retrying transient busy errors with [`BUSY_BACKOFF_MS`] backoff.
+pub fn rename_with_retry_using<F, W>(
     from: &Path,
     to: &Path,
     rename_op: F,
@@ -53,7 +55,9 @@ where
     rename_with_retry_for_platform(from, to, cfg!(windows), rename_op, wait)
 }
 
-pub(crate) fn rename_with_retry_for_platform<F, W>(
+/// Renames `from` to `to` using custom `rename_op` and `wait` callbacks,
+/// classifying busy errors using `is_windows` instead of `cfg!(windows)`.
+pub fn rename_with_retry_for_platform<F, W>(
     from: &Path,
     to: &Path,
     is_windows: bool,

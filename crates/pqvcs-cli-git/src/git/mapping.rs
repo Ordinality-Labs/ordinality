@@ -1,11 +1,9 @@
 //! The relation between Git commits and ord revisions.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
 
-use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitId, GitSyncRecord, ObjectFormat};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -14,9 +12,10 @@ use pqvcs_kernel::regular_file::{open_read_only, read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::atomic_write::{atomic_write_with_retry, WriteDurability};
 use super::{colocate, validate, MAX_MAPPING_CACHE_BYTES};
 use pqvcs_cli_core::ops::OpIndex;
-use pqvcs_cli_core::repo::{flush_dir, LockMode, Repo};
+use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::CliError;
 
 /// Magic header and draft format version for `.ord/git/mapping-cache`.
@@ -530,18 +529,7 @@ fn write_cache(
     if (encoded.len() as u64) > MAX_MAPPING_CACHE_BYTES {
         return Ok(());
     }
-    let bridge_dir = repo.dir().join("git");
-    fs::create_dir_all(&bridge_dir).map_err(|source| CliError::io(bridge_dir.as_path(), source))?;
-    let target = cache_path(repo);
-    atomic_publish_file(
-        &target,
-        &encoded,
-        AtomicPublishOptions::default()
-            .with_temp_prefix("mapping-cache.tmp")
-            .with_sync_parent_dir(false),
-    )
-    .map_err(|err| CliError::io(err.path, err.source))?;
-    flush_dir(&bridge_dir)
+    atomic_write_with_retry(&cache_path(repo), &encoded, WriteDurability::FULL)
 }
 
 fn encode_cache(
