@@ -4,13 +4,15 @@ mod git_tests {
     use pqvcs_kernel::record::op_type;
 
     use super::super::{
-        cache_path, load, load_read_only, load_single_pass, read_cache, CliError, File,
-        GitCommitRecord, GitId, GitSyncRecord, LockMode, ObjectId, OpIndex, Repo,
-        MAX_MAPPING_CACHE_BYTES,
+        cache_path, full_cache_read_count, header_cache_read_count, last_header_read_bytes, load,
+        load_cached_sync_point, load_read_only, load_read_only_with_store, load_single_pass,
+        read_cache, reset_cache_read_counts, write_cache, CliError, File, GitCommitRecord, GitId,
+        GitSyncRecord, LockMode, ObjectId, OpIndex, Repo, MAX_MAPPING_CACHE_BYTES,
     };
     use pqvcs_cli_core::ops::record;
     use pqvcs_cli_core::ops::test_support::{fixture, init, revision, undo, view, Fixture};
     use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::error::KernelError;
     use pqvcs_kernel::store::ObjectStore;
     use std::fs;
 

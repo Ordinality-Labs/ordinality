@@ -7,8 +7,8 @@ mod export {
 
     use super::super::{
         commit_body, config, export, export_with_config, git_hex, load, loose_object_exists,
-        op_type, parse_commit_body, parse_tree, plan_refs, rehydrate_commits, store,
-        take_export_git_tree_reads, tree_body, AttributeScratch, AttributesLoader, BTreeMap,
+        op_type, parse_commit_body, parse_tree, plan_refs, ref_for_branch, rehydrate_commits,
+        store, take_export_git_tree_reads, tree_body, AttributeScratch, AttributesLoader, BTreeMap,
         BTreeSet, BuildError, CatFile, Change, CliError, EntryKind, ExportReport, ExportedCommit,
         Exporter, ForeignEntry, Git, GitCommitRecord, GitId, GitLink, GitObjectType, GitState,
         GitTreeEntry, HashMap, KernelError, LooseWriter, NewCommit, ObjectId, Objects, Origin,
