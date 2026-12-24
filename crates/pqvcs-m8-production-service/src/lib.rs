@@ -21,33 +21,33 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::admission::{
-    ControlCredential, FixtureControlDomain, PinnedApprovalKeys, ScopedServiceAdmission,
-    SignedRevisionInputs,
-};
-use crate::daemon_backup::{
-    encode_bytes_field, encode_key_field, encode_request as encode_backup_request,
-    encode_signed_safety_floors, encode_u64_field, BackupCustodyCoverageCustodian,
-    BackupCustodyDaemon, BackupCustodyReceiptVerifier, BackupCustodyService, ACTION_PUT_FLOORS,
-    ACTION_PUT_KEY, BACKUP_RESPONSE_TAG,
-};
-use crate::ingress::{
-    with_control_plane_scope_admission, ControlPlaneAdmissionContext, EncryptedIntakeListener,
-    IngressContextProvider, IngressError, IngressEvaluationSnapshot, IngressEvaluationView,
-    PayloadScopeError, PayloadScopeExtractor, ProductionDispatcher,
-};
-use crate::operations::{FileOperationsSink, ServiceOperationsAdapter};
-use crate::operators::{IndependentOperatorBinding, IndependentOperatorBindings};
-use crate::recovery::RecoveryCoordinator;
-use crate::{
-    hosted_scope_digest, ControlPlaneOperationsAudit, ControlPlaneService, ARCHIVE_STATE_SUBJECT,
-};
 use aws_lc_rs::aead::{Aad, Nonce, RandomizedNonceKey, AES_256_GCM};
 use aws_lc_rs::hmac;
 use pqvcs_hosted_net::tls::{PeerPin, TlsIdentityMaterial, TlsServiceConfig, TlsTrust};
 use pqvcs_hosted_net::{
     CancellationToken, HostedRequest, HostedResponse, HostedScope as WireScope, PeerCredential,
     PeerRole, ServiceConfig, ServiceHandler, TransportError,
+};
+use pqvcs_hosted_service::admission::{
+    ControlCredential, FixtureControlDomain, PinnedApprovalKeys, ScopedServiceAdmission,
+    SignedRevisionInputs,
+};
+use pqvcs_hosted_service::daemon_backup::{
+    encode_bytes_field, encode_key_field, encode_request as encode_backup_request,
+    encode_signed_safety_floors, encode_u64_field, BackupCustodyCoverageCustodian,
+    BackupCustodyDaemon, BackupCustodyReceiptVerifier, BackupCustodyService, ACTION_PUT_FLOORS,
+    ACTION_PUT_KEY, BACKUP_RESPONSE_TAG,
+};
+use pqvcs_hosted_service::ingress::{
+    with_control_plane_scope_admission, ControlPlaneAdmissionContext, EncryptedIntakeListener,
+    IngressContextProvider, IngressError, IngressEvaluationSnapshot, IngressEvaluationView,
+    PayloadScopeError, PayloadScopeExtractor, ProductionDispatcher,
+};
+use pqvcs_hosted_service::operations::{FileOperationsSink, ServiceOperationsAdapter};
+use pqvcs_hosted_service::operators::{IndependentOperatorBinding, IndependentOperatorBindings};
+use pqvcs_hosted_service::recovery::RecoveryCoordinator;
+use pqvcs_hosted_service::{
+    hosted_scope_digest, ControlPlaneOperationsAudit, ControlPlaneService, ARCHIVE_STATE_SUBJECT,
 };
 use pqvcs_hosted_store::custody::{
     cover_journal_entry_before_ack, cover_journal_entry_before_ack_with_digest, CoverageCustodian,
@@ -283,7 +283,7 @@ struct SharedControlPlane {
     service: Arc<ControlPlaneService<PgHostedStore>>,
     lifecycle_exit: Arc<m8_service_ext::w3_life_exit::LifecycleExitHandler>,
     ops_dr_recovery: Arc<Mutex<RecoveryCoordinator>>,
-    ops_dr_rollout: Arc<Mutex<crate::recovery::CanaryRolloutController>>,
+    ops_dr_rollout: Arc<Mutex<pqvcs_hosted_service::recovery::CanaryRolloutController>>,
     reread_store: Arc<Mutex<PgHostedStore>>,
     reread_scope: WireScope,
 }
@@ -715,7 +715,7 @@ fn seed_backup_custody(
             "backupCustody.floorRevision must be nonzero",
         );
     }
-    let daemon_scope = crate::ingress::canonical_scope_digest(wire_scope);
+    let daemon_scope = pqvcs_hosted_service::ingress::canonical_scope_digest(wire_scope);
     let key_payload = encode_backup_request(ACTION_PUT_KEY, |out| {
         encode_key_field(out, &daemon_scope);
         encode_u64_field(out, key_version);
@@ -2291,7 +2291,9 @@ fn run(config_path: &Path) -> Result<(), String> {
     ensure_configured_scopes_enrolled(&configured_scopes, &enrolled_scopes)?;
 
     let ops_dr_recovery = Arc::new(Mutex::new(recovery.clone()));
-    let ops_dr_rollout = Arc::new(Mutex::new(crate::recovery::CanaryRolloutController::new()));
+    let ops_dr_rollout = Arc::new(Mutex::new(
+        pqvcs_hosted_service::recovery::CanaryRolloutController::new(),
+    ));
     let audit_source_plane = Arc::clone(&control_plane);
     let audit_source_lifecycle = Arc::clone(&lifecycle_exit);
     let mutation_gate = ProductionMutationGate::<
