@@ -794,7 +794,6 @@ ADAPTERS = {c.name: c for c in (OracleAdapter, RehearsalAdapter)}
 KNOWN_DISAGREEMENTS = {
     "rename-vs-edit": "ord's merge has no rename detection: the edit on the old path meets a delete",
     "rename-rename-divergent": "ord's merge has no rename detection: both new paths are plain additions",
-    "mode-vs-edit": "ord conflicts on a mode change against a content edit; Git merges them",
     "criss-cross": "no single pinned base exists, and rehearsal pins one base",
 }
 
