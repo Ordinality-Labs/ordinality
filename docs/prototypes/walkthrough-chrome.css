@@ -203,6 +203,18 @@
   display: none !important;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .ord-container {
   width: 100%;
   max-width: 1280px;
@@ -828,8 +840,31 @@
 }
 
 .ord-stage-card.is-active {
-  border-color: var(--cobalt);
+  border: 2px solid var(--cobalt);
+  border-left: 4px solid var(--cobalt);
+  padding: 19px 19px 19px 17px;
   background: var(--panel);
+}
+
+.ord-stage-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ord-stage-active-badge {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-tint);
+  border: 1px solid var(--accent-border);
+  color: var(--cobalt);
 }
 
 .ord-stage-readout {
@@ -929,6 +964,8 @@
 .ord-filter-btn.is-active {
   background: var(--panel);
   border-color: var(--cobalt);
+  border-left: 3px solid var(--cobalt);
+  padding-left: 10px;
   color: var(--cobalt);
   font-weight: 600;
 }
