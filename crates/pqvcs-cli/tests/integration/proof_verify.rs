@@ -1168,16 +1168,17 @@ fn proof_create_multi_file_persists_all_objects_via_batch() {
     assert!(String::from_utf8_lossy(&verified.stdout).contains("\"accepted\":true"));
 
     // On Linux when strace is available, verify that a multi-file `ord proof create`
-    // triggers batched `syncfs` barriers via `FsStoreBatch::finish` rather than
-    // falling back to per-object `write_atomically` (which never calls `syncfs`).
+    // crossing the Linux syncfs threshold (32 objects) triggers batched `syncfs`
+    // barriers via `FsStoreBatch::finish` rather than falling back to per-object
+    // `write_atomically` (which never calls `syncfs`).
     #[cfg(target_os = "linux")]
     if std::process::Command::new("strace")
         .arg("--version")
         .output()
         .is_ok_and(|out| out.status.success())
     {
-        for idx in 0..10usize {
-            let dir = ord.work().join(format!("dir_{:02}", idx / 5));
+        for idx in 0..32usize {
+            let dir = ord.work().join(format!("dir_{:02}", idx % 4));
             fs::write(
                 dir.join(format!("file_{idx:02}.txt")),
                 format!("batched strace check {idx}\n"),
