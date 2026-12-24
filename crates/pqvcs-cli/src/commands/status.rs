@@ -90,26 +90,12 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
     let result = (|| {
-        for warning in &report.warnings {
-            if !matches!(warning, Warning::Portability { .. }) {
-                let message = warning.to_string();
-                if args.json {
-                    warnings.push(message);
-                } else {
-                    write_warning(&message);
-                }
-            }
-        }
+        emit_scan_warnings(&report, args.json, &mut warnings);
         if bridge.wc_state().is_none() {
             bridge.set_wc_state(WcState::load(&repo)?);
         }
         let status_report = collect_status(&repo, &idx, &report, &mut bridge, warnings)?;
-        let text = if args.json {
-            status_json::render_status_json(&status_report)
-        } else {
-            status_render::render_status_text(&status_report, ctx.presentation().style())
-        };
-        print(&text)?;
+        print_status(&status_report, args.json, ctx)?;
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
     })();
     if let Err(source) = result {
@@ -124,41 +110,46 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Inspects the working copy under a shared read lock without recording a
-/// snapshot operation, initializing a signing key, or writing to `.ord/` or
-/// `.git/`.
+/// Inspects the working copy read-only without recording a snapshot, touching keys, or writing `.ord/`/`.git/`.
 fn status_read_only(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let scan = scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?;
     let mut warnings = Vec::new();
-    for warning in &scan.report.warnings {
+    emit_scan_warnings(&scan.report, args.json, &mut warnings);
+    let mut bridge = BridgeContext::default();
+    bridge.set_wc_state(scan.state);
+    let status_report = collect_status_with_store_and_view(
+        &repo,
+        &overlay,
+        &idx,
+        scan.changed.map(|(view, _)| view),
+        &scan.report,
+        &mut bridge,
+        warnings,
+    )?;
+    print_status(&status_report, args.json, ctx)
+}
+
+fn emit_scan_warnings(report: &scan::SnapshotReport, json: bool, warnings: &mut Vec<String>) {
+    for warning in &report.warnings {
         if !matches!(warning, Warning::Portability { .. }) {
             let message = warning.to_string();
-            if args.json {
+            if json {
                 warnings.push(message);
             } else {
                 write_warning(&message);
             }
         }
     }
-    let mut bridge = BridgeContext::default();
-    bridge.set_wc_state(scan.state);
-    let view_override = scan.changed.map(|(view, _)| view);
-    let status_report = collect_status_with_store_and_view(
-        &repo,
-        &overlay,
-        &idx,
-        view_override,
-        &scan.report,
-        &mut bridge,
-        warnings,
-    )?;
-    let text = if args.json {
-        status_json::render_status_json(&status_report)
+}
+
+fn print_status(report: &StatusReport, json: bool, ctx: &RunContext) -> Result<(), CliError> {
+    let text = if json {
+        status_json::render_status_json(report)
     } else {
-        status_render::render_status_text(&status_report, ctx.presentation().style())
+        status_render::render_status_text(report, ctx.presentation().style())
     };
     print(&text)
 }
