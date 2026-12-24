@@ -12,6 +12,7 @@ mod cli_gc;
 mod cli_hooks;
 mod cli_hosted;
 mod cli_init;
+mod cli_inline_patches;
 mod cli_json;
 mod cli_key;
 mod cli_log_who;
@@ -26,6 +27,7 @@ mod cli_status;
 mod cli_undo;
 mod cli_usage;
 mod cli_verify;
+mod cli_verify_batch;
 mod cli_verify_scope;
 #[allow(dead_code)]
 mod common;

@@ -46,7 +46,12 @@ pub struct SetupCiArgs {
 #[derive(Debug, Args)]
 pub struct KeygenArgs {
     /// The new key file. Must not exist.
-    #[arg(long, value_name = "PATH")]
+    #[arg(
+        short = 'o',
+        long = "output",
+        visible_alias = "out",
+        value_name = "PATH"
+    )]
     pub out: PathBuf,
     /// The new key's profile (default: default).
     #[arg(long, value_enum, value_name = "P")]
@@ -153,7 +158,8 @@ pub fn setup_ci_with_mode(args: &SetupCiArgs, mode: OutputMode) -> Result<(), To
             if exists {
                 outln!(
                     "The old key in {name} is gone for good. Tell your users to pin the new Key_ID \
-                     instead of the old one."
+                     instead of the old one, or use `pqvcs-sign key rotate` / `pqvcs-sign key revoke` \
+                     before replacing a key to publish a signed revocation manifest."
                 );
             }
             print_readme_line(&pair, false)?;

@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::pack::{self, PackSummary};
-use super::pack_cache::{PackCache, PackIndexSnapshot};
+use super::pack_cache::{PackCache, PackIndexSnapshot, PackReadSnapshot};
 use super::{try_map_parallel, verified, ObjectStore, PreparedObject};
 use crate::atomic_rename;
 use crate::error::KernelError;
@@ -176,6 +176,21 @@ impl FsStore {
     /// tooling can call this helper to explicitly verify on-disk `.idx` metadata.
     pub fn revalidate_pack_cache(&self) -> Result<(), KernelError> {
         self.pack_cache.revalidate()
+    }
+
+    fn get_with_snapshot(
+        &self,
+        id: &ObjectId,
+        snapshot: &PackReadSnapshot<'_>,
+    ) -> Result<Vec<u8>, KernelError> {
+        match read_object(&self.object_path(id)) {
+            Ok(bytes) => verified(id, bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match snapshot.get(id)? {
+                Some(bytes) => Ok(bytes),
+                None => self.get(id),
+            },
+            Err(e) => Err(e.into()),
+        }
     }
 
     #[cfg(test)]
@@ -685,11 +700,9 @@ impl FsStoreBatch<'_> {
             true
         } else {
             let existed = dir.try_exists()?;
-            if !existed {
-                record_missing_parents(&dir, &mut state.created_parents)?;
-                fs::create_dir_all(&dir)?;
+            if existed {
+                state.known_dirs.insert(dir.clone());
             }
-            state.known_dirs.insert(dir.clone());
             existed
         };
         if dir_existed && target.try_exists()? {
@@ -702,6 +715,11 @@ impl FsStoreBatch<'_> {
             if snapshot.contains(&id)? {
                 return Ok(id);
             }
+        }
+        if !dir_existed {
+            record_missing_parents(&dir, &mut state.created_parents)?;
+            fs::create_dir_all(&dir)?;
+            state.known_dirs.insert(dir.clone());
         }
 
         let (temp, mut file) = create_temp(&dir)?;
@@ -753,18 +771,23 @@ impl FsStoreBatch<'_> {
         &self,
         id: &ObjectId,
         staged_path: Option<&Path>,
+        snapshot: Option<&PackReadSnapshot<'_>>,
     ) -> Result<Vec<u8>, KernelError> {
+        let read_store = || match snapshot {
+            Some(snap) => self.store.get_with_snapshot(id, snap),
+            None => self.store.get(id),
+        };
         if let Some(temp) = staged_path {
             #[cfg(test)]
             batch_get_hook::run();
             let bytes = match read_object(temp) {
                 Ok(bytes) => bytes,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return self.store.get(id),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return read_store(),
                 Err(e) => return Err(e.into()),
             };
             return verified(id, bytes);
         }
-        self.store.get(id)
+        read_store()
     }
 }
 
@@ -787,7 +810,7 @@ impl ObjectStore for FsStoreBatch<'_> {
             .staged_paths
             .get(id)
             .cloned();
-        self.read_staged_or_store(id, staged_path.as_deref())
+        self.read_staged_or_store(id, staged_path.as_deref(), None)
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
@@ -862,8 +885,9 @@ impl ObjectStore for FsStoreBatch<'_> {
                 .map(|id| (*id, state.staged_paths.get(*id).cloned()))
                 .collect()
         };
+        let pack_snapshot = self.store.pack_cache.read_snapshot()?;
         try_map_parallel(&lookups, |(id, staged_path)| {
-            self.read_staged_or_store(id, staged_path.as_deref())
+            self.read_staged_or_store(id, staged_path.as_deref(), Some(&pack_snapshot))
         })
     }
 }
@@ -1320,16 +1344,11 @@ impl ObjectStore for FsStore {
             _ => {}
         }
         let pack_snapshot = self.pack_cache.read_snapshot()?;
-        try_map_parallel(ids, |id| match read_object(&self.object_path(id)) {
-            Ok(bytes) => verified(id, bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => match pack_snapshot.get(id)? {
-                Some(bytes) => Ok(bytes),
-                None => self.get(id),
-            },
-            Err(e) => Err(e.into()),
-        })
+        try_map_parallel(ids, |id| self.get_with_snapshot(id, &pack_snapshot))
     }
 }
 
+#[cfg(test)]
+mod snapshot_tests;
 #[cfg(test)]
 mod tests;

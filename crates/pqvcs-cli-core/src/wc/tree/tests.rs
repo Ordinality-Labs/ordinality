@@ -1183,6 +1183,80 @@ fn splice_matches_build_tree_and_only_reads_and_writes_ancestors() {
 }
 
 #[test]
+fn splice_two_pointer_merge_byte_identical_for_add_replace_remove_and_noop() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let mk_entry = |tag: &[u8]| Entry {
+        kind: EntryKind::File,
+        target: ObjectId::of_encoded(HashAlgorithm::Sha384, tag),
+    };
+    let mut base_map = BTreeMap::new();
+    for i in 0..50 {
+        let p = format!("wide/f_{i:03}.txt").into_bytes();
+        base_map.insert(p.clone(), mk_entry(&p));
+    }
+    base_map.insert(b"alpha.txt".to_vec(), mk_entry(b"alpha"));
+    base_map.insert(b"zeta.txt".to_vec(), mk_entry(b"zeta"));
+    let base_root = build_tree(&store, &base_map).unwrap();
+
+    // No-op patches (setting an entry to its existing value, removing a missing entry)
+    // must return the exact same ObjectId and write 0 objects to the store.
+    let counting = CountingStore::new(&store);
+    let mut cache = TreeCache::new(&counting);
+    let noop_root = cache
+        .splice(
+            &base_root,
+            &[
+                (
+                    b"wide/f_025.txt".to_vec(),
+                    TreePatch::Set(mk_entry(b"wide/f_025.txt")),
+                ),
+                (b"wide/missing.txt".to_vec(), TreePatch::Remove),
+                (b"missing_root.txt".to_vec(), TreePatch::Remove),
+            ],
+        )
+        .unwrap();
+    assert_eq!(noop_root, base_root);
+    assert_eq!(counting.put_ids().len(), 0);
+
+    // Mixed add (before first, middle, after last), replace, and remove in one batch
+    // must produce byte-identical ObjectId to build_tree.
+    let patches = vec![
+        (
+            b"000_first.txt".to_vec(),
+            TreePatch::Set(mk_entry(b"first")),
+        ),
+        (b"alpha.txt".to_vec(), TreePatch::Remove),
+        (
+            b"wide/000_head.txt".to_vec(),
+            TreePatch::Set(mk_entry(b"head")),
+        ),
+        (b"wide/f_000.txt".to_vec(), TreePatch::Remove),
+        (
+            b"wide/f_025.txt".to_vec(),
+            TreePatch::Set(mk_entry(b"edited_25")),
+        ),
+        (b"wide/f_049.txt".to_vec(), TreePatch::Remove),
+        (
+            b"wide/zzz_tail.txt".to_vec(),
+            TreePatch::Set(mk_entry(b"tail")),
+        ),
+        (b"zzz_last.txt".to_vec(), TreePatch::Set(mk_entry(b"last"))),
+    ];
+    let spliced = cache.splice(&base_root, &patches).unwrap();
+
+    let mut expected = base_map;
+    expected.insert(b"000_first.txt".to_vec(), mk_entry(b"first"));
+    expected.remove(b"alpha.txt".as_slice());
+    expected.insert(b"wide/000_head.txt".to_vec(), mk_entry(b"head"));
+    expected.remove(b"wide/f_000.txt".as_slice());
+    expected.insert(b"wide/f_025.txt".to_vec(), mk_entry(b"edited_25"));
+    expected.remove(b"wide/f_049.txt".as_slice());
+    expected.insert(b"wide/zzz_tail.txt".to_vec(), mk_entry(b"tail"));
+    expected.insert(b"zzz_last.txt".to_vec(), mk_entry(b"last"));
+    assert_eq!(spliced, build_tree(&store, &expected).unwrap());
+}
+
+#[test]
 fn build_tree_enforces_tree_budget_depth_limit() {
     let store = MemoryStore::new(HashAlgorithm::Sha384);
     let mut deep_path = Vec::new();

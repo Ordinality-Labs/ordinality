@@ -19,6 +19,7 @@ if _AUTOMATION_DIR not in sys.path:
 from ci_scope_worker_plan_test import CiScopeWorkerPlanMixin  # noqa: E402
 from harness_helpers import git as _harness_git, write_executable  # noqa: E402
 from ci_scope_conformance_test import BASE_LINUX_GATE_ENV, CiScopeConformanceMixin, assert_docs_static_workflow_contract, docs_static_linux_gate_cases  # noqa: E402
+from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
 # Resolve bash through PATH: on Windows a bare "bash" resolves to System32 (WSL), which cannot read C:/ paths.
@@ -45,8 +46,8 @@ _CLASSIFY_WORKER_SCRIPT = (
     '  mode="$_req_mode"; _input=""; _i=0\n'
     '  while (( _i < _req_n )); do IFS= read -r _line; (( _i == 0 )) && _input="$_line" || _input+=$'"'"'\\n'"'"'"$_line"; _i=$(( _i + 1 )); done\n'
     '  classify_paths "$_input"\n'
-    '  printf "rust=%s\\nlinux_rust=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nstatic_scripts=%s\\nconformance_static=%s\\ndocs_static=%s\\nbinary_replay=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\ntier=%s\\naffected_crates=%s\\n__END__\\n" '
-    '"$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$docs_static" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$tier" "$affected_crates"\n'
+    '  printf "rust=%s\\nlinux_rust=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nstatic_scripts=%s\\nconformance_static=%s\\ndocs_static=%s\\nbinary_replay=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\nverify_proof_action=%s\\npulumi=%s\\ntier=%s\\naffected_crates=%s\\n__END__\\n" '
+    '"$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$docs_static" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$pulumi" "$tier" "$affected_crates"\n'
     "done\n"
 )
 
@@ -133,7 +134,7 @@ def expected_check_outputs(
     shutil.which("git") and shutil.which("bash"),
     "ci-scope.sh tests need git and bash",
 )
-class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.TestCase):
+class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScopeMixin, unittest.TestCase):
     _template_tmp: tempfile.TemporaryDirectory[str]
     _template_repo: Path
     _template_head_sha: str
@@ -512,7 +513,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
                 "automation": "true",
                 "m8_lab": "false",
                 "cache_pruning": "true",
-                "sign_action": "true",
+                "sign_action": "false",
             },
         )
         self.assertEqual(
@@ -527,7 +528,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
                 "automation": "true",
                 "m8_lab": "false",
                 "cache_pruning": "true",
-                "sign_action": "true",
+                "sign_action": "false",
             },
         )
         self.assertEqual(
@@ -954,7 +955,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
                     "automation": "true",
                     "m8_lab": "false",
                     "cache_pruning": "true",
-                    "sign_action": "true",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -966,7 +967,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
                     "automation": "true",
                     "m8_lab": "false",
                     "cache_pruning": "true",
-                    "sign_action": "true",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -1594,7 +1595,9 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
                 [".github/workflows/check.yml"],
                 [
                     "test_ci_scope",
+                    "test_configure_windows_lld_link",
                     "test_docs_static_scope",
+                    "test_gha_sccache_and_scoped_caches",
                     "test_required_checks",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
@@ -1626,17 +1629,14 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
             (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_githooks"]),
             (
                 ["scripts/check.sh"],
-                [
-                    "test_check_static_workers",
-                    "test_githooks",
-                    "test_sparse_registry_config",
-                ],
+                ["test_check_static_workers", "test_generate_firewall_graph", "test_gha_sccache_and_scoped_caches", "test_githooks", "test_sparse_registry_config"],
             ),
             (
                 ["scripts/check.ps1"],
                 [
                     "test_check_ps1",
                     "test_check_static_workers",
+                    "test_generate_firewall_graph",
                     "test_sparse_registry_config",
                 ],
             ),
@@ -1651,7 +1651,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
             (["scripts/privacy-guard.py"], ["test_githooks", "test_privacy_guard"]),
             (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_prune_target_cache"]),
             (["scripts/prune_target_cache_units.py"], ["test_check_ps1", "test_prune_target_cache"]),
-            (["scripts/prune-gha-target-caches.py"], ["test_prune_gha_target_caches"]),
+            (["scripts/prune-gha-target-caches.py"], ["test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary"]),
             (["scripts/automation/pr_brief.py"], ["test_preflight"]),
             (["scripts/automation/review_check.py"], ["test_preflight"]),
@@ -1660,9 +1660,10 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
             (["scripts/automation/resolve_registry.py"], ["test_resolve_registry"]),
             (["scripts/automation/stitch_snapshot.py"], ["test_stitch_snapshot"]),
             (["scripts/automation/test_diff_pe_summary.py"], ["test_diff_pe_summary"]),
-            (["scripts/sccache-probe.sh"], ["test_ci_runner"]),
+            (["scripts/sccache-probe.sh"], ["test_ci_runner", "test_gha_sccache_and_scoped_caches"]),
             (["actions/setup-rust-toolchain/action.yml"], ["test_ci_scope", "test_workflow_cache_keys"]),
             (["actions/cargo-registry-cache/action.yml"], ["test_ci_scope", "test_workflow_cache_keys"]),
+            (["actions/configure-windows-lld-link/action.yml"], ["test_configure_windows_lld_link"]),
             (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
             (["AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
@@ -1910,31 +1911,35 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
                 self.assertEqual(out["actions"], "false")
 
     def test_classify_stdin_sign_action_paths(self) -> None:
-        for path in (
-            "actions/sign/action.yml",
-            "actions/sign/run.sh",
-            "actions/sign/README.md",
-            "crates/pqvcs-sign/src/main.rs",
-            "crates/pqvcs-sign/Cargo.toml",
-            "Cargo.toml",
-            "Cargo.lock",
-            "rust-toolchain.toml",
-            ".github/workflows/check.yml",
-        ):
-            with self.subTest(sign_action_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
-                self.assertEqual(out["sign_action"], "true")
-
-        for path in (
-            "README.md",
-            "docs/onramp/README.md",
-            "crates/pqvcs-kernel/src/lib.rs",
-            ".github/workflows/gitleaks.yml",
-            "scripts/ci-scope.sh",
-        ):
-            with self.subTest(non_sign_action_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
-                self.assertEqual(out["sign_action"], "false")
+        cases = (
+            ("actions/sign/action.yml", "true", "true", "false"),
+            ("actions/sign/run.sh", "true", "true", "false"),
+            ("actions/sign/README.md", "true", "true", "false"),
+            ("crates/pqvcs-sign/src/main.rs", "false", "true", "false"),
+            ("crates/pqvcs-sign/Cargo.toml", "false", "true", "false"),
+            ("actions/verify-proof/action.yml", "true", "false", "true"),
+            ("actions/verify-proof/run.sh", "true", "false", "true"),
+            ("crates/pqvcs-cli/src/main.rs", "false", "false", "true"),
+            ("crates/pqvcs-cli/Cargo.toml", "false", "false", "true"),
+            ("actions/setup-rust-toolchain/action.yml", "true", "true", "true"),
+            ("Cargo.toml", "false", "true", "true"),
+            ("Cargo.lock", "false", "true", "true"),
+            ("rust-toolchain.toml", "false", "true", "true"),
+            (".github/workflows/check.yml", "true", "false", "false"),
+            (".github/workflows/gitleaks.yml", "true", "false", "false"),
+            (".github/workflows/privacy-guard.yml", "true", "false", "false"),
+            (".github/workflows/sample.yml", "true", "false", "false"),
+            ("README.md", "false", "false", "false"),
+            ("docs/onramp/README.md", "false", "false", "false"),
+            ("crates/pqvcs-kernel/src/lib.rs", "false", "false", "false"),
+            ("scripts/ci-scope.sh", "false", "false", "false"),
+        )
+        for path, exp_actions, exp_sign, exp_verify in cases:
+            with self.subTest(action_smoke_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual((out["actions"], out["sign_action"], out["verify_proof_action"]), (exp_actions, exp_sign, exp_verify))
+        empty = self.run_classify_stdin("", mode="check", include_metadata=True, use_subprocess=True)
+        self.assertEqual((empty["actions"], empty["sign_action"], empty["verify_proof_action"]), ("true", "true", "true"))
 
     def test_schedule_and_workflow_dispatch_fail_open(self) -> None:
         repo, head = self.init_repo()
@@ -2085,7 +2090,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
                 "windows_rust": "false",
                 "actions": "true",
                 "cache_pruning": "true",
-                "sign_action": "true",
+                "sign_action": "false",
             },
         )
 
@@ -2119,7 +2124,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
                 "windows_rust": "false",
                 "actions": "true",
                 "cache_pruning": "true",
-                "sign_action": "true",
+                "sign_action": "false",
             },
         )
 
@@ -2242,7 +2247,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
             },
             mode="check",
         )
-        self.assertEqual(wf_out, expected_check_outputs(True, True, cache_pruning=True))
+        self.assertEqual(wf_out, expected_check_outputs(True, True, cache_pruning=True, sign_action=False))
 
     def test_check_mode_gha_os_scoped_and_excluded_paths(self) -> None:
         repo, base = self.init_repo()
@@ -2639,7 +2644,7 @@ elif "files" in payload:
                 "windows_rust": "true",
                 "actions": "true",
                 "cache_pruning": "true",
-                "sign_action": "true",
+                "sign_action": "false",
             },
         )
 
@@ -3246,6 +3251,7 @@ elif "files" in payload:
                 "SCOPE_AUTOMATION": "false",
                 "SCOPE_M8_LAB": "false",
                 "SCOPE_SIGN_ACTION": "false",
+                "SCOPE_VERIFY_PROOF_ACTION": "false",
                 "LINUX_AUTOMATION_RESULT": "skipped",
                 "LINUX_BUILD_RESULT": "skipped",
                 "LINUX_STATIC_RESULT": "skipped",
@@ -3277,15 +3283,17 @@ elif "files" in payload:
 
         cases = [
             # (label, env_overrides, expected_rc, expected_verify)
-            ("draft_pr_skips_automation_and_rust", non_rust_env(SCOPE_SKIP="true", SCOPE_LINUX_RUST="", SCOPE_ACTIONS="", SCOPE_AUTOMATION="", SCOPE_M8_LAB="", SCOPE_SIGN_ACTION=""), 0, "verify=false"),
+            ("draft_pr_skips_automation_and_rust", non_rust_env(SCOPE_SKIP="true", SCOPE_LINUX_RUST="", SCOPE_ACTIONS="", SCOPE_AUTOMATION="", SCOPE_M8_LAB="", SCOPE_SIGN_ACTION="", SCOPE_VERIFY_PROOF_ACTION=""), 0, "verify=false"),
             ("docs_only_pr_passes_when_automation_skipped", non_rust_env(), 0, "verify=false"),
             ("non_rust_automation_pr_passes_when_automation_succeeds", non_rust_env(SCOPE_AUTOMATION="true", LINUX_AUTOMATION_RESULT="success"), 0, "verify=false"),
             ("non_rust_automation_pr_fails_when_automation_skipped", non_rust_env(SCOPE_AUTOMATION="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
             ("non_rust_m8_lab_pr_passes_when_automation_succeeds", non_rust_env(SCOPE_M8_LAB="true", LINUX_AUTOMATION_RESULT="success"), 0, "verify=false"),
             ("non_rust_m8_lab_pr_fails_when_automation_skipped", non_rust_env(SCOPE_M8_LAB="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
-            ("non_rust_sign_action_pr_passes_when_sign_action_succeeds", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_RESULT="success"), 0, "verify=false"),
-            ("non_rust_sign_action_pr_fails_when_sign_action_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success"), 1, None),
-            ("non_rust_actions_pr_fails_when_verify_proof_action_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"), 1, None),
+            ("non_rust_actions_only_pr_passes_when_smoke_jobs_skipped", non_rust_env(SCOPE_ACTIONS="true"), 0, "verify=false"),
+            ("non_rust_sign_action_pr_passes_when_sign_action_succeeds", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"), 0, "verify=false"),
+            ("non_rust_sign_action_pr_fails_when_sign_action_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true"), 1, None),
+            ("non_rust_verify_proof_action_pr_passes_when_succeeds", non_rust_env(SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success"), 0, "verify=false"),
+            ("non_rust_verify_proof_action_pr_fails_when_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true"), 1, None),
             ("non_rust_sign_action_pr_fails_when_sign_action_fails", non_rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="failure"), 1, None),
             ("non_rust_ready_pr_fails_when_automation_fails", non_rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
             ("non_rust_ready_pr_fails_when_automation_cancelled", non_rust_env(LINUX_AUTOMATION_RESULT="cancelled"), 1, None),
@@ -3298,11 +3306,7 @@ elif "files" in payload:
             ("rust_ready_pr_fails_when_automation_fails", rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
         ]
 
-        self.run_gate_script_cases(
-            gate_script, cases,
-            base_env=BASE_LINUX_GATE_ENV,
-            use_github_output=True, subtest_key="case",
-        )
+        self.run_gate_script_cases(gate_script, cases, base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV}, use_github_output=True, subtest_key="case")
 
     def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
@@ -3310,14 +3314,12 @@ elif "files" in payload:
         scope_body = self._extract_check_workflow_job_body(workflow_text, "scope")
         self.assertIn("actions: ${{ steps.scope.outputs.actions }}", scope_body)
         self.assertIn("sign_action: ${{ steps.scope.outputs.sign_action }}", scope_body)
+        self.assertIn("verify_proof_action: ${{ steps.scope.outputs.verify_proof_action }}", scope_body)
 
         sign_body = self._extract_check_workflow_job_body(workflow_text, "linux_sign_action")
         sign_lines = {line.strip() for line in sign_body.splitlines()}
         self.assertIn("runs-on: ubuntu-latest", sign_lines)
-        self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.actions == 'true' || needs.scope.outputs.sign_action == 'true')",
-            sign_lines,
-        )
+        self.assertIn("if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sign_action == 'true'", sign_lines)
         self.assertNotIn("contents: write", sign_body)
         self.assertIn("uses: ./actions/setup-rust-toolchain", sign_lines)
         self.assertIn("uses: ./actions/sign", sign_lines)
@@ -3339,15 +3341,10 @@ elif "files" in payload:
     def test_check_workflow_linux_verify_proof_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
-        verify_body = self._extract_check_workflow_job_body(
-            workflow_text, "linux_verify_proof_action"
-        )
+        verify_body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_proof_action")
         verify_lines = {line.strip() for line in verify_body.splitlines()}
         self.assertIn("runs-on: ubuntu-latest", verify_lines)
-        self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.actions == 'true'",
-            verify_lines,
-        )
+        self.assertIn("if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_proof_action == 'true'", verify_lines)
         self.assertNotIn("contents: write", verify_body)
         self.assertIn("uses: ./actions/setup-rust-toolchain", verify_lines)
         self.assertIn("uses: ./actions/verify-proof", verify_lines)
@@ -3720,7 +3717,6 @@ elif "files" in payload:
                     "Cargo.toml",
                     "Cargo.lock",
                     "rust-toolchain.toml",
-                    ".github/workflows/check.yml",
                 },
                 fault=True,
                 no_default=True,
@@ -4200,7 +4196,7 @@ elif "files" in payload:
 
         self.run_gate_script_cases(
             linux_gate_script, list(linux_cases),
-            base_env=BASE_LINUX_GATE_ENV,
+            base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV},
             use_github_output=True, subtest_key="linux_gate_case",
         )
 
@@ -4895,6 +4891,10 @@ elif "files" in payload:
                 )
                 self.assertNotIn("cargo nextest --version", job_body)
 
+    def test_secondary_jobs_restore_cargo_nextest_cache_before_probing(self) -> None:
+        import test_workflow_cache_keys  # noqa: E402
+        test_workflow_cache_keys.assert_secondary_jobs_restore_cargo_nextest_cache(self)
+
     def test_setup_rust_toolchain_action_unified_bash_contract(self) -> None:
         action_text = (ROOT / "actions" / "setup-rust-toolchain" / "action.yml").read_text(encoding="utf-8")
         self.assertNotIn("shell: pwsh", action_text)
@@ -4949,6 +4949,38 @@ elif "files" in payload:
             sys.path.insert(0, automation_dir)
         import test_workflow_cache_keys  # noqa: E402
         test_workflow_cache_keys.assert_cargo_registry_cache_contract(self)
+
+    def test_ignore_and_spannercgignore_route_to_navigation_hygiene_without_rust(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts" / "automation"))
+        import run_tests
+
+        for path in (".ignore", ".spannercgignore"):
+            with self.subTest(path=path):
+                for mode in ("check", "codeql"):
+                    parsed = self.run_classify_stdin(
+                        f"{path}\n", mode=mode, include_metadata=True
+                    )
+                    self.assertEqual(parsed["rust"], "false")
+                    self.assertEqual(parsed["linux_rust"], "false")
+                    self.assertEqual(parsed["windows_rust"], "false")
+                    self.assertEqual(parsed["deps"], "false")
+                    self.assertEqual(parsed["automation"], "true")
+                    self.assertEqual(parsed["tier"], "automation")
+
+                selected = run_tests.select_modules_for_paths([path])
+                self.assertEqual(selected, ["test_agent_navigation_hygiene"])
+
+                graph_proc = subprocess.run(
+                    [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
+                    input=f"{path}\n",
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(
+                    parse_kv(graph_proc.stdout),
+                    {"fault": "false", "no_default": "false", "e5": "false"},
+                )
 
 
 if __name__ == "__main__":
