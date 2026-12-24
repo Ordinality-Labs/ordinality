@@ -24,7 +24,7 @@ use crate::repo::Config;
 /// Arguments for the proof verifier.
 #[derive(Debug, Args)]
 pub struct ProofVerifyArgs {
-    /// Canonical .ocp proof bundle.
+    /// Canonical `.ocp` proof bundle.
     pub path: PathBuf,
     /// Optional read-only repository path.
     #[arg(long = "repo")]
@@ -38,7 +38,7 @@ pub struct ProofVerifyArgs {
     /// Logical evaluation time for warrant predicates.
     #[arg(long)]
     pub evaluation_time: Option<u64>,
-    /// Emit the stable JSON result projection.
+    /// Emit the stable JSON result projection (`pqvcs/proof-verify-result/v1`).
     #[arg(long)]
     pub json: bool,
 }

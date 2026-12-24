@@ -5,7 +5,11 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{ArgAction, Parser, Subcommand};
+use clap::{ArgAction, Args, Parser, Subcommand};
+
+mod dispatch;
+#[cfg(test)]
+mod tests;
 
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
@@ -42,15 +46,8 @@ use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice};
 use crate::CliError;
 
-/// Local-first signed, undoable version control with Git colocation,
-/// coding-agent attribution, and offline proof verification.
-///
-/// Early developer preview: runs entirely locally with no remote server
-/// or daemon. Every change is recorded as a signed operation, and
-/// `ord undo` takes it back.
-#[derive(Debug, Parser)]
-#[command(name = "ord", version = version::CLAP_VERSION, arg_required_else_help = true)]
-struct Cli {
+#[derive(Debug, Args)]
+struct GlobalArgs {
     /// Run as if ord was started in <PATH> instead of the current directory.
     /// May be repeated; each path is resolved relative to the previous one.
     #[arg(
@@ -85,6 +82,20 @@ struct Cli {
     /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
     #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
     time: Option<TimeChoice>,
+}
+
+/// Local-first signed, undoable version control with Git colocation,
+/// coding-agent attribution, and offline proof verification.
+///
+/// Early developer preview: runs locally with no remote server or daemon,
+/// contacting the network only for `ord git fetch`, `ord git push`, and
+/// `ord rehearse --github`. Every change is recorded as a signed operation,
+/// and `ord undo` takes it back.
+#[derive(Debug, Parser)]
+#[command(name = "ord", version = version::CLAP_VERSION, arg_required_else_help = true)]
+struct Cli {
+    #[command(flatten)]
+    global: GlobalArgs,
     #[command(subcommand)]
     command: Command,
 }
@@ -145,7 +156,7 @@ enum Command {
     /// These subcommands manage local pins and policy state and never contact a remote host.
     #[command(subcommand)]
     Hosted(Box<HostedCommand>),
-    /// Set up or sync a colocated Git repository.
+    /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
     /// Inspect files at any revision without modifying the working copy.
@@ -263,7 +274,7 @@ fn run_with_sinks(
     sinks: Option<(OutputBuffer, OutputBuffer)>,
 ) -> Result<(), CliError> {
     if let Command::Version(a) = &cli.command {
-        if cli.change_dir.is_empty() && cli.repository.is_none() {
+        if cli.global.change_dir.is_empty() && cli.global.repository.is_none() {
             let base = match caller_cwd {
                 Some(cwd) => RunContext::resolve_from(cwd, &[], None)?,
                 None => RunContext::current()?,
@@ -276,17 +287,21 @@ fn run_with_sinks(
         }
     }
     let resolved = match caller_cwd {
-        Some(cwd) => RunContext::resolve_from(cwd, &cli.change_dir, cli.repository.as_deref())?,
-        None => RunContext::resolve(&cli.change_dir, cli.repository.as_deref())?,
+        Some(cwd) => RunContext::resolve_from(
+            cwd,
+            &cli.global.change_dir,
+            cli.global.repository.as_deref(),
+        )?,
+        None => RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?,
     };
     let ctx = match sinks {
         Some((stdout, stderr)) => resolved.with_output_buffers(stdout, stderr),
         None => resolved,
     };
     let presentation = Presentation::resolve_with_tty(
-        cli.color,
-        cli.no_pager,
-        cli.time,
+        cli.global.color,
+        cli.global.no_pager,
+        cli.global.time,
         json_command(&cli.command).is_some(),
         ctx.stdout_is_terminal(),
     );
@@ -572,7 +587,7 @@ where
         }
     };
 
-    let cli = match Cli::try_parse_from(expanded_args) {
+    let cli = match dispatch::parse_cli_from(&expanded_args) {
         Ok(cli) => cli,
         Err(err) => {
             let exit_code = err.exit_code();
@@ -630,7 +645,10 @@ pub fn run_binary() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let cli = Cli::parse_from(expanded_args);
+    let cli = match dispatch::parse_cli_from(&expanded_args) {
+        Ok(cli) => cli,
+        Err(err) => err.exit(),
+    };
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli.command);
     let ctx = RunContext::current();
@@ -645,142 +663,5 @@ pub fn run_binary() -> ExitCode {
             eprintln!("ord: {e}");
             ExitCode::FAILURE
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn os_args(items: &[&str]) -> Vec<OsString> {
-        items.iter().map(OsString::from).collect()
-    }
-
-    #[test]
-    fn fast_path_matches_exact_commands() {
-        assert_eq!(
-            match_fast_path(&os_args(&["version"])),
-            Some(FastPath::Version { json: false })
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["--version"])),
-            Some(FastPath::Version { json: false })
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["-V"])),
-            Some(FastPath::Version { json: false })
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["version", "--json"])),
-            Some(FastPath::Version { json: true })
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["status"])),
-            Some(FastPath::Status)
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["config", "list"])),
-            Some(FastPath::ConfigList { json: false })
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["config", "list", "--json"])),
-            Some(FastPath::ConfigList { json: true })
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["config", "path"])),
-            Some(FastPath::ConfigPath { json: false })
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["config", "path", "--json"])),
-            Some(FastPath::ConfigPath { json: true })
-        );
-    }
-
-    #[test]
-    fn fast_path_falls_through_for_flags_help_and_extra_args() {
-        for args in [
-            &[][..],
-            &["-h"],
-            &["--help"],
-            &["version", "--help"],
-            &["version", "-h"],
-            &["version", "--json", "--json"],
-            &["--json", "version"],
-            &["-C", ".", "version"],
-            &["-C", ".", "--version"],
-            &["-C", ".", "-V"],
-            &["--version", "--extra"],
-            &["-V", "--extra"],
-            &["-R", ".", "version"],
-            &["--repository", ".", "version"],
-            &["status", "--help"],
-            &["status", "--json"],
-            &["-C", ".", "status"],
-            &["-R", ".", "status"],
-            &["config"],
-            &["config", "--help"],
-            &["config", "list", "--help"],
-            &["config", "list", "--json", "--extra"],
-            &["config", "path", "--help"],
-            &["config", "get", "format"],
-            &["save", "-m", "hi"],
-        ] {
-            assert_eq!(match_fast_path(&os_args(args)), None, "args={args:?}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn fast_path_rejects_non_utf8_trailing_arg() {
-        use std::os::unix::ffi::OsStrExt;
-        let bad = OsStr::from_bytes(b"\xff").to_os_string();
-        assert_eq!(
-            match_fast_path(&[OsString::from("version"), bad.clone()]),
-            None
-        );
-        assert_eq!(
-            match_fast_path(&[OsString::from("config"), OsString::from("list"), bad]),
-            None
-        );
-    }
-
-    #[test]
-    fn run_in_process_captures_plain_json_and_error_output() {
-        let dir = std::env::temp_dir().join(format!("ord-cli-inproc-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        // Plain fast-path command.
-        let plain = run_in_process(&dir, ["version"]);
-        assert_eq!(plain.exit_code, 0);
-        assert_eq!(
-            String::from_utf8_lossy(&plain.stdout),
-            format!("{}\n", version::VERSION_BANNER)
-        );
-        assert!(plain.stderr.is_empty());
-
-        // JSON fast-path command.
-        let json_out = run_in_process(&dir, ["version", "--json"]);
-        assert_eq!(json_out.exit_code, 0);
-        let json_text = String::from_utf8_lossy(&json_out.stdout);
-        assert!(json_text.contains("\"command\":\"version\""));
-        assert!(json_text.contains("\"ok\":true"));
-        assert!(json_out.stderr.is_empty());
-
-        // Error in JSON mode goes to stderr with JSON error envelope and exit code 1.
-        let err_json = run_in_process(&dir, ["status", "--json"]);
-        assert_eq!(err_json.exit_code, 1);
-        assert!(err_json.stdout.is_empty());
-        let err_text = String::from_utf8_lossy(&err_json.stderr);
-        assert!(err_text.contains("\"command\":\"status\""));
-        assert!(err_text.contains("\"ok\":false"));
-
-        // Usage error returns exit code 2 on stderr.
-        let usage = run_in_process(&dir, ["--not-a-real-flag"]);
-        assert_eq!(usage.exit_code, 2);
-        assert!(usage.stdout.is_empty());
-        assert!(!usage.stderr.is_empty());
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

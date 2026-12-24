@@ -104,10 +104,10 @@ pub struct LogArgs {
         conflicts_with = "ops"
     )]
     pub revision: Option<String>,
-    /// Show revisions reachable from `@` and all local branches.
+    /// Show revisions reachable from `@`, local branches, tags, and remote branches.
     #[arg(long, conflicts_with = "ops")]
     pub all: bool,
-    /// Print flat revision lines without the ASCII DAG graph.
+    /// Print flat revision lines without the DAG graph.
     #[arg(long = "no-graph", conflicts_with = "ops")]
     pub no_graph: bool,
     /// Graph connector and glyph style (`auto`, `unicode`, or `ascii`).

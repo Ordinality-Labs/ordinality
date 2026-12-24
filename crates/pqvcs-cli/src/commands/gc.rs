@@ -9,14 +9,11 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Conflict, Tree, View};
 use pqvcs_kernel::log::OpLogFile;
-use pqvcs_kernel::object::{check_object, FileManifest, ObjectKind};
+use pqvcs_kernel::object::{inspect_object, InspectedObject};
 use pqvcs_kernel::record::LocalOperationRecord;
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::store::{FsStore, PackIndexSnapshot, PreparedObject};
 use pqvcs_kernel::{DecodeError, KernelError};
 
 use super::RunContext;
@@ -30,12 +27,28 @@ pub const DEFAULT_KEEP_DISCARDED_DAYS: u64 = 7;
 
 const MS_PER_DAY: u64 = 86_400_000;
 
+/// Minimum number of unseen objects in a frontier batch before spawning
+/// scoped worker threads.
+const PARALLEL_OBJECT_THRESHOLD: usize = 4;
+/// Upper bound on concurrent object-inspection workers so simultaneous
+/// in-flight reads of large objects stay within predictable memory limits.
+const MAX_OBJECT_WALK_WORKERS: usize = 8;
+/// Maximum number of distinct unseen objects inspected in one frontier batch.
+const OBJECT_WALK_BATCH_SIZE: usize = 64;
+/// Maximum total bytes of verified loose object payloads retained in memory
+/// from the reachability walk for reuse during packing (64 MiB).
+const MAX_RETAINED_LOOSE_BYTES: usize = 64 * 1024 * 1024;
+
 /// Arguments of `ord gc`.
 #[derive(Debug, Args)]
 pub struct GcArgs {
     /// Scan reachability and crash artifacts under a read lock without modifying storage.
     #[arg(long)]
     pub dry_run: bool,
+    /// Verify every reachable leaf chunk payload (hash and canonical framing) instead of
+    /// checking pack index and loose object existence.
+    #[arg(long)]
+    pub verify: bool,
     /// Retain `.discarded-<unix-ms>-<offset>` log recovery sidecars newer than this many days
     /// (pass `0` to remove all discarded sidecars).
     #[arg(
@@ -124,10 +137,19 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
     };
 
     let (metadata_bytes_before, metadata_files_before) = dir_usage(repo.dir())?;
-    let reachable = collect_reachable(repo, &ops)?;
-
     let store = repo.store();
     let loose = store.list_loose_objects()?;
+    let pack_snapshot = store.pack_index_snapshot()?;
+    let loose_ids: HashSet<ObjectId> = loose.iter().map(|(id, _)| id.clone()).collect();
+
+    let (reachable, retained_loose) = collect_reachable(
+        repo,
+        &ops,
+        &loose_ids,
+        &pack_snapshot,
+        args.verify,
+        !args.dry_run,
+    )?;
 
     let mut to_pack: Vec<ObjectId> = Vec::new();
     let mut to_pack_bytes: u64 = 0;
@@ -136,7 +158,6 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
     let mut unreachable_loose: Vec<ObjectId> = Vec::new();
     let mut unreachable_loose_bytes: u64 = 0;
 
-    let pack_snapshot = store.pack_index_snapshot()?;
     for (id, len) in loose {
         if reachable.contains(&id) {
             if pack_snapshot.contains(&id)? {
@@ -195,7 +216,7 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
     let mut loose_bytes_removed: u64 = 0;
 
     if !to_pack.is_empty() {
-        let pack_summary = store.pack_objects(&to_pack)?;
+        let pack_summary = store.pack_prepared_objects(retained_loose, &to_pack)?;
         packed_objects = pack_summary.object_count;
         packed_uncompressed_bytes = pack_summary.uncompressed_bytes;
         pack_bytes_written = pack_summary
@@ -256,15 +277,33 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
     })
 }
 
+struct WalkEntry {
+    children: Vec<ObjectId>,
+    chunks: Vec<ObjectId>,
+    retained: Option<PreparedObject>,
+}
+
 /// Walks the full `oplog` reachability graph (matching `ord verify`) plus any
 /// objects referenced by `.ord/wc-state`.
+///
+/// Inspects unseen objects in bounded parallel batches using single-pass
+/// [`inspect_object`]. When `verify` is `false`, `FileManifest` chunk IDs are
+/// checked for presence in `pack_snapshot` or `loose_ids` without reading or
+/// decompressing chunk payloads. Verified unpacked loose payloads are retained
+/// up to [`MAX_RETAINED_LOOSE_BYTES`] when `retain_loose` is `true`.
 fn collect_reachable(
     repo: &Repo,
     ops: &[LocalOperationRecord],
-) -> Result<HashSet<ObjectId>, CliError> {
+    loose_ids: &HashSet<ObjectId>,
+    pack_snapshot: &PackIndexSnapshot,
+    verify: bool,
+    retain_loose: bool,
+) -> Result<(HashSet<ObjectId>, Vec<PreparedObject>), CliError> {
     let store = repo.store();
     let mut seen: HashSet<ObjectId> = HashSet::new();
     let mut stack: Vec<ObjectId> = Vec::new();
+    let mut retained_loose: Vec<PreparedObject> = Vec::new();
+    let mut retained_bytes: usize = 0;
 
     for op in ops {
         for output in &op.outputs {
@@ -282,70 +321,250 @@ fn collect_reachable(
         }
     }
 
-    while let Some(id) = stack.pop() {
-        if !seen.insert(id.clone()) {
+    let mut batch: Vec<ObjectId> = Vec::with_capacity(OBJECT_WALK_BATCH_SIZE);
+    while !stack.is_empty() {
+        batch.clear();
+        while batch.len() < OBJECT_WALK_BATCH_SIZE {
+            let Some(id) = stack.pop() else {
+                break;
+            };
+            if seen.insert(id.clone()) {
+                batch.push(id);
+            }
+        }
+        if batch.is_empty() {
             continue;
         }
-        let bytes = store.get(&id)?;
-        let kind = match check_object(&bytes) {
-            Ok(kind) => Some(kind),
-            Err(DecodeError::UnknownRecord { .. }) => None,
-            Err(e) => return Err(KernelError::from(e).into()),
-        };
-        match kind {
-            Some(ObjectKind::View) => {
-                let view = View::decode(&bytes).map_err(KernelError::from)?;
-                stack.push(view.working_copy.clone());
-                for (_, branch_target) in view.branches() {
-                    stack.push(branch_target.clone());
+
+        let retain_this_batch = retain_loose && retained_bytes < MAX_RETAINED_LOOSE_BYTES;
+        let fetched =
+            fetch_and_inspect_batch(store, &batch, loose_ids, pack_snapshot, retain_this_batch);
+
+        for outcome in fetched {
+            let entry = match outcome {
+                Some(res) => res?,
+                None => {
+                    return Err(KernelError::Io(io::Error::other(
+                        "missing parallel gc worker output",
+                    ))
+                    .into());
                 }
-            }
-            Some(ObjectKind::Change) => {
-                let change = Change::decode(&bytes).map_err(KernelError::from)?;
-                stack.extend(change.parents);
-                stack.extend(change.predecessors);
-                stack.push(change.tree);
-            }
-            Some(ObjectKind::Tree) => {
-                let tree = Tree::decode(&bytes).map_err(KernelError::from)?;
-                for entry in tree.entries() {
-                    stack.push(entry.target.clone());
-                }
-            }
-            Some(ObjectKind::Conflict) => {
-                let conflict = Conflict::decode(&bytes).map_err(KernelError::from)?;
-                for side in [conflict.base, conflict.current, conflict.other] {
-                    if let Some(target) = side.target {
-                        stack.push(target);
+            };
+            if let Some(prepared) = entry.retained {
+                let len = prepared.as_bytes().len();
+                if let Some(next_total) = retained_bytes.checked_add(len) {
+                    if next_total <= MAX_RETAINED_LOOSE_BYTES {
+                        retained_bytes = next_total;
+                        retained_loose.push(prepared);
                     }
                 }
             }
-            Some(ObjectKind::FileManifest) => {
-                let manifest = FileManifest::decode(&bytes).map_err(KernelError::from)?;
-                for (chunk_id, _) in manifest.chunks {
-                    stack.push(chunk_id);
+            stack.extend(entry.children);
+            if verify {
+                stack.extend(entry.chunks);
+            } else {
+                for chunk_id in entry.chunks {
+                    if seen.insert(chunk_id.clone())
+                        && !pack_snapshot.contains(&chunk_id)?
+                        && !loose_ids.contains(&chunk_id)
+                    {
+                        return Err(KernelError::NotFound(chunk_id).into());
+                    }
                 }
             }
-            Some(ObjectKind::GitSync) => {
-                let sync = GitSyncRecord::decode(&bytes).map_err(KernelError::from)?;
-                stack.extend(sync.commits);
-                stack.extend(sync.revisions);
-            }
-            Some(ObjectKind::GitCommit) => {
-                let commit = GitCommitRecord::decode(&bytes).map_err(KernelError::from)?;
-                stack.push(commit.revision);
-            }
-            Some(
-                ObjectKind::Blob
-                | ObjectKind::Chunk
-                | ObjectKind::GitLink
-                | ObjectKind::AgentChangeWarrant,
-            )
-            | None => {}
         }
     }
 
-    Ok(seen)
+    Ok((seen, retained_loose))
+}
+
+fn inspect_gc_object(
+    store: &FsStore,
+    id: &ObjectId,
+    loose_ids: &HashSet<ObjectId>,
+    pack_snapshot: &PackIndexSnapshot,
+    retain_loose: bool,
+) -> Result<WalkEntry, CliError> {
+    let prepared = store.get_prepared(id)?;
+    let inspected = match inspect_object(prepared.as_bytes()) {
+        Ok(obj) => Some(obj),
+        Err(DecodeError::UnknownRecord { .. }) => None,
+        Err(e) => return Err(KernelError::from(e).into()),
+    };
+    let (children, chunks) = match inspected {
+        Some(obj) => extract_children(obj),
+        None => (Vec::new(), Vec::new()),
+    };
+    let retained = if retain_loose
+        && prepared.as_bytes().len() <= MAX_RETAINED_LOOSE_BYTES
+        && loose_ids.contains(id)
+        && !pack_snapshot.contains(id)?
+    {
+        Some(prepared)
+    } else {
+        None
+    };
+    Ok(WalkEntry {
+        children,
+        chunks,
+        retained,
+    })
+}
+
+fn inspect_slice(
+    store: &FsStore,
+    ids: &[ObjectId],
+    loose_ids: &HashSet<ObjectId>,
+    pack_snapshot: &PackIndexSnapshot,
+    retain_loose: bool,
+    out: &mut [Option<Result<WalkEntry, CliError>>],
+) {
+    for (id, slot) in ids.iter().zip(out.iter_mut()) {
+        *slot = Some(inspect_gc_object(
+            store,
+            id,
+            loose_ids,
+            pack_snapshot,
+            retain_loose,
+        ));
+    }
+}
+
+fn fetch_and_inspect_batch(
+    store: &FsStore,
+    ids: &[ObjectId],
+    loose_ids: &HashSet<ObjectId>,
+    pack_snapshot: &PackIndexSnapshot,
+    retain_loose: bool,
+) -> Vec<Option<Result<WalkEntry, CliError>>> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let mut results: Vec<Option<Result<WalkEntry, CliError>>> =
+        (0..ids.len()).map(|_| None).collect();
+    let workers = if ids.len() < PARALLEL_OBJECT_THRESHOLD {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+            .min(MAX_OBJECT_WALK_WORKERS)
+            .min(ids.len())
+    };
+    if workers <= 1 {
+        inspect_slice(
+            store,
+            ids,
+            loose_ids,
+            pack_snapshot,
+            retain_loose,
+            &mut results,
+        );
+        return results;
+    }
+    let chunk_size = ids.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let mut in_chunks = ids.chunks(chunk_size);
+        let mut out_chunks = results.chunks_mut(chunk_size);
+        let last_in = in_chunks.next_back();
+        let last_out = out_chunks.next_back();
+        for (in_chunk, out_chunk) in in_chunks.zip(out_chunks) {
+            scope.spawn(move || {
+                inspect_slice(
+                    store,
+                    in_chunk,
+                    loose_ids,
+                    pack_snapshot,
+                    retain_loose,
+                    out_chunk,
+                );
+            });
+        }
+        if let (Some(in_chunk), Some(out_chunk)) = (last_in, last_out) {
+            inspect_slice(
+                store,
+                in_chunk,
+                loose_ids,
+                pack_snapshot,
+                retain_loose,
+                out_chunk,
+            );
+        }
+    });
+    results
+}
+
+fn extract_children(inspected: InspectedObject) -> (Vec<ObjectId>, Vec<ObjectId>) {
+    match inspected {
+        InspectedObject::View(view) => {
+            let mut children = Vec::with_capacity(
+                1usize
+                    .saturating_add(view.branches().len())
+                    .saturating_add(view.tags().len()),
+            );
+            children.push(view.working_copy.clone());
+            for (_, target) in view.branches() {
+                children.push(target.clone());
+            }
+            for (_, target) in view.tags() {
+                children.push(target.clone());
+            }
+            (children, Vec::new())
+        }
+        InspectedObject::Change(change) => {
+            let mut children = Vec::with_capacity(
+                change
+                    .parents
+                    .len()
+                    .saturating_add(change.predecessors.len())
+                    .saturating_add(1),
+            );
+            children.extend(change.parents);
+            children.extend(change.predecessors);
+            children.push(change.tree);
+            (children, Vec::new())
+        }
+        InspectedObject::Tree(tree) => {
+            let children = tree
+                .entries()
+                .iter()
+                .map(|entry| entry.target.clone())
+                .collect();
+            (children, Vec::new())
+        }
+        InspectedObject::Conflict(conflict) => {
+            let children = [conflict.base, conflict.current, conflict.other]
+                .into_iter()
+                .filter_map(|side| side.target)
+                .collect();
+            (children, Vec::new())
+        }
+        InspectedObject::MultiConflict(conflict) => {
+            let children = conflict
+                .bases
+                .into_iter()
+                .chain(conflict.adds)
+                .filter_map(|side| side.target)
+                .collect();
+            (children, Vec::new())
+        }
+        InspectedObject::FileManifest(manifest) => {
+            let chunks = manifest.chunks.into_iter().map(|(id, _)| id).collect();
+            (Vec::new(), chunks)
+        }
+        InspectedObject::GitSync(sync) => {
+            let mut children =
+                Vec::with_capacity(sync.commits.len().saturating_add(sync.revisions.len()));
+            children.extend(sync.commits);
+            children.extend(sync.revisions);
+            (children, Vec::new())
+        }
+        InspectedObject::GitCommit(commit) => (vec![commit.revision], Vec::new()),
+        InspectedObject::Blob { .. }
+        | InspectedObject::Chunk { .. }
+        | InspectedObject::GitLink(_)
+        | InspectedObject::AgentChangeWarrant(_) => (Vec::new(), Vec::new()),
+    }
 }
 
 /// Lists orphaned `wc-state.tmp-*` and `config.tmp-*` staging files directly inside `.ord/`.
@@ -617,5 +836,71 @@ mod tests {
         assert_eq!(parse_discarded_sidecar_ms("oplog"), None);
         assert_eq!(parse_discarded_sidecar_ms("oplog.discarded-abc-0"), None);
         assert_eq!(parse_discarded_sidecar_ms("oplog.discarded-123-"), None);
+    }
+
+    #[test]
+    fn extract_children_includes_view_tags_and_multi_conflict_targets() {
+        use pqvcs_kernel::encoding::Canonical;
+        use pqvcs_kernel::hash::HashAlgorithm;
+        use pqvcs_kernel::history::{ConflictOrigin, ConflictSide, EntryKind, MultiConflict, View};
+        use pqvcs_kernel::object::{Blob, FileManifest};
+
+        let id = |tag: &[u8]| {
+            let bytes = Blob {
+                content: tag.to_vec(),
+            }
+            .encode()
+            .unwrap();
+            ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes)
+        };
+
+        let wc = id(b"wc");
+        let branch = id(b"branch");
+        let tag = id(b"tag");
+        let view = View::new_with_tags(
+            wc.clone(),
+            vec![(b"main".to_vec(), branch.clone())],
+            vec![(b"v1.0".to_vec(), tag.clone())],
+        )
+        .unwrap();
+        let (children, chunks) = extract_children(InspectedObject::View(view));
+        assert!(chunks.is_empty());
+        assert!(children.contains(&wc));
+        assert!(children.contains(&branch));
+        assert!(children.contains(&tag));
+
+        let base = id(b"base");
+        let add1 = id(b"add1");
+        let add2 = id(b"add2");
+        let mc = MultiConflict {
+            origin: ConflictOrigin::Merge,
+            bases: vec![ConflictSide::entry(EntryKind::File, base.clone())],
+            adds: vec![
+                ConflictSide::entry(EntryKind::File, add1.clone()),
+                ConflictSide::entry(EntryKind::File, add2.clone()),
+            ],
+        };
+        let (children, chunks) = extract_children(InspectedObject::MultiConflict(mc));
+        assert!(chunks.is_empty());
+        assert!(children.contains(&base));
+        assert!(children.contains(&add1));
+        assert!(children.contains(&add2));
+
+        let chunk1 = id(b"chunk1");
+        let chunk2 = id(b"chunk2");
+        let manifest = FileManifest {
+            chunker_id: "fastcdc-2020".to_owned(),
+            params: pqvcs_kernel::chunk::ChunkerParams {
+                min: 65_536,
+                avg: 262_144,
+                max: 1_048_576,
+                normalization: 2,
+            },
+            total_length: 30,
+            chunks: vec![(chunk1.clone(), 10), (chunk2.clone(), 20)],
+        };
+        let (children, chunks) = extract_children(InspectedObject::FileManifest(manifest));
+        assert!(children.is_empty());
+        assert_eq!(chunks, vec![chunk1, chunk2]);
     }
 }
