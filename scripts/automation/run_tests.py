@@ -146,6 +146,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_prune_gha_target_caches",
     ),
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
+    "scripts/install-ord.sh": ("test_install_ord",),
+    "scripts/install-ord.ps1": ("test_install_ord",),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),
     "actions/cargo-registry-cache/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),
     "actions/configure-windows-lld-link/action.yml": ("test_configure_windows_lld_link",),
