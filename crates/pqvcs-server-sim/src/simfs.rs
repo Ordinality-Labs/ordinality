@@ -25,8 +25,6 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::error::Error;
-use std::fmt;
 use std::sync::Arc;
 
 use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
@@ -39,123 +37,9 @@ use pqvcs_server_proofs::floor_custody::FloorStorageFs;
 
 use crate::storage::{SimStorageCounts, SimStorageOperation};
 
-/// Deterministic resolution for file bytes whose data flush did not complete.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum CrashMode {
-    /// Unsynced data is lost, leaving a zero-length file when its directory
-    /// entry itself survived.
-    #[default]
-    DropUnsynced,
-    /// Unsynced data survives only as the prefix of this many bytes. A lenient
-    /// prefix longer than the file is truncated to the file length by `Vec`.
-    KeepTornPrefix(usize),
-}
+mod types;
 
-/// Whether a crash happens before or after a counted storage operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum CrashPosition {
-    /// Crash before dispatching the selected operation.
-    Before,
-    /// Crash after the selected operation returns, even when it returns an
-    /// error. Errors leave both views unchanged, so this is distinct from
-    /// `Before` chiefly through the operation count and result position.
-    After,
-}
-
-/// A one-based storage-operation crash position.
-///
-/// Every call to `read_at`, `stat`, `create_exclusive`, `publish`, `sync_dir`, `list_prefix` and `unlink_expected` after
-/// the plan is installed is counted, including refused and fault-injected
-/// calls. Operation zero is invalid because there is no zeroth operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct CrashPlan {
-    operation: u64,
-    position: CrashPosition,
-}
-
-impl CrashPlan {
-    /// Crashes before the one-based `operation`th storage call.
-    pub const fn before(operation: u64) -> Self {
-        Self {
-            operation,
-            position: CrashPosition::Before,
-        }
-    }
-
-    /// Crashes after the one-based `operation`th storage call.
-    pub const fn after(operation: u64) -> Self {
-        Self {
-            operation,
-            position: CrashPosition::After,
-        }
-    }
-
-    /// The one-based operation ordinal selected by this plan.
-    pub const fn operation(self) -> u64 {
-        self.operation
-    }
-
-    /// Whether the crash is before or after that operation.
-    pub const fn position(self) -> CrashPosition {
-        self.position
-    }
-}
-
-/// Why a crash-plan run did not produce a post-crash simulator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum CrashPlanError {
-    /// Operation zero was selected, but operation ordinals are one-based.
-    ZeroOperation,
-    /// The deterministic operation closure finished before the selected
-    /// operation ordinal was reached.
-    OperationNotReached {
-        /// The selected one-based operation.
-        operation: u64,
-        /// The number of storage calls actually made by the closure.
-        operations_run: u64,
-    },
-    /// The operation count was reached but no capture existed. This indicates
-    /// a malformed simulator state rather than a storage failure.
-    CaptureMissing {
-        /// The selected one-based operation.
-        operation: u64,
-    },
-}
-
-impl fmt::Display for CrashPlanError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ZeroOperation => f.write_str("crash plan operation zero is invalid"),
-            Self::OperationNotReached {
-                operation,
-                operations_run,
-            } => write!(
-                f,
-                "crash plan operation {operation} was not reached in {operations_run} operations"
-            ),
-            Self::CaptureMissing { operation } => {
-                write!(f, "crash capture for operation {operation} is missing")
-            }
-        }
-    }
-}
-
-impl Error for CrashPlanError {}
-
-/// An owned, comparable view of one simulated file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SimFsFileState {
-    /// File bytes visible in the sampled view. For a durable file whose data
-    /// flush is incomplete, accessors project these bytes through the current
-    /// [`CrashMode`].
-    pub bytes: Vec<u8>,
-    /// Compare-and-publish generation using the same rules as `SimStorageFs`.
-    pub generation: u64,
-    /// Fence token associated with the generation.
-    pub fence: FenceToken,
-    /// Whether the file-data flush completed for this version of the bytes.
-    pub data_durable: bool,
-}
+pub use types::{CrashMode, CrashPlan, CrashPlanError, CrashPosition, CrashRun, SimFsFileState};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SimFsFileEntry {
@@ -188,35 +72,9 @@ impl SimFsFileEntry {
 #[derive(Debug, Clone)]
 struct CrashEnumerationCapture {
     base_operation: u64,
+    distinct_only: bool,
+    last_captured_epoch: Option<u64>,
     runs: Vec<CrashRun>,
-}
-
-/// One enumerated crash execution and its post-crash filesystem.
-#[derive(Debug, Clone)]
-pub struct CrashRun {
-    plan: CrashPlan,
-    fs: SimFs,
-}
-
-impl CrashRun {
-    fn new(plan: CrashPlan, fs: SimFs) -> Self {
-        Self { plan, fs }
-    }
-
-    /// The crash position used for this run.
-    pub const fn plan(&self) -> CrashPlan {
-        self.plan
-    }
-
-    /// The post-crash simulator.
-    pub const fn fs(&self) -> &SimFs {
-        &self.fs
-    }
-
-    /// Consumes the run and returns its post-crash simulator.
-    pub fn into_fs(self) -> SimFs {
-        self.fs
-    }
 }
 
 /// A deterministic filesystem simulation with explicit volatile and durable
@@ -239,6 +97,7 @@ pub struct SimFs {
     crash_plan_base: u64,
     crash_capture: Option<Box<SimFs>>,
     crash_enumeration: Option<CrashEnumerationCapture>,
+    post_crash_state_epoch: u64,
     next_create_fences: BTreeMap<StoragePath, u64>,
 }
 
@@ -293,7 +152,9 @@ impl SimFs {
     /// Installs a deterministic failure returned before one operation type is
     /// performed, matching `SimStorageFs` fault ordering.
     pub fn inject_failure(&mut self, operation: SimStorageOperation, failure: StorageFailure) {
-        self.faults.insert(operation, failure);
+        if self.faults.insert(operation, failure) != Some(failure) {
+            self.bump_post_crash_state_epoch();
+        }
     }
 
     /// Fails the selected operation once after `successful_calls` matching calls.
@@ -303,14 +164,19 @@ impl SimFs {
         successful_calls: u64,
         failure: StorageFailure,
     ) {
-        self.faults_after
-            .insert(operation, (successful_calls, failure));
+        let entry = (successful_calls, failure);
+        if self.faults_after.insert(operation, entry) != Some(entry) {
+            self.bump_post_crash_state_epoch();
+        }
     }
 
     /// Clears one injected failure.
     pub fn clear_failure(&mut self, operation: SimStorageOperation) {
-        self.faults.remove(&operation);
-        self.faults_after.remove(&operation);
+        let removed_fault = self.faults.remove(&operation).is_some();
+        let removed_after = self.faults_after.remove(&operation).is_some();
+        if removed_fault || removed_after {
+            self.bump_post_crash_state_epoch();
+        }
     }
 
     /// Counts calls that crossed the simulator boundary after injected pre-faults.
@@ -416,6 +282,7 @@ impl SimFs {
     /// definition durable in both views.
     pub fn crash(&mut self) {
         let crash_mode = self.crash_mode;
+        let mut normalized = false;
         for file in self.durable.values_mut() {
             if !file.data_durable {
                 file.bytes = match crash_mode {
@@ -430,7 +297,11 @@ impl SimFs {
                     }
                 };
                 file.data_durable = true;
+                normalized = true;
             }
+        }
+        if normalized {
+            self.bump_post_crash_state_epoch();
         }
         self.volatile = self.durable.clone();
     }
@@ -481,6 +352,54 @@ impl SimFs {
     /// independent post-crash simulator before and after each storage operation.
     pub fn enumerate_crash_plans<F>(
         seed: &SimFs,
+        operations: F,
+    ) -> Result<Vec<CrashRun>, CrashPlanError>
+    where
+        F: FnMut(&mut SimFs),
+    {
+        Self::enumerate_crash_plans_with_mode(seed, false, operations)
+    }
+
+    /// Enumerates every crash point for `operations` using this simulator as
+    /// the initial seed.
+    pub fn enumerate_crashes<F>(&self, operations: F) -> Result<Vec<CrashRun>, CrashPlanError>
+    where
+        F: FnMut(&mut SimFs),
+    {
+        Self::enumerate_crash_plans(self, operations)
+    }
+
+    /// Enumerates distinct post-crash filesystem states reachable during the
+    /// deterministic `operations` closure in first-seen [`CrashPlan`] order.
+    ///
+    /// Captures the initial post-crash state before the first storage operation
+    /// and captures a new [`CrashRun`] only when the post-crash observable state
+    /// (`durable`, `synced_dirs`, `faults`, `faults_after`) changes.
+    pub fn enumerate_distinct_crash_plans<F>(
+        seed: &SimFs,
+        operations: F,
+    ) -> Result<Vec<CrashRun>, CrashPlanError>
+    where
+        F: FnMut(&mut SimFs),
+    {
+        Self::enumerate_crash_plans_with_mode(seed, true, operations)
+    }
+
+    /// Enumerates distinct post-crash filesystem states for `operations` using
+    /// this simulator as the initial seed.
+    pub fn enumerate_distinct_crashes<F>(
+        &self,
+        operations: F,
+    ) -> Result<Vec<CrashRun>, CrashPlanError>
+    where
+        F: FnMut(&mut SimFs),
+    {
+        Self::enumerate_distinct_crash_plans(self, operations)
+    }
+
+    fn enumerate_crash_plans_with_mode<F>(
+        seed: &SimFs,
+        distinct_only: bool,
         mut operations: F,
     ) -> Result<Vec<CrashRun>, CrashPlanError>
     where
@@ -489,6 +408,8 @@ impl SimFs {
         let mut runner = seed.clone_without_crash_recording();
         runner.crash_enumeration = Some(CrashEnumerationCapture {
             base_operation: runner.operation_ordinal,
+            distinct_only,
+            last_captured_epoch: None,
             runs: Vec::new(),
         });
         operations(&mut runner);
@@ -500,13 +421,8 @@ impl SimFs {
         Ok(runs)
     }
 
-    /// Enumerates every crash point for `operations` using this simulator as
-    /// the initial seed.
-    pub fn enumerate_crashes<F>(&self, operations: F) -> Result<Vec<CrashRun>, CrashPlanError>
-    where
-        F: FnMut(&mut SimFs),
-    {
-        Self::enumerate_crash_plans(self, operations)
+    fn bump_post_crash_state_epoch(&mut self) {
+        self.post_crash_state_epoch = self.post_crash_state_epoch.saturating_add(1);
     }
 
     fn project_durable_file(&self, file: &SimFsFileEntry) -> SimFsFileState {
@@ -546,6 +462,7 @@ impl SimFs {
             crash_plan_base: 0,
             crash_capture: None,
             crash_enumeration: None,
+            post_crash_state_epoch: self.post_crash_state_epoch,
             next_create_fences: self.next_create_fences.clone(),
         }
     }
@@ -561,22 +478,31 @@ impl SimFs {
                 }
             }
         }
-        if let Some(base_operation) = self
-            .crash_enumeration
-            .as_ref()
-            .map(|capture| capture.base_operation)
+        if let Some((base_operation, should_capture)) =
+            self.crash_enumeration.as_ref().map(|capture| {
+                let should_capture = !capture.distinct_only
+                    || capture.last_captured_epoch != Some(self.post_crash_state_epoch);
+                (capture.base_operation, should_capture)
+            })
         {
-            let relative_operation = operation.saturating_sub(base_operation);
-            let mut captured = self.clone_without_crash_recording();
-            captured.crash();
-            if let Some(capture) = self.crash_enumeration.as_mut() {
-                capture.runs.push(CrashRun::new(
-                    CrashPlan {
-                        operation: relative_operation,
-                        position,
-                    },
-                    captured,
-                ));
+            if should_capture {
+                let relative_operation = operation.saturating_sub(base_operation);
+                let mut captured = self.clone_without_crash_recording();
+                captured.crash();
+                let captured_epoch = self.post_crash_state_epoch;
+                if let Some(capture) = self.crash_enumeration.as_mut() {
+                    capture.last_captured_epoch = Some(captured_epoch);
+                    capture.runs.push(CrashRun::new(
+                        CrashPlan::new(relative_operation, position),
+                        captured,
+                    ));
+                }
+            } else if let Some(last_run) = self
+                .crash_enumeration
+                .as_mut()
+                .and_then(|capture| capture.runs.last_mut())
+            {
+                last_run.record_duplicate_position(position);
             }
         }
     }
@@ -599,9 +525,11 @@ impl SimFs {
             if *remaining == 0 {
                 let failure = *failure;
                 self.faults_after.remove(&operation);
+                self.bump_post_crash_state_epoch();
                 return Err(failure);
             }
             *remaining = remaining.saturating_sub(1);
+            self.bump_post_crash_state_epoch();
         }
         Ok(())
     }
@@ -766,6 +694,7 @@ impl SimFs {
     fn sync_dir_impl(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.fault(SimStorageOperation::SyncDir)?;
         Self::increment(&mut self.counts.sync_dir);
+        let mut changed = false;
         for (file_path, file) in &self.volatile {
             if file_path.parent() != *path {
                 continue;
@@ -778,18 +707,30 @@ impl SimFs {
                 if same_version {
                     if !existing.data_durable && file.data_durable {
                         existing.data_durable = true;
+                        changed = true;
                     }
                     continue;
                 }
                 *existing = file.clone();
+                changed = true;
             } else {
                 self.durable.insert(file_path.clone(), file.clone());
+                changed = true;
             }
         }
+        let durable_len_before = self.durable.len();
         self.durable.retain(|file_path, _| {
             file_path.parent() != *path || self.volatile.contains_key(file_path)
         });
-        self.synced_dirs.insert(path.clone());
+        if self.durable.len() != durable_len_before {
+            changed = true;
+        }
+        if self.synced_dirs.insert(path.clone()) {
+            changed = true;
+        }
+        if changed {
+            self.bump_post_crash_state_epoch();
+        }
         Ok(())
     }
 
