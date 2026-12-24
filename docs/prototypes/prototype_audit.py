@@ -29,8 +29,9 @@ PROTOTYPE_DIR = Path(__file__).resolve().parent
 if str(PROTOTYPE_DIR) not in sys.path:
     sys.path.insert(0, str(PROTOTYPE_DIR))
 
-from prototype_audit_a11y import (
+from prototype_audit_a11y import (  # noqa: E402
     StructuralA11yParser,
+    _IconAndWordmarkA11yParser,
     audit_core_suite_structure,
     audit_html_icon_and_wordmark_a11y,
     audit_prototype_html_a11y,
