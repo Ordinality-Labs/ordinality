@@ -55,6 +55,8 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             json_text = page.locator("#proof-json-viewer").text_content()
             assert '"diagnosticOnly": true' in json_text, "Missing diagnosticOnly: true"
             assert '"present_unverified"' in json_text, "Missing present_unverified evidenceStatuses"
+            assert '"sha384:' in json_text, "Missing sha384: treeHash prefix"
+            assert '"id-MLDSA87-ECDSA-P384-SHA512"' in json_text, "Missing composite signatureAlgorithm"
 
             if screenshots_dir is not None:
                 screenshots_dir.mkdir(parents=True, exist_ok=True)

@@ -465,7 +465,7 @@
 
     /* Right Offline Proof & Receipt Pane */
     document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
-    document.getElementById('resolver-proof-sig').textContent = file.proof.compositeSigCheck;
+    document.getElementById('resolver-proof-sig').textContent = file.proof.signatureCheck;
     document.getElementById('resolver-proof-hash').textContent = file.proof.sha384TreeMatch;
     document.getElementById('resolver-proof-scope').textContent = file.proof.warrantScope;
     document.getElementById('resolver-proof-signer').textContent = file.proof.signer;
@@ -1285,6 +1285,11 @@
         key: 'treeHash',
         checkKey: 'treeHash',
         value: verification.evaluatedTreeHash || bundle.treeDigest
+      },
+      {
+        key: 'signatureAlgorithm',
+        checkKey: 'signature',
+        value: (bundle.showJson && bundle.showJson.signatureAlgorithm) || 'id-MLDSA87-ECDSA-P384-SHA512'
       },
       {
         key: 'parentObject',
