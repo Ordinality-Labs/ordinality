@@ -80,8 +80,10 @@ impl Verifier<'_> {
         }
         let mut pushed_scope = false;
         if !ignored
-            && names.iter().any(|(name, _)| {
-                name.as_deref()
+            && names.iter().any(|entry| {
+                entry
+                    .name
+                    .as_deref()
                     .is_some_and(|n| n.eq_ignore_ascii_case(b".gitignore"))
             })
         {
@@ -106,8 +108,8 @@ impl Verifier<'_> {
             }
         }
         let mut ok = true;
-        for (name, os) in names {
-            let Some(name) = name else {
+        for mut dir_entry in names {
+            let Some(name) = dir_entry.name.take() else {
                 ok = false;
                 break;
             };
@@ -123,7 +125,7 @@ impl Verifier<'_> {
             }
             let path = join(rel, &name);
             let basename_start = path.len().saturating_sub(name.len());
-            if !self.entry(&abs.join(&os), &path, basename_start, ignored) {
+            if !self.entry(&abs.join(&dir_entry.os), &path, basename_start, ignored) {
                 ok = false;
                 break;
             }

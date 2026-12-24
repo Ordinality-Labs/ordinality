@@ -19,6 +19,7 @@ mod cli_init;
 mod cli_inline_patches;
 mod cli_json;
 mod cli_key;
+mod cli_lock_timeout;
 mod cli_log_export;
 mod cli_log_who;
 mod cli_preferences;
