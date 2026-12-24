@@ -23,17 +23,25 @@ use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
 
-/// Arguments of `ord undo`, shared with `ord undo --run`.
+/// Arguments of `ord undo`, shared with `ord undo --run` and `ord undo --op <OP> --selective`.
 #[derive(Debug, Args)]
 pub struct UndoArgs {
     /// Undo this Operation (an Op_ID prefix) instead of the latest one.
     #[arg(long, conflicts_with = "run")]
     pub op: Option<String>,
+    /// Undo only the target operation's file changes via 3-way merge, keeping newer operations.
+    #[arg(
+        long,
+        requires = "op",
+        conflicts_with = "run",
+        group = "confirmable_undo"
+    )]
+    pub selective: bool,
     /// Undo one agent run's file changes (a Run_ID prefix).
-    #[arg(long)]
+    #[arg(long, group = "confirmable_undo")]
     pub run: Option<String>,
-    /// Apply an undo by agent run without asking.
-    #[arg(long, requires = "run")]
+    /// Apply an undo by agent run or selective undo without asking.
+    #[arg(long, requires = "confirmable_undo")]
     pub yes: bool,
     /// Allow undo during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
@@ -110,6 +118,9 @@ pub(crate) enum UndoTargetKind<'a> {
 
 /// Undoes the latest Operation, or the one `--op` names.
 pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.selective {
+        return super::undo_selective::undo_selective(args, ctx);
+    }
     if args.dry_run {
         return undo_dry_run(args, ctx);
     }
@@ -135,7 +146,7 @@ pub(crate) fn apply_undo_operation(
 
     // Every writing command starts with `prepare`; `ord undo` uses recovery
     // preparation so an unexportable pending Git export cannot block recovery.
-    let (report, _) = match kind {
+    let (report, mut bridge) = match kind {
         UndoTargetKind::LatestUndo | UndoTargetKind::OpPrefix(_) => {
             prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?
         }
@@ -181,8 +192,11 @@ pub(crate) fn apply_undo_operation(
         &[],
         Some(&target.op_id),
     )?;
-    checkout::checkout(&repo, &mut idx, &signer, &from, &to)
-        .and_then(|_| super::finish(&repo, &mut idx, &signer))
+    checkout::checkout_with_state(&repo, &mut idx, &signer, &from, &to, bridge.take_wc_state())
+        .and_then(|(_, wc_state)| {
+            bridge.set_wc_state(wc_state);
+            super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+        })
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),

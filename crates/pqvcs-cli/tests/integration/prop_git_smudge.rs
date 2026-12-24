@@ -20,7 +20,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry};
 use proptest::prelude::*;
 
-use crate::common::fixture::copy_dir;
+use crate::common::fixture::copy_dir_linking_objects;
 use crate::common::git::{
     init_default_in_process, status_in_process, sync_records, AutoCrlfSpec, EolSpec,
 };
@@ -679,7 +679,7 @@ fn check_child_import(
 
 fn copy_initialized_repo(template: &Path, ord: &OrdHarness) {
     let target = ord.work().join(".ord");
-    copy_dir(template, &target);
+    copy_dir_linking_objects(template, &target);
     fs::remove_file(target.join("git/config-cache")).unwrap();
     let exclude = ord.work().join(".git/info/exclude");
     fs::create_dir_all(exclude.parent().unwrap()).unwrap();
