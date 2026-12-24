@@ -13,6 +13,12 @@ Modes:
         blob contents from the active Git index (preserving `GIT_INDEX_FILE`
         for partial commits).
 
+    python3 scripts/naming-guard.py --rev-range <range> [--rev-range <range> ...]
+        Revision-range mode (for `.githooks/pre-push`): scans added, copied,
+        modified, or renamed paths from each `<range>` by reading blobs from
+        the range tip via `git cat-file --batch` (falling back to full tracked
+        mode if any range fails to resolve or `--strict-baseline` is passed).
+
     python3 scripts/naming-guard.py --strict-baseline
         Fails if any baseline entry exceeds the current file match count or
         references a deleted file.
@@ -28,11 +34,21 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from guard_git import (  # noqa: E402
+    git_run,
+    list_staged_files,
+    read_staged_blob,
+    resolve_repo_root,
+)
 
 DEFAULT_BASELINE_REL_PATH = "scripts/naming-guard-baseline.json"
 SELF_PATHS = frozenset(
@@ -65,7 +81,7 @@ LEGACY_TOKEN_RE = re.compile(
 
 REPLACEMENT_HINTS: dict[str, str] = {
     "successor_ordinal": "ordinality / Ordinality",
-    "ordinalitylabs": "danielrwhitaker/ordinality / Ordinality",
+    "ordinalitylabs": "Ordinality-Labs/ordinality / Ordinality",
     "refs_legacy": "refs/ord/",
     "legacy_change": "ord-change",
     "dot_legacy": ".ord",
@@ -108,7 +124,7 @@ def normalize_rel_path(rel_path: str) -> str:
 
 
 def is_binary_content(raw: bytes) -> bool:
-    return b"\x00" in raw[:8192]
+    return b"\x00" in raw
 
 
 def check_path(rel_path: str) -> list[str]:
@@ -162,46 +178,6 @@ def scan_content(rel_path: str, raw: bytes) -> ContentScan:
     )
 
 
-def git_run(
-    args: list[str],
-    cwd: Path | None = None,
-    check: bool = True,
-) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(cwd) if cwd is not None else None,
-        check=check,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-
-
-def resolve_repo_root(cwd: Path | None = None) -> Path:
-    proc = git_run(["rev-parse", "--show-toplevel"], cwd=cwd, check=False)
-    if proc.returncode == 0:
-        top = proc.stdout.decode("utf-8", errors="surrogateescape").strip()
-        if top:
-            return Path(top)
-    return cwd if cwd is not None else Path.cwd()
-
-
-def list_staged_files(repo_root: Path) -> list[str]:
-    proc = git_run(
-        ["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"],
-        cwd=repo_root,
-        check=True,
-    )
-    raw = proc.stdout.decode("utf-8", errors="surrogateescape")
-    return [normalize_rel_path(entry) for entry in raw.split("\x00") if entry]
-
-
-def read_staged_blob(repo_root: Path, rel_path: str) -> bytes | None:
-    proc = git_run(["show", f":{rel_path}"], cwd=repo_root, check=False)
-    if proc.returncode != 0:
-        return None
-    return proc.stdout
-
-
 def list_tracked_files(repo_root: Path) -> list[str]:
     proc = git_run(
         ["ls-tree", "-r", "-z", "--name-only", "HEAD"],
@@ -212,6 +188,136 @@ def list_tracked_files(repo_root: Path) -> list[str]:
         return []
     raw = proc.stdout.decode("utf-8", errors="surrogateescape")
     return [normalize_rel_path(entry) for entry in raw.split("\x00") if entry]
+
+
+def resolve_range_tip(repo_root: Path, rev_range: str) -> str | None:
+    if not rev_range or rev_range.startswith("-"):
+        return None
+    if "..." in rev_range:
+        left, right = rev_range.split("...", 1)
+    elif ".." in rev_range:
+        left, right = rev_range.split("..", 1)
+    else:
+        return None
+    if not left.strip():
+        return None
+    tip = right.strip() or "HEAD"
+    proc = git_run(
+        ["rev-parse", "--verify", "--quiet", f"{tip}^{{commit}}"],
+        cwd=repo_root,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    resolved = proc.stdout.decode("utf-8", errors="replace").strip()
+    return resolved or None
+
+
+def collect_diff_targets(
+    repo_root: Path,
+    rev_ranges: list[str],
+) -> list[tuple[str, str]] | None:
+    if not rev_ranges:
+        return None
+    targets: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for rev_range in rev_ranges:
+        tip_sha = resolve_range_tip(repo_root, rev_range)
+        if tip_sha is None:
+            return None
+        proc = git_run(
+            ["diff", "--name-only", "-z", "--diff-filter=ACMR", rev_range, "--"],
+            cwd=repo_root,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        raw = proc.stdout.decode("utf-8", errors="surrogateescape")
+        for entry in raw.split("\x00"):
+            if not entry:
+                continue
+            rel_path = normalize_rel_path(entry)
+            key = (tip_sha, rel_path)
+            if key not in seen:
+                seen.add(key)
+                targets.append(key)
+    return targets
+
+
+def read_commit_blob(repo_root: Path, rev: str, rel_path: str) -> bytes | None:
+    proc = git_run(["show", f"{rev}:{rel_path}"], cwd=repo_root, check=False)
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def read_commit_blobs_batch(
+    repo_root: Path,
+    targets: list[tuple[str, str]],
+) -> dict[tuple[str, str], bytes]:
+    blobs: dict[tuple[str, str], bytes] = {}
+    batch_items: list[tuple[tuple[str, str], bytes]] = []
+    for tip_sha, rel_path in targets:
+        if "\n" in rel_path or "\r" in rel_path:
+            raw = read_commit_blob(repo_root, tip_sha, rel_path)
+            if raw is not None:
+                blobs[(tip_sha, rel_path)] = raw
+            continue
+        spec_bytes = f"{tip_sha}:{rel_path}".encode("utf-8", errors="surrogateescape")
+        batch_items.append(((tip_sha, rel_path), spec_bytes))
+
+    if not batch_items:
+        return blobs
+
+    stdin_payload = b"".join(spec + b"\n" for _, spec in batch_items)
+    proc = git_run(
+        ["cat-file", "--batch"],
+        cwd=repo_root,
+        check=False,
+        input_bytes=stdin_payload,
+    )
+    if proc.returncode != 0:
+        for key, _ in batch_items:
+            raw = read_commit_blob(repo_root, key[0], key[1])
+            if raw is not None:
+                blobs[key] = raw
+        return blobs
+
+    stdout = proc.stdout
+    pos = 0
+    total_len = len(stdout)
+    for key, spec_bytes in batch_items:
+        if pos >= total_len:
+            break
+        nl_idx = stdout.find(b"\n", pos)
+        if nl_idx == -1:
+            break
+        header = stdout[pos:nl_idx]
+        pos = nl_idx + 1
+        if (
+            header == spec_bytes + b" missing"
+            or header == spec_bytes + b" ambiguous"
+            or header.endswith(b" missing")
+        ):
+            continue
+        parts = header.decode("utf-8", errors="replace").split()
+        if len(parts) != 3:
+            break
+        _, obj_type, size_str = parts
+        try:
+            size = int(size_str)
+        except ValueError:
+            break
+        if pos + size > total_len:
+            break
+        raw = stdout[pos : pos + size]
+        pos += size
+        if pos < total_len and stdout[pos : pos + 1] == b"\n":
+            pos += 1
+        if obj_type == "blob":
+            blobs[key] = raw
+
+    return blobs
 
 
 def parse_baseline_json(raw: bytes, source_label: str) -> BaselineManifest:
@@ -379,7 +485,7 @@ def run_staged(
 ) -> tuple[int, list[str], list[str]]:
     errors: list[str] = []
     stale: list[str] = []
-    files = list_staged_files(repo_root)
+    files = list_staged_files(repo_root, normalize=normalize_rel_path)
     for rel_path in files:
         errors.extend(check_path(rel_path))
     for rel_path in files:
@@ -393,6 +499,86 @@ def run_staged(
         errors.extend(file_errors)
         stale.extend(file_stale)
     return len(files), errors, stale
+
+
+def collect_deleted_paths(
+    repo_root: Path,
+    rev_ranges: list[str],
+) -> list[str] | None:
+    if not rev_ranges:
+        return None
+    deleted: list[str] = []
+    seen: set[str] = set()
+    for rev_range in rev_ranges:
+        proc = git_run(
+            ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", rev_range, "--"],
+            cwd=repo_root,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        raw = proc.stdout.decode("utf-8", errors="surrogateescape")
+        for entry in raw.split("\x00"):
+            if not entry:
+                continue
+            rel_path = normalize_rel_path(entry)
+            if rel_path not in seen:
+                seen.add(rel_path)
+                deleted.append(rel_path)
+    return deleted
+
+
+def run_rev_ranges(
+    repo_root: Path,
+    rev_ranges: list[str],
+    baseline: BaselineManifest,
+) -> tuple[int, list[str], list[str]] | None:
+    targets = collect_diff_targets(repo_root, rev_ranges)
+    if targets is None:
+        return None
+    deleted_paths = collect_deleted_paths(repo_root, rev_ranges)
+    if deleted_paths is None:
+        return None
+
+    errors: list[str] = []
+    stale: list[str] = []
+    checked_paths: set[str] = set()
+    for _, rel_path in targets:
+        if rel_path in checked_paths:
+            continue
+        checked_paths.add(rel_path)
+        errors.extend(check_path(rel_path))
+
+    blob_targets = [
+        (tip_sha, rel_path)
+        for tip_sha, rel_path in targets
+        if rel_path not in SELF_PATHS
+    ]
+    blobs = read_commit_blobs_batch(repo_root, blob_targets)
+    for key in blob_targets:
+        raw = blobs.get(key)
+        if raw is None:
+            continue
+        _, rel_path = key
+        scan = scan_content(rel_path, raw)
+        file_errors, file_stale = evaluate_file_scan(rel_path, scan, baseline)
+        errors.extend(file_errors)
+        stale.extend(file_stale)
+
+    for rel_path in sorted(deleted_paths):
+        count = baseline.files.get(rel_path)
+        if count is not None:
+            stale.append(
+                f"{rel_path}: baseline allows {count}, but file is no longer tracked"
+            )
+        exemption = baseline.brand_exemptions.get(rel_path)
+        if exemption is not None:
+            stale.append(
+                f"{rel_path}: brand exemption allows {exemption.count}, "
+                "but file is no longer tracked"
+            )
+
+    return len(targets), errors, stale
 
 
 def run_tracked(
@@ -504,6 +690,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Inspect staged index paths and staged blob contents (preserves GIT_INDEX_FILE).",
     )
     parser.add_argument(
+        "--rev-range",
+        action="append",
+        default=[],
+        metavar="RANGE",
+        help=(
+            "Git revision range to scan (may be specified multiple times). "
+            "Scans added, copied, modified, or renamed files from each range tip "
+            "(falls back to full tracked scan if any range fails to resolve or "
+            "--strict-baseline is passed)."
+        ),
+    )
+    parser.add_argument(
         "--update-baseline",
         action="store_true",
         help=(
@@ -525,6 +723,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.staged and args.update_baseline:
         parser.error("--staged cannot be combined with --update-baseline")
+    if args.staged and args.rev_range:
+        parser.error("--staged cannot be combined with --rev-range")
+    if args.rev_range and args.update_baseline:
+        parser.error("--rev-range cannot be combined with --update-baseline")
     if args.strict_baseline and args.update_baseline:
         parser.error("--strict-baseline cannot be combined with --update-baseline")
     return args
@@ -568,6 +770,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.staged:
         checked_count, errors, stale = run_staged(repo_root, baseline)
         scope_label = "staged"
+    elif args.rev_range and not args.strict_baseline:
+        rev_result = run_rev_ranges(repo_root, args.rev_range, baseline)
+        if rev_result is not None:
+            checked_count, errors, stale = rev_result
+            scope_label = "changed"
+        else:
+            checked_count, errors, stale = run_tracked(repo_root, baseline)
+            scope_label = "tracked"
     else:
         checked_count, errors, stale = run_tracked(repo_root, baseline)
         scope_label = "tracked"
@@ -583,8 +793,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if stale:
-        stream = sys.stderr if args.strict_baseline else sys.stdout
-        prefix = "ERROR" if args.strict_baseline else "NOTICE"
+        strict_stale = args.strict_baseline or bool(args.rev_range)
+        stream = sys.stderr if strict_stale else sys.stdout
+        prefix = "ERROR" if strict_stale else "NOTICE"
         for note in stale[:MAX_REPORTED_STALE]:
             print(f"{prefix}: stale baseline entry: {note}", file=stream)
         if len(stale) > MAX_REPORTED_STALE:
@@ -596,7 +807,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{prefix}: run `python3 scripts/naming-guard.py --update-baseline` to ratchet the baseline down.",
             file=stream,
         )
-        if args.strict_baseline:
+        if strict_stale:
             return 1
 
     print(f"Naming guard passed ({checked_count} {scope_label} files checked).")

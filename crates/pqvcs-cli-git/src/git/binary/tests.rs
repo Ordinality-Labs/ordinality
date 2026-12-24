@@ -417,4 +417,26 @@ fn run_interactive_scrubs_env_applies_hooks_override_and_respects_tty() {
         pipe_out.contains("GIT_TERMINAL_PROMPT=0\n"),
         "expected GIT_TERMINAL_PROMPT=0 when stdin is not a TTY:\n{pipe_out}"
     );
+
+    let capture_hooks = dir.path().join("capture-hooks.txt");
+    env.set("ORD_TEST_CAPTURE", &capture_hooks);
+    git.run_interactive_with_hooks_and_tty(&[OsStr::new("push")], false)
+        .unwrap();
+    let hooks_out = fs::read_to_string(&capture_hooks).unwrap();
+    assert!(
+        !hooks_out.contains(HOOKS_OVERRIDE),
+        "expected HOOKS_OVERRIDE omitted when allow_hooks=true:\n{hooks_out}"
+    );
+    assert!(
+        hooks_out.contains("ORD_AGENT_KEY=<unset>\n"),
+        "expected ORD_AGENT_KEY still scrubbed:\n{hooks_out}"
+    );
+    assert!(
+        hooks_out.contains("GIT_DIR=<unset>\n"),
+        "expected GIT_DIR still scrubbed:\n{hooks_out}"
+    );
+    assert!(
+        hooks_out.contains("GIT_TERMINAL_PROMPT=0\n"),
+        "expected GIT_TERMINAL_PROMPT=0 when stdin is not a TTY:\n{hooks_out}"
+    );
 }

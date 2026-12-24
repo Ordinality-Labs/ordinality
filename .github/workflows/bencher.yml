@@ -11,11 +11,13 @@ on:
       - 'rust-toolchain.toml'
       - '.cargo/**'
       - 'actions/setup-rust-toolchain/**'
+      - 'actions/cargo-registry-cache/**'
       - 'scripts/prune-target-cache.py'
+      - 'scripts/prune_target_cache_units.py'
       - '.github/workflows/bencher.yml'
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'crates/pqvcs-bench/**'
       - 'crates/pqvcs-kernel/**'
@@ -24,7 +26,9 @@ on:
       - 'rust-toolchain.toml'
       - '.cargo/**'
       - 'actions/setup-rust-toolchain/**'
+      - 'actions/cargo-registry-cache/**'
       - 'scripts/prune-target-cache.py'
+      - 'scripts/prune_target_cache_units.py'
       - '.github/workflows/bencher.yml'
   schedule:
     - cron: '23 7 * * 1'
@@ -34,13 +38,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: bencher-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: bencher-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'run-bench')) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   bench:
     name: Benchmark smoke & Bencher
-    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'run-bench'))
+    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && ((github.event.action == 'labeled' && github.event.label.name == 'run-bench') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'run-bench'))))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -50,29 +54,34 @@ jobs:
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: ./actions/cargo-registry-cache
       - name: Restore target cache
         id: target_cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', '.cargo/**', 'crates/pqvcs-bench/**', 'crates/pqvcs-kernel/**') }}
+          key: rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', '.cargo/**', 'crates/pqvcs-bench/**', 'crates/pqvcs-kernel/**') }}
           restore-keys: |
-            rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-
+            rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Run pqvcs-bench smoke suite
         run: |
-          cargo run --release --locked -p pqvcs-bench -- \
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo build --release --locked -p pqvcs-bench --bin pqvcs-bench --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
+          else
+            cargo build --release --locked -p pqvcs-bench --bin pqvcs-bench
+          fi
+          ./target/release/pqvcs-bench \
             --writers 1,16 \
             --sizes 1024,65536 \
             --actions-per-config 200 \
@@ -100,10 +109,10 @@ jobs:
           PY
       - name: Prune stale target artifacts
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl"
       - name: Save target cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}

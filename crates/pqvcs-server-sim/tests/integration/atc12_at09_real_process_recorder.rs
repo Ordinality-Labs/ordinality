@@ -343,7 +343,7 @@ fn at09_enumerated_crashes_reopen_only_valid_prefix_histories_and_can_continue()
         populate(&mut recorder, fs);
     };
     let runs = seed
-        .enumerate_crashes(operation)
+        .enumerate_distinct_crashes(operation)
         .expect("enumerate recorder crashes");
     assert!(runs.len() > 1);
 
@@ -410,7 +410,7 @@ fn at09_enumerated_crash_during_seal_never_produces_conflicting_witness() {
             .expect("seal in seed operation");
     };
     let runs = seed
-        .enumerate_crashes(operation)
+        .enumerate_distinct_crashes(operation)
         .expect("enumerate seal crashes");
     let mut saw_missing = false;
     let mut saw_open = false;

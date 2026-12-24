@@ -12,6 +12,12 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
+
+from harness_helpers import write_executable  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "prune-gha-target-caches.py"
 _PRUNE_GHA_MODULE = None
@@ -28,19 +34,6 @@ def _load_prune_gha_module():
     spec.loader.exec_module(module)
     _PRUNE_GHA_MODULE = module
     return module
-
-
-def write_executable(path: Path, content: str) -> None:
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
-    path.chmod(0o755)
-    if os.name == "nt" and content.startswith("#!") and path.suffix == "":
-        sh_exe = shutil.which("sh")
-        if sh_exe:
-            cmd_path = path.with_suffix(".cmd")
-            with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as handle:
-                # MSYS sh crashes (0xC0000005) expanding glob-like args such as ".a[]"; disable globbing.
-                handle.write(f'@echo off\nset MSYS=noglob\n"{sh_exe}" "%~dp0{path.name}" %*\n')
 
 
 class PruneGhaTargetCachesTest(unittest.TestCase):
@@ -164,6 +157,8 @@ if [ "$is_delete" = "1" ]; then
 fi
 cat "{caches_file.as_posix()}"
 """,
+            win_cmd_shim=True,
+            msys_noglob=True,
         )
         env = os.environ.copy()
         env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
@@ -277,22 +272,8 @@ cat "{caches_file.as_posix()}"
 
     def test_dry_run_makes_no_delete_calls_and_404_is_tolerated(self) -> None:
         caches = [
-            {
-                "id": 10,
-                "ref": "refs/heads/main",
-                "key": "rust-target-static-Linux-X64-tc1-lock1-2026-12-17",
-                "created_at": "2026-12-17T01:00:00Z",
-                "last_accessed_at": "2026-12-17T01:00:00Z",
-                "size_in_bytes": 50_000_000,
-            },
-            {
-                "id": 11,
-                "ref": "refs/heads/main",
-                "key": "rust-target-static-Linux-X64-tc1-lock1-2026-12-18",
-                "created_at": "2026-12-18T01:00:00Z",
-                "last_accessed_at": "2026-12-18T01:00:00Z",
-                "size_in_bytes": 50_000_000,
-            },
+            self._cache_entry(10, "refs/heads/main", "rust-target-static-Linux-X64-tc1-lock1-2026-12-17", "2026-12-17T01:00:00Z", "2026-12-17T01:00:00Z", 50_000_000),
+            self._cache_entry(11, "refs/heads/main", "rust-target-static-Linux-X64-tc1-lock1-2026-12-18", "2026-12-18T01:00:00Z", "2026-12-18T01:00:00Z", 50_000_000),
         ]
 
         env, deleted_log = self.make_gh_stub(caches, not_found_ids={10})
@@ -310,46 +291,11 @@ cat "{caches_file.as_posix()}"
 
     def test_keep_two_retains_two_newest_content_hashed_entries_per_lane(self) -> None:
         caches = [
-            {
-                "id": 501,
-                "ref": "refs/heads/main",
-                "key": "rust-target-build-Linux-X64-tc1-lock1-srchash1",
-                "created_at": "2026-12-18T01:00:00Z",
-                "last_accessed_at": "2026-12-18T01:00:00Z",
-                "size_in_bytes": 140_000_000,
-            },
-            {
-                "id": 502,
-                "ref": "refs/heads/main",
-                "key": "rust-target-build-Linux-X64-tc1-lock1-srchash2",
-                "created_at": "2026-12-18T02:00:00Z",
-                "last_accessed_at": "2026-12-18T02:00:00Z",
-                "size_in_bytes": 140_000_000,
-            },
-            {
-                "id": 503,
-                "ref": "refs/heads/main",
-                "key": "rust-target-build-Linux-X64-tc1-lock1-srchash3",
-                "created_at": "2026-12-18T03:00:00Z",
-                "last_accessed_at": "2026-12-18T03:00:00Z",
-                "size_in_bytes": 140_000_000,
-            },
-            {
-                "id": 601,
-                "ref": "refs/heads/main",
-                "key": "rust-target-NoDefaultTests-Windows-X64-tc1-lock1-srchash1",
-                "created_at": "2026-12-18T01:00:00Z",
-                "last_accessed_at": "2026-12-18T01:00:00Z",
-                "size_in_bytes": 120_000_000,
-            },
-            {
-                "id": 602,
-                "ref": "refs/heads/main",
-                "key": "rust-target-NoDefaultTests-Windows-X64-tc1-lock1-srchash2",
-                "created_at": "2026-12-18T02:00:00Z",
-                "last_accessed_at": "2026-12-18T02:00:00Z",
-                "size_in_bytes": 120_000_000,
-            },
+            self._cache_entry(501, "refs/heads/main", "rust-target-build-Linux-X64-tc1-lock1-srchash1", "2026-12-18T01:00:00Z", "2026-12-18T01:00:00Z", 140_000_000),
+            self._cache_entry(502, "refs/heads/main", "rust-target-build-Linux-X64-tc1-lock1-srchash2", "2026-12-18T02:00:00Z", "2026-12-18T02:00:00Z", 140_000_000),
+            self._cache_entry(503, "refs/heads/main", "rust-target-build-Linux-X64-tc1-lock1-srchash3", "2026-12-18T03:00:00Z", "2026-12-18T03:00:00Z", 140_000_000),
+            self._cache_entry(601, "refs/heads/main", "rust-target-NoDefaultTests-Windows-X64-tc1-lock1-srchash1", "2026-12-18T01:00:00Z", "2026-12-18T01:00:00Z", 120_000_000),
+            self._cache_entry(602, "refs/heads/main", "rust-target-NoDefaultTests-Windows-X64-tc1-lock1-srchash2", "2026-12-18T02:00:00Z", "2026-12-18T02:00:00Z", 120_000_000),
         ]
 
         env, deleted_log = self.make_gh_stub(caches)
@@ -916,6 +862,120 @@ cat "{caches_file.as_posix()}"
         err_proc = self.run_script(env_err, "--max-workers", "4", "--now", "2026-12-21T00:00:00Z")
         self.assertEqual(err_proc.returncode, 1, err_proc.stdout + err_proc.stderr)
         self.assertIn("failed to delete cache 6003", err_proc.stderr)
+
+    def _cache_entry(self, cid: int, ref: str, key: str, created: str, accessed: str, size: int) -> dict[str, object]:
+        return {"id": cid, "ref": ref, "key": key, "created_at": created, "last_accessed_at": accessed, "size_in_bytes": size}
+
+    def test_daily_bucket_keys_group_by_lane_and_keep_newest_day(self) -> None:
+        tc, lock, p1, p2, mf, src = ("a" * 64, "b" * 64, "c" * 64, "d" * 64, "e" * 64, "f" * 64)
+        caches = [
+            # Linux build: legacy source-hashed entry + two daily-bucket entries -> keep newest day (7003)
+            self._cache_entry(7001, "refs/heads/main", f"rust-target-build-Linux-X64-{tc}-{lock}-{p1}-{src}", "2026-12-21T12:00:00Z", "2026-12-21T12:00:00Z", 310_000_000),
+            self._cache_entry(7002, "refs/heads/main", f"rust-target-build-Linux-X64-{tc}-{lock}-{p2}-{mf}-2026-12-22", "2026-12-22T01:00:00Z", "2026-12-22T23:00:00Z", 310_000_000),
+            self._cache_entry(7003, "refs/heads/main", f"rust-target-build-Linux-X64-{tc}-{lock}-{p2}-{mf}-2026-12-23", "2026-12-23T00:15:00Z", "2026-12-23T00:15:00Z", 310_000_000),
+            # Windows NoDefaultTests: two daily-bucket entries -> keep newest day (7102)
+            self._cache_entry(7101, "refs/heads/main", f"rust-target-NoDefaultTests-Windows-X64-{tc}-{lock}-{p2}-{mf}-2026-12-22", "2026-12-22T02:00:00Z", "2026-12-22T18:00:00Z", 200_000_000),
+            self._cache_entry(7102, "refs/heads/main", f"rust-target-NoDefaultTests-Windows-X64-{tc}-{lock}-{p2}-{mf}-2026-12-23", "2026-12-23T00:20:00Z", "2026-12-23T00:20:00Z", 200_000_000),
+        ]
+        env, deleted_log = self.make_gh_stub(caches)
+        proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", "2026-12-23T12:00:00Z")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(set(deleted_ids), {"7001", "7002", "7101"})
+
+    def test_classify_and_prune_action_build_caches(self) -> None:
+        mod = _load_prune_gha_module()
+        for key, expected_group in (
+            ("ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "ord-verify-proof-build-Linux-X64"),
+            ("ord-verify-proof-build-macOS-ARM64-tc1-lock1-src1", "ord-verify-proof-build-macOS-ARM64"),
+            ("pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "pqvcs-sign-build-Linux-X64"),
+            ("pqvcs-build-firewall-Linux-X64-hash1", "pqvcs-build-firewall-Linux-X64"),
+        ):
+            self.assertEqual(mod.classify_cache_key(key), ("action-build", expected_group))
+        for unmanaged in (
+            "ord-verify-proof-build-Linux-X64", "pqvcs-sign-build-Linux-X64", "pqvcs-build-firewall-Linux-X64",
+            "ord-verify-proof-toolchain-Linux-X64-tc1", "rust-toolchain-Linux-X64-1.100.1", "mold-Linux-X64-3.0.0",
+            "cargo-deny-Linux-X64-0.22.3", "gitleaks-cache-Linux-X64-8.24.3", "cargo-nextest-Linux-X64-0.9.152",
+        ):
+            self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
+        self.assertIn("action-build", mod.FAMILY_ORDER)
+        self.assertNotIn("ord-verify-proof-toolchain", mod.FAMILY_ORDER)
+
+        caches = [
+            # Three ord-verify-proof-build-Linux-X64-* on main -> keep newest (7003), delete 7001 and 7002
+            self._cache_entry(7001, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "2026-12-19T01:00:00Z", "2026-12-19T01:00:00Z", 69_000_000),
+            self._cache_entry(7002, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src2", "2026-12-20T01:00:00Z", "2026-12-20T01:00:00Z", 69_000_000),
+            self._cache_entry(7003, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src3", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 69_000_000),
+            # Two pqvcs-sign-build-Linux-X64-* on main -> keep newest (7012), delete 7011
+            self._cache_entry(7011, "refs/heads/main", "pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "2026-12-19T01:00:00Z", "2026-12-19T01:00:00Z", 45_000_000),
+            self._cache_entry(7012, "refs/heads/main", "pqvcs-sign-build-Linux-X64-tc1-lock1-src2", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 45_000_000),
+            # Two pqvcs-build-firewall-Linux-X64-* on main -> keep newest (7022), delete 7021
+            self._cache_entry(7021, "refs/heads/main", "pqvcs-build-firewall-Linux-X64-hash1", "2026-12-19T01:00:00Z", "2026-12-19T01:00:00Z", 20_000_000),
+            self._cache_entry(7022, "refs/heads/main", "pqvcs-build-firewall-Linux-X64-hash2", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 20_000_000),
+            # Single stale pqvcs-sign-build-macOS-ARM64-* (> 5d inactive) -> expired by --main-max-age-days
+            self._cache_entry(7031, "refs/heads/main", "pqvcs-sign-build-macOS-ARM64-tc1-lock1-src1", "2026-12-14T01:00:00Z", "2026-12-14T01:00:00Z", 40_000_000),
+            # Pinned ord-verify-proof-toolchain-* and rust-toolchain-* on main -> NEVER deleted (even if old)
+            self._cache_entry(7101, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc1", "2026-11-20T01:00:00Z", "2026-11-20T01:00:00Z", 209_000_000),
+            self._cache_entry(7102, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc2", "2026-12-14T01:00:00Z", "2026-12-14T01:00:00Z", 209_000_000),
+            self._cache_entry(7301, "refs/heads/main", "rust-toolchain-Linux-X64-1.100.1", "2026-11-20T00:00:00Z", "2026-11-20T00:00:00Z", 209_000_000),
+            # Closed PR verify-proof build cache -> deleted as stale-pr
+            self._cache_entry(7201, "refs/pull/555/merge", "ord-verify-proof-build-Linux-X64-tc1-lock1-prsrc", "2026-12-21T00:00:00Z", "2026-12-21T00:00:00Z", 69_000_000),
+        ]
+
+        env, deleted_log = self.make_gh_stub(caches, pr_states={555: "closed"})
+        now_iso = "2026-12-21T12:00:00Z"
+
+        dry = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--dry-run", "--now", now_iso)
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertIn("family=action-build: keeping 3 (", dry.stdout)
+        self.assertIn("pruning 5 (", dry.stdout)
+        self.assertIn("family=stale-pr:", dry.stdout)
+        self.assertIn("stale main cache in pqvcs-sign-build-macOS-ARM64", dry.stdout)
+        for expected_id in (7001, 7002, 7011, 7021, 7031, 7201):
+            self.assertIn(f"[dry-run] would delete id={expected_id}", dry.stdout)
+        for kept_id in (7003, 7012, 7022, 7101, 7102, 7301):
+            self.assertNotIn(f"id={kept_id}", dry.stdout)
+        self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "")
+
+        live = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", now_iso)
+        self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
+        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(set(deleted_ids), {"7001", "7002", "7011", "7021", "7031", "7201"})
+
+    def test_classify_and_prune_cargo_deny_advisory_db_caches(self) -> None:
+        mod = _load_prune_gha_module()
+        for key, expected_group in (
+            ("cargo-deny-advisory-db-Linux-X64-2026-12-22", "cargo-deny-advisory-db-Linux-X64"),
+            ("cargo-deny-advisory-db-Windows-X64-2026-12-23", "cargo-deny-advisory-db-Windows-X64"),
+        ):
+            self.assertEqual(mod.classify_cache_key(key), ("cargo-deny-advisory-db", expected_group))
+        for unmanaged in ("cargo-deny-advisory-db-Linux-X64", "cargo-deny-Linux-X64-0.22.3", "cargo-deny-Windows-X64-0.22.3"):
+            self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
+        self.assertIn("cargo-deny-advisory-db", mod.FAMILY_ORDER)
+
+        caches = [
+            # Linux daily advisory-db caches -> keep newest (8003), delete 8001 and 8002
+            self._cache_entry(8001, "refs/heads/main", "cargo-deny-advisory-db-Linux-X64-2026-12-21", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 22_000_000),
+            self._cache_entry(8002, "refs/heads/main", "cargo-deny-advisory-db-Linux-X64-2026-12-22", "2026-12-22T01:00:00Z", "2026-12-22T01:00:00Z", 22_000_000),
+            self._cache_entry(8003, "refs/heads/main", "cargo-deny-advisory-db-Linux-X64-2026-12-23", "2026-12-23T01:00:00Z", "2026-12-23T01:00:00Z", 22_000_000),
+            # Windows daily advisory-db caches -> keep newest (8012), delete 8011
+            self._cache_entry(8011, "refs/heads/main", "cargo-deny-advisory-db-Windows-X64-2026-12-22", "2026-12-22T01:00:00Z", "2026-12-22T01:00:00Z", 22_000_000),
+            self._cache_entry(8012, "refs/heads/main", "cargo-deny-advisory-db-Windows-X64-2026-12-23", "2026-12-23T01:00:00Z", "2026-12-23T01:00:00Z", 22_000_000),
+            # Pinned cargo-deny binary caches on main -> NEVER deleted (even if old)
+            self._cache_entry(8101, "refs/heads/main", "cargo-deny-Linux-X64-0.22.3", "2026-11-20T01:00:00Z", "2026-11-20T01:00:00Z", 15_000_000),
+            self._cache_entry(8102, "refs/heads/main", "cargo-deny-Windows-X64-0.22.3", "2026-11-20T01:00:00Z", "2026-11-20T01:00:00Z", 15_000_000),
+        ]
+        plan = mod.plan_cache_pruning(caches, target_ref="refs/heads/main", keep=1, now=mod.parse_iso_timestamp("2026-12-23T12:00:00Z"))
+        self.assertEqual([entry["id"] for entry in plan.kept], [8003, 8012])
+        self.assertEqual({action.entry["id"] for action in plan.to_delete}, {8001, 8002, 8011})
+        self.assertTrue(all(action.family == "cargo-deny-advisory-db" for action in plan.to_delete))
+
+        env, deleted_log = self.make_gh_stub(caches)
+        live = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", "2026-12-23T12:00:00Z")
+        self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
+        self.assertIn("family=cargo-deny-advisory-db: keeping 2 (", live.stdout)
+        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(set(deleted_ids), {"8001", "8002", "8011"})
 
 
 if __name__ == "__main__":
