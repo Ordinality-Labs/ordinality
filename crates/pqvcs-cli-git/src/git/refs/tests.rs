@@ -1664,6 +1664,7 @@ fn oversized_packed_refs_falls_back_cleanly() {
         false,
         packed_len - 1,
         None,
+        None,
         &mut budget,
     )
     .unwrap();
@@ -1709,6 +1710,7 @@ fn loose_ref_entry_budget_exhaustion_falls_back() {
         ObjectFormat::Sha1,
         false,
         MAX_PACKED_REFS_BYTES,
+        None,
         None,
         &mut tight_budget,
     )
@@ -1802,7 +1804,8 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
 
     // Without Mapping, an unmapped packed commit falls back cleanly.
     let without_mapping =
-        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None).unwrap();
+        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None, None)
+            .unwrap();
     assert!(
         matches!(without_mapping, FastRead::Fallback),
         "unmapped packed commit must fall back, got {without_mapping:?}"
@@ -1829,6 +1832,7 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
         ObjectFormat::Sha1,
         false,
         Some(&mapping),
+        None,
     )
     .unwrap();
     let FastRead::State(state) = with_mapping else {
@@ -2091,7 +2095,8 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
     // Repack all objects so `first` is no longer loose and not referenced by any branch.
     git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
     let without_mapping =
-        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None).unwrap();
+        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None, None)
+            .unwrap();
     assert!(
         matches!(without_mapping, FastRead::Fallback),
         "packed tag to unmapped packed commit must fall back, got {without_mapping:?}"
@@ -2118,6 +2123,7 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
         ObjectFormat::Sha1,
         false,
         Some(&mapping),
+        None,
     )
     .unwrap();
     let FastRead::State(state) = with_mapping else {
@@ -2201,6 +2207,7 @@ fn loose_tag_depth_and_budget_exhaustion_fall_back() {
             ObjectFormat::Sha1,
             false,
             MAX_PACKED_REFS_BYTES,
+            None,
             None,
             &mut tight_budget,
         )
@@ -2743,7 +2750,7 @@ fn flush_barriers_skips_unchanged_historical_reftable_files() {
     let reftable_dir = scratch.git_dir().join("reftable");
 
     // Record existing table files before the transaction.
-    let before_tables: BTreeSet<OsString> = fs::read_dir(&reftable_dir)
+    let before_tables: BTreeSet<std::ffi::OsString> = fs::read_dir(&reftable_dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name())
@@ -2768,7 +2775,7 @@ fn flush_barriers_skips_unchanged_historical_reftable_files() {
         synced.contains(&tables_list),
         "tables.list must be fsynced: {synced:?}"
     );
-    let after_tables: BTreeSet<OsString> = fs::read_dir(&reftable_dir)
+    let after_tables: BTreeSet<std::ffi::OsString> = fs::read_dir(&reftable_dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name())

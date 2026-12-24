@@ -17,27 +17,30 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{check_entry_name, Change, EntryKind, View};
-use pqvcs_kernel::regular_file::{
-    open_read_only, read_bounded, read_bounded_following_symlinks, BoundedFile,
-};
+use pqvcs_kernel::regular_file::open_read_only;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::wc::file_kind;
-use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
+use crate::wc::ignore::{ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
-use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState};
+use crate::wc::state::{
+    fingerprint_of_metadata, mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState,
+};
 use crate::wc::tree::{join, EmptyDirs, SnapshotTreeState, TreeCache};
 use pqvcs_cli_core::error::CliError;
 #[cfg(test)]
 use pqvcs_cli_core::ops::record;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
+use pqvcs_cli_core::wc::GitWcRules;
 #[cfg(test)]
 use pqvcs_kernel::record::op_type;
 
 mod helpers;
+mod verify;
+#[cfg(any(test, debug_assertions))]
+pub use helpers::{file_open_count, reset_file_open_count};
 use helpers::{has_nested_repository, list_dir, nested_repository};
 pub use helpers::{record_scan, record_scan_returning_state, scan_revision};
 pub use helpers::{scan_revision_with_rules, scan_revision_with_store};
@@ -45,6 +48,7 @@ pub use helpers::{scan_revision_with_store_and_rules, scan_revision_with_store_a
 pub use helpers::{snapshot, snapshot_preserving_conflicts, snapshot_with};
 pub use helpers::{snapshot_with_rules, snapshot_with_rules_and_options};
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
+pub use verify::verify_wc_matches_state;
 
 #[allow(clippy::too_many_arguments)]
 fn scan_revision_with_store_and_rules_inner(
@@ -305,14 +309,18 @@ impl<'a> Scan<'a> {
                 if *old_rec == new_rec {
                     self.upserts.remove(path);
                     if !self.gains_freshness
-                        && !self
-                            .old_state
-                            .is_fresh(old_rec, old_rec.size, old_rec.mtime_ns)
+                        && !self.old_state.is_fresh(
+                            old_rec,
+                            old_rec.size,
+                            old_rec.mtime_ns,
+                            old_rec.fingerprint,
+                        )
                         && WcState::is_fresh_at(
                             self.started,
                             old_rec,
                             old_rec.size,
                             old_rec.mtime_ns,
+                            old_rec.fingerprint,
                         )
                     {
                         self.gains_freshness = true;
@@ -382,54 +390,17 @@ impl<'a> Scan<'a> {
         ord_dir: &Path,
         pre_resolved: Option<&[(ExcludeSource, PathBuf)]>,
     ) -> bool {
-        let fallback;
-        let files: &[(ExcludeSource, PathBuf)] = match pre_resolved {
-            Some(files) => files,
-            None => match git_excludes(root, ord_dir) {
-                Some(files) => {
-                    fallback = files;
-                    &fallback
-                }
-                None => return true,
-            },
-        };
-        for (source, path) in files {
-            let read = match source {
-                ExcludeSource::InfoExclude => read_bounded(path, MAX_EXCLUDE_FILE_BYTES),
-                ExcludeSource::ExcludesFile => {
-                    read_bounded_following_symlinks(path, MAX_EXCLUDE_FILE_BYTES)
-                }
-            };
-            match read {
-                Ok(BoundedFile::Bytes(contents)) => self.rules.add_exclude_file(*source, &contents),
-                Ok(BoundedFile::NotFound) => {}
-                Ok(BoundedFile::NotRegular) => {
-                    self.kept.push(Vec::new());
-                    self.warn(Warning::Unreadable {
-                        path: shown_path(root, path, self.folding.case),
-                        error: "expected a regular file".to_string(),
-                    });
-                    return false;
-                }
-                Ok(BoundedFile::TooLarge) => {
-                    self.kept.push(Vec::new());
-                    self.warn(Warning::Unreadable {
-                        path: shown_path(root, path, self.folding.case),
-                        error: format!("exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"),
-                    });
-                    return false;
-                }
-                Err(e) => {
-                    self.kept.push(Vec::new());
-                    self.warn(Warning::Unreadable {
-                        path: shown_path(root, path, self.folding.case),
-                        error: e.to_string(),
-                    });
-                    return false;
-                }
+        match helpers::load_git_excludes(root, ord_dir, pre_resolved, &mut self.rules) {
+            Ok(()) => true,
+            Err((path, error)) => {
+                self.kept.push(Vec::new());
+                self.warn(Warning::Unreadable {
+                    path: shown_path(root, &path, self.folding.case),
+                    error,
+                });
+                false
             }
         }
-        true
     }
 
     /// Steps 1 to 3 for the directory `abs`, at `rel` (`b""` for the root).
@@ -664,10 +635,11 @@ impl<'a> Scan<'a> {
         old_rec: Option<&WcRecord>,
     ) -> Result<(), CliError> {
         let mtime = mtime_ns(meta);
+        let fp = fingerprint_of_metadata(meta);
         if let Some(rec) = old_rec {
             if let PathState::Normal(entry) = &rec.state {
                 if entry.kind == EntryKind::Symlink
-                    && self.old_state.is_fresh(rec, meta.len(), mtime)
+                    && self.old_state.is_fresh(rec, meta.len(), mtime, fp)
                 {
                     let entry = entry.clone();
                     self.record(
@@ -776,7 +748,8 @@ impl<'a> Scan<'a> {
         }
         // Fast path: unchanged file matching its WC_State record (Requirement 8.7).
         if let Some((rec, id)) = known {
-            if self.old_state.is_fresh(rec, meta.len(), mtime) {
+            let current_fp = fingerprint_of_metadata(meta);
+            if self.old_state.is_fresh(rec, meta.len(), mtime, current_fp) {
                 let fp = file_fingerprint(abs, meta, meta.len(), mtime);
                 self.apply_file_outcome(
                     FileOutcome {
@@ -793,6 +766,8 @@ impl<'a> Scan<'a> {
                 return Ok(());
             }
         }
+        #[cfg(any(test, debug_assertions))]
+        helpers::note_file_open();
         let mut file = match open_read_only(abs) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {

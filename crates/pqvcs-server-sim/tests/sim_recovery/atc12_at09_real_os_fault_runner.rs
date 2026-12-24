@@ -59,13 +59,13 @@ impl Drop for TestDir {
 }
 
 fn helper_binary() -> PathBuf {
-    if let Some(path) = env::var_os("NEXTEST_BIN_EXE_real_os_fault_helper") {
+    if let Some(path) = env::var_os("NEXTEST_BIN_EXE_real_os_sim_helper") {
         return PathBuf::from(path);
     }
-    if let Some(path) = env::var_os("CARGO_BIN_EXE_real_os_fault_helper") {
+    if let Some(path) = env::var_os("CARGO_BIN_EXE_real_os_sim_helper") {
         return PathBuf::from(path);
     }
-    PathBuf::from(env!("CARGO_BIN_EXE_real_os_fault_helper"))
+    PathBuf::from(env!("CARGO_BIN_EXE_real_os_sim_helper"))
 }
 
 fn run_helper(
@@ -74,7 +74,7 @@ fn run_helper(
     resume_from_version: Option<u64>,
 ) -> Output {
     let mut command = Command::new(helper_binary());
-    command.arg("--root").arg(root);
+    command.arg("fault").arg("--root").arg(root);
     if let Some((version, stage)) = fault {
         command
             .arg("--target-version")
