@@ -30,6 +30,8 @@ mod cli_recovery_bugreport;
 mod cli_rehearse;
 mod cli_rehearse_pairs;
 mod cli_resolve;
+#[cfg(unix)]
+mod cli_resolve_symlink;
 mod cli_restore;
 mod cli_save;
 mod cli_show_range_diff;

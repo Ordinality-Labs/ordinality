@@ -56,3 +56,51 @@ pub fn sh_composite(fill: u8) -> Vec<u8> {
     out.extend(list(&[k(fill), k(fill.wrapping_add(1))]));
     out
 }
+
+/// An ordered list of named encoded wire fields for test record construction.
+#[derive(Debug, Clone)]
+pub struct Rec(pub Vec<(&'static str, Vec<u8>)>);
+
+impl Rec {
+    /// Concatenates all field encodings into a single wire byte vector.
+    pub fn bytes(&self) -> Vec<u8> {
+        self.0.iter().flat_map(|(_, v)| v.clone()).collect()
+    }
+
+    /// Returns the starting byte offset of the named field.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no field with `name` exists.
+    pub fn off(&self, name: &str) -> usize {
+        let mut at = 0;
+        for (n, v) in &self.0 {
+            if *n == name {
+                return at;
+            }
+            at += v.len();
+        }
+        panic!("no field {name}");
+    }
+
+    /// Returns a clone of this record with the named field replaced by `value`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no field with `name` exists.
+    pub fn with(&self, name: &str, value: Vec<u8>) -> Self {
+        let mut out = self.clone();
+        out.0.iter_mut().find(|(n, _)| *n == name).expect("field").1 = value;
+        out
+    }
+
+    /// Returns the byte offset of the last byte of a `U` (8-byte unsigned) field.
+    pub fn u_at(&self, name: &str) -> usize {
+        self.off(name) + 7
+    }
+
+    /// Returns the byte offset of the first content byte of a `B`/`D`/`K` field.
+    pub fn b_at(&self, name: &str) -> usize {
+        self.off(name) + 4
+    }
+}
