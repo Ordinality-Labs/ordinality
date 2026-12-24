@@ -1581,4 +1581,6 @@ mod export {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, b"keep.txt");
     }
+
+    mod case_fold_tests;
 }

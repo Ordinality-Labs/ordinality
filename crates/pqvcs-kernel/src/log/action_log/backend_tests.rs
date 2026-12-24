@@ -11,11 +11,11 @@ use crate::record::{
     IdentityRecord, Signable,
 };
 
-const P: Profile = Profile::Default;
-const ALG: HashAlgorithm = HashAlgorithm::Sha384;
+pub(super) const P: Profile = Profile::Default;
+pub(super) const ALG: HashAlgorithm = HashAlgorithm::Sha384;
 const T0: u64 = 1_000_000;
 
-fn config(kind: LogKind) -> LogConfig {
+pub(super) fn config(kind: LogKind) -> LogConfig {
     LogConfig {
         log_id: b"test-log".to_vec(),
         kind,
@@ -24,22 +24,22 @@ fn config(kind: LogKind) -> LogConfig {
     }
 }
 
-fn clock() -> (Arc<FixedClock>, Box<dyn Clock>) {
+pub(super) fn clock() -> (Arc<FixedClock>, Box<dyn Clock>) {
     let c = Arc::new(FixedClock::new(T0));
     (c.clone(), Box::new(c))
 }
 
-fn key() -> KeyPair {
+pub(super) fn key() -> KeyPair {
     KeyPair::generate(P).unwrap()
 }
 
 use crate::test_helpers::identity_rec;
 
-fn signed<T: Signable>(rec: &T, k: &KeyPair) -> SignedRecord<T> {
+pub(super) fn signed<T: Signable>(rec: &T, k: &KeyPair) -> SignedRecord<T> {
     SignedRecord::sign(rec, k, P).unwrap()
 }
 
-fn enrollment(k: &KeyPair) -> IdentityRecord {
+pub(super) fn enrollment(k: &KeyPair) -> IdentityRecord {
     identity_rec(
         b"alice",
         k,
@@ -49,14 +49,24 @@ fn enrollment(k: &KeyPair) -> IdentityRecord {
     )
 }
 
-/// An identity log with two admins (threshold 2) and alice enrolled at
-/// index 0 with `alice`.
-struct World {
-    identity: ActionLog<MemoryLogStorage>,
-    alice: KeyPair,
+pub(super) fn addition(account: &[u8], k: &KeyPair) -> IdentityRecord {
+    identity_rec(
+        account,
+        k,
+        IdentityChange::DeviceAddition {
+            public_key: k.public().clone(),
+        },
+    )
 }
 
-fn world() -> World {
+/// An identity log with two admins (threshold 2) and alice enrolled at
+/// index 0 with `alice`.
+pub(super) struct World {
+    pub(super) identity: ActionLog<MemoryLogStorage>,
+    pub(super) alice: KeyPair,
+}
+
+pub(super) fn world() -> World {
     let admins = [key(), key()];
     let policy = RecoveryPolicy::new(
         &[admins[0].public().clone(), admins[1].public().clone()],
@@ -79,22 +89,22 @@ fn world() -> World {
 }
 
 impl World {
-    fn keys(&self) -> &KeyStateModel {
+    pub(super) fn keys(&self) -> &KeyStateModel {
         self.identity.key_state_model().unwrap()
     }
 
-    fn position(&self) -> u64 {
+    pub(super) fn position(&self) -> u64 {
         self.identity.len()
     }
 }
 
-fn repo() -> (ActionLog<MemoryLogStorage>, Arc<FixedClock>) {
+pub(super) fn repo() -> (ActionLog<MemoryLogStorage>, Arc<FixedClock>) {
     let (c, boxed) = clock();
     let log = ActionLog::open(MemoryLogStorage::new(), config(LogKind::Repo), boxed).unwrap();
     (log, c)
 }
 
-fn action(actor: KeyId, delegation: Option<Vec<u8>>, paths: &[&[u8]]) -> ActionRecord {
+pub(super) fn action(actor: KeyId, delegation: Option<Vec<u8>>, paths: &[&[u8]]) -> ActionRecord {
     ActionRecord {
         action_type: ActionType::Land,
         actor,
@@ -118,7 +128,7 @@ fn action(actor: KeyId, delegation: Option<Vec<u8>>, paths: &[&[u8]]) -> ActionR
     }
 }
 
-fn delegation(delegator: &KeyPair, agent: &KeyPair, length: u64) -> DelegationRecord {
+pub(super) fn delegation(delegator: &KeyPair, agent: &KeyPair, length: u64) -> DelegationRecord {
     DelegationRecord {
         delegator: delegator.key_id(),
         agent_public_key: agent.public().clone(),
@@ -134,7 +144,7 @@ fn delegation(delegator: &KeyPair, agent: &KeyPair, length: u64) -> DelegationRe
     }
 }
 
-fn append<S: LogStorage, T>(
+pub(super) fn append<S: LogStorage, T>(
     log: &mut ActionLog<S>,
     s: &SignedRecord<T>,
     w: &World,
@@ -142,13 +152,13 @@ fn append<S: LogStorage, T>(
     log.append(&s.payload, &s.signature, w.keys(), w.position())
 }
 
-struct BatchBlock {
-    batch: usize,
-    started: mpsc::Sender<()>,
-    release: mpsc::Receiver<()>,
+pub(super) struct BatchBlock {
+    pub(super) batch: usize,
+    pub(super) started: mpsc::Sender<()>,
+    pub(super) release: mpsc::Receiver<()>,
 }
 
-struct ReleaseOnDrop(mpsc::Sender<()>);
+pub(super) struct ReleaseOnDrop(pub(super) mpsc::Sender<()>);
 
 impl Drop for ReleaseOnDrop {
     fn drop(&mut self) {
@@ -158,21 +168,21 @@ impl Drop for ReleaseOnDrop {
 
 /// A counting storage spy that slows `append_batch` briefly so concurrent
 /// writers coalesce into shared batches, and counts batch/single/get calls.
-struct CountingStorage {
-    inner: MemoryLogStorage,
-    append_calls: Arc<std::sync::atomic::AtomicUsize>,
-    batch_calls: Arc<std::sync::atomic::AtomicUsize>,
-    get_calls: Arc<std::sync::atomic::AtomicUsize>,
-    max_batch_seen: Arc<std::sync::atomic::AtomicUsize>,
+pub(super) struct CountingStorage {
+    pub(super) inner: MemoryLogStorage,
+    pub(super) append_calls: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) batch_calls: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) get_calls: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) max_batch_seen: Arc<std::sync::atomic::AtomicUsize>,
     delay: std::time::Duration,
     fail_on_append: Option<usize>,
-    fail_on_batch: Option<usize>,
+    pub(super) fail_on_batch: Option<usize>,
     panic_on_batch: Option<usize>,
-    block_batch: Option<BatchBlock>,
+    pub(super) block_batch: Option<BatchBlock>,
 }
 
 impl CountingStorage {
-    fn new(delay: std::time::Duration) -> Self {
+    pub(super) fn new(delay: std::time::Duration) -> Self {
         Self {
             inner: MemoryLogStorage::new(),
             append_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -423,14 +433,16 @@ fn concurrent_cache_miss_fallback_for_replayed_and_in_flight_delegation() {
     let concurrent = ConcurrentActionLog::new(inner);
     assert_eq!(concurrent.read_delegation_cache().unwrap().len(), 0);
 
-    // First delegated action misses cache, runs sequentially, and syncs mirror.
+    // First delegated action misses cache, loads and verifies via single-flight
+    // off-lock, syncs mirror, and commits via append_batch.
     let mut a1 = action(agent.key_id(), Some(d_env.entry_id.clone()), &[b"src/1"]);
     a1.client_time = 1;
     let s1 = signed(&a1, &agent);
     concurrent
         .append(&s1.payload, &s1.signature, w.keys(), w.position())
         .unwrap();
-    assert_eq!(append_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(append_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(batch_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(get_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(concurrent
         .read_delegation_cache()
@@ -444,8 +456,8 @@ fn concurrent_cache_miss_fallback_for_replayed_and_in_flight_delegation() {
     concurrent
         .append(&s2.payload, &s2.signature, w.keys(), w.position())
         .unwrap();
-    assert_eq!(append_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(batch_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(append_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(batch_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(get_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     // Missing delegation returns DelegationError::Missing.

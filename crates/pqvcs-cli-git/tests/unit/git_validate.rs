@@ -107,7 +107,7 @@ fn validates_boundary_parents_and_non_boundary_parent_order() {
         Some(Origin::Observed),
         &child_change,
         &mapping,
-        &claims,
+        Some(&claims),
         None,
     )
     .unwrap();
@@ -140,7 +140,7 @@ fn rejects_boundary_parent_absent_from_body() {
         Some(Origin::Observed),
         &change,
         &mapping,
-        &claims,
+        Some(&claims),
         None,
     )
     .unwrap_err();
@@ -172,7 +172,7 @@ fn enforces_change_header_on_new_exports_and_optional_on_reexports() {
         Some(Origin::Exported),
         &change,
         &mapping,
-        &claims,
+        Some(&claims),
         None,
     )
     .unwrap_err();
@@ -195,7 +195,7 @@ fn enforces_change_header_on_new_exports_and_optional_on_reexports() {
         Some(Origin::Exported),
         &change,
         &mapping,
-        &claims,
+        Some(&claims),
         None,
     )
     .unwrap();
@@ -218,7 +218,7 @@ fn enforces_change_header_on_new_exports_and_optional_on_reexports() {
         Some(Origin::Exported),
         &change,
         &mapping,
-        &claims,
+        Some(&claims),
         None,
     )
     .unwrap_err();
@@ -317,7 +317,7 @@ fn rejects_unmapped_non_boundary_parents_and_preserves_order_diagnostics() {
         Some(Origin::Observed),
         &root_change,
         &mapping,
-        &claims,
+        Some(&claims),
         None,
     )
     .unwrap_err();
@@ -332,7 +332,7 @@ fn rejects_unmapped_non_boundary_parents_and_preserves_order_diagnostics() {
         Some(Origin::Observed),
         &root_change,
         &mapping,
-        &claims,
+        Some(&claims),
         Some(&sync_git_ids),
     )
     .unwrap_err();
@@ -355,7 +355,7 @@ fn rejects_unmapped_non_boundary_parents_and_preserves_order_diagnostics() {
         Some(Origin::Observed),
         &root_change,
         &mapping,
-        &claims,
+        Some(&claims),
         Some(&sync_git_ids),
     )
     .unwrap();
@@ -373,7 +373,7 @@ fn rejects_unmapped_non_boundary_parents_and_preserves_order_diagnostics() {
         Some(Origin::Observed),
         &root_change,
         &mapping,
-        &claims,
+        Some(&claims),
         Some(&sync_git_ids),
     )
     .unwrap_err();
@@ -388,7 +388,7 @@ fn rejects_unmapped_non_boundary_parents_and_preserves_order_diagnostics() {
         Some(Origin::Observed),
         &child_with_parent,
         &mapping,
-        &claims,
+        Some(&claims),
         Some(&sync_git_ids),
     )
     .unwrap_err();
@@ -412,7 +412,7 @@ fn rejects_unmapped_non_boundary_parents_and_preserves_order_diagnostics() {
         Some(Origin::Observed),
         &mixed_change,
         &mapping,
-        &claims,
+        Some(&claims),
         Some(&sync_git_ids),
     )
     .unwrap_err();
@@ -436,7 +436,7 @@ fn rejects_unmapped_non_boundary_parents_and_preserves_order_diagnostics() {
         Some(Origin::Observed),
         &mixed_change,
         &mapping,
-        &claims,
+        Some(&claims),
         Some(&sync_git_ids),
     )
     .unwrap_err();

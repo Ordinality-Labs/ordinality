@@ -1483,3 +1483,5 @@ fn reset_reports_changed_without_overwriting_newly_staged_content() {
         "newly staged content must remain untouched"
     );
 }
+
+mod skip_worktree_prune;
