@@ -1093,6 +1093,10 @@ fn update_refs(
                         tags.remove(&tag);
                     }
                 }
+                continue;
+            }
+            if let Some(git) = g {
+                drift.push((name, tag, git.clone(), c));
             }
             continue;
         }
