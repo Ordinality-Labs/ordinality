@@ -43,6 +43,30 @@ fn record_sync(f: &mut Fixture, kind: u64, view: &View, sync: &GitSyncRecord) ->
     record(&f.repo, &mut f.idx, &f.device, kind, view, &[sync], None).unwrap()
 }
 
+fn base_query<'a>(limit: usize) -> RevisionQuery<'a> {
+    RevisionQuery {
+        limit,
+        revision: None,
+        revset_aliases: None,
+        all: false,
+        no_graph: true,
+        format: LogFormat::Text,
+        render_options: RenderOptions::ascii_plain(),
+        grep: None,
+        diff_filter: None,
+        author: None,
+        template: None,
+        since_ms: None,
+        until_ms: None,
+        stat: false,
+        name_status: false,
+        patch: false,
+        reverse: false,
+        json: false,
+        paths: &[],
+    }
+}
+
 #[test]
 fn git_revision_rows_show_prefix_and_unverified_claims() {
     let mut f = fixture();
@@ -158,24 +182,8 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
     // Matches unverified Git author email via both revset `author(...)` and `--author`.
     let by_revset = listing
         .revisions(&RevisionQuery {
-            limit: 10,
             revision: Some("author(\"bad@example.invalid\")"),
-            all: false,
-            no_graph: true,
-            format: LogFormat::Text,
-            render_options: RenderOptions::ascii_plain(),
-            grep: None,
-            diff_filter: None,
-            author: None,
-            template: None,
-            since_ms: None,
-            until_ms: None,
-            stat: false,
-            name_status: false,
-            patch: false,
-            reverse: false,
-            json: false,
-            paths: &[],
+            ..base_query(10)
         })
         .unwrap();
     assert!(by_revset.contains("imported revision"), "{by_revset}");
@@ -183,24 +191,9 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
 
     let by_flag = listing
         .revisions(&RevisionQuery {
-            limit: 10,
-            revision: None,
             all: true,
-            no_graph: true,
-            format: LogFormat::Text,
-            render_options: RenderOptions::ascii_plain(),
-            grep: None,
-            diff_filter: None,
             author: Some("bad@example.invalid"),
-            template: None,
-            since_ms: None,
-            until_ms: None,
-            stat: false,
-            name_status: false,
-            patch: false,
-            reverse: false,
-            json: false,
-            paths: &[],
+            ..base_query(10)
         })
         .unwrap();
     assert_eq!(by_flag, by_revset);
@@ -208,24 +201,8 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
     // Matches verified signer label ("other device").
     let by_signer = listing
         .revisions(&RevisionQuery {
-            limit: 10,
             revision: Some("author(\"other device\")"),
-            all: false,
-            no_graph: true,
-            format: LogFormat::Text,
-            render_options: RenderOptions::ascii_plain(),
-            grep: None,
-            diff_filter: None,
-            author: None,
-            template: None,
-            since_ms: None,
-            until_ms: None,
-            stat: false,
-            name_status: false,
-            patch: false,
-            reverse: false,
-            json: false,
-            paths: &[],
+            ..base_query(10)
         })
         .unwrap();
     assert!(by_signer.contains("imported revision"), "{by_signer}");
@@ -411,24 +388,8 @@ fn log_and_who_read_each_git_record_at_most_once() {
     }
     let log_out = listing
         .revisions(&RevisionQuery {
-            limit: 5,
-            revision: None,
-            all: false,
-            no_graph: true,
-            format: LogFormat::Text,
-            render_options: RenderOptions::ascii_plain(),
-            grep: None,
-            diff_filter: None,
             author: Some("bad@example.invalid"),
-            since_ms: None,
-            until_ms: None,
-            stat: false,
-            name_status: false,
-            patch: false,
-            reverse: false,
-            json: false,
-            paths: &[],
-            template: None,
+            ..base_query(5)
         })
         .unwrap();
     assert!(log_out.contains("(unverified)"), "{log_out}");
@@ -541,24 +502,8 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
     let mut listing = Listing::open_with_store(&f.repo, &counted, &f.idx, |_| None).unwrap();
     let out = listing
         .revisions(&RevisionQuery {
-            limit: 5,
-            revision: None,
-            all: false,
             no_graph: false,
-            format: LogFormat::Text,
-            render_options: RenderOptions::ascii_plain(),
-            grep: None,
-            diff_filter: None,
-            author: None,
-            since_ms: None,
-            until_ms: None,
-            stat: false,
-            name_status: false,
-            patch: false,
-            reverse: false,
-            json: false,
-            paths: &[],
-            template: None,
+            ..base_query(5)
         })
         .unwrap();
     let lines: Vec<&str> = out.lines().collect();
@@ -578,24 +523,8 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
     let mut listing = Listing::open_with_store(&f.repo, &counted, &f.idx, |_| None).unwrap();
     let all_out = listing
         .revisions(&RevisionQuery {
-            limit: 5,
-            revision: None,
             all: true,
-            no_graph: true,
-            format: LogFormat::Text,
-            render_options: RenderOptions::ascii_plain(),
-            grep: None,
-            diff_filter: None,
-            author: None,
-            since_ms: None,
-            until_ms: None,
-            stat: false,
-            name_status: false,
-            patch: false,
-            reverse: false,
-            json: false,
-            paths: &[],
-            template: None,
+            ..base_query(5)
         })
         .unwrap();
     assert_eq!(all_out.lines().count(), 5, "{all_out}");
@@ -612,24 +541,8 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
     let mut listing = Listing::open_with_store(&f.repo, &counted, &f.idx, |_| None).unwrap();
     let grep_out = listing
         .revisions(&RevisionQuery {
-            limit: 2,
-            revision: None,
-            all: false,
-            no_graph: true,
-            format: LogFormat::Text,
-            render_options: RenderOptions::ascii_plain(),
             grep: Some("milestone"),
-            diff_filter: None,
-            author: None,
-            since_ms: None,
-            until_ms: None,
-            stat: false,
-            name_status: false,
-            patch: false,
-            reverse: false,
-            json: false,
-            paths: &[],
-            template: None,
+            ..base_query(2)
         })
         .unwrap();
     assert_eq!(grep_out.lines().count(), 2, "{grep_out}");
@@ -649,24 +562,9 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
     let path_filter = [vec![b"a.txt".to_vec()]];
     let path_out = listing
         .revisions(&RevisionQuery {
-            limit: 2,
-            revision: None,
-            all: false,
             no_graph: false,
-            format: LogFormat::Text,
-            render_options: RenderOptions::ascii_plain(),
-            grep: None,
-            diff_filter: None,
-            author: None,
-            since_ms: None,
-            until_ms: None,
-            stat: false,
-            name_status: false,
-            patch: false,
-            reverse: false,
-            json: false,
             paths: &path_filter,
-            template: None,
+            ..base_query(2)
         })
         .unwrap();
     assert_eq!(path_out.lines().count(), 2, "{path_out}");
@@ -688,24 +586,8 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
     let mut listing = Listing::open_with_store(&f.repo, &counted, &f.idx, |_| None).unwrap();
     let revset_out = listing
         .revisions(&RevisionQuery {
-            limit: 10,
             revision: Some("mid..@"),
-            all: false,
-            no_graph: true,
-            format: LogFormat::Text,
-            render_options: RenderOptions::ascii_plain(),
-            grep: None,
-            diff_filter: None,
-            author: None,
-            since_ms: None,
-            until_ms: None,
-            stat: false,
-            name_status: false,
-            patch: false,
-            reverse: false,
-            json: false,
-            paths: &[],
-            template: None,
+            ..base_query(10)
         })
         .unwrap();
     assert_eq!(revset_out.lines().count(), 10, "{revset_out}");
@@ -721,24 +603,8 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
     let mut listing = Listing::open_with_store(&f.repo, &counted, &f.idx, |_| None).unwrap();
     let pickaxe_out = listing
         .revisions(&RevisionQuery {
-            limit: 2,
-            revision: None,
-            all: false,
-            no_graph: true,
-            format: LogFormat::Text,
-            render_options: RenderOptions::ascii_plain(),
-            grep: None,
             diff_filter: pickaxe.as_ref(),
-            author: None,
-            since_ms: None,
-            until_ms: None,
-            stat: false,
-            name_status: false,
-            patch: false,
-            reverse: false,
-            json: false,
-            paths: &[],
-            template: None,
+            ..base_query(2)
         })
         .unwrap();
     assert_eq!(pickaxe_out.lines().count(), 2, "{pickaxe_out}");
@@ -756,24 +622,8 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
     let mut listing = Listing::open_with_store(&f.repo, &counted, &f.idx, |_| None).unwrap();
     let regex_out = listing
         .revisions(&RevisionQuery {
-            limit: 2,
-            revision: None,
-            all: false,
-            no_graph: true,
-            format: LogFormat::Text,
-            render_options: RenderOptions::ascii_plain(),
-            grep: None,
             diff_filter: regex_filter.as_ref(),
-            author: None,
-            since_ms: None,
-            until_ms: None,
-            stat: false,
-            name_status: false,
-            patch: false,
-            reverse: false,
-            json: false,
-            paths: &[],
-            template: None,
+            ..base_query(2)
         })
         .unwrap();
     assert_eq!(regex_out.lines().count(), 2, "{regex_out}");
@@ -926,24 +776,8 @@ fn warm_cache_bounded_log_skips_historical_git_records() {
         let mut listing = Listing::open_with_store(&f.repo, &counted, &f.idx, |_| None).unwrap();
         let out = listing
             .revisions(&RevisionQuery {
-                limit: 2,
-                revision: None,
-                all: false,
                 no_graph,
-                format: LogFormat::Text,
-                render_options: RenderOptions::ascii_plain(),
-                grep: None,
-                diff_filter: None,
-                author: None,
-                since_ms: None,
-                until_ms: None,
-                stat: false,
-                name_status: false,
-                patch: false,
-                reverse: false,
-                json: false,
-                paths: &[],
-                template: None,
+                ..base_query(2)
             })
             .unwrap();
         let lines: Vec<&str> = out.lines().collect();
