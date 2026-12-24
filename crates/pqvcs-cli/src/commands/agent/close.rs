@@ -117,7 +117,7 @@ pub fn close_dead_runs(
     for run in open {
         let scan = wc::scan::scan_revision(repo, idx, &[])?;
         for warning in &scan.report.warnings {
-            eprintln!("ord: warning: {warning}");
+            crate::helpers::write_warning(&warning.to_string());
         }
         let (view, created) = match scan.changed {
             Some((view, rev)) => (view, vec![rev]),
@@ -241,7 +241,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
         if args.snapshot {
             let mut scan = wc::scan::scan_revision(&repo, &idx, &[])?;
             for warning in &scan.report.warnings {
-                eprintln!("ord: warning: {warning}");
+                crate::helpers::write_warning(&warning.to_string());
             }
             let (view, created) = match scan.changed.take() {
                 Some((view, rev)) => (view, vec![rev]),

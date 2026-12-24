@@ -1,5 +1,6 @@
 //! Shared helpers for `pqvcs-cli` workspace crates.
 
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -87,10 +88,69 @@ pub fn corrupt(position: usize) -> CliError {
     .into()
 }
 
-/// Writes a warning line to standard error (best-effort).
-pub fn write_warning(text: &str) {
+thread_local! {
+    static STDERR_COLOR: Cell<bool> = const { Cell::new(false) };
+}
+
+/// RAII guard restoring the previous thread-local standard error color setting.
+#[derive(Debug)]
+pub struct StderrColorGuard {
+    previous: bool,
+}
+
+impl Drop for StderrColorGuard {
+    fn drop(&mut self) {
+        STDERR_COLOR.with(|flag| flag.set(self.previous));
+    }
+}
+
+/// Enables or disables styled standard error output on the current thread until
+/// the returned guard is dropped.
+pub fn set_stderr_color_guard(enabled: bool) -> StderrColorGuard {
+    let previous = STDERR_COLOR.with(|flag| flag.replace(enabled));
+    StderrColorGuard { previous }
+}
+
+/// Returns whether styled standard error output is currently enabled on this thread.
+pub fn stderr_color_enabled() -> bool {
+    STDERR_COLOR.with(Cell::get)
+}
+
+/// Formats an `ord: <text>` error line, highlighting the `ord:` prefix in bold
+/// red (`\x1b[1;31m`, matching `Style::conflict`) when `color` is true.
+pub fn format_error_line(text: &str, color: bool) -> String {
+    if color {
+        format!("\x1b[1;31mord:\x1b[0m {text}")
+    } else {
+        format!("ord: {text}")
+    }
+}
+
+/// Formats an `ord: warning: <text>` line, highlighting the `ord: warning:`
+/// prefix in bold yellow (`\x1b[1;33m`, matching `Style::warning`) when `color`
+/// is true.
+pub fn format_warning_line(text: &str, color: bool) -> String {
+    if color {
+        format!("\x1b[1;33mord: warning:\x1b[0m {text}")
+    } else {
+        format!("ord: warning: {text}")
+    }
+}
+
+/// Writes an error line to standard error (best-effort), styling the `ord:`
+/// prefix when interactive stderr color is active.
+pub fn write_error(text: &str) {
+    let line = format_error_line(text, stderr_color_enabled());
     let mut err = io::stderr().lock();
-    let _ = writeln!(err, "ord: warning: {text}");
+    let _ = writeln!(err, "{line}");
+}
+
+/// Writes a warning line to standard error (best-effort), styling the
+/// `ord: warning:` prefix when interactive stderr color is active.
+pub fn write_warning(text: &str) {
+    let line = format_warning_line(text, stderr_color_enabled());
+    let mut err = io::stderr().lock();
+    let _ = writeln!(err, "{line}");
 }
 
 /// Strips `root` from `path`, returning the repository-relative remainder.

@@ -4,6 +4,7 @@
 pub mod agent;
 pub mod apply;
 pub(crate) mod bugreport;
+pub mod completions;
 pub(crate) mod config;
 pub mod diff;
 pub(crate) mod difftool;

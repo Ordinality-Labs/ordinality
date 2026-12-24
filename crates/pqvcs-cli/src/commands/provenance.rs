@@ -125,7 +125,7 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let verification = verify::verify_repo(&repo)?;
     if let Some(warning) = verify::tail_warning(&verification.report) {
-        eprintln!("ord: warning: {warning}");
+        crate::helpers::write_warning(&warning);
     }
     let idx = super::open_index_read_only(&repo)?;
     let you = warn_unreadable_key(&repo);

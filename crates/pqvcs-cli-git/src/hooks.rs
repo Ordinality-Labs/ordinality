@@ -105,8 +105,8 @@ pub fn run_pre_save(
             )?;
         }
     } else if has_any_hook_candidate(&native_base) {
-        eprintln!(
-            "ord: warning: skipping .ord/hooks/pre-save (run `ord config set allow_tracked_pre_save_hook true` to enable)"
+        pqvcs_cli_core::helpers::write_warning(
+            "skipping .ord/hooks/pre-save (run `ord config set allow_tracked_pre_save_hook true` to enable)",
         );
     }
 

@@ -135,7 +135,7 @@ fn save_with_terminal(
         };
         // `repo` and its read lock are dropped before spawning the editor or any hook.
         let final_message = if args.no_verify {
-            eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
+            crate::helpers::write_warning("skipping pre-save hooks (--no-verify)");
             editor::prompt_message_with(&editor_spec, &template)?
         } else {
             let prepared_template = crate::hooks::run_prepare_commit_msg(
@@ -166,7 +166,7 @@ fn save_with_terminal(
             if signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
             }
-            eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
+            crate::helpers::write_warning("skipping pre-save hooks (--no-verify)");
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
             if crate::hooks::has_pre_save_hooks(repo.root(), repo.config(), colocated)? {
@@ -772,7 +772,7 @@ pub(super) fn id_prefix(id: &ObjectId) -> String {
 /// as it is for warnings everywhere else in the CLI.
 pub(crate) fn print_snapshot_warnings(report: &SnapshotReport) {
     for warning in &report.warnings {
-        eprintln!("ord: warning: {warning}");
+        crate::helpers::write_warning(&warning.to_string());
     }
 }
 

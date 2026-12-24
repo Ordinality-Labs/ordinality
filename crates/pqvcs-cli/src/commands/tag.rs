@@ -291,7 +291,7 @@ fn format_object_id(id: &ObjectId) -> String {
 
 fn print_snapshot_warnings(report: &SnapshotReport) {
     for warning in &report.warnings {
-        eprintln!("ord: warning: {warning}");
+        crate::helpers::write_warning(&warning.to_string());
     }
 }
 

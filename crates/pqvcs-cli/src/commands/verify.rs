@@ -150,7 +150,7 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     })?;
     if let Some(warning) = tail_warning(&summary.report) {
-        eprintln!("ord: warning: {warning}");
+        crate::helpers::write_warning(&warning);
     }
     if args.trusted_only {
         enforce_trusted_only(&summary)?;

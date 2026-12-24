@@ -425,7 +425,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         git_args.push(OsStr::new("--set-upstream"));
     }
     if args.no_verify {
-        eprintln!("ord: warning: skipping pre-push hooks (--no-verify)");
+        crate::helpers::write_warning("skipping pre-push hooks (--no-verify)");
         git_args.push(OsStr::new("--no-verify"));
     }
     git_args.push(OsStr::new(remote.as_str()));

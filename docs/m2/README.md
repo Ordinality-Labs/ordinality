@@ -784,6 +784,15 @@ Identifies this binary as Ordinality's `ord` without opening or locking a reposi
 - Without `--json`, prints `ord <version> (Ordinality)`.
 - With `--json`, emits an `ordinality.cli.v1` JSON envelope containing `product`, `binary`, `version`, and `package`. Installers use this interface to avoid overwriting unrelated `ord` binaries on `PATH`.
 
+### `ord completions <bash | zsh | fish | powershell>`
+
+Generates a shell completion script for `bash`, `zsh`, `fish`, or `powershell` by inspecting `ord`'s command tree at runtime, without opening or locking a repository.
+
+- `ord completions bash` writes a Bash completion script suitable for `eval "$(ord completions bash)"` or saving under your bash-completion directory.
+- `ord completions zsh` writes a Zsh `#compdef ord` script suitable for `fpath` or `eval "$(ord completions zsh)"`.
+- `ord completions fish` writes Fish `complete -c ord` rules suitable for `~/.config/fish/completions/ord.fish`.
+- `ord completions powershell` writes a `Register-ArgumentCompleter` script suitable for your PowerShell `$PROFILE`.
+
 ### `ord file <annotate | show | list | search>`
 
 Inspects tracked files at any revision without modifying the working copy. Every `ord file` subcommand opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and records no operations.

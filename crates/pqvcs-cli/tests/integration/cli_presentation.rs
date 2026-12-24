@@ -293,3 +293,290 @@ fn broken_pipe_and_unavailable_pager_exit_cleanly() {
         stderr(&output)
     );
 }
+
+#[test]
+fn clap_typo_suggestions_exit_2_and_respect_color_suppression() {
+    let ord = OrdHarness::new("presentation-clap-suggestions");
+
+    // Plain piped stderr: exits 2, suggests `status`, zero ANSI escapes.
+    let typo = ord.run(["stauts"]);
+    assert_eq!(typo.status.code(), Some(2));
+    let typo_err = stderr(&typo);
+    assert!(
+        typo_err.contains("status"),
+        "expected `status` suggestion in stderr: {typo_err:?}"
+    );
+    assert!(
+        !typo.stderr.contains(&0x1b),
+        "unexpected ANSI escape on non-TTY stderr: {typo_err:?}"
+    );
+
+    // Explicit --color=always emits ANSI styling on clap parse errors.
+    let colored = ord.run(["--color=always", "stauts"]);
+    assert_eq!(colored.status.code(), Some(2));
+    assert!(
+        stderr(&colored).contains("status"),
+        "expected `status` suggestion in colored stderr: {:?}",
+        stderr(&colored)
+    );
+    assert!(
+        colored.stderr.contains(&0x1b),
+        "expected ANSI escapes with --color=always: {:?}",
+        stderr(&colored)
+    );
+
+    // --color never, NO_COLOR=1, and TERM=dumb disable ANSI escapes even with CLICOLOR_FORCE.
+    let never = ord
+        .command(["--color", "never", "stauts"])
+        .env("CLICOLOR_FORCE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(never.status.code(), Some(2));
+    assert!(!never.stderr.contains(&0x1b));
+
+    let no_color = ord
+        .command(["stauts"])
+        .env("NO_COLOR", "1")
+        .env("CLICOLOR_FORCE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(no_color.status.code(), Some(2));
+    assert!(!no_color.stderr.contains(&0x1b));
+
+    let dumb = ord
+        .command(["stauts"])
+        .env("TERM", "dumb")
+        .env("CLICOLOR_FORCE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(dumb.status.code(), Some(2));
+    assert!(!dumb.stderr.contains(&0x1b));
+}
+
+#[test]
+fn completions_command_generates_scripts_for_all_four_shells() {
+    let ord = OrdHarness::new("presentation-completions");
+
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let out = ord.run(["completions", shell]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "ord completions {shell} failed: {}",
+            stderr(&out)
+        );
+        assert!(out.stderr.is_empty(), "unexpected stderr for {shell}");
+        let script = stdout(&out);
+        assert!(!script.trim().is_empty(), "empty script for {shell}");
+        for expected in ["status", "diff", "completions", "config", "git"] {
+            assert!(
+                script.contains(expected),
+                "{shell} completion script missing `{expected}`"
+            );
+        }
+        let expected_global = if shell == "fish" {
+            "-l no-pager"
+        } else {
+            "--no-pager"
+        };
+        assert!(
+            script.contains(expected_global),
+            "{shell} completion script missing `{expected_global}`"
+        );
+
+        #[cfg(unix)]
+        if shell == "bash" {
+            let mut child = std::process::Command::new("bash")
+                .arg("-n")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            {
+                use std::io::Write;
+                child
+                    .stdin
+                    .as_mut()
+                    .unwrap()
+                    .write_all(script.as_bytes())
+                    .unwrap();
+            }
+            let check = child.wait_with_output().unwrap();
+            assert!(
+                check.status.success(),
+                "bash -n rejected generated completion script: {}",
+                stderr(&check)
+            );
+        }
+    }
+}
+
+#[test]
+fn alias_expansion_works_after_all_five_global_flags() {
+    let ord = setup_repo("presentation-alias-globals");
+
+    let set = ord.run(["config", "set", "--local", "alias.st", "status"]);
+    assert_eq!(set.status.code(), Some(0), "{}", stderr(&set));
+
+    for args in [
+        &["--no-pager", "st"][..],
+        &["--color", "never", "st"],
+        &["--color=always", "st"],
+        &["--time", "utc", "st"],
+        &["--time=relative", "st"],
+        &[
+            "-C",
+            ".",
+            "--no-pager",
+            "--color=never",
+            "--time",
+            "utc",
+            "st",
+        ],
+        &["-R", ".", "--no-pager", "--color", "always", "st"],
+    ] {
+        let out = ord.run(args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "ord {args:?} failed: {}",
+            stderr(&out)
+        );
+        let text = strip_ansi(&stdout(&out));
+        assert!(
+            text.contains("hello.txt"),
+            "expected status output for ord {args:?}, got: {text:?}"
+        );
+    }
+
+    let always = ord.run(["--color=always", "st"]);
+    assert!(
+        always.stdout.contains(&0x1b),
+        "expected --color=always forwarded through alias"
+    );
+    let never = ord.run(["--color", "never", "st"]);
+    assert!(
+        !never.stdout.contains(&0x1b),
+        "expected --color never forwarded through alias"
+    );
+}
+
+#[test]
+fn styled_stderr_errors_and_warnings_respect_color_and_json_rules() {
+    // 1. Runtime error outside a repository: styled under --color=always / CLICOLOR_FORCE,
+    // plain under non-TTY default, --color=never, NO_COLOR, TERM=dumb, and --json.
+    let outside = OrdHarness::new("presentation-stderr-errors");
+
+    let colored_err = outside.run(["--color=always", "status"]);
+    assert_eq!(colored_err.status.code(), Some(1));
+    assert!(
+        stderr(&colored_err).starts_with("\x1b[1;31mord:\x1b[0m "),
+        "expected bold-red `ord:` prefix, got: {:?}",
+        stderr(&colored_err)
+    );
+
+    let forced_err = outside
+        .command(["status"])
+        .env("CLICOLOR_FORCE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(forced_err.status.code(), Some(1));
+    assert!(
+        stderr(&forced_err).starts_with("\x1b[1;31mord:\x1b[0m "),
+        "expected bold-red `ord:` prefix with CLICOLOR_FORCE, got: {:?}",
+        stderr(&forced_err)
+    );
+
+    for (args, env_pair) in [
+        (&["status"][..], None),
+        (
+            &["--color", "never", "status"],
+            Some(("CLICOLOR_FORCE", "1")),
+        ),
+        (&["status"], Some(("NO_COLOR", "1"))),
+        (&["status"], Some(("TERM", "dumb"))),
+    ] {
+        let mut cmd = outside.command(args);
+        if let Some((k, v)) = env_pair {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            stderr(&out).starts_with("ord: "),
+            "expected plain `ord:` prefix for {args:?}/{env_pair:?}, got: {:?}",
+            stderr(&out)
+        );
+        assert!(
+            !out.stderr.contains(&0x1b),
+            "unexpected ANSI escape in stderr for {args:?}/{env_pair:?}: {:?}",
+            stderr(&out)
+        );
+    }
+
+    // --json error must emit valid JSON with zero ANSI bytes even under --color=always & CLICOLOR_FORCE.
+    let json_err = outside
+        .command(["--color=always", "status", "--json"])
+        .env("CLICOLOR_FORCE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(json_err.status.code(), Some(1));
+    assert!(
+        !json_err.stderr.contains(&0x1b),
+        "unexpected ANSI escape in --json error stderr: {:?}",
+        stderr(&json_err)
+    );
+    let json_text = stderr(&json_err);
+    assert!(
+        json_text.trim().starts_with('{')
+            && json_text.trim().ends_with('}')
+            && json_text.contains("\"ok\":false"),
+        "expected JSON error payload, got: {json_text:?}"
+    );
+
+    // 2. Runtime warning (`ord save --no-verify`): styled bold-yellow under --color=always,
+    // plain with zero ANSI bytes under non-TTY default and --color=never.
+    let repo = setup_repo("presentation-stderr-warnings");
+
+    let colored_warn = repo.run([
+        "--color=always",
+        "save",
+        "-m",
+        "colored warning",
+        "--allow-empty",
+        "--no-verify",
+    ]);
+    assert_eq!(
+        colored_warn.status.code(),
+        Some(0),
+        "{}",
+        stderr(&colored_warn)
+    );
+    assert!(
+        stderr(&colored_warn)
+            .contains("\x1b[1;33mord: warning:\x1b[0m skipping pre-save hooks (--no-verify)"),
+        "expected bold-yellow `ord: warning:` prefix, got: {:?}",
+        stderr(&colored_warn)
+    );
+
+    let plain_warn = repo.run([
+        "--color=never",
+        "save",
+        "-m",
+        "plain warning",
+        "--allow-empty",
+        "--no-verify",
+    ]);
+    assert_eq!(plain_warn.status.code(), Some(0), "{}", stderr(&plain_warn));
+    assert!(
+        stderr(&plain_warn).contains("ord: warning: skipping pre-save hooks (--no-verify)"),
+        "expected plain `ord: warning:` prefix, got: {:?}",
+        stderr(&plain_warn)
+    );
+    assert!(
+        !plain_warn.stderr.contains(&0x1b),
+        "unexpected ANSI escape in plain warning: {:?}",
+        stderr(&plain_warn)
+    );
+}

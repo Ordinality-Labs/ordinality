@@ -335,7 +335,9 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
                 match end_unlaunched_run(&repo, &mut idx, &agent) {
                     Ok(()) => {}
                     Err(CliError::AgentWindow) => delegation_expired(),
-                    Err(e) => eprintln!("ord: warning: could not end the agent run: {e}"),
+                    Err(e) => {
+                        crate::helpers::write_warning(&format!("could not end the agent run: {e}"))
+                    }
                 }
             } else {
                 delegation_expired();
@@ -350,7 +352,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     let signal_guard = match crate::signal::SignalGuard::install(child.id()) {
         Ok(guard) => Some(guard),
         Err(err) => {
-            eprintln!("ord: warning: could not install signal handler: {err}");
+            crate::helpers::write_warning(&format!("could not install signal handler: {err}"));
             None
         }
     };
@@ -452,7 +454,7 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
                 Ok(()) => match wc::scan::record_scan(repo, idx, agent, scan) {
                     Ok(report) => {
                         for warning in &report.warnings {
-                            eprintln!("ord: warning: {warning}");
+                            crate::helpers::write_warning(&warning.to_string());
                         }
                         None
                     }
@@ -484,10 +486,10 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
         Ok(op) => {
             if let Some(scope_err) = scope_violation {
                 if let Err(source) = super::finish(repo, idx, agent) {
-                    eprintln!(
-                        "ord: warning: recorded run end {}; post-command sync failed: {source}",
+                    crate::helpers::write_warning(&format!(
+                        "recorded run end {}; post-command sync failed: {source}",
                         super::save::id_prefix(&op)
-                    );
+                    ));
                 }
                 Err(scope_err)
             } else {
@@ -507,7 +509,9 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
         }
         Err(error) => {
             if let Some(scope_err) = scope_violation {
-                eprintln!("ord: warning: could not record run end after scope violation: {error}");
+                crate::helpers::write_warning(&format!(
+                    "could not record run end after scope violation: {error}"
+                ));
                 Err(scope_err)
             } else {
                 Err(error)
