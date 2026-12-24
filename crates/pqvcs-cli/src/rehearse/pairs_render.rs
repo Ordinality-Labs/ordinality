@@ -351,6 +351,9 @@ mod tests {
                     error: None,
                 },
             ],
+            groups: None,
+            graph: None,
+            waves: None,
         };
 
         let plain = text(&rehearsal, Style::plain());

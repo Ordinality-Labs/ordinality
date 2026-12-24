@@ -268,6 +268,9 @@ mod tests {
                     error: None,
                 },
             ],
+            groups: None,
+            graph: None,
+            waves: None,
         }
     }
 
@@ -344,6 +347,9 @@ mod tests {
                 }],
                 error: None,
             }],
+            groups: None,
+            graph: None,
+            waves: None,
         };
 
         let plain = render(&rehearsal, Style::plain());

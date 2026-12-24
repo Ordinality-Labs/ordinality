@@ -246,6 +246,9 @@ mod tests {
                     error: Some("err \"boom\" & <fail>\nnext".to_owned()),
                 },
             ],
+            groups: None,
+            graph: None,
+            waves: None,
         }
     }
 
@@ -349,6 +352,9 @@ mod tests {
             cap_bytes: 0,
             candidates: vec![],
             pairs: vec![],
+            groups: None,
+            graph: None,
+            waves: None,
         };
         assert_eq!(
             render_dot(&empty),
