@@ -288,7 +288,7 @@ impl Git {
         self.run_interactive_inner(args, io::stdin().is_terminal(), true)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn run_interactive_with_tty(
         &self,
         args: &[&OsStr],
@@ -297,7 +297,7 @@ impl Git {
         self.run_interactive_inner(args, stdin_is_tty, false)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn run_interactive_with_hooks_and_tty(
         &self,
         args: &[&OsStr],
