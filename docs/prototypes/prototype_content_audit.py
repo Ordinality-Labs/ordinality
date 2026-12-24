@@ -396,10 +396,6 @@ def load_ord_cli_schema(
         raise FileNotFoundError(f"CLI definition not found: {cli_rs}")
     structs, enums = _parse_rust_structs_and_enums(cli_rs, commands_dir)
 
-    global_flags: dict[str, bool] = {"-h": False, "--help": False, "-V": False, "--version": False}
-    if "Cli" in structs:
-        global_flags.update(structs["Cli"].flags)
-
     def resolve_struct(
         struct_name: str, seen: set[str] | None = None
     ) -> tuple[dict[str, bool], bool, str | None, str | None]:
@@ -421,6 +417,11 @@ def load_ord_cli_schema(
             if sub_enum is None:
                 sub_enum = fsub
         return merged_flags, has_pos, pos_req, sub_enum
+
+    global_flags: dict[str, bool] = {"-h": False, "--help": False, "-V": False, "--version": False}
+    if "Cli" in structs:
+        cli_flags, _, _, _ = resolve_struct("Cli")
+        global_flags.update(cli_flags)
 
     def build_enum_commands(enum_name: str, seen_enums: set[str] | None = None) -> dict[str, CommandSpec]:
         visited = set() if seen_enums is None else set(seen_enums)
@@ -584,6 +585,25 @@ def validate_ord_command(
         return f"unknown `ord` subcommand `{sub_name}` in `{command}`"
     spec = commands[sub_name]
     idx += 1
+
+    if spec.subcommands:
+        while idx < len(args) and args[idx].startswith("-"):
+            tok = args[idx]
+            if tok in ("-h", "--help"):
+                return None
+            flag_name = tok.split("=", 1)[0] if tok.startswith("--") else tok[:2]
+            if flag_name not in global_flags:
+                break
+            takes_value = global_flags[flag_name]
+            needs_value = (tok.startswith("--") and "=" not in tok) or (
+                not tok.startswith("--") and len(tok) == 2
+            )
+            if takes_value and needs_value:
+                if idx + 1 >= len(args) or args[idx + 1] == "--":
+                    return f"flag `{flag_name}` requires a value in `{command}`"
+                idx += 2
+            else:
+                idx += 1
 
     if spec.subcommands and idx < len(args) and not args[idx].startswith("-"):
         child_name = args[idx]

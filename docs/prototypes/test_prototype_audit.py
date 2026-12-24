@@ -329,6 +329,8 @@ class PrototypeAuditTest(unittest.TestCase):
 
     def test_rejects_invalid_ord_cli_commands_and_accepts_shipped_commands(self) -> None:
         global_flags, commands = load_ord_cli_schema()
+        for expected_global in ("--json", "--no-pager", "--color", "--time", "--quiet", "-q", "-C", "-R", "--repository"):
+            self.assertIn(expected_global, global_flags)
         invalid_commands = [
             "ord resolve --3way",
             "ord proof verify --offline .ord/proofs/pcc_8f2a9c41.ocp",
@@ -349,14 +351,18 @@ class PrototypeAuditTest(unittest.TestCase):
 
         valid_commands = [
             "ord init --git",
+            "ord --json status",
             "ord status --json",
             "ord resolve --show",
             "ord resolve --take ours src/auth/token.rs",
             "ord resolve --mark-resolved src/auth/token.rs",
             "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp",
+            "ord proof --json verify .ord/proofs/pcc_8f2a9c41.ocp",
             "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json",
             "ord git mapping",
+            "ord git mapping --json",
             "ord git sync",
+            "ord rehearse inventory --json",
             "ord diff -r c_8f2a9c41",
             "ord log --all",
             "ord log -n 20",
