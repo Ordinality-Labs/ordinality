@@ -147,6 +147,14 @@ impl OrdHarness {
         Self { dir, keys: None }
     }
 
+    fn with_shared_keys(dir: TestDir, keys: (PathBuf, PathBuf)) -> Self {
+        std::fs::create_dir_all(dir.path().join("work")).unwrap();
+        Self {
+            dir,
+            keys: Some(keys),
+        }
+    }
+
     /// A fresh environment with a Device_Key already created in it, for
     /// property tests to share through [`OrdHarness::sharing_keys`]. Creating the key
     /// once, before any case runs, means parallel cases never race to create
@@ -166,9 +174,10 @@ impl OrdHarness {
     /// A fresh environment that uses `holder`'s key directories. Everything
     /// else (the working directory, the Repository) is its own.
     pub fn sharing_keys(name: &str, holder: &OrdHarness) -> Self {
-        let mut ord = Self::new(name);
-        ord.keys = Some((holder.key_dir(), holder.sign_key_dir()));
-        ord
+        Self::with_shared_keys(
+            TestDir::new(name),
+            (holder.key_dir(), holder.sign_key_dir()),
+        )
     }
 
     /// A fresh environment sharing the process-wide read-only key directories
