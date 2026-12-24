@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::SimFs;
 use pqvcs_server_ops::unpublished_work::{
     HeadroomCharge, ObligationId, ObligationInput, ObligationKind, UnpublishedWorkLedger,
     UnpublishedWorkLimits, WorkCharge,
 };
+use pqvcs_server_sim::SimFs;
 
 use super::helpers::charge;
 
