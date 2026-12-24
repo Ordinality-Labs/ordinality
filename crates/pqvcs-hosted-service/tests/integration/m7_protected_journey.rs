@@ -637,10 +637,7 @@ fn verify_protected(artifact: &Path) -> Vec<u8> {
     assert_eq!(snapshot_tree(&verifier), before);
     let text = String::from_utf8(first.stdout.clone()).unwrap();
     assert!(text.contains("\"accepted\":true"), "{text}");
-    assert!(
-        text.contains("\"witness_quorum\":\"not_required\""),
-        "{text}"
-    );
+    assert!(text.contains("\"witness_quorum\":\"verified\""), "{text}");
     first.stdout
 }
 

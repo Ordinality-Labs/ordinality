@@ -420,6 +420,9 @@ pub mod smoke {
         ok(&env.run(["verify", "notes.txt", "--key", &id]));
     }
 
+    // Note: `tests/fixtures/cross-platform.txt` retains its original text verbatim because
+    // it is verified against the committed `.pqsig` and `.interim.pqsig` signatures; it
+    // stays exempt from legacy-naming cleanup until a planned fixture rotation.
     pub fn the_interim_fixture_verifies_in_every_build(binary: PathBuf) {
         let env = Tool::with_binary("smoke-fixture-interim", binary);
         let artifact = fixtures().join("cross-platform.txt");

@@ -42,7 +42,7 @@ retained because Cargo models them as normal dependencies and their
 expansions are compiled into the artifacts. This is intentionally
 conservative while release packaging is still being decided.
 
-The resulting list has 140 packages.
+The resulting list has 141 packages.
 
 THIRD-PARTY PACKAGES
 
@@ -493,6 +493,10 @@ unicode-normalization 0.1.26
 unicode-properties 0.1.5
   License: (MIT OR Apache-2.0) AND Unicode-3.0
   Repository: https://github.com/unicode-rs/unicode-properties
+
+unicode-width 0.2.3
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/unicode-rs/unicode-width
 
 untrusted 0.9.0
   License: ISC

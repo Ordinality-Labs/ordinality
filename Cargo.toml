@@ -44,6 +44,7 @@ native-tls = "=0.2.18"
 rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 # Test-only certificate minting for transport fixtures; cryptography stays in aws-lc-rs.
 rcgen = { version = "=0.14.12", default-features = false }
+unicode-width = "=0.2.3"
 pqvcs-kernel = { path = "crates/pqvcs-kernel" }
 pqvcs-dev-feature-unify = { path = "crates/pqvcs-dev-feature-unify" }
 pqvcs-wire = { path = "crates/pqvcs-wire" }
