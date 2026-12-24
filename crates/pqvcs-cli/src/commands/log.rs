@@ -161,6 +161,9 @@ pub struct LogArgs {
     /// Show per-revision changed paths with status codes (A/M/D/C).
     #[arg(long = "name-status", conflicts_with = "ops")]
     pub name_status: bool,
+    /// Show unified diff patches for each listed revision.
+    #[arg(short = 'p', long = "patch", conflicts_with = "ops")]
+    pub patch: bool,
     /// Reverse output order (oldest first).
     #[arg(long)]
     pub reverse: bool,
@@ -257,6 +260,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             until_ms,
             stat: args.stat,
             name_status: args.name_status,
+            patch: args.patch,
             reverse: args.reverse,
             paths: &paths,
         };
@@ -280,6 +284,7 @@ struct RevisionQuery<'a> {
     until_ms: Option<u64>,
     stat: bool,
     name_status: bool,
+    patch: bool,
     reverse: bool,
     paths: &'a [Vec<Vec<u8>>],
 }
@@ -855,22 +860,40 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         view: Option<&View>,
         query: &RevisionQuery<'_>,
     ) -> Result<String, CliError> {
-        let want_details = query.stat || query.name_status;
+        let want_details = query.stat || query.name_status || query.patch;
         let mut tree_cache = TreeCache::new(self.repo.store());
         let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        let style = self.presentation.style();
         if want_details {
+            let patch_filters: Vec<Vec<u8>> =
+                query.paths.iter().map(|comps| comps.join(&b'/')).collect();
             for id in ordered {
                 let Some(change) = changes.get(id).cloned() else {
                     continue;
                 };
-                let details = revision_file_details(
-                    self.repo,
-                    &change,
-                    changes,
-                    &mut tree_cache,
-                    query.name_status,
-                    query.stat,
-                )?;
+                let mut details = if query.stat || query.name_status {
+                    revision_file_details(
+                        self.repo,
+                        &change,
+                        changes,
+                        &mut tree_cache,
+                        query.name_status,
+                        query.stat,
+                    )?
+                } else {
+                    Vec::new()
+                };
+                if query.patch {
+                    let patch_lines = revision_patch_lines(
+                        self.repo,
+                        self.store,
+                        &change,
+                        changes,
+                        &patch_filters,
+                        style,
+                    )?;
+                    details.extend(patch_lines);
+                }
                 details_map.insert(id.clone(), details);
             }
         }
@@ -892,7 +915,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             rev_hex_strings.values().map(String::as_str),
             MIN_UNIQUE_PREFIX,
         );
-        let style = self.presentation.style();
         let working_copy = view.map(|v| &v.working_copy);
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
@@ -1761,6 +1783,51 @@ fn revision_file_details(
     }
 
     Ok(lines)
+}
+
+/// Computes read-only unified diff lines for `change` compared against its
+/// first parent (or an empty tree for root revisions), optionally filtered by
+/// `path_filters`.
+fn revision_patch_lines(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    change: &Change,
+    changes: &mut HashMap<ObjectId, Change>,
+    path_filters: &[Vec<u8>],
+    style: Style,
+) -> Result<Vec<String>, CliError> {
+    let parent_tree = if let Some(parent_id) = change.parents.first() {
+        let tree = if let Some(parent) = changes.get(parent_id) {
+            parent.tree.clone()
+        } else {
+            let bytes = store.get(parent_id)?;
+            let parent = Change::decode(&bytes).map_err(KernelError::from)?;
+            let tree = parent.tree.clone();
+            changes.insert(parent_id.clone(), parent);
+            tree
+        };
+        if tree == change.tree {
+            return Ok(Vec::new());
+        }
+        Some(tree)
+    } else {
+        None
+    };
+
+    let diffs = super::diff::compute_tree_diffs(
+        store,
+        parent_tree.as_ref(),
+        &change.tree,
+        path_filters,
+        repo.config().case_insensitive,
+        super::diff::DiffOptions::default(),
+    )?;
+    if diffs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rendered = String::new();
+    super::diff::render_patches_styled(&mut rendered, &diffs, style);
+    Ok(rendered.lines().map(str::to_owned).collect())
 }
 
 /// The decoded [`DelegationRecord`] in `.ord/runs/<run>/delegation`, only if

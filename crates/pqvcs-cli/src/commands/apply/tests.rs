@@ -109,24 +109,74 @@ fn reverse_swaps_create_delete_and_hunk_lines() {
 }
 
 #[test]
-fn rejects_binary_and_metadata_only_rename_patches() {
-    let binary = b"\
+fn rejects_binary_summary_without_payload() {
+    let summary = b"\
 diff --git a/img.png b/img.png
-GIT binary patch
-literal 4
-LcmZQzU|<0R00031
+index 1111111..2222222 100644
+Binary files a/img.png and b/img.png differ
 ";
-    let err = parse_patch(binary, 1, false).unwrap_err();
-    assert!(err.to_string().contains("binary"), "{err}");
+    let err = parse_patch(summary, 1, false).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("--binary"), "{msg}");
+}
 
+#[test]
+fn parses_pure_rename_and_copy_with_reverse() {
     let rename_only = b"\
 diff --git a/old.rs b/new.rs
 similarity index 100%
 rename from old.rs
 rename to new.rs
 ";
-    let err = parse_patch(rename_only, 1, false).unwrap_err();
-    assert!(err.to_string().contains("rename"), "{err}");
+    let fwd = parse_patch(rename_only, 1, false).unwrap();
+    assert_eq!(fwd.len(), 1);
+    assert_eq!(fwd[0].op, PatchOp::Rename);
+    assert_eq!(fwd[0].old_path.as_deref(), Some(b"old.rs".as_slice()));
+    assert_eq!(fwd[0].path, b"new.rs");
+    assert!(fwd[0].hunks.is_empty());
+
+    let rev = parse_patch(rename_only, 1, true).unwrap();
+    assert_eq!(rev.len(), 1);
+    assert_eq!(rev[0].op, PatchOp::Rename);
+    assert_eq!(rev[0].old_path.as_deref(), Some(b"new.rs".as_slice()));
+    assert_eq!(rev[0].path, b"old.rs");
+
+    let copy_only = b"\
+diff --git a/src.txt b/dst.txt
+similarity index 100%
+copy from src.txt
+copy to dst.txt
+";
+    let fwd_copy = parse_patch(copy_only, 1, false).unwrap();
+    assert_eq!(fwd_copy.len(), 1);
+    assert_eq!(fwd_copy[0].op, PatchOp::Copy);
+    assert_eq!(fwd_copy[0].old_path.as_deref(), Some(b"src.txt".as_slice()));
+    assert_eq!(fwd_copy[0].path, b"dst.txt");
+
+    let rev_copy = parse_patch(copy_only, 1, true).unwrap();
+    assert_eq!(rev_copy.len(), 1);
+    assert_eq!(rev_copy[0].op, PatchOp::Delete);
+    assert_eq!(rev_copy[0].old_path.as_deref(), Some(b"src.txt".as_slice()));
+    assert_eq!(rev_copy[0].path, b"dst.txt");
+}
+
+#[test]
+fn rejects_unsafe_rename_and_copy_paths() {
+    let bad_rename = b"\
+diff --git a/old.rs b/../escape.rs
+similarity index 100%
+rename from old.rs
+rename to ../escape.rs
+";
+    assert!(parse_patch(bad_rename, 1, false).is_err());
+
+    let bad_copy = b"\
+diff --git a/.ord/config b/copy.txt
+similarity index 100%
+copy from .ord/config
+copy to copy.txt
+";
+    assert!(parse_patch(bad_copy, 1, false).is_err());
 }
 
 #[test]

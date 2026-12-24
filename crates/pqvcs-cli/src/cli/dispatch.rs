@@ -43,10 +43,11 @@ use crate::commands::proof_verify::ProofVerifyArgs;
 use crate::commands::provenance::ProvenanceArgs;
 use crate::commands::rebase::RebaseArgs;
 use crate::commands::redo::RedoArgs;
-use crate::commands::rehearse::{InventoryArgs, PairsArgs, RehearseCommand};
+use crate::commands::rehearse::{InventoryArgs, PairsArgs, PrArgs, RehearseCommand};
 use crate::commands::resolve::ResolveArgs;
 use crate::commands::restore::RestoreArgs;
 use crate::commands::save::SaveArgs;
+use crate::commands::show::ShowArgs;
 use crate::commands::status::StatusArgs;
 use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::undo::UndoArgs;
@@ -59,6 +60,7 @@ pub(super) enum TopCommand {
     Init,
     Status,
     Diff,
+    Show,
     Save,
     Rebase,
     Merge,
@@ -94,6 +96,7 @@ impl TopCommand {
             "init" => Some(Self::Init),
             "status" => Some(Self::Status),
             "diff" => Some(Self::Diff),
+            "show" => Some(Self::Show),
             "save" => Some(Self::Save),
             "rebase" => Some(Self::Rebase),
             "merge" => Some(Self::Merge),
@@ -130,6 +133,7 @@ impl TopCommand {
             Self::Init => "init",
             Self::Status => "status",
             Self::Diff => "diff",
+            Self::Show => "show",
             Self::Save => "save",
             Self::Rebase => "rebase",
             Self::Merge => "merge",
@@ -185,6 +189,9 @@ impl TopCommand {
                 .long_about(None),
             Self::Diff => cmd
                 .about("Show line-level changes in the working copy or between revisions")
+                .long_about(None),
+            Self::Show => cmd
+                .about("Show revision metadata, signer provenance, and diff output")
                 .long_about(None),
             Self::Save => cmd
                 .about("Describe the current change and start a new one")
@@ -311,6 +318,7 @@ pub(super) enum NestedChild {
     KeyUntrust,
     RehearseInventory,
     RehearsePairs,
+    RehearsePr,
 }
 
 impl NestedChild {
@@ -356,6 +364,7 @@ impl NestedChild {
             (TopCommand::Key, "untrust") => Some(Self::KeyUntrust),
             (TopCommand::Rehearse, "inventory") => Some(Self::RehearseInventory),
             (TopCommand::Rehearse, "pairs") => Some(Self::RehearsePairs),
+            (TopCommand::Rehearse, "pr") => Some(Self::RehearsePr),
             _ => None,
         }
     }
@@ -406,6 +415,7 @@ impl NestedChild {
             Self::KeyUntrust => KeyUntrustArgs::augment_args(ClapCommand::new("untrust")),
             Self::RehearseInventory => InventoryArgs::augment_args(ClapCommand::new("inventory")),
             Self::RehearsePairs => PairsArgs::augment_args(ClapCommand::new("pairs")),
+            Self::RehearsePr => PrArgs::augment_args(ClapCommand::new("pr")),
         }
     }
 
@@ -513,6 +523,9 @@ impl NestedChild {
             Self::RehearsePairs => Command::Rehearse(RehearseCommand::Pairs(
                 PairsArgs::from_arg_matches(matches)?,
             )),
+            Self::RehearsePr => {
+                Command::Rehearse(RehearseCommand::Pr(PrArgs::from_arg_matches(matches)?))
+            }
         })
     }
 }
@@ -617,6 +630,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Init => InitArgs::augment_args(base),
             TopCommand::Status => StatusArgs::augment_args(base),
             TopCommand::Diff => DiffArgs::augment_args(base),
+            TopCommand::Show => ShowArgs::augment_args(base),
             TopCommand::Save => SaveArgs::augment_args(base),
             TopCommand::Rebase => RebaseArgs::augment_args(base),
             TopCommand::Merge => MergeArgs::augment_args(base),
@@ -695,6 +709,7 @@ fn extract_top_command(
         TopCommand::Init => Command::Init(InitArgs::from_arg_matches(sub_matches)?),
         TopCommand::Status => Command::Status(StatusArgs::from_arg_matches(sub_matches)?),
         TopCommand::Diff => Command::Diff(DiffArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Show => Command::Show(ShowArgs::from_arg_matches(sub_matches)?),
         TopCommand::Save => Command::Save(SaveArgs::from_arg_matches(sub_matches)?),
         TopCommand::Rebase => Command::Rebase(RebaseArgs::from_arg_matches(sub_matches)?),
         TopCommand::Merge => Command::Merge(MergeArgs::from_arg_matches(sub_matches)?),

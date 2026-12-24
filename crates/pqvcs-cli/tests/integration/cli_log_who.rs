@@ -2217,3 +2217,60 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
     // 10. Read-only guarantee: `.ord/` was not mutated.
     assert_eq!(listing(&ord.work().join(".ord")), ord_dir_before);
 }
+
+#[test]
+fn log_patch_renders_unified_diffs_with_limits_stat_and_path_filters() {
+    let ord = OrdHarness::new("log-patch-e2e");
+    ok(ord.run(["init", "--no-git"]));
+
+    std::fs::write(ord.work().join("a.txt"), b"alpha1\n").unwrap();
+    std::fs::write(ord.work().join("b.txt"), b"beta1\n").unwrap();
+    ok(ord.run(["save", "-m", "r1 add files"]));
+
+    std::fs::write(ord.work().join("a.txt"), b"alpha1\nalpha2\n").unwrap();
+    std::fs::write(ord.work().join("b.txt"), b"beta1\nbeta2\n").unwrap();
+    ok(ord.run(["save", "-m", "r2 update both"]));
+
+    let ord_dir_before = listing(&ord.work().join(".ord"));
+
+    // `ord log -p` renders unified diffs for listed revisions.
+    let full = text(&ok(ord.run([
+        "--color=never",
+        "log",
+        "--no-graph",
+        "-p",
+        "-n",
+        "2",
+        "-r",
+        "@-",
+    ])));
+    assert!(full.contains("r2 update both"), "{full}");
+    assert!(full.contains("diff --ord a/a.txt b/a.txt"), "{full}");
+    assert!(full.contains("+alpha2"), "{full}");
+    assert!(full.contains("diff --ord a/b.txt b/b.txt"), "{full}");
+    assert!(full.contains("+beta2"), "{full}");
+
+    // `ord log --patch --stat` renders both stat and patch, respecting path filter.
+    let filtered = text(&ok(ord.run([
+        "--color=never",
+        "log",
+        "--no-graph",
+        "--patch",
+        "--stat",
+        "-n",
+        "1",
+        "-r",
+        "@-",
+        "a.txt",
+    ])));
+    assert!(filtered.contains("a.txt | 1 +"), "{filtered}");
+    assert!(
+        filtered.contains("diff --ord a/a.txt b/a.txt"),
+        "{filtered}"
+    );
+    assert!(filtered.contains("+alpha2"), "{filtered}");
+    assert!(!filtered.contains("diff --ord a/b.txt"), "{filtered}");
+
+    // Read-only guarantee.
+    assert_eq!(listing(&ord.work().join(".ord")), ord_dir_before);
+}

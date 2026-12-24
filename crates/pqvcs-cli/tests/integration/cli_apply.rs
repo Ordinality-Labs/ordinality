@@ -443,3 +443,124 @@ fn apply_preserves_global_r_flag_and_refuses_agent_no_verify() {
     assert!(err.contains("--no-verify"), "{err}");
     assert_eq!(read(&ord, "a.txt"), b"hello\n");
 }
+
+#[test]
+fn apply_git_rename_copy_and_binary_patches_end_to_end() {
+    use std::process::Command;
+
+    // Generate authentic Git patches (`git diff --binary`, `-M`, `-C`) in a scratch Git repo.
+    let ord = OrdHarness::new("apply-git-parity");
+    init_repo(&ord);
+
+    let git_src = ord.dir().join("git-patch-gen");
+    fs::create_dir_all(&git_src).unwrap();
+    let run_git = |args: &[&str]| -> Output {
+        let out = Command::new("git")
+            .current_dir(&git_src)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    };
+
+    run_git(&["init", "-q"]);
+    let bin_v1: Vec<u8> = (0..512u32)
+        .map(|i| ((i.wrapping_mul(31).wrapping_add(7)) & 0xff) as u8)
+        .collect();
+    let mut bin_v2 = bin_v1.clone();
+    // Small edit in the middle of a 512-byte binary file so Git emits a `delta` block.
+    bin_v2[200] = bin_v2[200].wrapping_add(1);
+    bin_v2[201] = 0x00;
+    bin_v2[202] = 0xff;
+    let bin_new = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x42];
+
+    let text_base = b"line1\nline2\nline3\nline4\nline5\n";
+    let text_edited = b"line1\nline2-renamed\nline3\nline4\nline5\n";
+    let template_body = b"template-alpha\ntemplate-beta\ntemplate-gamma\n";
+
+    fs::write(git_src.join("old_name.txt"), text_base).unwrap();
+    fs::write(git_src.join("template.txt"), template_body).unwrap();
+    fs::write(git_src.join("blob.bin"), &bin_v1).unwrap();
+    run_git(&["add", "."]);
+    run_git(&["commit", "-q", "-m", "base"]);
+
+    // Seed identical initial state in the `ord` repo.
+    write(&ord, "old_name.txt", text_base);
+    write(&ord, "template.txt", template_body);
+    write(&ord, "blob.bin", &bin_v1);
+    ok(ord.run(["save", "-m", "base"]));
+
+    // Make rename+edit, exact copy, binary delta modification, and binary literal creation.
+    fs::remove_file(git_src.join("old_name.txt")).unwrap();
+    fs::write(git_src.join("new_name.txt"), text_edited).unwrap();
+    fs::write(git_src.join("copied.txt"), template_body).unwrap();
+    fs::write(git_src.join("blob.bin"), &bin_v2).unwrap();
+    fs::write(git_src.join("added.png"), &bin_new).unwrap();
+    run_git(&["add", "-A"]);
+
+    let patch_bytes = run_git(&["diff", "--cached", "--binary", "-M", "-C", "-C"]).stdout;
+    let patch_text = String::from_utf8_lossy(&patch_bytes);
+    assert!(
+        patch_text.contains("rename from old_name.txt"),
+        "{patch_text}"
+    );
+    assert!(
+        patch_text.contains("copy from template.txt"),
+        "{patch_text}"
+    );
+    assert!(patch_text.contains("GIT binary patch"), "{patch_text}");
+
+    // `--check` and `--dry-run --json` succeed without mutating `.ord/`.
+    let ord_before = snapshot_tree_bytes(&ord.work().join(".ord"));
+    let check_out = ok(run_stdin(&ord, &["apply", "--check"], &patch_bytes));
+    assert!(
+        stdout(&check_out).contains("check ok"),
+        "{}",
+        stdout(&check_out)
+    );
+    let dry_json = ok(run_stdin(
+        &ord,
+        &["apply", "--dry-run", "--json"],
+        &patch_bytes,
+    ));
+    let dry_text = stdout(&dry_json);
+    assert!(dry_text.contains("\"status\":\"renamed\""), "{dry_text}");
+    assert!(dry_text.contains("\"status\":\"copied\""), "{dry_text}");
+    assert!(dry_text.contains("\"binary\":true"), "{dry_text}");
+    assert_eq!(ord_before, snapshot_tree_bytes(&ord.work().join(".ord")));
+
+    // Apply forward!
+    ok(run_stdin(&ord, &["apply"], &patch_bytes));
+    assert!(!ord.work().join("old_name.txt").exists());
+    assert_eq!(read(&ord, "new_name.txt"), text_edited);
+    assert_eq!(read(&ord, "template.txt"), template_body);
+    assert_eq!(read(&ord, "copied.txt"), template_body);
+    assert_eq!(read(&ord, "blob.bin"), bin_v2);
+    assert_eq!(read(&ord, "added.png"), bin_new);
+
+    // Apply `--reverse` restores the exact original state!
+    ok(run_stdin(&ord, &["apply", "--reverse"], &patch_bytes));
+    assert_eq!(read(&ord, "old_name.txt"), text_base);
+    assert!(!ord.work().join("new_name.txt").exists());
+    assert_eq!(read(&ord, "template.txt"), template_body);
+    assert!(!ord.work().join("copied.txt").exists());
+    assert_eq!(read(&ord, "blob.bin"), bin_v1);
+    assert!(!ord.work().join("added.png").exists());
+
+    // `Binary files ... differ` summary (without `--binary`) is rejected with actionable guidance.
+    let summary_patch = run_git(&["diff", "--cached", "blob.bin"]).stdout;
+    let bad = run_stdin(&ord, &["apply"], &summary_patch);
+    assert!(!bad.status.success());
+    let err = String::from_utf8_lossy(&bad.stderr);
+    assert!(err.contains("--binary"), "{err}");
+}

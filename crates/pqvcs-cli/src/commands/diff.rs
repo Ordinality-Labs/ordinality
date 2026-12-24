@@ -19,7 +19,10 @@ use pqvcs_kernel::history::{EntryKind, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::file_diff::{diff_text_lines, DEFAULT_CONTEXT_LINES};
+use super::difftool;
+use super::file_diff::{
+    compute_similarity, diff_text_lines, diff_text_words, DEFAULT_CONTEXT_LINES,
+};
 use super::integrate::load_change;
 use super::save::{paths_for_repo, print_snapshot_warnings};
 use super::{open_index_read_only, RunContext};
@@ -35,6 +38,11 @@ use crate::wc::portable::fold_key;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::state::Entry;
 use crate::wc::tree::{EmptyDirs, TreeCache};
+
+/// Maximum blob size considered for fuzzy rename/copy similarity scoring.
+const MAX_SIMILARITY_BLOB_BYTES: usize = 1024 * 1024;
+/// Maximum number of candidate files scored pairwise for fuzzy rename/copy detection.
+const MAX_FUZZY_CANDIDATES: usize = 256;
 
 /// Arguments of `ord diff`.
 #[derive(Debug, Default, Args)]
@@ -64,6 +72,36 @@ pub struct DiffArgs {
     /// Show per-file change kinds and line counts instead of unified hunks.
     #[arg(long)]
     pub stat: bool,
+    /// Show inline word-level diffs (`[-removed-]{+added+}`) instead of whole-line hunks.
+    #[arg(long = "word-diff", conflicts_with = "stat")]
+    pub word_diff: bool,
+    /// Detect renamed files (optional similarity percentage 0..=100, default 50).
+    #[arg(
+        short = 'M',
+        long = "find-renames",
+        value_name = "PERCENT",
+        num_args = 0..=1,
+        default_missing_value = "50",
+        value_parser = clap::value_parser!(u8).range(0..=100)
+    )]
+    pub find_renames: Option<u8>,
+    /// Detect copied files as well as renames (optional similarity percentage 0..=100, default 50).
+    #[arg(
+        short = 'c',
+        long = "find-copies",
+        value_name = "PERCENT",
+        num_args = 0..=1,
+        default_missing_value = "50",
+        value_parser = clap::value_parser!(u8).range(0..=100)
+    )]
+    pub find_copies: Option<u8>,
+    /// Launch an external 2-way diff tool (`vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, `opendiff`, `custom`, or `env`).
+    #[arg(
+        long = "tool",
+        value_name = "TOOL",
+        conflicts_with_all = ["stat", "json", "word_diff"]
+    )]
+    pub tool: Option<String>,
     /// Write the JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
     #[arg(long)]
     pub json: bool,
@@ -78,6 +116,8 @@ pub(crate) enum DiffChangeKind {
     Added,
     Deleted,
     Modified,
+    Renamed,
+    Copied,
 }
 
 impl DiffChangeKind {
@@ -86,6 +126,8 @@ impl DiffChangeKind {
             Self::Added => "added",
             Self::Deleted => "deleted",
             Self::Modified => "modified",
+            Self::Renamed => "renamed",
+            Self::Copied => "copied",
         }
     }
 
@@ -94,6 +136,8 @@ impl DiffChangeKind {
             Self::Added => 'A',
             Self::Deleted => 'D',
             Self::Modified => 'M',
+            Self::Renamed => 'R',
+            Self::Copied => 'C',
         }
     }
 }
@@ -102,6 +146,8 @@ impl DiffChangeKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileDiff {
     pub(crate) path: Vec<u8>,
+    pub(crate) old_path: Option<Vec<u8>>,
+    pub(crate) similarity: Option<u8>,
     pub(crate) change: DiffChangeKind,
     pub(crate) before_kind: Option<EntryKind>,
     pub(crate) after_kind: Option<EntryKind>,
@@ -111,9 +157,41 @@ pub(crate) struct FileDiff {
     pub(crate) patch: Option<String>,
 }
 
+/// Options controlling tree diff computation across `ord diff`, `ord show`, and
+/// `ord log -p`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DiffOptions {
+    pub(crate) context: usize,
+    pub(crate) include_patch: bool,
+    pub(crate) word_diff: bool,
+    pub(crate) find_renames: Option<u8>,
+    pub(crate) find_copies: Option<u8>,
+}
+
+impl Default for DiffOptions {
+    fn default() -> Self {
+        Self {
+            context: DEFAULT_CONTEXT_LINES,
+            include_patch: true,
+            word_diff: false,
+            find_renames: None,
+            find_copies: None,
+        }
+    }
+}
+
 /// Shows unified diffs or file stats for the working copy or between revisions
 /// under a shared read lock.
 pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let effective_tool = if args.json || args.stat || args.word_diff {
+        None
+    } else {
+        difftool::resolve_effective_tool(args.tool.as_deref())
+    };
+    if let Some((ref tool, ref env_tmpl)) = effective_tool {
+        difftool::validate_tool(tool, env_tmpl.as_deref())?;
+    }
+
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
@@ -147,33 +225,36 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         None => None,
     };
 
-    let mut tree_cache = TreeCache::new(&overlay);
-    let tree_diff = match &from_tree {
-        Some(old_tree) => tree_cache.diff_trees(old_tree, &to_change.tree)?,
-        None => tree_cache.diff_from_empty_with(&to_change.tree, EmptyDirs::Keep)?,
-    };
-
-    let changed_paths: BTreeSet<Vec<u8>> = tree_diff.keys().cloned().collect();
-    let selected = select_changed_paths(&changed_paths, &include, repo.config().case_insensitive)?;
+    if let Some((ref tool, ref env_tmpl)) = effective_tool {
+        return launch_external_difftool(
+            &overlay,
+            from_tree.as_ref(),
+            &to_change.tree,
+            &include,
+            repo.config().case_insensitive,
+            args.find_renames,
+            args.find_copies,
+            tool,
+            env_tmpl.as_deref(),
+        );
+    }
 
     let include_patch = !args.stat;
-    let mut diffs = Vec::with_capacity(selected.len());
-    for path in &selected {
-        let Some(entry) = tree_diff.get(path) else {
-            continue;
-        };
-        if entry.old == entry.new {
-            continue;
-        }
-        diffs.push(diff_path_entries(
-            &overlay,
-            path,
-            entry.old.as_ref(),
-            entry.new.as_ref(),
-            args.context,
-            include_patch,
-        )?);
-    }
+    let options = DiffOptions {
+        context: args.context,
+        include_patch,
+        word_diff: args.word_diff,
+        find_renames: args.find_renames,
+        find_copies: args.find_copies,
+    };
+    let diffs = compute_tree_diffs(
+        &overlay,
+        from_tree.as_ref(),
+        &to_change.tree,
+        &include,
+        repo.config().case_insensitive,
+        options,
+    )?;
 
     if args.json {
         return print_direct(&json::success(
@@ -202,9 +283,397 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
             render_stat_summary_styled(&mut out, &diffs, style);
         }
     } else {
-        render_patches_styled(&mut out, &diffs, style);
+        render_patches_styled_with_options(&mut out, &diffs, style, args.word_diff);
     }
     print_paged(&out, ctx.presentation())
+}
+
+#[derive(Debug, Clone)]
+struct PlannedDiffEntry {
+    path: Vec<u8>,
+    old_path: Option<Vec<u8>>,
+    similarity: Option<u8>,
+    change: DiffChangeKind,
+    before: Option<Entry>,
+    after: Option<Entry>,
+}
+
+/// Computes changed file diffs between `from_tree` (or empty tree when `None`)
+/// and `to_tree`, optionally applying path filters and rename/copy detection.
+pub(crate) fn compute_tree_diffs(
+    store: &dyn ObjectStore,
+    from_tree: Option<&ObjectId>,
+    to_tree: &ObjectId,
+    include: &[Vec<u8>],
+    case_insensitive: bool,
+    options: DiffOptions,
+) -> Result<Vec<FileDiff>, CliError> {
+    let planned = plan_tree_diffs(
+        store,
+        from_tree,
+        to_tree,
+        include,
+        case_insensitive,
+        options.find_renames,
+        options.find_copies,
+    )?;
+
+    let mut diffs = Vec::with_capacity(planned.len());
+    for item in &planned {
+        diffs.push(diff_planned_entry(store, item, options)?);
+    }
+    Ok(diffs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_external_difftool(
+    store: &dyn ObjectStore,
+    from_tree: Option<&ObjectId>,
+    to_tree: &ObjectId,
+    include: &[Vec<u8>],
+    case_insensitive: bool,
+    find_renames: Option<u8>,
+    find_copies: Option<u8>,
+    tool: &str,
+    env_template: Option<&str>,
+) -> Result<(), CliError> {
+    let planned = plan_tree_diffs(
+        store,
+        from_tree,
+        to_tree,
+        include,
+        case_insensitive,
+        find_renames,
+        find_copies,
+    )?;
+    for item in &planned {
+        let left_bytes = match &item.before {
+            Some(entry) if is_regular_file(entry.kind) => read_file(store, &entry.target)?,
+            _ => Vec::new(),
+        };
+        let right_bytes = match &item.after {
+            Some(entry) if is_regular_file(entry.kind) => read_file(store, &entry.target)?,
+            _ => Vec::new(),
+        };
+        difftool::run_diff_tool(tool, env_template, &item.path, &left_bytes, &right_bytes)?;
+    }
+    Ok(())
+}
+
+fn plan_tree_diffs(
+    store: &dyn ObjectStore,
+    from_tree: Option<&ObjectId>,
+    to_tree: &ObjectId,
+    include: &[Vec<u8>],
+    case_insensitive: bool,
+    find_renames: Option<u8>,
+    find_copies: Option<u8>,
+) -> Result<Vec<PlannedDiffEntry>, CliError> {
+    let mut tree_cache = TreeCache::new(store);
+    let tree_diff = match from_tree {
+        Some(old_tree) => tree_cache.diff_trees(old_tree, to_tree)?,
+        None => tree_cache.diff_from_empty_with(to_tree, EmptyDirs::Keep)?,
+    };
+
+    let changed_paths: BTreeSet<Vec<u8>> = tree_diff.keys().cloned().collect();
+    let selected = select_changed_paths(&changed_paths, include, case_insensitive)?;
+
+    let rename_threshold = find_renames.or(find_copies);
+    if rename_threshold.is_none() && find_copies.is_none() {
+        let mut planned = Vec::with_capacity(selected.len());
+        for path in selected {
+            let Some(entry) = tree_diff.get(&path) else {
+                continue;
+            };
+            if entry.old == entry.new {
+                continue;
+            }
+            let change = match (&entry.old, &entry.new) {
+                (None, Some(_)) => DiffChangeKind::Added,
+                (Some(_), None) => DiffChangeKind::Deleted,
+                _ => DiffChangeKind::Modified,
+            };
+            planned.push(PlannedDiffEntry {
+                path,
+                old_path: None,
+                similarity: None,
+                change,
+                before: entry.old.clone(),
+                after: entry.new.clone(),
+            });
+        }
+        return Ok(planned);
+    }
+
+    // Collect deleted, added, and modified entries across selected paths.
+    let mut deleted: Vec<(Vec<u8>, Entry)> = Vec::new();
+    let mut added: Vec<(Vec<u8>, Entry)> = Vec::new();
+    let mut planned: Vec<PlannedDiffEntry> = Vec::new();
+
+    for path in &selected {
+        let Some(entry) = tree_diff.get(path) else {
+            continue;
+        };
+        if entry.old == entry.new {
+            continue;
+        }
+        match (&entry.old, &entry.new) {
+            (Some(old), None) if is_regular_file(old.kind) => {
+                deleted.push((path.clone(), old.clone()));
+            }
+            (None, Some(new)) if is_regular_file(new.kind) => {
+                added.push((path.clone(), new.clone()));
+            }
+            (old, new) => {
+                let change = match (old, new) {
+                    (None, Some(_)) => DiffChangeKind::Added,
+                    (Some(_), None) => DiffChangeKind::Deleted,
+                    _ => DiffChangeKind::Modified,
+                };
+                planned.push(PlannedDiffEntry {
+                    path: path.clone(),
+                    old_path: None,
+                    similarity: None,
+                    change,
+                    before: old.clone(),
+                    after: new.clone(),
+                });
+            }
+        }
+    }
+
+    let mut matched_del = vec![false; deleted.len()];
+    let mut matched_add = vec![false; added.len()];
+
+    if let Some(threshold) = rename_threshold {
+        // Pass 1: exact content hash match (`ObjectId` equality -> 100% similarity).
+        for (ai, (add_path, add_entry)) in added.iter().enumerate() {
+            if matched_add.get(ai).copied().unwrap_or(true) {
+                continue;
+            }
+            for (di, (del_path, del_entry)) in deleted.iter().enumerate() {
+                if matched_del.get(di).copied().unwrap_or(true) {
+                    continue;
+                }
+                if del_entry.target == add_entry.target {
+                    if let Some(slot) = matched_del.get_mut(di) {
+                        *slot = true;
+                    }
+                    if let Some(slot) = matched_add.get_mut(ai) {
+                        *slot = true;
+                    }
+                    planned.push(PlannedDiffEntry {
+                        path: add_path.clone(),
+                        old_path: Some(del_path.clone()),
+                        similarity: Some(100),
+                        change: DiffChangeKind::Renamed,
+                        before: Some(del_entry.clone()),
+                        after: Some(add_entry.clone()),
+                    });
+                    break;
+                }
+            }
+        }
+
+        // Pass 2: fuzzy similarity matching for remaining deleted/added pairs.
+        let rem_del: Vec<usize> = (0..deleted.len())
+            .filter(|&i| !matched_del.get(i).copied().unwrap_or(true))
+            .take(MAX_FUZZY_CANDIDATES)
+            .collect();
+        let rem_add: Vec<usize> = (0..added.len())
+            .filter(|&i| !matched_add.get(i).copied().unwrap_or(true))
+            .take(MAX_FUZZY_CANDIDATES)
+            .collect();
+
+        if !rem_del.is_empty() && !rem_add.is_empty() {
+            let mut del_blobs: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
+            for &di in &rem_del {
+                if let Some((_, entry)) = deleted.get(di) {
+                    let bytes = read_file(store, &entry.target)?;
+                    if bytes.len() <= MAX_SIMILARITY_BLOB_BYTES {
+                        del_blobs.insert(di, bytes);
+                    }
+                }
+            }
+            let mut add_blobs: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
+            for &ai in &rem_add {
+                if let Some((_, entry)) = added.get(ai) {
+                    let bytes = read_file(store, &entry.target)?;
+                    if bytes.len() <= MAX_SIMILARITY_BLOB_BYTES {
+                        add_blobs.insert(ai, bytes);
+                    }
+                }
+            }
+
+            let mut candidates: Vec<(u8, usize, usize)> = Vec::new();
+            for (&di, d_bytes) in &del_blobs {
+                for (&ai, a_bytes) in &add_blobs {
+                    let sim = compute_similarity(d_bytes, a_bytes);
+                    if sim >= threshold {
+                        candidates.push((sim, di, ai));
+                    }
+                }
+            }
+            // Highest similarity first; deterministic tie-break by indices.
+            candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+
+            for (sim, di, ai) in candidates {
+                if matched_del.get(di).copied().unwrap_or(true)
+                    || matched_add.get(ai).copied().unwrap_or(true)
+                {
+                    continue;
+                }
+                if let (Some((del_path, del_entry)), Some((add_path, add_entry))) =
+                    (deleted.get(di), added.get(ai))
+                {
+                    if let Some(slot) = matched_del.get_mut(di) {
+                        *slot = true;
+                    }
+                    if let Some(slot) = matched_add.get_mut(ai) {
+                        *slot = true;
+                    }
+                    planned.push(PlannedDiffEntry {
+                        path: add_path.clone(),
+                        old_path: Some(del_path.clone()),
+                        similarity: Some(sim),
+                        change: DiffChangeKind::Renamed,
+                        before: Some(del_entry.clone()),
+                        after: Some(add_entry.clone()),
+                    });
+                }
+            }
+        }
+    }
+
+    // Step 2: copy detection for remaining unmatched added files against `from_tree`.
+    if let Some(copy_threshold) = find_copies {
+        if let Some(old_tree_id) = from_tree {
+            let has_unmatched_add = matched_add.iter().any(|&m| !m);
+            if has_unmatched_add {
+                let mut old_files = BTreeMap::new();
+                tree_cache.flatten(
+                    old_tree_id,
+                    &mut old_files,
+                    None,
+                    crate::wc::tree::EmptyDirs::Omit,
+                )?;
+                let mut by_target: std::collections::HashMap<ObjectId, Vec<(Vec<u8>, Entry)>> =
+                    std::collections::HashMap::new();
+                let mut regular_old: Vec<(Vec<u8>, Entry)> = Vec::new();
+                for (path, entry) in old_files {
+                    if is_regular_file(entry.kind) {
+                        by_target
+                            .entry(entry.target.clone())
+                            .or_default()
+                            .push((path.clone(), entry.clone()));
+                        if regular_old.len() < MAX_FUZZY_CANDIDATES {
+                            regular_old.push((path, entry));
+                        }
+                    }
+                }
+
+                // Exact copy pass.
+                for (ai, (add_path, add_entry)) in added.iter().enumerate() {
+                    if matched_add.get(ai).copied().unwrap_or(true) {
+                        continue;
+                    }
+                    if let Some(sources) = by_target.get(&add_entry.target) {
+                        if let Some((src_path, src_entry)) = sources.first() {
+                            if let Some(slot) = matched_add.get_mut(ai) {
+                                *slot = true;
+                            }
+                            planned.push(PlannedDiffEntry {
+                                path: add_path.clone(),
+                                old_path: Some(src_path.clone()),
+                                similarity: Some(100),
+                                change: DiffChangeKind::Copied,
+                                before: Some(src_entry.clone()),
+                                after: Some(add_entry.clone()),
+                            });
+                        }
+                    }
+                }
+
+                // Fuzzy copy pass for remaining unmatched added files.
+                let mut old_blobs: Vec<Option<Vec<u8>>> = Vec::new();
+                for (ai, (add_path, add_entry)) in added.iter().enumerate() {
+                    if matched_add.get(ai).copied().unwrap_or(true) {
+                        continue;
+                    }
+                    let add_bytes = read_file(store, &add_entry.target)?;
+                    if add_bytes.len() > MAX_SIMILARITY_BLOB_BYTES {
+                        continue;
+                    }
+                    if old_blobs.is_empty() {
+                        old_blobs.reserve(regular_old.len());
+                        for (_, src_entry) in &regular_old {
+                            let bytes = read_file(store, &src_entry.target)?;
+                            if bytes.len() <= MAX_SIMILARITY_BLOB_BYTES {
+                                old_blobs.push(Some(bytes));
+                            } else {
+                                old_blobs.push(None);
+                            }
+                        }
+                    }
+                    let mut best: Option<(u8, usize)> = None;
+                    for (si, maybe_bytes) in old_blobs.iter().enumerate() {
+                        let Some(src_bytes) = maybe_bytes.as_deref() else {
+                            continue;
+                        };
+                        let sim = compute_similarity(src_bytes, &add_bytes);
+                        if sim >= copy_threshold && best.is_none_or(|(best_sim, _)| sim > best_sim)
+                        {
+                            best = Some((sim, si));
+                        }
+                    }
+                    if let Some((sim, si)) = best {
+                        if let Some((src_path, src_entry)) = regular_old.get(si) {
+                            if let Some(slot) = matched_add.get_mut(ai) {
+                                *slot = true;
+                            }
+                            planned.push(PlannedDiffEntry {
+                                path: add_path.clone(),
+                                old_path: Some(src_path.clone()),
+                                similarity: Some(sim),
+                                change: DiffChangeKind::Copied,
+                                before: Some(src_entry.clone()),
+                                after: Some(add_entry.clone()),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Emit remaining unmatched deletes and adds.
+    for (di, (del_path, del_entry)) in deleted.into_iter().enumerate() {
+        if !matched_del.get(di).copied().unwrap_or(true) {
+            planned.push(PlannedDiffEntry {
+                path: del_path,
+                old_path: None,
+                similarity: None,
+                change: DiffChangeKind::Deleted,
+                before: Some(del_entry),
+                after: None,
+            });
+        }
+    }
+    for (ai, (add_path, add_entry)) in added.into_iter().enumerate() {
+        if !matched_add.get(ai).copied().unwrap_or(true) {
+            planned.push(PlannedDiffEntry {
+                path: add_path,
+                old_path: None,
+                similarity: None,
+                change: DiffChangeKind::Added,
+                before: None,
+                after: Some(add_entry),
+            });
+        }
+    }
+
+    planned.sort_by(|a, b| a.path.cmp(&b.path).then(a.old_path.cmp(&b.old_path)));
+    Ok(planned)
 }
 
 /// Returns `true` when the requested diff may read `@` (default arguments, an
@@ -314,9 +783,41 @@ pub(crate) fn diff_path_entries(
         (Some(_), None) => DiffChangeKind::Deleted,
         _ => DiffChangeKind::Modified,
     };
+    let item = PlannedDiffEntry {
+        path: path.to_vec(),
+        old_path: None,
+        similarity: None,
+        change,
+        before: before.cloned(),
+        after: after.cloned(),
+    };
+    diff_planned_entry(
+        store,
+        &item,
+        DiffOptions {
+            context,
+            include_patch,
+            word_diff: false,
+            find_renames: None,
+            find_copies: None,
+        },
+    )
+}
+
+fn diff_planned_entry(
+    store: &dyn ObjectStore,
+    item: &PlannedDiffEntry,
+    options: DiffOptions,
+) -> Result<FileDiff, CliError> {
+    let path = item.path.as_slice();
+    let old_path = item.old_path.as_deref();
+    let before = item.before.as_ref();
+    let after = item.after.as_ref();
+    let change = item.change;
     let before_kind = before.map(|entry| entry.kind);
     let after_kind = after.map(|entry| entry.kind);
-    let escaped = escape(path);
+    let escaped_new = escape(path);
+    let escaped_old = old_path.map_or_else(|| escaped_new.clone(), escape);
 
     let both_regular = before.is_none_or(|entry| is_regular_file(entry.kind))
         && after.is_none_or(|entry| is_regular_file(entry.kind));
@@ -336,21 +837,35 @@ pub(crate) fn diff_path_entries(
         if is_text {
             let old_slice = before_bytes.as_deref().unwrap_or(&[]);
             let new_slice = after_bytes.as_deref().unwrap_or(&[]);
-            let text_diff = diff_text_lines(old_slice, new_slice, context);
-            let patch = if include_patch {
+            let text_diff = if options.word_diff {
+                diff_text_words(old_slice, new_slice, options.context)
+            } else {
+                diff_text_lines(old_slice, new_slice, options.context)
+            };
+            let patch = if options.include_patch {
                 let mut text = String::new();
-                let _ = writeln!(text, "diff --ord a/{escaped} b/{escaped}");
+                let _ = writeln!(text, "diff --ord a/{escaped_old} b/{escaped_new}");
+                write_rename_copy_headers(
+                    &mut text,
+                    change,
+                    item.similarity,
+                    &escaped_old,
+                    &escaped_new,
+                );
                 write_mode_headers(&mut text, before_kind, after_kind);
-                if old_slice != new_slice || before.is_none() || after.is_none() {
+                if old_slice != new_slice
+                    || (before.is_none() || after.is_none())
+                        && !matches!(change, DiffChangeKind::Renamed | DiffChangeKind::Copied)
+                {
                     if before.is_none() {
                         let _ = writeln!(text, "--- /dev/null");
                     } else {
-                        let _ = writeln!(text, "--- a/{escaped}");
+                        let _ = writeln!(text, "--- a/{escaped_old}");
                     }
                     if after.is_none() {
                         let _ = writeln!(text, "+++ /dev/null");
                     } else {
-                        let _ = writeln!(text, "+++ b/{escaped}");
+                        let _ = writeln!(text, "+++ b/{escaped_new}");
                     }
                     text.push_str(&text_diff.hunks);
                 }
@@ -360,6 +875,8 @@ pub(crate) fn diff_path_entries(
             };
             return Ok(FileDiff {
                 path: path.to_vec(),
+                old_path: item.old_path.clone(),
+                similarity: item.similarity,
                 change,
                 before_kind,
                 after_kind,
@@ -370,27 +887,40 @@ pub(crate) fn diff_path_entries(
             });
         }
 
-        let patch = if include_patch {
+        let patch = if options.include_patch {
             let mut text = String::new();
-            let _ = writeln!(text, "diff --ord a/{escaped} b/{escaped}");
+            let _ = writeln!(text, "diff --ord a/{escaped_old} b/{escaped_new}");
+            write_rename_copy_headers(
+                &mut text,
+                change,
+                item.similarity,
+                &escaped_old,
+                &escaped_new,
+            );
             write_mode_headers(&mut text, before_kind, after_kind);
-            let old_label = if before.is_none() {
-                "/dev/null".to_owned()
-            } else {
-                format!("a/{escaped}")
-            };
-            let new_label = if after.is_none() {
-                "/dev/null".to_owned()
-            } else {
-                format!("b/{escaped}")
-            };
-            let _ = writeln!(text, "Binary files {old_label} and {new_label} differ");
+            if before_bytes != after_bytes
+                || !matches!(change, DiffChangeKind::Renamed | DiffChangeKind::Copied)
+            {
+                let old_label = if before.is_none() {
+                    "/dev/null".to_owned()
+                } else {
+                    format!("a/{escaped_old}")
+                };
+                let new_label = if after.is_none() {
+                    "/dev/null".to_owned()
+                } else {
+                    format!("b/{escaped_new}")
+                };
+                let _ = writeln!(text, "Binary files {old_label} and {new_label} differ");
+            }
             Some(text)
         } else {
             None
         };
         return Ok(FileDiff {
             path: path.to_vec(),
+            old_path: item.old_path.clone(),
+            similarity: item.similarity,
             change,
             before_kind,
             after_kind,
@@ -401,9 +931,9 @@ pub(crate) fn diff_path_entries(
         });
     }
 
-    let patch = if include_patch {
+    let patch = if options.include_patch {
         let mut text = String::new();
-        let _ = writeln!(text, "diff --ord a/{escaped} b/{escaped}");
+        let _ = writeln!(text, "diff --ord a/{escaped_old} b/{escaped_new}");
         match (before, after) {
             (None, Some(entry)) if entry.kind == EntryKind::Symlink => {
                 let target = read_file(store, &entry.target)?;
@@ -456,6 +986,8 @@ pub(crate) fn diff_path_entries(
 
     Ok(FileDiff {
         path: path.to_vec(),
+        old_path: item.old_path.clone(),
+        similarity: item.similarity,
         change,
         before_kind,
         after_kind,
@@ -464,6 +996,32 @@ pub(crate) fn diff_path_entries(
         deletions: None,
         patch,
     })
+}
+
+fn write_rename_copy_headers(
+    out: &mut String,
+    change: DiffChangeKind,
+    similarity: Option<u8>,
+    escaped_old: &str,
+    escaped_new: &str,
+) {
+    match change {
+        DiffChangeKind::Renamed => {
+            if let Some(sim) = similarity {
+                let _ = writeln!(out, "similarity index {sim}%");
+            }
+            let _ = writeln!(out, "rename from {escaped_old}");
+            let _ = writeln!(out, "rename to {escaped_new}");
+        }
+        DiffChangeKind::Copied => {
+            if let Some(sim) = similarity {
+                let _ = writeln!(out, "similarity index {sim}%");
+            }
+            let _ = writeln!(out, "copy from {escaped_old}");
+            let _ = writeln!(out, "copy to {escaped_new}");
+        }
+        _ => {}
+    }
 }
 
 fn write_mode_headers(
@@ -551,12 +1109,16 @@ pub(crate) fn render_stat_entries_styled(
             DiffChangeKind::Added => style.added(&code),
             DiffChangeKind::Deleted => style.deleted(&code),
             DiffChangeKind::Modified => style.modified(&code),
+            DiffChangeKind::Renamed | DiffChangeKind::Copied => style.kind_changed(&code),
         };
         let mut details = Vec::new();
         if let (Some(ins), Some(del)) = (entry.insertions, entry.deletions) {
             let ins_str = style.added(&format!("+{ins}"));
             let del_str = style.deleted(&format!("-{del}"));
             details.push(format!("{ins_str} {del_str}"));
+        }
+        if let Some(sim) = entry.similarity {
+            details.push(style.dim(&format!("[{sim}%]")));
         }
         for marker in stat_markers(entry) {
             let bracketed = format!("[{marker}]");
@@ -566,13 +1128,16 @@ pub(crate) fn render_stat_entries_styled(
                 details.push(style.dim(&bracketed));
             }
         }
-        let escaped_path = escape(&entry.path);
+        let display_path = match &entry.old_path {
+            Some(old) => format!("{} -> {}", escape(old), escape(&entry.path)),
+            None => escape(&entry.path),
+        };
         if details.is_empty() {
-            let _ = writeln!(out, "{indent}{styled_code} {escaped_path}");
+            let _ = writeln!(out, "{indent}{styled_code} {display_path}");
         } else {
             let _ = writeln!(
                 out,
-                "{indent}{styled_code} {escaped_path}  {}",
+                "{indent}{styled_code} {display_path}  {}",
                 details.join(" "),
             );
         }
@@ -623,6 +1188,16 @@ pub(crate) fn render_patches(out: &mut String, diffs: &[FileDiff]) {
 /// Renders unified patches for human-readable terminal output, escaping all
 /// untrusted content bytes via [`escape`] before applying semantic [`Style`].
 pub(crate) fn render_patches_styled(out: &mut String, diffs: &[FileDiff], style: Style) {
+    render_patches_styled_with_options(out, diffs, style, false);
+}
+
+/// Renders unified or word-level patches for human-readable terminal output.
+pub(crate) fn render_patches_styled_with_options(
+    out: &mut String,
+    diffs: &[FileDiff],
+    style: Style,
+    word_diff: bool,
+) {
     for entry in diffs {
         let Some(patch) = &entry.patch else {
             continue;
@@ -643,8 +1218,15 @@ pub(crate) fn render_patches_styled(out: &mut String, diffs: &[FileDiff], style:
                     || line.starts_with("old mode ")
                     || line.starts_with("new mode ")
                     || line.starts_with("Binary files ")
+                    || line.starts_with("similarity index ")
                 {
                     let _ = writeln!(out, "{}", style.dim(line));
+                } else if line.starts_with("rename from ")
+                    || line.starts_with("rename to ")
+                    || line.starts_with("copy from ")
+                    || line.starts_with("copy to ")
+                {
+                    let _ = writeln!(out, "{}", style.kind_changed(line));
                 } else if line.starts_with("conflict entry: ") {
                     let _ = writeln!(out, "{}", style.conflict(line));
                 } else if line.starts_with("symlink ")
@@ -660,6 +1242,8 @@ pub(crate) fn render_patches_styled(out: &mut String, diffs: &[FileDiff], style:
                 let _ = writeln!(out, "{}", style.branch_badge(line));
             } else if line.starts_with("\\ ") {
                 let _ = writeln!(out, "{}", style.dim(line));
+            } else if word_diff {
+                render_word_diff_line_styled(out, line, style);
             } else if let Some(rest) = line.strip_prefix('+') {
                 let escaped = escape(rest.as_bytes());
                 let _ = writeln!(out, "{}", style.added(&format!("+{escaped}")));
@@ -674,6 +1258,66 @@ pub(crate) fn render_patches_styled(out: &mut String, diffs: &[FileDiff], style:
             }
         }
     }
+}
+
+fn render_word_diff_line_styled(out: &mut String, line: &str, style: Style) {
+    let mut rest = line;
+    while !rest.is_empty() {
+        let next_del = rest.find("[-");
+        let next_add = rest.find("{+");
+        match (next_del, next_add) {
+            (Some(d), Some(a)) if d <= a => {
+                if let Some(prefix) = rest.get(..d) {
+                    out.push_str(&escape(prefix.as_bytes()));
+                }
+                let after_open = rest.get(d.saturating_add(2)..).unwrap_or("");
+                if let Some(close) = after_open.find("-]") {
+                    let inner = after_open.get(..close).unwrap_or("");
+                    let escaped = escape(inner.as_bytes());
+                    out.push_str(&style.deleted(&format!("[-{escaped}-]")));
+                    rest = after_open.get(close.saturating_add(2)..).unwrap_or("");
+                } else {
+                    out.push_str(&escape(rest.get(d..).unwrap_or("").as_bytes()));
+                    break;
+                }
+            }
+            (Some(d), None) => {
+                if let Some(prefix) = rest.get(..d) {
+                    out.push_str(&escape(prefix.as_bytes()));
+                }
+                let after_open = rest.get(d.saturating_add(2)..).unwrap_or("");
+                if let Some(close) = after_open.find("-]") {
+                    let inner = after_open.get(..close).unwrap_or("");
+                    let escaped = escape(inner.as_bytes());
+                    out.push_str(&style.deleted(&format!("[-{escaped}-]")));
+                    rest = after_open.get(close.saturating_add(2)..).unwrap_or("");
+                } else {
+                    out.push_str(&escape(rest.get(d..).unwrap_or("").as_bytes()));
+                    break;
+                }
+            }
+            (_, Some(a)) => {
+                if let Some(prefix) = rest.get(..a) {
+                    out.push_str(&escape(prefix.as_bytes()));
+                }
+                let after_open = rest.get(a.saturating_add(2)..).unwrap_or("");
+                if let Some(close) = after_open.find("+}") {
+                    let inner = after_open.get(..close).unwrap_or("");
+                    let escaped = escape(inner.as_bytes());
+                    out.push_str(&style.added(&format!("{{+{escaped}+}}")));
+                    rest = after_open.get(close.saturating_add(2)..).unwrap_or("");
+                } else {
+                    out.push_str(&escape(rest.get(a..).unwrap_or("").as_bytes()));
+                    break;
+                }
+            }
+            (None, None) => {
+                out.push_str(&escape(rest.as_bytes()));
+                break;
+            }
+        }
+    }
+    out.push('\n');
 }
 
 /// Serializes changed file diffs into the `files` JSON array.
@@ -710,6 +1354,12 @@ pub(crate) fn diff_files_json(diffs: &[FileDiff], include_patch: bool) -> Json {
                     }),
                 ),
             ];
+            if let Some(old_path) = &entry.old_path {
+                fields.push(("old_path", Json::text(escape(old_path))));
+            }
+            if let Some(similarity) = entry.similarity {
+                fields.push(("similarity", Json::Number(u64::from(similarity))));
+            }
             if include_patch {
                 fields.push((
                     "patch",

@@ -503,3 +503,110 @@ fn m9_rehearse_inventory_leaves_the_working_tree_ord_directory_git_and_refs_unch
         Vec::<String>::new()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn m9_rehearse_pr_inspects_metadata_and_diff_read_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let ord = colocated("m9-rehearse-pr");
+    let tools = TestDir::new_executable("m9-rehearse-pr-gh");
+    let gh = tools.path().join("fake-gh.sh");
+    let script = r#"#!/bin/sh
+set -eu
+if [ "${GH_PROMPT_DISABLED:-}" != "1" ]; then
+  echo "GH_PROMPT_DISABLED not set" >&2
+  exit 2
+fi
+if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+  printf '42\tAdd native review\tOPEN\talice\tmain\tfeat/review\t0123456789abcdef\thttps://github.com/acme/widgets/pull/42\tSummary line 1\\nSummary line 2\n'
+  exit 0
+fi
+if [ "$1" = "pr" ] && [ "$2" = "diff" ]; then
+  printf 'diff --git a/app.txt b/app.txt\n--- a/app.txt\n+++ b/app.txt\n@@ -1 +1 @@\n-one\n+two\n'
+  exit 0
+fi
+echo "unexpected gh args: $*" >&2
+exit 1
+"#;
+    fs::write(&gh, script).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let before = tree_digest(&ord.work());
+
+    // Human-readable output includes metadata and diff.
+    let out = ord_command(&ord, &["rehearse", "pr", "42", "--github", "acme/widgets"])
+        .env("ORD_GH", &gh)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = stdout(&out);
+    assert!(text.contains("PR #42: Add native review"), "{text}");
+    assert!(text.contains("Author: alice"), "{text}");
+    assert!(text.contains("Refs:   main <- feat/review"), "{text}");
+    assert!(text.contains("Summary line 1\nSummary line 2"), "{text}");
+    assert!(text.contains("diff --git a/app.txt b/app.txt"), "{text}");
+
+    // `--no-diff` omits diff.
+    let no_diff = ord_command(
+        &ord,
+        &[
+            "rehearse",
+            "pr",
+            "42",
+            "--github",
+            "acme/widgets",
+            "--no-diff",
+        ],
+    )
+    .env("ORD_GH", &gh)
+    .output()
+    .unwrap();
+    assert!(no_diff.status.success(), "{no_diff:?}");
+    let no_diff_text = stdout(&no_diff);
+    assert!(
+        no_diff_text.contains("PR #42: Add native review"),
+        "{no_diff_text}"
+    );
+    assert!(!no_diff_text.contains("diff --git"), "{no_diff_text}");
+
+    // `--json` emits CLI v1 envelope with metadata and diff.
+    let json_out = ord_command(
+        &ord,
+        &["rehearse", "pr", "42", "--github", "acme/widgets", "--json"],
+    )
+    .env("ORD_GH", &gh)
+    .output()
+    .unwrap();
+    assert!(json_out.status.success(), "{json_out:?}");
+    let json_text = stdout(&json_out);
+    assert!(
+        json_text.contains("\"command\":\"rehearse pr\""),
+        "{json_text}"
+    );
+    assert!(json_text.contains("\"number\":42"), "{json_text}");
+    assert!(
+        json_text.contains("\"title\":\"Add native review\""),
+        "{json_text}"
+    );
+    assert!(json_text.contains("\"diff\":\"diff --git"), "{json_text}");
+
+    // Rejects invalid repo spec and PR number 0.
+    let bad_repo = ord_command(&ord, &["rehearse", "pr", "42", "--github", "--evil"])
+        .env("ORD_GH", &gh)
+        .output()
+        .unwrap();
+    assert!(!bad_repo.status.success());
+
+    let bad_num = ord_command(&ord, &["rehearse", "pr", "0", "--github", "acme/widgets"])
+        .env("ORD_GH", &gh)
+        .output()
+        .unwrap();
+    assert!(!bad_num.status.success());
+
+    // Repository is completely untouched.
+    assert_eq!(
+        digest_diff(&before, &tree_digest(&ord.work())),
+        Vec::<String>::new()
+    );
+}

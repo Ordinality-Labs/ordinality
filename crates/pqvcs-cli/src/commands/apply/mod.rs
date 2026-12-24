@@ -2,6 +2,7 @@
 //! application with read-only `--check`/`--dry-run`, agent scope enforcement,
 //! `--3way` conflict fallback, `--save`, and `--json`.
 
+pub(crate) mod binary;
 pub(crate) mod hunk;
 pub(crate) mod parser;
 
@@ -46,6 +47,7 @@ use crate::wc::state::Entry;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge::merge_trees;
 
+use self::binary::{apply_binary_block, BinaryBlockKind};
 use self::hunk::{
     apply_hunks_exact, expected_deleted_file, materialize_created_file,
     synthesize_absent_file_three_way, synthesize_three_way,
@@ -97,6 +99,8 @@ enum FileOutcomeStatus {
     Created,
     Modified,
     Deleted,
+    Renamed,
+    Copied,
     Conflicted,
 }
 
@@ -106,6 +110,8 @@ impl FileOutcomeStatus {
             Self::Created => "created",
             Self::Modified => "modified",
             Self::Deleted => "deleted",
+            Self::Renamed => "renamed",
+            Self::Copied => "copied",
             Self::Conflicted => "conflicted",
         }
     }
@@ -114,8 +120,10 @@ impl FileOutcomeStatus {
 #[derive(Debug, Clone)]
 struct FileOutcome {
     path: Vec<u8>,
+    old_path: Option<Vec<u8>>,
     status: FileOutcomeStatus,
     hunks: usize,
+    binary: bool,
 }
 
 #[derive(Debug)]
@@ -418,6 +426,9 @@ fn collect_target_paths(patches: &[FilePatch]) -> Vec<Vec<u8>> {
     let mut seen = BTreeSet::new();
     for patch in patches {
         seen.insert(patch.path.clone());
+        if let Some(ref old_path) = patch.old_path {
+            seen.insert(old_path.clone());
+        }
     }
     seen.into_iter().collect()
 }
@@ -426,6 +437,22 @@ fn collect_target_paths(patches: &[FilePatch]) -> Vec<Vec<u8>> {
 enum StagedFile {
     Present { bytes: Vec<u8>, kind: EntryKind },
     Absent,
+}
+
+#[derive(Debug, Clone)]
+struct FileOutcomeRecord {
+    status: FileOutcomeStatus,
+    old_path: Option<Vec<u8>>,
+    hunks: usize,
+    binary: bool,
+}
+
+fn effective_kind(base: EntryKind, mode_executable: Option<bool>) -> EntryKind {
+    match mode_executable {
+        Some(true) => EntryKind::Executable,
+        Some(false) => EntryKind::File,
+        None => base,
+    }
 }
 
 fn plan_apply(
@@ -441,24 +468,37 @@ fn plan_apply(
     let mut exact_changes: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
     let mut three_way_base: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
     let mut three_way_theirs: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
-    let mut file_records: BTreeMap<Vec<u8>, (FileOutcomeStatus, usize)> = BTreeMap::new();
+    let mut file_records: BTreeMap<Vec<u8>, FileOutcomeRecord> = BTreeMap::new();
     let mut hunks_applied = 0usize;
     let mut hunks_conflicted = 0usize;
 
     for fp in patches {
-        let existing = load_staged_entry(&mut cache, store, &current.tree, &mut staged, &fp.path)?;
+        let is_binary = fp.binary.is_some();
+        let allow_binary_target = is_binary || fp.hunks.is_empty();
         let hunk_count = fp.hunks.len();
 
         match fp.op {
             PatchOp::Create => {
-                let created_bytes = materialize_created_file(&fp.hunks).map_err(|err| {
-                    CliError::Apply(format!(
-                        "patch failed for {} ({}): {}",
-                        escape(&fp.path),
-                        err.header,
-                        err.reason
-                    ))
-                })?;
+                let existing = load_staged_entry(
+                    &mut cache,
+                    store,
+                    &current.tree,
+                    &mut staged,
+                    &fp.path,
+                    allow_binary_target,
+                )?;
+                let created_bytes = if let Some(ref bp) = fp.binary {
+                    apply_binary_block(&bp.forward, None)?
+                } else {
+                    materialize_created_file(&fp.hunks).map_err(|err| {
+                        CliError::Apply(format!(
+                            "patch failed for {} ({}): {}",
+                            escape(&fp.path),
+                            err.header,
+                            err.reason
+                        ))
+                    })?
+                };
                 let kind = if fp.executable {
                     EntryKind::Executable
                 } else {
@@ -486,8 +526,10 @@ fn plan_apply(
                         record_file_outcome(
                             &mut file_records,
                             &fp.path,
+                            None,
                             FileOutcomeStatus::Created,
                             hunk_count,
+                            is_binary,
                         );
                     }
                     StagedFile::Present { .. } => {
@@ -511,21 +553,56 @@ fn plan_apply(
                         record_file_outcome(
                             &mut file_records,
                             &fp.path,
+                            None,
                             FileOutcomeStatus::Conflicted,
                             hunk_count,
+                            is_binary,
                         );
                     }
                 }
             }
             PatchOp::Delete => {
-                let expected_bytes = expected_deleted_file(&fp.hunks).map_err(|err| {
-                    CliError::Apply(format!(
-                        "patch failed for {} ({}): {}",
-                        escape(&fp.path),
-                        err.header,
-                        err.reason
-                    ))
-                })?;
+                let existing = load_staged_entry(
+                    &mut cache,
+                    store,
+                    &current.tree,
+                    &mut staged,
+                    &fp.path,
+                    allow_binary_target || fp.old_path.is_some(),
+                )?;
+                let expected_bytes = if let Some(ref bp) = fp.binary {
+                    match &bp.reverse {
+                        Some(rev) if rev.kind == BinaryBlockKind::Literal => Some(rev.data.clone()),
+                        _ => None,
+                    }
+                } else if let Some(ref src_path) = fp.old_path {
+                    // Reversed copy: reconstruct expected copied bytes from source when present.
+                    let src = load_staged_entry(
+                        &mut cache,
+                        store,
+                        &current.tree,
+                        &mut staged,
+                        src_path,
+                        true,
+                    )?;
+                    match src {
+                        StagedFile::Present { bytes, .. } if fp.hunks.is_empty() => Some(bytes),
+                        StagedFile::Present { bytes, .. } => {
+                            apply_hunks_exact(&bytes, &fp.hunks).ok()
+                        }
+                        StagedFile::Absent => None,
+                    }
+                } else {
+                    Some(expected_deleted_file(&fp.hunks).map_err(|err| {
+                        CliError::Apply(format!(
+                            "patch failed for {} ({}): {}",
+                            escape(&fp.path),
+                            err.header,
+                            err.reason
+                        ))
+                    })?)
+                };
+
                 match existing {
                     StagedFile::Absent => {
                         if !three_way {
@@ -537,20 +614,26 @@ fn plan_apply(
                         record_file_outcome(
                             &mut file_records,
                             &fp.path,
+                            None,
                             FileOutcomeStatus::Deleted,
                             hunk_count,
+                            is_binary,
                         );
                     }
                     StagedFile::Present { bytes, kind } => {
-                        if bytes == expected_bytes {
+                        let matches_expected =
+                            expected_bytes.as_ref().is_none_or(|exp| bytes == *exp);
+                        if matches_expected {
                             exact_changes.insert(fp.path.clone(), None);
                             staged.insert(fp.path.clone(), StagedFile::Absent);
                             hunks_applied = hunks_applied.saturating_add(hunk_count);
                             record_file_outcome(
                                 &mut file_records,
                                 &fp.path,
+                                None,
                                 FileOutcomeStatus::Deleted,
                                 hunk_count,
+                                is_binary,
                             );
                         } else if !three_way {
                             let header = fp.hunks.first().map_or("delete", |h| h.header.as_str());
@@ -558,13 +641,9 @@ fn plan_apply(
                                 "patch failed for {} ({header}): working copy content does not match deleted lines",
                                 escape(&fp.path)
                             )));
-                        } else {
-                            let base_blob = store_file(
-                                store,
-                                hash_alg,
-                                &expected_bytes,
-                                &ChunkerParams::default(),
-                            )?;
+                        } else if let Some(exp) = expected_bytes {
+                            let base_blob =
+                                store_file(store, hash_alg, &exp, &ChunkerParams::default())?;
                             three_way_base.insert(
                                 fp.path.clone(),
                                 Some(Entry {
@@ -577,85 +656,34 @@ fn plan_apply(
                             record_file_outcome(
                                 &mut file_records,
                                 &fp.path,
+                                None,
                                 FileOutcomeStatus::Conflicted,
                                 hunk_count,
+                                is_binary,
                             );
                         }
                     }
                 }
             }
-            PatchOp::Modify => match existing {
-                StagedFile::Absent => {
-                    if !three_way {
-                        return Err(CliError::Apply(format!(
-                            "patch failed for {}: file does not exist",
-                            escape(&fp.path)
-                        )));
-                    }
-                    let (base_bytes, theirs_bytes) = synthesize_absent_file_three_way(&fp.hunks);
-                    let base_blob =
-                        store_file(store, hash_alg, &base_bytes, &ChunkerParams::default())?;
-                    let theirs_blob =
-                        store_file(store, hash_alg, &theirs_bytes, &ChunkerParams::default())?;
-                    three_way_base.insert(
-                        fp.path.clone(),
-                        Some(Entry {
-                            kind: EntryKind::File,
-                            target: base_blob,
-                        }),
-                    );
-                    three_way_theirs.insert(
-                        fp.path.clone(),
-                        Some(Entry {
-                            kind: EntryKind::File,
-                            target: theirs_blob,
-                        }),
-                    );
-                    hunks_conflicted = hunks_conflicted.saturating_add(hunk_count.max(1));
-                    record_file_outcome(
-                        &mut file_records,
-                        &fp.path,
-                        FileOutcomeStatus::Conflicted,
-                        hunk_count,
-                    );
-                }
-                StagedFile::Present { bytes, kind } => match apply_hunks_exact(&bytes, &fp.hunks) {
-                    Ok(updated_bytes) => {
-                        let blob_id =
-                            store_file(store, hash_alg, &updated_bytes, &ChunkerParams::default())?;
-                        exact_changes.insert(
-                            fp.path.clone(),
-                            Some(Entry {
-                                kind,
-                                target: blob_id,
-                            }),
-                        );
-                        staged.insert(
-                            fp.path.clone(),
-                            StagedFile::Present {
-                                bytes: updated_bytes,
-                                kind,
-                            },
-                        );
-                        hunks_applied = hunks_applied.saturating_add(hunk_count);
-                        record_file_outcome(
-                            &mut file_records,
-                            &fp.path,
-                            FileOutcomeStatus::Modified,
-                            hunk_count,
-                        );
-                    }
-                    Err(failure) => {
-                        if !three_way {
+            PatchOp::Modify => {
+                let existing = load_staged_entry(
+                    &mut cache,
+                    store,
+                    &current.tree,
+                    &mut staged,
+                    &fp.path,
+                    allow_binary_target,
+                )?;
+                match existing {
+                    StagedFile::Absent => {
+                        if !three_way || is_binary {
                             return Err(CliError::Apply(format!(
-                                "patch failed for {} (hunk {}, {}): {}",
-                                escape(&fp.path),
-                                failure.hunk_index,
-                                failure.header,
-                                failure.reason
+                                "patch failed for {}: file does not exist",
+                                escape(&fp.path)
                             )));
                         }
-                        let (base_bytes, theirs_bytes) = synthesize_three_way(&bytes, &fp.hunks);
+                        let (base_bytes, theirs_bytes) =
+                            synthesize_absent_file_three_way(&fp.hunks);
                         let base_blob =
                             store_file(store, hash_alg, &base_bytes, &ChunkerParams::default())?;
                         let theirs_blob =
@@ -663,14 +691,14 @@ fn plan_apply(
                         three_way_base.insert(
                             fp.path.clone(),
                             Some(Entry {
-                                kind,
+                                kind: EntryKind::File,
                                 target: base_blob,
                             }),
                         );
                         three_way_theirs.insert(
                             fp.path.clone(),
                             Some(Entry {
-                                kind,
+                                kind: EntryKind::File,
                                 target: theirs_blob,
                             }),
                         );
@@ -678,12 +706,220 @@ fn plan_apply(
                         record_file_outcome(
                             &mut file_records,
                             &fp.path,
-                            FileOutcomeStatus::Modified,
+                            None,
+                            FileOutcomeStatus::Conflicted,
                             hunk_count,
+                            false,
                         );
                     }
-                },
-            },
+                    StagedFile::Present { bytes, kind } => {
+                        let new_kind = effective_kind(kind, fp.mode_executable);
+                        if let Some(ref bp) = fp.binary {
+                            let updated_bytes = apply_binary_block(&bp.forward, Some(&bytes))?;
+                            let blob_id = store_file(
+                                store,
+                                hash_alg,
+                                &updated_bytes,
+                                &ChunkerParams::default(),
+                            )?;
+                            exact_changes.insert(
+                                fp.path.clone(),
+                                Some(Entry {
+                                    kind: new_kind,
+                                    target: blob_id,
+                                }),
+                            );
+                            staged.insert(
+                                fp.path.clone(),
+                                StagedFile::Present {
+                                    bytes: updated_bytes,
+                                    kind: new_kind,
+                                },
+                            );
+                            record_file_outcome(
+                                &mut file_records,
+                                &fp.path,
+                                None,
+                                FileOutcomeStatus::Modified,
+                                0,
+                                true,
+                            );
+                        } else {
+                            match apply_hunks_exact(&bytes, &fp.hunks) {
+                                Ok(updated_bytes) => {
+                                    let blob_id = store_file(
+                                        store,
+                                        hash_alg,
+                                        &updated_bytes,
+                                        &ChunkerParams::default(),
+                                    )?;
+                                    exact_changes.insert(
+                                        fp.path.clone(),
+                                        Some(Entry {
+                                            kind: new_kind,
+                                            target: blob_id,
+                                        }),
+                                    );
+                                    staged.insert(
+                                        fp.path.clone(),
+                                        StagedFile::Present {
+                                            bytes: updated_bytes,
+                                            kind: new_kind,
+                                        },
+                                    );
+                                    hunks_applied = hunks_applied.saturating_add(hunk_count);
+                                    record_file_outcome(
+                                        &mut file_records,
+                                        &fp.path,
+                                        None,
+                                        FileOutcomeStatus::Modified,
+                                        hunk_count,
+                                        false,
+                                    );
+                                }
+                                Err(failure) => {
+                                    if !three_way {
+                                        return Err(CliError::Apply(format!(
+                                            "patch failed for {} (hunk {}, {}): {}",
+                                            escape(&fp.path),
+                                            failure.hunk_index,
+                                            failure.header,
+                                            failure.reason
+                                        )));
+                                    }
+                                    let (base_bytes, theirs_bytes) =
+                                        synthesize_three_way(&bytes, &fp.hunks);
+                                    let base_blob = store_file(
+                                        store,
+                                        hash_alg,
+                                        &base_bytes,
+                                        &ChunkerParams::default(),
+                                    )?;
+                                    let theirs_blob = store_file(
+                                        store,
+                                        hash_alg,
+                                        &theirs_bytes,
+                                        &ChunkerParams::default(),
+                                    )?;
+                                    three_way_base.insert(
+                                        fp.path.clone(),
+                                        Some(Entry {
+                                            kind,
+                                            target: base_blob,
+                                        }),
+                                    );
+                                    three_way_theirs.insert(
+                                        fp.path.clone(),
+                                        Some(Entry {
+                                            kind: new_kind,
+                                            target: theirs_blob,
+                                        }),
+                                    );
+                                    hunks_conflicted =
+                                        hunks_conflicted.saturating_add(hunk_count.max(1));
+                                    record_file_outcome(
+                                        &mut file_records,
+                                        &fp.path,
+                                        None,
+                                        FileOutcomeStatus::Modified,
+                                        hunk_count,
+                                        false,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            PatchOp::Rename | PatchOp::Copy => {
+                let is_rename = fp.op == PatchOp::Rename;
+                let src_path = fp.old_path.as_deref().ok_or_else(|| {
+                    CliError::Apply(format!(
+                        "patch failed for {}: missing source path",
+                        escape(&fp.path)
+                    ))
+                })?;
+                let src_state = load_staged_entry(
+                    &mut cache,
+                    store,
+                    &current.tree,
+                    &mut staged,
+                    src_path,
+                    allow_binary_target,
+                )?;
+                let StagedFile::Present { bytes, kind } = src_state else {
+                    return Err(CliError::Apply(format!(
+                        "patch failed for {}: source file '{}' does not exist",
+                        escape(&fp.path),
+                        escape(src_path)
+                    )));
+                };
+                if src_path != fp.path.as_slice() {
+                    let dst_state = load_staged_entry(
+                        &mut cache,
+                        store,
+                        &current.tree,
+                        &mut staged,
+                        &fp.path,
+                        true,
+                    )?;
+                    if matches!(dst_state, StagedFile::Present { .. }) {
+                        return Err(CliError::Apply(format!(
+                            "patch failed for {}: destination file already exists",
+                            escape(&fp.path)
+                        )));
+                    }
+                }
+                let updated_bytes = if let Some(ref bp) = fp.binary {
+                    apply_binary_block(&bp.forward, Some(&bytes))?
+                } else if !fp.hunks.is_empty() {
+                    apply_hunks_exact(&bytes, &fp.hunks).map_err(|failure| {
+                        CliError::Apply(format!(
+                            "patch failed for {} (hunk {}, {}): {}",
+                            escape(&fp.path),
+                            failure.hunk_index,
+                            failure.header,
+                            failure.reason
+                        ))
+                    })?
+                } else {
+                    bytes
+                };
+                let new_kind = effective_kind(kind, fp.mode_executable);
+                let blob_id =
+                    store_file(store, hash_alg, &updated_bytes, &ChunkerParams::default())?;
+                if is_rename && src_path != fp.path.as_slice() {
+                    exact_changes.insert(src_path.to_vec(), None);
+                    staged.insert(src_path.to_vec(), StagedFile::Absent);
+                }
+                exact_changes.insert(
+                    fp.path.clone(),
+                    Some(Entry {
+                        kind: new_kind,
+                        target: blob_id,
+                    }),
+                );
+                staged.insert(
+                    fp.path.clone(),
+                    StagedFile::Present {
+                        bytes: updated_bytes,
+                        kind: new_kind,
+                    },
+                );
+                hunks_applied = hunks_applied.saturating_add(hunk_count);
+                record_file_outcome(
+                    &mut file_records,
+                    &fp.path,
+                    Some(src_path.to_vec()),
+                    if is_rename {
+                        FileOutcomeStatus::Renamed
+                    } else {
+                        FileOutcomeStatus::Copied
+                    },
+                    hunk_count,
+                    is_binary,
+                );
+            }
         }
     }
 
@@ -711,16 +947,18 @@ fn plan_apply(
     let conflict_set: BTreeSet<&[u8]> = conflicts.iter().map(Vec::as_slice).collect();
     let files = file_records
         .into_iter()
-        .map(|(path, (status, hunks))| {
+        .map(|(path, rec)| {
             let final_status = if conflict_set.contains(path.as_slice()) {
                 FileOutcomeStatus::Conflicted
             } else {
-                status
+                rec.status
             };
             FileOutcome {
                 path,
+                old_path: rec.old_path,
                 status: final_status,
-                hunks,
+                hunks: rec.hunks,
+                binary: rec.binary,
             }
         })
         .collect();
@@ -741,8 +979,19 @@ fn load_staged_entry(
     root: &ObjectId,
     staged: &mut BTreeMap<Vec<u8>, StagedFile>,
     path: &[u8],
+    allow_binary: bool,
 ) -> Result<StagedFile, CliError> {
     if let Some(existing) = staged.get(path) {
+        if !allow_binary {
+            if let StagedFile::Present { bytes, .. } = existing {
+                if looks_binary(bytes) {
+                    return Err(CliError::Apply(format!(
+                        "cannot apply text patch to binary file: {}",
+                        escape(path)
+                    )));
+                }
+            }
+        }
         return Ok(existing.clone());
     }
     let state = match cache.entry_at(root, path)? {
@@ -750,7 +999,7 @@ fn load_staged_entry(
         Some(entry) => match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let bytes = read_file(store, &entry.target)?;
-                if looks_binary(&bytes) {
+                if !allow_binary && looks_binary(&bytes) {
                     return Err(CliError::Apply(format!(
                         "cannot apply text patch to binary file: {}",
                         escape(path)
@@ -789,16 +1038,30 @@ fn load_staged_entry(
 }
 
 fn record_file_outcome(
-    records: &mut BTreeMap<Vec<u8>, (FileOutcomeStatus, usize)>,
+    records: &mut BTreeMap<Vec<u8>, FileOutcomeRecord>,
     path: &[u8],
+    old_path: Option<Vec<u8>>,
     status: FileOutcomeStatus,
     hunks: usize,
+    binary: bool,
 ) {
     if let Some(entry) = records.get_mut(path) {
-        entry.0 = status;
-        entry.1 = entry.1.saturating_add(hunks);
+        entry.status = status;
+        if old_path.is_some() {
+            entry.old_path = old_path;
+        }
+        entry.hunks = entry.hunks.saturating_add(hunks);
+        entry.binary |= binary;
     } else {
-        records.insert(path.to_vec(), (status, hunks));
+        records.insert(
+            path.to_vec(),
+            FileOutcomeRecord {
+                status,
+                old_path,
+                hunks,
+                binary,
+            },
+        );
     }
 }
 
@@ -819,14 +1082,22 @@ fn render_apply_human(
         let _ = writeln!(out, "{verb} patch to {count} {noun}");
     }
     for file in &plan.files {
-        let _ = writeln!(
-            out,
-            "  {} {} ({} {})",
-            file.status.as_str(),
-            escape(&file.path),
-            file.hunks,
-            if file.hunks == 1 { "hunk" } else { "hunks" }
-        );
+        let label = match &file.old_path {
+            Some(old) => format!("{} -> {}", escape(old), escape(&file.path)),
+            None => escape(&file.path),
+        };
+        if file.binary {
+            let _ = writeln!(out, "  {} {} (binary)", file.status.as_str(), label);
+        } else {
+            let _ = writeln!(
+                out,
+                "  {} {} ({} {})",
+                file.status.as_str(),
+                label,
+                file.hunks,
+                if file.hunks == 1 { "hunk" } else { "hunks" }
+            );
+        }
     }
     if !plan.conflicts.is_empty() {
         let _ = writeln!(
@@ -852,11 +1123,18 @@ fn render_apply_json(
         .files
         .iter()
         .map(|file| {
-            Json::Object(vec![
+            let mut fields = vec![
                 ("path", Json::text(escape(&file.path))),
                 ("status", Json::text(file.status.as_str())),
                 ("hunks", Json::Number(file.hunks as u64)),
-            ])
+            ];
+            if let Some(ref old_path) = file.old_path {
+                fields.push(("old_path", Json::text(escape(old_path))));
+            }
+            if file.binary {
+                fields.push(("binary", Json::Bool(true)));
+            }
+            Json::Object(fields)
         })
         .collect();
     let conflicts_json = plan

@@ -1,13 +1,15 @@
-//! Zero-dependency pure-Rust unified diff parser for `ord apply`.
+//! Zero-dependency pure-Rust unified diff and Git patch parser for `ord apply`.
 //!
 //! Supports standard unified diffs (`---`/`+++`, `@@ -a,b +c,d @@`,
-//! `/dev/null` creation/deletion, `\ No newline at end of file`, optional Git
-//! diff metadata headers, and `--reverse` hunk inversion). Rejects binary
-//! patches and metadata-only renames/copies without hunks with explicit
-//! diagnostics.
+//! `/dev/null` creation/deletion, `\ No newline at end of file`), Git metadata
+//! headers (`rename from`/`rename to`, `copy from`/`copy to`, file modes),
+//! `GIT binary patch` (`literal` and `delta` blocks), and `--reverse`
+//! inversion. Rejects `Binary files ... differ` summary lines lacking a payload
+//! with an actionable diagnostic.
 
 use pqvcs_kernel::history::check_entry_name;
 
+use super::binary::{decode_git_binary_block, BinaryBlock, BinaryBlockKind, BinaryPatch};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::wc::portable::{is_hfs_repository_alias, windows_name_problem};
@@ -112,22 +114,70 @@ pub(crate) enum PatchOp {
     Delete,
     /// Modify an existing file in place (path -> path).
     Modify,
+    /// Rename an existing file (`old_path` -> `path`), optionally with hunks or binary delta.
+    Rename,
+    /// Copy an existing file (`old_path` -> `path`), optionally with hunks or binary delta.
+    Copy,
 }
 
-/// One parsed single-file patch with validated repository-relative path.
+/// One parsed single-file patch with validated repository-relative path(s).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FilePatch {
     /// Validated repository-relative target path (`/`-separated).
     pub(crate) path: Vec<u8>,
+    /// Validated source path for [`PatchOp::Rename`], [`PatchOp::Copy`], or
+    /// reversed-copy [`PatchOp::Delete`].
+    pub(crate) old_path: Option<Vec<u8>>,
     /// File-level operation kind.
     pub(crate) op: PatchOp,
     /// Whether the patch creates an executable file (`new file mode 100755`).
     pub(crate) executable: bool,
-    /// Ordered unified diff hunks.
+    /// Explicit mode change (`old mode`/`new mode`), if present.
+    pub(crate) mode_executable: Option<bool>,
+    /// Ordered unified diff hunks (empty for pure renames/copies or binary patches).
     pub(crate) hunks: Vec<Hunk>,
+    /// Decoded `GIT binary patch` payload, already oriented for forward or reverse application.
+    pub(crate) binary: Option<BinaryPatch>,
 }
 
-/// Parses one unified diff byte buffer into validated [`FilePatch`] entries.
+#[derive(Debug, Default)]
+struct PendingGitMeta {
+    active: bool,
+    executable: bool,
+    old_mode_executable: Option<bool>,
+    new_mode_executable: Option<bool>,
+    new_file: bool,
+    deleted_file: bool,
+    rename_from: Option<Vec<u8>>,
+    rename_to: Option<Vec<u8>>,
+    copy_from: Option<Vec<u8>>,
+    copy_to: Option<Vec<u8>>,
+    git_paths: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+impl PendingGitMeta {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn is_rename(&self) -> bool {
+        self.rename_from.is_some() || self.rename_to.is_some()
+    }
+
+    fn is_copy(&self) -> bool {
+        self.copy_from.is_some() || self.copy_to.is_some()
+    }
+
+    fn effective_mode_change(&self, reverse: bool) -> Option<bool> {
+        if reverse {
+            self.old_mode_executable
+        } else {
+            self.new_mode_executable
+        }
+    }
+}
+
+/// Parses one unified diff or Git patch byte buffer into validated [`FilePatch`] entries.
 pub(crate) fn parse_patch(
     input: &[u8],
     strip: usize,
@@ -141,70 +191,83 @@ pub(crate) fn parse_patch(
     let lines = split_raw_lines(input);
     let mut patches: Vec<FilePatch> = Vec::new();
     let mut idx = 0usize;
-
-    let mut pending_git_header = false;
-    let mut pending_executable = false;
-    let mut pending_rename_or_copy = false;
-    let mut pending_new_file = false;
-    let mut pending_deleted_file = false;
-    let mut pending_git_paths: Option<(Vec<u8>, Vec<u8>)> = None;
+    let mut pending = PendingGitMeta::default();
 
     while let Some(&raw_line) = lines.get(idx) {
         let line = strip_cr_lf(raw_line);
 
-        if line == b"GIT binary patch"
-            || (line.starts_with(b"Binary files ") && line.ends_with(b" differ"))
-        {
+        if line.starts_with(b"Binary files ") && line.ends_with(b" differ") {
             return Err(CliError::Apply(
-                "binary patches are not supported by ord apply".to_owned(),
+                "binary diff summary ('Binary files ... differ') has no patch payload; re-generate the patch with --binary".to_owned(),
             ));
         }
 
+        if line == b"GIT binary patch" {
+            let (binary_patch, next_idx) = parse_git_binary_patch(&lines, idx)?;
+            let file_patch = build_binary_file_patch(&pending, binary_patch, strip, reverse)?;
+            patches.push(file_patch);
+            pending.reset();
+            idx = next_idx;
+            continue;
+        }
+
         if line.starts_with(b"diff --git ") {
-            if pending_git_header && pending_rename_or_copy {
-                return Err(CliError::Apply(
-                    "Git rename/copy metadata patches without hunks are not supported".to_owned(),
-                ));
-            }
-            pending_git_header = true;
-            pending_executable = false;
-            pending_rename_or_copy = false;
-            pending_new_file = false;
-            pending_deleted_file = false;
-            pending_git_paths = parse_diff_git_paths(line);
+            flush_pending_git_patch(&mut pending, &mut patches, strip, reverse)?;
+            pending.reset();
+            pending.active = true;
+            pending.git_paths = parse_diff_git_paths(line);
             idx = idx.saturating_add(1);
             continue;
         }
 
-        if pending_git_header {
-            if line.starts_with(b"rename from ")
-                || line.starts_with(b"rename to ")
-                || line.starts_with(b"copy from ")
-                || line.starts_with(b"copy to ")
-            {
-                pending_rename_or_copy = true;
+        if pending.active {
+            if let Some(rest) = line.strip_prefix(b"rename from ") {
+                pending.rename_from = Some(parse_header_path(rest)?);
+                idx = idx.saturating_add(1);
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix(b"rename to ") {
+                pending.rename_to = Some(parse_header_path(rest)?);
+                idx = idx.saturating_add(1);
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix(b"copy from ") {
+                pending.copy_from = Some(parse_header_path(rest)?);
+                idx = idx.saturating_add(1);
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix(b"copy to ") {
+                pending.copy_to = Some(parse_header_path(rest)?);
                 idx = idx.saturating_add(1);
                 continue;
             }
             if line.starts_with(b"new file mode ") {
-                pending_new_file = true;
+                pending.new_file = true;
                 if line.ends_with(b"755") {
-                    pending_executable = true;
+                    pending.executable = true;
                 }
                 idx = idx.saturating_add(1);
                 continue;
             }
             if line.starts_with(b"deleted file mode ") {
-                pending_deleted_file = true;
+                pending.deleted_file = true;
                 if line.ends_with(b"755") {
-                    pending_executable = true;
+                    pending.executable = true;
                 }
                 idx = idx.saturating_add(1);
                 continue;
             }
-            if line.starts_with(b"old mode ")
-                || line.starts_with(b"new mode ")
-                || line.starts_with(b"index ")
+            if line.starts_with(b"old mode ") {
+                pending.old_mode_executable = Some(line.ends_with(b"755"));
+                idx = idx.saturating_add(1);
+                continue;
+            }
+            if line.starts_with(b"new mode ") {
+                pending.new_mode_executable = Some(line.ends_with(b"755"));
+                idx = idx.saturating_add(1);
+                continue;
+            }
+            if line.starts_with(b"index ")
                 || line.starts_with(b"similarity index ")
                 || line.starts_with(b"dissimilarity index ")
             {
@@ -241,97 +304,30 @@ pub(crate) fn parse_patch(
                 }
             }
 
-            if pending_rename_or_copy && hunks.is_empty() {
-                return Err(CliError::Apply(
-                    "Git rename/copy metadata patches without hunks are not supported".to_owned(),
-                ));
-            }
-
-            let file_patch = build_file_patch(
-                &old_raw,
-                &new_raw,
-                hunks,
-                pending_executable,
-                strip,
-                reverse,
-            )?;
+            let file_patch =
+                build_text_file_patch(&pending, &old_raw, &new_raw, hunks, strip, reverse)?;
             patches.push(file_patch);
-
-            pending_git_header = false;
-            pending_executable = false;
-            pending_rename_or_copy = false;
-            pending_new_file = false;
-            pending_deleted_file = false;
-            pending_git_paths = None;
+            pending.reset();
             continue;
         }
 
-        // Handle Git empty-file creation or deletion with no `---`/`+++` lines.
-        if pending_git_header
-            && (pending_new_file || pending_deleted_file)
-            && !pending_rename_or_copy
+        // Handle Git metadata-only entries (empty file create/delete or pure rename/copy)
+        // when followed by non-header text.
+        if pending.active
+            && (pending.new_file
+                || pending.deleted_file
+                || pending.is_rename()
+                || pending.is_copy())
         {
-            if let Some((ref old_git, ref new_git)) = pending_git_paths {
-                let old_raw = if pending_new_file {
-                    b"/dev/null".to_vec()
-                } else {
-                    old_git.clone()
-                };
-                let new_raw = if pending_deleted_file {
-                    b"/dev/null".to_vec()
-                } else {
-                    new_git.clone()
-                };
-                let file_patch = build_file_patch(
-                    &old_raw,
-                    &new_raw,
-                    Vec::new(),
-                    pending_executable,
-                    strip,
-                    reverse,
-                )?;
-                patches.push(file_patch);
-                pending_git_header = false;
-                pending_executable = false;
-                pending_new_file = false;
-                pending_deleted_file = false;
-                pending_git_paths = None;
-                continue;
-            }
+            flush_pending_git_patch(&mut pending, &mut patches, strip, reverse)?;
+            pending.reset();
+            continue;
         }
 
         idx = idx.saturating_add(1);
     }
 
-    if pending_git_header && pending_rename_or_copy {
-        return Err(CliError::Apply(
-            "Git rename/copy metadata patches without hunks are not supported".to_owned(),
-        ));
-    }
-
-    if pending_git_header && (pending_new_file || pending_deleted_file) {
-        if let Some((old_git, new_git)) = pending_git_paths {
-            let old_raw = if pending_new_file {
-                b"/dev/null".to_vec()
-            } else {
-                old_git
-            };
-            let new_raw = if pending_deleted_file {
-                b"/dev/null".to_vec()
-            } else {
-                new_git
-            };
-            let file_patch = build_file_patch(
-                &old_raw,
-                &new_raw,
-                Vec::new(),
-                pending_executable,
-                strip,
-                reverse,
-            )?;
-            patches.push(file_patch);
-        }
-    }
+    flush_pending_git_patch(&mut pending, &mut patches, strip, reverse)?;
 
     if patches.is_empty() {
         return Err(CliError::Apply(
@@ -346,11 +342,338 @@ pub(crate) fn parse_patch(
     Ok(patches)
 }
 
+fn flush_pending_git_patch(
+    pending: &mut PendingGitMeta,
+    patches: &mut Vec<FilePatch>,
+    strip: usize,
+    reverse: bool,
+) -> Result<(), CliError> {
+    if !pending.active {
+        return Ok(());
+    }
+    if pending.is_rename() {
+        let fp = build_rename_or_copy_patch(pending, true, Vec::new(), None, strip, reverse)?;
+        patches.push(fp);
+        return Ok(());
+    }
+    if pending.is_copy() {
+        let fp = build_rename_or_copy_patch(pending, false, Vec::new(), None, strip, reverse)?;
+        patches.push(fp);
+        return Ok(());
+    }
+    if pending.new_file || pending.deleted_file {
+        if let Some((ref old_git, ref new_git)) = pending.git_paths {
+            let old_raw = if pending.new_file {
+                b"/dev/null".to_vec()
+            } else {
+                old_git.clone()
+            };
+            let new_raw = if pending.deleted_file {
+                b"/dev/null".to_vec()
+            } else {
+                new_git.clone()
+            };
+            let fp = build_file_patch(
+                &old_raw,
+                &new_raw,
+                Vec::new(),
+                pending.executable,
+                pending.effective_mode_change(reverse),
+                strip,
+                reverse,
+            )?;
+            patches.push(fp);
+        }
+    }
+    Ok(())
+}
+
+fn build_text_file_patch(
+    pending: &PendingGitMeta,
+    old_raw: &[u8],
+    new_raw: &[u8],
+    hunks: Vec<Hunk>,
+    strip: usize,
+    reverse: bool,
+) -> Result<FilePatch, CliError> {
+    if pending.active && pending.is_rename() {
+        return build_rename_or_copy_patch(pending, true, hunks, None, strip, reverse);
+    }
+    if pending.active && pending.is_copy() {
+        return build_rename_or_copy_patch(pending, false, hunks, None, strip, reverse);
+    }
+    build_file_patch(
+        old_raw,
+        new_raw,
+        hunks,
+        pending.executable,
+        pending.effective_mode_change(reverse),
+        strip,
+        reverse,
+    )
+}
+
+fn build_rename_or_copy_patch(
+    pending: &PendingGitMeta,
+    is_rename: bool,
+    hunks: Vec<Hunk>,
+    binary: Option<BinaryPatch>,
+    strip: usize,
+    reverse: bool,
+) -> Result<FilePatch, CliError> {
+    let (from_raw, to_raw) = if is_rename {
+        let from = pending.rename_from.as_deref().ok_or_else(|| {
+            CliError::Apply("incomplete rename header: missing 'rename from'".to_owned())
+        })?;
+        let to = pending.rename_to.as_deref().ok_or_else(|| {
+            CliError::Apply("incomplete rename header: missing 'rename to'".to_owned())
+        })?;
+        (from, to)
+    } else {
+        let from = pending.copy_from.as_deref().ok_or_else(|| {
+            CliError::Apply("incomplete copy header: missing 'copy from'".to_owned())
+        })?;
+        let to = pending.copy_to.as_deref().ok_or_else(|| {
+            CliError::Apply("incomplete copy header: missing 'copy to'".to_owned())
+        })?;
+        (from, to)
+    };
+
+    // Git's `rename from`/`rename to`/`copy from`/`copy to` paths do not carry
+    // the synthetic `a/`/`b/` prefix, so `-p 1` strips 0 components and `-p N`
+    // strips `N - 1` components.
+    let meta_strip = strip.saturating_sub(1);
+    let src_path = strip_and_validate_path(from_raw, meta_strip)?;
+    let dst_path = strip_and_validate_path(to_raw, meta_strip)?;
+
+    let mode_executable = pending.effective_mode_change(reverse);
+
+    if is_rename {
+        if reverse {
+            let rev_hunks = hunks.iter().map(Hunk::reversed).collect();
+            let rev_binary = orient_binary_patch(binary, true)?;
+            Ok(FilePatch {
+                path: src_path,
+                old_path: Some(dst_path),
+                op: PatchOp::Rename,
+                executable: pending.executable,
+                mode_executable,
+                hunks: rev_hunks,
+                binary: rev_binary,
+            })
+        } else {
+            Ok(FilePatch {
+                path: dst_path,
+                old_path: Some(src_path),
+                op: PatchOp::Rename,
+                executable: pending.executable,
+                mode_executable,
+                hunks,
+                binary,
+            })
+        }
+    } else if reverse {
+        // Reversing a copy removes the copied destination file. Keep `old_path`
+        // and the forward hunks/binary so `plan_apply` can verify the copied
+        // file before deleting it when the source is present.
+        Ok(FilePatch {
+            path: dst_path,
+            old_path: Some(src_path),
+            op: PatchOp::Delete,
+            executable: pending.executable,
+            mode_executable,
+            hunks,
+            binary,
+        })
+    } else {
+        Ok(FilePatch {
+            path: dst_path,
+            old_path: Some(src_path),
+            op: PatchOp::Copy,
+            executable: pending.executable,
+            mode_executable,
+            hunks,
+            binary,
+        })
+    }
+}
+
+fn build_binary_file_patch(
+    pending: &PendingGitMeta,
+    binary: BinaryPatch,
+    strip: usize,
+    reverse: bool,
+) -> Result<FilePatch, CliError> {
+    if !pending.active {
+        return Err(CliError::Apply(
+            "GIT binary patch without preceding 'diff --git' header".to_owned(),
+        ));
+    }
+    if pending.is_rename() {
+        return build_rename_or_copy_patch(pending, true, Vec::new(), Some(binary), strip, reverse);
+    }
+    if pending.is_copy() {
+        return build_rename_or_copy_patch(
+            pending,
+            false,
+            Vec::new(),
+            Some(binary),
+            strip,
+            reverse,
+        );
+    }
+    let (old_git, new_git) = pending.git_paths.as_ref().ok_or_else(|| {
+        CliError::Apply("GIT binary patch missing file paths in 'diff --git' header".to_owned())
+    })?;
+    let old_raw = if pending.new_file {
+        b"/dev/null".as_slice()
+    } else {
+        old_git.as_slice()
+    };
+    let new_raw = if pending.deleted_file {
+        b"/dev/null".as_slice()
+    } else {
+        new_git.as_slice()
+    };
+
+    let (eff_old, eff_new) = if reverse {
+        (new_raw, old_raw)
+    } else {
+        (old_raw, new_raw)
+    };
+    let old_is_null = is_dev_null(eff_old);
+    let new_is_null = is_dev_null(eff_new);
+    if old_is_null && new_is_null {
+        return Err(CliError::Apply(
+            "binary patch has /dev/null for both old and new paths".to_owned(),
+        ));
+    }
+
+    let (op, path, old_path) = if old_is_null {
+        (
+            PatchOp::Create,
+            strip_and_validate_path(eff_new, strip)?,
+            None,
+        )
+    } else if new_is_null {
+        (
+            PatchOp::Delete,
+            strip_and_validate_path(eff_old, strip)?,
+            None,
+        )
+    } else {
+        let old_p = strip_and_validate_path(eff_old, strip)?;
+        let new_p = strip_and_validate_path(eff_new, strip)?;
+        if old_p != new_p {
+            (PatchOp::Rename, new_p, Some(old_p))
+        } else {
+            (PatchOp::Modify, new_p, None)
+        }
+    };
+
+    let oriented = orient_binary_patch(Some(binary), reverse)?;
+    Ok(FilePatch {
+        path,
+        old_path,
+        op,
+        executable: pending.executable,
+        mode_executable: pending.effective_mode_change(reverse),
+        hunks: Vec::new(),
+        binary: oriented,
+    })
+}
+
+fn orient_binary_patch(
+    binary: Option<BinaryPatch>,
+    reverse: bool,
+) -> Result<Option<BinaryPatch>, CliError> {
+    let Some(bp) = binary else {
+        return Ok(None);
+    };
+    if !reverse {
+        return Ok(Some(bp));
+    }
+    let rev = bp.active_block(true)?.clone();
+    Ok(Some(BinaryPatch {
+        forward: rev,
+        reverse: Some(bp.forward),
+    }))
+}
+
+fn parse_git_binary_patch(
+    lines: &[&[u8]],
+    start_idx: usize,
+) -> Result<(BinaryPatch, usize), CliError> {
+    let mut idx = start_idx.saturating_add(1);
+    let (forward, next_idx) = parse_one_binary_block(lines, idx)?;
+    idx = next_idx;
+
+    // Optional second (reverse) block immediately following the blank separator line.
+    let reverse = if let Some(&raw) = lines.get(idx) {
+        let line = strip_cr_lf(raw);
+        if line.starts_with(b"literal ") || line.starts_with(b"delta ") {
+            let (rev_block, after_rev) = parse_one_binary_block(lines, idx)?;
+            idx = after_rev;
+            Some(rev_block)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Ok((BinaryPatch { forward, reverse }, idx))
+}
+
+fn parse_one_binary_block(
+    lines: &[&[u8]],
+    start_idx: usize,
+) -> Result<(BinaryBlock, usize), CliError> {
+    let header_raw = lines
+        .get(start_idx)
+        .copied()
+        .ok_or_else(|| CliError::Apply("unexpected EOF in GIT binary patch block".to_owned()))?;
+    let header = strip_cr_lf(header_raw);
+    let (kind, size_bytes) = if let Some(rest) = header.strip_prefix(b"literal ") {
+        (BinaryBlockKind::Literal, rest)
+    } else if let Some(rest) = header.strip_prefix(b"delta ") {
+        (BinaryBlockKind::Delta, rest)
+    } else {
+        return Err(CliError::Apply(format!(
+            "expected 'literal <size>' or 'delta <size>' in GIT binary patch, got '{}'",
+            escape(header)
+        )));
+    };
+    let size_str = std::str::from_utf8(size_bytes)
+        .map_err(|_| CliError::Apply("non-UTF-8 size in GIT binary patch header".to_owned()))?;
+    let expected_len = size_str.trim().parse::<usize>().map_err(|_| {
+        CliError::Apply(format!(
+            "invalid size in GIT binary patch header: '{size_str}'"
+        ))
+    })?;
+
+    let mut idx = start_idx.saturating_add(1);
+    let mut encoded: Vec<&[u8]> = Vec::new();
+    while let Some(&raw) = lines.get(idx) {
+        let line = strip_cr_lf(raw);
+        if line.is_empty() {
+            idx = idx.saturating_add(1);
+            break;
+        }
+        encoded.push(line);
+        idx = idx.saturating_add(1);
+    }
+
+    let block = decode_git_binary_block(kind, expected_len, &encoded)?;
+    Ok((block, idx))
+}
+
 fn build_file_patch(
     old_raw: &[u8],
     new_raw: &[u8],
     hunks: Vec<Hunk>,
     executable: bool,
+    mode_executable: Option<bool>,
     strip: usize,
     reverse: bool,
 ) -> Result<FilePatch, CliError> {
@@ -372,30 +695,30 @@ fn build_file_patch(
         ));
     }
 
-    let (op, path) = if old_is_null {
+    let (op, path, old_path) = if old_is_null {
         let stripped = strip_and_validate_path(eff_new, strip)?;
-        (PatchOp::Create, stripped)
+        (PatchOp::Create, stripped, None)
     } else if new_is_null {
         let stripped = strip_and_validate_path(eff_old, strip)?;
-        (PatchOp::Delete, stripped)
+        (PatchOp::Delete, stripped, None)
     } else {
         let old_path = strip_and_validate_path(eff_old, strip)?;
         let new_path = strip_and_validate_path(eff_new, strip)?;
         if old_path != new_path {
-            return Err(CliError::Apply(format!(
-                "renames are not supported by ord apply: '{}' -> '{}'",
-                escape(&old_path),
-                escape(&new_path)
-            )));
+            (PatchOp::Rename, new_path, Some(old_path))
+        } else {
+            (PatchOp::Modify, new_path, None)
         }
-        (PatchOp::Modify, new_path)
     };
 
     Ok(FilePatch {
         path,
+        old_path,
         op,
         executable,
+        mode_executable,
         hunks: eff_hunks,
+        binary: None,
     })
 }
 
