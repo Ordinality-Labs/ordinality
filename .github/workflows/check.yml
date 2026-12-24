@@ -1176,9 +1176,9 @@ jobs:
             exit 1
           fi
 
-          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign"
+          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign"
           if [[ ! -x "$pqvcs_sign_bin" ]]; then
-            echo "Expected release pqvcs-sign binary at $pqvcs_sign_bin" >&2
+            echo "Expected release-dist pqvcs-sign binary at $pqvcs_sign_bin" >&2
             exit 1
           fi
 
@@ -1208,7 +1208,7 @@ jobs:
           out="$RUNNER_TEMP/sign-cold-fixtures"
           rm -rf "$stage" "$out"
           mkdir -p "$stage" "$out"
-          install -m 0755 "$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign" "$stage/pqvcs-sign"
+          install -m 0755 "$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign" "$stage/pqvcs-sign"
           tar -C "$RUNNER_TEMP" -czf "$out/${pkg}.tar.gz" "$pkg"
           (
             cd "$out"
@@ -1323,7 +1323,7 @@ jobs:
           kill "$SERVER_PID" 2>/dev/null || true
           [[ "$ACTUAL_KEY_ID" == "$EXPECTED_KEY_ID" ]]
           [[ -x "$RUNNER_TEMP/pqvcs-sign-prebuilt/pqvcs-sign" ]]
-          if [[ -e "$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign" ]]; then
+          if [[ -e "$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign" ]]; then
             echo "Unexpected source build during prebuilt binary path." >&2
             exit 1
           fi
@@ -1345,8 +1345,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$ACTUAL_KEY_ID" == "$EXPECTED_KEY_ID" ]]
-          [[ -x "$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign" ]]
-          "$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign" verify --key "$EXPECTED_KEY_ID" -- "$FIXTURE_DIR/source-path.bin"
+          [[ -x "$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign" ]]
+          "$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign" verify --key "$EXPECTED_KEY_ID" -- "$FIXTURE_DIR/source-path.bin"
 
   linux_verify_proof_action:
     name: check (linux verify-proof action)
@@ -1618,7 +1618,7 @@ jobs:
           out="$RUNNER_TEMP/verify-cold-fixtures"
           rm -rf "$stage" "$out"
           mkdir -p "$stage" "$out"
-          install -m 0755 "$RUNNER_TEMP/ord-verify-proof-target/release/ord" "$stage/ord"
+          install -m 0755 "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" "$stage/ord"
           tar -C "$RUNNER_TEMP" -czf "$out/${pkg}.tar.gz" "$pkg"
           (
             cd "$out"
@@ -1733,7 +1733,7 @@ jobs:
           [[ "$ACCEPT_STATUS" == "accepted" && "$ACCEPT_COUNT" == "1" ]]
           [[ "$REFUSE_OUTCOME" == "failure" && "$REFUSE_STATUS" == "refused" ]]
           [[ -x "$RUNNER_TEMP/ord-verify-proof-prebuilt/ord" ]]
-          if [[ -e "$RUNNER_TEMP/ord-verify-proof-target/release/ord" ]]; then
+          if [[ -e "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]; then
             echo "Unexpected source build during prebuilt binary path." >&2
             exit 1
           fi
@@ -1753,7 +1753,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SOURCE_STATUS" == "accepted" && "$SOURCE_COUNT" == "1" ]]
-          [[ -x "$RUNNER_TEMP/ord-verify-proof-target/release/ord" ]]
+          [[ -x "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]
 
   linux_sentry_sidecar:
     name: check (linux sentry sidecar)

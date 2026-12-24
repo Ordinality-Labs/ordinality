@@ -203,9 +203,9 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/git/db
           ${{ runner.temp }}/pqvcs-sign-target
-        key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
+        key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-release-dist-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
         restore-keys: |
-          pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-
+          pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-release-dist-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-
 
     - name: Build pqvcs-sign (from source)
       id: build
@@ -216,7 +216,7 @@ runs:
       run: |
         set -euo pipefail
         target="$RUNNER_TEMP/pqvcs-sign-target"
-        bin="$target/release/pqvcs-sign"
+        bin="$target/release-dist/pqvcs-sign"
         if [[ "$BUILD_CACHE_HIT" == "true" && -x "$bin" ]]; then
           echo "Restored cached pqvcs-sign binary from $bin"
           echo "bin=$bin" >> "$GITHUB_OUTPUT"
@@ -228,7 +228,7 @@ runs:
         # No signing key or OIDC bearer token in the build's environment, even if
         # the caller put one in the job environment.
         env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
-          cargo build --release --locked -p pqvcs-sign --target-dir "$target"
+          cargo build --profile release-dist --locked -p pqvcs-sign --target-dir "$target"
         echo "bin=$bin" >> "$GITHUB_OUTPUT"
 
     - name: Save pqvcs-sign build cache (opt-in)

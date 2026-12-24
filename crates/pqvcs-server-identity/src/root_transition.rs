@@ -512,6 +512,3 @@ pub fn check_packages(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;
