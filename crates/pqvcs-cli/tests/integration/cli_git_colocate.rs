@@ -462,6 +462,7 @@ mod tests {
     #[test]
     fn verify_works_offline_on_a_colocated_repo_without_running_the_bridge() {
         let ord = colocated_repo("colocate-offline-verify");
+        #[allow(clippy::disallowed_methods)]
         fs::rename(ord.work().join(".git"), ord.dir().join("offline-git")).unwrap();
         let probe = GitProbe::new(&ord);
         let oplog = ord.work().join(".ord/oplog");
@@ -799,6 +800,7 @@ mod tests {
 
         // 2. Replacing .git with a gitfile fails closed.
         let backup = ord.dir().join("git-backup");
+        #[allow(clippy::disallowed_methods)]
         fs::rename(ord.work().join(".git"), &backup).unwrap();
         fs::write(
             ord.work().join(".git"),
@@ -930,7 +932,6 @@ mod tests {
         let abort_editor = helper_dir.path().join("git-abort-editor.sh");
         fs::write(&abort_editor, "#!/bin/sh\nexit 1\n").unwrap();
         fs::set_permissions(&abort_editor, fs::Permissions::from_mode(0o755)).unwrap();
-
         let ok_editor = helper_dir.path().join("git-ok-editor.sh");
         fs::write(
             &ok_editor,
@@ -938,7 +939,6 @@ mod tests {
         )
         .unwrap();
         fs::set_permissions(&ok_editor, fs::Permissions::from_mode(0o755)).unwrap();
-
         // Point Git's `core.editor` at the aborting script first.
         git_ok(
             &ord,
@@ -954,6 +954,7 @@ mod tests {
             include: Vec::new(),
             allow_empty: false,
             no_verify: false,
+            verbose: false,
             json: false,
             paths: Vec::new(),
         };
