@@ -490,6 +490,7 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
             "scripts/naming-guard.py", "scripts/naming-guard-baseline.json",
             "scripts/check-no-path-attrs.py",
             "scripts/check-wildcard-reexports.py",
+            "scripts/check-cli-mldsa-cfg.py",
             "scripts/check-file-size-ratchet.py",
             "scripts/file-size-ratchet-baseline.json",
             "scripts/check-cli-docs-coverage.py",

@@ -964,6 +964,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/legacy_names" "$python" scripts/naming-guard.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack
         bg_pool_launch "$worker_b_jobs" "$static_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
@@ -985,10 +986,13 @@ if [[ -n "$ci_static" ]]; then
     # by each feature configuration:
     # - fault-injection: additive optional feature on pqvcs-cli-core and
     #   pqvcs-cli (lib hooks and fault_integration).
-    # - --no-default-features: the five interim-backend libs, the pqvcs-sign
-    #   and ord binaries, and the integration/backend_integration tests (kept
-    #   in one Cargo invocation so dependency features remain unified).
-    # Extend these target lists if new fault-injection or interim-backend
+    # - --no-default-features: the three mldsa-context-gated crates
+    #   (pqvcs-kernel, pqvcs-sign, pqvcs-keystore), the pqvcs-sign binary, and
+    #   their integration tests (kept in one Cargo invocation so dependency
+    #   features remain unified). The four CLI crates have no mldsa-context cfg
+    #   gates (enforced by scripts/check-cli-mldsa-cfg.py) and are still built
+    #   and tested with --no-default-features in NoDefaultBackend.
+    # Extend these target lists if new fault-injection or mldsa-context-gated
     # binaries, crates, or integration tests are added.
     if [[ "$fg_rc" -eq 0 ]]; then
         if [[ "$ci_static_scope_fault" != "false" ]]; then
@@ -999,7 +1003,7 @@ if [[ -n "$ci_static" ]]; then
     fi
     if [[ "$fg_rc" -eq 0 ]]; then
         if [[ "$ci_static_scope_no_default" != "false" ]]; then
-            record_cargo_json_units_rc "cargo clippy (no default features)" cargo clippy --locked "${interim[@]}" --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
+            record_cargo_json_units_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
         else
             printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
         fi
@@ -1050,6 +1054,7 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "legacy naming guard" "$static_tmp/legacy_names" || bg_rc=$?
     flush_bg_step "no #[path] attributes" "$static_tmp/no_path_attrs" || bg_rc=$?
     flush_bg_step "wildcard re-export check" "$static_tmp/wildcard_reexports" || bg_rc=$?
+    flush_bg_step "CLI mldsa-context cfg guard" "$static_tmp/cli_mldsa_cfg" || bg_rc=$?
     flush_bg_step "file-size ratchet" "$static_tmp/file_size_ratchet" || bg_rc=$?
     flush_bg_step "visibility ratchet" "$static_tmp/visibility_ratchet" || bg_rc=$?
     flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?
@@ -1255,12 +1260,15 @@ if (( ${#worker_tests[@]} )); then
             scope_fault=""
             scope_no_default=""
             worker_fail_closed=1
+            plan_clippy_no_default=1
             while IFS= read -r plan_line; do
                 case "$plan_line" in
                     fault=true|fault=false) scope_fault="${plan_line#fault=}" ;;
                     no_default=true|no_default=false) scope_no_default="${plan_line#no_default=}" ;;
                     FAIL_CLOSED=0) worker_fail_closed=0 ;;
                     FAIL_CLOSED=1) worker_fail_closed=1 ;;
+                    CLIPPY_NO_DEFAULT=0) plan_clippy_no_default=0 ;;
+                    CLIPPY_NO_DEFAULT=1) plan_clippy_no_default=1 ;;
                     CRATE=*) worker_clippy_pkg_args+=(-p "${plan_line#CRATE=}") ;;
                     EXISTING=*) worker_existing_files+=("${plan_line#EXISTING=}") ;;
                     WILDCARD=*) worker_wildcard_files+=("${plan_line#WILDCARD=}") ;;
@@ -1274,11 +1282,7 @@ if (( ${#worker_tests[@]} )); then
                 else
                     worker_clippy_fault=0
                 fi
-                if [[ "$scope_no_default" == "true" ]]; then
-                    worker_clippy_no_default=1
-                else
-                    worker_clippy_no_default=0
-                fi
+                worker_clippy_no_default="$plan_clippy_no_default"
                 if [[ "${ORD_WORKER_NEEDS_DEPS:-1}" == "0" ]]; then
                     worker_run_firewall=0
                 else
@@ -1316,6 +1320,8 @@ if (( ${#worker_tests[@]} )); then
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py "${worker_existing_files[@]}" &
             worker_pids+=("$!")
+            run_bg_step "$worker_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py "${worker_existing_files[@]}" &
+            worker_pids+=("$!")
             run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack "${worker_existing_files[@]}" &
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py &
@@ -1332,6 +1338,8 @@ if (( ${#worker_tests[@]} )); then
             run_bg_step "$worker_tmp/legacy_names" "$python" scripts/naming-guard.py &
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py &
+            worker_pids+=("$!")
+            run_bg_step "$worker_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py &
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack &
             worker_pids+=("$!")
@@ -1350,6 +1358,7 @@ if (( ${#worker_tests[@]} )); then
         flush_bg_step "cargo fmt --check" "$worker_tmp/fmt" || worker_static_rc=$?
         flush_bg_step "legacy naming guard" "$worker_tmp/legacy_names" || worker_static_rc=$?
         flush_bg_step "no #[path] attributes" "$worker_tmp/no_path_attrs" || worker_static_rc=$?
+        flush_bg_step "CLI mldsa-context cfg guard" "$worker_tmp/cli_mldsa_cfg" || worker_static_rc=$?
         flush_bg_step "file-size ratchet" "$worker_tmp/file_size_ratchet" || worker_static_rc=$?
         flush_bg_step "visibility ratchet" "$worker_tmp/visibility_ratchet" || worker_static_rc=$?
         if [[ "$worker_run_wildcard" -eq 1 ]]; then
@@ -1379,7 +1388,7 @@ if (( ${#worker_tests[@]} )); then
     fi
 
     if [[ "$worker_clippy_no_default" -eq 1 ]]; then
-        step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
+        step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration -- -D warnings
     else
         printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
     fi
@@ -1433,6 +1442,7 @@ local_static_jobs="$(bg_job_limit)"
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
     fi
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
+    bg_pool_launch "$local_static_jobs" "$local_static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
     if [[ -z "$compile_only" ]]; then
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py
@@ -1447,20 +1457,21 @@ step_rc "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature
 # The default pass above already lints every workspace target (including
 # pqvcs-hosted-client). Scope secondary feature passes to feature-affected
 # targets: pqvcs-cli-wc/pqvcs-cli-git/pqvcs-cli's additive fault-injection
-# feature (lib hooks and fault_integration), and the seven interim-backend
-# libs, binaries (pqvcs-sign, ord), and backend/integration tests below. Extend
-# these target lists if new fault-injection or interim-backend targets are
-# added.
+# feature (lib hooks and fault_integration), and the three mldsa-context-gated
+# interim-backend crates (pqvcs-kernel, pqvcs-sign, pqvcs-keystore). The four
+# CLI crates have no mldsa-context cfg gates (enforced by
+# scripts/check-cli-mldsa-cfg.py) and remain built and tested under
+# --no-default-features via `interim` below. Extend these target lists if new
+# fault-injection or mldsa-context-gated targets are added.
 if [[ "$local_fg_rc" -eq 0 ]]; then
     step_rc "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings || local_fg_rc=$?
 fi
 # The interim (no context-string) backend must keep building and linting
-# in the kernel, the signing tool (on-ramp Requirement 1.7), the ord CLI
-# crates (M2 Requirement 1.6) and the key-file crate (M2 task 4.1).
-# Run all seven packages in one Cargo invocation so dependency features unify
-# instead of rebuilding aws-lc-sys and syn per crate.
+# in the three crates that gate on mldsa-context (pqvcs-kernel, pqvcs-sign,
+# pqvcs-keystore). Run all three packages in one Cargo invocation so dependency
+# features unify instead of rebuilding aws-lc-sys and syn per crate.
 if [[ "$local_fg_rc" -eq 0 ]]; then
-    step_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings || local_fg_rc=$?
+    step_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration -- -D warnings || local_fg_rc=$?
 fi
 
 wait "$local_static_pid" || true
@@ -1475,6 +1486,7 @@ if [[ -z "$compile_only" ]]; then
     flush_bg_step "visibility ratchet" "$local_static_tmp/visibility_ratchet" || local_static_bg_rc=$?
 fi
 flush_bg_step "wildcard re-export check" "$local_static_tmp/wildcard_reexports" || local_static_bg_rc=$?
+flush_bg_step "CLI mldsa-context cfg guard" "$local_static_tmp/cli_mldsa_cfg" || local_static_bg_rc=$?
 flush_bg_step "locked dependency qualification and build firewall" "$local_static_tmp/firewall" || local_static_bg_rc=$?
 if [[ -z "$compile_only" ]]; then
     flush_bg_step "cargo deny check" "$local_static_tmp/deny" || local_static_bg_rc=$?
