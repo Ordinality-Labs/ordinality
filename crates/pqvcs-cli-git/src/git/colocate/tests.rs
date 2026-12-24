@@ -497,3 +497,50 @@ fn validate_dot_git_rejects_missing_gitfile_and_symlink() {
         assert_eq!(err.stable_kind(), "not_colocatable");
     }
 }
+
+#[cfg(not(windows))]
+#[test]
+fn preflight_missing_dot_git_reuses_git_handle_and_skips_rev_parse_after_init() {
+    use crate::git::binary::test_support::{fake_git, shell_quote};
+    let (dir, mut env) = isolated("preflight-missing-git-reuse");
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    let log = dir.path().join("git-invocations.log");
+    let real_git = crate::git::binary::Git::find(&root)
+        .unwrap()
+        .exe()
+        .to_path_buf();
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+        shell_quote(&log),
+        shell_quote(&real_git),
+    );
+    let bin_dir = TestDir::new_executable("preflight-missing-git-bin");
+    env.set("ORD_GIT", fake_git(bin_dir.path(), "git", &script, ""));
+
+    let preflight = preflight_init(&root).unwrap();
+    assert!(
+        preflight.is_some(),
+        "preflight_init must preserve the discovered Git handle even when .git is absent"
+    );
+    let repo = sor_repo(&root);
+    let (bridge, git, config) = colocate_with_preflight(&repo, preflight).unwrap();
+    assert!(git.is_some());
+    assert!(config.is_some());
+    assert!(is_colocated(&repo));
+    assert_eq!(read_config(&repo).unwrap(), Some(bridge));
+
+    let calls = fs::read_to_string(&log).unwrap();
+    let version_calls = calls
+        .lines()
+        .filter(|line| line.split_whitespace().any(|arg| arg == "version"))
+        .count();
+    assert_eq!(
+        version_calls, 1,
+        "expected a single git version invocation, got:\n{calls}"
+    );
+    assert!(
+        !calls.lines().any(|line| line.contains("rev-parse")),
+        "expected no git rev-parse after local git init, got:\n{calls}"
+    );
+}

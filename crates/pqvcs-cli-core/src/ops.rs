@@ -655,8 +655,13 @@ pub fn record_batch(
     }
 
     // Store any views that were not already flushed by the caller's batch.
-    for encoded_view in &unstored_views {
-        store.put(encoded_view)?;
+    if !unstored_views.is_empty() {
+        repo.with_store_batch(|batch| {
+            for encoded_view in &unstored_views {
+                batch.put(encoded_view)?;
+            }
+            Ok::<_, CliError>(())
+        })?;
     }
 
     // Step 2: signer file, sign chained records, and append durably in one batch.

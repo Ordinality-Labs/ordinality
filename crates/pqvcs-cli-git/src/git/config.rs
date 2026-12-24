@@ -135,7 +135,7 @@ fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGi
     };
     super::colocate::validate_git_dir(git.git_dir())?;
     let config = match binary {
-        Some(binary) if write_cache_on_miss => read_fresh(&git, repo, &cache_path, binary)?,
+        Some(binary) if write_cache_on_miss => read_fresh(&git, repo, &cache_path, binary, true)?,
         _ => read_uncached(&git)?,
     };
     Ok(FoundGitConfig::Ready(git, Box::new(config)))
@@ -143,6 +143,21 @@ fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGi
 
 /// Reads the effective Git configuration for the repository.
 pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
+    read_with_discovery(git, repo, true)
+}
+
+/// Reads the effective Git configuration immediately after `ord` created a
+/// fresh local `.git` directory with `git init`, skipping the redundant
+/// `git rev-parse --absolute-git-dir` ownership discovery probe.
+pub(crate) fn read_after_init(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
+    read_with_discovery(git, repo, false)
+}
+
+fn read_with_discovery(
+    git: &Git,
+    repo: &Repo,
+    check_discovery: bool,
+) -> Result<GitConfig, CliError> {
     super::colocate::validate_git_dir(git.git_dir())?;
     let cache_path = repo.dir().join("git").join("config-cache");
     let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
@@ -152,7 +167,7 @@ pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
             return Ok(cache.config);
         }
     }
-    read_fresh(git, repo, &cache_path, binary)
+    read_fresh(git, repo, &cache_path, binary, check_discovery)
 }
 
 /// Reads Git configuration directly from `git` and updates `config-cache`.
@@ -161,8 +176,9 @@ fn read_fresh(
     repo: &Repo,
     cache_path: &Path,
     binary: FileKey,
+    check_discovery: bool,
 ) -> Result<GitConfig, CliError> {
-    let probed = probe_uncached_with_binary(git, repo.root(), binary)?;
+    let probed = probe_uncached_with_binary(git, repo.root(), binary, check_discovery)?;
     write_cache(cache_path, &probed.cache)?;
     Ok(probed.cache.config)
 }
@@ -191,20 +207,23 @@ impl ProbedConfig {
 /// `.ord/git/config-cache`, returning the full cache payload for later reuse.
 pub(crate) fn probe_uncached(git: &Git, root: &Path) -> Result<ProbedConfig, CliError> {
     let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
-    probe_uncached_with_binary(git, root, binary)
+    probe_uncached_with_binary(git, root, binary, true)
 }
 
 fn probe_uncached_with_binary(
     git: &Git,
     root: &Path,
     binary: FileKey,
+    check_discovery: bool,
 ) -> Result<ProbedConfig, CliError> {
     // Refuse non-regular or oversized `.git/config` before invoking Git, which
     // would otherwise block indefinitely on a FIFO or read unbounded config.
     check_repo_config_regular(git.git_dir(), super::colocate::is_colocated_at(root))?;
     // A fresh reading first lets Git discover the repository itself, so its
     // ownership check can refuse a repository owned by someone else.
-    git.check_discovery()?;
+    if check_discovery {
+        git.check_discovery()?;
+    }
     let version = git.version();
     let output = git.run(
         &[

@@ -1,7 +1,7 @@
 //! Git loose object writes, batch reads and object body formats.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufRead, Read, Write};
@@ -20,16 +20,48 @@ use pqvcs_cli_core::repo::flush_dir;
 use pqvcs_cli_core::temp_name;
 use pqvcs_cli_core::CliError;
 
+/// Minimum number of staged loose objects on Linux before [`LooseWriter::flush`]
+/// switches from per-file [`File::sync_data`] + targeted [`flush_dir`] to
+/// two-phase `syncfs(2)`. Matches [`pqvcs_kernel::store::fs`].
+#[cfg(target_os = "linux")]
+const LINUX_SYNCFS_THRESHOLD: usize = 4;
+
+/// Maximum number of staged loose objects held open before flushing a chunk on
+/// non-Linux platforms, keeping open file descriptors well below OS limits.
+#[cfg(not(target_os = "linux"))]
+const BATCH_CHUNK_SIZE: usize = 64;
+
+#[derive(Debug)]
+struct StagedObject {
+    ty: GitObjectType,
+    temp: PathBuf,
+    target: PathBuf,
+    file: Option<File>,
+}
+
+#[derive(Debug, Default)]
+struct WriterState {
+    staged: Vec<StagedObject>,
+    staged_by_id: HashMap<GitId, usize>,
+    known_dirs: HashSet<PathBuf>,
+    /// Object shard directories (and their parents when a shard is new) whose
+    /// entries this writer has published or relied on. They are flushed in
+    /// one batch by [`LooseWriter::flush`], before refs or a crash marker may
+    /// depend on the objects.
+    pending_dirs: BTreeSet<PathBuf>,
+}
+
 /// A writer of loose Git objects for one object format.
+///
+/// Objects written with [`write`](Self::write) are staged in temporary files
+/// until [`flush`](Self::flush) syncs and publishes them in a single batch.
+/// Dropping a writer with uncommitted staged objects deletes their temporary
+/// files.
 #[derive(Debug)]
 pub struct LooseWriter {
     objects_dir: PathBuf,
     format: ObjectFormat,
-    /// Object shard directories (and their parents when a shard is new) whose
-    /// entries this writer has published or relied on. They are flushed in
-    /// one batch by [`flush`](Self::flush), before refs or a crash marker may
-    /// depend on the objects.
-    pending_dirs: RefCell<BTreeSet<PathBuf>>,
+    state: RefCell<WriterState>,
 }
 
 impl LooseWriter {
@@ -38,13 +70,20 @@ impl LooseWriter {
         Self {
             objects_dir,
             format,
-            pending_dirs: RefCell::new(BTreeSet::new()),
+            state: RefCell::new(WriterState::default()),
         }
     }
 
-    /// Writes an object and returns its ID without replacing an existing object.
+    /// Stages an object in a temporary file and returns its ID without
+    /// replacing an existing object. Call [`flush`](Self::flush) to sync and
+    /// publish staged objects before refs or crash markers depend on them.
     pub fn write(&self, ty: GitObjectType, body: &[u8]) -> Result<GitId, CliError> {
         let id = git_object_id(self.format, ty, body);
+        let mut state = self.state.borrow_mut();
+        if state.staged_by_id.contains_key(&id) {
+            return Ok(id);
+        }
+
         let hex = hex::encode(id.bytes());
         let (shard, name) = hex
             .split_at_checked(2)
@@ -58,55 +97,367 @@ impl LooseWriter {
             // The bytes were made durable by whoever published this object;
             // what this writer must still confirm before depending on it is
             // the directory entry. That barrier is deferred to `flush`.
-            self.pending_dirs.borrow_mut().insert(dir);
+            state.pending_dirs.insert(dir);
             return Ok(id);
         }
 
-        let objects_existed = self.objects_dir.is_dir();
-        let shard_existed = dir.is_dir();
-        fs::create_dir_all(&dir).map_err(|source| io_error(&dir, source))?;
-        if !objects_existed {
-            if let Some(parent) = self.objects_dir.parent() {
-                self.pending_dirs.borrow_mut().insert(parent.to_path_buf());
+        if !state.known_dirs.contains(&dir) {
+            let objects_existed = self.objects_dir.is_dir();
+            let shard_existed = dir.is_dir();
+            fs::create_dir_all(&dir).map_err(|source| io_error(&dir, source))?;
+            if !objects_existed {
+                if let Some(parent) = self.objects_dir.parent() {
+                    state.pending_dirs.insert(parent.to_path_buf());
+                }
+                state.pending_dirs.insert(self.objects_dir.clone());
+            } else if !shard_existed {
+                state.pending_dirs.insert(self.objects_dir.clone());
             }
-            self.pending_dirs
-                .borrow_mut()
-                .insert(self.objects_dir.clone());
-        } else if !shard_existed {
-            self.pending_dirs
-                .borrow_mut()
-                .insert(self.objects_dir.clone());
+            state.known_dirs.insert(dir.clone());
         }
+
         let (temp, mut file) = create_temp(&dir)?;
         let header = format!("{} {}\0", ty.as_str(), body.len());
-        let written = write_stored_zlib(&mut file, header.as_bytes(), body)
-            .and_then(|()| file.sync_all())
-            .map_err(|source| io_error(&temp, source));
-        drop(file);
+        if let Err(source) = write_stored_zlib(&mut file, header.as_bytes(), body) {
+            drop(file);
+            let _ = fs::remove_file(&temp);
+            return Err(io_error(&temp, source));
+        }
 
-        let published = written.and_then(|()| match fs::hard_link(&temp, &target) {
-            Ok(()) => Ok(()),
-            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(source) => Err(io_error(&target, source)),
-        });
-        // Temporary-file cleanup is best effort: it does not change whether
-        // publication happened, and a stale temporary object is not armed.
-        let _ = fs::remove_file(&temp);
-        published?;
-        self.pending_dirs.borrow_mut().insert(dir);
+        state.pending_dirs.insert(dir);
+
+        #[cfg(target_os = "linux")]
+        {
+            let next_len = state.staged.len().saturating_add(1);
+            let retained = if next_len < LINUX_SYNCFS_THRESHOLD {
+                Some(file)
+            } else {
+                drop(file);
+                if next_len == LINUX_SYNCFS_THRESHOLD {
+                    for item in &mut state.staged {
+                        item.file = None;
+                    }
+                }
+                None
+            };
+            let idx = state.staged.len();
+            state.staged_by_id.insert(id.clone(), idx);
+            state.staged.push(StagedObject {
+                ty,
+                temp,
+                target,
+                file: retained,
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let idx = state.staged.len();
+            state.staged_by_id.insert(id.clone(), idx);
+            state.staged.push(StagedObject {
+                ty,
+                temp,
+                target,
+                file: Some(file),
+            });
+            if state.staged.len() >= BATCH_CHUNK_SIZE {
+                let staged = std::mem::take(&mut state.staged);
+                state.staged_by_id.clear();
+                sync_and_publish_staged(staged)?;
+            }
+        }
         Ok(id)
     }
 
-    /// Flushes the directory entries of every object this writer published
-    /// or relied on since the last successful flush. On error the pending set
-    /// is retained, so a retry still performs the complete barrier.
-    pub fn flush(&self) -> Result<(), CliError> {
-        for dir in self.pending_dirs.borrow().iter() {
-            flush_dir(dir)?;
+    /// Returns the object type if `id` is currently staged in this writer.
+    pub(crate) fn contains_staged(&self, id: &GitId) -> Option<GitObjectType> {
+        let state = self.state.borrow();
+        let &idx = state.staged_by_id.get(id)?;
+        state.staged.get(idx).map(|item| item.ty)
+    }
+
+    /// Reads an object's type and uncompressed body if `id` is currently staged
+    /// in this writer (not yet published to its final loose path).
+    pub(crate) fn read_staged(
+        &self,
+        id: &GitId,
+    ) -> Result<Option<(GitObjectType, Vec<u8>)>, CliError> {
+        let (ty, temp) = {
+            let state = self.state.borrow();
+            let Some(&idx) = state.staged_by_id.get(id) else {
+                return Ok(None);
+            };
+            let Some(item) = state.staged.get(idx) else {
+                return Ok(None);
+            };
+            (item.ty, item.temp.clone())
+        };
+        let raw = fs::read(&temp).map_err(|source| io_error(&temp, source))?;
+        let (decoded_ty, body) = decode_stored_zlib_object(&raw)?;
+        if decoded_ty != ty {
+            return Err(CliError::GitData("staged loose object type mismatch"));
         }
-        self.pending_dirs.borrow_mut().clear();
+        Ok(Some((decoded_ty, body)))
+    }
+
+    /// Syncs and publishes all staged objects and flushes the directory entries
+    /// of every object this writer published or relied on since the last
+    /// successful flush. On error the pending directory set is retained, so a
+    /// retry still performs the complete barrier.
+    pub fn flush(&self) -> Result<(), CliError> {
+        let mut state = self.state.borrow_mut();
+        if state.staged.is_empty() && state.pending_dirs.is_empty() {
+            return Ok(());
+        }
+        let staged = std::mem::take(&mut state.staged);
+        state.staged_by_id.clear();
+
+        #[cfg(target_os = "linux")]
+        if staged.len() >= LINUX_SYNCFS_THRESHOLD {
+            let objects_dir = match File::open(&self.objects_dir) {
+                Ok(dir) => dir,
+                Err(source) => {
+                    cleanup_staged(staged);
+                    return Err(io_error(&self.objects_dir, source));
+                }
+            };
+            match syncfs_objects_dir(&objects_dir) {
+                Ok(()) => {}
+                Err(source) if is_syncfs_unsupported(&source) => {
+                    sync_and_publish_staged(staged)?;
+                    return flush_pending_dirs(&mut state.pending_dirs);
+                }
+                Err(source) => {
+                    cleanup_staged(staged);
+                    return Err(io_error(&self.objects_dir, source));
+                }
+            }
+            publish_staged_objects(staged)?;
+            return match syncfs_objects_dir(&objects_dir) {
+                Ok(()) => {
+                    state.pending_dirs.clear();
+                    Ok(())
+                }
+                Err(source) if is_syncfs_unsupported(&source) => {
+                    flush_pending_dirs(&mut state.pending_dirs)
+                }
+                Err(source) => Err(io_error(&self.objects_dir, source)),
+            };
+        }
+
+        sync_and_publish_staged(staged)?;
+        flush_pending_dirs(&mut state.pending_dirs)
+    }
+}
+
+impl Drop for LooseWriter {
+    fn drop(&mut self) {
+        let state = self.state.get_mut();
+        state.staged_by_id.clear();
+        cleanup_staged(state.staged.drain(..));
+    }
+}
+
+fn cleanup_staged(items: impl IntoIterator<Item = StagedObject>) {
+    for item in items {
+        drop(item.file);
+        let _ = fs::remove_file(&item.temp);
+    }
+}
+
+fn sync_staged_file(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    sync_data_hook::before_call()?;
+    file.sync_data()
+}
+
+fn sync_and_publish_staged(staged: Vec<StagedObject>) -> Result<(), CliError> {
+    if staged.is_empty() {
+        return Ok(());
+    }
+    for item in &staged {
+        let sync_res = match item.file.as_ref() {
+            Some(file) => sync_staged_file(file),
+            None => File::open(&item.temp).and_then(|file| sync_staged_file(&file)),
+        };
+        if let Err(source) = sync_res {
+            let temp = item.temp.clone();
+            cleanup_staged(staged);
+            return Err(io_error(&temp, source));
+        }
+    }
+    publish_staged_objects(staged)
+}
+
+fn publish_staged_objects(staged: Vec<StagedObject>) -> Result<(), CliError> {
+    let mut iter = staged.into_iter();
+    while let Some(item) = iter.next() {
+        let StagedObject {
+            temp, target, file, ..
+        } = item;
+        drop(file);
+        let published = match fs::hard_link(&temp, &target) {
+            Ok(()) => Ok(()),
+            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(source) => Err(io_error(&target, source)),
+        };
+        // Temporary-file cleanup is best effort: it does not change whether
+        // publication happened, and a stale temporary object is not armed.
+        let _ = fs::remove_file(&temp);
+        if let Err(err) = published {
+            cleanup_staged(iter);
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+fn flush_pending_dirs(pending_dirs: &mut BTreeSet<PathBuf>) -> Result<(), CliError> {
+    let mut dirs: Vec<PathBuf> = pending_dirs.iter().cloned().collect();
+    dirs.sort_by_key(|dir| std::cmp::Reverse(dir.components().count()));
+    for dir in &dirs {
+        flush_dir(dir)?;
+    }
+    pending_dirs.clear();
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn syncfs_objects_dir(dir: &File) -> io::Result<()> {
+    #[cfg(test)]
+    syncfs_hook::before_call()?;
+    rustix::fs::syncfs(dir).map_err(io::Error::from)
+}
+
+#[cfg(target_os = "linux")]
+fn is_syncfs_unsupported(err: &io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(code)
+            if code == rustix::io::Errno::NOSYS.raw_os_error()
+                || code == rustix::io::Errno::PERM.raw_os_error()
+    )
+}
+
+#[cfg(test)]
+mod sync_data_hook {
+    use std::cell::Cell;
+    use std::io;
+
+    thread_local! {
+        static CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn reset() {
+        CALLS.with(|c| c.set(0));
+    }
+
+    pub(super) fn take_count() -> usize {
+        CALLS.with(|c| c.replace(0))
+    }
+
+    pub(super) fn before_call() -> io::Result<()> {
+        CALLS.with(|c| c.set(c.get().saturating_add(1)));
         Ok(())
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod syncfs_hook {
+    use std::cell::RefCell;
+    use std::io;
+
+    #[derive(Default)]
+    struct State {
+        calls: usize,
+        fail_errno: Option<i32>,
+    }
+
+    thread_local! {
+        static STATE: RefCell<State> = RefCell::new(State::default());
+    }
+
+    pub(super) fn reset() {
+        STATE.with(|s| *s.borrow_mut() = State::default());
+    }
+
+    pub(super) fn fail_with_errno(errno: i32) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = 0;
+            state.fail_errno = Some(errno);
+        });
+    }
+
+    pub(super) fn take_count() -> usize {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            let calls = state.calls;
+            state.calls = 0;
+            state.fail_errno = None;
+            calls
+        })
+    }
+
+    pub(super) fn before_call() -> io::Result<()> {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = state.calls.saturating_add(1);
+            if let Some(errno) = state.fail_errno {
+                return Err(io::Error::from_raw_os_error(errno));
+            }
+            Ok(())
+        })
+    }
+}
+
+fn decode_stored_zlib_object(raw: &[u8]) -> Result<(GitObjectType, Vec<u8>), CliError> {
+    let mut rest = raw
+        .strip_prefix(&[0x78, 0x01])
+        .ok_or(CliError::GitData("invalid staged zlib header"))?;
+    let mut inflated = Vec::new();
+    loop {
+        let Some((&[flag, len_lo, len_hi, nlen_lo, nlen_hi], tail)) = rest.split_first_chunk::<5>()
+        else {
+            return Err(CliError::GitData("truncated staged zlib block"));
+        };
+        if flag > 1 {
+            return Err(CliError::GitData("invalid staged zlib block flag"));
+        }
+        let len = u16::from_le_bytes([len_lo, len_hi]);
+        if u16::from_le_bytes([nlen_lo, nlen_hi]) != !len {
+            return Err(CliError::GitData("corrupt staged zlib block length"));
+        }
+        let Some((block, next)) = tail.split_at_checked(usize::from(len)) else {
+            return Err(CliError::GitData("truncated staged zlib payload"));
+        };
+        inflated.extend_from_slice(block);
+        rest = next;
+        if flag == 1 {
+            break;
+        }
+    }
+    if rest.len() != 4 {
+        return Err(CliError::GitData("invalid staged zlib trailer"));
+    }
+    let (header, body) =
+        split_field(&inflated, 0).ok_or(CliError::GitData("malformed staged object header"))?;
+    let (ty_bytes, size_bytes) =
+        split_field(header, b' ').ok_or(CliError::GitData("malformed staged object header"))?;
+    let ty = match ty_bytes {
+        b"blob" => GitObjectType::Blob,
+        b"tree" => GitObjectType::Tree,
+        b"commit" => GitObjectType::Commit,
+        b"tag" => GitObjectType::Tag,
+        _ => return Err(CliError::GitData("unknown staged object type")),
+    };
+    let size = std::str::from_utf8(size_bytes)
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .ok_or(CliError::GitData("malformed staged object size"))?;
+    if body.len() != size {
+        return Err(CliError::GitData("staged object size mismatch"));
+    }
+    Ok((ty, body.to_vec()))
 }
 
 fn io_error(path: &Path, source: io::Error) -> CliError {
@@ -599,172 +950,4 @@ fn append_message_with_trailers(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    impl Scratch {
-        fn new() -> Self {
-            let random = hex::encode(ChangeId::random().unwrap().0);
-            let path =
-                pqvcs_cli_core::test_tmp::temp_root().join(format!("sor-git-objects-{random}"));
-            fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    struct Scratch(PathBuf);
-
-    #[test]
-    fn cat_file_rejects_malformed_and_truncated_output() {
-        let id = "1234567890abcdef1234567890abcdef12345678";
-        for output in [
-            String::new(),
-            "x".repeat(CAT_FILE_HEADER_LIMIT),
-            format!("{id} missing"),
-            format!("{id}\n"),
-            format!("{id} missing extra\n"),
-            format!("{} missing\n", "0".repeat(id.len())),
-            format!("{id} unknown 0\n\n"),
-            format!("{id} blob +1\nx\n"),
-            format!("{id} blob 1 extra\nx\n"),
-            format!("{id} blob 18446744073709551616\n"),
-            format!("{id} blob 5\nhi\n"),
-            format!("{id} blob 2\nhi"),
-            format!("{id} blob 1\nhi\n"),
-        ] {
-            assert!(
-                matches!(
-                    read_cat_file_response(&mut output.as_bytes(), id.as_bytes()),
-                    Err(CliError::GitData(_))
-                ),
-                "accepted {output:?}"
-            );
-        }
-
-        let oversized = format!("{id} blob {}\nbody", CAT_FILE_OBJECT_LIMIT + 1);
-        let mut input = oversized.as_bytes();
-        assert!(matches!(
-            read_cat_file_response(&mut input, id.as_bytes()),
-            Err(CliError::GitData(
-                "invalid or oversized cat-file object size"
-            ))
-        ));
-        assert_eq!(input, b"body");
-    }
-
-    #[test]
-    fn cat_file_header_enforces_exact_boundary_limits_and_alignment() {
-        let max_body = vec![b'a'; CAT_FILE_HEADER_LIMIT - 1];
-        let mut at_limit = max_body.clone();
-        at_limit.push(b'\n');
-        at_limit.extend_from_slice(b"next");
-        let mut input = at_limit.as_slice();
-        assert_eq!(read_cat_file_header(&mut input).unwrap(), max_body);
-        assert_eq!(input, b"next");
-
-        let exact_limit_no_nl = vec![b'b'; CAT_FILE_HEADER_LIMIT];
-        let mut input = exact_limit_no_nl.as_slice();
-        assert!(matches!(
-            read_cat_file_header(&mut input),
-            Err(CliError::GitData("cat-file header exceeds size limit"))
-        ));
-
-        let mut over_limit_with_nl = vec![b'c'; CAT_FILE_HEADER_LIMIT];
-        over_limit_with_nl.push(b'\n');
-        let mut input = over_limit_with_nl.as_slice();
-        assert!(matches!(
-            read_cat_file_header(&mut input),
-            Err(CliError::GitData("cat-file header exceeds size limit"))
-        ));
-
-        for truncated in [
-            Vec::new(),
-            b"truncated".to_vec(),
-            vec![b'd'; CAT_FILE_HEADER_LIMIT - 1],
-        ] {
-            let mut input = truncated.as_slice();
-            assert!(
-                matches!(
-                    read_cat_file_header(&mut input),
-                    Err(CliError::GitData("incomplete cat-file header"))
-                ),
-                "unexpected result for truncated header of len {}",
-                truncated.len()
-            );
-        }
-    }
-
-    #[test]
-    fn cat_file_does_not_consume_the_next_response() {
-        let id = "1234567890abcdef1234567890abcdef12345678";
-        let next = format!("{id} missing\n");
-        let mut output = format!("{id} tag 3\n").into_bytes();
-        output.extend_from_slice(b"\0\n\xff\n");
-        output.extend_from_slice(next.as_bytes());
-        let mut input = output.as_slice();
-        assert_eq!(
-            read_cat_file_response(&mut input, id.as_bytes()).unwrap(),
-            Some((GitObjectType::Tag, b"\0\n\xff".to_vec()))
-        );
-        assert_eq!(input, next.as_bytes());
-        assert_eq!(
-            read_cat_file_response(&mut input, id.as_bytes()).unwrap(),
-            None
-        );
-        assert!(input.is_empty());
-    }
-
-    #[test]
-    fn loose_object_directory_entries_are_flushed_in_one_batch() {
-        let scratch = Scratch::new();
-        let objects = scratch.0.join("objects");
-        let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
-        let body = b"batched object";
-        writer.write(GitObjectType::Blob, body).unwrap();
-        assert!(
-            pqvcs_cli_core::repo::dir_flush_log::take().is_empty(),
-            "object publication must defer its directory barrier"
-        );
-
-        writer.flush().unwrap();
-
-        let hex = hex::encode(git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, body).bytes());
-        let shard = objects.join(&hex[..2]);
-        let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
-        assert!(
-            flushed.contains(&objects),
-            "new shard entry was not flushed in {flushed:?}"
-        );
-        assert!(
-            flushed.contains(&shard),
-            "object entry was not flushed in {flushed:?}"
-        );
-    }
-
-    #[test]
-    fn cat_file_response_presizes_body_buffer() {
-        let id = "1234567890abcdef1234567890abcdef12345678";
-
-        let empty_payload = format!("{id} blob 0\n\n");
-        let mut empty_input = empty_payload.as_bytes();
-        let (ty, empty_body) = read_cat_file_response(&mut empty_input, id.as_bytes())
-            .unwrap()
-            .unwrap();
-        assert_eq!(ty, GitObjectType::Blob);
-        assert!(empty_body.is_empty());
-        assert!(empty_input.is_empty());
-
-        let data = vec![b'z'; 65_536];
-        let mut payload = format!("{id} blob {}\n", data.len()).into_bytes();
-        payload.extend_from_slice(&data);
-        payload.push(b'\n');
-        let mut input = payload.as_slice();
-        let (ty, body) = read_cat_file_response(&mut input, id.as_bytes())
-            .unwrap()
-            .unwrap();
-        assert_eq!(ty, GitObjectType::Blob);
-        assert_eq!(body, data);
-        assert!(body.capacity() >= data.len());
-        assert!(input.is_empty());
-    }
-}
+mod tests;

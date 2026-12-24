@@ -1746,6 +1746,7 @@ fn loose_lightweight_tags_flat_and_nested_use_fast_path() {
             stored_body.as_bytes(),
         )
         .unwrap();
+    writer.flush().unwrap();
     let stored_hex = hex::encode(stored.bytes());
 
     git_ok(&scratch, &["tag", "v1.0", &first_hex]);
