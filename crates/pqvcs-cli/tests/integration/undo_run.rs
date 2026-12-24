@@ -23,7 +23,7 @@ use crate::common::{
     with_write_repo, write_work, OrdHarness,
 };
 
-struct RunInfo {
+pub(super) struct RunInfo {
     run: [u8; 16],
     hex: String,
     start: ObjectId,
@@ -48,7 +48,7 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> ObjectId {
 /// change inside the run, a normal end operation, then a later edit to one file
 /// the agent changed.
 // shortcut: replace the write/save portions with `ord save` and `ord agent` child operations once tasks 9.1 and 9.2 are merged on this base
-fn standard_run(ord: &OrdHarness, run: [u8; 16]) -> RunInfo {
+pub(super) fn standard_run(ord: &OrdHarness, run: [u8; 16]) -> RunInfo {
     with_write_repo(ord, |repo, idx, device| {
         write_work(ord, "conflict.txt", b"before\n");
         write_work(ord, "revert.txt", b"before revert\n");
@@ -81,15 +81,15 @@ fn standard_run(ord: &OrdHarness, run: [u8; 16]) -> RunInfo {
     })
 }
 
-fn run_hex_prefix(info: &RunInfo) -> String {
+pub(super) fn run_hex_prefix(info: &RunInfo) -> String {
     info.hex.chars().take(8).collect()
 }
 
-fn undo_yes(ord: &OrdHarness, prefix: &str) -> std::process::Output {
+pub(super) fn undo_yes(ord: &OrdHarness, prefix: &str) -> std::process::Output {
     ord.run(["undo", "--run", prefix, "--yes"])
 }
 
-fn operations(ord: &OrdHarness) -> Vec<IndexedOp> {
+pub(super) fn operations(ord: &OrdHarness) -> Vec<IndexedOp> {
     inspect(ord, |_, idx| idx.ops().to_vec())
 }
 
@@ -790,7 +790,7 @@ fn existing_conflict_is_refused_in_the_preview_before_confirmation() {
 }
 
 #[cfg(target_os = "linux")]
-fn shell_quote(text: &str) -> String {
+pub(super) fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
@@ -837,7 +837,7 @@ fn terminal_question_declined_applies_nothing() {
         String::from_utf8_lossy(&out.stderr)
     );
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("Undo these changes? [y/N]"), "{text}");
+    assert!(text.contains("Undo these changes? [y/N/d/s]"), "{text}");
     assert!(text.contains("not undoing; no changes applied"), "{text}");
     assert_eq!(read_work(&ord, "revert.txt"), b"agent revert\n");
     assert!(ord.work().join("added.txt").exists());
@@ -1301,14 +1301,14 @@ fn undo_run_dry_run_refuses_active_git_operation_unless_forced() {
 
 #[test]
 fn undo_run_path_scoped_and_exclude_preserve_unselected_changes_and_three_way_merge() {
-    let sor = OrdHarness::shared("undo-run-path-scoped");
-    init_repo(&sor);
-    let info = standard_run(&sor, [0x73; 16]);
+    let ord = OrdHarness::shared("undo-run-path-scoped");
+    init_repo(&ord);
+    let info = standard_run(&ord, [0x73; 16]);
     let prefix = run_hex_prefix(&info);
 
     // 1. Dry-run with a single path previews only that path and writes nothing.
-    let state_before = ord_store_snapshot(&sor);
-    let dry_one = sor.run(["undo", "--run", &prefix, "--dry-run", "revert.txt"]);
+    let state_before = ord_store_snapshot(&ord);
+    let dry_one = ord.run(["undo", "--run", &prefix, "--dry-run", "revert.txt"]);
     assert_eq!(
         dry_one.status.code(),
         Some(0),
@@ -1320,37 +1320,37 @@ fn undo_run_path_scoped_and_exclude_preserve_unselected_changes_and_three_way_me
         dry_text,
         "revert revert.txt\n1 path to undo: 1 revert, 0 remove, 0 restore, 0 conflict\n"
     );
-    assert_eq!(ord_store_snapshot(&sor), state_before);
+    assert_eq!(ord_store_snapshot(&ord), state_before);
 
     // 2. Untouched path fails clearly without modifying the working copy.
-    let bad_path = sor.run(["undo", "--run", &prefix, "--dry-run", "keep.txt"]);
+    let bad_path = ord.run(["undo", "--run", &prefix, "--dry-run", "keep.txt"]);
     assert_eq!(bad_path.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&bad_path.stderr).contains("was not changed by agent run"),
         "{}",
         String::from_utf8_lossy(&bad_path.stderr)
     );
-    assert_eq!(ord_store_snapshot(&sor), state_before);
+    assert_eq!(ord_store_snapshot(&ord), state_before);
 
     // 3. Apply path-scoped undo for `revert.txt` and directory `nested`:
     //    only those paths are reverted; `added.txt`, `removed.txt`, and `conflict.txt` stay untouched.
-    let scoped = sor.run(["undo", "--run", &prefix, "--yes", "revert.txt", "nested"]);
+    let scoped = ord.run(["undo", "--run", &prefix, "--yes", "revert.txt", "nested"]);
     assert_eq!(
         scoped.status.code(),
         Some(0),
         "{}",
         String::from_utf8_lossy(&scoped.stderr)
     );
-    assert_eq!(read_work(&sor, "revert.txt"), b"before revert\n");
-    assert_eq!(read_work(&sor, "nested/revert.txt"), b"nested before\n");
-    assert_eq!(read_work(&sor, "added.txt"), b"agent added\n");
-    assert!(!sor.work().join("removed.txt").exists());
-    assert_eq!(read_work(&sor, "conflict.txt"), b"person later\n");
-    assert_eq!(read_work(&sor, "device-only.txt"), b"person during\n");
+    assert_eq!(read_work(&ord, "revert.txt"), b"before revert\n");
+    assert_eq!(read_work(&ord, "nested/revert.txt"), b"nested before\n");
+    assert_eq!(read_work(&ord, "added.txt"), b"agent added\n");
+    assert!(!ord.work().join("removed.txt").exists());
+    assert_eq!(read_work(&ord, "conflict.txt"), b"person later\n");
+    assert_eq!(read_work(&ord, "device-only.txt"), b"person during\n");
 
     // 4. Undo the remaining run changes while excluding `conflict.txt`:
     //    `added.txt` is removed and `removed.txt` is restored, while `conflict.txt` stays untouched.
-    let excluded = sor.run([
+    let excluded = ord.run([
         "undo",
         "--run",
         &prefix,
@@ -1364,36 +1364,36 @@ fn undo_run_path_scoped_and_exclude_preserve_unselected_changes_and_three_way_me
         "{}",
         String::from_utf8_lossy(&excluded.stderr)
     );
-    assert!(!sor.work().join("added.txt").exists());
-    assert_eq!(read_work(&sor, "removed.txt"), b"bring me back\n");
-    assert_eq!(read_work(&sor, "conflict.txt"), b"person later\n");
+    assert!(!ord.work().join("added.txt").exists());
+    assert_eq!(read_work(&ord, "removed.txt"), b"bring me back\n");
+    assert_eq!(read_work(&ord, "conflict.txt"), b"person later\n");
 }
 
 #[test]
 fn undo_run_path_scoped_preserves_clean_three_way_merge() {
-    let sor = OrdHarness::shared("undo-run-scoped-merge");
-    init_repo(&sor);
+    let ord = OrdHarness::shared("undo-run-scoped-merge");
+    init_repo(&ord);
     let run = [0x74; 16];
 
-    with_write_repo(&sor, |repo, idx, device| {
-        write_work(&sor, "merge.txt", b"line1\nline2\nline3\nline4\nline5\n");
-        write_work(&sor, "keep_agent.txt", b"old\n");
+    with_write_repo(&ord, |repo, idx, device| {
+        write_work(&ord, "merge.txt", b"line1\nline2\nline3\nline4\nline5\n");
+        write_work(&ord, "keep_agent.txt", b"old\n");
         scan::snapshot(repo, idx, device).unwrap();
 
         let agent = agent_signer(repo, device, run);
         start_run(repo, idx, &agent);
-        write_work(&sor, "merge.txt", b"agent1\nline2\nline3\nline4\nline5\n");
-        write_work(&sor, "keep_agent.txt", b"new from agent\n");
+        write_work(&ord, "merge.txt", b"agent1\nline2\nline3\nline4\nline5\n");
+        write_work(&ord, "keep_agent.txt", b"new from agent\n");
         scan::snapshot(repo, idx, &agent).unwrap();
         end_run(repo, idx, &agent);
 
         // Non-overlapping later edit at the bottom of merge.txt.
-        write_work(&sor, "merge.txt", b"agent1\nline2\nline3\nline4\nlater5\n");
+        write_work(&ord, "merge.txt", b"agent1\nline2\nline3\nline4\nlater5\n");
         scan::snapshot(repo, idx, device).unwrap();
     });
 
     let prefix: String = hex::encode(run).chars().take(8).collect();
-    let out = sor.run(["undo", "--run", &prefix, "--yes", "merge.txt"]);
+    let out = ord.run(["undo", "--run", &prefix, "--yes", "merge.txt"]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -1403,24 +1403,28 @@ fn undo_run_path_scoped_preserves_clean_three_way_merge() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("merge merge.txt\n"), "{stdout}");
     assert_eq!(
-        read_work(&sor, "merge.txt"),
+        read_work(&ord, "merge.txt"),
         b"line1\nline2\nline3\nline4\nlater5\n"
     );
-    assert_eq!(read_work(&sor, "keep_agent.txt"), b"new from agent\n");
+    assert_eq!(read_work(&ord, "keep_agent.txt"), b"new from agent\n");
 }
 
 #[test]
 fn undo_rejects_paths_and_exclude_without_run() {
-    let sor = OrdHarness::shared("undo-path-usage-errors");
-    init_repo(&sor);
+    let ord = OrdHarness::shared("undo-path-usage-errors");
+    init_repo(&ord);
 
     for bad in [
         &["undo", "file.txt"][..],
         &["undo", "--exclude", "file.txt"][..],
         &["undo", "--op", "abcdef", "file.txt"][..],
         &["undo", "--op", "abcdef", "--exclude", "file.txt"][..],
+        &["undo", "--stat"][..],
+        &["undo", "--patch"][..],
+        &["undo", "--op", "abcdef", "--stat"][..],
+        &["undo", "--op", "abcdef", "--patch"][..],
     ] {
-        let out = sor.run(bad);
+        let out = ord.run(bad);
         assert_eq!(
             out.status.code(),
             Some(2),

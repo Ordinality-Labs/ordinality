@@ -183,6 +183,11 @@ fn backend_batch_verify_single_and_multi_worker_match_for_mixed_inputs() {
         files: files.clone(),
         keys: pins.clone(),
         key_files: Vec::new(),
+        oidc_issuer: None,
+        oidc_repo: None,
+        oidc_jwks: None,
+        oidc_attestation: None,
+        revocation_file: None,
         sig: None,
         sig_dir: None,
         digest: None,
@@ -193,9 +198,15 @@ fn backend_batch_verify_single_and_multi_worker_match_for_mixed_inputs() {
         tag: None,
         run: None,
     };
+    let ctx = VerifyContext {
+        pins,
+        revocations: None,
+        oidc_jwks: None,
+        oidc_mode: false,
+    };
 
-    let seq = verify_batch_with_workers(&files, &pins, &args, 1);
-    let par = verify_batch_with_workers(&files, &pins, &args, 4);
+    let seq = verify_batch_with_workers(&files, &ctx, &args, 1);
+    let par = verify_batch_with_workers(&files, &ctx, &args, 4);
     assert_eq!(seq.len(), par.len());
     for (idx, (a, b)) in seq.into_iter().zip(par).enumerate() {
         match (a, b) {
@@ -320,6 +331,11 @@ fn backend_batch_verify_large_files_last_and_non_regular_match_single_worker() {
         files: files.clone(),
         keys: pins.clone(),
         key_files: Vec::new(),
+        oidc_issuer: None,
+        oidc_repo: None,
+        oidc_jwks: None,
+        oidc_attestation: None,
+        revocation_file: None,
         sig: None,
         sig_dir: None,
         digest: None,
@@ -331,8 +347,15 @@ fn backend_batch_verify_large_files_last_and_non_regular_match_single_worker() {
         run: None,
     };
 
-    let seq = verify_batch_with_workers(&files, &pins, &args, 1);
-    let par = verify_batch_with_workers(&files, &pins, &args, 4);
+    let ctx = VerifyContext {
+        pins,
+        revocations: None,
+        oidc_jwks: None,
+        oidc_mode: false,
+    };
+
+    let seq = verify_batch_with_workers(&files, &ctx, &args, 1);
+    let par = verify_batch_with_workers(&files, &ctx, &args, 4);
     assert_eq!(seq.len(), files.len());
     assert_eq!(seq.len(), par.len());
     for (idx, (a, b)) in seq.into_iter().zip(par).enumerate() {

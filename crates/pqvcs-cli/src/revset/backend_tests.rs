@@ -228,10 +228,44 @@ fn evaluates_new_revset_predicates_and_rejects_bad_args() {
         set(&[&m])
     );
 
-    // files(path) matches both file and directory paths.
+    // files(path) matches both file and directory paths, including Windows backslash separators.
     assert_eq!(
         resolve_set(&f.repo, &f.idx, "files(\"src/a.txt\")", &mut ctx).unwrap(),
         set(&[&a1, &m])
+    );
+    assert_eq!(
+        resolve_set(&f.repo, &f.idx, r#"files("src\\a.txt")"#, &mut ctx).unwrap(),
+        set(&[&a1, &m])
+    );
+    assert_eq!(
+        resolve_set(&f.repo, &f.idx, r"files(src\a.txt)", &mut ctx).unwrap(),
+        set(&[&a1, &m])
+    );
+    assert_eq!(
+        resolve_set(
+            &f.repo,
+            &f.idx,
+            r#"diff_contains("a1", "src\\a.txt")"#,
+            &mut ctx
+        )
+        .unwrap(),
+        resolve_set(
+            &f.repo,
+            &f.idx,
+            r#"diff_contains("a1", "src/a.txt")"#,
+            &mut ctx
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        resolve_set(
+            &f.repo,
+            &f.idx,
+            r#"diff_contains("a1", "src\\a.txt")"#,
+            &mut ctx
+        )
+        .unwrap(),
+        set(&[&a1])
     );
     assert_eq!(
         resolve_set(&f.repo, &f.idx, "files(docs)", &mut ctx).unwrap(),
@@ -310,7 +344,14 @@ fn evaluates_new_revset_predicates_and_rejects_bad_args() {
         "files()",
         "files(\"\")",
         "files(\"../escape\")",
+        r#"files("..\\escape")"#,
         "files(\"/abs/path\")",
+        r#"files("\\abs")"#,
+        r#"files("C:\\abs")"#,
+        r#"files("c:/abs")"#,
+        r#"files("C:rel")"#,
+        r#"diff_contains("a1", "..\\escape")"#,
+        r#"diff_contains("a1", "C:\\abs")"#,
         "agent(\"\")",
         "after()",
         "before()",
@@ -519,6 +560,7 @@ fn resolves_run_prefix_before_offsets_and_respects_exact_branch_precedence() {
 
     let make_agent = |run: [u8; 16]| {
         let key = KeyPair::generate(Profile::Default).unwrap();
+        let now = pqvcs_kernel::clock::Clock::now(&pqvcs_kernel::clock::SystemClock);
         let del = DelegationRecord {
             delegator: f.device.key().key_id(),
             agent_public_key: key.public().clone(),
@@ -529,8 +571,8 @@ fn resolves_run_prefix_before_offsets_and_respects_exact_branch_precedence() {
                 patterns: vec![b"**".to_vec()],
                 actions: vec![ActionType::Land],
             }],
-            not_before: 0,
-            expiry: u64::MAX,
+            not_before: now.saturating_sub(1_000),
+            expiry: now.saturating_add(3_600_000),
         };
         let delegation = SignedRecord::sign(&del, f.device.key(), Profile::Default).unwrap();
         let delegation_id = delegation.entry_id(f.repo.config().hash);

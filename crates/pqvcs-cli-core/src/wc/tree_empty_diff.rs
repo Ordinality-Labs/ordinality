@@ -17,14 +17,14 @@ impl<'a> TreeCache<'a> {
     ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
         let mut out = BTreeMap::new();
         let new = self.load(new_root)?;
-        let budget = TreeBudget::default();
+        let mut budget = TreeBudget::default();
         self.collect_tree_leaves(
             &new,
             b"",
             0,
             true,
             EmptyDirs::Keep,
-            &budget,
+            &mut budget,
             &mut |path, diff| {
                 out.insert(path, diff);
             },
