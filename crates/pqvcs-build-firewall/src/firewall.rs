@@ -994,8 +994,7 @@ fn check_crypto_provider(
             let controlled_crypto = is_secondary_crypto(name) || name == "chacha20";
             let allowed_crypto =
                 is_scoped_postgres_crypto(metadata, production_reachable, id, name)
-                    || is_inert_webpki_ring(metadata, production_reachable, id, name)
-                    || (name == "chacha20" && root.name == "pqvcs-bench");
+                    || is_inert_webpki_ring(metadata, production_reachable, id, name);
             if controlled_crypto && !allowed_crypto {
                 out.push(Violation::SecondaryCrypto {
                     dependent: root.name.clone(),

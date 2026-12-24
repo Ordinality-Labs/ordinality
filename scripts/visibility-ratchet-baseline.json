@@ -18,7 +18,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-core": {
-      "unreferenced_pub": 125,
+      "unreferenced_pub": 120,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-engine": {

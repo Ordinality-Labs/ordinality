@@ -47,7 +47,7 @@ pub enum LogFormat {
     Html,
 }
 
-pub(super) fn resolve_render_options(
+pub(in crate::commands) fn resolve_render_options(
     graph_style: GraphStyleArg,
     use_color: bool,
     is_terminal: bool,
@@ -68,7 +68,7 @@ pub(super) fn resolve_render_options(
     RenderOptions { style, use_color }
 }
 
-pub(super) fn empty_format_output(format: LogFormat) -> String {
+pub(in crate::commands) fn empty_format_output(format: LogFormat) -> String {
     match format {
         LogFormat::Text => String::new(),
         LogFormat::Dot => log_export::render_dot(&[]),
@@ -77,7 +77,11 @@ pub(super) fn empty_format_output(format: LogFormat) -> String {
     }
 }
 
-pub(super) fn classify_node(is_working_copy: bool, has_conflict: bool, is_agent: bool) -> NodeKind {
+pub(in crate::commands) fn classify_node(
+    is_working_copy: bool,
+    has_conflict: bool,
+    is_agent: bool,
+) -> NodeKind {
     if is_working_copy {
         NodeKind::WorkingCopy
     } else if has_conflict {
@@ -89,7 +93,7 @@ pub(super) fn classify_node(is_working_copy: bool, has_conflict: bool, is_agent:
     }
 }
 
-pub(super) fn collect_conflicts(
+pub(in crate::commands) fn collect_conflicts(
     tree_cache: &mut TreeCache<'_>,
     ordered: &[ObjectId],
     changes: &HashMap<ObjectId, Change>,
@@ -105,7 +109,7 @@ pub(super) fn collect_conflicts(
     conflict_by_rev
 }
 
-pub(super) struct ExportInput<'a> {
+pub(in crate::commands) struct ExportInput<'a> {
     pub format: LogFormat,
     pub ordered: &'a [ObjectId],
     pub displayed_set: &'a HashSet<&'a ObjectId>,
@@ -119,7 +123,7 @@ pub(super) struct ExportInput<'a> {
     pub idx: &'a OpIndex,
 }
 
-pub(super) fn render_export_format(input: &ExportInput<'_>) -> String {
+pub(in crate::commands) fn render_export_format(input: &ExportInput<'_>) -> String {
     let mut export_nodes = Vec::with_capacity(input.ordered.len());
     for id in input.ordered {
         let Some(change) = input.changes.get(id) else {

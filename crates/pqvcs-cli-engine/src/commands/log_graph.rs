@@ -138,7 +138,8 @@ fn push_colored_char(out: &mut String, ch: char, color: &str, use_color: bool) {
 
 /// Renders `nodes` (in topological order, children before parents) with a plain
 /// ASCII DAG graph prefix and no ANSI escape sequences.
-pub fn render(nodes: &[GraphNode]) -> String {
+#[cfg(test)]
+pub(crate) fn render(nodes: &[GraphNode]) -> String {
     render_with_options(nodes, RenderOptions::ascii_plain())
 }
 
