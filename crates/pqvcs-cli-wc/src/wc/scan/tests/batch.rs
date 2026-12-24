@@ -351,15 +351,17 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
         visited_records: Vec::new(),
         upserts: BTreeMap::new(),
         gains_freshness: false,
+        watch_seen: HashSet::new(),
         seen: HashSet::new(),
         kept: Vec::new(),
         small_batch: Vec::new(),
         small_batch_bytes: 0,
+        read_buf: Vec::new(),
         report: SnapshotReport::default(),
     };
 
     // Simulate growth race.
-    scan.seen.insert(b"grown.bin".to_vec());
+    scan.seen.insert(b"grown.bin");
     scan.file(
         &root(&f).join("grown.bin"),
         b"grown.bin".to_vec(),
@@ -377,7 +379,7 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
     assert_eq!(scan.upserts[b"grown.bin".as_slice()].fingerprint, None);
 
     // Simulate vanish race.
-    scan.seen.insert(b"vanished.txt".to_vec());
+    scan.seen.insert(b"vanished.txt");
     scan.file(
         &vanished_path,
         b"vanished.txt".to_vec(),
@@ -397,7 +399,7 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
 
         let link_path = root(&f).join("replaced_by_symlink");
         symlink(root(&f).join("tiny.txt"), &link_path).unwrap();
-        scan.seen.insert(b"replaced_by_symlink".to_vec());
+        scan.seen.insert(b"replaced_by_symlink");
         scan.file(
             &link_path,
             b"replaced_by_symlink".to_vec(),
@@ -418,7 +420,7 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
             .arg(&fifo_path)
             .status();
         if status.is_ok_and(|s| s.success()) {
-            scan.seen.insert(b"replaced_by_fifo".to_vec());
+            scan.seen.insert(b"replaced_by_fifo");
             scan.file(
                 &fifo_path,
                 b"replaced_by_fifo".to_vec(),

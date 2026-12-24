@@ -207,7 +207,7 @@ fn run_agent(
             "ord agent cannot start inside an agent run",
         ));
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let layered = LayeredPreferences::load(Some(repo.dir()))?;
     let policy = resolve_agent_policy(
         &layered,
@@ -351,7 +351,7 @@ fn run_agent(
     // end Snapshot and record the end Operation as the Agent_Key. When the
     // Delegation expired before or during end_run, nothing more is recorded and
     // the next writing command closes the run as dead.
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let child_exit_code = exit_code_for_metadata(status);
     let exit_status = status.code().unwrap_or(1);
     let end_result = finalize_after_child_exit(
@@ -402,7 +402,7 @@ fn prepare_start(
 /// no-op test only: the real recovery stays in `wc::checkout` and is reached
 /// through `commands::prepare`.
 fn recovery_needed(repo: &Repo) -> Result<bool, CliError> {
-    let marker = repo.dir().join("checkout-pending");
+    let marker = repo.workspace_dir().join("checkout-pending");
     match fs::symlink_metadata(&marker) {
         Ok(_) => return Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -764,7 +764,7 @@ fn format_duration(secs: Option<u64>) -> String {
 
 /// Lists recorded agent runs under a shared read lock without mutating state.
 fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
 
     let run_index = RunListIndex::build(&idx);
@@ -917,7 +917,7 @@ fn style_run_status(
 /// Shows metadata, changed files with diffstats, and operation timeline for one
 /// agent run under a shared read lock.
 fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
 
     let start = resolve_run(&idx, &args.run)?;

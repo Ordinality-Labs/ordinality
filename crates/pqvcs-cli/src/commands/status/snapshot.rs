@@ -11,6 +11,7 @@ use crate::commands::BridgeContext;
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::ops::OpIndex;
+use crate::repo::Repo;
 use crate::wc::state::Entry;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
@@ -22,6 +23,7 @@ pub(super) struct ResolvedStatusSnapshot<'a> {
 }
 
 pub(super) fn resolve_status_snapshot<'a>(
+    repo: &Repo,
     store: &'a dyn ObjectStore,
     idx: &OpIndex,
     view_override: Option<View>,
@@ -60,7 +62,7 @@ pub(super) fn resolve_status_snapshot<'a>(
             load_view(store, view_id)?
         }
     };
-    let change = load_change(store, &view.working_copy)?;
+    let change = load_change(store, repo.workspace_working_copy(&view)?)?;
     let mut cache = TreeCache::new(store);
     let mut current_entries = BTreeMap::new();
     cache.flatten(&change.tree, &mut current_entries, None, EmptyDirs::Omit)?;
