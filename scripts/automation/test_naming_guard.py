@@ -135,7 +135,53 @@ class NamingGuardUnitTest(unittest.TestCase):
     def test_committed_baseline_manifest_is_valid_json(self) -> None:
         manifest = NG.parse_baseline_json(BASELINE.read_bytes(), str(BASELINE))
         self.assertTrue(manifest.exists)
-        self.assertGreater(len(manifest.files), 0)
+        self.assertEqual(manifest.files, {})
+        self.assertGreater(len(manifest.legacy_exemptions), 0)
+
+    def test_legacy_exemptions_parsing_and_validation(self) -> None:
+        valid_payload = json.dumps(
+            {
+                "schema_version": 1,
+                "brand_exemptions": {},
+                "legacy_exemptions": {
+                    "crates/example/src/compat.rs": {
+                        "count": 3,
+                        "reason": "Legacy compatibility shim.",
+                    }
+                },
+                "files": {"crates/example/src/other.rs": 1},
+            }
+        ).encode("utf-8")
+        manifest = NG.parse_baseline_json(valid_payload, "test-valid.json")
+        self.assertEqual(
+            manifest.legacy_exemptions,
+            {
+                "crates/example/src/compat.rs": NG.LegacyExemption(
+                    count=3,
+                    reason="Legacy compatibility shim.",
+                )
+            },
+        )
+        self.assertEqual(manifest.files, {"crates/example/src/other.rs": 1})
+
+        invalid_cases = (
+            {"legacy_exemptions": []},
+            {"legacy_exemptions": {"a.rs": "bad"}},
+            {"legacy_exemptions": {"a.rs": {"count": 0, "reason": "zero"}}},
+            {"legacy_exemptions": {"a.rs": {"count": True, "reason": "bool"}}},
+            {"legacy_exemptions": {"a.rs": {"count": 1, "reason": "   "}}},
+            {
+                "legacy_exemptions": {"a.rs": {"count": 1, "reason": "overlap"}},
+                "files": {"a.rs": 1},
+            },
+        )
+        for bad_payload in invalid_cases:
+            with self.subTest(bad_payload=bad_payload):
+                with self.assertRaises(ValueError):
+                    NG.parse_baseline_json(
+                        json.dumps(bad_payload).encode("utf-8"),
+                        "test-invalid.json",
+                    )
 
 
 @unittest.skipUnless(shutil.which("git"), "naming-guard CLI tests require git")
@@ -286,6 +332,116 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         ratchet_zero = self.run_guard("--update-baseline")
         self.assertEqual(ratchet_zero.returncode, 0, ratchet_zero.stdout + ratchet_zero.stderr)
         final_data = json.loads(baseline_file.read_text(encoding="utf-8"))
+        self.assertEqual(final_data["files"], {})
+        self.assertEqual(self.run_guard("--strict-baseline").returncode, 0)
+
+    def test_legacy_exemptions_strict_staleness_and_update_baseline(self) -> None:
+        self.commit_file(
+            "docs/compat.md",
+            f"line 1: {LEGACY_DOT}\nline 2: {LEGACY_WORD}\n",
+            "initial compat",
+        )
+        self.commit_file(
+            "docs/orphan.md",
+            f"orphan: {LEGACY_WORD}\n",
+            "initial orphan",
+        )
+        baseline_file = self.repo / "scripts" / "naming-guard-baseline.json"
+        write_text(
+            baseline_file,
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "brand_exemptions": {},
+                    "legacy_exemptions": {
+                        "docs/compat.md": {
+                            "count": 2,
+                            "reason": "Intentional compatibility fixture.",
+                        },
+                        "docs/orphan.md": {
+                            "count": 1,
+                            "reason": "Temporary orphan test.",
+                        },
+                    },
+                    "files": {},
+                },
+                indent=2,
+            )
+            + "\n",
+        )
+        git(self.repo, "add", "scripts/naming-guard-baseline.json")
+        git(self.repo, "commit", "-m", "commit legacy exemptions")
+
+        # Exact match passes both default and --strict-baseline.
+        self.assertEqual(self.run_guard().returncode, 0)
+        self.assertEqual(self.run_guard("--strict-baseline").returncode, 0)
+
+        # Increasing legacy count above legacy exemption fails default and --update-baseline.
+        write_text(
+            self.repo / "docs/compat.md",
+            f"line 1: {LEGACY_DOT}\nline 2: {LEGACY_WORD}\nline 3: {LEGACY_CHANGE}\n",
+        )
+        increased = self.run_guard()
+        self.assertNotEqual(increased.returncode, 0)
+        self.assertIn("increased from legacy exemption 2 to 3", increased.stderr)
+
+        refuse_up = self.run_guard("--update-baseline")
+        self.assertNotEqual(refuse_up.returncode, 0)
+        self.assertIn("cannot ratchet legacy exemption upward", refuse_up.stderr)
+
+        # Reducing count triggers stale notice, fails --strict-baseline, and --update-baseline
+        # ratchets the legacy exemption down while preserving reason and keeping files empty.
+        write_text(
+            self.repo / "docs/compat.md",
+            f"line 1: .ord\nline 2: {LEGACY_WORD}\n",
+        )
+        dropped = self.run_guard()
+        self.assertEqual(dropped.returncode, 0, dropped.stdout + dropped.stderr)
+        self.assertIn(
+            "stale baseline entry: docs/compat.md: legacy exemption allows 2, found 1",
+            dropped.stdout,
+        )
+
+        strict_fail = self.run_guard("--strict-baseline")
+        self.assertNotEqual(strict_fail.returncode, 0)
+        self.assertIn(
+            "stale baseline entry: docs/compat.md: legacy exemption allows 2, found 1",
+            strict_fail.stderr,
+        )
+
+        ratchet = self.run_guard("--update-baseline")
+        self.assertEqual(ratchet.returncode, 0, ratchet.stdout + ratchet.stderr)
+        updated_data = json.loads(baseline_file.read_text(encoding="utf-8"))
+        self.assertEqual(updated_data["files"], {})
+        self.assertEqual(
+            updated_data["legacy_exemptions"]["docs/compat.md"],
+            {"count": 1, "reason": "Intentional compatibility fixture."},
+        )
+        self.assertEqual(self.run_guard("--strict-baseline").returncode, 0)
+
+        # Deleting a legacy-exempted file fails --strict-baseline as orphaned, and
+        # --update-baseline removes the orphaned entry.
+        git(self.repo, "rm", "docs/orphan.md")
+        git(self.repo, "commit", "-m", "remove orphan")
+        orphan_strict = self.run_guard("--strict-baseline")
+        self.assertNotEqual(orphan_strict.returncode, 0)
+        self.assertIn(
+            "docs/orphan.md: legacy exemption allows 1, but file is no longer tracked",
+            orphan_strict.stderr,
+        )
+
+        ratchet_orphan = self.run_guard("--update-baseline")
+        self.assertEqual(ratchet_orphan.returncode, 0, ratchet_orphan.stdout + ratchet_orphan.stderr)
+        after_orphan = json.loads(baseline_file.read_text(encoding="utf-8"))
+        self.assertNotIn("docs/orphan.md", after_orphan["legacy_exemptions"])
+        self.assertEqual(self.run_guard("--strict-baseline").returncode, 0)
+
+        # Cleaning up the last hit removes the legacy exemption entry on --update-baseline.
+        write_text(self.repo / "docs/compat.md", "line 1: .ord\nline 2: ord\n")
+        ratchet_zero = self.run_guard("--update-baseline")
+        self.assertEqual(ratchet_zero.returncode, 0, ratchet_zero.stdout + ratchet_zero.stderr)
+        final_data = json.loads(baseline_file.read_text(encoding="utf-8"))
+        self.assertEqual(final_data["legacy_exemptions"], {})
         self.assertEqual(final_data["files"], {})
         self.assertEqual(self.run_guard("--strict-baseline").returncode, 0)
 

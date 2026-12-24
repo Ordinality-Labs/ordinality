@@ -583,12 +583,12 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
 
 #[test]
 fn config_mergetool_set_get_unset_list_and_validation() {
-    let sor = OrdHarness::shared("config-mergetool");
-    let init = sor.run(["init", "--no-git"]);
+    let ord = OrdHarness::shared("config-mergetool");
+    let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     // Unset by default.
-    let get_default = sor.run(["config", "get", "mergetool"]);
+    let get_default = ord.run(["config", "get", "mergetool"]);
     assert_eq!(
         get_default.status.code(),
         Some(0),
@@ -597,7 +597,7 @@ fn config_mergetool_set_get_unset_list_and_validation() {
     );
     assert_eq!(stdout(&get_default), "\n");
 
-    let get_default_json = sor.run(["config", "get", "mergetool", "--json"]);
+    let get_default_json = ord.run(["config", "get", "mergetool", "--json"]);
     assert_eq!(get_default_json.status.code(), Some(0));
     assert_eq!(
         stdout(&get_default_json),
@@ -605,16 +605,16 @@ fn config_mergetool_set_get_unset_list_and_validation() {
     );
 
     // Setting a valid preset persists to .ord/config and shows in list/get.
-    let set = sor.run(["config", "set", "mergetool", "meld"]);
+    let set = ord.run(["config", "set", "mergetool", "meld"]);
     assert_eq!(set.status.code(), Some(0), "{}", stderr(&set));
     assert_eq!(stdout(&set), "mergetool = meld\n");
-    assert_no_config_temps(&sor.work());
+    assert_no_config_temps(&ord.work());
 
-    let disk = fs::read(sor.work().join(".ord/config")).unwrap();
+    let disk = fs::read(ord.work().join(".ord/config")).unwrap();
     let parsed = Config::parse(&disk).unwrap();
     assert_eq!(parsed.mergetool.as_deref(), Some("meld"));
 
-    let list = sor.run(["config", "list"]);
+    let list = ord.run(["config", "list"]);
     assert_eq!(list.status.code(), Some(0));
     assert!(
         stdout(&list).contains("mergetool = meld\n"),
@@ -622,7 +622,7 @@ fn config_mergetool_set_get_unset_list_and_validation() {
         stdout(&list)
     );
 
-    let list_json = sor.run(["config", "list", "--json"]);
+    let list_json = ord.run(["config", "list", "--json"]);
     assert_eq!(list_json.status.code(), Some(0));
     assert!(
         stdout(&list_json).contains("\"mergetool\":\"meld\""),
@@ -631,20 +631,20 @@ fn config_mergetool_set_get_unset_list_and_validation() {
     );
 
     // Invalid mergetool value is rejected without modifying .ord/config.
-    let before_bad = fs::read(sor.work().join(".ord/config")).unwrap();
+    let before_bad = fs::read(ord.work().join(".ord/config")).unwrap();
     for bad_val in ["", "not_a_tool", "meld --flag"] {
-        let bad = sor.run(["config", "set", "mergetool", bad_val]);
+        let bad = ord.run(["config", "set", "mergetool", bad_val]);
         assert_eq!(bad.status.code(), Some(1), "bad mergetool={bad_val}");
     }
     assert_eq!(
-        fs::read(sor.work().join(".ord/config")).unwrap(),
+        fs::read(ord.work().join(".ord/config")).unwrap(),
         before_bad
     );
 
     // Unset clears mergetool from .ord/config.
-    let unset = sor.run(["config", "unset", "mergetool"]);
+    let unset = ord.run(["config", "unset", "mergetool"]);
     assert_eq!(unset.status.code(), Some(0), "{}", stderr(&unset));
-    let disk_after = fs::read(sor.work().join(".ord/config")).unwrap();
+    let disk_after = fs::read(ord.work().join(".ord/config")).unwrap();
     let parsed_after = Config::parse(&disk_after).unwrap();
     assert_eq!(parsed_after.mergetool, None);
     assert!(

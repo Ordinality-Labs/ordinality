@@ -22,7 +22,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
         let random = hex::encode(ChangeId::random().unwrap().0);
-        let path = pqvcs_cli::test_tmp::temp_root().join(format!("sor-git-objects-{random}"));
+        let path = pqvcs_cli::test_tmp::temp_root().join(format!("ord-git-objects-{random}"));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -64,9 +64,9 @@ impl Scratch {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("PQVCS_KEY_DIR", self.0.join("keys"))
             .env("LC_ALL", "C")
-            .env("GIT_AUTHOR_NAME", "Sor Test")
+            .env("GIT_AUTHOR_NAME", "Ord Test")
             .env("GIT_AUTHOR_EMAIL", "test@ord.invalid")
-            .env("GIT_COMMITTER_NAME", "Sor Test")
+            .env("GIT_COMMITTER_NAME", "Ord Test")
             .env("GIT_COMMITTER_EMAIL", "test@ord.invalid")
             .args(args)
             .output()
@@ -152,7 +152,7 @@ fn cat_file_reuses_one_batch_for_loose_objects_in_both_formats() {
         let commit = commit_body(&NewCommit {
             tree: tree_id.clone(),
             parents: Vec::new(),
-            name: b"Sor Test".to_vec(),
+            name: b"Ord Test".to_vec(),
             email: b"test@ord.invalid".to_vec(),
             time_ms: 1_700_000_000_000,
             change_id: ChangeId([0xab; 16]),
@@ -245,7 +245,7 @@ fn cat_file_check_detects_loose_packed_and_missing_objects() {
         let commit = commit_body(&NewCommit {
             tree: tree_id.clone(),
             parents: Vec::new(),
-            name: b"Sor Test".to_vec(),
+            name: b"Ord Test".to_vec(),
             email: b"test@ord.invalid".to_vec(),
             time_ms: 1_700_000_000_000,
             change_id: ChangeId([0xcd; 16]),
@@ -392,7 +392,7 @@ fn commit_keeps_parent_order_and_exact_message_with_ord_change() {
             .into_iter()
             .map(|body| git_object_id(format, GitObjectType::Commit, body))
             .collect(),
-        name: b"Sor Test".to_vec(),
+        name: b"Ord Test".to_vec(),
         email: b"test@ord.invalid".to_vec(),
         time_ms: 1_700_000_000_123,
         change_id: ChangeId([0xab; 16]),
@@ -404,7 +404,7 @@ fn commit_keeps_parent_order_and_exact_message_with_ord_change() {
     let parsed = parse_commit_body(format, &body).unwrap();
     assert_eq!(parsed.tree, commit.tree);
     assert_eq!(parsed.parents, commit.parents);
-    let expected_identity = b"Sor Test <test@ord.invalid> 1700000000 +0000";
+    let expected_identity = b"Ord Test <test@ord.invalid> 1700000000 +0000";
     assert_eq!(parsed.author, expected_identity);
     assert_eq!(parsed.committer, expected_identity);
     assert_eq!(parsed.committer_time, Some(1_700_000_000));
@@ -416,7 +416,7 @@ fn commit_keeps_parent_order_and_exact_message_with_ord_change() {
 fn commit_identity_rejects_empty_and_header_breaking_bytes() {
     let format = ObjectFormat::Sha256;
     let tree = git_object_id(format, GitObjectType::Tree, b"");
-    let valid_name = b"Sor Test".to_vec();
+    let valid_name = b"Ord Test".to_vec();
     let valid_email = b"test@ord.invalid".to_vec();
     let invalid_fields: Vec<Vec<u8>> = [
         b"".as_slice(),
@@ -464,7 +464,7 @@ fn commit_rejects_a_parent_in_a_different_object_format() {
     let commit = NewCommit {
         tree,
         parents: vec![parent],
-        name: b"Sor Test".to_vec(),
+        name: b"Ord Test".to_vec(),
         email: b"test@ord.invalid".to_vec(),
         time_ms: 0,
         change_id: ChangeId([0xab; 16]),

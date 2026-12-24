@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn paths_are_read_from_the_current_directory() {
-        let root = std::env::temp_dir().join("sor-who-root");
+        let root = std::env::temp_dir().join("ord-who-root");
         let sub = root.join("sub");
         let (root, sub) = (root.to_str().unwrap(), sub.to_str().unwrap());
         assert_eq!(names(root, sub, "a/b").unwrap(), ["sub", "a", "b"]);
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn paths_outside_the_root_are_errors() {
-        let root = std::env::temp_dir().join("sor-who-root");
+        let root = std::env::temp_dir().join("ord-who-root");
         let sub = root.join("sub");
         let (root, sub) = (root.to_str().unwrap(), sub.to_str().unwrap());
         assert!(names(root, sub, "../..").is_err());

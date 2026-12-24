@@ -253,7 +253,7 @@ fn changed_tips_are_imported_before_ancestors_use_the_limit() {
 }
 
 #[test]
-fn conversion_modes_submodules_foreign_entries_and_sor_warning() {
+fn conversion_modes_submodules_foreign_entries_and_ord_warning() {
     let (mut f, _env) = start_repo("conversion");
     let root = root(&f);
     let base = commit_empty(&f, "base");
@@ -629,7 +629,7 @@ fn checkout_tree_for_move_probes_directory_deleted_from_working_copy() {
         &mut tree_cache,
     )
     .unwrap()
-    .expect("probe must include sub/.gitattributes when parent_sor lacks sub/");
+    .expect("probe must include sub/.gitattributes when parent_ord lacks sub/");
     let probe_flat = flat(&f, &probe);
     assert!(probe_flat.contains_key(b"sub/.gitattributes".as_slice()));
 
@@ -723,7 +723,7 @@ fn attribute_probe_memoizes_full_probes_and_never_caches_pruned_results() {
     super::super::colocate::colocate(&f.repo).unwrap();
     import_now(&mut f);
     let c1_rev = branch_revision(&f, b"main");
-    let c1_sor_tree = change(&f, &c1_rev).tree;
+    let c1_ord_tree = change(&f, &c1_rev).tree;
 
     fs::write(root.join("beta/b.txt"), b"v2\n").unwrap();
     git(&root, &["add", "beta/b.txt"]);
@@ -757,7 +757,7 @@ fn attribute_probe_memoizes_full_probes_and_never_caches_pruned_results() {
         cfg.object_format,
         &c2_tree,
         Some(&c1_tree),
-        Some(&c1_sor_tree),
+        Some(&c1_ord_tree),
         &mut cache,
         &mut tree_cache,
     )

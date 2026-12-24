@@ -37,13 +37,13 @@ const MARK_CONFIG: &str = "format = 1\nobject_format = sha1\n";
 
 /// Paths no ignore rule may let in: `.ord` holds the Repository's own files,
 /// which never belong in a Tree (Requirement 5.2).
-const SOR_PATHS: &[&str] = &[".ord/prop-probe/one", ".ord/prop-probe/two"];
+const ORD_PATHS: &[&str] = &[".ord/prop-probe/one", ".ord/prop-probe/two"];
 
 /// Git's private directory, which the Snapshot must skip as well.
 const GIT_DIR: &str = ".git";
 
 /// The Repository's own directory.
-const SOR_DIR: &str = ".ord";
+const ORD_DIR: &str = ".ord";
 
 /// Names a generated path can end in, chosen to overlap the pattern segments.
 const NAMES: &[&str] = &[
@@ -464,7 +464,7 @@ fn run_case(
     // `.ord` holding files of its own is the one place the CLI must differ from
     // Git, whose "no pattern matches" answer would record them; that half of
     // the property is Requirement 5.2, checked after the comparison.
-    for path in SOR_PATHS {
+    for path in ORD_PATHS {
         write_file(&ord, path);
     }
 
@@ -491,7 +491,7 @@ fn run_case(
     }
 
     for path in &from_cli {
-        let private = [GIT_DIR, SOR_DIR].iter().any(|dir| is_under(path, dir));
+        let private = [GIT_DIR, ORD_DIR].iter().any(|dir| is_under(path, dir));
         prop_assert!(
             !private,
             "the CLI recorded {path:?}, which is Git's or the Repository's own:\n{case:#?}"

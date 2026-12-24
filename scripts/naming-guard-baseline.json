@@ -11,78 +11,75 @@
       "reason": "Static prototype audit regex that detects and blocks forbidden legacy brand tokens."
     }
   },
-  "files": {
-    "crates/pqvcs-cli-core/src/keys.rs": 1,
-    "crates/pqvcs-cli-core/src/ops.rs": 1,
-    "crates/pqvcs-cli-core/src/repo/tests.rs": 12,
-    "crates/pqvcs-cli-core/src/tree_path.rs": 2,
-    "crates/pqvcs-cli-core/src/wc/ignore.rs": 3,
-    "crates/pqvcs-cli-core/src/wc/ignore_tests.rs": 16,
-    "crates/pqvcs-cli-git/src/git/binary.rs": 2,
-    "crates/pqvcs-cli-git/src/git/colocate/tests.rs": 13,
-    "crates/pqvcs-cli-git/src/git/config/tests.rs": 1,
-    "crates/pqvcs-cli-git/src/git/export.rs": 24,
-    "crates/pqvcs-cli-git/src/git/export/rehydrate.rs": 1,
-    "crates/pqvcs-cli-git/src/git/export/tests.rs": 8,
-    "crates/pqvcs-cli-git/src/git/import.rs": 21,
-    "crates/pqvcs-cli-git/src/git/import/probe.rs": 38,
-    "crates/pqvcs-cli-git/src/git/import/tests.rs": 4,
-    "crates/pqvcs-cli-git/src/git/index/lock.rs": 5,
-    "crates/pqvcs-cli-git/src/git/index/tests.rs": 22,
-    "crates/pqvcs-cli-git/src/git/objects.rs": 1,
-    "crates/pqvcs-cli-git/src/git/refs/tests.rs": 9,
-    "crates/pqvcs-cli-wc/src/wc/checkout/tests.rs": 25,
-    "crates/pqvcs-cli/src/commands/agent/backend_tests.rs": 1,
-    "crates/pqvcs-cli/tests/integration/backend_agent.rs": 13,
-    "crates/pqvcs-cli/tests/integration/backend_prop_no_panic.rs": 7,
-    "crates/pqvcs-cli/tests/integration/backend_verify.rs": 25,
-    "crates/pqvcs-cli/tests/integration/cli_agent_inspect.rs": 16,
-    "crates/pqvcs-cli/tests/integration/cli_context_and_config.rs": 14,
-    "crates/pqvcs-cli/tests/integration/cli_evolog_op.rs": 73,
-    "crates/pqvcs-cli/tests/integration/cli_file.rs": 21,
-    "crates/pqvcs-cli/tests/integration/cli_gc.rs": 49,
-    "crates/pqvcs-cli/tests/integration/cli_git_colocate.rs": 45,
-    "crates/pqvcs-cli/tests/integration/cli_git_import.rs": 2,
-    "crates/pqvcs-cli/tests/integration/cli_init.rs": 2,
-    "crates/pqvcs-cli/tests/integration/cli_integrate.rs": 108,
-    "crates/pqvcs-cli/tests/integration/cli_key.rs": 36,
-    "crates/pqvcs-cli/tests/integration/cli_log_who.rs": 11,
-    "crates/pqvcs-cli/tests/integration/cli_preferences.rs": 73,
-    "crates/pqvcs-cli/tests/integration/cli_provenance.rs": 50,
-    "crates/pqvcs-cli/tests/integration/cli_resolve.rs": 73,
-    "crates/pqvcs-cli/tests/integration/cli_restore.rs": 13,
-    "crates/pqvcs-cli/tests/integration/cli_undo.rs": 53,
-    "crates/pqvcs-cli/tests/integration/common/lib_fixture.rs": 3,
-    "crates/pqvcs-cli/tests/integration/export_fault_env.rs": 14,
-    "crates/pqvcs-cli/tests/integration/git_commands.rs": 59,
-    "crates/pqvcs-cli/tests/integration/proof_verify.rs": 2,
-    "crates/pqvcs-cli/tests/integration/prop_git_agent.rs": 4,
-    "crates/pqvcs-cli/tests/integration/prop_git_clean.rs": 2,
-    "crates/pqvcs-cli/tests/integration/prop_git_ignore.rs": 4,
-    "crates/pqvcs-cli/tests/integration/prop_git_verify.rs": 49,
-    "crates/pqvcs-cli/tests/integration/prop_no_escape.rs": 19,
-    "crates/pqvcs-cli/tests/integration/undo_run.rs": 33,
-    "crates/pqvcs-cli/tests/integration/unit_git_binary.rs": 2,
-    "crates/pqvcs-cli/tests/integration/unit_git_import.rs": 2,
-    "crates/pqvcs-cli/tests/integration/unit_git_objects.rs": 9,
-    "crates/pqvcs-cli/tests/integration/unit_repo.rs": 8,
-    "crates/pqvcs-hosted-service/tests/integration/m7_protected_journey.rs": 36,
-    "crates/pqvcs-hosted-service/tests/integration/support/ord_harness.rs": 16,
-    "crates/pqvcs-kernel/tests/integration/backend_golden_history.rs": 1,
-    "crates/pqvcs-kernel/tests/integration/golden_git.rs": 1,
-    "crates/pqvcs-server-hosted/src/artifact_ingest.rs": 2,
-    "crates/pqvcs-server-hosted/src/enrollment_pins/tests.rs": 2,
-    "crates/pqvcs-server-ops/src/locator.rs": 2,
-    "crates/pqvcs-server-qualification/src/conformance_index.rs": 1,
-    "crates/pqvcs-server-qualification/src/contract_vector_checkpoint.rs": 1,
-    "crates/pqvcs-server-qualification/src/m4_experiment2.rs": 9,
-    "crates/pqvcs-server-sim/tests/sim_recovery/at04_at06_artifact_ingest.rs": 1,
-    "crates/pqvcs-server-sim/tests/sim_recovery/atc04_enrollment_pins.rs": 2,
-    "docs/m2/format.md": 2,
-    "docs/m6/local_baseline.py": 4,
-    "docs/m9/corpus/thin.bundle": 2,
-    "docs/prototypes/README.md": 1,
-    "docs/prototypes/prototype_audit.py": 20,
-    "docs/prototypes/test_prototype_audit.py": 9
-  }
+  "legacy_exemptions": {
+    "crates/pqvcs-cli-git/src/git/index/lock.rs": {
+      "count": 5,
+      "reason": "Intentional compatibility cleanup for legacy preview sor-index.* and sor-index-lock.* temporary files."
+    },
+    "crates/pqvcs-cli-git/src/git/index/tests.rs": {
+      "count": 19,
+      "reason": "Compatibility unit tests verifying cleanup and strict matching of legacy preview sor-index.* and sor-index-lock.* temporary files."
+    },
+    "crates/pqvcs-cli/tests/integration/export_fault_env.rs": {
+      "count": 14,
+      "reason": "Fault-recovery integration tests verifying cleanup of legacy preview sor-index.* and sor-index-lock.* temporary files while preserving user decoys."
+    },
+    "crates/pqvcs-kernel/tests/integration/backend_golden_history.rs": {
+      "count": 1,
+      "reason": "Golden vector test verifying historical signed M2 operation payload hashes with repository ID sor-repo-id-0001."
+    },
+    "crates/pqvcs-kernel/tests/integration/golden_git.rs": {
+      "count": 1,
+      "reason": "Golden vector test verifying historical signed Git operation payload hashes with repository ID sor-repo-id-0001."
+    },
+    "crates/pqvcs-server-hosted/src/artifact_ingest.rs": {
+      "count": 2,
+      "reason": "Negative security test asserting rejection of legacy sor/artifact-pop/1 proof-of-possession context."
+    },
+    "crates/pqvcs-server-hosted/src/enrollment_pins/tests.rs": {
+      "count": 2,
+      "reason": "Negative security test asserting rejection of legacy sor/enroll-pop/1 proof-of-possession context."
+    },
+    "crates/pqvcs-server-ops/src/locator.rs": {
+      "count": 2,
+      "reason": "Negative contract tests asserting rejection of legacy sor: URI scheme and non-reserved filename handling."
+    },
+    "crates/pqvcs-server-qualification/src/conformance_index.rs": {
+      "count": 1,
+      "reason": "Negative conformance vector label asserting rejection of legacy sor context."
+    },
+    "crates/pqvcs-server-qualification/src/contract_vector_checkpoint.rs": {
+      "count": 1,
+      "reason": "Negative contract vector asserting rejection of legacy sor/ticket/1 operational context."
+    },
+    "crates/pqvcs-server-sim/tests/sim_recovery/at04_at06_artifact_ingest.rs": {
+      "count": 1,
+      "reason": "Simulation negative security test asserting rejection of legacy sor/artifact-pop/1 proof-of-possession context."
+    },
+    "crates/pqvcs-server-sim/tests/sim_recovery/atc04_enrollment_pins.rs": {
+      "count": 2,
+      "reason": "Simulation negative security test asserting rejection of legacy sor/enroll-pop/1 proof-of-possession context."
+    },
+    "docs/m2/format.md": {
+      "count": 2,
+      "reason": "Historical signed golden vector hex bytes documenting legacy repository ID encoding."
+    },
+    "docs/m9/corpus/thin.bundle": {
+      "count": 2,
+      "reason": "Immutable binary Git bundle corpus fixture."
+    },
+    "docs/prototypes/README.md": {
+      "count": 1,
+      "reason": "Prototype audit gate documentation referencing the legacy_sor=0 invariant."
+    },
+    "docs/prototypes/prototype_audit.py": {
+      "count": 20,
+      "reason": "Static prototype audit guard that detects and blocks legacy sor naming tokens."
+    },
+    "docs/prototypes/test_prototype_audit.py": {
+      "count": 9,
+      "reason": "Unit tests for the static prototype audit guard verifying legacy sor token rejection."
+    }
+  },
+  "files": {}
 }

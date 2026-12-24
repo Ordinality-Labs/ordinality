@@ -8,7 +8,7 @@ use std::fs;
 #[cfg(not(windows))]
 use crate::git::binary::test_support::shell_quote;
 
-/// Initializes a scratch Git repository and a colocated SOR layout.
+/// Initializes a scratch Git repository and a colocated ORD layout.
 fn init_repos(root: &Path) -> Repo {
     fs::create_dir_all(root).unwrap();
     let init = real_git(root, &["init", "--quiet", "--template="]);

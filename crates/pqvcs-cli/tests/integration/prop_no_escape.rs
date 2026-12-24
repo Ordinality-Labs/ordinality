@@ -37,7 +37,7 @@ const DRIVE_COMPONENTS: &[&[u8]] = &[b"C:", b"C:\\", b"C:..\\outside", b"D:\\out
 const UNC_COMPONENTS: &[&[u8]] = &[
     b"\\\\server\\share",
     b"\\\\?\\UNC\\server\\share",
-    b"\\\\.\\pipe\\sor-escape",
+    b"\\\\.\\pipe\\ord-escape",
 ];
 const BACKSLASH_COMPONENTS: &[&[u8]] = &[
     b"..\\escape",
@@ -89,9 +89,9 @@ struct HostileCase {
     invalid_b: &'static [u8],
     first: FirstShape,
     parent_bits: u8,
-    symlink_to_sor: bool,
-    junction_to_sor: bool,
-    made_link_to_sor: bool,
+    symlink_to_ord: bool,
+    junction_to_ord: bool,
+    made_link_to_ord: bool,
     leave_untracked: bool,
     link_child: &'static str,
     payload: u8,
@@ -140,9 +140,9 @@ fn hostile_case() -> impl Strategy<Value = HostileCase> {
                     invalid_b,
                     first,
                     parent_bits,
-                    symlink_to_sor: flag_bits & 1 != 0,
-                    junction_to_sor: flag_bits & 2 != 0,
-                    made_link_to_sor: flag_bits & 4 != 0,
+                    symlink_to_ord: flag_bits & 1 != 0,
+                    junction_to_ord: flag_bits & 2 != 0,
+                    made_link_to_ord: flag_bits & 4 != 0,
                     leave_untracked: flag_bits & 8 != 0,
                     link_child,
                     payload,
@@ -344,7 +344,7 @@ fn target_spec(case: &HostileCase) -> BTreeMap<Vec<u8>, LeafSpec> {
     put_spec(
         &mut map,
         b"made-link",
-        LeafSpec::Link(if case.made_link_to_sor {
+        LeafSpec::Link(if case.made_link_to_ord {
             LinkTarget::SorDir
         } else {
             LinkTarget::OutsideDir
@@ -354,16 +354,16 @@ fn target_spec(case: &HostileCase) -> BTreeMap<Vec<u8>, LeafSpec> {
 }
 
 fn symlink_mount(case: &HostileCase) -> &'static str {
-    if case.symlink_to_sor {
-        "disk-symlink-sor"
+    if case.symlink_to_ord {
+        "disk-symlink-ord"
     } else {
         "disk-symlink-out"
     }
 }
 
 fn junction_mount(case: &HostileCase) -> &'static str {
-    if case.junction_to_sor {
-        "disk-junction-sor"
+    if case.junction_to_ord {
+        "disk-junction-ord"
     } else {
         "disk-junction-out"
     }
@@ -757,7 +757,7 @@ fn attempt_link(
 
 fn place_disk_links(f: &Fixture, case: &HostileCase) {
     let root = f.repo.root();
-    let symlink_target = if case.symlink_to_sor {
+    let symlink_target = if case.symlink_to_ord {
         f.repo.dir()
     } else {
         &f.outside
@@ -769,7 +769,7 @@ fn place_disk_links(f: &Fixture, case: &HostileCase) {
         create_dir_symlink,
     );
 
-    let junction_target = if case.junction_to_sor {
+    let junction_target = if case.junction_to_ord {
         f.repo.dir()
     } else {
         &f.outside
@@ -789,7 +789,7 @@ fn place_disk_links(f: &Fixture, case: &HostileCase) {
     );
 }
 
-fn assert_no_links_inside_sor(dir: &Path) {
+fn assert_no_links_inside_ord(dir: &Path) {
     for entry in fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let meta = fs::symlink_metadata(entry.path()).unwrap();
@@ -799,12 +799,12 @@ fn assert_no_links_inside_sor(dir: &Path) {
             entry.path().display()
         );
         if meta.file_type().is_dir() {
-            assert_no_links_inside_sor(&entry.path());
+            assert_no_links_inside_ord(&entry.path());
         }
     }
 }
 
-fn assert_sor_not_written(f: &Fixture) {
+fn assert_ord_not_written(f: &Fixture) {
     let config_after = fs::read(f.repo.dir().join("config")).unwrap();
     assert_eq!(
         config_after, f.config_before,
@@ -828,7 +828,7 @@ fn assert_sor_not_written(f: &Fixture) {
             "unexpected entry inside .ord: {name}"
         );
     }
-    assert_no_links_inside_sor(f.repo.dir());
+    assert_no_links_inside_ord(f.repo.dir());
 }
 
 fn assert_invalid_names_rejected(f: &Fixture, case: &HostileCase) {
@@ -874,7 +874,7 @@ fn run_case(case: &HostileCase, secret: &SecretKey) -> Result<(), TestCaseError>
         before,
         "the sentinel tree outside the working copy changed"
     );
-    assert_sor_not_written(&f);
+    assert_ord_not_written(&f);
 
     let untracked_path = f.repo.root().join("hold").join("untracked.txt");
     if case.leave_untracked {

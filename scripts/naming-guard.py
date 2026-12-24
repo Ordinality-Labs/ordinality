@@ -36,7 +36,7 @@ import json
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -102,11 +102,15 @@ class BrandExemption:
     reason: str
 
 
+LegacyExemption = BrandExemption
+
+
 @dataclass(frozen=True)
 class BaselineManifest:
     exists: bool
     files: dict[str, int]
     brand_exemptions: dict[str, BrandExemption]
+    legacy_exemptions: dict[str, LegacyExemption] = field(default_factory=dict)
 
 
 def normalize_rel_path(rel_path: str) -> str:
@@ -352,6 +356,43 @@ def read_commit_blobs_batch(
     return blobs
 
 
+def _parse_exemptions(
+    data: dict[str, Any],
+    key: str,
+    source_label: str,
+) -> dict[str, BrandExemption]:
+    raw_exemptions = data.get(key, {})
+    if not isinstance(raw_exemptions, dict):
+        raise ValueError(
+            f"invalid baseline manifest {source_label}: {key!r} must be an object"
+        )
+
+    exemptions: dict[str, BrandExemption] = {}
+    for path_key, entry in raw_exemptions.items():
+        if not isinstance(path_key, str) or not isinstance(entry, dict):
+            raise ValueError(
+                f"invalid {key} entry in {source_label}: {path_key!r}"
+            )
+        count = entry.get("count")
+        reason = entry.get("reason")
+        if (
+            not isinstance(count, int)
+            or isinstance(count, bool)
+            or count <= 0
+            or not isinstance(reason, str)
+            or not reason.strip()
+        ):
+            raise ValueError(
+                f"invalid {key} entry in {source_label} for {path_key!r}: "
+                "expected positive integer 'count' and non-empty 'reason'"
+            )
+        exemptions[normalize_rel_path(path_key)] = BrandExemption(
+            count=count,
+            reason=reason.strip(),
+        )
+    return exemptions
+
+
 def parse_baseline_json(raw: bytes, source_label: str) -> BaselineManifest:
     try:
         data = json.loads(raw.decode("utf-8"))
@@ -374,40 +415,21 @@ def parse_baseline_json(raw: bytes, source_label: str) -> BaselineManifest:
             )
         files[normalize_rel_path(path_key)] = count
 
-    raw_exemptions = data.get("brand_exemptions", {})
-    if not isinstance(raw_exemptions, dict):
-        raise ValueError(
-            f"invalid baseline manifest {source_label}: 'brand_exemptions' must be an object"
-        )
+    brand_exemptions = _parse_exemptions(data, "brand_exemptions", source_label)
+    legacy_exemptions = _parse_exemptions(data, "legacy_exemptions", source_label)
 
-    brand_exemptions: dict[str, BrandExemption] = {}
-    for path_key, entry in raw_exemptions.items():
-        if not isinstance(path_key, str) or not isinstance(entry, dict):
-            raise ValueError(
-                f"invalid brand_exemptions entry in {source_label}: {path_key!r}"
-            )
-        count = entry.get("count")
-        reason = entry.get("reason")
-        if (
-            not isinstance(count, int)
-            or isinstance(count, bool)
-            or count <= 0
-            or not isinstance(reason, str)
-            or not reason.strip()
-        ):
-            raise ValueError(
-                f"invalid brand_exemptions entry in {source_label} for {path_key!r}: "
-                "expected positive integer 'count' and non-empty 'reason'"
-            )
-        brand_exemptions[normalize_rel_path(path_key)] = BrandExemption(
-            count=count,
-            reason=reason.strip(),
+    overlap = sorted(set(files) & set(legacy_exemptions))
+    if overlap:
+        raise ValueError(
+            f"invalid baseline manifest {source_label}: path(s) cannot appear in both "
+            f"'files' and 'legacy_exemptions': {', '.join(overlap)}"
         )
 
     return BaselineManifest(
         exists=True,
         files=files,
         brand_exemptions=brand_exemptions,
+        legacy_exemptions=legacy_exemptions,
     )
 
 
@@ -437,12 +459,18 @@ def load_baseline(
             baseline_path.read_bytes(), str(baseline_path)
         )
 
-    return baseline_path, BaselineManifest(exists=False, files={}, brand_exemptions={})
+    return baseline_path, BaselineManifest(
+        exists=False,
+        files={},
+        brand_exemptions={},
+        legacy_exemptions={},
+    )
 
 
 def serialize_baseline(
     files: dict[str, int],
     brand_exemptions: dict[str, BrandExemption],
+    legacy_exemptions: dict[str, LegacyExemption] | None = None,
 ) -> str:
     payload: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -456,6 +484,13 @@ def serialize_baseline(
                 "reason": exemption.reason,
             }
             for path, exemption in sorted(brand_exemptions.items())
+        },
+        "legacy_exemptions": {
+            path: {
+                "count": exemption.count,
+                "reason": exemption.reason,
+            }
+            for path, exemption in sorted((legacy_exemptions or {}).items())
         },
         "files": {path: files[path] for path in sorted(files)},
     }
@@ -484,29 +519,47 @@ def evaluate_file_scan(
             f"{rel_path}: brand exemption allows {allowed_brand}, found {actual_brand}"
         )
 
-    allowed_legacy = baseline.files.get(rel_path, 0)
+    legacy_exemption = baseline.legacy_exemptions.get(rel_path)
     actual_legacy = len(scan.legacy_hits)
-    if actual_legacy > allowed_legacy:
-        if allowed_legacy == 0:
-            header = (
-                f"{rel_path}: found {actual_legacy} forbidden legacy naming match(es) "
-                "(not in ratchet baseline)"
-            )
-        else:
-            header = (
-                f"{rel_path}: legacy naming matches increased from baseline {allowed_legacy} "
-                f"to {actual_legacy}"
-            )
-        errors.append(header)
-        for hit in scan.legacy_hits:
+    if legacy_exemption is not None:
+        allowed_legacy = legacy_exemption.count
+        if actual_legacy > allowed_legacy:
             errors.append(
-                f"  {rel_path}:{hit.line}: forbidden legacy token '{hit.token}' "
-                f"(use '{hit.replacement}' instead)"
+                f"{rel_path}: legacy naming matches increased from legacy exemption "
+                f"{allowed_legacy} to {actual_legacy}"
             )
-    elif actual_legacy < allowed_legacy:
-        stale.append(
-            f"{rel_path}: baseline allows {allowed_legacy}, found {actual_legacy}"
-        )
+            for hit in scan.legacy_hits:
+                errors.append(
+                    f"  {rel_path}:{hit.line}: forbidden legacy token '{hit.token}' "
+                    f"(use '{hit.replacement}' instead)"
+                )
+        elif actual_legacy < allowed_legacy:
+            stale.append(
+                f"{rel_path}: legacy exemption allows {allowed_legacy}, found {actual_legacy}"
+            )
+    else:
+        allowed_legacy = baseline.files.get(rel_path, 0)
+        if actual_legacy > allowed_legacy:
+            if allowed_legacy == 0:
+                header = (
+                    f"{rel_path}: found {actual_legacy} forbidden legacy naming match(es) "
+                    "(not in ratchet baseline)"
+                )
+            else:
+                header = (
+                    f"{rel_path}: legacy naming matches increased from baseline {allowed_legacy} "
+                    f"to {actual_legacy}"
+                )
+            errors.append(header)
+            for hit in scan.legacy_hits:
+                errors.append(
+                    f"  {rel_path}:{hit.line}: forbidden legacy token '{hit.token}' "
+                    f"(use '{hit.replacement}' instead)"
+                )
+        elif actual_legacy < allowed_legacy:
+            stale.append(
+                f"{rel_path}: baseline allows {allowed_legacy}, found {actual_legacy}"
+            )
 
     return errors, stale
 
@@ -604,6 +657,12 @@ def run_tracked(
                 f"{rel_path}: brand exemption allows {exemption.count}, "
                 "but file is no longer tracked"
             )
+    for rel_path, exemption in sorted(baseline.legacy_exemptions.items()):
+        if rel_path not in tracked_set:
+            stale.append(
+                f"{rel_path}: legacy exemption allows {exemption.count}, "
+                "but file is no longer tracked"
+            )
 
     return len(files), errors, stale
 
@@ -612,11 +671,18 @@ def update_baseline(
     repo_root: Path,
     baseline_path: Path,
     existing: BaselineManifest,
-) -> tuple[int, list[str], dict[str, int], dict[str, BrandExemption]]:
+) -> tuple[
+    int,
+    list[str],
+    dict[str, int],
+    dict[str, BrandExemption],
+    dict[str, LegacyExemption],
+]:
     errors: list[str] = []
     files = list_tracked_files(repo_root)
     new_files: dict[str, int] = {}
     new_brand_exemptions: dict[str, BrandExemption] = {}
+    new_legacy_exemptions: dict[str, LegacyExemption] = {}
 
     for rel_path in files:
         errors.extend(check_path(rel_path))
@@ -645,7 +711,20 @@ def update_baseline(
             )
 
         actual_legacy = len(scan.legacy_hits)
-        if actual_legacy > 0:
+        legacy_exemption = existing.legacy_exemptions.get(rel_path)
+        if legacy_exemption is not None:
+            if actual_legacy > legacy_exemption.count:
+                errors.append(
+                    f"{rel_path}: cannot ratchet legacy exemption upward "
+                    f"(existing legacy exemption allows {legacy_exemption.count}, found {actual_legacy})"
+                )
+                continue
+            if actual_legacy > 0:
+                new_legacy_exemptions[rel_path] = LegacyExemption(
+                    count=actual_legacy,
+                    reason=legacy_exemption.reason,
+                )
+        elif actual_legacy > 0:
             if existing.exists:
                 allowed_legacy = existing.files.get(rel_path, 0)
                 if actual_legacy > allowed_legacy:
@@ -657,13 +736,15 @@ def update_baseline(
             new_files[rel_path] = actual_legacy
 
     if errors:
-        return len(files), errors, new_files, new_brand_exemptions
+        return len(files), errors, new_files, new_brand_exemptions, new_legacy_exemptions
 
     baseline_path.parent.mkdir(parents=True, exist_ok=True)
     with open(baseline_path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(serialize_baseline(new_files, new_brand_exemptions))
+        handle.write(
+            serialize_baseline(new_files, new_brand_exemptions, new_legacy_exemptions)
+        )
 
-    return len(files), [], new_files, new_brand_exemptions
+    return len(files), [], new_files, new_brand_exemptions, new_legacy_exemptions
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -736,9 +817,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.update_baseline:
-        checked_count, errors, new_files, new_exemptions = update_baseline(
-            repo_root, baseline_path, baseline
-        )
+        (
+            checked_count,
+            errors,
+            new_files,
+            new_brand_exemptions,
+            new_legacy_exemptions,
+        ) = update_baseline(repo_root, baseline_path, baseline)
         if errors:
             for err in errors[:MAX_REPORTED_ERRORS]:
                 print(f"ERROR: {err}", file=sys.stderr)
@@ -752,7 +837,8 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"Updated naming guard baseline at {baseline_path} "
             f"({checked_count} tracked files scanned; {len(new_files)} baseline files, "
-            f"{total_matches} legacy matches, {len(new_exemptions)} brand exemption(s))."
+            f"{total_matches} legacy matches, {len(new_brand_exemptions)} brand exemption(s), "
+            f"{len(new_legacy_exemptions)} legacy exemption(s))."
         )
         return 0
 

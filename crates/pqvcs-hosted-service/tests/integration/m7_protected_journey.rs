@@ -47,7 +47,7 @@ use pqvcs_wire::hosted_enrollment::{
 use crate::support::control_plane_harness::{
     exchange_with_timeout, start as start_control, FileStore, Server as ControlServer,
 };
-use crate::support::ord_harness::{binary, git as git_test, Sor};
+use crate::support::ord_harness::{binary, git as git_test, OrdHarness};
 use crate::support::real_proof::load_repo_trust_anchors;
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
@@ -431,7 +431,7 @@ fn child_helper() {
     .unwrap();
 }
 
-fn agent_command(sor: &Sor, phase: &str, artifacts: &Path) -> Command {
+fn agent_command(ord: &OrdHarness, phase: &str, artifacts: &Path) -> Command {
     let helper = std::env::current_exe().unwrap();
     let mut args: Vec<OsString> = [
         "agent",
@@ -453,17 +453,17 @@ fn agent_command(sor: &Sor, phase: &str, artifacts: &Path) -> Command {
     ] {
         args.push(OsString::from(arg));
     }
-    let mut command = sor.command(args);
-    git_test::isolate_git(&mut command, sor);
+    let mut command = ord.command(args);
+    git_test::isolate_git(&mut command, ord);
     command
         .env("M7_PHASE", phase)
-        .env("ORD_AGENT_CHILD_WORK", sor.work())
+        .env("ORD_AGENT_CHILD_WORK", ord.work())
         .env("M7_ARTIFACTS", artifacts);
     command
 }
 
-fn run_agent_phase(sor: &Sor, artifacts: &Path, phase: &str) -> Vec<String> {
-    let out = agent_command(sor, phase, artifacts).output().unwrap();
+fn run_agent_phase(ord: &OrdHarness, artifacts: &Path, phase: &str) -> Vec<String> {
+    let out = agent_command(ord, phase, artifacts).output().unwrap();
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -1249,7 +1249,7 @@ struct ProcessedProof {
 
 #[allow(clippy::too_many_arguments)]
 fn process_proof(
-    sor: &Sor,
+    ord: &OrdHarness,
     root: &Path,
     artifacts: &Path,
     witness_addr: SocketAddr,
@@ -1261,7 +1261,7 @@ fn process_proof(
     expected_before: &[u8],
     missing_negative: bool,
 ) -> ProcessedProof {
-    let proof_path = sor.work().join(relative_proof);
+    let proof_path = ord.work().join(relative_proof);
     let v1_bytes = fs::read(&proof_path).unwrap();
     let facts = publication_facts(&v1_bytes);
     assert_eq!(facts.before, expected_before, "before Git head chain");
@@ -1271,11 +1271,11 @@ fn process_proof(
     assert_eq!(facts.mapping, change_proof::sha384(&facts.receipt).to_vec());
     let after_hex = hex(&facts.after);
     let tree_output = git_stdout(
-        &sor.work(),
+        &ord.work(),
         &["rev-parse", &format!("{after_hex}^{{tree}}")],
     );
     assert_eq!(tree_output, hex(&facts.tree));
-    let mapping = run_ord(&sor.work(), &["git", "mapping"]);
+    let mapping = run_ord(&ord.work(), &["git", "mapping"]);
     assert!(mapping.status.success(), "{mapping:?}");
     let mapping_text = String::from_utf8(mapping.stdout).unwrap();
     assert!(
@@ -1291,7 +1291,7 @@ fn process_proof(
         root,
         &proof_path,
         &git_evidence,
-        &sor.work().join(".ord/objects/sha384"),
+        &ord.work().join(".ord/objects/sha384"),
         &artifact,
         epoch,
         tree_size,
@@ -1384,10 +1384,10 @@ fn build_substituted(
     );
 }
 
-fn init_colocated_repository(sor: &Sor) {
-    git_test::init_git(sor, "true");
-    let mut init = sor.command(["init", "--git"]);
-    git_test::isolate_git(&mut init, sor);
+fn init_colocated_repository(ord: &OrdHarness) {
+    git_test::init_git(ord, "true");
+    let mut init = ord.command(["init", "--git"]);
+    git_test::isolate_git(&mut init, ord);
     let init = init.output().unwrap();
     assert!(
         init.status.success(),
@@ -1398,25 +1398,25 @@ fn init_colocated_repository(sor: &Sor) {
 
 #[test]
 fn protected_agent_journey_across_two_roster_rotation_cuts() {
-    let sor = Sor::new("m7-protected-journey");
-    init_colocated_repository(&sor);
+    let ord = OrdHarness::new("m7-protected-journey");
+    init_colocated_repository(&ord);
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
         .parent()
         .unwrap()
         .to_path_buf();
-    let artifacts = sor.dir().join("m7-artifacts");
+    let artifacts = ord.dir().join("m7-artifacts");
     fs::create_dir_all(&artifacts).unwrap();
-    let control_dir = sor.dir().join("control-plane-state");
+    let control_dir = ord.dir().join("control-plane-state");
     let witness = start_witness();
     let mut control = start_control(&control_dir);
 
-    let epoch0_proofs = run_agent_phase(&sor, &artifacts, "epoch0");
+    let epoch0_proofs = run_agent_phase(&ord, &artifacts, "epoch0");
     assert_eq!(epoch0_proofs.len(), 2);
-    let first_v1 = fs::read(sor.work().join(&epoch0_proofs[0])).unwrap();
+    let first_v1 = fs::read(ord.work().join(&epoch0_proofs[0])).unwrap();
     let hosted_scope = hosted_scope_from_proof(&first_v1);
-    let (trust_anchors, trust_keys) = load_repo_trust_anchors(&sor.work());
+    let (trust_anchors, trust_keys) = load_repo_trust_anchors(&ord.work());
     let policy_key = KeyPair::generate(Profile::Strict).unwrap();
     control_enroll(&control, &hosted_scope, &policy_key);
     control_trust_anchors(control.addr, &hosted_scope, &trust_keys);
@@ -1456,14 +1456,14 @@ fn protected_agent_journey_across_two_roster_rotation_cuts() {
     ingest_acw_refusal_report(control.addr, &hosted_scope, &refusal_report);
     let mut archive = ArchiveJourney::new(
         &hosted_scope,
-        &sor.dir().join("archive-state"),
+        &ord.dir().join("archive-state"),
         &trust_anchors,
     );
     let mut processed = Vec::new();
     let mut expected_before = Vec::new();
     for (index, proof) in epoch0_proofs.iter().enumerate() {
         let item = process_proof(
-            &sor,
+            &ord,
             &root,
             &artifacts,
             witness.addr,
@@ -1498,10 +1498,10 @@ fn protected_agent_journey_across_two_roster_rotation_cuts() {
     assert_review_survived_restart(control.addr, &hosted_scope, review_subject, review_revision);
     publish_policy(control.addr, &hosted_scope, &key_file, &policy1, 1);
 
-    let epoch1_proofs = run_agent_phase(&sor, &artifacts, "epoch1");
+    let epoch1_proofs = run_agent_phase(&ord, &artifacts, "epoch1");
     assert_eq!(epoch1_proofs.len(), 1);
     let epoch1 = process_proof(
-        &sor,
+        &ord,
         &root,
         &artifacts,
         witness.addr,
@@ -1518,7 +1518,7 @@ fn protected_agent_journey_across_two_roster_rotation_cuts() {
     let substituted = artifacts.join("substituted-witness-evidence");
     build_substituted(
         &root,
-        &sor.work().join(&epoch0_proofs[0]),
+        &ord.work().join(&epoch0_proofs[0]),
         &processed[0],
         &epoch1,
         &substituted,
@@ -1541,10 +1541,10 @@ fn protected_agent_journey_across_two_roster_rotation_cuts() {
     control = start_control(&control_dir);
     publish_policy(control.addr, &hosted_scope, &key_file, &policy2, 2);
 
-    let epoch2_proofs = run_agent_phase(&sor, &artifacts, "epoch2");
+    let epoch2_proofs = run_agent_phase(&ord, &artifacts, "epoch2");
     assert_eq!(epoch2_proofs.len(), 1);
     let epoch2 = process_proof(
-        &sor,
+        &ord,
         &root,
         &artifacts,
         witness.addr,
@@ -1558,7 +1558,7 @@ fn protected_agent_journey_across_two_roster_rotation_cuts() {
     );
     archive.retain(&epoch2.artifact, epoch2.tree_size as usize);
     assert_eq!(
-        git_stdout(&sor.work(), &["rev-parse", "--verify", "HEAD"]),
+        git_stdout(&ord.work(), &["rev-parse", "--verify", "HEAD"]),
         hex(&epoch2.after)
     );
     archive.assert_export();

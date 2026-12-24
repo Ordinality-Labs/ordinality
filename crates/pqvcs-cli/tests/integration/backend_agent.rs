@@ -330,7 +330,7 @@ fn mutation_oracle(work: &Path) -> String {
         .collect::<Vec<_>>()
         .join(",");
     [
-        format!("sor={}", tree_digest(&work.join(".ord"))),
+        format!("ord={}", tree_digest(&work.join(".ord"))),
         format!("ops={op_types}"),
         format!(
             "head={}",
@@ -1802,12 +1802,12 @@ fn proof_warrant_preserves_torn_tail_and_warns() {
 
 #[test]
 fn agent_launches_extensionless_shim_on_path() {
-    let sor = ord_with_private_key_dir("agent-shim");
-    init_repository(&sor);
+    let ord = ord_with_private_key_dir("agent-shim");
+    init_repository(&ord);
 
-    let bin_dir = sor.dir().join("shim-bin");
+    let bin_dir = ord.dir().join("shim-bin");
     fs::create_dir_all(&bin_dir).unwrap();
-    let args_file = sor.dir().join("shim-args.txt");
+    let args_file = ord.dir().join("shim-args.txt");
 
     #[cfg(windows)]
     {
@@ -1851,7 +1851,7 @@ fn agent_launches_extensionless_shim_on_path() {
     }
     let joined_path = std::env::join_paths(path_entries).unwrap();
 
-    let out = sor
+    let out = ord
         .command([
             "agent",
             "--name",
@@ -1879,13 +1879,13 @@ fn agent_launches_extensionless_shim_on_path() {
         "alpha|beta gamma"
     );
     assert_eq!(
-        fs::read_to_string(sor.work().join("shim-output.txt"))
+        fs::read_to_string(ord.work().join("shim-output.txt"))
             .unwrap()
             .trim(),
         "from-shim"
     );
 
-    let types: Vec<u64> = indexed_ops(&sor.work())
+    let types: Vec<u64> = indexed_ops(&ord.work())
         .iter()
         .map(|op| op.op_type)
         .collect();
@@ -1896,11 +1896,11 @@ fn agent_launches_extensionless_shim_on_path() {
 
 #[test]
 fn agent_missing_command_fails_without_recording_unlaunched_run() {
-    let sor = ord_with_private_key_dir("agent-missing-cmd");
-    init_repository(&sor);
+    let ord = ord_with_private_key_dir("agent-missing-cmd");
+    init_repository(&ord);
 
     let missing = "ord-no-such-command-9f8e7d";
-    let out = sor.run([
+    let out = ord.run([
         "agent",
         "--name",
         "missing-tester",
@@ -1914,11 +1914,11 @@ fn agent_missing_command_fails_without_recording_unlaunched_run() {
     assert!(stderr.contains(missing), "stderr: {stderr}");
     assert!(stderr.contains("command not found"), "stderr: {stderr}");
 
-    let ops = indexed_ops(&sor.work());
+    let ops = indexed_ops(&ord.work());
     assert_eq!(ops.len(), 1, "expected only INIT op, got: {ops:?}");
     assert_eq!(ops[0].op_type, op_type::INIT);
 
-    let runs_dir = sor.work().join(".ord/runs");
+    let runs_dir = ord.work().join(".ord/runs");
     let run_entries = fs::read_dir(&runs_dir)
         .map(|entries| entries.count())
         .unwrap_or(0);

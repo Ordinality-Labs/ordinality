@@ -884,34 +884,34 @@ fn reader_outputs(ord: &OrdHarness) -> Vec<String> {
 #[test]
 fn log_and_who_work_on_a_read_only_repository() {
     let h = history();
-    let sor_dir = h.ord.work().join(".ord");
+    let ord_dir = h.ord.work().join(".ord");
     let expected = reader_outputs(&h.ord);
-    let before = listing(&sor_dir);
-    let oplog = std::fs::read(sor_dir.join("oplog")).unwrap();
+    let before = listing(&ord_dir);
+    let oplog = std::fs::read(ord_dir.join("oplog")).unwrap();
     {
-        let _read_only = ReadOnlyTree::new(&sor_dir);
+        let _read_only = ReadOnlyTree::new(&ord_dir);
         for (args, want) in READERS.iter().zip(&expected) {
             let out = ok(h.ord.run(*args));
             assert_eq!(&text(&out), want, "ord {args:?}");
             assert!(out.stderr.is_empty(), "ord {args:?}");
         }
     }
-    assert_eq!(listing(&sor_dir), before);
-    assert_eq!(std::fs::read(sor_dir.join("oplog")).unwrap(), oplog);
+    assert_eq!(listing(&ord_dir), before);
+    assert_eq!(std::fs::read(ord_dir.join("oplog")).unwrap(), oplog);
 }
 
 #[test]
 fn a_torn_tail_is_not_shown_and_is_left_for_the_next_writer() {
     let h = history();
-    let sor_dir = h.ord.work().join(".ord");
-    let oplog = sor_dir.join("oplog");
+    let ord_dir = h.ord.work().join(".ord");
+    let oplog = ord_dir.join("oplog");
     let expected = reader_outputs(&h.ord);
     // The start of a frame whose write never finished.
     let mut torn = std::fs::read(&oplog).unwrap();
     let start: Vec<u8> = torn.iter().take(40).copied().collect();
     torn.extend_from_slice(&start);
     std::fs::write(&oplog, &torn).unwrap();
-    let before = listing(&sor_dir);
+    let before = listing(&ord_dir);
     let check = || {
         for (args, want) in READERS.iter().zip(&expected) {
             let out = ok(h.ord.run(*args));
@@ -922,11 +922,11 @@ fn a_torn_tail_is_not_shown_and_is_left_for_the_next_writer() {
             assert_eq!(warned, *args != ["who"], "ord {args:?}: {stderr}");
         }
         assert_eq!(std::fs::read(&oplog).unwrap(), torn);
-        assert_eq!(listing(&sor_dir), before, "no sidecar, nothing truncated");
+        assert_eq!(listing(&ord_dir), before, "no sidecar, nothing truncated");
     };
     check();
     {
-        let _read_only = ReadOnlyTree::new(&sor_dir);
+        let _read_only = ReadOnlyTree::new(&ord_dir);
         check();
     }
     // A writer, under the exclusive lock, recovers the tail.

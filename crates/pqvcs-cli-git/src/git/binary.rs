@@ -932,9 +932,9 @@ pub mod test_support {
         env.set("XDG_CONFIG_HOME", home.join(".config"));
         env.set("GIT_CONFIG_NOSYSTEM", "1");
         env.set("GIT_ATTR_NOSYSTEM", "1");
-        env.set("GIT_AUTHOR_NAME", "Sor Test Author");
+        env.set("GIT_AUTHOR_NAME", "Ord Test Author");
         env.set("GIT_AUTHOR_EMAIL", "author@ord.invalid");
-        env.set("GIT_COMMITTER_NAME", "Sor Test Committer");
+        env.set("GIT_COMMITTER_NAME", "Ord Test Committer");
         env.set("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
         for variable in ISOLATED_REMOVED_VARS {
             env.remove(variable);

@@ -22,7 +22,7 @@ impl Scratch {
             .unwrap()
             .as_nanos();
         let root = pqvcs_cli_core::test_tmp::temp_root()
-            .join(format!("sor-refs-{name}-{}-{stamp}", std::process::id()));
+            .join(format!("ord-refs-{name}-{}-{stamp}", std::process::id()));
         let home = root.join("home");
         let work = root.join("work");
         fs::create_dir_all(&home).unwrap();
@@ -49,9 +49,9 @@ fn isolate(command: &mut Command, scratch: &Scratch) {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("LC_ALL", "C")
-        .env("GIT_AUTHOR_NAME", "Sor Test Author")
+        .env("GIT_AUTHOR_NAME", "Ord Test Author")
         .env("GIT_AUTHOR_EMAIL", "author@ord.invalid")
-        .env("GIT_COMMITTER_NAME", "Sor Test Committer")
+        .env("GIT_COMMITTER_NAME", "Ord Test Committer")
         .env("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
     for variable in [
         "GIT_DIR",
@@ -228,12 +228,12 @@ fn files_ref_store_reads_unborn_head() {
 }
 
 #[test]
-fn unmanaged_refs_sor_parked_file_is_ignored() {
-    let scratch = init_scratch("sor-parked-file");
+fn unmanaged_refs_ord_parked_file_is_ignored() {
+    let scratch = init_scratch("ord-parked-file");
     let id = commit_file(&scratch, "x", "x");
-    let sor = scratch.git_dir().join("refs").join("sor");
-    fs::create_dir_all(&sor).unwrap();
-    fs::write(sor.join("parked"), hex::encode(id.bytes())).unwrap();
+    let ord = scratch.git_dir().join("refs").join("ord");
+    fs::create_dir_all(&ord).unwrap();
+    fs::write(ord.join("parked"), hex::encode(id.bytes())).unwrap();
     let state = files_state(&scratch);
     assert!(ref_get(&state.refs, b"refs/ord/parked").is_none());
     assert_eq!(ref_get(&state.refs, b"refs/heads/main"), Some(&id));
