@@ -13,11 +13,25 @@ _AUTOMATION_DIR = str(Path(__file__).resolve().parent)
 if _AUTOMATION_DIR not in sys.path:
     sys.path.insert(0, _AUTOMATION_DIR)
 
-from harness_helpers import write_stub_binary as _write_stub_binary  # noqa: E402
+from harness_helpers import write_stub_binary as _write_python_stub_binary  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
+
+
+def _write_stub_binary(
+    bin_dir: Path,
+    name: str,
+    python_body: str,
+    posix_sh_body: str | None = None,
+) -> None:
+    if os.name != "nt" and posix_sh_body is not None:
+        wrapper = bin_dir / name
+        wrapper.write_text(f"#!/bin/sh\n{posix_sh_body}", encoding="utf-8")
+        wrapper.chmod(0o755)
+        return
+    _write_python_stub_binary(bin_dir, name, python_body)
 
 
 def _extract_block(text: str, start_marker: str, end_marker: str) -> str:
@@ -44,6 +58,12 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         # Snapshot drift check must remain in --ci-static.
         self.assertIn("$static_tmp/snapshot_drift", ci_static_block)
         self.assertIn("scripts/automation/stitch_snapshot.py check", ci_static_block)
+
+        # Prototype audits must run alongside doc honesty and CLI coverage.
+        self.assertIn("$static_tmp/prototype_audit", ci_static_block)
+        self.assertIn("docs/prototypes/prototype_audit.py", ci_static_block)
+        self.assertIn("$static_tmp/prototype_workbench_audit", ci_static_block)
+        self.assertIn("docs/prototypes/action-log-workbench/prototype_audit.py", ci_static_block)
 
         # Parallel Python worker pool must disable .pyc writes to avoid races.
         self.assertIn("export PYTHONDONTWRITEBYTECODE=1", ci_static_block)
@@ -133,6 +153,8 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         self.assertIn("$env:ORD_FMT_PARITY_RECEIPT = $fmtReceiptPath", ci_static_block)
         self.assertIn('$env:ORD_FMT_PARITY_RC_PATH = (Join-Path $tmpDir "fmt.rc")', ci_static_block)
         self.assertIn("CreateRunspacePool", ci_static_block)
+        self.assertIn("docs/prototypes/prototype_audit.py", ci_static_block)
+        self.assertIn("docs/prototypes/action-log-workbench/prototype_audit.py", ci_static_block)
 
         worker_a_steps = re.findall(
             r'Invoke-BgStep\s+\(Join-Path\s+\$tmpDir\s+"([a-z0-9_]+)"\)',
@@ -291,8 +313,103 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
             """
         )
 
-        _write_stub_binary(bin_dir, "cargo", cargo_stub)
-        _write_stub_binary(bin_dir, "python3", python_stub)
+        cargo_sh_stub = textwrap.dedent(
+            """\
+            debug_dir="${CARGO_TARGET_DIR}/debug"
+            mkdir -p "$debug_dir"
+            if [ "${1:-}" = "build" ]; then
+              for arg in "$@"; do
+                if [ "$arg" = "pqvcs-build-firewall" ]; then
+                  printf '#!/bin/sh\\necho '\\''firewall ok'\\''\\n' > "$debug_dir/pqvcs-build-firewall"
+                  chmod 755 "$debug_dir/pqvcs-build-firewall"
+                  exit 0
+                fi
+                if [ "$arg" = "pqvcs-sign" ]; then
+                  printf '#!/bin/sh\\nexit 0\\n' > "$debug_dir/pqvcs-sign"
+                  chmod 755 "$debug_dir/pqvcs-sign"
+                  exit 0
+                fi
+              done
+            fi
+            if [ "${1:-}" = "test" ]; then
+              printf 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\\n'
+              exit 0
+            fi
+            exit 0
+            """
+        )
+
+        python_sh_stub = textwrap.dedent(
+            """\
+            json_escape() {
+              _s="$1"
+              _out=""
+              while :; do
+                case "$_s" in
+                  *\\\\*)
+                    _out="${_out}${_s%%\\\\*}\\\\\\\\"
+                    _s="${_s#*\\\\}"
+                    ;;
+                  *)
+                    _out="${_out}${_s}"
+                    break
+                    ;;
+                esac
+              done
+              _s="$_out"
+              _out=""
+              while :; do
+                case "$_s" in
+                  *\\"*)
+                    _out="${_out}${_s%%\\"*}\\\\\\""
+                    _s="${_s#*\\"}"
+                    ;;
+                  *)
+                    _out="${_out}${_s}"
+                    break
+                    ;;
+                esac
+              done
+              _escaped="$_out"
+            }
+
+            args_json=""
+            sep=""
+            for arg in "$@"; do
+              json_escape "$arg"
+              args_json="${args_json}${sep}\\"${_escaped}\\""
+              sep=", "
+            done
+
+            json_escape "${PYTHONDONTWRITEBYTECODE:-}"
+            dwb="$_escaped"
+            json_escape "${ORD_CARGO_METADATA_PATH:-}"
+            meta="$_escaped"
+            json_escape "${ORD_FMT_PARITY_RECEIPT:-}"
+            receipt="$_escaped"
+            json_escape "${ORD_FMT_PARITY_RC_PATH:-}"
+            rc_path="$_escaped"
+
+            line="{\\"args\\": [${args_json}], \\"dont_write_bytecode\\": \\"${dwb}\\", \\"metadata_path\\": \\"${meta}\\", \\"parity_receipt\\": \\"${receipt}\\", \\"parity_rc_path\\": \\"${rc_path}\\"}"
+            printf '%s\\n' "$line" >> "$STUB_PYTHON_LOG"
+
+            IFS=' '
+            joined="$*"
+            if [ -n "${STUB_FAIL_ARG_SUBSTR:-}" ]; then
+              case "$joined" in
+                *"$STUB_FAIL_ARG_SUBSTR"*)
+                  printf 'simulated failure for: %s\\n' "$joined" >&2
+                  exit 17
+                  ;;
+              esac
+            fi
+            printf 'stub python ok: %s\\n' "$joined"
+            exit 0
+            """
+        )
+
+        _write_stub_binary(bin_dir, "cargo", cargo_stub, posix_sh_body=cargo_sh_stub)
+        _write_stub_binary(bin_dir, "python3", python_stub, posix_sh_body=python_sh_stub)
         return repo, bin_dir, target_dir, py_log
 
     @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
@@ -395,7 +512,12 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         )
         debug_dir = target_dir / "debug"
         debug_dir.mkdir(parents=True, exist_ok=True)
-        _write_stub_binary(debug_dir, "pqvcs-build-firewall", fw_stub)
+        _write_stub_binary(
+            debug_dir,
+            "pqvcs-build-firewall",
+            fw_stub,
+            posix_sh_body="printf 'firewall ok\\n'\nexit 0\n",
+        )
 
         def run_ps1_ci_static(fail_substr: str = "") -> subprocess.CompletedProcess[str]:
             if py_log.exists():
@@ -612,6 +734,109 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertIn("FAILED: no #[path] attributes", fail_proc.stdout)
         self.assertIn("==> cargo deny check", fail_proc.stdout)
         self.assertNotIn("All checks passed.", fail_proc.stdout)
+
+    @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
+    def test_ci_lane_e5_with_archive_file_runs_zero_cargo_and_reuses_extracted_ord(self) -> None:
+        repo = self.tmp_root / "repo-e5"
+        (repo / "scripts").mkdir(parents=True)
+        (repo / "docs" / "m8").mkdir(parents=True)
+        check_sh_copy = repo / "scripts" / "check.sh"
+        shutil.copy2(CHECK_SH, check_sh_copy)
+        check_sh_copy.chmod(0o755)
+        (repo / "scripts" / "cargo-env.sh").write_text(
+            "restore_sparse_registry_config() { :; }\n",
+            encoding="utf-8",
+        )
+        archive_file = self.tmp_root / "linux-nextest-archive.tar.zst"
+        archive_file.write_bytes(b"stub-archive")
+
+        bin_dir = self.tmp_root / "bin-e5"
+        bin_dir.mkdir()
+        adapter_log = self.tmp_root / "e5-adapter.log"
+        m8_log = self.tmp_root / "m8-replay.log"
+
+        # Fail immediately if `cargo` is invoked at all during archive-based E5.
+        cargo_fail = bin_dir / "cargo"
+        cargo_fail.write_text("#!/bin/sh\necho 'unexpected cargo call' >&2\nexit 99\n", encoding="utf-8")
+        cargo_fail.chmod(0o755)
+
+        nextest_stub = bin_dir / "cargo-nextest"
+        nextest_stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        nextest_stub.chmod(0o755)
+
+        adapter_bin = self.tmp_root / "pqvcs-e5-test-adapter"
+        adapter_bin.write_text(
+            textwrap.dedent(
+                """\
+                #!/usr/bin/env bash
+                set -euo pipefail
+                printf '%s\\n' "$@" > "$E5_ADAPTER_LOG"
+                extract_dir=""
+                while [[ $# -gt 0 ]]; do
+                  if [[ "$1" == "--extract-to" ]]; then
+                    extract_dir="$2"
+                    shift 2
+                  else
+                    shift
+                  fi
+                done
+                mkdir -p "$extract_dir/target/debug"
+                printf '#!/bin/sh\\nexit 0\\n' > "$extract_dir/target/debug/ord"
+                chmod +x "$extract_dir/target/debug/ord"
+                echo "E5 execution verified: stub"
+                """
+            ),
+            encoding="utf-8",
+        )
+        adapter_bin.chmod(0o755)
+
+        python_stub = bin_dir / "python3"
+        python_stub.write_text(
+            textwrap.dedent(
+                """\
+                #!/usr/bin/env bash
+                set -euo pipefail
+                printf '%s|%s\\n' "${ORD_M8_REPLAY_BIN:-}" "$*" > "$M8_REPLAY_LOG"
+                test -x "${ORD_M8_REPLAY_BIN:-}"
+                """
+            ),
+            encoding="utf-8",
+        )
+        python_stub.chmod(0o755)
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        env["CI"] = "true"
+        env["PQVCS_E5_TEST_ADAPTER_BIN"] = str(adapter_bin)
+        env["E5_ADAPTER_LOG"] = str(adapter_log)
+        env["M8_REPLAY_LOG"] = str(m8_log)
+        env.pop("ORD_M8_REPLAY_BIN", None)
+
+        proc = subprocess.run(
+            ["bash", str(check_sh_copy), "--ci-lane", "E5", "--archive-file", str(archive_file)],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Linux CI lane E5 checks passed.", proc.stdout)
+        self.assertNotIn("==> cargo test --doc", proc.stdout)
+
+        adapter_args = adapter_log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("--profile", adapter_args)
+        self.assertIn("ci", adapter_args)
+        self.assertIn("--e5-only", adapter_args)
+        self.assertIn("--archive-file", adapter_args)
+        self.assertEqual(adapter_args[adapter_args.index("--archive-file") + 1], str(archive_file))
+        self.assertIn("--extract-to", adapter_args)
+        extract_dir = adapter_args[adapter_args.index("--extract-to") + 1]
+
+        m8_record = m8_log.read_text(encoding="utf-8").strip()
+        recorded_ord_bin, recorded_py_args = m8_record.split("|", 1)
+        self.assertEqual(recorded_ord_bin, f"{extract_dir}/target/debug/ord")
+        self.assertIn("docs/m8/test_qualification_cases.py", recorded_py_args)
+        self.assertFalse(Path(extract_dir).exists(), f"extract_dir not cleaned up: {extract_dir}")
 
 
 if __name__ == "__main__":
