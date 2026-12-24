@@ -23,7 +23,7 @@ pub fn version(_args: &VersionArgs, ctx: &super::RunContext) -> Result<(), CliEr
 }
 
 /// Prints the CLI identity in either human-readable or `ordinality.cli.v1` JSON format.
-pub fn version_with_json(json: bool) -> Result<(), CliError> {
+pub(crate) fn version_with_json(json: bool) -> Result<(), CliError> {
     let text = if json {
         json::success(
             "version",

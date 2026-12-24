@@ -13,6 +13,7 @@ mod tests;
 
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
+use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::diff::{self, DiffArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
@@ -47,7 +48,8 @@ use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice};
 use crate::CliError;
 
-#[derive(Debug, Args)]
+/// Global options accepted before or after any `ord` subcommand.
+#[derive(Debug, Default, PartialEq, Eq, Args)]
 struct GlobalArgs {
     /// Run as if ord was started in <PATH> instead of the current directory.
     /// May be repeated; each path is resolved relative to the previous one.
@@ -179,6 +181,8 @@ enum Command {
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand)]
     Rehearse(RehearseCommand),
+    /// Generate a sanitized diagnostic bundle for bug reports (read-only).
+    Bugreport(BugreportArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,6 +325,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
+        Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
     }
 }
 
@@ -345,6 +350,7 @@ fn command_name(command: &Command) -> &'static str {
             OpCommand::Log(_) => "op log",
             OpCommand::Show(_) => "op show",
             OpCommand::Diff(_) => "op diff",
+            OpCommand::Restore(_) => "op restore",
         },
         Command::Who(_) => "who",
         Command::Verify(_) => "verify",
@@ -416,6 +422,7 @@ fn command_name(command: &Command) -> &'static str {
             RehearseCommand::Pairs(_) => "rehearse pairs",
             RehearseCommand::Pr(_) => "rehearse pr",
         },
+        Command::Bugreport(_) => "bugreport",
     }
 }
 
