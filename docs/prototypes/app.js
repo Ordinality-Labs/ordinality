@@ -709,8 +709,8 @@
 
     /* Right Offline Proof & Receipt Pane */
     var proofVerification = state.proofVerifications[file.proof.bundleId];
-    var sigStatus = file.proof.ed25519Check;
-    var hashStatus = file.proof.blake3TreeMatch;
+    var sigStatus = file.proof.signatureCheck;
+    var hashStatus = file.proof.sha384TreeMatch;
     if (proofVerification && Array.isArray(proofVerification.checks)) {
       var sigCheck = proofVerification.checks.find(function (c) { return c.key === 'signature'; });
       var hashCheck = proofVerification.checks.find(function (c) { return c.key === 'treeHash'; });
@@ -1396,7 +1396,7 @@
     var sigFailed = Boolean(faults.signer || !trusted);
     checks.push({
       key: 'signature',
-      name: 'Ed25519 signature check',
+      name: 'ML-DSA-87 + ECDSA P-384 signature check',
       status: sigFailed ? 'REFUSED' : 'PASS',
       detail: !trusted
         ? 'signer ' + bundle.signer + ' untrusted (run ord key trust ' + bundle.signer + ')'
@@ -1416,18 +1416,18 @@
     var digestFailed = Boolean(faults.digest);
     checks.push({
       key: 'treeHash',
-      name: 'BLAKE3 tree hash match',
+      name: 'SHA-384 tree hash match',
       status: digestFailed ? 'REFUSED' : 'PASS',
       detail: digestFailed
-        ? 'digest mismatch: got ' + (bundle.corruptedDigest || 'blake3:deadbeef')
+        ? 'digest mismatch: got ' + (bundle.corruptedDigest || 'sha384:deadbeef')
         : 'matches working-copy snapshot',
       refusal: digestFailed
         ? {
             source: 'offline_verifier',
-            code: 'BLAKE3_TREE_HASH_MISMATCH',
+            code: 'SHA384_TREE_HASH_MISMATCH',
             field: 'treeHash',
             expected: bundle.treeDigest,
-            actual: bundle.corruptedDigest || 'blake3:deadbeef'
+            actual: bundle.corruptedDigest || 'sha384:deadbeef'
           }
         : null
     });
@@ -1478,7 +1478,7 @@
         missingObjects: missingObjects,
         failingKey: firstRefusedCheck.key,
         evaluatedTreeHash: digestFailed
-          ? bundle.corruptedDigest || 'blake3:deadbeef'
+          ? bundle.corruptedDigest || 'sha384:deadbeef'
           : bundle.treeDigest
       };
     }
@@ -1561,6 +1561,11 @@
         key: 'treeHash',
         checkKey: 'treeHash',
         value: verification.evaluatedTreeHash || bundle.treeDigest
+      },
+      {
+        key: 'signatureAlgorithm',
+        checkKey: 'signature',
+        value: (bundle.showJson && bundle.showJson.signatureAlgorithm) || 'id-MLDSA87-ECDSA-P384-SHA512'
       },
       {
         key: 'parentObject',
@@ -1862,7 +1867,7 @@
       cliOut =
         'ACCEPTED (exit 0) for ' +
         bundle.bundleId +
-        ' (Ed25519 + BLAKE3 + ACW ' +
+        ' (ML-DSA-87 + ECDSA P-384 + SHA-384 + ACW ' +
         bundle.warrantScope +
         ').';
     } else if (verification.verdict === 'refused') {
@@ -3311,7 +3316,7 @@
           var fallbackOut =
             'ACCEPTED (exit 0) for ' +
             bundleId +
-            ' (Ed25519 + BLAKE3 + ACW ' +
+            ' (ML-DSA-87 + ECDSA P-384 + SHA-384 + ACW ' +
             file.proof.warrantScope +
             ').';
           appendCliLog('$ ord proof verify --offline .ord/proofs/' + bundleId + '.ocp', fallbackOut);
