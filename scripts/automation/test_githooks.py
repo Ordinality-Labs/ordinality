@@ -2188,6 +2188,7 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
         ("scripts/check-no-path-attrs.py",),
         ("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100"),
         ("scripts/check-wildcard-reexports.py",),
+        ("scripts/check-cli-mldsa-cfg.py",),
     }
 
     def _make_check_sh_worker_runner(self):
@@ -2216,7 +2217,7 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
             f"#!/usr/bin/env bash\n"
             f"if [ -n \"${{WORKER_TEST_STATIC_LOG_DIR:-}}\" ]; then\n"
             f"  case \"${{1:-}}\" in\n"
-            f"    scripts/check_fmt.py|scripts/naming-guard.py|scripts/check-no-path-attrs.py|scripts/check-file-size-ratchet.py|scripts/check-wildcard-reexports.py)\n"
+            f"    scripts/check_fmt.py|scripts/naming-guard.py|scripts/check-no-path-attrs.py|scripts/check-file-size-ratchet.py|scripts/check-wildcard-reexports.py|scripts/check-cli-mldsa-cfg.py)\n"
             f"      out_file=\"$(mktemp \"$WORKER_TEST_STATIC_LOG_DIR/call-XXXXXX\")\"\n"
             f"      printf '%s\\0' \"$@\" > \"$out_file\"\n"
             f"      exit 0\n"
@@ -2283,7 +2284,7 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
         self.assertEqual(
             set(static_calls),
             self.WORKER_EXPECTED_UNSCOPED_STATIC_CALLS,
-            f"fail-closed run must invoke all five static checks unscoped: {static_calls}",
+            f"fail-closed run must invoke all six static checks unscoped: {static_calls}",
         )
         self.assertTrue(any("pqvcs-build-firewall" in c for c in cargo_calls), cargo_calls)
         self.assertTrue(any("clippy --locked --workspace --all-targets" in c for c in cargo_calls), cargo_calls)
@@ -2309,7 +2310,7 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
         self.assertFalse(any("--features fault-injection" in c for c in calls), calls)
         self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
-        # 2. Edit to pqvcs-kernel (inside both fault and no_default closures).
+        # 2. Edit to pqvcs-kernel (inside both fault and no_default_clippy closures).
         proc, calls, _ = run_worker("crates/pqvcs-kernel/src/lib.rs\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertFalse(any("pqvcs-build-firewall" in c for c in calls), calls)
@@ -2318,7 +2319,18 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
             calls,
         )
         self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
-        self.assertTrue(any("--no-default-features" in c for c in calls), calls)
+        no_default_calls = [c for c in calls if "--no-default-features" in c]
+        self.assertEqual(len(no_default_calls), 1, calls)
+        self.assertIn(
+            "clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration -- -D warnings",
+            no_default_calls,
+        )
+
+        # 2b. Edit confined to pqvcs-cli skips Pass 3 Clippy (guarded by check-cli-mldsa-cfg.py).
+        proc, calls, _ = run_worker("crates/pqvcs-cli/src/main.rs\n", needs_deps="0")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
+        self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
     @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
     def test_check_sh_worker_handles_deleted_and_mixed_changed_files(self):
