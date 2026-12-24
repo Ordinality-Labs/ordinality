@@ -24,10 +24,10 @@ use crate::wc::MAX_GIT_CONFIG_BYTES;
 #[cfg(all(test, windows))]
 use git_excludes::system_config_file;
 use git_excludes::user_excludes_file;
+#[cfg(all(test, unix))]
+use git_excludes::ExcludesSetting;
 #[cfg(test)]
-use git_excludes::{
-    configured_excludes_file, default_excludes_file, strip_comment, unquote, ExcludesSetting,
-};
+use git_excludes::{configured_excludes_file, default_excludes_file, strip_comment, unquote};
 
 /// Inline segment buffer capacity for multi-segment `**` patterns before
 /// spilling to a heap `Vec`.
