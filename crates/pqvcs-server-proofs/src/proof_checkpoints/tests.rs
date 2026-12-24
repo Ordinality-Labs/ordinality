@@ -35,13 +35,6 @@ const ORIGIN: &[u8] = b"test-origin";
 const COVER_SIZE: u64 = 8;
 const PRIOR_SIZE: u64 = 4;
 
-fn id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
-
 fn locator() -> Locator {
     let text = format!(
         "/_id/v1/{}/{}/r/sha384:{}",
@@ -64,7 +57,7 @@ fn pin_file() -> PinFile {
     let (root_alg, root_public, root_id) = root_material();
     PinFile {
         domain: DOMAIN,
-        genesis: id(0x10),
+        genesis: TypedId::sha384_filled(0x10),
         root_profile: pqvcs_server_foundation::wire::PROFILE_DEFAULT_ID.to_vec(),
         root_alg,
         root_public,
@@ -238,7 +231,7 @@ fn checkpoint(log: [u8; 16], kind: CheckpointKind, size: u64, fill: u8) -> Check
 fn native_head(log: [u8; 16], kind: CheckpointKind, size: u64, fill: u8) -> VerifiedNativeHead {
     VerifiedNativeHead {
         role: NativeHeadRole::TargetCover,
-        payload_id: id(fill.wrapping_add(4)),
+        payload_id: TypedId::sha384_filled(fill.wrapping_add(4)),
         checkpoint: checkpoint(log, kind, size, fill),
         signed_head: vec![fill; 8],
     }
@@ -246,7 +239,7 @@ fn native_head(log: [u8; 16], kind: CheckpointKind, size: u64, fill: u8) -> Veri
 
 fn native(warm: bool) -> VerifiedNativeRolePaths {
     VerifiedNativeRolePaths {
-        capsule_binding: id(0x20),
+        capsule_binding: TypedId::sha384_filled(0x20),
         target_cover: native_head(TARGET, CheckpointKind::Repo, 12, 0x30),
         target_anchor: native_head(IDENTITY, CheckpointKind::Identity, 12, 0x31),
         journal_cover: native_head(JOURNAL, CheckpointKind::AuthorityJournal, COVER_SIZE, 0x32),
@@ -325,7 +318,7 @@ fn verified_note(role: PublicationNoteRole, tree_size: u64, fill: u8) -> Verifie
 
 fn note_time(warm: bool) -> VerifiedNoteTime {
     VerifiedNoteTime {
-        capsule_binding: id(0x20),
+        capsule_binding: TypedId::sha384_filled(0x20),
         roster: roster(),
         covering_note: verified_note(PublicationNoteRole::Covering, COVER_SIZE, 0x50),
         prior_note: warm.then(|| verified_note(PublicationNoteRole::Prior, PRIOR_SIZE, 0x51)),
@@ -394,8 +387,8 @@ fn subject() -> ProofSubjectPin {
         repo: REPO,
         journal_log: JOURNAL,
         target_log: TARGET,
-        subject: id(0x60),
-        result: id(0x61),
+        subject: TypedId::sha384_filled(0x60),
+        result: TypedId::sha384_filled(0x61),
         seq: 7,
         index: 3,
         objects: BTreeSet::new(),
@@ -435,7 +428,7 @@ fn composition() -> ProofComposition {
 fn trusted(log: [u8; 16], kind: CheckpointKind, size: u64, fill: u8) -> TrustedNativeHead {
     let checkpoint = checkpoint(log, kind, size, fill);
     TrustedNativeHead {
-        payload: id(fill.wrapping_add(4)),
+        payload: TypedId::sha384_filled(fill.wrapping_add(4)),
         size,
         root: TypedId {
             alg: HashAlg::Sha384,

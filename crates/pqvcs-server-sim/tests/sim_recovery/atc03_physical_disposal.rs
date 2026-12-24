@@ -5,11 +5,11 @@
 
 use crate::common::closure_backup::HASHER;
 use crate::common::tombstones::{
-    authorization, digest, object, pins, redaction_payload, row, successor, successor_with_rows,
+    authorization, digest, pins, redaction_payload, row, successor, successor_with_rows,
     tombstone_path, TOMBSTONE_GENERATION,
 };
 use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
-use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_foundation::storage::StorageObjectMetadata;
 use pqvcs_server_foundation::storage::{
     BoundedStorageFs, FenceToken, PublishMode, StorageBounds, StorageFs, StoragePath,
@@ -192,7 +192,7 @@ fn phase2_witness() -> SyncedTombstone {
     let mut store = TombstoneStore::new(SimStorageFs::new(), tombstone_path(), HashAlg::Sha384)
         .expect("tombstone store");
     let empty = store.initialize(&HASHER).expect("initialize tombstone log");
-    let object_id = object(6);
+    let object_id = TypedId::sha384_filled(6);
     let first = authorization(&object_id);
     let first_report = store
         .append(&pins(empty), &first, &HASHER)
@@ -216,7 +216,7 @@ fn phase2_witness_for_copy(object_fill: u8, copy: u8) -> SyncedTombstone {
     let mut store = TombstoneStore::new(SimStorageFs::new(), tombstone_path(), HashAlg::Sha384)
         .expect("tombstone store");
     let empty = store.initialize(&HASHER).expect("initialize tombstone log");
-    let object_id = object(object_fill);
+    let object_id = TypedId::sha384_filled(object_fill);
     let first = redaction_payload(
         &object_id,
         TOMBSTONE_GENERATION,
@@ -241,7 +241,7 @@ fn repeated_phase2_witnesses() -> (SyncedTombstone, SyncedTombstone) {
     let mut store = TombstoneStore::new(SimStorageFs::new(), tombstone_path(), HashAlg::Sha384)
         .expect("tombstone store");
     let empty = store.initialize(&HASHER).expect("initialize tombstone log");
-    let object_id = object(6);
+    let object_id = TypedId::sha384_filled(6);
     let first = authorization(&object_id);
     let first_report = store
         .append(&pins(empty), &first, &HASHER)
