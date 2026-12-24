@@ -88,12 +88,6 @@ pub(super) fn render_name_status_styled(out: &mut String, diffs: &[FileDiff], st
     }
 }
 
-fn style_stat_bar(bar: &str, style: Style) -> String {
-    let split = bar.find('-').unwrap_or(bar.len());
-    let plus = bar.get(..split).unwrap_or_default();
-    let minus = bar.get(split..).unwrap_or_default();
-    format!("{}{}", style.added(plus), style.deleted(minus))
-}
 /// Renders plain `--stat` lines (used by `ord agent diff` and `ord agent show`).
 pub(crate) fn render_stat_entries(out: &mut String, diffs: &[FileDiff], indent: &str) {
     render_stat_entries_styled(out, diffs, indent, Style::plain());
@@ -132,14 +126,11 @@ pub(crate) fn render_stat_entries_styled(
         if let (Some(ins), Some(del)) = (entry.insertions, entry.deletions) {
             let ins_str = style.added(&format!("+{ins}"));
             let del_str = style.deleted(&format!("-{del}"));
-            let bar = format_stat_bar(ins, del);
+            let bar = format_stat_bar(ins, del, style);
             if bar.is_empty() {
                 details.push(format!("{ins_str} {del_str}"));
             } else {
-                details.push(format!(
-                    "{ins_str} {del_str} {}",
-                    style_stat_bar(&bar, style)
-                ));
+                details.push(format!("{ins_str} {del_str} {bar}"));
             }
         }
         if let Some(sim) = entry.similarity {

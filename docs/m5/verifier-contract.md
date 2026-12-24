@@ -9,7 +9,7 @@
 This contract is normative for the independent verifier used by
 `ord proof verify`. It separates four things that must never be conflated:
 
-1. the canonical `pqvcs/change-proof/v1` byte envelope;
+1. the canonical `pqvcs/change-proof/v1` and `pqvcs/change-proof/v2` byte envelopes;
 2. strict JSON diagnostic projections of that logical envelope;
 3. the read-only verifier process contract; and
 4. the machine-readable verifier result projection.
@@ -25,16 +25,17 @@ explicit `verify-fixture` adapter mode.
 The future production command surface is:
 
 ```text
-ord proof verify PATH [--repo PATH] [--object-root PATH]... [--evaluation-time N] [--json]
+ord proof verify PATH [--repo PATH] [--object-root PATH]... [--witness-trust-anchors PATH] [--evaluation-time N] [--json]
 ```
 
 The logical input is:
 
 | input | required | rule |
 | --- | --- | --- |
-| canonical proof bytes | yes | Exact `pqvcs/change-proof/v1` envelope bytes. A JSON projection, legacy record, wrong tag, or wrong schema is `ERR_PCC_SCHEMA_UNSUPPORTED` before semantic evaluation. |
+| canonical proof bytes | yes | Exact `pqvcs/change-proof/v1` or `pqvcs/change-proof/v2` envelope bytes. A JSON projection, legacy record, wrong tag, or wrong schema is `ERR_PCC_SCHEMA_UNSUPPORTED` before semantic evaluation. |
 | repository path | no | May be used only through a read-only lock/read-only object access. A self-contained bundle needs no repository. |
 | object roots | no | Zero or more explicitly named read-only content-addressed object roots. Objects outside those roots are unavailable; missing required objects are incomplete, never success. |
+| witness trust anchors | no | Optional path to a bounded canonical `pqvcs/witness-trust-anchors/v1` file (`--witness-trust-anchors PATH`) supplying pinned witness trust anchors for protected `pqvcs/change-proof/v2` proofs. |
 | evaluation time | no | Logical unsigned 64-bit milliseconds since the Unix epoch, used only for warrant time predicates. The verifier never reads a wall clock and never fabricates one. In canonical verification, if required time evidence cannot be established, the proof is incomplete. In the synthetic Wave 1 fixture adapter the flag exercises the explicit-time oracle in the fixture's self-consistent numeric time units; when it is absent the time-window oracle is not executed. That omission is part of the explicitly non-canonical adapter scope and must not be carried into canonical acceptance. |
 | caller resource budget | no | May be smaller than, never larger than, the hard budgets in section 4. |
 
@@ -117,7 +118,7 @@ fields:
 | `missing_dependencies` | empty list |
 | `resource_budget` | effective budget object from section 4 |
 | `evaluation_time` | explicit evaluation time or null |
-| `input` | object naming the input `format`, whether it was `canonical`, and the digest basis; canonical verification uses exactly `{"canonical":true,"digest_basis":"pqvcs/change-proof/envelope-transport-digest/v1","format":"pqvcs/change-proof/v1"}`, while the Wave 1 adapter uses exactly `{"canonical":false,"digest_basis":"m5-wave0-fixture-projection","format":"m5-proof-fixture/v1"}` |
+| `input` | object naming the input `format`, whether it was `canonical`, and the digest basis; canonical v1 verification uses exactly `{"canonical":true,"digest_basis":"pqvcs/change-proof/envelope-transport-digest/v1","format":"pqvcs/change-proof/v1"}`, canonical v2 verification uses exactly `{"canonical":true,"digest_basis":"pqvcs/change-proof/envelope-digest/v2","format":"pqvcs/change-proof/v2"}`, and the Wave 1 adapter uses exactly `{"canonical":false,"digest_basis":"m5-wave0-fixture-projection","format":"m5-proof-fixture/v1"}` |
 
 The eight evidence category keys are (this list is logical order, not JSON
 member order, which is sorted and insignificant):
@@ -306,7 +307,8 @@ records are diagnostic projections and may carry adapter-only fields that are
 not canonical envelope fields. In particular its policy digest pin is the
 wave-0 plain SHA-384 projection pin, while canonical verifier implementations
 use the domain-separated digest rules implemented by
-`pqvcs-server-core/src/change_proof.rs`. The adapter therefore marks its output
+`crates/pqvcs-wire/src/change_proof.rs` and
+`crates/pqvcs-server-proofs/src/change_proof.rs`. The adapter therefore marks its output
 input object with `digest_basis: "m5-wave0-fixture-projection"`; that value is
 not represented as canonical proof evidence. Canonical acceptance must use
 `change_proof.rs`, not this Python adapter, for envelope and digest
