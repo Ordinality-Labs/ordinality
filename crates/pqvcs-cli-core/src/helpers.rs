@@ -202,6 +202,31 @@ mod tests {
     }
 
     #[test]
+    fn read_bounded_handles_empty_exact_limit_over_limit_and_extreme_bounds() {
+        let f = crate::ops::test_support::fixture();
+        let base = f.repo.root();
+
+        let empty_path = base.join("empty.bin");
+        fs::write(&empty_path, b"").unwrap();
+        assert_eq!(read_bounded(&empty_path, 0).unwrap(), b"");
+        assert_eq!(read_bounded(&empty_path, 64).unwrap(), b"");
+
+        let exact_path = base.join("exact.bin");
+        let payload = vec![b'x'; 256];
+        fs::write(&exact_path, &payload).unwrap();
+        assert_eq!(read_bounded(&exact_path, 256).unwrap(), payload);
+        assert_eq!(read_bounded(&exact_path, u64::MAX).unwrap(), payload);
+
+        let over_err = read_bounded(&exact_path, 255).unwrap_err();
+        assert_eq!(over_err.kind(), io::ErrorKind::InvalidData);
+
+        let one_byte_path = base.join("one.bin");
+        fs::write(&one_byte_path, b"a").unwrap();
+        let zero_max_err = read_bounded(&one_byte_path, 0).unwrap_err();
+        assert_eq!(zero_max_err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
     fn prefix_eq_normalizes_disk_and_unc_verbatim_prefixes() {
         assert!(prefix_eq(Prefix::Disk(b'C'), Prefix::Disk(b'c'), false));
         assert!(prefix_eq(
