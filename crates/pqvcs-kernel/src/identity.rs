@@ -30,12 +30,15 @@
 //! retired key reports [`KeyState::Expired`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use crate::crypto::{KeyId, Profile, PublicKey};
+use crate::crypto::sign::{ParsedVerifyKey, VerifyScratch};
+use crate::crypto::{KeyId, Profile, PublicKey, Signature};
 use crate::error::{DelegationError, KernelError};
+use crate::hash::HashAlgorithm;
 use crate::record::{
     ActionRecord, ApprovalRecord, ApproverRole, DelegationRecord, DelegationScope, IdentityChange,
-    IdentityRecord, SignedRecord,
+    IdentityRecord, SignedHeader, SignedRecord,
 };
 
 /// The state of a key at an Identity_Position (Requirement 11.9).
@@ -692,6 +695,152 @@ pub fn delegation_covers(
     }
 }
 
+/// A delegation whose signature and duration have been verified.
+///
+/// This type is opaque and can only be constructed through verified delegation
+/// paths (such as [`VerifiedDelegation::verify`]), so callers cannot forge an
+/// unverified instance. It caches the delegator `Key_ID`, precomputed
+/// `Entry_ID` digests for all supported hash algorithms, and a pre-parsed
+/// agent verification key for repeated use.
+#[derive(Debug, Clone)]
+pub struct VerifiedDelegation {
+    record: DelegationRecord,
+    delegator: KeyId,
+    profile: Profile,
+    entry_id_sha384: Vec<u8>,
+    entry_id_sha512: Vec<u8>,
+    agent_key: Arc<ParsedVerifyKey>,
+}
+
+impl VerifiedDelegation {
+    /// Verifies `signed` under `profile` with `delegator` and returns an
+    /// opaque, reusable [`VerifiedDelegation`].
+    ///
+    /// Applies the exact same checks and error semantics as
+    /// [`verify_delegation`].
+    pub fn verify(
+        signed: &SignedRecord<DelegationRecord>,
+        profile: Profile,
+        delegator: &PublicKey,
+    ) -> Result<Self, KernelError> {
+        let payload = signed.decode_payload()?;
+        let parsed = ParsedVerifyKey::from_public_key(delegator);
+        let mut scratch = VerifyScratch::new().map_err(|_| DelegationError::BadSignature)?;
+        verify_decoded_delegation(
+            &payload.header,
+            &payload.record,
+            &signed.payload,
+            &signed.signature,
+            profile,
+            &parsed,
+            &mut scratch,
+        )?;
+        Ok(Self::from_verified(
+            payload.record,
+            profile,
+            &signed.payload,
+        ))
+    }
+
+    /// Builds a cached entry from a delegation record whose signature,
+    /// profile, and duration have already been verified.
+    pub(crate) fn from_verified(
+        record: DelegationRecord,
+        profile: Profile,
+        payload: &[u8],
+    ) -> Self {
+        let delegator = record.delegator;
+        let entry_id_sha384 = HashAlgorithm::Sha384.digest(payload);
+        let entry_id_sha512 = HashAlgorithm::Sha512.digest(payload);
+        let agent_key = Arc::new(ParsedVerifyKey::from_public_key(&record.agent_public_key));
+        Self {
+            record,
+            delegator,
+            profile,
+            entry_id_sha384,
+            entry_id_sha512,
+            agent_key,
+        }
+    }
+
+    /// The verified delegation record.
+    pub fn record(&self) -> &DelegationRecord {
+        &self.record
+    }
+
+    /// The delegator's `Key_ID`.
+    pub fn delegator(&self) -> KeyId {
+        self.delegator
+    }
+
+    /// The signature profile under which this delegation was verified.
+    pub fn profile(&self) -> Profile {
+        self.profile
+    }
+
+    /// The precomputed `Entry_ID` digest for `alg`.
+    pub fn entry_id(&self, alg: HashAlgorithm) -> &[u8] {
+        match alg {
+            HashAlgorithm::Sha384 => &self.entry_id_sha384,
+            HashAlgorithm::Sha512 => &self.entry_id_sha512,
+        }
+    }
+
+    /// The precomputed `Key_ID` of the delegated agent public key.
+    pub fn agent_key_id(&self) -> KeyId {
+        self.agent_key.key_id()
+    }
+
+    /// The pre-parsed agent verification key handle.
+    pub(crate) fn agent_verify_key(&self) -> &Arc<ParsedVerifyKey> {
+        &self.agent_key
+    }
+}
+
+/// Verifies an already-decoded delegation payload using a pre-parsed delegator
+/// key and reusable verification scratch state.
+///
+/// Preserves the exact error precedence of [`verify_delegation`]:
+/// 1. `record.delegator == delegator.key_id()` ([`DelegationError::BadSignature`]);
+/// 2. `header.profile == profile` ([`KernelError::ProfileMismatch`]);
+/// 3. algorithm, component Key_IDs, and signature ([`DelegationError::BadSignature`]);
+/// 4. duration `<= MAX_DELEGATION_MS` ([`DelegationError::TooLong`]).
+pub(crate) fn verify_decoded_delegation(
+    header: &SignedHeader,
+    record: &DelegationRecord,
+    payload: &[u8],
+    signature: &Signature,
+    profile: Profile,
+    delegator: &ParsedVerifyKey,
+    scratch: &mut VerifyScratch,
+) -> Result<(), KernelError> {
+    if record.delegator != delegator.key_id() {
+        return Err(DelegationError::BadSignature.into());
+    }
+    if header.profile != profile {
+        return Err(KernelError::ProfileMismatch {
+            expected: profile,
+            found: header.profile.id().to_vec(),
+        });
+    }
+    if header.alg != signature.alg() || signature.alg().profile() != profile {
+        return Err(DelegationError::BadSignature.into());
+    }
+    if !delegator.matches_component_key_ids(&header.component_key_ids) {
+        return Err(DelegationError::BadSignature.into());
+    }
+    if delegator
+        .verify_signature(scratch, payload, signature)
+        .is_err()
+    {
+        return Err(DelegationError::BadSignature.into());
+    }
+    if record.expiry.saturating_sub(record.not_before) > MAX_DELEGATION_MS {
+        return Err(DelegationError::TooLong.into());
+    }
+    Ok(())
+}
+
 /// Checks a signed delegation (Requirements 11.6, 11.8) and returns its record:
 /// `delegator` must be the key the record names, the signature must verify
 /// under `profile` with that key, and the delegation must last at most 7 days.
@@ -703,19 +852,19 @@ pub fn verify_delegation(
     profile: Profile,
     delegator: &PublicKey,
 ) -> Result<DelegationRecord, KernelError> {
-    let record = signed.decode_record()?;
-    if record.delegator != delegator.key_id() {
-        return Err(DelegationError::BadSignature.into());
-    }
-    match signed.verify(profile, delegator) {
-        Ok(()) => {}
-        Err(KernelError::Signature(_)) => return Err(DelegationError::BadSignature.into()),
-        Err(e) => return Err(e),
-    }
-    if record.expiry.saturating_sub(record.not_before) > MAX_DELEGATION_MS {
-        return Err(DelegationError::TooLong.into());
-    }
-    Ok(record)
+    let payload = signed.decode_payload()?;
+    let parsed = ParsedVerifyKey::from_public_key(delegator);
+    let mut scratch = VerifyScratch::new().map_err(|_| DelegationError::BadSignature)?;
+    verify_decoded_delegation(
+        &payload.header,
+        &payload.record,
+        &signed.payload,
+        &signed.signature,
+        profile,
+        &parsed,
+        &mut scratch,
+    )?;
+    Ok(payload.record)
 }
 
 #[cfg(test)]
