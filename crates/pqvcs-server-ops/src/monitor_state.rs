@@ -500,18 +500,11 @@ mod tests {
         dec(&parts()).unwrap()
     }
 
-    fn typed384(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
     fn cursor_obj(operator: u8, size: u64, root: u8) -> Cursor {
         Cursor {
             operator: [operator; 16],
             size,
-            root: typed384(root),
+            root: TypedId::sha384_filled(root),
         }
     }
 
@@ -997,7 +990,7 @@ mod tests {
 
         let mut next = prior.clone();
         next.cursors[0].size = 101;
-        next.cursors[0].root = typed384(0x61);
+        next.cursors[0].root = TypedId::sha384_filled(0x61);
         next.cursors.push(cursor_obj(0x0c, 1, 0x62));
         next.note = b"new note".to_vec();
         next.unresolved_tickets.remove(0);
@@ -1021,7 +1014,7 @@ mod tests {
         );
 
         let mut conflicting = prior.clone();
-        conflicting.cursors[0].root = typed384(0x99);
+        conflicting.cursors[0].root = TypedId::sha384_filled(0x99);
         assert_eq!(
             conflicting.check_successor(&prior),
             Err(RecordError::new(
