@@ -329,15 +329,15 @@ fn untrust_keeps_signer_file_and_verify_trusted_only_checks_device_and_agent_del
 
 #[test]
 fn verify_propagates_keystore_error_and_supports_local_trust_only_and_log_warns() {
-    let sor = OrdHarness::new("verify-local-trust-only");
-    ok(sor.run(["init", "--no-git"]));
-    let pub_bytes = ok(sor.run(["key", "export"])).stdout;
+    let ord = OrdHarness::new("verify-local-trust-only");
+    ok(ord.run(["init", "--no-git"]));
+    let pub_bytes = ok(ord.run(["key", "export"])).stdout;
     let decoded = PublicKeyFile::decode(&pub_bytes).unwrap();
     let key_id = hex::encode(decoded.key.key_id().as_bytes());
-    ok(sor.run(["key", "trust", &key_id, "--local", "--label", "repo-dev"]));
+    ok(ord.run(["key", "trust", &key_id, "--local", "--label", "repo-dev"]));
 
     let run_without_key_env = |args: &[&str]| {
-        let mut cmd = sor.command_in(&sor.work(), args.iter().copied());
+        let mut cmd = ord.command_in(&ord.work(), args.iter().copied());
         cmd.env_remove("PQVCS_KEY_DIR")
             .env_remove("HOME")
             .env_remove("XDG_DATA_HOME")
