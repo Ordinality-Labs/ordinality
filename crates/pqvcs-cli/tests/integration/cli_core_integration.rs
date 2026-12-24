@@ -32,6 +32,7 @@ mod cli_verify_scope;
 mod common;
 mod common_tests;
 mod golden_wc_state;
+mod undo_revision;
 mod undo_run;
 #[cfg(windows)]
 mod wc_windows;

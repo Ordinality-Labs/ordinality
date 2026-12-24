@@ -25,24 +25,39 @@ use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
 
-/// Arguments of `ord undo`, shared with `ord undo --run` and `ord undo --op <OP> --selective`.
+/// Arguments of `ord undo`, shared with `ord undo --run`, `ord undo --revision`,
+/// and `ord undo --op <OP> --selective`.
 #[derive(Debug, Args)]
+#[command(
+    group(clap::ArgGroup::new("confirmable_undo").args(["selective", "run", "revision"])),
+    group(clap::ArgGroup::new("path_scoped_undo").args(["run", "revision"])),
+)]
 pub struct UndoArgs {
     /// Undo this Operation (an Op_ID prefix) instead of the latest one.
-    #[arg(long, conflicts_with = "run")]
+    #[arg(long, conflicts_with_all = ["run", "revision"])]
     pub op: Option<String>,
     /// Undo only the target operation's file changes via 3-way merge, keeping newer operations.
     #[arg(
         long,
         requires = "op",
-        conflicts_with = "run",
-        group = "confirmable_undo"
+        conflicts_with_all = ["run", "revision"],
     )]
     pub selective: bool,
     /// Undo one agent run's file changes (a Run_ID prefix).
-    #[arg(long, group = "confirmable_undo")]
+    #[arg(long, conflicts_with_all = ["op", "revision"])]
     pub run: Option<String>,
-    /// Apply an undo by agent run or selective undo without asking.
+    /// Undo a single revision's file changes via 3-way merge, keeping later edits.
+    #[arg(
+        short = 'r',
+        long,
+        value_name = "REV",
+        conflicts_with_all = ["op", "run"],
+    )]
+    pub revision: Option<String>,
+    /// Parent index (1-based) to reverse against when --revision names a merge revision.
+    #[arg(long, value_name = "N", requires = "revision", conflicts_with_all = ["op", "run"])]
+    pub parent: Option<usize>,
+    /// Apply an undo by agent run, revision, or selective undo without asking.
     #[arg(long, requires = "confirmable_undo")]
     pub yes: bool,
     /// Allow undo during an active Git operation (overrides the Git-operation guard).
@@ -51,16 +66,20 @@ pub struct UndoArgs {
     /// Show what undo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
-    /// Exclude these file or directory paths when undoing an agent run.
+    /// Exclude these file or directory paths when undoing an agent run or revision.
     #[arg(
         long = "exclude",
         value_name = "PATH",
-        requires = "run",
+        requires = "path_scoped_undo",
         conflicts_with = "op"
     )]
     pub exclude: Vec<PathBuf>,
-    /// Undo only these file or directory paths from the agent run.
-    #[arg(value_name = "PATH", requires = "run", conflicts_with = "op")]
+    /// Undo only these file or directory paths from the agent run or revision.
+    #[arg(
+        value_name = "PATH",
+        requires = "path_scoped_undo",
+        conflicts_with = "op"
+    )]
     pub paths: Vec<PathBuf>,
 }
 
@@ -120,6 +139,9 @@ pub(crate) enum UndoTargetKind<'a> {
 
 /// Undoes the latest Operation, or the one `--op` names.
 pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.revision.is_some() {
+        return super::undo_revision::undo_revision(args, ctx);
+    }
     if args.selective {
         return super::undo_selective::undo_selective(args, ctx);
     }

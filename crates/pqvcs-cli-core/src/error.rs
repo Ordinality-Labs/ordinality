@@ -139,6 +139,23 @@ pub enum CliError {
         /// The escaped path already holding a conflict.
         path: String,
     },
+    /// A path requested for `ord undo --revision` was not changed by that revision.
+    #[error("path {} was not changed by revision {revision}", crate::display::escape(.path))]
+    PathNotChangedByRevision {
+        /// The repository-relative path that was requested.
+        path: Vec<u8>,
+        /// The revision expression or ID prefix being undone.
+        revision: String,
+    },
+    /// `ord undo --revision` met an existing conflict entry it cannot nest.
+    #[error("undo --revision refused at {path}; resolve the conflict, then run 'ord save'")]
+    UndoRevisionExistingConflict {
+        /// The escaped path already holding a conflict.
+        path: String,
+    },
+    /// `ord undo --revision` could not select a valid parent for the target revision.
+    #[error("{0}")]
+    UndoRevision(String),
     /// `ord resolve` was given a path that is not currently conflicted.
     #[error("{}", format_not_conflicted(.path, .conflicted))]
     NotConflicted {
@@ -327,6 +344,9 @@ impl CliError {
             Self::UnknownRun(_) => "unknown_run",
             Self::PathNotChangedByRun { .. } => "path_not_changed_by_run",
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
+            Self::PathNotChangedByRevision { .. } => "path_not_changed_by_revision",
+            Self::UndoRevisionExistingConflict { .. } => "undo_revision_existing_conflict",
+            Self::UndoRevision(_) => "undo_revision_error",
             Self::NotConflicted { .. } => "not_conflicted",
             Self::Resolve(_) => "resolve_error",
             Self::Integrate(_) => "integration_error",
