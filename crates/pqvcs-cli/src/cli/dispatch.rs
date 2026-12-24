@@ -9,13 +9,14 @@
 
 use std::ffi::{OsStr, OsString};
 
-use clap::{Args, Command as ClapCommand, FromArgMatches, Parser, Subcommand};
+use clap::{Args, Command as ClapCommand, CommandFactory, FromArgMatches, Subcommand};
 
 use super::{Cli, Command, GlobalArgs};
 use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
 use crate::commands::apply::ApplyArgs;
 use crate::commands::bugreport::BugreportArgs;
+use crate::commands::completions::CompletionsArgs;
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
@@ -67,6 +68,7 @@ use crate::commands::undo::UndoArgs;
 use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::WhoArgs;
+use crate::term::ColorChoice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopCommand {
@@ -109,6 +111,7 @@ pub(super) enum TopCommand {
     Key,
     Rehearse,
     Bugreport,
+    Completions,
 }
 
 impl TopCommand {
@@ -153,6 +156,7 @@ impl TopCommand {
             "key" => Some(Self::Key),
             "rehearse" => Some(Self::Rehearse),
             "bugreport" => Some(Self::Bugreport),
+            "completions" => Some(Self::Completions),
             _ => None,
         }
     }
@@ -198,6 +202,7 @@ impl TopCommand {
             Self::Key => "key",
             Self::Rehearse => "rehearse",
             Self::Bugreport => "bugreport",
+            Self::Completions => "completions",
         }
     }
 
@@ -333,6 +338,9 @@ impl TopCommand {
                 .long_about(None),
             Self::Bugreport => cmd
                 .about("Generate a sanitized diagnostic bundle for bug reports (read-only)")
+                .long_about(None),
+            Self::Completions => cmd
+                .about("Generate shell completion scripts for bash, zsh, fish, or powershell")
                 .long_about(None),
         }
     }
@@ -812,6 +820,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
             TopCommand::Bugreport => BugreportArgs::augment_args(base),
+            TopCommand::Completions => CompletionsArgs::augment_args(base),
         }
     };
     top.apply_about(cmd)
@@ -885,6 +894,9 @@ fn extract_top_command(
         TopCommand::Key => Command::Key(KeyCommand::from_arg_matches(sub_matches)?),
         TopCommand::Rehearse => Command::Rehearse(RehearseCommand::from_arg_matches(sub_matches)?),
         TopCommand::Bugreport => Command::Bugreport(BugreportArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Completions => {
+            Command::Completions(CompletionsArgs::from_arg_matches(sub_matches)?)
+        }
     };
     Ok(Some(command))
 }
@@ -899,9 +911,82 @@ pub(super) fn targets_proof_verify(args: &[OsString]) -> bool {
     )
 }
 
+/// Scans CLI arguments before `--` for an explicit `--color` value and `--json`
+/// so pre-parse errors and `clap` diagnostics honor color suppression rules.
+pub(super) fn scan_color_and_json(args: &[OsString]) -> (ColorChoice, bool) {
+    let mut color = ColorChoice::Auto;
+    let mut is_json = false;
+    let mut idx = 1usize;
+    while let Some(arg) = args.get(idx) {
+        let Some(text) = arg.to_str() else {
+            idx = idx.saturating_add(1);
+            continue;
+        };
+        if text == "--" {
+            break;
+        }
+        if text == "--json" {
+            is_json = true;
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        if text == "--color" {
+            if let Some(next) = args.get(idx.saturating_add(1)).and_then(|v| v.to_str()) {
+                if let Some(parsed) = parse_color_choice(next) {
+                    color = parsed;
+                    idx = idx.saturating_add(2);
+                    continue;
+                }
+            }
+        } else if let Some(rest) = text.strip_prefix("--color=") {
+            if let Some(parsed) = parse_color_choice(rest) {
+                color = parsed;
+            }
+        }
+        idx = idx.saturating_add(1);
+    }
+    (color, is_json)
+}
+
+fn parse_color_choice(value: &str) -> Option<ColorChoice> {
+    match value {
+        "auto" => Some(ColorChoice::Auto),
+        "always" => Some(ColorChoice::Always),
+        "never" => Some(ColorChoice::Never),
+        _ => None,
+    }
+}
+
+fn resolve_clap_color_choice(args: &[OsString]) -> clap::ColorChoice {
+    let (color, is_json) = scan_color_and_json(args);
+    if is_json || color == ColorChoice::Never {
+        return clap::ColorChoice::Never;
+    }
+    if color == ColorChoice::Always {
+        return clap::ColorChoice::Always;
+    }
+    if crate::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        return clap::ColorChoice::Never;
+    }
+    if crate::env::var_os("TERM").is_some_and(|v| v == "dumb") {
+        return clap::ColorChoice::Never;
+    }
+    clap::ColorChoice::Auto
+}
+
+fn apply_clap_color(cmd: ClapCommand, color: clap::ColorChoice) -> ClapCommand {
+    let cmd = cmd.color(color);
+    if color == clap::ColorChoice::Never {
+        cmd.styles(clap::builder::Styles::plain())
+    } else {
+        cmd
+    }
+}
+
 pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
+    let clap_color = resolve_clap_color_choice(args);
     if let Some(stage_one) = scan_stage_one(args) {
-        let cmd = build_scoped_command(stage_one);
+        let cmd = apply_clap_color(build_scoped_command(stage_one), clap_color);
         let matches = cmd.try_get_matches_from(args)?;
         let global = GlobalArgs::from_arg_matches(&matches)?;
         if let Some((_, sub_matches)) = matches.subcommand() {
@@ -910,5 +995,6 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
             }
         }
     }
-    Cli::try_parse_from(args)
+    let matches = apply_clap_color(Cli::command(), clap_color).try_get_matches_from(args)?;
+    Cli::from_arg_matches(&matches)
 }

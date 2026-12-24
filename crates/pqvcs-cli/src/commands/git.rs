@@ -425,7 +425,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         git_args.push(OsStr::new("--set-upstream"));
     }
     if args.no_verify {
-        eprintln!("ord: warning: skipping pre-push hooks (--no-verify)");
+        crate::helpers::write_warning("skipping pre-push hooks (--no-verify)");
         git_args.push(OsStr::new("--no-verify"));
     }
     git_args.push(OsStr::new(remote.as_str()));
@@ -452,8 +452,8 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if !args.no_verify {
         crate::hooks::run_pre_push(&repo_root, &repo_config, signer_kind)?;
         if !push_hooks_enabled && crate::hooks::has_git_hook(&repo_root, "pre-push") {
-            eprintln!(
-                "ord: warning: skipping Git pre-push hook (run `ord config set git_pre_push_hook true` to enable)"
+            crate::helpers::write_warning(
+                "skipping Git pre-push hook (run `ord config set git_pre_push_hook true` to enable)",
             );
         }
     }

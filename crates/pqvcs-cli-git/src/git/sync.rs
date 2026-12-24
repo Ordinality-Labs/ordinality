@@ -441,7 +441,7 @@ fn marker_exists(repo: &Repo) -> bool {
 }
 
 fn print_warning(message: &str) {
-    eprintln!("ord: warning: {message}");
+    pqvcs_cli_core::helpers::write_warning(message);
 }
 
 fn print_git_unavailable(reason: &str) {
