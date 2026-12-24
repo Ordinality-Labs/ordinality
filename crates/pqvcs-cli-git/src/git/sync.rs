@@ -1,10 +1,9 @@
 //! Git export transactions and recovery of interrupted exports.
 //!
-//! `export.rs` plans the Git commits and ref targets; this module owns the
-//! crash marker, the compare-and-swap ref transaction, `HEAD`, the index and
-//! the git export Operation (design.md export steps 3 to 6). The marker makes
-//! every crash window resumable: Git objects and commit records exist before
-//! it is written, the Operation is appended only after the state is read back,
+//! `export.rs` plans the Git commits and ref targets; this module owns the crash marker, the
+//! compare-and-swap ref transaction, `HEAD`, the index and the git export Operation (design.md
+//! export steps 3 to 6). The marker makes every crash window resumable: Git objects and commit
+//! records exist before it is written, the Operation is appended only after the state is read back,
 //! and the marker is removed only when the export and index update are done.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,9 +51,8 @@ pub use retry::INDEX_RETRY_DELAY_ENV;
 #[cfg(test)]
 use retry::{index_retry_delay_ms, INDEX_RETRY_WAIT_HOOK};
 
-/// The test-only fault-injection hook, in the same style as checkout's.
-/// Built only for unit tests and with the `fault-injection` feature, which is
-/// off by default.
+/// The test-only fault-injection hook, in the same style as checkout's. Built only for unit tests
+/// and with the `fault-injection` feature, which is off by default.
 #[cfg(any(test, feature = "fault-injection"))]
 pub mod fault;
 

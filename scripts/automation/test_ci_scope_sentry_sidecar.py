@@ -348,7 +348,8 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             "FULL_CI": "false",
             "WINDOWS_BUILD_RESULT": "skipped",
             "WINDOWS_STATIC_RESULT": "skipped",
-            "WINDOWS_SECONDARY_RESULT": "skipped",
+            "WINDOWS_SECONDARY_BUILD_RESULT": "skipped",
+            "WINDOWS_SECONDARY_SHARD_RESULT": "skipped",
             "WINDOWS_SHARD_RESULT": "skipped",
             "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
         }

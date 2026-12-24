@@ -458,7 +458,8 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_STATIC_RESULT": "success",
-                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SECONDARY_BUILD_RESULT": "skipped",
+                    "WINDOWS_SECONDARY_SHARD_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                     "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
                 }
