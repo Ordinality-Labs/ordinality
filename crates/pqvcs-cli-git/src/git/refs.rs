@@ -1,7 +1,7 @@
 //! Managed Git refs and compare-and-swap transactions.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -19,7 +19,6 @@ use pqvcs_cli_core::CliError;
 
 mod barriers;
 mod txn;
-mod types;
 
 #[cfg(test)]
 pub(crate) use barriers::file_sync_log;
@@ -29,15 +28,76 @@ pub(crate) use txn::can_unify_transaction;
 #[cfg(test)]
 use txn::moved_error;
 use txn::{
-    head_link_matches, plan_unified_head, ref_error, transaction_input,
-    transaction_input_with_head, update_head, HeadTxnOp,
+    head_link_matches, is_mixed_case_head, plan_unified_head, run_update_ref_stdin,
+    transaction_input, transaction_input_with_head, update_head, HeadTxnOp,
 };
-pub use types::{GitState, HeadUpdate, RefError, RefUpdate};
 
 /// Git 2.46 added `symref-update` and `symref-verify` to `update-ref --stdin`.
 const SYMREF_TXN_VERSION: (u32, u32, u32) = (2, 46, 0);
 /// Git 2.52 checks dangling symrefs under its own ref lock during `update-ref --stdin`.
 const DANGLING_SYMREF_CHECK_VERSION: (u32, u32, u32) = (2, 52, 0);
+
+/// The Git state observed by the bridge.
+#[derive(Debug, Clone)]
+pub struct GitState {
+    /// Git's attached, detached or unborn HEAD.
+    pub head: HeadState,
+    /// Resolved commit ID when `head` is `HeadState::Attached` to an unmanaged
+    /// symbolic ref that is not present in `refs`, or `None` otherwise.
+    pub head_commit: Option<GitId>,
+    /// Managed ref names and the commits they point to (annotated tags are peeled).
+    pub refs: BTreeMap<Vec<u8>, GitId>,
+    /// Raw tag object IDs for peeled annotated tags, keyed by full ref name.
+    /// Used as the expected `old` value in compare-and-swap ref updates.
+    pub raw_tag_oids: BTreeMap<Vec<u8>, GitId>,
+}
+
+impl GitState {
+    /// The raw object ID currently stored at `name` in Git: the tag object ID
+    /// for a peeled annotated tag, or the commit ID otherwise.
+    pub fn raw_ref_oid(&self, name: &[u8]) -> Option<&GitId> {
+        self.raw_tag_oids.get(name).or_else(|| self.refs.get(name))
+    }
+
+    /// The commit ID that `HEAD` resolves to, including when `HEAD` points
+    /// symbolically to an existing unmanaged ref.
+    pub fn head_commit(&self) -> Option<&GitId> {
+        match &self.head {
+            HeadState::Attached(name) => self.refs.get(name).or(self.head_commit.as_ref()),
+            HeadState::Detached(id) => Some(id),
+            HeadState::Unborn(_) => None,
+        }
+    }
+}
+
+/// One ref update with an expected old value.
+#[derive(Debug)]
+pub struct RefUpdate {
+    /// The full Git ref name.
+    pub name: Vec<u8>,
+    /// The new value, or `None` to delete the ref.
+    pub new: Option<GitId>,
+    /// The expected old value, or `None` if the ref must not exist.
+    pub old: Option<GitId>,
+}
+
+/// A requested `HEAD` move with the `HEAD` observed when it was planned.
+#[derive(Debug)]
+pub struct HeadUpdate {
+    /// The `HEAD` to write.
+    pub new: HeadState,
+    /// The `HEAD` that `read_state` returned; anything else is `RefError::Moved`.
+    pub old: HeadState,
+}
+
+/// A Git ref transaction failure.
+#[derive(Debug)]
+pub enum RefError {
+    /// A ref no longer has the expected value.
+    Moved,
+    /// Another command or repository error.
+    Cli(CliError),
+}
 
 #[derive(Debug)]
 enum FastRead {
@@ -1334,22 +1394,7 @@ pub fn transaction(
     let snapshot = BarrierSnapshot::capture(cfg, git.git_dir(), updates);
     let reason = format!("ord: {message}");
 
-    let mixed_case_head = if files_ignorecase(cfg) {
-        if let Some(update) = head {
-            if matches!(update.old, HeadState::Attached(_) | HeadState::Unborn(_)) {
-                let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-                !head_link_matches(&link, &update.old, false)
-            } else {
-                false
-            }
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-
-    if !mixed_case_head && can_unify_transaction(git, updates, head) {
+    if !is_mixed_case_head(cfg, git, head)? && can_unify_transaction(git, updates, head) {
         let head_op = head.and_then(|h| plan_unified_head(updates, h));
         if let Some(update) = head {
             if let HeadState::Attached(name) | HeadState::Unborn(name) = &update.new {
@@ -1384,16 +1429,7 @@ pub fn transaction(
             head_op.is_some() && !matches!(head_op, Some(HeadTxnOp::AlreadySymbolicVerifyPre));
         if !updates.is_empty() || emits_head_cmd {
             let input = transaction_input_with_head(updates, head_op.as_ref());
-            let update_ref = OsStr::new("update-ref");
-            let stdin = OsStr::new("--stdin");
-            let nul = OsStr::new("-z");
-            let message_arg = OsStr::new("-m");
-            let reason_os = OsString::from(reason);
-            let result = git.run(
-                &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
-                &input,
-            );
-            result.map_err(ref_error)?;
+            run_update_ref_stdin(git, &input, &reason)?;
         }
         if !updates.is_empty() {
             super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
@@ -1422,16 +1458,7 @@ pub fn transaction(
     }
     if !updates.is_empty() {
         let input = transaction_input(updates);
-        let update_ref = OsStr::new("update-ref");
-        let stdin = OsStr::new("--stdin");
-        let nul = OsStr::new("-z");
-        let message_arg = OsStr::new("-m");
-        let reason_os = OsString::from(reason.clone());
-        let result = git.run(
-            &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
-            &input,
-        );
-        result.map_err(ref_error)?;
+        run_update_ref_stdin(git, &input, &reason)?;
         super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
             .map_err(RefError::Cli)?;
     }
