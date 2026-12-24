@@ -84,7 +84,7 @@ fn save_in_process(repo: &Repo, idx: &mut OpIndex, signer: &Signer, message: &st
 
 #[test]
 fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
-    let sor = OrdHarness::new("gc-baseline-21-saves");
+    let sor = OrdHarness::shared("gc-baseline-21-saves");
     common::init_repo(&sor);
 
     // Create a ~400 KiB working tree across 20 source-like files (~20 KiB each).
@@ -162,7 +162,7 @@ fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
 
 #[test]
 fn gc_handles_files_below_and_above_chunk_threshold() {
-    let sor = OrdHarness::new("gc-chunk-threshold");
+    let sor = OrdHarness::shared("gc-chunk-threshold");
     assert_ok(&sor.run(["init", "--no-git"]), "init");
     // Allow untracked files larger than 1 MiB to be snapshotted.
     assert_ok(
@@ -199,7 +199,7 @@ fn gc_handles_files_below_and_above_chunk_threshold() {
 
 #[test]
 fn gc_dry_run_uses_read_lock_and_modifies_zero_files() {
-    let sor = OrdHarness::new("gc-dry-run");
+    let sor = OrdHarness::shared("gc-dry-run");
     assert_ok(&sor.run(["init", "--no-git"]), "init");
     fs::write(sor.work().join("a.txt"), b"hello dry run\n".repeat(128)).unwrap();
     assert_ok(&sor.run(["save", "-m", "initial"]), "save");
@@ -241,7 +241,7 @@ fn gc_dry_run_uses_read_lock_and_modifies_zero_files() {
 
 #[test]
 fn gc_cleans_stale_temps_unreachable_objects_and_aged_discarded_sidecars() {
-    let sor = OrdHarness::new("gc-cleanup");
+    let sor = OrdHarness::shared("gc-cleanup");
     assert_ok(&sor.run(["init", "--no-git"]), "init");
     fs::write(sor.work().join("keep.txt"), b"keep me\n".repeat(64)).unwrap();
     assert_ok(&sor.run(["save", "-m", "keep"]), "save");
@@ -292,7 +292,7 @@ fn gc_cleans_stale_temps_unreachable_objects_and_aged_discarded_sidecars() {
 
 #[test]
 fn status_on_clean_working_copy_does_not_rewrite_wc_state() {
-    let sor = OrdHarness::new("status-clean-wc-state");
+    let sor = OrdHarness::shared("status-clean-wc-state");
     assert_ok(&sor.run(["init", "--no-git"]), "init");
     let hello = sor.work().join("hello.txt");
     fs::write(&hello, b"hello world\n").unwrap();
@@ -377,7 +377,7 @@ fn corrupt_packed_entry(packs_dir: &Path, target_digest: &[u8]) {
 
 #[test]
 fn gc_skips_packed_chunk_reads_by_default_and_verify_catches_corrupted_chunk() {
-    let ord = OrdHarness::new("gc-packed-chunk-verify");
+    let ord = OrdHarness::shared("gc-packed-chunk-verify");
     assert_ok(&ord.run(["init", "--no-git"]), "init");
     assert_ok(
         &ord.run(["config", "set", "max_new_file_size", "0"]),
@@ -434,7 +434,7 @@ fn gc_skips_packed_chunk_reads_by_default_and_verify_catches_corrupted_chunk() {
 
 #[test]
 fn gc_fails_cleanly_when_referenced_chunk_is_missing_without_deleting_anything() {
-    let ord = OrdHarness::new("gc-missing-chunk");
+    let ord = OrdHarness::shared("gc-missing-chunk");
     assert_ok(&ord.run(["init", "--no-git"]), "init");
     assert_ok(
         &ord.run(["config", "set", "max_new_file_size", "0"]),

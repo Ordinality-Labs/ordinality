@@ -5,7 +5,6 @@ use std::fs::{self, Metadata};
 use std::path::Path;
 
 use pqvcs_cli::error::CliError;
-use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::build_tree;
@@ -13,7 +12,7 @@ use pqvcs_cli::wc::portable::Problem;
 use pqvcs_cli::wc::scan::*;
 use pqvcs_cli::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
 use pqvcs_kernel::chunk::read_file;
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitLink, ObjectFormat};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -61,7 +60,7 @@ fn setup_long_root() -> Fixture {
     fs::create_dir(&root).unwrap();
     let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
-    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let device = crate::common::lib_fixture::cached_device_signer();
     let mut f = Fixture {
         _dir: dir,
         repo,

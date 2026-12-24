@@ -148,7 +148,7 @@ fn an_unreadable_delegator_signer_file_is_reported_as_unreadable_not_missing() {
     let delegator = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
     ensure_signer_file(h.repo(), delegator.key().public()).unwrap();
     let path = signer_path(h.repo(), &delegator.key().key_id());
-    let device = std::mem::replace(&mut h.device, delegator);
+    let device = std::mem::replace(&mut h.device, delegator.into());
     let agent = h.agent([9; 16], 8);
     h.device = device;
     h.run_start(&agent);

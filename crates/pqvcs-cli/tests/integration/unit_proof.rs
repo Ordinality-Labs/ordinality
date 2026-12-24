@@ -565,7 +565,7 @@ fn m7_proposal_paths_nested_file_in_spaced_worktree_root() {
     fs::create_dir(&root).unwrap();
     let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
-    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let device = crate::common::lib_fixture::cached_device_signer();
     let mut f = Fixture {
         _dir: dir,
         repo,

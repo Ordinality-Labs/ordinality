@@ -67,7 +67,7 @@ fn inspect_ops(sor: &OrdHarness) -> Vec<pqvcs_cli::ops::IndexedOp> {
 
 #[test]
 fn evolog_traces_rewrites_across_save_restore_and_rebase_with_stat_and_json() {
-    let sor = OrdHarness::new("evolog-rewrites");
+    let sor = OrdHarness::shared("evolog-rewrites");
     ok(sor.run(["init", "--no-git"]), "init");
 
     // Step 1: initial edit and save (creates saved revision + new working copy).
@@ -303,7 +303,7 @@ fn evolog_handles_predecessor_cycles_without_looping_or_panicking() {
 
 #[test]
 fn op_log_matches_log_ops_and_supports_json() {
-    let sor = OrdHarness::new("op-log-compat");
+    let sor = OrdHarness::shared("op-log-compat");
     ok(sor.run(["init", "--no-git"]), "init");
     fs::write(sor.work().join("file.txt"), b"one\n").unwrap();
     ok(sor.run(["save", "-m", "first"]), "save");
@@ -599,7 +599,7 @@ fn op_show_and_op_diff_inspect_init_branches_undone_and_stats() {
 
 #[test]
 fn evolog_and_op_commands_are_strictly_read_only() {
-    let sor = OrdHarness::new("evolog-op-readonly");
+    let sor = OrdHarness::shared("evolog-op-readonly");
     ok(sor.run(["init", "--no-git"]), "init");
     fs::write(sor.work().join("tracked.txt"), b"v1\n").unwrap();
     ok(sor.run(["save", "-m", "v1"]), "save");
@@ -639,7 +639,7 @@ fn evolog_and_op_commands_are_strictly_read_only() {
 
 #[test]
 fn op_errors_and_json_error_envelopes_are_consistent() {
-    let sor = OrdHarness::new("op-errors");
+    let sor = OrdHarness::shared("op-errors");
     ok(sor.run(["init", "--no-git"]), "init");
 
     // Unknown op in text mode.
@@ -689,7 +689,7 @@ fn op_errors_and_json_error_envelopes_are_consistent() {
     );
 
     // Outside a repository: op log --json emits error envelope.
-    let no_repo = OrdHarness::new("op-log-no-repo");
+    let no_repo = OrdHarness::shared("op-log-no-repo");
     let no_repo_out = no_repo.run(["op", "log", "--json"]);
     assert_eq!(no_repo_out.status.code(), Some(1));
     assert!(no_repo_out.stdout.is_empty());
@@ -704,7 +704,7 @@ fn op_errors_and_json_error_envelopes_are_consistent() {
 
 #[test]
 fn op_show_and_op_diff_refuse_ambiguous_op_id_prefixes() {
-    let sor = OrdHarness::new("op-ambiguous");
+    let sor = OrdHarness::shared("op-ambiguous");
     ok(sor.run(["init", "--no-git"]), "init");
     fs::write(sor.work().join("a.txt"), b"one\n").unwrap();
     ok(sor.run(["save", "-m", "one"]), "save");

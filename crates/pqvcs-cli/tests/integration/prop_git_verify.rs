@@ -44,7 +44,7 @@ use pqvcs_kernel::store::FsStore;
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
-use crate::common::fixture::{copy_dir, frames, verify_at, write_frames};
+use crate::common::fixture::{copy_dir_linking_objects, frames, verify_at, write_frames};
 use crate::common::{checked_action as git_ok, OrdHarness, TestDir};
 use crate::git_common::{git, git_executable, isolate_git};
 
@@ -453,7 +453,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
     }
 
     // The repository skeleton, copied from the template made once per run.
-    copy_dir(template, &root.join(".ord"));
+    copy_dir_linking_objects(template, &root.join(".ord"));
     let sor_dir = root.join(".ord");
 
     // Objects: the Git_Link, the shared submodule Tree, the revisions, the
@@ -756,7 +756,7 @@ fn run_case(
     // Tamper a copy; the original still verifies afterwards.
     let copy_root = built.ord.dir().join("copy");
     let copy_sor = copy_root.join(".ord");
-    copy_dir(&built.sor_dir(), &copy_sor);
+    copy_dir_linking_objects(&built.sor_dir(), &copy_sor);
     let (expected, needle) = tamper(case, &built, &copy_sor, key, repository);
 
     match verify_at(&copy_root) {

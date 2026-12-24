@@ -21,7 +21,7 @@ fn assert_no_pref_temps(dir: &Path) {
 
 #[test]
 fn global_config_works_outside_repository_atomically_with_json_scopes() {
-    let sor = OrdHarness::new("prefs-global-outside");
+    let sor = OrdHarness::shared("prefs-global-outside");
     let outside = TestDir::new("prefs-outside-cwd");
 
     // `ord config set --global merge.tool meld` works outside any repository.
@@ -96,7 +96,7 @@ fn global_config_works_outside_repository_atomically_with_json_scopes() {
 
 #[test]
 fn layered_precedence_and_validation_preserve_strict_repo_config() {
-    let sor = OrdHarness::new("prefs-layered");
+    let sor = OrdHarness::shared("prefs-layered");
     assert_eq!(sor.run(["init", "--no-git"]).status.code(), Some(0));
 
     // Set global and local preferences; local overrides global.
@@ -182,7 +182,7 @@ fn layered_precedence_and_validation_preserve_strict_repo_config() {
 
 #[test]
 fn command_aliases_expand_chain_and_reject_shadowing_or_cycles() {
-    let sor = OrdHarness::new("prefs-cmd-aliases");
+    let sor = OrdHarness::shared("prefs-cmd-aliases");
     assert_eq!(sor.run(["init", "--no-git"]).status.code(), Some(0));
 
     // Define `alias.st = status` and run `ord st`.
@@ -253,7 +253,7 @@ fn command_aliases_expand_chain_and_reject_shadowing_or_cycles() {
 
 #[test]
 fn revset_aliases_expand_respect_branch_priority_and_detect_cycles() {
-    let sor = OrdHarness::new("prefs-revset-aliases");
+    let sor = OrdHarness::shared("prefs-revset-aliases");
     assert_eq!(sor.run(["init", "--no-git"]).status.code(), Some(0));
 
     fs::write(sor.work().join("a.txt"), b"one\n").unwrap();
@@ -304,7 +304,7 @@ fn revset_aliases_expand_respect_branch_priority_and_detect_cycles() {
 
 #[test]
 fn log_default_revset_and_template_layering_and_escaping() {
-    let sor = OrdHarness::new("prefs-log-templates");
+    let sor = OrdHarness::shared("prefs-log-templates");
     assert_eq!(sor.run(["init", "--no-git"]).status.code(), Some(0));
 
     fs::write(sor.work().join("f.txt"), b"v1\n").unwrap();
@@ -370,7 +370,7 @@ fn log_default_revset_and_template_layering_and_escaping() {
 fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
     use std::os::unix::fs::PermissionsExt;
 
-    let sor = OrdHarness::new("prefs-resolve-tool");
+    let sor = OrdHarness::shared("prefs-resolve-tool");
     assert_eq!(sor.run(["init", "--no-git"]).status.code(), Some(0));
 
     // Create a 3-way text conflict via `ord merge`.
@@ -477,7 +477,7 @@ fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
 
 #[test]
 fn agent_guardrail_config_crud_validation_and_policy_command() {
-    let ord = OrdHarness::new("prefs-agent-config-policy");
+    let ord = OrdHarness::shared("prefs-agent-config-policy");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
 
     // Built-in defaults via `ord agent policy` (text & JSON) without mutating oplog.
@@ -731,7 +731,7 @@ fn agent_guardrail_config_crud_validation_and_policy_command() {
 
 #[test]
 fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
-    let ord = OrdHarness::new("prefs-agent-runs");
+    let ord = OrdHarness::shared("prefs-agent-runs");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
 
     let bin = crate::common::binary();
@@ -946,7 +946,7 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
 #[cfg(unix)]
 #[test]
 fn agent_configured_deny_paths_enforce_scope_violation_at_runtime() {
-    let ord = OrdHarness::new("prefs-agent-enforce");
+    let ord = OrdHarness::shared("prefs-agent-enforce");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
 
     assert_eq!(
@@ -981,7 +981,7 @@ fn agent_configured_deny_paths_enforce_scope_violation_at_runtime() {
 
 #[test]
 fn core_editor_config_round_trips_global_and_local_without_mutating_storage_config() {
-    let ord = OrdHarness::new("prefs-core-editor");
+    let ord = OrdHarness::shared("prefs-core-editor");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
     let storage_config_before = fs::read(ord.work().join(".ord/config")).unwrap();
 

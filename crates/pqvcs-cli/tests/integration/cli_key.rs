@@ -78,7 +78,7 @@ fn export_and_trust_across_two_devices_installs_signer_and_lists_json() {
 
 #[test]
 fn labels_appear_across_log_who_annotate_blame_and_verify_with_escaping() {
-    let mut b = Built::new("key-labels-display", Profile::Default, true);
+    let mut b = Built::new_isolated("key-labels-display", Profile::Default, true);
     let blob_a = b.blob(b"line one\n");
     let blob_b = b.blob(b"line one\nline two\n");
     let tree0 = b.tree(&[]);

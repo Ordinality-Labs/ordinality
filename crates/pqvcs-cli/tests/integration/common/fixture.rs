@@ -9,10 +9,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use pqvcs_cli::commands::verify::verify_repo;
-use pqvcs_cli::keys::{delegation_path, device_signer, Signer};
+use pqvcs_cli::keys::{delegation_path, device_signer, Signer, SignerProvider};
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::scan;
@@ -33,7 +35,67 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use super::{join, key_store, OrdHarness};
+use super::{join, key_store, shared_keys, OrdHarness};
+
+static CACHED_DEFAULT_SIGNER: LazyLock<Signer> =
+    LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()));
+static CACHED_STRICT_SIGNER: LazyLock<Signer> =
+    LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Strict).unwrap()));
+static CACHED_OTHER_DEFAULT_SIGNER: LazyLock<Signer> =
+    LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()));
+static CACHED_OTHER_STRICT_SIGNER: LazyLock<Signer> =
+    LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Strict).unwrap()));
+static SHARED_ORD_SIGNER: LazyLock<Signer> = LazyLock::new(|| {
+    let alg = default_composite_algorithm();
+    let (secret, _) = key_store(shared_keys())
+        .load_or_create(device_entry_name(alg), Profile::Default)
+        .unwrap();
+    Signer::Device(secret.key_pair().unwrap())
+});
+
+fn cached_signer(profile: Profile) -> &'static Signer {
+    match profile {
+        Profile::Default => &CACHED_DEFAULT_SIGNER,
+        Profile::Strict => &CACHED_STRICT_SIGNER,
+    }
+}
+
+fn cached_other_signer(profile: Profile) -> &'static Signer {
+    match profile {
+        Profile::Default => &CACHED_OTHER_DEFAULT_SIGNER,
+        Profile::Strict => &CACHED_OTHER_STRICT_SIGNER,
+    }
+}
+
+/// Either a process-wide cached [`Signer`] or an owned [`Signer`] for tests
+/// that need to move or take ownership of the key.
+pub(crate) enum HistSigner {
+    Shared(&'static Signer),
+    Owned(Box<Signer>),
+}
+
+impl Deref for HistSigner {
+    type Target = Signer;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Shared(signer) => signer,
+            Self::Owned(signer) => signer,
+        }
+    }
+}
+
+impl From<Signer> for HistSigner {
+    fn from(signer: Signer) -> Self {
+        Self::Owned(Box::new(signer))
+    }
+}
+
+impl SignerProvider for HistSigner {
+    fn resolve(&self) -> Result<&Signer, CliError> {
+        Ok(self)
+    }
+}
 
 /// What a snapshot puts in its Tree.
 #[derive(Debug, Clone)]
@@ -61,19 +123,19 @@ pub(crate) struct Hist {
     pub(crate) root: PathBuf,
     pub(crate) repo: Option<Repo>,
     pub(crate) idx: Option<OpIndex>,
-    pub(crate) device: Signer,
+    pub(crate) device: HistSigner,
     pub(crate) profile: Profile,
 }
 
 impl Hist {
-    /// `Repo::init` in `root` (which must exist) and a new Device_Key;
-    /// nothing recorded yet.
+    /// `Repo::init` in `root` (which must exist) using a cached per-profile
+    /// Device_Key; nothing recorded yet.
     pub(crate) fn new(root: &Path, hash: HashAlgorithm, profile: Profile) -> Self {
-        Self::new_with_signer(
+        Self::new_with_hist_signer(
             root,
             hash,
             profile,
-            Signer::Device(KeyPair::generate(profile).unwrap()),
+            HistSigner::Shared(cached_signer(profile)),
         )
     }
 
@@ -84,6 +146,15 @@ impl Hist {
         hash: HashAlgorithm,
         profile: Profile,
         device: Signer,
+    ) -> Self {
+        Self::new_with_hist_signer(root, hash, profile, HistSigner::from(device))
+    }
+
+    fn new_with_hist_signer(
+        root: &Path,
+        hash: HashAlgorithm,
+        profile: Profile,
+        device: HistSigner,
     ) -> Self {
         let repo = Repo::init(root, hash, profile).unwrap();
         let (idx, _) = OpIndex::open(&repo).unwrap();
@@ -98,7 +169,10 @@ impl Hist {
 
     /// Consumes the fixture and returns its Device_Key for reuse across cases.
     pub(crate) fn into_signer(self) -> Signer {
-        self.device
+        match self.device {
+            HistSigner::Owned(signer) => *signer,
+            HistSigner::Shared(_) => panic!("into_signer requires an owned signer"),
+        }
     }
 
     /// `Repo::init` in `ord.work()` using `ord`'s device key store, so
@@ -112,7 +186,7 @@ impl Hist {
         let repo = Repo::init(&ord.work(), hash, profile).unwrap();
         let (idx, _) = OpIndex::open(&repo).unwrap();
         let keys = KeyStore::file(ord.key_dir());
-        let device = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+        let device = HistSigner::from(device_signer(&repo, &keys, &mut Vec::new()).unwrap());
         Self {
             root: ord.work(),
             repo: Some(repo),
@@ -129,7 +203,7 @@ impl Hist {
         let profile = repo.config().profile;
         let (idx, _) = OpIndex::open(&repo).unwrap();
         let keys = KeyStore::file(ord.key_dir());
-        let device = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+        let device = HistSigner::from(device_signer(&repo, &keys, &mut Vec::new()).unwrap());
         Self {
             root: ord.work(),
             repo: Some(repo),
@@ -840,8 +914,8 @@ pub(crate) struct Built {
     pub(crate) ord: OrdHarness,
     pub(crate) repo: Repo,
     pub(crate) idx: OpIndex,
-    pub(crate) you: Signer,
-    pub(crate) other: Signer,
+    pub(crate) you: HistSigner,
+    pub(crate) other: HistSigner,
     pub(crate) agents: Vec<Signer>,
 }
 
@@ -849,21 +923,43 @@ const BUILT_ALG: HashAlgorithm = HashAlgorithm::Sha384;
 
 impl Built {
     /// A repository with `profile`; the Device_Key is stored in the key
-    /// directory only when `store_key` is set.
+    /// directory only when `store_key` is set. Uses [`OrdHarness::shared`]
+    /// when `store_key` is true and `profile` is [`Profile::Default`].
     pub(crate) fn new(name: &str, profile: Profile, store_key: bool) -> Self {
+        if store_key && profile == Profile::Default {
+            let ord = OrdHarness::shared(name);
+            let repo = Repo::init(&ord.work(), BUILT_ALG, profile).unwrap();
+            let (idx, _) = OpIndex::open(&repo).unwrap();
+            let other = HistSigner::Shared(cached_other_signer(profile));
+            return Self {
+                ord,
+                repo,
+                idx,
+                you: HistSigner::Shared(&SHARED_ORD_SIGNER),
+                other,
+                agents: Vec::new(),
+            };
+        }
+        Self::new_isolated(name, profile, store_key)
+    }
+
+    /// Like [`Built::new`], but always allocates an isolated [`OrdHarness::new`]
+    /// key directory (required for tests that mutate labels or trust entries in
+    /// `PQVCS_KEY_DIR`).
+    pub(crate) fn new_isolated(name: &str, profile: Profile, store_key: bool) -> Self {
         let ord = OrdHarness::new(name);
-        let repo = Repo::init(&ord.work(), BUILT_ALG, profile).unwrap();
-        let (idx, _) = OpIndex::open(&repo).unwrap();
         let you = if store_key {
             let alg = default_composite_algorithm();
             let (secret, _) = key_store(&ord)
                 .load_or_create(device_entry_name(alg), profile)
                 .unwrap();
-            Signer::Device(secret.key_pair().unwrap())
+            HistSigner::from(Signer::Device(secret.key_pair().unwrap()))
         } else {
-            Signer::Device(KeyPair::generate(profile).unwrap())
+            HistSigner::Shared(cached_signer(profile))
         };
-        let other = Signer::Device(KeyPair::generate(profile).unwrap());
+        let repo = Repo::init(&ord.work(), BUILT_ALG, profile).unwrap();
+        let (idx, _) = OpIndex::open(&repo).unwrap();
+        let other = HistSigner::Shared(cached_other_signer(profile));
         Self {
             ord,
             repo,
@@ -1013,7 +1109,7 @@ impl Built {
         created: &[ObjectId],
         second: Option<&ObjectId>,
     ) -> ObjectId {
-        let signer = match by {
+        let signer: &Signer = match by {
             By::You => &self.you,
             By::Other => &self.other,
             By::Agent(i) => &self.agents[i],

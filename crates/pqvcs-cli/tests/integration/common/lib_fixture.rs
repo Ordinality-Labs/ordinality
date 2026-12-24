@@ -4,17 +4,20 @@
 #![allow(dead_code)]
 
 use std::fs;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
 
-use pqvcs_cli::keys::Signer;
+use pqvcs_cli::keys::{Signer, SignerProvider};
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
 pub use pqvcs_cli::test_env::{apply_to_command, EnvGuard};
 use pqvcs_cli::wc::checkout::{self, CheckoutReport};
 use pqvcs_cli::wc::scan::{snapshot_with, SnapshotReport};
 use pqvcs_cli::wc::state::Entry;
+use pqvcs_cli::CliError;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -25,6 +28,33 @@ use pqvcs_kernel::store::ObjectStore;
 
 static OPS_COUNTER: AtomicU64 = AtomicU64::new(0);
 static GIT_COUNTER: AtomicU64 = AtomicU64::new(0);
+static CACHED_DEVICE_SIGNER: LazyLock<Signer> =
+    LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()));
+
+/// A handle to a process-wide cached [`Signer`] that implements [`Deref`] and
+/// [`SignerProvider`] so `&f.device` works wherever `&Signer` or
+/// `&(impl SignerProvider + ?Sized)` is expected.
+#[derive(Clone, Copy)]
+pub struct CachedSigner(&'static Signer);
+
+impl Deref for CachedSigner {
+    type Target = Signer;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+
+impl SignerProvider for CachedSigner {
+    fn resolve(&self) -> Result<&Signer, CliError> {
+        Ok(self.0)
+    }
+}
+
+/// Returns the process-wide cached [`Profile::Default`] device [`Signer`].
+pub fn cached_device_signer() -> CachedSigner {
+    CachedSigner(&CACHED_DEVICE_SIGNER)
+}
 
 /// A temporary directory for library-level repository tests, removed on drop.
 #[derive(Debug)]
@@ -58,14 +88,14 @@ pub struct Fixture {
     pub _dir: OpsTestDir,
     pub repo: Repo,
     pub idx: OpIndex,
-    pub device: Signer,
+    pub device: CachedSigner,
 }
 
 pub fn fixture() -> Fixture {
     let dir = OpsTestDir::new();
     let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
-    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let device = cached_device_signer();
     Fixture {
         _dir: dir,
         repo,
@@ -296,7 +326,7 @@ pub fn setup_named(name: &str) -> Fixture {
     fs::create_dir(&wc).unwrap();
     let repo = Repo::init(&wc, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
-    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let device = cached_device_signer();
     let mut f = Fixture {
         _dir: dir,
         repo,

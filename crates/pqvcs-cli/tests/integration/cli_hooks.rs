@@ -7,7 +7,7 @@ use std::process::Output;
 
 use pqvcs_kernel::record::op_type;
 
-use crate::common::git::{git, init_git, isolate_git};
+use crate::common::git::{colocated_repo, git, isolate_git};
 use crate::common::{
     binary, init_repo_with_snapshot as init_repo, ok_output as ok, op_types, stderr, stdout,
     write_work as write, OrdHarness, TestDir,
@@ -59,14 +59,9 @@ fn run_colocated(ord: &OrdHarness, args: &[&str]) -> Output {
     cmd.output().unwrap()
 }
 
-fn init_colocated_repo(ord: &OrdHarness) {
-    init_git(ord, "false");
-    ok(run_colocated(ord, &["init"]));
-}
-
 #[test]
 fn native_pre_save_hook_runs_before_write_lock_and_formats_before_snapshot() {
-    let ord = OrdHarness::new("hook-native-format");
+    let ord = OrdHarness::shared("hook-native-format");
     init_repo(&ord);
     ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     write(&ord, "code.txt", b"unformatted\n");
@@ -98,7 +93,7 @@ fn native_pre_save_hook_runs_before_write_lock_and_formats_before_snapshot() {
 
 #[test]
 fn failing_pre_save_hook_aborts_save_and_leaves_oplog_unchanged() {
-    let ord = OrdHarness::new("hook-native-fail");
+    let ord = OrdHarness::shared("hook-native-fail");
     init_repo(&ord);
     ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     write(&ord, "a.txt", b"hello\n");
@@ -123,7 +118,7 @@ fn failing_pre_save_hook_aborts_save_and_leaves_oplog_unchanged() {
 
 #[test]
 fn configured_pre_save_hook_runs_and_can_be_unset() {
-    let ord = OrdHarness::new("hook-config-cmd");
+    let ord = OrdHarness::shared("hook-config-cmd");
     init_repo(&ord);
     write(&ord, "a.txt", b"hello\n");
 
@@ -151,7 +146,7 @@ fn configured_pre_save_hook_runs_and_can_be_unset() {
 
 #[test]
 fn human_no_verify_skips_hooks_with_warning() {
-    let ord = OrdHarness::new("hook-human-no-verify");
+    let ord = OrdHarness::shared("hook-human-no-verify");
     init_repo(&ord);
     ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     write(&ord, "a.txt", b"wip\n");
@@ -175,7 +170,7 @@ fn human_no_verify_skips_hooks_with_warning() {
 
 #[test]
 fn agent_runs_hooks_with_scrubbed_key_and_refuses_no_verify() {
-    let ord = OrdHarness::new("hook-agent-enforce");
+    let ord = OrdHarness::shared("hook-agent-enforce");
     init_repo(&ord);
     ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     write(&ord, "a.txt", b"v1\n");
@@ -239,7 +234,7 @@ fn agent_runs_hooks_with_scrubbed_key_and_refuses_no_verify() {
 
 #[test]
 fn hooks_run_at_repo_root_under_c_and_r_invocations() {
-    let ord = OrdHarness::new("hook-c-and-r");
+    let ord = OrdHarness::shared("hook-c-and-r");
     let caller = TestDir::new("hook-caller");
     init_repo(&ord);
     ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
@@ -272,8 +267,7 @@ fn hooks_run_at_repo_root_under_c_and_r_invocations() {
 
 #[test]
 fn colocated_git_pre_commit_bridge_is_opt_in_and_respects_core_hooks_path() {
-    let ord = OrdHarness::new("hook-git-bridge");
-    init_colocated_repo(&ord);
+    let ord = colocated_repo("hook-git-bridge");
 
     // Install a failing default .git/hooks/pre-commit and a post-commit sentinel.
     let default_hooks = ord.work().join(".git").join("hooks");
@@ -334,8 +328,7 @@ fn colocated_git_pre_commit_bridge_is_opt_in_and_respects_core_hooks_path() {
 
 #[test]
 fn untrusted_native_pre_save_hook_is_skipped_by_default_until_opted_in() {
-    let ord = OrdHarness::new("hook-untrusted-default");
-    init_colocated_repo(&ord);
+    let ord = colocated_repo("hook-untrusted-default");
 
     let hook = native_hook_path(&ord.work());
     write_executable_hook(
@@ -379,7 +372,7 @@ fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
     use pqvcs_cli::repo::{LockMode, Repo};
     use std::os::unix::fs::symlink;
 
-    let ord = OrdHarness::new("hook-non-regular-cli");
+    let ord = OrdHarness::shared("hook-non-regular-cli");
     init_repo(&ord);
     ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     write(&ord, "a.txt", b"data\n");

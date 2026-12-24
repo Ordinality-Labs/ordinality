@@ -57,7 +57,7 @@ fn strip_ansi(s: &str) -> String {
 
 #[test]
 fn diff_working_copy_modified_added_deleted_is_read_only() {
-    let ord = OrdHarness::new("diff-wc-readonly");
+    let ord = OrdHarness::shared("diff-wc-readonly");
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -118,7 +118,7 @@ fn diff_working_copy_modified_added_deleted_is_read_only() {
 
 #[test]
 fn diff_revisions_range_context_and_pathspecs() {
-    let ord = OrdHarness::new("diff-rev-range-paths");
+    let ord = OrdHarness::shared("diff-rev-range-paths");
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -201,7 +201,7 @@ fn diff_revisions_range_context_and_pathspecs() {
 
 #[test]
 fn diff_json_envelope_and_parentless_root() {
-    let ord = OrdHarness::new("diff-json-root");
+    let ord = OrdHarness::shared("diff-json-root");
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -342,7 +342,7 @@ fn diff_handles_binary_modes_conflicts_and_escape_sequences() {
 
 #[test]
 fn diff_colocated_git_repo_is_read_only() {
-    let ord = OrdHarness::new("diff-colocated-readonly");
+    let ord = OrdHarness::shared("diff-colocated-readonly");
     let init = ord.run(["init"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -377,7 +377,7 @@ fn diff_colocated_git_repo_is_read_only() {
 fn diff_handles_symlinks() {
     use std::os::unix::fs::symlink;
 
-    let ord = OrdHarness::new("diff-symlinks");
+    let ord = OrdHarness::shared("diff-symlinks");
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -405,7 +405,7 @@ fn diff_handles_symlinks() {
 
 #[test]
 fn diff_cannot_be_shadowed_by_user_alias() {
-    let ord = OrdHarness::new("diff-builtin-alias");
+    let ord = OrdHarness::shared("diff-builtin-alias");
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
