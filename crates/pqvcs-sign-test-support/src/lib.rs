@@ -1,7 +1,9 @@
-//! Shared test helpers and smoke assertions for `pqvcs-sign` integration tests.
+//! `pqvcs-sign-test-support`: dev-only shared test helpers and smoke assertions
+//! for `pqvcs-sign` integration tests.
 //!
-//! Enabled only in debug test builds through the `test-utils` feature.
+//! This crate is never a normal or build dependency of any workspace crate.
 
+#![forbid(unsafe_code)]
 #![allow(
     dead_code,
     missing_docs,
@@ -12,6 +14,11 @@
     clippy::arithmetic_side_effects,
     clippy::panic
 )]
+
+#[cfg(not(debug_assertions))]
+compile_error!(
+    "pqvcs-sign-test-support is dev-only and must never be compiled into a release build"
+);
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -277,12 +284,6 @@ pub mod smoke {
 
     use super::Tool;
 
-    fn fixtures() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-    }
-
     fn default_key_file(env: &Tool) -> PathBuf {
         let base = if cfg!(windows) {
             "localappdata"
@@ -322,8 +323,8 @@ pub mod smoke {
             .unwrap_or_else(|| panic!("no Key_ID in:\n{output}"))
     }
 
-    fn fixture_key_id(name: &str) -> String {
-        std::fs::read_to_string(fixtures().join(name))
+    fn fixture_key_id(fixtures_dir: &Path, name: &str) -> String {
+        std::fs::read_to_string(fixtures_dir.join(name))
             .unwrap()
             .trim()
             .to_owned()
@@ -335,10 +336,6 @@ pub mod smoke {
     }
 
     pub fn version_reports_a_default_build(binary: PathBuf) {
-        if !cfg!(feature = "mldsa-context") {
-            eprintln!("skipped: this test run is an Interim_Build (--no-default-features)");
-            return;
-        }
         let env = Tool::with_binary("smoke-version", binary);
         let line = ok(&env.run(["--version"]));
         assert!(line.starts_with("pqvcs-sign "), "{line}");
@@ -423,11 +420,11 @@ pub mod smoke {
     // Note: `tests/fixtures/cross-platform.txt` retains its original text verbatim because
     // it is verified against the committed `.pqsig` and `.interim.pqsig` signatures; it
     // stays exempt from legacy-naming cleanup until a planned fixture rotation.
-    pub fn the_interim_fixture_verifies_in_every_build(binary: PathBuf) {
+    pub fn the_interim_fixture_verifies_in_every_build(binary: PathBuf, fixtures_dir: &Path) {
         let env = Tool::with_binary("smoke-fixture-interim", binary);
-        let artifact = fixtures().join("cross-platform.txt");
-        let sig = fixtures().join("cross-platform.txt.interim.pqsig");
-        let id = fixture_key_id("cross-platform.txt.interim.key-id");
+        let artifact = fixtures_dir.join("cross-platform.txt");
+        let sig = fixtures_dir.join("cross-platform.txt.interim.pqsig");
+        let id = fixture_key_id(fixtures_dir, "cross-platform.txt.interim.key-id");
         let out = ok(&env.run([
             OsStr::new("verify"),
             artifact.as_os_str(),
@@ -442,10 +439,10 @@ pub mod smoke {
         );
     }
 
-    pub fn the_rfc_fixture_verifies_only_in_a_default_build(binary: PathBuf) {
+    pub fn the_rfc_fixture_verifies_only_in_a_default_build(binary: PathBuf, fixtures_dir: &Path) {
         let env = Tool::with_binary("smoke-fixture-rfc", binary);
-        let artifact = fixtures().join("cross-platform.txt");
-        let id = fixture_key_id("cross-platform.txt.key-id");
+        let artifact = fixtures_dir.join("cross-platform.txt");
+        let id = fixture_key_id(fixtures_dir, "cross-platform.txt.key-id");
         let out = env.run([
             OsStr::new("verify"),
             artifact.as_os_str(),
@@ -460,14 +457,14 @@ pub mod smoke {
         }
     }
 
-    pub fn a_changed_fixture_is_rejected(binary: PathBuf) {
+    pub fn a_changed_fixture_is_rejected(binary: PathBuf, fixtures_dir: &Path) {
         let env = Tool::with_binary("smoke-fixture-changed", binary);
         let copy = env.dir().join("cross-platform.txt");
-        let mut bytes = std::fs::read(fixtures().join("cross-platform.txt")).unwrap();
+        let mut bytes = std::fs::read(fixtures_dir.join("cross-platform.txt")).unwrap();
         bytes[0] ^= 0x20;
         std::fs::write(&copy, &bytes).unwrap();
-        let sig = fixtures().join("cross-platform.txt.interim.pqsig");
-        let id = fixture_key_id("cross-platform.txt.interim.key-id");
+        let sig = fixtures_dir.join("cross-platform.txt.interim.pqsig");
+        let id = fixture_key_id(fixtures_dir, "cross-platform.txt.interim.key-id");
         fails(
             &env.run([
                 OsStr::new("verify"),

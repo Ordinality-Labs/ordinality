@@ -50,7 +50,7 @@ use crate::commands::undo::{self, UndoArgs};
 use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
-use crate::commands::{undo_run, verify, RunContext};
+use crate::commands::{undo_revision, undo_run, verify, RunContext};
 use crate::prefs::{self, LayeredPreferences};
 use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice};
@@ -65,6 +65,7 @@ struct GlobalArgs {
         short = 'C',
         value_name = "PATH",
         global = true,
+        help_heading = "Global Options",
         action = ArgAction::Append,
         conflicts_with = "repository"
     )]
@@ -75,6 +76,7 @@ struct GlobalArgs {
         long = "repository",
         value_name = "PATH",
         global = true,
+        help_heading = "Global Options",
         conflicts_with = "change_dir"
     )]
     repository: Option<PathBuf>,
@@ -84,14 +86,21 @@ struct GlobalArgs {
         value_enum,
         default_value_t = ColorChoice::Auto,
         value_name = "WHEN",
-        global = true
+        global = true,
+        help_heading = "Global Options"
     )]
     color: ColorChoice,
     /// Write output directly to standard output without spawning a pager.
-    #[arg(long = "no-pager", global = true)]
+    #[arg(long = "no-pager", global = true, help_heading = "Global Options")]
     no_pager: bool,
     /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
-    #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
+    #[arg(
+        long = "time",
+        value_enum,
+        value_name = "FORMAT",
+        global = true,
+        help_heading = "Global Options"
+    )]
     time: Option<TimeChoice>,
     /// Suppress human-readable output on success.
     #[arg(short = 'q', long = "quiet", global = true)]
@@ -339,6 +348,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Shelve(command) => shelve::shelve(command, &ctx),
         Command::Apply(a) => apply::apply(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),
+        Command::Undo(a) if a.revision.is_some() => undo_revision::undo_revision(a, &ctx),
         Command::Undo(a) => undo::undo(a, &ctx),
         Command::Redo(a) => redo::redo(a, &ctx),
         Command::Log(a) => log::log(a, &ctx),
@@ -366,6 +376,17 @@ fn run(cli: &Cli) -> Result<(), CliError> {
 
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
+        Command::Init(args) if args.json => Some("init"),
+        Command::Save(args) if args.json => Some("save"),
+        Command::Rebase(args) if args.json => Some("rebase"),
+        Command::Merge(args) if args.json => Some("merge"),
+        Command::Duplicate(args) if args.json => Some("duplicate"),
+        Command::Restore(args) if args.json => Some("restore"),
+        Command::Resolve(args) if args.json => Some("resolve"),
+        Command::Undo(args) if args.json => Some("undo"),
+        Command::Redo(args) if args.json => Some("redo"),
+        Command::Log(args) if args.json => Some("log"),
+        Command::Who(args) if args.json => Some("who"),
         Command::Apply(args) if args.json => Some("apply"),
         Command::Bugreport(args) if args.json => Some("bugreport"),
         Command::Status(args) if args.json => Some("status"),
@@ -402,7 +423,14 @@ fn json_command(command: &Command) -> Option<&'static str> {
             HostedCommand::PolicyImport(args) if args.json => Some("hosted policy-import"),
             _ => None,
         },
-        Command::Git(GitCommand::Mapping(args)) if args.json => Some("git mapping"),
+        Command::Git(command) => match command {
+            GitCommand::Colocate(args) if args.json => Some("git colocate"),
+            GitCommand::Sync(args) if args.json => Some("git sync"),
+            GitCommand::Fetch(args) if args.json => Some("git fetch"),
+            GitCommand::Push(args) if args.json => Some("git push"),
+            GitCommand::Mapping(args) if args.json => Some("git mapping"),
+            _ => None,
+        },
         Command::File(command) => match command {
             FileCommand::Annotate(args) if args.json => Some("file annotate"),
             FileCommand::List(args) if args.json => Some("file list"),
