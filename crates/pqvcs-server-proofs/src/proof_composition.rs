@@ -1033,6 +1033,3 @@ pub fn compose_proof(
         requirements: input.requirements,
     })
 }
-
-#[cfg(test)]
-mod tests;

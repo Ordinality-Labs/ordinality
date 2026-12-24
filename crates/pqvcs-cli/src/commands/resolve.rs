@@ -264,7 +264,7 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             "{} interactive resolve targets `@` only; pass --take, --show, or --tool with -r\n",
             style.warning("note:"),
         ));
-        return write_stdout(&out);
+        return write_stdout(ctx, &out);
     }
     resolve_interactive(ctx, args.force, &args.paths)
 }
@@ -425,7 +425,7 @@ fn render_conflict_list(
 fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>, as_json: bool) -> Result<(), CliError> {
     if !as_json {
         let out = render_conflict_list(ctx, rev_expr, &[])?;
-        return write_stdout(&out);
+        return write_stdout(ctx, &out);
     }
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
@@ -447,7 +447,7 @@ fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>, as_json: bool) -> Re
         items.push((path.clone(), summary, modified));
     }
     let out = json_output::format_list_json(&target.rev_id, target.is_wc, &items);
-    write_stdout(&out)
+    write_stdout(ctx, &out)
 }
 
 use json_output::write_conflict_summary_fields;
@@ -599,7 +599,7 @@ fn extract_side(
             dest,
             side.kind,
         );
-        return write_stdout(&out);
+        return write_stdout(ctx, &out);
     }
 
     let text = format!(
@@ -607,7 +607,7 @@ fn extract_side(
         escape(&resolved),
         escape(dest.as_os_str().as_encoded_bytes())
     );
-    write_stdout(&text)
+    write_stdout(ctx, &text)
 }
 
 fn apply_resolution(
@@ -636,8 +636,9 @@ fn apply_resolution(
     let repo = ctx.open_repo(LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     let paths = if all {
         Vec::new()
     } else {
@@ -712,7 +713,7 @@ fn apply_resolution(
         },
         &mut bridge,
     )?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     let result = (|| -> Result<PreparedResolution, CliError> {
@@ -832,7 +833,7 @@ fn apply_resolution(
             checkout_report.as_ref(),
         );
         return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
-            .and_then(|()| write_stdout(&out))
+            .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
                 source: Box::new(source),
@@ -840,7 +841,7 @@ fn apply_resolution(
     }
 
     let text = render_resolved(&resolved_details, checkout_report.as_ref());
-    write_stdout(&text)
+    write_stdout(ctx, &text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -918,12 +919,13 @@ fn apply_tool_workflow(
     let (tool, configured_cmd) = resolve_configured_tool(ctx, explicit_tool)?;
     mergetool::validate_tool(&tool, configured_cmd.as_deref())?;
 
-    let key_store = KeyStore::device_default()?;
+    let key_store = crate::keys::device_key_store()?;
     let (mut current_target_rev, is_wc, resolved_paths, snapshot_op) = {
         let repo = ctx.open_repo(LockMode::Write)?;
         super::undo::refuse_git_in_progress(&repo, force)?;
         let mut idx = super::open_index_write(&repo)?;
-        let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+        let signer =
+            LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
         let paths = if all {
             Vec::new()
         } else {
@@ -975,7 +977,7 @@ fn apply_tool_workflow(
             },
             &mut bridge,
         )?;
-        print_snapshot_warnings(&report);
+        print_snapshot_warnings(ctx, &report);
         let target_rev = if pre_target.is_wc {
             load_target_revision(&repo, &idx, None)?.rev_id
         } else {
@@ -1000,7 +1002,7 @@ fn apply_tool_workflow(
                 escape(path),
                 escape(tool.as_bytes()),
             );
-            write_stdout(&progress)?;
+            write_stdout(ctx, &progress)?;
 
             let merged_bytes = mergetool::run_merge_tool(
                 &tool,
@@ -1025,7 +1027,7 @@ fn apply_tool_workflow(
             )?;
 
             let text = render_resolved(&[(path.clone(), how.clone())], checkout_report.as_ref());
-            write_stdout(&text)?;
+            write_stdout(ctx, &text)?;
             Ok(new_target_rev)
         })();
 
@@ -1038,7 +1040,7 @@ fn apply_tool_workflow(
                 if !committed_paths.is_empty() {
                     let remaining = resolved_paths.get(index..).unwrap_or(&[]);
                     let summary = render_partial_tool_summary(&committed_paths, remaining);
-                    let _ = write_stdout(&summary);
+                    let _ = write_stdout(ctx, &summary);
                     return Err(err);
                 }
                 return Err(after_snapshot(snapshot_op.as_ref(), err));
@@ -1141,7 +1143,8 @@ fn commit_tool_resolution(
     let repo = ctx.open_repo(LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
+    let signer =
+        LazySigner::new(&repo, key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
 
     let target = if is_wc {
@@ -2245,14 +2248,10 @@ fn render_resolved(resolved: &[(Vec<u8>, String)], report: Option<&CheckoutRepor
             ));
         }
         for path in &report.unmaterialized {
-            out.push_str("unmaterialized ");
-            out.push_str(&escape(path));
-            out.push('\n');
+            out.push_str(&format!("unmaterialized {}\n", escape(path)));
         }
         for path in &report.pending {
-            out.push_str("pending ");
-            out.push_str(&escape(path));
-            out.push('\n');
+            out.push_str(&format!("pending {}\n", escape(path)));
         }
     }
     out

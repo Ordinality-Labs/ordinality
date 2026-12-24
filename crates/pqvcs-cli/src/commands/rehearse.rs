@@ -26,7 +26,6 @@ use crate::rehearse::plan_render;
 use crate::rehearse::plan_types::{GroupBudget, GroupClass};
 use crate::rehearse::{pairs_export, pairs_matrix, pairs_render, render};
 use crate::repo::LockMode;
-use crate::term;
 
 /// Subcommands of `ord rehearse`.
 #[derive(Debug, Subcommand)]
@@ -300,7 +299,7 @@ fn pr(args: &PrArgs, ctx: &RunContext) -> Result<(), CliError> {
             ("body", Json::text(&view.body)),
             ("diff", diff.as_deref().map_or(Json::Null, Json::text)),
         ]);
-        crate::term::print_direct(&json::success("rehearse pr", data))
+        ctx.print_stdout(&json::success("rehearse pr", data))
     } else {
         let mut out = String::new();
         let _ = writeln!(out, "PR #{}: {}", view.number, view.title);
@@ -329,7 +328,7 @@ fn pr(args: &PrArgs, ctx: &RunContext) -> Result<(), CliError> {
                 out.push('\n');
             }
         }
-        crate::term::print_human(&out, ctx.presentation())
+        ctx.print_human(&out)
     }
 }
 
@@ -342,12 +341,10 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let listing = inventory::collect(&repo, &request)?;
     if args.json {
-        let body = render::json(&listing);
-        term::print_direct(&body)
+        ctx.print_stdout(&render::json(&listing))
     } else {
-        let presentation = ctx.presentation();
-        let body = render::text(&listing, presentation.style());
-        term::print_paged(&body, presentation)
+        let body = render::text(&listing, ctx.presentation().style());
+        ctx.print_paged(&body)
     }
 }
 
@@ -364,26 +361,25 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let result = pairs::rehearse(&repo, &request)?;
     if args.json {
-        let body = pairs_render::json(&result);
-        term::print_direct(&body)?;
+        ctx.print_stdout(&pairs_render::json(&result))?;
     } else {
-        let presentation = ctx.presentation();
+        let style = ctx.presentation().style();
         match args.format {
             PairsFormat::Text => {
-                let body = pairs_render::text(&result, presentation.style());
-                term::print_paged(&body, presentation)?;
+                let body = pairs_render::text(&result, style);
+                ctx.print_paged(&body)?;
             }
             PairsFormat::Matrix => {
-                let body = pairs_matrix::render(&result, presentation.style());
-                term::print_paged(&body, presentation)?;
+                let body = pairs_matrix::render(&result, style);
+                ctx.print_paged(&body)?;
             }
             PairsFormat::Dot => {
                 let body = pairs_export::render_dot(&result);
-                term::print_direct(&body)?;
+                ctx.print_stdout(&body)?;
             }
             PairsFormat::Mermaid => {
                 let body = pairs_export::render_mermaid(&result);
-                term::print_direct(&body)?;
+                ctx.print_stdout(&body)?;
             }
         }
     }
@@ -410,9 +406,9 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let result = plan::rehearse(&repo, &request)?;
     if args.json {
-        crate::term::print_direct(&plan_render::json(&result))?;
+        ctx.print_stdout(&plan_render::json(&result))?;
     } else {
-        crate::term::print_human(&plan_render::text(&result), ctx.presentation())?;
+        ctx.print_human(&plan_render::text(&result))?;
     }
     rehearsal_exit(&result)
 }
@@ -470,9 +466,9 @@ fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         None => {
             if args.json {
-                crate::term::print_direct(&package_render::json(&pkg))
+                ctx.print_stdout(&package_render::json(&pkg))
             } else {
-                crate::term::print_human(&package_render::text(&pkg), ctx.presentation())
+                ctx.print_human(&package_render::text(&pkg))
             }
         }
     }

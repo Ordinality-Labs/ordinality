@@ -240,10 +240,10 @@ fn run_native_stage_hook(
                 "allow_tracked_hooks"
             }
         };
-        eprintln!(
+        pqvcs_cli_core::stderr::write_line(&format!(
             "ord: warning: skipping {} (run `ord config set {enable_key} true` to enable)",
             stage.native_label()
-        );
+        ));
     }
     Ok(())
 }
@@ -357,10 +357,10 @@ pub fn run_commit_msg(
         resolve_hook_executable(&native_base, stage.as_str(), stage.native_label(), false)?
     } else {
         if has_any_hook_candidate(&native_base) {
-            eprintln!(
+            pqvcs_cli_core::stderr::write_line(&format!(
                 "ord: warning: skipping {} (run `ord config set allow_tracked_hooks true` to enable)",
                 stage.native_label()
-            );
+            ));
         }
         None
     };

@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use pqvcs_kernel::encoding::Canonical;
@@ -82,8 +82,7 @@ pub fn corrupt(position: usize) -> CliError {
 
 /// Writes a warning line to standard error (best-effort).
 pub fn write_warning(text: &str) {
-    let mut err = io::stderr().lock();
-    let _ = writeln!(err, "ord: warning: {text}");
+    crate::stderr::write_line(&format!("ord: warning: {text}"));
 }
 
 /// Strips `root` from `path`, returning the repository-relative remainder.

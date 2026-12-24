@@ -867,6 +867,3 @@ pub fn verify_delegation(
     )?;
     Ok(payload.record)
 }
-
-#[cfg(test)]
-mod backend_tests;

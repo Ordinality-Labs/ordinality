@@ -1371,4 +1371,93 @@ pub fn verify_publication_roles(
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests {
+    use super::*;
+
+    fn sha256(bytes: &[u8]) -> [u8; 32] {
+        let d = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(d.as_ref());
+        out
+    }
+
+    fn leaf_hash32(payload: &[u8]) -> [u8; 32] {
+        let mut input = vec![0u8];
+        input.extend_from_slice(payload);
+        sha256(&input)
+    }
+
+    fn node_hash32(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+        let mut input = vec![1u8];
+        input.extend_from_slice(left);
+        input.extend_from_slice(right);
+        sha256(&input)
+    }
+
+    fn split_point(n: usize) -> usize {
+        let mut k = 1;
+        while k * 2 < n {
+            k *= 2;
+        }
+        k
+    }
+
+    fn mth32(leaves: &[[u8; 32]], start: usize, len: usize) -> [u8; 32] {
+        assert!(len > 0);
+        if len == 1 {
+            return leaves[start];
+        }
+        let k = split_point(len);
+        node_hash32(&mth32(leaves, start, k), &mth32(leaves, start + k, len - k))
+    }
+
+    fn inclusion_rec(
+        leaves: &[[u8; 32]],
+        index: usize,
+        start: usize,
+        len: usize,
+        out: &mut Vec<[u8; 32]>,
+    ) {
+        if len <= 1 {
+            return;
+        }
+        let k = split_point(len);
+        if index < k {
+            inclusion_rec(leaves, index, start, k, out);
+            out.push(mth32(leaves, start + k, len - k));
+        } else {
+            inclusion_rec(leaves, index - k, start + k, len - k, out);
+            out.push(mth32(leaves, start, k));
+        }
+    }
+
+    fn inclusion32(leaves: &[[u8; 32]], index: usize) -> Vec<[u8; 32]> {
+        let mut out = Vec::new();
+        inclusion_rec(leaves, index, 0, leaves.len(), &mut out);
+        out
+    }
+
+    #[test]
+    fn at18_inclusion_path_rejects_sibling_after_root() {
+        let leaf = leaf_hash32(b"single-leaf");
+        let extra = [0x77u8; 32];
+        let overlong_root = node_hash32(&extra, &leaf);
+        let err = verify_inclusion_math(leaf, 0, 1, &[extra], &overlong_root).unwrap_err();
+        assert_eq!(
+            (err.kind, err.field),
+            (PublicationRoleErrorKind::InvalidValue, "path.sibling")
+        );
+    }
+
+    #[test]
+    fn at18_valid_unbalanced_inclusion_path_still_verifies() {
+        let payloads: [&[u8]; 3] = [b"a", b"bb", b"ccc"];
+        let leaves: Vec<[u8; 32]> = payloads
+            .iter()
+            .map(|payload| leaf_hash32(payload))
+            .collect();
+        let root = mth32(&leaves, 0, leaves.len());
+        let proof = inclusion32(&leaves, 2);
+        verify_inclusion_math(leaves[2], 2, leaves.len() as u64, &proof, &root).unwrap();
+    }
+}

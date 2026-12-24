@@ -93,7 +93,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
     let staging = make_staging_dir(&root)?;
-    let (op, signer) = match build_repository(&staging, &key_store, hash, profile) {
+    let (op, signer) = match build_repository(&staging, &key_store, hash, profile, ctx) {
         Ok(built) => built,
         Err(error) => {
             let _ = fs::remove_dir_all(&staging);
@@ -113,15 +113,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| CliError::io(staging.as_path(), source))?;
-        finish_snapshot(
-            &root,
-            &op,
-            &signer,
-            !args.no_git,
-            preflight,
-            args.json,
-            ctx.presentation(),
-        )
+        finish_snapshot(&root, &op, &signer, !args.no_git, preflight, args.json, ctx)
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -159,10 +151,11 @@ fn build_repository(
     key_store: &KeyStore,
     hash: HashAlgorithm,
     profile: Profile,
+    ctx: &RunContext,
 ) -> Result<(ObjectId, crate::keys::Signer), CliError> {
     let repo = Repo::init(staging_root, hash, profile)?;
     let mut idx = super::open_index_write(&repo)?;
-    let mut stderr = io::stderr();
+    let mut stderr = ctx.stderr_writer();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
 
     let (revision, view) = repo.with_store_batch(|batch| {
@@ -204,8 +197,9 @@ fn finish_snapshot(
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
     as_json: bool,
-    presentation: Presentation,
+    ctx: &RunContext,
 ) -> Result<(), CliError> {
+    let presentation = ctx.presentation();
     let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let mut bridge = super::BridgeContext::default();
@@ -267,7 +261,7 @@ fn finish_snapshot(
                 obj.field_u64("tracked_files", tracked_files as u64);
             });
         });
-        return crate::term::print_direct(&out);
+        return ctx.print_stdout(&out);
     }
     if !presentation.is_quiet() {
         let mut text = format_init_summary(
@@ -287,7 +281,7 @@ fn finish_snapshot(
                 bridge.config(),
             )?);
         }
-        crate::term::print_human(&text, presentation)?;
+        ctx.print_human(&text)?;
     }
     super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))
 }

@@ -667,9 +667,9 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 style,
             );
             if args.json {
-                crate::term::print_direct(&output)?;
+                ctx.print_stdout(&output)?;
             } else {
-                crate::term::print_human(&output, ctx.presentation())?;
+                ctx.print_human(&output)?;
             }
             Ok(())
         }

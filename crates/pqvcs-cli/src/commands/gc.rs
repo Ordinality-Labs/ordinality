@@ -118,7 +118,7 @@ pub struct GcSummary {
     /// Whether the pre-prune orphan safety guard would block (or blocked) a non-`--force` run.
     pub guard_blocked: bool,
     /// Blocking orphan items reported by the shared read-only orphan scanner.
-    pub blocking_orphans: Vec<OrphanItem>,
+    pub(crate) blocking_orphans: Vec<OrphanItem>,
     /// Revision ID prefix of the `RESCUE` (9) operation recorded under `--force`, if any.
     pub rescued_revision: Option<String>,
 }
@@ -136,9 +136,9 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(lock_mode)?;
     let summary = gc_repo_with_key_store(&repo, args, SystemClock.now(), ctx.key_store_dir())?;
     if args.json {
-        crate::term::print_direct(&json::success("gc", summary_json(&summary)))?;
+        ctx.print_stdout(&json::success("gc", summary_json(&summary)))?;
     } else {
-        crate::term::print_human(&render(&summary), ctx.presentation())?;
+        ctx.print_human(&render(&summary))?;
     }
     Ok(())
 }

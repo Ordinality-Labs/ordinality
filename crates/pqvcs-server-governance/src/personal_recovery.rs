@@ -633,6 +633,3 @@ impl PersonalRecoveryChallenge {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

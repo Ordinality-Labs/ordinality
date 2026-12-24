@@ -12,7 +12,6 @@ use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
@@ -24,7 +23,6 @@ use crate::git::refs::valid_ref_name;
 use crate::head::{self, LocalHead};
 use crate::helpers::load_view;
 use crate::json::{self, Json};
-use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -240,7 +238,7 @@ fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
             "branch list",
             Json::Object(vec![("head", head_json), ("branches", Json::Array(items))]),
         );
-        return write_stdout(&body);
+        return write_stdout(ctx, &body);
     }
 
     let mut out = String::new();
@@ -267,7 +265,7 @@ fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
             out.push('\n');
         }
     }
-    write_stdout(&out)
+    write_stdout(ctx, &out)
 }
 
 fn set_branch(
@@ -282,10 +280,10 @@ fn set_branch(
 
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
 
     let (target, target_change, previous, next_view) = (|| -> Result<_, CliError> {
         let view_id = idx
@@ -376,7 +374,7 @@ fn set_branch(
     };
 
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
-        .and_then(|()| write_stdout(&output))
+        .and_then(|()| write_stdout(ctx, &output))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
@@ -386,11 +384,11 @@ fn set_branch(
 fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let (report, mut bridge) =
         super::prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
 
     let (previous, was_active, before_head, next_view) = (|| -> Result<_, CliError> {
         let view_id = idx
@@ -472,7 +470,7 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
             head::write_transition(&repo, &op, before_head, &LocalHead::Detached)?;
         }
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
-        write_stdout(&output)
+        write_stdout(ctx, &output)
     })();
     post.map_err(|source| CliError::RecordedThenFailed {
         op: id_prefix(&op),
