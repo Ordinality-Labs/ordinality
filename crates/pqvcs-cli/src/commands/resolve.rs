@@ -1504,7 +1504,7 @@ fn validate_tool_conflict(
             "cannot launch merge tool for non-file conflict at {escaped}; use `ord resolve --take <side> {quoted}` or `ord resolve --extract <dest> --side <side> {quoted}` instead",
         )));
     }
-    if conflict::is_mode_only_conflict(store, conflict)? {
+    if pqvcs_cli_core::wc::conflict::is_mode_only_conflict(store, conflict)? {
         return Err(CliError::Resolve(format!(
             "cannot launch merge tool for mode-only conflict at {}: text merges cleanly and only file modes differ; use 'ord resolve --take <side>' instead",
             escape(path)
