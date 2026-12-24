@@ -494,7 +494,7 @@ fn op_restore_dry_run(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliE
         let branches = diff_branches(Some(&current_view), &target_view);
 
         if ctx.json() {
-            let wc_diff = render_wc_diff(state.overlay, &from, &to)?;
+            let wc_diff = render_wc_diff(state.overlay, &from, &to, ctx.presentation().style())?;
             let capacity = 512usize
                 .saturating_add(branches.len().saturating_mul(256))
                 .saturating_add(wc_diff.len());
@@ -518,7 +518,12 @@ fn op_restore_dry_run(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliE
             id_prefix(&target.op_id),
             type_name(target.op_type),
         );
-        out.push_str(&render_wc_diff(state.overlay, &from, &to)?);
+        out.push_str(&render_wc_diff(
+            state.overlay,
+            &from,
+            &to,
+            ctx.presentation().style(),
+        )?);
         write_branch_deltas(&mut out, &branches);
         print(&out)
     })

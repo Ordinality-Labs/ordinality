@@ -1,6 +1,8 @@
 //! `ord redo [--force] [-n|--dry-run]` — reverse the latest active undo.
 
 use clap::Args;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::record::op_type;
 
 use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
 use crate::commands::save::id_prefix;
@@ -9,6 +11,7 @@ use crate::commands::RunContext;
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json::{self, Json};
+use crate::ops::{IndexedOp, OpIndex};
 
 /// Arguments of `ord redo`.
 #[derive(Debug, Args)]
@@ -19,6 +22,35 @@ pub struct RedoArgs {
     /// Show what redo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+}
+
+/// Resolves the `(op_id_prefix, op_type_name)` label for a redo target by
+/// following `target.second_input` to the original undone operation when it
+/// exists and is not itself an `op_type::UNDO`. Falls back to `target`
+/// otherwise.
+pub(crate) fn redo_target_label(idx: &OpIndex, target: &IndexedOp) -> (String, String) {
+    redo_target_label_with(|id| idx.by_id(id), target)
+}
+
+pub(crate) fn redo_target_label_with<'a>(
+    lookup: impl Fn(&ObjectId) -> Option<&'a IndexedOp>,
+    target: &IndexedOp,
+) -> (String, String) {
+    if let Some(original) = target
+        .second_input
+        .as_ref()
+        .and_then(lookup)
+        .filter(|op| op.op_type != op_type::UNDO)
+    {
+        return (
+            id_prefix(&original.op_id),
+            super::log::type_name(original.op_type),
+        );
+    }
+    (
+        id_prefix(&target.op_id),
+        super::log::type_name(target.op_type),
+    )
 }
 
 /// Reverses the latest active `ord undo` operation, restoring its prior view
@@ -68,12 +100,15 @@ fn redo_dry_run(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
                 ]),
             ));
         }
-        let header = format!(
-            "would redo {} ({})",
-            id_prefix(&target.op_id),
-            super::log::type_name(target.op_type),
-        );
-        let out = render_dry_run_preview(state.overlay, &header, &from, &to)?;
+        let (target_id, target_type) = redo_target_label(state.idx, &target);
+        let header = format!("would redo {target_id} ({target_type})");
+        let out = render_dry_run_preview(
+            state.overlay,
+            &header,
+            &from,
+            &to,
+            ctx.presentation().style(),
+        )?;
         crate::term::print_human(&out, ctx.presentation())
     })
 }

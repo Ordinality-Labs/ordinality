@@ -252,6 +252,7 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
             state.overlay,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
+            ctx.presentation().style(),
         )?);
         write_stdout(&out)
     })

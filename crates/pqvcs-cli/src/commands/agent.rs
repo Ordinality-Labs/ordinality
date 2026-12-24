@@ -252,7 +252,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<AgentRunOutcome, CliE
         .split_first()
         .ok_or(CliError::BadAgentArgs("the command is empty"))?;
     let resolved = crate::executable::resolve_executable_or_error(program, ctx.child_dir())
-        .map_err(|e| io_err(Path::new(program), e))?;
+        .map_err(|e| CliError::io(Path::new(program), e))?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let mut stderr = io::stderr();
@@ -373,7 +373,9 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<AgentRunOutcome, CliE
             None
         }
     };
-    let status = child.wait().map_err(|e| io_err(Path::new(program), e))?;
+    let status = child
+        .wait()
+        .map_err(|e| CliError::io(Path::new(program), e))?;
     if let Some(guard) = &signal_guard {
         guard.clear_child();
     }
@@ -437,7 +439,7 @@ fn recovery_needed(repo: &Repo) -> Result<bool, CliError> {
     match fs::symlink_metadata(&marker) {
         Ok(_) => return Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(io_err(&marker, source)),
+        Err(source) => return Err(CliError::io(marker.as_path(), source)),
     }
     let state = WcState::load(repo)?;
     Ok(state
@@ -556,20 +558,20 @@ fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
         .write(true)
         .create_new(true)
         .open(&path)
-        .map_err(|e| io_err(&path, e));
+        .map_err(|e| CliError::io(path.as_path(), e));
     let file = file?;
     let ready = file.sync_all().and_then(|()| flush_dir_for_file(&path));
     if let Err(source) = ready {
         drop(file);
         let _ = fs::remove_file(&path);
-        return Err(io_err(&path, source));
+        return Err(CliError::io(path.as_path(), source));
     }
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => {
             drop(file);
             let _ = fs::remove_file(&path);
-            Err(io_err(
+            Err(CliError::io(
                 &path,
                 io::Error::new(io::ErrorKind::WouldBlock, "the run active lock is held"),
             ))
@@ -577,7 +579,7 @@ fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
         Err(TryLockError::Error(source)) => {
             drop(file);
             let _ = fs::remove_file(&path);
-            Err(io_err(&path, source))
+            Err(CliError::io(path.as_path(), source))
         }
     }
 }
@@ -619,7 +621,7 @@ fn spawn_child(
     if suppress_stdout {
         cmd.stdout(std::process::Stdio::null());
     }
-    cmd.spawn().map_err(|e| io_err(Path::new(program), e))
+    cmd.spawn().map_err(|e| CliError::io(Path::new(program), e))
 }
 
 /// The current View object named by the index.
@@ -1332,8 +1334,9 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 mod diff;
 pub(crate) use diff::filter_changed_paths;
 use diff::{
-    agent_diff, compute_run_diffs, diff_files_json, diff_summary_json, render_patches,
-    render_stat_entries, render_stat_summary,
+    agent_diff, compute_run_diffs, diff_files_json, diff_summary_json, is_binary_or_non_utf8,
+    read_blob_for_diffstat, render_patches, render_stat_entries, render_stat_summary, split_lines,
+    view_root_tree_cached,
 };
 
 fn style_file_action(action: FileAction, style: crate::term::Style) -> String {
@@ -1511,7 +1514,7 @@ fn classify_run_status_with_open(
     let file = match File::open(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RunStatus::Dead),
-        Err(source) => return Err(io_err(&path, source)),
+        Err(source) => return Err(CliError::io(path.as_path(), source)),
     };
     match file.try_lock_shared() {
         Ok(()) => {
@@ -1519,7 +1522,7 @@ fn classify_run_status_with_open(
             Ok(RunStatus::Dead)
         }
         Err(TryLockError::WouldBlock) => Ok(RunStatus::Active),
-        Err(TryLockError::Error(source)) => Err(io_err(&path, source)),
+        Err(TryLockError::Error(source)) => Err(CliError::io(path.as_path(), source)),
     }
 }
 
@@ -1693,46 +1696,6 @@ fn compute_line_diffstat(
     Ok(DiffStat::Lines { added, removed })
 }
 
-fn read_blob_for_diffstat(
-    store: &dyn ObjectStore,
-    id: &ObjectId,
-) -> Result<Option<Vec<u8>>, CliError> {
-    let encoded = store.get(id)?;
-    match check_object(&encoded).map_err(KernelError::from)? {
-        ObjectKind::Blob => {
-            let blob = Blob::decode(&encoded).map_err(KernelError::from)?;
-            if u64::try_from(blob.content.len()).unwrap_or(u64::MAX) > MAX_DIFFSTAT_BYTES {
-                return Ok(None);
-            }
-            Ok(Some(blob.content))
-        }
-        ObjectKind::FileManifest => {
-            let manifest = FileManifest::decode(&encoded).map_err(KernelError::from)?;
-            if manifest.total_length > MAX_DIFFSTAT_BYTES {
-                return Ok(None);
-            }
-            let bytes = read_file(store, id)?;
-            Ok(Some(bytes))
-        }
-        _ => Ok(None),
-    }
-}
-
-fn is_binary_or_non_utf8(bytes: &[u8]) -> bool {
-    super::file_search::is_binary_content(bytes) || std::str::from_utf8(bytes).is_err()
-}
-
-fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
-    if bytes.is_empty() {
-        return Vec::new();
-    }
-    let trimmed = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-    trimmed
-        .split(|&b| b == b'\n')
-        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-        .collect()
-}
-
 /// Collects chronological operations belonging to an agent run for `ord agent show`.
 fn run_timeline(
     repo: &Repo,
@@ -1772,27 +1735,6 @@ fn run_timeline(
         });
     }
     Ok(entries)
-}
-
-fn view_root_tree_cached(
-    store: &dyn ObjectStore,
-    view_id: &ObjectId,
-    cache: &mut HashMap<ObjectId, ObjectId>,
-) -> Result<ObjectId, CliError> {
-    if let Some(tree_id) = cache.get(view_id) {
-        return Ok(tree_id.clone());
-    }
-    let view = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
-    let change = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
-    cache.insert(view_id.clone(), change.tree.clone());
-    Ok(change.tree)
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(test)]

@@ -67,10 +67,11 @@ mod format;
 mod json_output;
 mod topo;
 
+pub(crate) use format::format_stat_bar;
 use format::{
-    classify_node, collect_conflicts, empty_format_output, format_stat_bar, load_git_operations,
-    normalize_op_type, render_export_format, render_local_operation, resolve_render_options,
-    revision_patch_lines, CachedReadStore, ExportInput, ObservedIdentity,
+    classify_node, collect_conflicts, empty_format_output, load_git_operations, normalize_op_type,
+    render_export_format, render_local_operation, resolve_render_options, revision_patch_lines,
+    CachedReadStore, ExportInput, ObservedIdentity,
 };
 pub(super) use format::{render_git_operation, GitOperationInfo};
 pub use format::{GraphStyleArg, LogFormat};
@@ -117,7 +118,7 @@ pub struct LogArgs {
         conflicts_with = "ops"
     )]
     pub graph_style: GraphStyleArg,
-    /// Output format (`text`, `dot`, or `mermaid`).
+    /// Output format (`text`, `dot`, `mermaid`, or `html`).
     #[arg(long = "format", value_enum, conflicts_with = "ops")]
     pub format: Option<LogFormat>,
     /// Show only revisions whose description contains TEXT.
@@ -393,10 +394,6 @@ pub(crate) fn print(text: &str) -> Result<(), CliError> {
 /// back cleanly to direct standard output.
 pub(crate) fn print_paged(text: &str, ctx: &RunContext) -> Result<(), CliError> {
     term_print_paged(text, ctx.presentation())
-}
-
-pub(crate) fn io_err(path: PathBuf, source: io::Error) -> CliError {
-    CliError::Io { path, source }
 }
 
 struct OperationDetails {
@@ -1043,7 +1040,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
-        if !query.no_graph {
+        if !query.no_graph || query.format != LogFormat::Text {
             for (name, rev) in self.ensure_git_mapping()?.remote_branches() {
                 remote_map.entry(rev).or_default().push(escape(&name));
             }
@@ -1064,7 +1061,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 }),
             );
         }
-        if matches!(query.format, LogFormat::Dot | LogFormat::Mermaid) {
+        if query.format != LogFormat::Text {
             return Ok(render_export_format(&ExportInput {
                 format: query.format,
                 ordered,
@@ -1073,6 +1070,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 changes,
                 conflict_by_rev: &conflict_by_rev,
                 branch_map: &branch_map,
+                tag_map: &tag_map,
+                remote_map: &remote_map,
                 working_copy,
                 idx: self.idx,
             }));

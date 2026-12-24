@@ -144,3 +144,57 @@ pub(crate) fn filter_changed_paths(
 
     Ok(selected)
 }
+
+pub(super) fn read_blob_for_diffstat(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+) -> Result<Option<Vec<u8>>, CliError> {
+    let encoded = store.get(id)?;
+    match check_object(&encoded).map_err(KernelError::from)? {
+        ObjectKind::Blob => {
+            let blob = Blob::decode(&encoded).map_err(KernelError::from)?;
+            if u64::try_from(blob.content.len()).unwrap_or(u64::MAX) > MAX_DIFFSTAT_BYTES {
+                return Ok(None);
+            }
+            Ok(Some(blob.content))
+        }
+        ObjectKind::FileManifest => {
+            let manifest = FileManifest::decode(&encoded).map_err(KernelError::from)?;
+            if manifest.total_length > MAX_DIFFSTAT_BYTES {
+                return Ok(None);
+            }
+            let bytes = read_file(store, id)?;
+            Ok(Some(bytes))
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(super) fn is_binary_or_non_utf8(bytes: &[u8]) -> bool {
+    crate::commands::file_search::is_binary_content(bytes) || std::str::from_utf8(bytes).is_err()
+}
+
+pub(super) fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let trimmed = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    trimmed
+        .split(|&b| b == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .collect()
+}
+
+pub(super) fn view_root_tree_cached(
+    store: &dyn ObjectStore,
+    view_id: &ObjectId,
+    cache: &mut HashMap<ObjectId, ObjectId>,
+) -> Result<ObjectId, CliError> {
+    if let Some(tree_id) = cache.get(view_id) {
+        return Ok(tree_id.clone());
+    }
+    let view = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
+    let change = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
+    cache.insert(view_id.clone(), change.tree.clone());
+    Ok(change.tree)
+}

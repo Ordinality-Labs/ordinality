@@ -203,6 +203,7 @@ fn duplicate_dry_run(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliEr
             state.overlay,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
+            ctx.presentation().style(),
         )?);
         write_stdout(&out)
     })

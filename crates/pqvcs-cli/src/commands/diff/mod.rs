@@ -46,6 +46,7 @@ pub(crate) use self::render::{
     render_stat_entries_styled, render_stat_summary, render_stat_summary_styled,
     resolve_changed_filter,
 };
+use self::render::{render_name_only, render_name_status_styled};
 
 const MAX_SIMILARITY_BLOB_BYTES: usize = 1024 * 1024;
 /// Maximum number of candidate files scored pairwise for fuzzy rename/copy detection.
@@ -77,10 +78,16 @@ pub struct DiffArgs {
     )]
     pub context: usize,
     /// Show per-file change kinds and line counts instead of unified hunks.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["name_only", "name_status"])]
     pub stat: bool,
+    /// Show only the paths of changed files instead of unified hunks.
+    #[arg(long = "name-only", conflicts_with_all = ["stat", "name_status", "word_diff", "tool"])]
+    pub name_only: bool,
+    /// Show changed file paths with their status codes (A/M/D/R/C) instead of unified hunks.
+    #[arg(long = "name-status", conflicts_with_all = ["stat", "name_only", "word_diff", "tool"])]
+    pub name_status: bool,
     /// Show inline word-level diffs (`[-removed-]{+added+}`) instead of whole-line hunks.
-    #[arg(long = "word-diff", conflicts_with = "stat")]
+    #[arg(long = "word-diff", conflicts_with_all = ["stat", "name_only", "name_status"])]
     pub word_diff: bool,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
     #[arg(
@@ -106,7 +113,7 @@ pub struct DiffArgs {
     #[arg(
         long = "tool",
         value_name = "TOOL",
-        conflicts_with_all = ["stat", "json", "word_diff"]
+        conflicts_with_all = ["stat", "name_only", "name_status", "json", "word_diff"]
     )]
     pub tool: Option<String>,
     /// Limit diff output to these file or directory paths.
@@ -187,11 +194,12 @@ impl Default for DiffOptions {
 /// Shows unified diffs or file stats for the working copy or between revisions
 /// under a shared read lock.
 pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let effective_tool = if ctx.json() || args.stat || args.word_diff {
-        None
-    } else {
-        difftool::resolve_effective_tool(args.tool.as_deref())
-    };
+    let effective_tool =
+        if ctx.json() || args.stat || args.name_only || args.name_status || args.word_diff {
+            None
+        } else {
+            difftool::resolve_effective_tool(args.tool.as_deref())
+        };
     if let Some((ref tool, ref env_tmpl)) = effective_tool {
         difftool::validate_tool(tool, env_tmpl.as_deref())?;
     }
@@ -243,7 +251,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
     }
 
-    let include_patch = !args.stat;
+    let include_patch = !(args.stat || args.name_only || args.name_status);
     let options = DiffOptions {
         context: args.context,
         include_patch,
@@ -286,6 +294,10 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
             render_stat_entries_styled(&mut out, &diffs, "", style);
             render_stat_summary_styled(&mut out, &diffs, style);
         }
+    } else if args.name_only {
+        render_name_only(&mut out, &diffs);
+    } else if args.name_status {
+        render_name_status_styled(&mut out, &diffs, style);
     } else {
         render_patches_styled_with_options(&mut out, &diffs, style, args.word_diff);
     }

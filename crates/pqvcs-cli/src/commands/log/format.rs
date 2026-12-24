@@ -16,7 +16,7 @@ use pqvcs_kernel::KernelError;
 use super::super::diff::{compute_tree_diffs, render_patches_styled, DiffOptions};
 use super::super::log_export::{self, ExportNode};
 use super::super::log_graph::{GraphStyle, NodeKind, RenderOptions};
-use super::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
+use super::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
@@ -45,6 +45,8 @@ pub enum LogFormat {
     Dot,
     /// Mermaid top-down flowchart export.
     Mermaid,
+    /// Self-contained offline HTML + SVG DAG viewer.
+    Html,
 }
 
 pub(super) fn resolve_render_options(
@@ -73,6 +75,7 @@ pub(super) fn empty_format_output(format: LogFormat) -> String {
         LogFormat::Text => String::new(),
         LogFormat::Dot => log_export::render_dot(&[]),
         LogFormat::Mermaid => log_export::render_mermaid(&[]),
+        LogFormat::Html => log_export::render_html(&[]),
     }
 }
 
@@ -112,6 +115,8 @@ pub(super) struct ExportInput<'a> {
     pub changes: &'a HashMap<ObjectId, Change>,
     pub conflict_by_rev: &'a HashMap<ObjectId, bool>,
     pub branch_map: &'a HashMap<ObjectId, Vec<String>>,
+    pub tag_map: &'a HashMap<ObjectId, Vec<String>>,
+    pub remote_map: &'a HashMap<ObjectId, Vec<String>>,
     pub working_copy: Option<&'a ObjectId>,
     pub idx: &'a OpIndex,
 }
@@ -124,9 +129,16 @@ pub(super) fn render_export_format(input: &ExportInput<'_>) -> String {
         };
         let has_conflict = input.conflict_by_rev.get(id).copied().unwrap_or(false);
         let is_wc = input.working_copy == Some(id);
-        let is_agent = input.idx.creator(id).is_some_and(|op| op.run.is_some());
+        let run_id = input
+            .idx
+            .creator(id)
+            .and_then(|op| op.run.as_deref())
+            .map(|run| hex_prefix(run, RUN_PREFIX));
+        let is_agent = run_id.is_some();
         let kind = classify_node(is_wc, has_conflict, is_agent);
         let branches = input.branch_map.get(id).cloned().unwrap_or_default();
+        let tags = input.tag_map.get(id).cloned().unwrap_or_default();
+        let remotes = input.remote_map.get(id).cloned().unwrap_or_default();
         let parents = input.effective_parents.get(id).map_or_else(Vec::new, |ps| {
             ps.iter()
                 .filter(|p| input.displayed_set.contains(*p))
@@ -140,6 +152,9 @@ pub(super) fn render_export_format(input: &ExportInput<'_>) -> String {
             rev_prefix: hex_prefix(id.digest(), HEX_PREFIX),
             description: escape(&change.description),
             branches,
+            tags,
+            remotes,
+            run_id,
             kind,
             has_conflict,
         });
@@ -147,6 +162,7 @@ pub(super) fn render_export_format(input: &ExportInput<'_>) -> String {
     match input.format {
         LogFormat::Dot => log_export::render_dot(&export_nodes),
         LogFormat::Mermaid => log_export::render_mermaid(&export_nodes),
+        LogFormat::Html => log_export::render_html(&export_nodes),
         LogFormat::Text => String::new(),
     }
 }
@@ -307,7 +323,7 @@ pub(super) fn load_git_operations(
 /// Maximum width of the `+/-` bar in `--stat` output.
 const MAX_STAT_BAR_WIDTH: usize = 20;
 
-pub(super) fn format_stat_bar(insertions: usize, deletions: usize, style: Style) -> String {
+pub(crate) fn format_stat_bar(insertions: usize, deletions: usize, style: Style) -> String {
     let total = insertions.saturating_add(deletions);
     if total == 0 {
         return String::new();
