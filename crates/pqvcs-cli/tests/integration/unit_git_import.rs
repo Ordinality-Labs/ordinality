@@ -21,7 +21,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_cli_test_support::lib_fixture::{
     apply_to_command, fake_git, fixture, init, isolate_git_env, real_git, root, EnvGuard, Fixture,
 };
-use pqvcs_cli_test_support::trimmed_text as text;
+use pqvcs_cli_test_support::{lib_fixture::GitTestDir, trimmed_text as text};
 
 fn store<T: Canonical>(repo: &Repo, value: &T) -> Result<ObjectId, CliError> {
     let bytes = value.encode()?;
@@ -743,8 +743,7 @@ fn equal_observed_state_records_nothing_and_does_not_start_git() {
         "@echo off\r\necho started>>\"{}\"\r\nexit /b 1\r\n",
         marker.display()
     );
-    let bin_dir =
-        pqvcs_cli_test_support::lib_fixture::GitTestDir::new_executable("import-no-start");
+    let bin_dir = GitTestDir::new_executable("import-no-start");
     let fake = fake_git(bin_dir.path(), "git-no-start", &unix, &windows);
     env.set("ORD_GIT", &fake);
     import_now(&mut f);

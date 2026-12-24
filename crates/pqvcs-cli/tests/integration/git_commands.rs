@@ -17,7 +17,7 @@ use crate::cli_git_colocate::git_ok;
 #[cfg(unix)]
 use crate::cli_git_colocate::ord_command;
 use crate::git_common::{append_git_config, init_git, isolate_git, RepoTemplate};
-use pqvcs_cli_test_support::git::{colocated_repo, colocated_with_save_repo};
+use pqvcs_cli_test_support::git::{colocated_repo, colocated_with_save_repo, ok_ord_in_process};
 use pqvcs_cli_test_support::{binary, shared_keys, OrdHarness};
 
 pub(crate) fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
@@ -885,10 +885,7 @@ fn git_push_and_git_push_stack_export_and_update_remote_refs() {
 
     // Fetch and rebase the stack onto origin/main.
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "fetch"]);
-    pqvcs_cli_test_support::git::ok_ord_in_process(
-        &ord,
-        &["rebase", "-s", "feat-1", "-d", "origin/main"],
-    );
+    ok_ord_in_process(&ord, &["rebase", "-s", "feat-1", "-d", "origin/main"]);
 
     // Push the rewritten stack with `ord git push --stack` (uses --force-with-lease).
     let stack_push = run_ord(&ord, &["git", "push", "--stack"]);
@@ -1270,10 +1267,7 @@ fn git_push_stack_excludes_custom_remote_head_trunk() {
     git_ok(&ord, &["checkout", "-q", "-b", "develop"]);
     fs::write(ord.work().join("dev-base.txt"), b"dev base\n").unwrap();
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "dev base"]);
-    pqvcs_cli_test_support::git::ok_ord_in_process(
-        &ord,
-        &["git", "push", "-u", "origin", "develop"],
-    );
+    ok_ord_in_process(&ord, &["git", "push", "-u", "origin", "develop"]);
     git_ok(
         &ord,
         &[

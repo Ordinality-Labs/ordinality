@@ -18,7 +18,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::cli_git_colocate::git_ok;
 use pqvcs_cli_test_support::fixture::Hist;
-use pqvcs_cli_test_support::git::colocated_repo;
+use pqvcs_cli_test_support::git::{colocated_repo, ok_ord_in_process};
 use pqvcs_cli_test_support::{
     current_view, inspect_read_only, load_change as load_change_from_repo, read_work, text,
     write_work, OrdHarness,
@@ -730,10 +730,7 @@ fn colocated_git_exports_merge_commit_and_rebased_commits() {
     set_branch_and_wc(&ord, b"feat", feat_id, None);
 
     // Merge in ord and verify Git sees a real 2-parent merge commit on HEAD.
-    pqvcs_cli_test_support::git::ok_ord_in_process(
-        &ord,
-        &["merge", "feat", "-m", "ord merge feat"],
-    );
+    ok_ord_in_process(&ord, &["merge", "feat", "-m", "ord merge feat"]);
     let parents_line =
         String::from_utf8(git_ok(&ord, &["rev-list", "--parents", "-n", "1", "HEAD"])).unwrap();
     let hashes: Vec<&str> = parents_line.split_whitespace().collect();
