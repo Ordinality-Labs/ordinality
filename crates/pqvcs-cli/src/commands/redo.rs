@@ -4,14 +4,19 @@ use clap::Args;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::op_type;
 
-use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
-use crate::commands::save::id_prefix;
+use crate::commands::dry_run::{
+    compute_wc_diff, render_dry_run_preview, run_dry_run, write_wc_diff_fields,
+};
+use crate::commands::save::{id_prefix, write_stdout};
 use crate::commands::undo::{apply_undo_operation, working_copy_tree, UndoTargetKind};
 use crate::commands::RunContext;
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::{IndexedOp, OpIndex};
+
+/// Stable schema tag for `ord redo --json` payloads.
+pub(crate) const REDO_JSON_SCHEMA: &str = "pqvcs/redo/v1";
 
 /// Arguments of `ord redo`.
 #[derive(Debug, Args)]
@@ -59,7 +64,7 @@ pub fn redo(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return redo_dry_run(args, ctx);
     }
-    apply_undo_operation(UndoTargetKind::Redo, args.force, ctx)
+    apply_undo_operation(UndoTargetKind::Redo, args.force, ctx.json(), ctx)
 }
 
 /// Read-only preview of `ord redo --dry-run`. Opens under the shared lock and
@@ -83,22 +88,17 @@ fn redo_dry_run(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let from = working_copy_tree(state.overlay, &from_view)?;
         let to = working_copy_tree(state.overlay, &to_view)?;
         if ctx.json() {
-            return super::log::print(&json::success(
-                "redo",
-                Json::Object(vec![
-                    ("dry_run", Json::Bool(true)),
-                    ("target_op_id", Json::text(target.op_id.render())),
-                    (
-                        "target_op_type",
-                        Json::text(super::log::type_name(target.op_type)),
-                    ),
-                    (
-                        "from_working_copy",
-                        Json::text(from_view.working_copy.render()),
-                    ),
-                    ("to_working_copy", Json::text(to_view.working_copy.render())),
-                ]),
-            ));
+            let wc_diff = compute_wc_diff(state.overlay, &from, &to)?;
+            let out = json::success_stream("redo", 384, |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", REDO_JSON_SCHEMA);
+                    obj.field_bool("dry_run", true);
+                    obj.field_str("target_op_id", &target.op_id.render());
+                    obj.field_str("target_op_type", &super::log::type_name(target.op_type));
+                    write_wc_diff_fields(obj, &wc_diff);
+                });
+            });
+            return write_stdout(&out);
         }
         let (target_id, target_type) = redo_target_label(state.idx, &target);
         let header = format!("would redo {target_id} ({target_type})");

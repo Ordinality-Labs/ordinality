@@ -83,7 +83,7 @@ fn global_json_flag_positions_emit_identical_envelopes() {
     let init = ord.run(["--json", "init", "--no-git"]);
     let init_text = assert_json_success(&init, "init");
     assert!(
-        init_text.contains("\"git_colocation\":\"off (skipped with --no-git)\""),
+        init_text.contains("\"git_colocation\":\"off_no_git\""),
         "{init_text}"
     );
 
@@ -236,7 +236,10 @@ fn newly_json_enabled_core_commands_emit_valid_envelopes() {
 
     let log_ops = ord.run(["log", "--ops", "--json"]);
     let log_ops_text = assert_json_success(&log_ops, "log");
-    assert!(log_ops_text.contains("\"mode\":\"ops\""), "{log_ops_text}");
+    assert!(
+        log_ops_text.contains("\"mode\":\"operations\""),
+        "{log_ops_text}"
+    );
 
     let who_key = ord.run(["who", "--json"]);
     let who_key_text = assert_json_success(&who_key, "who");

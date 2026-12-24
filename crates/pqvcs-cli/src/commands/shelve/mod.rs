@@ -40,7 +40,7 @@ use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
-pub use store::collect_gc_roots;
+pub(crate) use store::collect_gc_roots;
 use store::{
     delete_shelf, load_all_shelves, load_shelf, shelf_exists, validate_shelf_name, write_shelf,
     ShelfManifest, SHELF_SCHEMA,
@@ -48,7 +48,7 @@ use store::{
 
 /// Subcommands of `ord shelve`.
 #[derive(Debug, Subcommand)]
-pub enum ShelveCommand {
+pub(crate) enum ShelveCommand {
     /// Snapshot uncommitted edits into a named local shelf and restore the working copy to `@-`.
     Push(ShelvePushArgs),
     /// List active local shelves in deterministic order.
@@ -65,7 +65,7 @@ pub enum ShelveCommand {
 
 /// Arguments of `ord shelve push`.
 #[derive(Debug, Args)]
-pub struct ShelvePushArgs {
+pub(crate) struct ShelvePushArgs {
     /// Name for the new local shelf.
     pub name: String,
     /// Optional human-readable description for the shelf.
@@ -84,11 +84,11 @@ pub struct ShelvePushArgs {
 
 /// Arguments of `ord shelve list`.
 #[derive(Debug, Args)]
-pub struct ShelveListArgs {}
+pub(crate) struct ShelveListArgs {}
 
 /// Arguments of `ord shelve show`.
 #[derive(Debug, Args)]
-pub struct ShelveShowArgs {
+pub(crate) struct ShelveShowArgs {
     /// Name of the shelf to inspect.
     pub name: String,
     /// Show per-file change kinds and line counts instead of unified hunks.
@@ -106,7 +106,7 @@ pub struct ShelveShowArgs {
 
 /// Arguments of `ord shelve apply`.
 #[derive(Debug, Args)]
-pub struct ShelveApplyArgs {
+pub(crate) struct ShelveApplyArgs {
     /// Name of the shelf to apply.
     pub name: String,
     /// Allow applying during an active Git operation (overrides the Git-operation guard).
@@ -119,7 +119,7 @@ pub struct ShelveApplyArgs {
 
 /// Arguments of `ord shelve pop`.
 #[derive(Debug, Args)]
-pub struct ShelvePopArgs {
+pub(crate) struct ShelvePopArgs {
     /// Name of the shelf to pop.
     pub name: String,
     /// Allow popping during an active Git operation (overrides the Git-operation guard).
@@ -132,7 +132,7 @@ pub struct ShelvePopArgs {
 
 /// Arguments of `ord shelve drop`.
 #[derive(Debug, Args)]
-pub struct ShelveDropArgs {
+pub(crate) struct ShelveDropArgs {
     /// Name of the shelf to delete.
     pub name: String,
     /// Allow dropping during an active Git operation (overrides the Git-operation guard).
@@ -144,7 +144,7 @@ pub struct ShelveDropArgs {
 }
 
 /// Dispatches an `ord shelve` subcommand.
-pub fn shelve(command: &ShelveCommand, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn shelve(command: &ShelveCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         ShelveCommand::Push(args) => push(args, ctx),
         ShelveCommand::List(args) => list(args, ctx),

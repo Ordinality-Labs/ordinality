@@ -21,7 +21,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::write_warning;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, LockMode, Repo};
@@ -31,6 +31,9 @@ use crate::wc::scan;
 use crate::wc::tree::{flatten, EmptyDirs};
 
 const KEY_PREFIX_CHARS: usize = 12;
+
+/// Stable schema tag for `ord init --json` payloads.
+pub(crate) const INIT_JSON_SCHEMA: &str = "pqvcs/init/v1";
 
 /// Arguments of `ord init`.
 #[derive(Debug, Args)]
@@ -104,10 +107,10 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         fs::remove_dir(&staging).map_err(|source| CliError::io(staging.as_path(), source))?;
         finish_snapshot(
             &root,
+            &op,
             &signer,
             !args.no_git,
             preflight,
-            &op,
             ctx.json(),
             ctx.presentation(),
         )
@@ -188,10 +191,10 @@ fn build_repository(
 /// warning names the explicit retry command (Requirement 4).
 fn finish_snapshot(
     cwd: &Path,
+    init_op: &ObjectId,
     signer: &crate::keys::Signer,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
-    init_op: &ObjectId,
     as_json: bool,
     presentation: crate::term::Presentation,
 ) -> Result<(), CliError> {
@@ -226,47 +229,55 @@ fn finish_snapshot(
         Profile::Default => "default",
         Profile::Strict => "strict",
     };
-    let key_id_hex = hex::encode(signer.key().key_id().as_bytes());
-    let key_prefix: String = key_id_hex.chars().take(KEY_PREFIX_CHARS).collect();
+    let hash_name = match repo.config().hash {
+        HashAlgorithm::Sha384 => "sha384",
+        HashAlgorithm::Sha512 => "sha512",
+    };
+    let full_key_id = hex::encode(signer.key().key_id().as_bytes());
+    let key_prefix: String = full_key_id.chars().take(KEY_PREFIX_CHARS).collect();
     let tracked_files = count_tracked_files(&repo, &idx)?;
     if as_json {
-        let root_shown = escape(repo.root().as_os_str().as_encoded_bytes());
-        let text = json::success(
-            "init",
-            Json::Object(vec![
-                ("root", Json::text(root_shown)),
-                ("git_colocation", Json::text(git_status)),
-                ("signing_profile", Json::text(profile)),
-                ("hash", Json::text(repo.config().hash.name())),
-                ("device_key", Json::text(key_id_hex)),
-                (
-                    "tracked_files",
-                    Json::Number(u64::try_from(tracked_files).unwrap_or(u64::MAX)),
-                ),
-                ("op_id", Json::text(init_op.render())),
-            ]),
-        );
-        crate::term::print_direct(&text)?;
-    } else {
-        let mut text = format_init_summary(
-            repo.root(),
-            git_status,
-            colocated,
-            profile,
-            &key_prefix,
-            tracked_files,
-            presentation.style(),
-        );
-        if colocated {
-            text.push_str(&super::git::format_colocation_interop_notices(
-                &repo,
-                &idx,
-                bridge.git().map(|g| g.git_dir()),
-                bridge.config(),
-            )?);
-        }
-        crate::term::print_human(&text, presentation)?;
+        super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))?;
+        let git_status_code = if !colocate {
+            "off_no_git"
+        } else if colocated {
+            "active"
+        } else {
+            "off_git_unavailable"
+        };
+        let out = json::success_stream("init", 320, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", INIT_JSON_SCHEMA);
+                obj.field_str("root", &repo.root().to_string_lossy());
+                obj.field_str("op_id", &init_op.render());
+                obj.field_bool("colocated", colocated);
+                obj.field_str("git_colocation", git_status_code);
+                obj.field_str("signing_profile", profile);
+                obj.field_str("hash", hash_name);
+                obj.field_str("device_key_id", &full_key_id);
+                obj.field_u64("tracked_files", tracked_files as u64);
+            });
+        });
+        return crate::term::print_direct(&out);
     }
+    let mut text = format_init_summary(
+        repo.root(),
+        git_status,
+        colocated,
+        profile,
+        &key_prefix,
+        tracked_files,
+        presentation.style(),
+    );
+    if colocated {
+        text.push_str(&super::git::format_colocation_interop_notices(
+            &repo,
+            &idx,
+            bridge.git().map(|g| g.git_dir()),
+            bridge.config(),
+        )?);
+    }
+    crate::term::print_human(&text, presentation)?;
     super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))
 }
 

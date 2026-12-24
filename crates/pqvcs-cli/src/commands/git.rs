@@ -14,22 +14,22 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use super::RunContext;
-use crate::display::escape;
 use crate::git::binary::Git;
 use crate::git::sync::ExportSummary;
 use crate::git::{lfs, submodule, GitUnavailablePolicy};
-use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::wc::tree::{flatten, EmptyDirs};
 use crate::CliError;
 
+use format::{format_fetch_summary, format_push_dry_run, format_push_summary, format_sync_summary};
+
 /// Commands for the colocated Git bridge.
 #[derive(Debug, Subcommand)]
 pub enum GitCommand {
     /// Set up colocation with Git.
-    Colocate,
+    Colocate(ColocateArgs),
     /// Import from and export to colocated Git.
     Sync(SyncArgs),
     /// Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality.
@@ -43,6 +43,10 @@ pub enum GitCommand {
     /// List every Git commit the Repository records, with its Revision.
     Mapping(MappingArgs),
 }
+
+/// Arguments of `ord git colocate`.
+#[derive(Debug, Default, Args)]
+pub struct ColocateArgs {}
 
 /// Arguments of `ord git sync`.
 #[derive(Debug, Default, Args)]
@@ -155,13 +159,13 @@ pub struct MappingArgs {}
 /// Runs a Git bridge command.
 pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
-        GitCommand::Colocate => colocate(ctx),
+        GitCommand::Colocate(_) => colocate(ctx),
         GitCommand::Sync(args) => sync(args, ctx),
         GitCommand::Fetch(args) => fetch(args, ctx),
         GitCommand::Push(args) => push(args, ctx),
         GitCommand::Lfs(args) => git_lfs(args, ctx),
         GitCommand::Submodule(args) => git_submodule(args, ctx),
-        GitCommand::Mapping(args) => mapping(args, ctx),
+        GitCommand::Mapping(_) => mapping(ctx),
     }
 }
 
@@ -177,7 +181,7 @@ fn open_write(ctx: &RunContext) -> Result<(Repo, OpIndex, KeyStore), CliError> {
 /// replayed Mapping, including commits of older and undone exports and imports.
 /// Reads under the shared lock, like `ord log`, and warns on stderr if `.git`
 /// has moved ahead of the last sync without mutating the repository.
-fn mapping(_args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn mapping(ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let mapping = crate::git::mapping::load_read_only(&repo, &idx)?;
@@ -188,19 +192,7 @@ fn mapping(_args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
         .collect();
     entries.sort_unstable();
     if ctx.json() {
-        let entries = entries
-            .into_iter()
-            .map(|(git, revision)| {
-                Json::Object(vec![
-                    ("git", Json::text(git)),
-                    ("revision", Json::text(revision)),
-                ])
-            })
-            .collect();
-        super::log::print(&json::success(
-            "git mapping",
-            Json::Object(vec![("entries", Json::Array(entries))]),
-        ))
+        super::log::print(&json_output::format_mapping_json(entries))
     } else {
         let mut lines = String::new();
         for (git, revision) in entries {
@@ -215,13 +207,7 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     if crate::git::colocate::read_config(&repo)?.is_some() {
         if ctx.json() {
-            return super::save::write_stdout(&json::success(
-                "git colocate",
-                Json::Object(vec![
-                    ("already_colocated", Json::Bool(true)),
-                    ("colocated", Json::Bool(true)),
-                ]),
-            ));
+            return super::save::write_stdout(&json_output::format_colocate_json(true));
         }
         return super::save::write_stdout("already colocated with Git; nothing to do\n");
     }
@@ -232,13 +218,7 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
     let git_config = bridge.config().cloned();
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
     if ctx.json() {
-        return super::save::write_stdout(&json::success(
-            "git colocate",
-            Json::Object(vec![
-                ("already_colocated", Json::Bool(false)),
-                ("colocated", Json::Bool(true)),
-            ]),
-        ));
+        return super::save::write_stdout(&json_output::format_colocate_json(false));
     }
     let notices =
         format_colocation_interop_notices(&repo, &idx, git_dir.as_deref(), git_config.as_ref())?;
@@ -272,10 +252,8 @@ fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
         super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge), policy)?
     };
     if ctx.json() {
-        return super::save::write_stdout(&json::success(
-            "git sync",
-            sync_summary_json(&import_summary, &export_summary),
-        ));
+        let out = json_output::format_sync_json(&import_summary, &export_summary);
+        return super::save::write_stdout(&out);
     }
     let output = format_sync_summary(&import_summary, &export_summary);
     super::save::write_stdout(&output)
@@ -361,24 +339,8 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
         &mut post_bridge,
     )?;
     if ctx.json() {
-        let parked = imported
-            .parked_refs
-            .iter()
-            .map(|r| Json::text(escape(r)))
-            .collect();
-        return super::save::write_stdout(&json::success(
-            "git fetch",
-            Json::Object(vec![
-                ("remote", Json::opt_text(args.remote.as_deref())),
-                ("all", Json::Bool(args.all)),
-                ("prune", Json::Bool(args.prune)),
-                (
-                    "imported_commits",
-                    Json::Number(u64::try_from(imported.commits).unwrap_or(u64::MAX)),
-                ),
-                ("parked_refs", Json::Array(parked)),
-            ]),
-        ));
+        let out = json_output::format_fetch_json(args, &imported);
+        return super::save::write_stdout(&out);
     }
     let output = format_fetch_summary(&imported);
     super::save::write_stdout(&output)
@@ -433,35 +395,20 @@ fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     crate::git::import::warn_if_git_stale(&repo, &idx);
 
     let plan = resolve_push_plan(&repo, &idx, args)?;
-    let empty_export = ExportSummary::default();
-    if args.stack && plan.push_specs.is_empty() {
-        if ctx.json() {
-            return super::save::write_stdout(&json::success(
-                "git push",
-                push_summary_json(
-                    &plan.remote,
-                    &[],
-                    plan.use_force_with_lease,
-                    true,
-                    true,
-                    &empty_export,
-                ),
-            ));
-        }
-        return super::save::write_stdout("Git push: stack is already up to date.\n");
-    }
     if ctx.json() {
-        return super::save::write_stdout(&json::success(
-            "git push",
-            push_summary_json(
-                &plan.remote,
-                &plan.push_specs,
-                plan.use_force_with_lease,
-                true,
-                false,
-                &empty_export,
-            ),
-        ));
+        let up_to_date = args.stack && plan.push_specs.is_empty();
+        let out = json_output::format_push_json(
+            true,
+            up_to_date,
+            &plan.remote,
+            plan.use_force_with_lease,
+            &plan.push_specs,
+            0,
+        );
+        return super::save::write_stdout(&out);
+    }
+    if args.stack && plan.push_specs.is_empty() {
+        return super::save::write_stdout("Git push: stack is already up to date.\n");
     }
     let output = format_push_dry_run(&plan.remote, &plan.push_specs, plan.use_force_with_lease);
     super::save::write_stdout(&output)
@@ -513,17 +460,15 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     } = resolve_push_plan(&repo, &idx, args)?;
     if args.stack && push_specs.is_empty() {
         if ctx.json() {
-            return super::save::write_stdout(&json::success(
-                "git push",
-                push_summary_json(
-                    &remote,
-                    &[],
-                    use_force_with_lease,
-                    false,
-                    true,
-                    &export_summary,
-                ),
-            ));
+            let out = json_output::format_push_json(
+                false,
+                true,
+                &remote,
+                use_force_with_lease,
+                &[],
+                export_summary.commits,
+            );
+            return super::save::write_stdout(&out);
         }
         return super::save::write_stdout("Git push: stack is already up to date.\n");
     }
@@ -569,7 +514,11 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
     if ctx.json() {
-        let _ = git.run(&git_args, b"")?;
+        if run_push_hooks {
+            let _ = git.run_with_hooks(&git_args, b"")?;
+        } else {
+            let _ = git.run(&git_args, b"")?;
+        }
     } else if run_push_hooks {
         git.run_interactive_with_hooks(&git_args)?;
     } else {
@@ -587,17 +536,15 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         &mut post_bridge,
     )?;
     if ctx.json() {
-        return super::save::write_stdout(&json::success(
-            "git push",
-            push_summary_json(
-                &remote,
-                &push_specs,
-                use_force_with_lease,
-                false,
-                false,
-                &export_summary,
-            ),
-        ));
+        let out = json_output::format_push_json(
+            false,
+            false,
+            &remote,
+            use_force_with_lease,
+            &push_specs,
+            export_summary.commits,
+        );
+        return super::save::write_stdout(&out);
     }
     let output = format_push_summary(&remote, &push_specs, use_force_with_lease, &export_summary);
     super::save::write_stdout(&output)
@@ -653,14 +600,9 @@ fn run_delegated_git_subcommand(
     // Release the repository lock during Git execution / network I/O so
     // concurrent `ord` commands do not block until `LOCK_WAIT`.
     drop(repo);
-    let captured_output = if ctx.json() {
-        git.run(&git_args, b"")?
-    } else {
-        git.run_interactive(&git_args)?;
-        Vec::new()
-    };
+    git.run_interactive(&git_args)?;
 
-    let sync_result = if mutating {
+    if mutating {
         let (repo, mut idx, key_store) = open_write(ctx)?;
         let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
         let (report, import_summary, mut bridge) = super::prepare_sync(
@@ -678,32 +620,6 @@ fn run_delegated_git_subcommand(
             Some(&mut bridge),
             GitUnavailablePolicy::Fail,
         )?;
-        Some((import_summary, export_summary))
-    } else {
-        None
-    };
-
-    if ctx.json() {
-        let command_name = match group {
-            "lfs" => "git lfs",
-            "submodule" => "git submodule",
-            _ => "git",
-        };
-        return super::save::write_stdout(&json::success(
-            command_name,
-            output::delegated_git_summary_json(
-                group,
-                subcmd,
-                mutating,
-                &captured_output,
-                sync_result
-                    .as_ref()
-                    .map(|(import, export)| (import, export)),
-            ),
-        ));
-    }
-
-    if let Some((import_summary, export_summary)) = sync_result {
         let summary = format_sync_summary(&import_summary, &export_summary);
         if summary != "Git sync: nothing changed.\n" {
             super::save::write_stdout(&summary)?;
@@ -954,12 +870,7 @@ fn collect_stack_branches(
     Ok(branches)
 }
 
-mod output;
-
-use output::{
-    format_fetch_summary, format_push_dry_run, format_push_summary, format_sync_summary,
-    push_summary_json, sync_summary_json,
-};
-
+mod format;
+mod json_output;
 #[cfg(test)]
 mod tests;

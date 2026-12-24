@@ -12,7 +12,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use super::dry_run::{render_wc_diff, run_dry_run};
+use super::dry_run::{compute_wc_diff, render_wc_diff, run_dry_run, write_wc_diff_fields};
 use super::integrate::{
     after_snapshot, dedup_preserving_order, descendants_of, ensure_no_existing_conflicts,
     format_conflict_summary, format_dry_run_conflicts, load_change, load_current_view,
@@ -22,7 +22,7 @@ use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -30,6 +30,9 @@ use crate::revset;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+
+/// Stable schema tag for `ord rebase --json` payloads.
+pub(crate) const REBASE_JSON_SCHEMA: &str = "pqvcs/rebase/v1";
 
 /// Arguments of `ord rebase`.
 #[derive(Debug, Args)]
@@ -96,20 +99,22 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
     else {
-        let out = if ctx.json() {
-            json::success(
-                "rebase",
-                Json::Object(vec![
-                    ("dry_run", Json::Bool(false)),
-                    ("rebased_count", Json::Number(0)),
-                    ("created", Json::Array(Vec::new())),
-                    ("conflicts", Json::Array(Vec::new())),
-                ]),
-            )
-        } else {
-            "nothing to rebase\n".to_owned()
-        };
-        return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+        if ctx.json() {
+            let out = json::success_stream("rebase", 192, |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", REBASE_JSON_SCHEMA);
+                    obj.field_bool("dry_run", false);
+                    obj.field_bool("noop", true);
+                    obj.field_null("op_id");
+                    obj.field_u64("rebased_count", 0);
+                    obj.field_array("created_revisions", |_| {});
+                    obj.field_array("conflicts", |_| {});
+                });
+            });
+            return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+        }
+        return write_stdout("nothing to rebase\n")
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     };
 
     let needs_checkout = plan.old_wc_tree != plan.new_wc_tree;
@@ -148,50 +153,58 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         bridge.set_wc_state(wc_state);
     }
 
-    let out = if ctx.json() {
-        json::success(
-            "rebase",
-            Json::Object(vec![
-                ("dry_run", Json::Bool(false)),
-                ("op_id", Json::text(op.render())),
-                (
-                    "rebased_count",
-                    Json::Number(u64::try_from(plan.rebased_count).unwrap_or(u64::MAX)),
-                ),
-                (
-                    "created",
-                    Json::Array(
-                        plan.created
-                            .iter()
-                            .map(|id| Json::text(id.render()))
-                            .collect(),
-                    ),
-                ),
-                (
-                    "working_copy",
-                    Json::text(plan.next_view.working_copy.render()),
-                ),
-                ("conflicts", conflicted_revs_json(&plan.conflicted_revs)),
-            ]),
-        )
-    } else {
-        let mut out = format!(
-            "rebased {} {}\n",
-            plan.rebased_count,
-            if plan.rebased_count == 1 {
-                "revision"
-            } else {
-                "revisions"
-            }
-        );
-        if !plan.conflicted_revs.is_empty() {
-            out.push_str(&format_conflict_summary(
-                &plan.conflicted_revs,
-                &plan.next_view.working_copy,
-            ));
+    if ctx.json() {
+        let out = json::success_stream("rebase", 384, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", REBASE_JSON_SCHEMA);
+                obj.field_bool("dry_run", false);
+                obj.field_bool("noop", false);
+                obj.field_str("op_id", &op.render());
+                obj.field_u64("rebased_count", plan.rebased_count as u64);
+                obj.field_str("working_copy", &plan.next_view.working_copy.render());
+                obj.field_array("created_revisions", |arr| {
+                    for rev in &plan.created {
+                        arr.str(&rev.render());
+                    }
+                });
+                obj.field_array("conflicts", |arr| {
+                    for (rev, paths) in &plan.conflicted_revs {
+                        arr.object(|c| {
+                            c.field_str("revision", &rev.render());
+                            c.field_bool("is_working_copy", *rev == plan.next_view.working_copy);
+                            c.field_array("paths", |p_arr| {
+                                for p in paths {
+                                    p_arr.str(&String::from_utf8_lossy(p));
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+        });
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| write_stdout(&out))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            });
+    }
+
+    let mut out = format!(
+        "rebased {} {}\n",
+        plan.rebased_count,
+        if plan.rebased_count == 1 {
+            "revision"
+        } else {
+            "revisions"
         }
-        out
-    };
+    );
+    if !plan.conflicted_revs.is_empty() {
+        out.push_str(&format_conflict_summary(
+            &plan.conflicted_revs,
+            &plan.next_view.working_copy,
+        ));
+    }
 
     write_stdout(&out)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
@@ -208,34 +221,45 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord rebase", |state| {
         let view = state.effective_view()?;
         let Some(plan) = compute_rebase(state.repo, state.overlay, state.idx, &view, args)? else {
-            let out = if ctx.json() {
-                json::success(
-                    "rebase",
-                    Json::Object(vec![
-                        ("dry_run", Json::Bool(true)),
-                        ("rebased_count", Json::Number(0)),
-                        ("conflicts", Json::Array(Vec::new())),
-                    ]),
-                )
-            } else {
-                "nothing to rebase\n".to_owned()
-            };
-            return write_stdout(&out);
+            if ctx.json() {
+                let out = json::success_stream("rebase", 192, |w| {
+                    w.object(|obj| {
+                        obj.field_str("schema", REBASE_JSON_SCHEMA);
+                        obj.field_bool("dry_run", true);
+                        obj.field_bool("noop", true);
+                        obj.field_u64("rebased_count", 0);
+                        obj.field_array("conflicts", |_| {});
+                    });
+                });
+                return write_stdout(&out);
+            }
+            return write_stdout("nothing to rebase\n");
         };
 
         if ctx.json() {
-            let body = json::success(
-                "rebase",
-                Json::Object(vec![
-                    ("dry_run", Json::Bool(true)),
-                    (
-                        "rebased_count",
-                        Json::Number(u64::try_from(plan.rebased_count).unwrap_or(u64::MAX)),
-                    ),
-                    ("conflicts", conflicted_revs_json(&plan.conflicted_revs)),
-                ]),
-            );
-            return write_stdout(&body);
+            let wc_diff = compute_wc_diff(state.overlay, &plan.old_wc_tree, &plan.new_wc_tree)?;
+            let out = json::success_stream("rebase", 384, |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", REBASE_JSON_SCHEMA);
+                    obj.field_bool("dry_run", true);
+                    obj.field_bool("noop", false);
+                    obj.field_u64("rebased_count", plan.rebased_count as u64);
+                    obj.field_array("conflicts", |arr| {
+                        for (rev, paths) in &plan.conflicted_revs {
+                            arr.object(|c| {
+                                c.field_str("revision", &rev.render());
+                                c.field_array("paths", |p_arr| {
+                                    for p in paths {
+                                        p_arr.str(&String::from_utf8_lossy(p));
+                                    }
+                                });
+                            });
+                        }
+                    });
+                    write_wc_diff_fields(obj, &wc_diff);
+                });
+            });
+            return write_stdout(&out);
         }
 
         let mut out = format!(
@@ -256,28 +280,6 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         )?);
         write_stdout(&out)
     })
-}
-
-fn conflicted_revs_json(conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)]) -> Json {
-    Json::Array(
-        conflicted_revs
-            .iter()
-            .map(|(rev, paths)| {
-                Json::Object(vec![
-                    ("revision", Json::text(rev.render())),
-                    (
-                        "paths",
-                        Json::Array(
-                            paths
-                                .iter()
-                                .map(|p| Json::text(crate::display::escape(p)))
-                                .collect(),
-                        ),
-                    ),
-                ])
-            })
-            .collect(),
-    )
 }
 
 fn compute_rebase(

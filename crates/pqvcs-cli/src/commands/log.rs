@@ -27,7 +27,6 @@ use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_cli_git::git::mapping::{self, Mapping};
-use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
 use pqvcs_kernel::encoding::Canonical;
@@ -40,7 +39,6 @@ use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
-use super::file_diff;
 #[cfg(test)]
 use super::log_graph::GraphStyle;
 use super::log_graph::{self, GraphNode, RenderOptions};
@@ -59,19 +57,17 @@ use crate::term::{
     shortest_unique_prefixes, Presentation, Style, MIN_UNIQUE_PREFIX,
 };
 use crate::trust::TrustStore;
-use crate::wc::merge::split_lines;
 use crate::wc::state::Entry;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
 mod format;
-mod json_output;
 mod topo;
 
 pub(crate) use format::format_stat_bar;
 use format::{
     classify_node, collect_conflicts, empty_format_output, load_git_operations, normalize_op_type,
-    render_export_format, render_local_operation, resolve_render_options, revision_patch_lines,
-    CachedReadStore, ExportInput, ObservedIdentity,
+    render_export_format, render_local_operation, resolve_render_options, CachedReadStore,
+    ExportInput, ObservedIdentity,
 };
 pub(super) use format::{render_git_operation, GitOperationInfo};
 pub use format::{GraphStyleArg, LogFormat};
@@ -119,8 +115,13 @@ pub struct LogArgs {
     )]
     pub graph_style: GraphStyleArg,
     /// Output format (`text`, `dot`, `mermaid`, or `html`).
-    #[arg(long = "format", value_enum, conflicts_with = "ops")]
-    pub format: Option<LogFormat>,
+    #[arg(
+        long = "format",
+        value_enum,
+        default_value_t = LogFormat::Text,
+        conflicts_with = "ops"
+    )]
+    pub format: LogFormat,
     /// Show only revisions whose description contains TEXT.
     #[arg(long, value_name = "TEXT", conflicts_with = "ops")]
     pub grep: Option<String>,
@@ -167,12 +168,21 @@ pub struct LogArgs {
     pub paths: Vec<PathBuf>,
 }
 
+/// Payload schema identifier for `ord log --json`.
+pub(crate) const LOG_JSON_SCHEMA: &str = "pqvcs/log/v1";
+
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
-    if ctx.json() && args.format.is_some() {
-        return Err(CliError::Usage(
-            "cannot combine --json with --format on `ord log`".to_owned(),
-        ));
+    if ctx.json() {
+        let conflict = (args.format != LogFormat::Text)
+            .then_some("non-text --format")
+            .or_else(|| args.template.is_some().then_some("--template"))
+            .or_else(|| (args.graph_style != GraphStyleArg::Auto).then_some("--graph-style"));
+        if let Some(flag) = conflict {
+            return Err(CliError::Usage(format!(
+                "--json cannot be combined with {flag}"
+            )));
+        }
     }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
@@ -242,19 +252,23 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             None if !args.all => configured_revset.as_deref(),
             None => None,
         };
-        let configured_template = prefs
-            .configured_get(&PrefKey::LogTemplate)
-            .map(|(v, _)| v.to_owned());
-        let template = match args.template.as_deref().or(configured_template.as_deref()) {
-            Some(raw) => Some(LogTemplate::parse(raw)?),
-            None => None,
+        let template = if ctx.json() {
+            None
+        } else {
+            let configured_template = prefs
+                .configured_get(&PrefKey::LogTemplate)
+                .map(|(v, _)| v.to_owned());
+            match args.template.as_deref().or(configured_template.as_deref()) {
+                Some(raw) => Some(LogTemplate::parse(raw)?),
+                None => None,
+            }
         };
         let query = RevisionQuery {
             limit,
             revision: effective_revision,
             all: args.all,
             no_graph: args.no_graph,
-            format: args.format.unwrap_or(LogFormat::Text),
+            format: args.format,
             render_options,
             grep: args.grep.as_deref(),
             diff_filter: diff_filter.as_ref(),
@@ -266,15 +280,12 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             name_status: args.name_status,
             patch: args.patch,
             reverse: args.reverse,
+            json: ctx.json(),
             paths: &paths,
         };
-        listing.revisions_inner(&query, ctx.json())?
+        listing.revisions(&query)?
     };
-    if ctx.json() {
-        print(&text)
-    } else {
-        print_paged(&text, ctx)
-    }
+    print_paged(&text, ctx)
 }
 
 struct RevisionQuery<'a> {
@@ -294,6 +305,7 @@ struct RevisionQuery<'a> {
     name_status: bool,
     patch: bool,
     reverse: bool,
+    json: bool,
     paths: &'a [Vec<Vec<u8>>],
 }
 
@@ -643,32 +655,16 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// Revisions matching `query` in deterministic topological DAG order,
     /// rendered with an ASCII DAG graph by default or flat lines with
     /// `--no-graph`.
-    #[cfg(test)]
     fn revisions(&mut self, query: &RevisionQuery<'_>) -> Result<String, CliError> {
-        self.revisions_inner(query, false)
-    }
-
-    fn revisions_inner(
-        &mut self,
-        query: &RevisionQuery<'_>,
-        as_json: bool,
-    ) -> Result<String, CliError> {
-        let empty = || {
-            if as_json {
-                json_output::empty_revisions_json()
-            } else {
-                empty_format_output(query.format)
-            }
-        };
         let view = self.view()?;
         if query.revision.is_none() && query.limit < usize::MAX {
             if query.limit == 0 {
-                return Ok(empty());
+                return Ok(empty_revisions_output(query));
             }
             let Some(view) = view else {
-                return Ok(empty());
+                return Ok(empty_revisions_output(query));
             };
-            return self.revisions_bounded(&view, query, as_json);
+            return self.revisions_bounded(&view, query);
         }
 
         let (repo, store, idx) = (self.repo, self.store, self.idx);
@@ -688,12 +684,12 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 Some(view) => {
                     revset::ancestors_of_cached(store, [view.working_copy.clone()], &mut changes)?
                 }
-                None => return Ok(empty()),
+                None => return Ok(empty_revisions_output(query)),
             }
         };
 
         if query.limit == 0 || selected.is_empty() {
-            return Ok(empty());
+            return Ok(empty_revisions_output(query));
         }
 
         for id in &selected {
@@ -764,7 +760,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         if selected.is_empty() {
-            return Ok(empty_format_output(query.format));
+            return Ok(empty_revisions_output(query));
         }
 
         // Compute effective parent edges within `selected` (nearest selected
@@ -795,7 +791,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             &mut changes,
             view.as_ref(),
             query,
-            as_json,
         )
     }
 
@@ -806,7 +801,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         &mut self,
         view: &View,
         query: &RevisionQuery<'_>,
-        as_json: bool,
     ) -> Result<String, CliError> {
         let mut roots = Vec::with_capacity(if query.all {
             view.branches()
@@ -928,10 +922,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         if matched.is_empty() {
-            if as_json {
-                return Ok(json_output::empty_revisions_json());
-            }
-            return Ok(empty_format_output(query.format));
+            return Ok(empty_revisions_output(query));
         }
 
         let selected: HashSet<ObjectId> = matched.into_iter().collect();
@@ -959,7 +950,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             &mut changes,
             Some(view),
             query,
-            as_json,
         )
     }
 
@@ -972,8 +962,11 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         changes: &mut HashMap<ObjectId, Change>,
         view: Option<&View>,
         query: &RevisionQuery<'_>,
-        as_json: bool,
     ) -> Result<String, CliError> {
+        if query.json {
+            return self.render_revisions_json(ordered, effective_parents, changes, view, query);
+        }
+
         let want_details = query.stat || query.name_status || query.patch;
         let mut tree_cache = TreeCache::new(self.store);
         let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
@@ -1052,20 +1045,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
-        if as_json {
-            return Ok(
-                self.render_revisions_json(&json_output::RevisionsJsonInput {
-                    ordered,
-                    effective_parents,
-                    changes,
-                    conflict_by_rev: &conflict_by_rev,
-                    branch_map: &branch_map,
-                    remote_map: &remote_map,
-                    tag_map: &tag_map,
-                    working_copy,
-                }),
-            );
-        }
         if query.format != LogFormat::Text {
             return Ok(render_export_format(&ExportInput {
                 format: query.format,
@@ -1686,50 +1665,23 @@ impl ChangeStatus {
             Self::Conflicted => 'C',
         }
     }
-}
 
-enum StatCounts {
-    Text { insertions: usize, deletions: usize },
-    Binary,
-}
-
-fn read_text_blob(repo: &Repo, entry: Option<&Entry>) -> Result<Option<Vec<u8>>, CliError> {
-    let Some(entry) = entry else {
-        return Ok(Some(Vec::new()));
-    };
-    if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
-        return Ok(None);
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Modified => "modified",
+            Self::Deleted => "deleted",
+            Self::Conflicted => "conflicted",
+        }
     }
-    let bytes = read_file(repo.store(), &entry.target)?;
-    if bytes.len() > MAX_STAT_BLOB_BYTES
-        || bytes.contains(&0)
-        || std::str::from_utf8(&bytes).is_err()
-    {
-        return Ok(None);
-    }
-    Ok(Some(bytes))
 }
 
-fn compute_stat_counts(
-    repo: &Repo,
-    before: Option<&Entry>,
-    after: Option<&Entry>,
-) -> Result<StatCounts, CliError> {
-    let Some(old_bytes) = read_text_blob(repo, before)? else {
-        return Ok(StatCounts::Binary);
-    };
-    let Some(new_bytes) = read_text_blob(repo, after)? else {
-        return Ok(StatCounts::Binary);
-    };
-    let old_refs = split_lines(&old_bytes);
-    let new_refs = split_lines(&new_bytes);
-    let matched = file_diff::match_lines(&old_refs, &new_refs).len();
-    let deletions = old_refs.len().saturating_sub(matched);
-    let insertions = new_refs.len().saturating_sub(matched);
-    Ok(StatCounts::Text {
-        insertions,
-        deletions,
-    })
+fn empty_revisions_output(query: &RevisionQuery<'_>) -> String {
+    if query.json {
+        json_output::empty_revisions_json()
+    } else {
+        empty_format_output(query.format)
+    }
 }
 
 /// Computes read-only `--name-status` and/or `--stat` summary lines for `change`,
@@ -1862,6 +1814,51 @@ fn revision_file_details(
     Ok(lines)
 }
 
+/// Computes read-only unified diff lines for `change` compared against its
+/// first parent (or an empty tree for root revisions), optionally filtered by
+/// `path_filters`.
+fn revision_patch_lines(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    change: &Change,
+    changes: &mut HashMap<ObjectId, Change>,
+    path_filters: &[Vec<u8>],
+    style: Style,
+) -> Result<Vec<String>, CliError> {
+    let parent_tree = if let Some(parent_id) = change.parents.first() {
+        let tree = if let Some(parent) = changes.get(parent_id) {
+            parent.tree.clone()
+        } else {
+            let bytes = store.get(parent_id)?;
+            let parent = Change::decode(&bytes).map_err(KernelError::from)?;
+            let tree = parent.tree.clone();
+            changes.insert(parent_id.clone(), parent);
+            tree
+        };
+        if tree == change.tree {
+            return Ok(Vec::new());
+        }
+        Some(tree)
+    } else {
+        None
+    };
+
+    let diffs = super::diff::compute_tree_diffs(
+        store,
+        parent_tree.as_ref(),
+        &change.tree,
+        path_filters,
+        repo.config().case_insensitive,
+        super::diff::DiffOptions::default(),
+    )?;
+    if diffs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rendered = String::new();
+    super::diff::render_patches_styled(&mut rendered, &diffs, style);
+    Ok(rendered.lines().map(str::to_owned).collect())
+}
+
 /// The decoded [`DelegationRecord`] in `.ord/runs/<run>/delegation`, only if
 /// its Entry_ID is `named`, the Delegation the Operation says it ran under.
 pub(crate) fn read_delegation_record(
@@ -1900,6 +1897,8 @@ pub(crate) fn format_time(ms: u64) -> String {
     format_utc_time(ms)
 }
 
+mod json_output;
+use json_output::{compute_stat_counts, StatCounts};
 #[cfg(test)]
 mod tests;
 

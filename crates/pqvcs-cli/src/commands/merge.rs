@@ -13,7 +13,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use super::dry_run::{render_wc_diff, run_dry_run};
+use super::dry_run::{compute_wc_diff, render_wc_diff, run_dry_run, write_wc_diff_fields};
 use super::editor;
 use super::integrate::{
     after_snapshot, dedup_preserving_order, empty_tree_id, ensure_no_existing_conflicts,
@@ -27,7 +27,7 @@ use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -37,6 +37,9 @@ use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+
+/// Stable schema tag for `ord merge --json` payloads.
+pub(crate) const MERGE_JSON_SCHEMA: &str = "pqvcs/merge/v1";
 
 /// Arguments of `ord merge`.
 #[derive(Debug, Args)]
@@ -182,17 +185,17 @@ fn apply_merge_locked(
     } = plan
     else {
         if json_output {
-            return write_stdout(&json::success(
-                "merge",
-                Json::Object(vec![
-                    ("dry_run", Json::Bool(false)),
-                    ("up_to_date", Json::Bool(true)),
-                    ("created", Json::Array(Vec::new())),
-                    ("conflicted_revisions", Json::Array(Vec::new())),
-                    ("summary", Json::String("already up to date".to_owned())),
-                ]),
-            ))
-            .map_err(|e| after_snapshot(snapshot_op, e));
+            let out = json::success_stream("merge", 192, |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", MERGE_JSON_SCHEMA);
+                    obj.field_bool("dry_run", false);
+                    obj.field_bool("up_to_date", true);
+                    obj.field_null("op_id");
+                    obj.field_array("created_revisions", |_| {});
+                    obj.field_array("conflicts", |_| {});
+                });
+            });
+            return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op, e));
         }
         return write_stdout("already up to date\n").map_err(|e| after_snapshot(snapshot_op, e));
     };
@@ -233,72 +236,57 @@ fn apply_merge_locked(
         bridge.set_wc_state(wc_state);
     }
 
-    let output_result = if json_output {
-        write_stdout(&json::success(
-            "merge",
-            Json::Object(vec![
-                ("dry_run", Json::Bool(false)),
-                ("up_to_date", Json::Bool(false)),
-                ("op", Json::String(op.to_string())),
-                (
-                    "working_copy",
-                    Json::String(next_view.working_copy.to_string()),
-                ),
-                (
-                    "created",
-                    Json::Array(
-                        created
-                            .iter()
-                            .map(|id| Json::String(id.to_string()))
-                            .collect(),
-                    ),
-                ),
-                (
-                    "conflicted_revisions",
-                    merge_conflicts_json(&conflicted_revs),
-                ),
-                ("summary", Json::String(summary.trim_end().to_owned())),
-            ]),
-        ))
-    } else {
-        let mut out = summary;
-        if !conflicted_revs.is_empty() {
-            out.push_str(&format_conflict_summary(
-                &conflicted_revs,
-                &next_view.working_copy,
-            ));
-        }
-        write_stdout(&out)
-    };
+    if json_output {
+        let out = json::success_stream("merge", 384, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", MERGE_JSON_SCHEMA);
+                obj.field_bool("dry_run", false);
+                obj.field_bool("up_to_date", false);
+                obj.field_str("op_id", &op.render());
+                obj.field_str("working_copy", &next_view.working_copy.render());
+                obj.field_str("summary", summary.trim_end());
+                obj.field_array("created_revisions", |arr| {
+                    for rev in &created {
+                        arr.str(&rev.render());
+                    }
+                });
+                obj.field_array("conflicts", |arr| {
+                    for (rev, paths) in &conflicted_revs {
+                        arr.object(|c| {
+                            c.field_str("revision", &rev.render());
+                            c.field_bool("is_working_copy", *rev == next_view.working_copy);
+                            c.field_array("paths", |p_arr| {
+                                for p in paths {
+                                    p_arr.str(&String::from_utf8_lossy(p));
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+        });
+        return super::finish_with_context(repo, idx, signer, Some(bridge))
+            .and_then(|()| write_stdout(&out))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            });
+    }
 
-    output_result
+    let mut out = summary;
+    if !conflicted_revs.is_empty() {
+        out.push_str(&format_conflict_summary(
+            &conflicted_revs,
+            &next_view.working_copy,
+        ));
+    }
+
+    write_stdout(&out)
         .and_then(|()| super::finish_with_context(repo, idx, signer, Some(bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
         })
-}
-
-fn merge_conflicts_json(conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)]) -> Json {
-    Json::Array(
-        conflicted_revs
-            .iter()
-            .map(|(rev_id, paths)| {
-                Json::Object(vec![
-                    ("revision", Json::String(rev_id.to_string())),
-                    (
-                        "paths",
-                        Json::Array(
-                            paths
-                                .iter()
-                                .map(|p| Json::String(String::from_utf8_lossy(p).into_owned()))
-                                .collect(),
-                        ),
-                    ),
-                ])
-            })
-            .collect(),
-    )
 }
 
 /// Read-only preview of `ord merge --dry-run`. Opens under the shared lock and
@@ -319,53 +307,49 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         let MergeOutcomePlan::Apply {
             old_wc_tree,
             new_wc_tree,
-            next_view,
-            created,
             summary,
             conflicted_revs,
+            ..
         } = plan
         else {
             if ctx.json() {
-                return write_stdout(&json::success(
-                    "merge",
-                    Json::Object(vec![
-                        ("dry_run", Json::Bool(true)),
-                        ("up_to_date", Json::Bool(true)),
-                        ("created", Json::Array(Vec::new())),
-                        ("conflicted_revisions", Json::Array(Vec::new())),
-                        ("summary", Json::String("already up to date".to_owned())),
-                    ]),
-                ));
+                let out = json::success_stream("merge", 192, |w| {
+                    w.object(|obj| {
+                        obj.field_str("schema", MERGE_JSON_SCHEMA);
+                        obj.field_bool("dry_run", true);
+                        obj.field_bool("up_to_date", true);
+                        obj.field_array("conflicts", |_| {});
+                    });
+                });
+                return write_stdout(&out);
             }
             return write_stdout("already up to date\n");
         };
 
         if ctx.json() {
-            return write_stdout(&json::success(
-                "merge",
-                Json::Object(vec![
-                    ("dry_run", Json::Bool(true)),
-                    ("up_to_date", Json::Bool(false)),
-                    (
-                        "working_copy",
-                        Json::String(next_view.working_copy.to_string()),
-                    ),
-                    (
-                        "created",
-                        Json::Array(
-                            created
-                                .iter()
-                                .map(|id| Json::String(id.to_string()))
-                                .collect(),
-                        ),
-                    ),
-                    (
-                        "conflicted_revisions",
-                        merge_conflicts_json(&conflicted_revs),
-                    ),
-                    ("summary", Json::String(summary.trim_end().to_owned())),
-                ]),
-            ));
+            let wc_diff = compute_wc_diff(state.overlay, &old_wc_tree, &new_wc_tree)?;
+            let out = json::success_stream("merge", 384, |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", MERGE_JSON_SCHEMA);
+                    obj.field_bool("dry_run", true);
+                    obj.field_bool("up_to_date", false);
+                    obj.field_str("summary", summary.trim_end());
+                    obj.field_array("conflicts", |arr| {
+                        for (rev, paths) in &conflicted_revs {
+                            arr.object(|c| {
+                                c.field_str("revision", &rev.render());
+                                c.field_array("paths", |p_arr| {
+                                    for p in paths {
+                                        p_arr.str(&String::from_utf8_lossy(p));
+                                    }
+                                });
+                            });
+                        }
+                    });
+                    write_wc_diff_fields(obj, &wc_diff);
+                });
+            });
+            return write_stdout(&out);
         }
 
         let mut out = summary;
