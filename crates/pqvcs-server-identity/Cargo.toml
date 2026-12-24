@@ -13,6 +13,7 @@ doctest = false
 
 [dependencies]
 aws-lc-rs.workspace = true
+pqvcs-path-guard.workspace = true
 pqvcs-server-error.workspace = true
 pqvcs-server-foundation.workspace = true
 pqvcs-wire.workspace = true

@@ -25,6 +25,7 @@ default = ["mldsa-context"]
 mldsa-context = ["dep:aws-lc-sys"]
 
 [dependencies]
+pqvcs-path-guard.workspace = true
 aws-lc-rs.workspace = true
 aws-lc-sys = { workspace = true, optional = true }
 fastcdc.workspace = true

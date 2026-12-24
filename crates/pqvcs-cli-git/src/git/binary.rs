@@ -11,6 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::Mutex;
 
+use pqvcs_cli_core::helpers::strip_windows_verbatim_prefix;
 use pqvcs_cli_core::CliError;
 
 mod batch;
@@ -183,6 +184,7 @@ impl Git {
     pub fn find(root: &Path) -> Result<Git, Unavailable> {
         let root =
             std::path::absolute(root).map_err(|_| Unavailable("repository root unavailable"))?;
+        let root = strip_windows_verbatim_prefix(&root).into_owned();
         let exe = selected_executable().ok_or(Unavailable("git not found"))?;
         let cached_version = cached_process_version(&exe)
             .or_else(|| crate::git::config::cached_version(&root, &exe));
@@ -208,6 +210,7 @@ impl Git {
             return None;
         }
         cache_process_version(exe.clone(), version);
+        let root = strip_windows_verbatim_prefix(&root).into_owned();
         let (git_dir, common_dir) = resolve_git_and_common_dir(&root);
         Some(Git {
             exe,
@@ -224,6 +227,7 @@ impl Git {
         root: PathBuf,
         exe: PathBuf,
     ) -> Result<Git, Unavailable> {
+        let root = strip_windows_verbatim_prefix(&root).into_owned();
         let (git_dir, common_dir) = resolve_git_and_common_dir(&root);
         if let Some(version) = cached_process_version(&exe) {
             if version >= MINIMUM_VERSION {
@@ -387,9 +391,10 @@ impl Git {
         args: &[&OsStr],
         stdin: &[u8],
     ) -> Result<Vec<u8>, CliError> {
+        let index = strip_windows_verbatim_prefix(index);
         let mut command = self.command_in(work_tree, args);
         command
-            .env("GIT_INDEX_FILE", index)
+            .env("GIT_INDEX_FILE", index.as_ref())
             .env(WORK_TREE_ENV, &self.work_tree)
             .stdin(if stdin.is_empty() {
                 Stdio::null()
@@ -419,9 +424,10 @@ impl Git {
         args: &[&OsStr],
     ) -> Result<Batch, CliError> {
         let name = command_name(args);
+        let index = strip_windows_verbatim_prefix(index);
         let mut command = self.command_in(work_tree, args);
         command
-            .env("GIT_INDEX_FILE", index)
+            .env("GIT_INDEX_FILE", index.as_ref())
             .env(WORK_TREE_ENV, &self.work_tree);
         spawn_batch(command, &name)
     }
@@ -538,12 +544,13 @@ impl Git {
     /// Runs `git init -q <args> <dir>` with the hook override. Unlike
     /// [`Git::run`], it names no repository, because `init` creates `dir`.
     pub(crate) fn init(&self, args: &[&OsStr], dir: &Path) -> Result<(), CliError> {
+        let dir = strip_windows_verbatim_prefix(dir);
         let mut command = Command::new(&self.exe);
         command
             .args(["-c", HOOKS_OVERRIDE])
             .args(["init", "-q"])
             .args(args)
-            .arg(dir)
+            .arg(dir.as_ref())
             .current_dir(&self.work_tree)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -560,13 +567,14 @@ impl Git {
     }
 
     fn command_in(&self, work_tree: &Path, args: &[&OsStr]) -> Command {
+        let work_tree = strip_windows_verbatim_prefix(work_tree);
         let mut command = Command::new(&self.exe);
         command
             .arg(prefixed_os("--git-dir=", &self.git_dir))
-            .arg(prefixed_os("--work-tree=", work_tree))
+            .arg(prefixed_os("--work-tree=", work_tree.as_ref()))
             .args(["-c", HOOKS_OVERRIDE])
             .args(args)
-            .current_dir(work_tree);
+            .current_dir(work_tree.as_ref());
         pqvcs_cli_core::env::apply_to_command(&mut command);
         scrub_environment(&mut command);
         command
@@ -737,8 +745,9 @@ fn hooks_path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
 
 /// Builds one `--option=<path>` argument without requiring the path to be UTF-8.
 fn prefixed_os(prefix: &str, path: &Path) -> OsString {
+    let simplified = strip_windows_verbatim_prefix(path);
     let mut out = OsString::from(prefix);
-    out.push(path.as_os_str());
+    out.push(simplified.as_os_str());
     out
 }
 

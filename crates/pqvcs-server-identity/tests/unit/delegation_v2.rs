@@ -739,3 +739,32 @@ fn trailing_byte_is_refused_at_first_unconsumed_byte() {
     trailing.push(0);
     assert_decode_error(&trailing, ErrorLabel::TrailingBytes, "trailing", TOTAL_LEN);
 }
+
+#[test]
+fn valid_guard_path_rejects_shared_portable_aliases_and_reserved_devices() {
+    for bad in [
+        &b"trail "[..],
+        b"src/trail /file",
+        ".g\u{131}t".as_bytes(),
+        b"GIT~1",
+        b"ORD~1",
+        ".g\u{200c}it".as_bytes(),
+        ".o\u{feff}rd".as_bytes(),
+        ".g\u{200c}\u{131}t".as_bytes(),
+        b".g\x01it",
+        b"COM0",
+        b"LPT0",
+        b"src/com0.txt",
+        b"src/lpt0.log",
+        "COM\u{b9}".as_bytes(),
+        "LPT\u{b2}".as_bytes(),
+        "COM\u{b3}".as_bytes(),
+    ] {
+        assert!(!valid_guard_path(bad, false), "path {bad:?}");
+        assert!(!valid_guard_path(bad, true), "pattern {bad:?}");
+    }
+    assert!(valid_guard_path(b"src/lib.rs", false));
+    assert!(valid_guard_path(b"src/**", true));
+    assert!(valid_guard_path(b"docs/file?.md", true));
+    assert!(!valid_guard_path(b"src/**", false));
+}

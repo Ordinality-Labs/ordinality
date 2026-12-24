@@ -30,22 +30,16 @@ use crate::field_wire::{
     decode_signed_header, encode_repo_ctx, encode_signed_header, put_b_bounded as put_b,
     put_list_count, put_u_bounded as put_u, FieldWireError, Reader, SignedHeaderPolicy,
 };
+use pqvcs_path_guard::{is_hfs_repository_alias, is_repository_alias, is_windows_reserved_device};
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::MAX_RECORD_BYTES;
 
-fn device_stem_reserved(stem: &[u8]) -> bool {
-    let upper = stem.to_ascii_uppercase();
-    if matches!(upper.as_slice(), b"CON" | b"PRN" | b"AUX" | b"NUL") {
-        return true;
-    }
-    match upper.as_slice() {
-        [b'C', b'O', b'M', digit] | [b'L', b'P', b'T', digit] => matches!(digit, b'1'..=b'9'),
-        _ => false,
-    }
-}
-
 fn valid_guard_segment(segment: &[u8], pattern: bool) -> bool {
-    if segment.is_empty() || segment.len() > 255 || segment.ends_with(b".") {
+    if segment.is_empty()
+        || segment.len() > 255
+        || segment.ends_with(b".")
+        || segment.ends_with(b" ")
+    {
         return false;
     }
     if segment.windows(2).any(|pair| pair == b"**") && segment != b"**" {
@@ -54,7 +48,10 @@ fn valid_guard_segment(segment: &[u8], pattern: bool) -> bool {
     if segment == b"**" {
         return pattern;
     }
-    if segment.eq_ignore_ascii_case(b".git") || segment.eq_ignore_ascii_case(b".ord") {
+    if is_repository_alias(segment)
+        || is_hfs_repository_alias(segment)
+        || is_windows_reserved_device(segment)
+    {
         return false;
     }
     let byte_ok = |byte: &u8| {
@@ -62,14 +59,7 @@ fn valid_guard_segment(segment: &[u8], pattern: bool) -> bool {
             || matches!(byte, b'.' | b'_' | b'-')
             || (pattern && matches!(byte, b'*' | b'?'))
     };
-    if !segment.iter().all(byte_ok) {
-        return false;
-    }
-    let stem = segment
-        .split(|byte| *byte == b'.')
-        .next()
-        .unwrap_or(segment);
-    !device_stem_reserved(stem)
+    segment.iter().all(byte_ok)
 }
 
 /// New-M4 path or path-pattern admission grammar. Matching remains byte-wise
