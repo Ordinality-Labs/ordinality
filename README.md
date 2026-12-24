@@ -24,6 +24,18 @@ and its before/after state as signed operations, a bad agent run can be rolled
 back in one command with `ord undo --run <run-prefix>` instead of making a
 human reconstruct it from pull requests.
 
+## Interactive walkthrough (no install required)
+
+Explore Ordinality's core workflows in your browser before installing Rust or cloning the repository:
+
+- **Launch hosted walkthrough:** [https://ordinality-labs.github.io/ordinality/](https://ordinality-labs.github.io/ordinality/) (step through the Core Workflow Suite, Home Workbench, How It Works, Action Log Inspector, and Try It Locally pages)
+- **Run the exact same pages offline:** clone the repository and open [`docs/prototypes/index.html`](docs/prototypes/index.html) directly in a browser, or serve locally with:
+  ```console
+  python3 -m http.server 8765 --directory docs/prototypes
+  ```
+
+> **Static prototype notice:** The walkthrough is a self-contained static HTML/CSS/JS prototype backed by simulated local fixtures modeled on `ord` CLI output. It makes zero external network or CDN requests and is not connected to a live backend, daemon, or server.
+
 ## How it works
 
 ```mermaid
