@@ -93,6 +93,7 @@ runs:
         INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
         INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
         RELEASE_TAG: ${{ github.event.release.tag_name }}
+        GH_TOKEN: ${{ inputs.token }}
       run: '"$GITHUB_ACTION_PATH/run.sh" --validate-only'
 
     - name: Download and verify prebuilt pqvcs-sign
