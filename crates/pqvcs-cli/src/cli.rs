@@ -62,7 +62,10 @@ use crate::CliError;
 const CLI_AFTER_HELP: &str = "\
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 17 functions
-  ord help templates   Complete log template placeholders, escapes, and styling rules";
+  ord help templates   Complete log template placeholders, escapes, and styling rules
+
+Experimental preview commands (hidden from the default list):
+  Run `ord hosted --help` (local-only offline pins/policies; no remote server) or `ord rehearse --help` (unstable candidate rehearsal preview) to opt in.";
 
 const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide
@@ -305,7 +308,7 @@ enum Command {
     /// Manage local-only enrollment pins, signed policies, and sync gates (no remote server).
     ///
     /// These subcommands manage local pins and policy state and never contact a remote host.
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
@@ -327,7 +330,7 @@ enum Command {
     #[command(subcommand)]
     Key(KeyCommand),
     /// Rehearse integrating several candidates without changing anything.
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Rehearse(RehearseCommand),
     /// Generate shell completion scripts for bash, zsh, fish, or powershell.
     Completions(CompletionsArgs),
@@ -753,13 +756,13 @@ fn finish_exit(
                 return ExitCode::from(*exit_code);
             }
             if is_proof_verify && matches!(e, CliError::Io { .. }) {
-                eprintln!("ord: {e}");
+                eprintln!("{}", e.diagnostic().render_terminal());
                 return ExitCode::from(74);
             }
             if let Some(command) = json_cmd {
                 eprintln!("{}", crate::json::error(command, &e).trim_end());
             } else {
-                eprintln!("ord: {e}");
+                eprintln!("{}", e.diagnostic().render_terminal());
             }
             ExitCode::FAILURE
         }
@@ -800,7 +803,7 @@ pub fn run_binary() -> ExitCode {
     let expanded_args = match expand_cli_aliases(raw_args) {
         Ok(args) => args,
         Err(e) => {
-            eprintln!("ord: {e}");
+            eprintln!("{}", e.diagnostic().render_terminal());
             return ExitCode::FAILURE;
         }
     };

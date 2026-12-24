@@ -98,14 +98,14 @@ pub const REPO_TEMP_PATTERNS: &[RepoTempPattern] = &[
 ];
 
 /// Returns a process-unique monotonic suffix (`<pid>-<counter>`).
-pub(crate) fn next_suffix() -> String {
+fn next_suffix() -> String {
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{}-{seq}", std::process::id())
 }
 
 /// Returns a process-unique lowercase ASCII letter suffix for filesystem probes
 /// that require alphabetic characters (such as case-sensitivity checks).
-pub(crate) fn next_alpha_suffix() -> String {
+fn next_alpha_suffix() -> String {
     let pid = u64::from(std::process::id());
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut out = String::with_capacity(24);
