@@ -507,7 +507,14 @@
     const rev = getCurrentRevision();
     const x = DAG_POSITIONS[idx];
 
-    scrubber.value = String(idx);
+    const valueText =
+      'Rev ' + (idx + 1) + ' of ' + state.revisions.length + ', ' + rev.id + ' ' + rev.label;
+    if (window.OrdAriaState && typeof window.OrdAriaState.syncRangeValueText === 'function') {
+      window.OrdAriaState.syncRangeValueText(scrubber, valueText, { value: idx });
+    } else {
+      scrubber.value = String(idx);
+      scrubber.setAttribute('aria-valuetext', valueText);
+    }
     scrubberReadout.textContent = 'Rev ' + (idx + 1) + ' / ' + state.revisions.length + ' (' + rev.id + ')';
 
     selectedRevSummary.innerHTML =

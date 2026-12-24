@@ -194,7 +194,17 @@
       })
       .join('');
 
-    list.querySelectorAll('.queue-item-btn').forEach(function (btn) {
+    var queueButtons = list.querySelectorAll('.queue-item-btn');
+    if (window.OrdAriaState && typeof window.OrdAriaState.syncCurrentGroup === 'function') {
+      window.OrdAriaState.syncCurrentGroup(
+        queueButtons,
+        function (btn) {
+          return btn.getAttribute('data-conflict-id') === state.selectedConflictId;
+        },
+        { activeClass: 'is-selected', token: 'true' }
+      );
+    }
+    queueButtons.forEach(function (btn) {
       btn.addEventListener('click', function () {
         state.selectedConflictId = btn.getAttribute('data-conflict-id');
         state.selectedHunkIndex = 0;
@@ -282,14 +292,22 @@
       renderDiffColumn(activeHunk.oursLabel, activeHunk.oursStats, 'diff-head-ours', activeHunk.oursLines, 'ours') +
       renderDiffColumn(activeHunk.theirsLabel, activeHunk.theirsStats, 'diff-head-theirs', activeHunk.theirsLines, 'theirs');
 
-    document.querySelectorAll('#hunk-actions button').forEach(function (btn) {
-      var choice = btn.getAttribute('data-choice');
-      if (activeHunk.choice === choice) {
-        btn.className = 'btn btn-primary';
-      } else {
-        btn.className = 'btn';
-      }
-    });
+    var hunkActionBtns = document.querySelectorAll('#hunk-actions button');
+    if (window.OrdAriaState && typeof window.OrdAriaState.syncPressedGroup === 'function') {
+      window.OrdAriaState.syncPressedGroup(
+        hunkActionBtns,
+        function (btn) {
+          return btn.getAttribute('data-choice') === activeHunk.choice;
+        },
+        { activeClassName: 'btn btn-primary', inactiveClassName: 'btn' }
+      );
+    } else {
+      hunkActionBtns.forEach(function (btn) {
+        var isActive = activeHunk.choice === btn.getAttribute('data-choice');
+        btn.className = isActive ? 'btn btn-primary' : 'btn';
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      });
+    }
 
     var badgesEl = document.getElementById('resolved-status-badges');
     badgesEl.innerHTML = file.hunks
@@ -315,13 +333,18 @@
         } else if (h.choice === 'manual') {
           choiceTitle = 'Manual Edit';
         }
+        var headId = 'hunk-card-head-' + idx;
+        var resolvedStr = String(h.resolvedText || '');
+        var rows = Math.max(3, resolvedStr.split('\n').length);
         return (
           '<div class="' +
           cardCls +
           '" data-hunk-card-index="' +
           idx +
           '">' +
-          '<div class="hunk-card-head">' +
+          '<div class="hunk-card-head" id="' +
+          headId +
+          '">' +
           '<span>Hunk ' +
           h.index +
           ' — ' +
@@ -331,11 +354,15 @@
           escapeHtml(h.previewRange) +
           '</span>' +
           '</div>' +
-          '<pre class="hunk-card-editor" contenteditable="true" data-hunk-editor="' +
+          '<textarea class="hunk-card-editor" data-hunk-editor="' +
           idx +
-          '">' +
-          escapeHtml(h.resolvedText) +
-          '</pre>' +
+          '" aria-labelledby="' +
+          headId +
+          '" rows="' +
+          rows +
+          '" spellcheck="false">' +
+          escapeHtml(resolvedStr) +
+          '</textarea>' +
           '</div>'
         );
       })
@@ -352,10 +379,15 @@
     });
 
     hunksContainer.querySelectorAll('[data-hunk-editor]').forEach(function (editor) {
+      editor.addEventListener('click', function (e) {
+        e.stopPropagation();
+      });
       editor.addEventListener('input', function () {
         var idx = Number(editor.getAttribute('data-hunk-editor'));
         var targetHunk = file.hunks[idx];
-        targetHunk.resolvedText = editor.textContent || '';
+        var nextValue = editor.value || '';
+        editor.rows = Math.max(3, nextValue.split('\n').length);
+        targetHunk.resolvedText = nextValue;
         if (targetHunk.resolvedText.indexOf('<<<<<<<') === -1) {
           targetHunk.status = 'resolved';
           if (!targetHunk.choice) {
@@ -1366,11 +1398,28 @@
     });
   }
 
+  function syncLogFilterButtons() {
+    var buttons = document.querySelectorAll('#log-filter-list .filter-btn');
+    if (window.OrdAriaState && typeof window.OrdAriaState.syncPressedGroup === 'function') {
+      window.OrdAriaState.syncPressedGroup(
+        buttons,
+        function (btn) {
+          return btn.getAttribute('data-actor') === state.selectedLogActor;
+        },
+        { activeClass: 'is-active' }
+      );
+    } else {
+      buttons.forEach(function (btn) {
+        var isActive = btn.getAttribute('data-actor') === state.selectedLogActor;
+        btn.classList.toggle('is-active', isActive);
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      });
+    }
+  }
+
   function navigateToActionLogByChangeId(changeId) {
     state.selectedLogActor = 'all';
-    document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (btn) {
-      btn.classList.toggle('is-active', btn.getAttribute('data-actor') === 'all');
-    });
+    syncLogFilterButtons();
     var match = state.data.actionLog.find(function (op) {
       return op.changeId === changeId;
     });
@@ -1493,7 +1542,17 @@
       })
       .join('');
 
-    list.querySelectorAll('.queue-item-btn').forEach(function (btn) {
+    var proofQueueButtons = list.querySelectorAll('.queue-item-btn');
+    if (window.OrdAriaState && typeof window.OrdAriaState.syncCurrentGroup === 'function') {
+      window.OrdAriaState.syncCurrentGroup(
+        proofQueueButtons,
+        function (btn) {
+          return btn.getAttribute('data-proof-id') === selected.bundleId;
+        },
+        { activeClass: 'is-selected', token: 'true' }
+      );
+    }
+    proofQueueButtons.forEach(function (btn) {
       btn.addEventListener('click', function () {
         state.selectedProofId = btn.getAttribute('data-proof-id');
         state.proofHighlightKey = null;
@@ -1657,6 +1716,7 @@
   /* ── Action Log Rendering ─────────────────────────────────────────────── */
 
   function renderActionLog() {
+    syncLogFilterButtons();
     var allOps = state.data.actionLog;
     document.getElementById('count-actor-all').textContent = String(allOps.length);
     document.getElementById('count-actor-human').textContent = String(
@@ -2966,9 +3026,7 @@
     document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
         state.selectedLogActor = btn.getAttribute('data-actor');
-        document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (b) {
-          b.classList.toggle('is-active', b === btn);
-        });
+        syncLogFilterButtons();
         renderActionLog();
       });
     });
