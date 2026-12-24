@@ -590,7 +590,7 @@ impl Repo {
     ) -> Result<T, CliError> {
         if self.mode != LockMode::Write {
             return Err(pqvcs_kernel::KernelError::InvalidParams(
-                "batched object store writes require LockMode::Write",
+                "internal error: attempted batched object store write without a repository write lock",
             )
             .into());
         }
@@ -614,7 +614,7 @@ impl Repo {
     pub fn write_config(&mut self, config: Config) -> Result<(), CliError> {
         if self.mode != LockMode::Write {
             return Err(pqvcs_kernel::KernelError::InvalidParams(
-                "writing .ord/config requires LockMode::Write",
+                "internal error: attempted to update repository configuration without a write lock",
             )
             .into());
         }

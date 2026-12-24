@@ -186,11 +186,10 @@ fn restore_output_escapes_printed_path_names() {
     let missing = ord.run(["restore", "line\nfeed"]);
     assert_eq!(missing.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&missing.stderr);
-    assert!(
-        stderr.contains("path not found: line\\x0afeed"),
-        "stderr: {stderr}"
-    );
-    assert!(!stderr.trim_end().contains('\n'), "stderr: {stderr}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 2, "stderr: {stderr}");
+    assert_eq!(lines[0], "ord: path not found: line\\x0afeed");
+    assert!(lines[1].starts_with("hint: "), "stderr: {stderr}");
 }
 
 #[test]

@@ -421,7 +421,10 @@ mod tests {
             "{stderr}"
         );
         assert!(stderr.contains(r"\x0a"), "{stderr}");
-        assert_eq!(stderr.lines().count(), 1, "unescaped Git stderr: {stderr}");
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(lines.len(), 2, "unescaped Git stderr: {stderr}");
+        assert!(lines[0].starts_with("ord: "), "{stderr}");
+        assert_eq!(lines[1], "hint: run 'ord undo' to take it back");
         assert_eq!(git_text(&ord, &["rev-parse", "HEAD"]), head);
 
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();

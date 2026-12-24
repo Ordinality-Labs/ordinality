@@ -579,7 +579,7 @@ fn corrupt_signer(path: &Path) -> CliError {
 /// Refuses to use `store` if it resolves inside `repo_root`.
 ///
 /// The error carries display-escaped paths and a full copyable
-/// `PQVCS_KEY_DIR` setting pointing to a safe platform default outside the
+/// `ORD_KEY_DIR` setting pointing to a safe platform default outside the
 /// repository (or a placeholder when no platform default lies outside it).
 pub fn ensure_key_store_outside_repo(repo_root: &Path, store: &KeyStore) -> Result<(), CliError> {
     let cwd = std::env::current_dir().map_err(|source| CliError::Io {
@@ -608,8 +608,9 @@ fn ensure_key_store_outside_repo_in(
     ))
 }
 
-/// Platform default key-store candidates (ignoring `PQVCS_KEY_DIR`), returning
-/// the first one that resolves outside `resolved_root`.
+/// Platform default key-store candidates (ignoring `ORD_KEY_DIR` and legacy
+/// `PQVCS_KEY_DIR`), returning the first one that resolves outside
+/// `resolved_root`.
 fn safe_default_outside(
     resolved_root: &Path,
     cwd: &Path,
@@ -703,11 +704,11 @@ fn ps_single_quote(text: &str) -> String {
 fn env_setting_placeholder() -> &'static str {
     #[cfg(windows)]
     {
-        "$env:PQVCS_KEY_DIR = 'C:\\path\\outside\\repo'"
+        "$env:ORD_KEY_DIR = 'C:\\path\\outside\\repo'"
     }
     #[cfg(not(windows))]
     {
-        "export PQVCS_KEY_DIR=/path/outside/repo"
+        "export ORD_KEY_DIR=/path/outside/repo"
     }
 }
 

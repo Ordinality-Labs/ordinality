@@ -476,13 +476,13 @@ fn finish_exit(
                 return ExitCode::from(*exit_code);
             }
             if is_proof_verify && matches!(e, CliError::Io { .. }) {
-                eprintln!("ord: {e}");
+                eprintln!("{}", e.diagnostic().render_terminal());
                 return ExitCode::from(74);
             }
             if let Some(command) = json_cmd {
                 eprintln!("{}", crate::json::error(command, &e).trim_end());
             } else {
-                eprintln!("ord: {e}");
+                eprintln!("{}", e.diagnostic().render_terminal());
             }
             ExitCode::FAILURE
         }
@@ -503,7 +503,7 @@ pub fn run_binary() -> ExitCode {
     let expanded_args = match expand_cli_aliases(raw_args) {
         Ok(args) => args,
         Err(e) => {
-            eprintln!("ord: {e}");
+            eprintln!("{}", e.diagnostic().render_terminal());
             return ExitCode::FAILURE;
         }
     };

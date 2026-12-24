@@ -39,14 +39,20 @@ pub fn try_success_stream<E>(
 }
 
 /// One runtime-error envelope, terminated by a newline. `message` is a human
-/// diagnostic; `error.kind` is the stable machine-readable field.
+/// diagnostic; `error.kind` is the stable machine-readable field; `error.hint`
+/// is an additive recovery hint when one applies.
 pub fn error(command: &str, error: &CliError) -> String {
+    let diagnostic = error.diagnostic();
+    let mut extra = Vec::new();
+    if let Some(hint) = diagnostic.hint {
+        extra.push(("hint", Json::text(hint)));
+    }
     pqvcs_kernel::json::error_envelope(
         SCHEMA,
         command,
         error.stable_kind(),
-        error.to_string(),
-        Vec::new(),
+        diagnostic.summary,
+        extra,
     )
 }
 
@@ -70,5 +76,23 @@ mod tests {
             });
         });
         assert_eq!(streamed, dom);
+    }
+
+    #[test]
+    fn error_envelope_includes_additive_hint_when_present() {
+        let rendered = error("status", &CliError::NoRepository);
+        assert_eq!(
+            rendered,
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in an ord repository (no .ord directory here or above)\",\"hint\":\"run 'ord init' to create a repository here, or pass '-C <dir>' to target an existing repository\"}}\n"
+        );
+    }
+
+    #[test]
+    fn error_envelope_omits_hint_when_absent() {
+        let rendered = error("proof create", &CliError::ProofCreate { exit_code: 3 });
+        assert_eq!(
+            rendered,
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"proof create\",\"ok\":false,\"error\":{\"kind\":\"proof_creation_failed\",\"message\":\"proof creation failed\"}}\n"
+        );
     }
 }

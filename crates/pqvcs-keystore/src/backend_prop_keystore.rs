@@ -13,7 +13,6 @@ use std::sync::{Arc, Barrier};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
 use proptest::prelude::*;
 
-use crate::file::{DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR};
 use crate::{device_entry_name, durability_marker_name, Created, KeyStore, KeyStoreError};
 
 /// A directory under the system temp dir, removed on drop (no `tempfile`
@@ -131,7 +130,8 @@ fn vars() -> impl Strategy<Value = Var> {
     prop_oneof![Just(Var::Unset), Just(Var::Empty), Just(Var::Set)]
 }
 
-const LOCATION_VARS: [&str; 5] = [
+const LOCATION_VARS: [&str; 6] = [
+    "ORD_KEY_DIR",
     "PQVCS_KEY_DIR",
     "PQVCS_SIGN_KEY_DIR",
     "LOCALAPPDATA",
@@ -256,7 +256,7 @@ proptest! {
     // Feature: m2-local-daily-driver, Property 7: Stored keys are never replaced
     #[test]
     fn device_keys_are_created_only_in_the_device_key_dir(
-        settings in proptest::array::uniform5(vars()),
+        settings in proptest::array::uniform6(vars()),
         profile in profiles(),
     ) {
         let t = TestDir::new("loc");
@@ -277,8 +277,11 @@ proptest! {
         }
         let env = |name: &str| map.get(name).cloned();
 
-        // The Device_Key_Dir rule (Requirement 7.2), written out again.
-        let expected = if let Some(v) = value.get("PQVCS_KEY_DIR") {
+        // The Device_Key_Dir rule (Requirement 7.2): ORD_KEY_DIR, then
+        // legacy PQVCS_KEY_DIR, then the platform default.
+        let expected = if let Some(v) = value.get("ORD_KEY_DIR") {
+            Some(v.clone())
+        } else if let Some(v) = value.get("PQVCS_KEY_DIR") {
             Some(v.clone())
         } else if cfg!(windows) {
             value.get("LOCALAPPDATA").map(|v| v.join("pqvcs"))
@@ -287,7 +290,7 @@ proptest! {
         } else {
             value.get("HOME").map(|v| v.join(".local").join("share").join("pqvcs"))
         };
-        let device = KeyStore::locate(DEVICE_KEY_DIR_VAR, DEVICE_KEY_DIR_NAME, env);
+        let device = KeyStore::locate_device(env);
         prop_assert_eq!(device.as_ref().map(|s| s.dir().to_owned()), expected);
         let sign = KeyStore::locate("PQVCS_SIGN_KEY_DIR", "pqvcs-sign", env);
 

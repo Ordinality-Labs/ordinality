@@ -101,8 +101,11 @@ pub(crate) fn fail_next_dir_sync_for_test(dir: impl Into<PathBuf>, fault: DirSyn
     dir_sync_faults::push(dir.into(), fault);
 }
 
-/// The environment variable that overrides the Device_Key_Dir on every platform.
-pub const DEVICE_KEY_DIR_VAR: &str = "PQVCS_KEY_DIR";
+/// The primary environment variable that overrides the Device_Key_Dir on every platform.
+pub const DEVICE_KEY_DIR_VAR: &str = "ORD_KEY_DIR";
+/// The legacy environment variable alias for [`DEVICE_KEY_DIR_VAR`], consulted
+/// when `ORD_KEY_DIR` is unset or empty.
+pub const LEGACY_DEVICE_KEY_DIR_VAR: &str = "PQVCS_KEY_DIR";
 /// The Device_Key_Dir's name under the per-user data directory.
 pub const DEVICE_KEY_DIR_NAME: &str = "pqvcs";
 /// Largest key file accepted. The longest current Secret_Key_Text is an
@@ -182,11 +185,41 @@ impl KeyStore {
     }
 
     /// The Device_Key_Dir from the environment (Requirement 7.2).
+    ///
+    /// Checks `ORD_KEY_DIR` first, then falls back to legacy `PQVCS_KEY_DIR`
+    /// when `ORD_KEY_DIR` is unset or empty, and finally uses the platform
+    /// per-user data directory.
     pub fn device_default() -> Result<Self, KeyStoreError> {
-        Self::locate(DEVICE_KEY_DIR_VAR, DEVICE_KEY_DIR_NAME, |name| {
-            std::env::var_os(name)
-        })
-        .ok_or(KeyStoreError::NoLocation)
+        Self::locate_device(|name| std::env::var_os(name)).ok_or(KeyStoreError::NoLocation)
+    }
+
+    /// Resolves the Device_Key_Dir using `env`: `ORD_KEY_DIR`, else legacy
+    /// `PQVCS_KEY_DIR`, else the platform per-user data directory
+    /// (`%LOCALAPPDATA%\pqvcs` on Windows; `$XDG_DATA_HOME/pqvcs` or
+    /// `$HOME/.local/share/pqvcs` elsewhere). An empty variable counts as
+    /// unset. Returns `None` when nothing is set.
+    pub fn locate_device(env: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
+        Self::locate_with_fallback(
+            DEVICE_KEY_DIR_VAR,
+            LEGACY_DEVICE_KEY_DIR_VAR,
+            DEVICE_KEY_DIR_NAME,
+            env,
+        )
+    }
+
+    /// Like [`Self::locate`], checking `primary_var` first and falling back to
+    /// `fallback_var` when `primary_var` is unset or empty, before consulting
+    /// the platform per-user data directory.
+    pub fn locate_with_fallback(
+        primary_var: &str,
+        fallback_var: &str,
+        dir_name: &str,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Option<Self> {
+        if let Some(dir) = env(primary_var).filter(|v| !v.is_empty()) {
+            return Some(Self::file(dir));
+        }
+        Self::locate(fallback_var, dir_name, env)
     }
 
     /// The on-ramp's lookup order, reading variables through `env`: `var`;

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStoreError;
 
+pub use crate::diagnostic::CliDiagnostic;
+
 /// Everything an `ord` command can fail with.
 #[derive(thiserror::Error, Debug)]
 pub enum CliError {
@@ -56,7 +58,7 @@ pub enum CliError {
         key_dir: String,
         /// The escaped working copy root.
         repo_root: String,
-        /// Actionable `PQVCS_KEY_DIR` setting to fix the configuration.
+        /// Actionable `ORD_KEY_DIR` setting to fix the configuration.
         guidance: String,
     },
     /// `ord save` found no change against the parent Revision.
@@ -291,6 +293,12 @@ pub enum CliError {
 }
 
 impl CliError {
+    /// Builds a structured user-facing [`CliDiagnostic`] with a plain-language
+    /// summary and optional recovery hint.
+    pub fn diagnostic(&self) -> CliDiagnostic {
+        crate::diagnostic::format_cli_diagnostic(self)
+    }
+
     /// The stable machine-readable kind used in JSON error envelopes.
     ///
     /// These values are intentionally broad. They identify the failure

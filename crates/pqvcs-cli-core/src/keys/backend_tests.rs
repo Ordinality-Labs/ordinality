@@ -871,25 +871,25 @@ fn refusal_escapes_control_characters_and_quotes_special_paths() {
     #[cfg(not(windows))]
     {
         assert!(
-            msg.contains("export PQVCS_KEY_DIR='safe dir/it'\\''s/$(pqvcs)'"),
+            msg.contains("export ORD_KEY_DIR='safe dir/it'\\''s/$(pqvcs)'"),
             "{msg}"
         );
         let utf8_dir = PathBuf::from("/home/josé/a\\b/pqvcs");
         assert_eq!(
             env_setting_hint(&utf8_dir).as_deref(),
-            Some("export PQVCS_KEY_DIR='/home/josé/a\\b/pqvcs'")
+            Some("export ORD_KEY_DIR='/home/josé/a\\b/pqvcs'")
         );
     }
     #[cfg(windows)]
     {
         assert!(
-            msg.contains("$env:PQVCS_KEY_DIR = 'safe dir/it''s/$(pqvcs)'"),
+            msg.contains("$env:ORD_KEY_DIR = 'safe dir/it''s/$(pqvcs)'"),
             "{msg}"
         );
         let curly_dir = PathBuf::from("C:\\Users\\O\u{2019}Neil\\pqvcs");
         assert_eq!(
             env_setting_hint(&curly_dir).as_deref(),
-            Some("$env:PQVCS_KEY_DIR = 'C:\\Users\\O\u{2019}\u{2019}Neil\\pqvcs'")
+            Some("$env:ORD_KEY_DIR = 'C:\\Users\\O\u{2019}\u{2019}Neil\\pqvcs'")
         );
     }
 

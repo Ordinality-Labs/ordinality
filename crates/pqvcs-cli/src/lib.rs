@@ -53,7 +53,7 @@ pub(crate) use pqvcs_cli_core::tree_path;
 pub use pqvcs_cli_git::{bridge_context, git, hooks};
 
 pub use cli::run_binary;
-pub use pqvcs_cli_core::CliError;
+pub use pqvcs_cli_core::{CliDiagnostic, CliError};
 
 #[cfg(all(test, unix))]
 pub(crate) use pqvcs_cli_core::mkfifo_for_test;
