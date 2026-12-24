@@ -17,6 +17,26 @@
 #   GITHUB_STEP_SUMMARY         optional step summary markdown file
 set -euo pipefail
 
+# Bash 4.0+ is required for `globstar` and associative arrays (`declare -A`).
+# On macOS `/bin/bash` is 3.2; re-exec with a Bash 4+ binary if available.
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+    if [ "${ORD_VERIFY_PROOF_REEXEC:-0}" != 1 ]; then
+        for _bash_candidate in /opt/homebrew/bin/bash /usr/local/bin/bash; do
+            if [ -x "$_bash_candidate" ]; then
+                _bash_major="$("$_bash_candidate" -c 'printf "%s" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || echo 0)"
+                case "$_bash_major" in
+                '' | *[!0-9]*) _bash_major=0 ;;
+                esac
+                if [ "$_bash_major" -ge 4 ]; then
+                    exec env ORD_VERIFY_PROOF_REEXEC=1 "$_bash_candidate" "$0" "$@"
+                fi
+            fi
+        done
+    fi
+    printf '::error::actions/verify-proof requires Bash 4.0 or newer (found %s)\n' "${BASH_VERSION:-unknown}" >&2
+    exit 1
+fi
+
 escape_cmd_data() {
     local s="$1"
     local cr=$'\r'

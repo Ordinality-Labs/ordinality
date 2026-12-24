@@ -438,9 +438,65 @@ fn proof_verify_rejects_symlink_and_fifo_bundle_without_blocking() {
 }
 
 #[cfg(unix)]
+fn resolve_action_bash() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        Some(PathBuf::from("bash"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // Mirror scripts/check.sh::resolve_onramp_bash: actions/verify-proof/run.sh
+        // requires Bash 4+ (`globstar`, `declare -A`) and `jq`. macOS ships Bash 3.2
+        // at `/bin/bash`, so probe Homebrew/usr-local Bash 4+ before skipping.
+        let has_jq = Command::new("jq")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !has_jq {
+            return None;
+        }
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(env_bash) = std::env::var_os("BASH").filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(env_bash));
+        }
+        candidates.push(PathBuf::from("bash"));
+        candidates.push(PathBuf::from("/opt/homebrew/bin/bash"));
+        candidates.push(PathBuf::from("/usr/local/bin/bash"));
+
+        for candidate in candidates {
+            let Ok(out) = Command::new(&candidate)
+                .args(["-c", r#"printf '%s' "${BASH_VERSINFO[0]:-0}""#])
+                .output()
+            else {
+                continue;
+            };
+            if !out.status.success() {
+                continue;
+            }
+            let major = String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .parse::<u32>()
+                .unwrap_or(0);
+            if major >= 4 {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn verify_proof_action_script_enforces_trust_anchors_and_rejects_forgeries() {
     use std::os::unix::fs::symlink;
+
+    let Some(bash_bin) = resolve_action_bash() else {
+        eprintln!(
+            "skipping verify_proof_action_script_enforces_trust_anchors_and_rejects_forgeries: \
+             Bash 4+ and jq are required for actions/verify-proof/run.sh"
+        );
+        return;
+    };
 
     let (ord, valid_proof, signers) = create_human_proof("verify-proof-action-script");
     let valid_bytes = fs::read(&valid_proof).unwrap();
@@ -459,7 +515,7 @@ fn verify_proof_action_script_enforces_trust_anchors_and_rejects_forgeries() {
         .expect("workspace root");
     let run_sh = workspace_root.join("actions/verify-proof/run.sh");
 
-    let missing_anchors = Command::new("bash")
+    let missing_anchors = Command::new(&bash_bin)
         .arg(&run_sh)
         .arg("--validate-only")
         .env("INPUT_FILES", &valid_proof)
@@ -477,7 +533,7 @@ fn verify_proof_action_script_enforces_trust_anchors_and_rejects_forgeries() {
 
     let symlink_anchors = ord.dir().join("signers-link");
     symlink(&signers, &symlink_anchors).unwrap();
-    let bad_symlink = Command::new("bash")
+    let bad_symlink = Command::new(&bash_bin)
         .arg(&run_sh)
         .arg("--validate-only")
         .env("INPUT_FILES", &valid_proof)
@@ -497,7 +553,7 @@ fn verify_proof_action_script_enforces_trust_anchors_and_rejects_forgeries() {
     let ok_gh_summary = ord.dir().join("gh-summary-ok.txt");
     fs::write(&ok_gh_out, b"").unwrap();
     fs::write(&ok_gh_summary, b"").unwrap();
-    let ok_run = Command::new("bash")
+    let ok_run = Command::new(&bash_bin)
         .arg(&run_sh)
         .env("ORD_BIN", binary())
         .env("INPUT_FILES", &valid_proof)
@@ -525,7 +581,7 @@ fn verify_proof_action_script_enforces_trust_anchors_and_rejects_forgeries() {
     let bad_gh_summary = ord.dir().join("gh-summary-forged.txt");
     fs::write(&bad_gh_out, b"").unwrap();
     fs::write(&bad_gh_summary, b"").unwrap();
-    let bad_run = Command::new("bash")
+    let bad_run = Command::new(&bash_bin)
         .arg(&run_sh)
         .env("ORD_BIN", binary())
         .env("INPUT_FILES", &forged_proof)
