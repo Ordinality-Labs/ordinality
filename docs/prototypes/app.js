@@ -17,6 +17,18 @@
     'hosted-policy-gates'
   ];
 
+  var VIEW_TITLES = {
+    'action-log': 'Action Log — Ordinality Prototype Suite',
+    'conflict-resolver': 'Conflict Resolver — Ordinality Prototype Suite',
+    'offline-proofs': 'Offline Proofs — Ordinality Prototype Suite',
+    'git-bridge': 'Git Bridge — Ordinality Prototype Suite',
+    'rehearsal-matrix': 'Rehearsal Matrix — Ordinality Prototype Suite',
+    'agent-guardrails': 'Agent Guardrails — Ordinality Prototype Suite',
+    'op-diff-evolog': 'Op Diff & Evolog — Ordinality Prototype Suite',
+    'key-trust-blame': 'Key Trust & Blame — Ordinality Prototype Suite',
+    'hosted-policy-gates': 'Hosted Policy — Ordinality Prototype Suite'
+  };
+
   function createInitialProofState(data) {
     var trusted = {};
     if (data.trustedSigners) {
@@ -106,9 +118,36 @@
       .replace(/"/g, '&quot;');
   }
 
+  function preserveFocus(container, renderFn, options) {
+    if (window.OrdFocusManager && typeof window.OrdFocusManager.preserveFocus === 'function') {
+      return window.OrdFocusManager.preserveFocus(container, renderFn, options);
+    }
+    renderFn();
+    return null;
+  }
+
+  function moveFocusSafely(candidates, options) {
+    if (window.OrdFocusManager && typeof window.OrdFocusManager.moveFocusSafely === 'function') {
+      return window.OrdFocusManager.moveFocusSafely(candidates, options);
+    }
+    return null;
+  }
+
   function appendCliLog(cmd, out) {
     state.cliLog.unshift({ cmd: cmd, out: out });
     renderCliDrawer();
+  }
+
+  function announceStatus(message) {
+    if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
+      window.OrdLiveAnnouncer.announceStatus(message);
+    }
+  }
+
+  function announceAlert(message) {
+    if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceAlert === 'function') {
+      window.OrdLiveAnnouncer.announceAlert(message);
+    }
   }
 
   function getParkedCount() {
@@ -136,6 +175,9 @@
         panel.classList.remove('is-active');
       }
     });
+    if (VIEW_TITLES[viewName]) {
+      document.title = VIEW_TITLES[viewName];
+    }
     if (updateHash !== false) {
       window.history.replaceState(null, '', '#' + viewName);
     }
@@ -158,48 +200,60 @@
     }).length;
     document.getElementById('conflict-queue-count').textContent = String(unresolvedCount);
 
-    list.innerHTML = state.data.conflicts
-      .map(function (file) {
-        var resolved = file.hunks.filter(function (h) {
-          return h.status === 'resolved';
-        }).length;
-        var total = file.hunks.length;
-        var isSelected = file.id === state.selectedConflictId;
-        var hunkLabel = total === 1 ? '1 hunk' : total + ' hunks';
-        var metaClass = isSelected ? 'queue-hunks-active' : 'queue-hunks-muted';
-        var rightLabel = file.saved ? 'saved' : resolved + '/' + total;
-        return (
-          '<li>' +
-          '<button type="button" class="queue-item-btn' +
-          (isSelected ? ' is-selected' : '') +
-          '" data-conflict-id="' +
-          escapeHtml(file.id) +
-          '">' +
-          '<div class="queue-path">' +
-          escapeHtml(file.path) +
-          '</div>' +
-          '<div class="queue-meta">' +
-          '<span class="' +
-          metaClass +
-          '">' +
-          escapeHtml(hunkLabel) +
-          '</span>' +
-          '<span class="mono text-muted">' +
-          escapeHtml(rightLabel) +
-          '</span>' +
-          '</div>' +
-          '</button>' +
-          '</li>'
-        );
-      })
-      .join('');
+    preserveFocus(list, function () {
+      list.innerHTML = state.data.conflicts
+        .map(function (file) {
+          var resolved = file.hunks.filter(function (h) {
+            return h.status === 'resolved';
+          }).length;
+          var total = file.hunks.length;
+          var isSelected = file.id === state.selectedConflictId;
+          var hunkLabel = total === 1 ? '1 hunk' : total + ' hunks';
+          var metaClass = isSelected ? 'queue-hunks-active' : 'queue-hunks-muted';
+          var rightLabel = file.saved ? 'saved' : resolved + '/' + total;
+          return (
+            '<li>' +
+            '<button type="button" class="queue-item-btn' +
+            (isSelected ? ' is-selected' : '') +
+            '" data-conflict-id="' +
+            escapeHtml(file.id) +
+            '">' +
+            '<div class="queue-path">' +
+            escapeHtml(file.path) +
+            '</div>' +
+            '<div class="queue-meta">' +
+            '<span class="' +
+            metaClass +
+            '">' +
+            escapeHtml(hunkLabel) +
+            '</span>' +
+            '<span class="mono text-muted">' +
+            escapeHtml(rightLabel) +
+            '</span>' +
+            '</div>' +
+            '</button>' +
+            '</li>'
+          );
+        })
+        .join('');
 
-    list.querySelectorAll('.queue-item-btn').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        state.selectedConflictId = btn.getAttribute('data-conflict-id');
-        state.selectedHunkIndex = 0;
-        document.getElementById('resolver-save-feedback').textContent = '';
-        renderConflictResolver();
+      var queueButtons = list.querySelectorAll('.queue-item-btn');
+      if (window.OrdAriaState && typeof window.OrdAriaState.syncCurrentGroup === 'function') {
+        window.OrdAriaState.syncCurrentGroup(
+          queueButtons,
+          function (btn) {
+            return btn.getAttribute('data-conflict-id') === state.selectedConflictId;
+          },
+          { activeClass: 'is-selected', token: 'true' }
+        );
+      }
+      queueButtons.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.selectedConflictId = btn.getAttribute('data-conflict-id');
+          state.selectedHunkIndex = 0;
+          document.getElementById('resolver-save-feedback').textContent = '';
+          renderConflictResolver();
+        });
       });
     });
 
@@ -213,9 +267,16 @@
       .map(function (line) {
         var rowClass = 'code-line';
         var prefix = '';
+        var displayText = line.text;
         if (line.diff) {
           if (sideType === 'base') {
             rowClass += ' is-base-diff';
+            prefix = '<span class="diff-marker-base" aria-label="Changed base line">~</span>';
+            if (displayText.charAt(0) === ' ') {
+              displayText = displayText.slice(1);
+            } else {
+              prefix += ' ';
+            }
           } else if (sideType === 'ours') {
             rowClass += ' is-ours-diff';
             prefix = '<span class="diff-marker-ours">+</span>   ';
@@ -233,7 +294,7 @@
           '</span>' +
           '<span class="code-line-text">' +
           prefix +
-          escapeHtml(line.text) +
+          escapeHtml(displayText) +
           '</span>' +
           '</div>'
         );
@@ -282,14 +343,22 @@
       renderDiffColumn(activeHunk.oursLabel, activeHunk.oursStats, 'diff-head-ours', activeHunk.oursLines, 'ours') +
       renderDiffColumn(activeHunk.theirsLabel, activeHunk.theirsStats, 'diff-head-theirs', activeHunk.theirsLines, 'theirs');
 
-    document.querySelectorAll('#hunk-actions button').forEach(function (btn) {
-      var choice = btn.getAttribute('data-choice');
-      if (activeHunk.choice === choice) {
-        btn.className = 'btn btn-primary';
-      } else {
-        btn.className = 'btn';
-      }
-    });
+    var hunkActionBtns = document.querySelectorAll('#hunk-actions button');
+    if (window.OrdAriaState && typeof window.OrdAriaState.syncPressedGroup === 'function') {
+      window.OrdAriaState.syncPressedGroup(
+        hunkActionBtns,
+        function (btn) {
+          return btn.getAttribute('data-choice') === activeHunk.choice;
+        },
+        { activeClassName: 'btn btn-primary', inactiveClassName: 'btn' }
+      );
+    } else {
+      hunkActionBtns.forEach(function (btn) {
+        var isActive = activeHunk.choice === btn.getAttribute('data-choice');
+        btn.className = isActive ? 'btn btn-primary' : 'btn';
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      });
+    }
 
     var badgesEl = document.getElementById('resolved-status-badges');
     badgesEl.innerHTML = file.hunks
@@ -301,68 +370,96 @@
       .join('');
 
     var hunksContainer = document.getElementById('resolved-hunks-container');
-    hunksContainer.innerHTML = file.hunks
-      .map(function (h, idx) {
-        var isResolved = h.status === 'resolved';
-        var cardCls = isResolved ? 'hunk-card is-resolved' : 'hunk-card is-pending';
-        var choiceTitle = 'Pending Selection';
-        if (h.choice === 'ours') {
-          choiceTitle = h.oursLabel;
-        } else if (h.choice === 'theirs') {
-          choiceTitle = h.theirsLabel;
-        } else if (h.choice === 'both') {
-          choiceTitle = 'Combined (Ours + Theirs)';
-        } else if (h.choice === 'manual') {
-          choiceTitle = 'Manual Edit';
-        }
-        return (
-          '<div class="' +
-          cardCls +
-          '" data-hunk-card-index="' +
-          idx +
-          '">' +
-          '<div class="hunk-card-head">' +
-          '<span>Hunk ' +
-          h.index +
-          ' — ' +
-          escapeHtml(choiceTitle) +
-          '</span>' +
-          '<span class="mono">' +
-          escapeHtml(h.previewRange) +
-          '</span>' +
-          '</div>' +
-          '<pre class="hunk-card-editor" contenteditable="true" data-hunk-editor="' +
-          idx +
-          '">' +
-          escapeHtml(h.resolvedText) +
-          '</pre>' +
-          '</div>'
-        );
-      })
-      .join('');
-
-    hunksContainer.querySelectorAll('.hunk-card').forEach(function (card) {
-      card.addEventListener('click', function () {
-        var idx = Number(card.getAttribute('data-hunk-card-index'));
-        if (idx !== state.selectedHunkIndex) {
-          state.selectedHunkIndex = idx;
-          renderConflictResolver();
-        }
-      });
-    });
-
-    hunksContainer.querySelectorAll('[data-hunk-editor]').forEach(function (editor) {
-      editor.addEventListener('input', function () {
-        var idx = Number(editor.getAttribute('data-hunk-editor'));
-        var targetHunk = file.hunks[idx];
-        targetHunk.resolvedText = editor.textContent || '';
-        if (targetHunk.resolvedText.indexOf('<<<<<<<') === -1) {
-          targetHunk.status = 'resolved';
-          if (!targetHunk.choice) {
-            targetHunk.choice = 'manual';
+    preserveFocus(hunksContainer, function () {
+      hunksContainer.innerHTML = file.hunks
+        .map(function (h, idx) {
+          var isResolved = h.status === 'resolved';
+          var cardCls = isResolved ? 'hunk-card is-resolved' : 'hunk-card is-pending';
+          var choiceTitle = 'Pending Selection';
+          if (h.choice === 'ours') {
+            choiceTitle = h.oursLabel;
+          } else if (h.choice === 'theirs') {
+            choiceTitle = h.theirsLabel;
+          } else if (h.choice === 'both') {
+            choiceTitle = 'Combined (Ours + Theirs)';
+          } else if (h.choice === 'manual') {
+            choiceTitle = 'Manual Edit';
           }
-          renderConflictQueue();
-        }
+          var headId = 'hunk-card-head-' + idx;
+          var resolvedStr = String(h.resolvedText || '');
+          var rows = Math.max(3, resolvedStr.split('\n').length);
+          return (
+            '<div class="' +
+            cardCls +
+            '" data-hunk-card-index="' +
+            idx +
+            '">' +
+            '<div class="hunk-card-head" id="' +
+            headId +
+            '">' +
+            '<span>Hunk ' +
+            h.index +
+            ' — ' +
+            escapeHtml(choiceTitle) +
+            '</span>' +
+            '<span class="mono">' +
+            escapeHtml(h.previewRange) +
+            '</span>' +
+            '</div>' +
+            '<textarea class="hunk-card-editor" data-hunk-editor="' +
+            idx +
+            '" aria-labelledby="' +
+            headId +
+            '" rows="' +
+            rows +
+            '" spellcheck="false">' +
+            escapeHtml(resolvedStr) +
+            '</textarea>' +
+            '</div>'
+          );
+        })
+        .join('');
+
+      hunksContainer.querySelectorAll('.hunk-card').forEach(function (card) {
+        card.addEventListener('click', function () {
+          var idx = Number(card.getAttribute('data-hunk-card-index'));
+          if (idx !== state.selectedHunkIndex) {
+            state.selectedHunkIndex = idx;
+            renderConflictResolver();
+            var nextHunk = file.hunks[state.selectedHunkIndex];
+            announceStatus(
+              'Selected Hunk ' +
+                (state.selectedHunkIndex + 1) +
+                ' of ' +
+                file.hunks.length +
+                ' in ' +
+                file.path +
+                ' (' +
+                nextHunk.range +
+                ').'
+            );
+          }
+        });
+      });
+
+      hunksContainer.querySelectorAll('[data-hunk-editor]').forEach(function (editor) {
+        editor.addEventListener('click', function (e) {
+          e.stopPropagation();
+        });
+        editor.addEventListener('input', function () {
+          var idx = Number(editor.getAttribute('data-hunk-editor'));
+          var targetHunk = file.hunks[idx];
+          var nextValue = editor.value || '';
+          editor.rows = Math.max(3, nextValue.split('\n').length);
+          targetHunk.resolvedText = nextValue;
+          if (targetHunk.resolvedText.indexOf('<<<<<<<') === -1) {
+            targetHunk.status = 'resolved';
+            if (!targetHunk.choice) {
+              targetHunk.choice = 'manual';
+            }
+            renderConflictQueue();
+          }
+        });
       });
     });
 
@@ -484,40 +581,42 @@
       'ord diff \u00b7 ' + selected.changeId;
 
     var tabsEl = document.getElementById('bridge-diff-tabs');
-    tabsEl.innerHTML = selected.files
-      .map(function (f) {
-        var isSelected = activeFile && f.path === activeFile.path;
-        return (
-          '<button type="button" class="bridge-diff-tab" role="tab" aria-selected="' +
-          String(isSelected) +
-          '" data-diff-file-path="' +
-          escapeHtml(f.path) +
-          '">' +
-          '<span class="text-accent">' +
-          escapeHtml(f.status) +
-          '</span>' +
-          '<span>' +
-          escapeHtml(f.path) +
-          '</span>' +
-          '<span class="text-muted">(' +
-          escapeHtml(f.delta) +
-          ')</span>' +
-          '</button>'
-        );
-      })
-      .join('');
+    preserveFocus(tabsEl, function () {
+      tabsEl.innerHTML = selected.files
+        .map(function (f) {
+          var isSelected = activeFile && f.path === activeFile.path;
+          return (
+            '<button type="button" class="bridge-diff-tab" role="tab" aria-selected="' +
+            String(isSelected) +
+            '" data-diff-file-path="' +
+            escapeHtml(f.path) +
+            '">' +
+            '<span class="text-accent">' +
+            escapeHtml(f.status) +
+            '</span>' +
+            '<span>' +
+            escapeHtml(f.path) +
+            '</span>' +
+            '<span class="text-muted">(' +
+            escapeHtml(f.delta) +
+            ')</span>' +
+            '</button>'
+          );
+        })
+        .join('');
 
-    tabsEl.querySelectorAll('[data-diff-file-path]').forEach(function (tab) {
-      tab.addEventListener('click', function () {
-        state.selectedBridgeFilePath = tab.getAttribute('data-diff-file-path');
-        appendCliLog(
-          '$ ord diff',
-          'Showing unified diff for ' +
-            state.selectedBridgeFilePath +
-            ' in ' +
-            selected.changeId
-        );
-        renderGitBridge();
+      tabsEl.querySelectorAll('[data-diff-file-path]').forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          state.selectedBridgeFilePath = tab.getAttribute('data-diff-file-path');
+          appendCliLog(
+            '$ ord diff',
+            'Showing unified diff for ' +
+              state.selectedBridgeFilePath +
+              ' in ' +
+              selected.changeId
+          );
+          renderGitBridge();
+        });
       });
     });
 
@@ -596,13 +695,36 @@
     var refList = document.getElementById('bridge-ref-list');
     document.getElementById('bridge-ref-count').textContent =
       state.data.repo.refMappings.length + ' active';
-    refList.innerHTML = state.data.repo.refMappings
-      .map(function (ref) {
-        var isFiltered = state.selectedBridgeRefFilter === ref.ordRef;
-        var filteredTag = isFiltered
-          ? '<span class="ref-filtered-tag">Filtered</span>'
-          : '';
-        if (ref.kind === 'branch') {
+    preserveFocus(refList, function () {
+      refList.innerHTML = state.data.repo.refMappings
+        .map(function (ref) {
+          var isFiltered = state.selectedBridgeRefFilter === ref.ordRef;
+          var filteredTag = isFiltered
+            ? '<span class="ref-filtered-tag">Filtered</span>'
+            : '';
+          if (ref.kind === 'branch') {
+            return (
+              '<button type="button" class="ref-card' +
+              (isFiltered ? ' is-active' : '') +
+              '" data-ord-ref="' +
+              escapeHtml(ref.ordRef) +
+              '" aria-pressed="' +
+              String(isFiltered) +
+              '">' +
+              '<div class="ref-card-head">' +
+              '<span class="ref-name">' +
+              escapeHtml(ref.ordRef) +
+              '</span>' +
+              filteredTag +
+              '</div>' +
+              '<div class="ref-target">' +
+              '<span class="text-accent">-&gt; ' +
+              escapeHtml(ref.gitRef) +
+              '</span>' +
+              '</div>' +
+              '</button>'
+            );
+          }
           return (
             '<button type="button" class="ref-card' +
             (isFiltered ? ' is-active' : '') +
@@ -618,47 +740,36 @@
             filteredTag +
             '</div>' +
             '<div class="ref-target">' +
-            '<span class="text-accent">-&gt; ' +
+            '<span>' +
+            escapeHtml(ref.detail) +
+            '</span>' +
+            '<span>' +
             escapeHtml(ref.gitRef) +
             '</span>' +
             '</div>' +
             '</button>'
           );
-        }
-        return (
-          '<button type="button" class="ref-card' +
-          (isFiltered ? ' is-active' : '') +
-          '" data-ord-ref="' +
-          escapeHtml(ref.ordRef) +
-          '" aria-pressed="' +
-          String(isFiltered) +
-          '">' +
-          '<div class="ref-card-head">' +
-          '<span class="ref-name">' +
-          escapeHtml(ref.ordRef) +
-          '</span>' +
-          filteredTag +
-          '</div>' +
-          '<div class="ref-target">' +
-          '<span>' +
-          escapeHtml(ref.detail) +
-          '</span>' +
-          '<span>' +
-          escapeHtml(ref.gitRef) +
-          '</span>' +
-          '</div>' +
-          '</button>'
-        );
-      })
-      .join('');
+        })
+        .join('');
 
-    refList.querySelectorAll('.ref-card').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        var ordRef = btn.getAttribute('data-ord-ref');
-        state.selectedBridgeRefFilter =
-          state.selectedBridgeRefFilter === ordRef ? null : ordRef;
-        appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
-        renderGitBridge();
+      refList.querySelectorAll('.ref-card').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var ordRef = btn.getAttribute('data-ord-ref');
+          state.selectedBridgeRefFilter =
+            state.selectedBridgeRefFilter === ordRef ? null : ordRef;
+          appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
+          renderGitBridge();
+          var count = getFilteredBridgeRevisions().length;
+          announceStatus(
+            state.selectedBridgeRefFilter
+              ? 'Filtered Git Bridge to ' +
+                  state.selectedBridgeRefFilter +
+                  ': showing ' +
+                  count +
+                  (count === 1 ? ' revision.' : ' revisions.')
+              : 'Cleared ref filter: showing ' + count + (count === 1 ? ' revision.' : ' revisions.')
+          );
+        });
       });
     });
 
@@ -690,6 +801,10 @@
           state.selectedBridgeRefFilter = null;
           appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
           renderGitBridge();
+          var count = getFilteredBridgeRevisions().length;
+          announceStatus(
+            'Cleared ref filter: showing ' + count + (count === 1 ? ' revision.' : ' revisions.')
+          );
         });
     } else {
       filterSlot.innerHTML =
@@ -697,109 +812,154 @@
     }
 
     var tbody = document.getElementById('bridge-revisions-tbody');
-    tbody.innerHTML = filteredRevisions
-      .map(function (rev) {
-        var isSelected = selected && rev.changeId === selected.changeId;
-        var primaryAction = '';
-        if (rev.status === 'Parked') {
-          primaryAction =
-            '<button type="button" class="btn btn-sm" data-row-action="preview-import" data-change-id="' +
-            escapeHtml(rev.changeId) +
-            '">Preview Import</button>';
-        } else if (rev.status === 'Ahead by 1') {
-          primaryAction =
-            '<button type="button" class="btn btn-sm" data-row-action="re-park" data-change-id="' +
-            escapeHtml(rev.changeId) +
-            '">Re-park</button>';
+    preserveFocus(
+      tbody,
+      function () {
+        tbody.innerHTML = filteredRevisions
+          .map(function (rev) {
+            var isSelected = selected && rev.changeId === selected.changeId;
+            var primaryAction = '';
+            if (rev.status === 'Parked') {
+              primaryAction =
+                '<button type="button" class="btn btn-sm" data-row-action="preview-import" data-change-id="' +
+                escapeHtml(rev.changeId) +
+                '">Preview Import</button>';
+            } else if (rev.status === 'Ahead by 1') {
+              primaryAction =
+                '<button type="button" class="btn btn-sm" data-row-action="re-park" data-change-id="' +
+                escapeHtml(rev.changeId) +
+                '">Re-park</button>';
+            }
+            return (
+              '<tr class="' +
+              (isSelected ? 'is-selected' : '') +
+              '" data-change-id="' +
+              escapeHtml(rev.changeId) +
+              '">' +
+              '<td class="mono" style="font-size: 12px; font-weight: ' +
+              (isSelected ? '600' : '400') +
+              ';">' +
+              escapeHtml(rev.changeId) +
+              '</td>' +
+              '<td class="mono text-muted" style="font-size: 12px;">' +
+              escapeHtml(rev.gitSha) +
+              '</td>' +
+              '<td><span class="' +
+              statusBadgeClass(rev.status) +
+              '">' +
+              escapeHtml(rev.status) +
+              '</span></td>' +
+              '<td class="text-right"><div class="table-actions">' +
+              primaryAction +
+              '<button type="button" class="btn btn-sm" data-row-action="inspect-diff" data-change-id="' +
+              escapeHtml(rev.changeId) +
+              '">Inspect Diff</button>' +
+              '</div></td>' +
+              '</tr>'
+            );
+          })
+          .join('');
+
+        if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.bindSelectableTable === 'function') {
+          window.OrdKeyboardWidgets.bindSelectableTable(tbody, {
+            rowIdAttr: 'data-change-id',
+            selectedId: selected ? selected.changeId : null,
+            onSelect: function (changeId) {
+              state.selectedBridgeId = changeId;
+              renderGitBridge();
+            },
+            getAnnouncement: function (changeId) {
+              var rev = state.data.bridgeRevisions.find(function (r) {
+                return r.changeId === changeId;
+              });
+              return rev
+                ? 'Selected bridge revision ' + rev.changeId + ', status ' + rev.status + '.'
+                : 'Selected bridge revision ' + changeId + '.';
+            }
+          });
+        } else {
+          tbody.querySelectorAll('tr').forEach(function (row) {
+            row.addEventListener('click', function (e) {
+              if (e.target.closest('button')) return;
+              state.selectedBridgeId = row.getAttribute('data-change-id');
+              renderGitBridge();
+            });
+          });
         }
-        return (
-          '<tr class="' +
-          (isSelected ? 'is-selected' : '') +
-          '" data-change-id="' +
-          escapeHtml(rev.changeId) +
-          '">' +
-          '<td class="mono" style="font-size: 12px; font-weight: ' +
-          (isSelected ? '600' : '400') +
-          ';">' +
-          escapeHtml(rev.changeId) +
-          '</td>' +
-          '<td class="mono text-muted" style="font-size: 12px;">' +
-          escapeHtml(rev.gitSha) +
-          '</td>' +
-          '<td><span class="' +
-          statusBadgeClass(rev.status) +
-          '">' +
-          escapeHtml(rev.status) +
-          '</span></td>' +
-          '<td class="text-right"><div class="table-actions">' +
-          primaryAction +
-          '<button type="button" class="btn btn-sm" data-row-action="inspect-diff" data-change-id="' +
-          escapeHtml(rev.changeId) +
-          '">Inspect Diff</button>' +
-          '</div></td>' +
-          '</tr>'
-        );
-      })
-      .join('');
 
-    tbody.querySelectorAll('tr').forEach(function (row) {
-      row.addEventListener('click', function (e) {
-        if (e.target.closest('button')) return;
-        state.selectedBridgeId = row.getAttribute('data-change-id');
-        renderGitBridge();
-      });
-    });
+        tbody.querySelectorAll('[data-row-action]').forEach(function (btn) {
+          btn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            var action = btn.getAttribute('data-row-action');
+            var changeId = btn.getAttribute('data-change-id');
+            var rev = state.data.bridgeRevisions.find(function (r) {
+              return r.changeId === changeId;
+            });
+            if (!rev) return;
+            state.selectedBridgeId = changeId;
 
-    tbody.querySelectorAll('[data-row-action]').forEach(function (btn) {
-      btn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        var action = btn.getAttribute('data-row-action');
-        var changeId = btn.getAttribute('data-change-id');
-        var rev = state.data.bridgeRevisions.find(function (r) {
-          return r.changeId === changeId;
+            if (action === 'preview-import') {
+              appendCliLog('$ ord git push --dry-run origin main', rev.dryRunOutput);
+              announceStatus('Loaded import dry-run preview for ' + rev.changeId + '.');
+            } else if (action === 're-park') {
+              rev.status = 'Parked';
+              rev.dryRunOutput =
+                '+ parked ' +
+                rev.changeId +
+                ' (' +
+                rev.gitSha +
+                ') in local preview\n~ awaiting explicit ord git sync to align ' +
+                rev.ordRef +
+                ' -> ' +
+                rev.gitRef;
+              appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
+              announceStatus('Re-parked ' + rev.changeId + ' in local preview.');
+            } else if (action === 'inspect-diff') {
+              if (rev.files && rev.files.length > 0) {
+                state.selectedBridgeFilePath = rev.files[0].path;
+              }
+              appendCliLog(
+                '$ ord diff',
+                'Inspecting ' +
+                  rev.changeId +
+                  ' (' +
+                  rev.files.length +
+                  (rev.files.length === 1 ? ' file' : ' files') +
+                  ') in Unified Tree Diff'
+              );
+              announceStatus(
+                'Inspecting unified diff for ' +
+                  rev.changeId +
+                  ' (' +
+                  rev.files.length +
+                  (rev.files.length === 1 ? ' file' : ' files') +
+                  ').'
+              );
+            }
+            renderGitBridge();
+            renderConflictQueue();
+          });
         });
-        if (!rev) return;
-        state.selectedBridgeId = changeId;
-
-        if (action === 'preview-import') {
-          appendCliLog('$ ord git push --dry-run origin main', rev.dryRunOutput);
-        } else if (action === 're-park') {
-          rev.status = 'Parked';
-          rev.dryRunOutput =
-            '+ parked ' +
-            rev.changeId +
-            ' (' +
-            rev.gitSha +
-            ') in local preview\n~ awaiting explicit ord git sync to align ' +
-            rev.ordRef +
-            ' -> ' +
-            rev.gitRef;
-          appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
-        } else if (action === 'inspect-diff') {
-          if (rev.files && rev.files.length > 0) {
-            state.selectedBridgeFilePath = rev.files[0].path;
+      },
+      {
+        resolveFallback: function (container, snapshot) {
+          var changeId = snapshot.attrs['data-change-id'];
+          if (!changeId) {
+            return container.querySelector('button[data-row-action]');
           }
-          appendCliLog(
-            '$ ord diff',
-            'Inspecting ' +
-              rev.changeId +
-              ' (' +
-              rev.files.length +
-              (rev.files.length === 1 ? ' file' : ' files') +
-              ') in Unified Tree Diff'
-          );
-          renderGitBridge();
-          renderConflictQueue();
-          var diffBody = document.getElementById('bridge-diff-body');
-          if (diffBody) {
-            diffBody.focus({ preventScroll: false });
+          var escapedId = String(changeId).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+          var row = container.querySelector('tr[data-change-id="' + escapedId + '"]');
+          if (!row) {
+            return container.querySelector('button[data-row-action]');
           }
-          return;
-        }
-        renderGitBridge();
-        renderConflictQueue();
-      });
-    });
+          return [
+            row.querySelector('button[data-row-action="preview-import"]'),
+            row.querySelector('button[data-row-action="re-park"]'),
+            row.querySelector('button[data-row-action]'),
+          ];
+        },
+      }
+    );
 
     /* Center Unified Tree Diff Panel */
     renderBridgeUnifiedDiff(selected);
@@ -828,45 +988,47 @@
     document.getElementById('affected-files-count').textContent =
       selected.files.length + (selected.files.length === 1 ? ' file' : ' files');
     var affectedFilesEl = document.getElementById('affected-files-list');
-    affectedFilesEl.innerHTML = selected.files
-      .map(function (f) {
-        var isActive = f.path === state.selectedBridgeFilePath;
-        return (
-          '<button type="button" class="affected-file-row affected-file-btn' +
-          (isActive ? ' is-active' : '') +
-          '" data-file-path="' +
-          escapeHtml(f.path) +
-          '" aria-pressed="' +
-          String(isActive) +
-          '">' +
-          '<span class="file-header-left" style="gap: 6px;">' +
-          '<span class="mono text-accent" style="font-size: 11px; font-weight: 600;">' +
-          escapeHtml(f.status) +
-          '</span>' +
-          '<span class="mono" style="font-size: 12px;">' +
-          escapeHtml(f.path) +
-          '</span>' +
-          '</span>' +
-          '<span class="mono text-muted" style="font-size: 11px;">' +
-          escapeHtml(f.delta) +
-          '</span>' +
-          '</button>'
-        );
-      })
-      .join('');
+    preserveFocus(affectedFilesEl, function () {
+      affectedFilesEl.innerHTML = selected.files
+        .map(function (f) {
+          var isActive = f.path === state.selectedBridgeFilePath;
+          return (
+            '<button type="button" class="affected-file-row affected-file-btn' +
+            (isActive ? ' is-active' : '') +
+            '" data-file-path="' +
+            escapeHtml(f.path) +
+            '" aria-pressed="' +
+            String(isActive) +
+            '">' +
+            '<span class="file-header-left" style="gap: 6px;">' +
+            '<span class="mono text-accent" style="font-size: 11px; font-weight: 600;">' +
+            escapeHtml(f.status) +
+            '</span>' +
+            '<span class="mono" style="font-size: 12px;">' +
+            escapeHtml(f.path) +
+            '</span>' +
+            '</span>' +
+            '<span class="mono text-muted" style="font-size: 11px;">' +
+            escapeHtml(f.delta) +
+            '</span>' +
+            '</button>'
+          );
+        })
+        .join('');
 
-    affectedFilesEl.querySelectorAll('.affected-file-btn').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        state.selectedBridgeFilePath = btn.getAttribute('data-file-path');
-        appendCliLog(
-          '$ ord diff',
-          'Opened unified diff for ' +
-            state.selectedBridgeFilePath +
-            ' (' +
-            selected.changeId +
-            ')'
-        );
-        renderGitBridge();
+      affectedFilesEl.querySelectorAll('.affected-file-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.selectedBridgeFilePath = btn.getAttribute('data-file-path');
+          appendCliLog(
+            '$ ord diff',
+            'Opened unified diff for ' +
+              state.selectedBridgeFilePath +
+              ' (' +
+              selected.changeId +
+              ')'
+          );
+          renderGitBridge();
+        });
       });
     });
 
@@ -1238,6 +1400,7 @@
     }
 
     if (shouldHighlight) {
+      announceStatus(resultEl.textContent);
       state.proofHighlightKey = 'warrantScope';
       renderProofDiagnosticJson(bundle, getBundleVerification(bundle));
       renderProofChecks(bundle, getBundleVerification(bundle));
@@ -1366,11 +1529,28 @@
     });
   }
 
+  function syncLogFilterButtons() {
+    var buttons = document.querySelectorAll('#log-filter-list .filter-btn');
+    if (window.OrdAriaState && typeof window.OrdAriaState.syncPressedGroup === 'function') {
+      window.OrdAriaState.syncPressedGroup(
+        buttons,
+        function (btn) {
+          return btn.getAttribute('data-actor') === state.selectedLogActor;
+        },
+        { activeClass: 'is-active' }
+      );
+    } else {
+      buttons.forEach(function (btn) {
+        var isActive = btn.getAttribute('data-actor') === state.selectedLogActor;
+        btn.classList.toggle('is-active', isActive);
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      });
+    }
+  }
+
   function navigateToActionLogByChangeId(changeId) {
     state.selectedLogActor = 'all';
-    document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (btn) {
-      btn.classList.toggle('is-active', btn.getAttribute('data-actor') === 'all');
-    });
+    syncLogFilterButtons();
     var match = state.data.actionLog.find(function (op) {
       return op.changeId === changeId;
     });
@@ -1455,50 +1635,62 @@
     var isDirty = Boolean(state.proofDirty[selected.bundleId]);
 
     var list = document.getElementById('proof-bundles-list');
-    list.innerHTML = bundles
-      .map(function (b) {
-        var isSelected = b.bundleId === selected.bundleId;
-        var bVer = getBundleVerification(b);
-        var verdictCls =
-          bVer.verdict === 'refused'
-            ? 'queue-verdict-refused'
-            : bVer.verdict === 'incomplete'
-              ? 'queue-verdict-incomplete'
-              : 'queue-verdict-accepted';
-        return (
-          '<li>' +
-          '<button type="button" class="queue-item-btn' +
-          (isSelected ? ' is-selected' : '') +
-          '" data-proof-id="' +
-          escapeHtml(b.bundleId) +
-          '">' +
-          '<div class="queue-path">' +
-          escapeHtml(b.bundleId) +
-          '</div>' +
-          '<div class="queue-meta">' +
-          '<span class="' +
-          (isSelected ? 'queue-hunks-active' : 'queue-hunks-muted') +
-          '">' +
-          escapeHtml(b.warrantScope) +
-          '</span>' +
-          '<span class="mono ' +
-          verdictCls +
-          '">' +
-          escapeHtml(bVer.shortLabel) +
-          '</span>' +
-          '</div>' +
-          '</button>' +
-          '</li>'
-        );
-      })
-      .join('');
+    preserveFocus(list, function () {
+      list.innerHTML = bundles
+        .map(function (b) {
+          var isSelected = b.bundleId === selected.bundleId;
+          var bVer = getBundleVerification(b);
+          var verdictCls =
+            bVer.verdict === 'refused'
+              ? 'queue-verdict-refused'
+              : bVer.verdict === 'incomplete'
+                ? 'queue-verdict-incomplete'
+                : 'queue-verdict-accepted';
+          return (
+            '<li>' +
+            '<button type="button" class="queue-item-btn' +
+            (isSelected ? ' is-selected' : '') +
+            '" data-proof-id="' +
+            escapeHtml(b.bundleId) +
+            '">' +
+            '<div class="queue-path">' +
+            escapeHtml(b.bundleId) +
+            '</div>' +
+            '<div class="queue-meta">' +
+            '<span class="' +
+            (isSelected ? 'queue-hunks-active' : 'queue-hunks-muted') +
+            '">' +
+            escapeHtml(b.warrantScope) +
+            '</span>' +
+            '<span class="mono ' +
+            verdictCls +
+            '">' +
+            escapeHtml(bVer.shortLabel) +
+            '</span>' +
+            '</div>' +
+            '</button>' +
+            '</li>'
+          );
+        })
+        .join('');
 
-    list.querySelectorAll('.queue-item-btn').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        state.selectedProofId = btn.getAttribute('data-proof-id');
-        state.proofHighlightKey = null;
-        document.getElementById('proof-verify-feedback').textContent = '';
-        renderOfflineProofs();
+      var proofQueueButtons = list.querySelectorAll('.queue-item-btn');
+      if (window.OrdAriaState && typeof window.OrdAriaState.syncCurrentGroup === 'function') {
+        window.OrdAriaState.syncCurrentGroup(
+          proofQueueButtons,
+          function (btn) {
+            return btn.getAttribute('data-proof-id') === selected.bundleId;
+          },
+          { activeClass: 'is-selected', token: 'true' }
+        );
+      }
+      proofQueueButtons.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.selectedProofId = btn.getAttribute('data-proof-id');
+          state.proofHighlightKey = null;
+          document.getElementById('proof-verify-feedback').textContent = '';
+          renderOfflineProofs();
+        });
       });
     });
 
@@ -1657,6 +1849,7 @@
   /* ── Action Log Rendering ─────────────────────────────────────────────── */
 
   function renderActionLog() {
+    syncLogFilterButtons();
     var allOps = state.data.actionLog;
     document.getElementById('count-actor-all').textContent = String(allOps.length);
     document.getElementById('count-actor-human').textContent = String(
@@ -1727,13 +1920,33 @@
       })
       .join('');
 
-    tbody.querySelectorAll('tr').forEach(function (row) {
-      row.addEventListener('click', function () {
-        state.selectedOpId = row.getAttribute('data-op-id');
-        document.getElementById('log-undo-feedback').textContent = '';
-        renderActionLog();
+    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.bindSelectableTable === 'function') {
+      window.OrdKeyboardWidgets.bindSelectableTable(tbody, {
+        rowIdAttr: 'data-op-id',
+        selectedId: selected ? selected.opId : null,
+        onSelect: function (opId) {
+          state.selectedOpId = opId;
+          document.getElementById('log-undo-feedback').textContent = '';
+          renderActionLog();
+        },
+        getAnnouncement: function (opId) {
+          var op = state.data.actionLog.find(function (o) {
+            return o.opId === opId;
+          });
+          return op
+            ? 'Selected operation ' + op.opId + ' (' + op.changeId + '), ' + op.status + '.'
+            : 'Selected operation ' + opId + '.';
+        }
       });
-    });
+    } else {
+      tbody.querySelectorAll('tr').forEach(function (row) {
+        row.addEventListener('click', function () {
+          state.selectedOpId = row.getAttribute('data-op-id');
+          document.getElementById('log-undo-feedback').textContent = '';
+          renderActionLog();
+        });
+      });
+    }
 
     if (selected) {
       document.getElementById('log-detail-op').textContent = selected.opId;
@@ -2463,8 +2676,10 @@
               scope: 'none'
             })
           );
-          document.getElementById('key-trust-feedback').textContent =
+          var untrustMsg =
             'Cleared local trust for ' + target.label + ' (' + target.short_id + ').';
+          document.getElementById('key-trust-feedback').textContent = untrustMsg;
+          announceStatus(untrustMsg);
         } else {
           target.trusted = true;
           target.scope = useLocal ? 'local' : 'global';
@@ -2476,8 +2691,9 @@
               scope: target.scope
             })
           );
-          document.getElementById('key-trust-feedback').textContent =
-            'Trusted ' + target.label + ' in ' + target.scope + ' trust store.';
+          var trustMsg = 'Trusted ' + target.label + ' in ' + target.scope + ' trust store.';
+          document.getElementById('key-trust-feedback').textContent = trustMsg;
+          announceStatus(trustMsg);
         }
         renderKeyTrustBlame();
       });
@@ -2515,7 +2731,7 @@
       kt.provenanceByRevset['main..@'];
     document.getElementById('provenance-revset-select').value = state.selectedProvenanceRevset;
     document.getElementById('provenance-summary-body').innerHTML =
-      '<div class="section-label mb-2">VERIFIED HUMAN SIGNERS</div>' +
+      '<h3 class="section-label mb-2">VERIFIED HUMAN SIGNERS</h3>' +
       prov.human_signers
         .map(function (h) {
           return (
@@ -2530,7 +2746,7 @@
           );
         })
         .join('') +
-      '<div class="section-label mt-2 mb-2">VERIFIED AGENT RUNS</div>' +
+      '<h3 class="section-label mt-2 mb-2">VERIFIED AGENT RUNS</h3>' +
       prov.agent_runs
         .map(function (a) {
           return (
@@ -2593,7 +2809,7 @@
       '...</span></div>';
 
     document.getElementById('hosted-preview-lists').innerHTML =
-      '<div class="section-label mb-2">GRANTS</div>' +
+      '<h3 class="section-label mb-2">GRANTS</h3>' +
       '<div class="tag-list mb-2">' +
       preset.grants
         .map(function (g) {
@@ -2601,7 +2817,7 @@
         })
         .join('') +
       '</div>' +
-      '<div class="section-label mb-2">TRANSFERS</div>' +
+      '<h3 class="section-label mb-2">TRANSFERS</h3>' +
       '<div class="tag-list mb-2">' +
       preset.transfers
         .map(function (t) {
@@ -2609,7 +2825,7 @@
         })
         .join('') +
       '</div>' +
-      '<div class="section-label mb-2">APPROVED EVIDENCE CLASSES</div>' +
+      '<h3 class="section-label mb-2">APPROVED EVIDENCE CLASSES</h3>' +
       '<div class="tag-list">' +
       preset.evidence
         .map(function (e) {
@@ -2644,6 +2860,9 @@
 
   function renderCliDrawer() {
     var container = document.getElementById('cli-log-entries');
+    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.enhanceScrollRegion === 'function') {
+      window.OrdKeyboardWidgets.enhanceScrollRegion(container, 'ord CLI command log output');
+    }
     container.innerHTML = state.cliLog
       .map(function (entry) {
         return (
@@ -2689,12 +2908,36 @@
       state.selectedHunkIndex =
         (state.selectedHunkIndex - 1 + file.hunks.length) % file.hunks.length;
       renderConflictResolver();
+      var hunk = file.hunks[state.selectedHunkIndex];
+      announceStatus(
+        'Selected Hunk ' +
+          (state.selectedHunkIndex + 1) +
+          ' of ' +
+          file.hunks.length +
+          ' in ' +
+          file.path +
+          ' (' +
+          hunk.range +
+          ').'
+      );
     });
 
     document.getElementById('next-hunk-btn').addEventListener('click', function () {
       var file = getSelectedConflict();
       state.selectedHunkIndex = (state.selectedHunkIndex + 1) % file.hunks.length;
       renderConflictResolver();
+      var hunk = file.hunks[state.selectedHunkIndex];
+      announceStatus(
+        'Selected Hunk ' +
+          (state.selectedHunkIndex + 1) +
+          ' of ' +
+          file.hunks.length +
+          ' in ' +
+          file.path +
+          ' (' +
+          hunk.range +
+          ').'
+      );
     });
 
     document.querySelectorAll('#hunk-actions button').forEach(function (btn) {
@@ -2710,6 +2953,9 @@
           'Applied ' + choice + ' to ' + file.path + ' (Hunk ' + hunk.index + ')'
         );
         renderConflictResolver();
+        var choiceLabel =
+          choice === 'ours' ? 'Keep Ours' : choice === 'theirs' ? 'Keep Theirs' : 'Combine Both';
+        announceStatus('Resolved Hunk ' + hunk.index + ' in ' + file.path + ' using ' + choiceLabel + '.');
       });
     });
 
@@ -2720,8 +2966,10 @@
       });
       var feedback = document.getElementById('resolver-save-feedback');
       if (pending.length > 0) {
-        feedback.textContent =
+        var refusalMsg =
           'Refused: ' + pending.length + ' pending hunk(s) still contain conflict markers.';
+        feedback.textContent = refusalMsg;
+        announceAlert(refusalMsg);
         appendCliLog(
           '$ ord resolve --mark-resolved ' + file.path,
           'error: unresolved conflict markers remain in ' + file.path
@@ -2730,7 +2978,9 @@
       }
       file.saved = true;
       var opId = 'op_91f' + Math.floor(100 + Math.random() * 899);
-      feedback.textContent = 'Saved ' + file.path + ' via ord save (' + opId + ').';
+      var savedMsg = 'Saved ' + file.path + ' via ord save (' + opId + ').';
+      feedback.textContent = savedMsg;
+      announceStatus(savedMsg);
       state.data.actionLog.unshift({
         opId: opId,
         command: 'ord resolve --mark-resolved ' + file.path + ' && ord save',
@@ -2753,15 +3003,10 @@
 
     function announceSyncFeedback(spokenMessage) {
       var feedback = document.getElementById('sync-rail-feedback');
-      var nextHtml = 'Synced just now via <code class="mono">ord git sync</code>';
-      var alreadySynced = feedback && feedback.innerHTML === nextHtml;
-      if (feedback && !alreadySynced) {
-        feedback.innerHTML = nextHtml;
-        return;
+      if (feedback) {
+        feedback.innerHTML = 'Synced just now via <code class="mono">ord git sync</code>';
       }
-      if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
-        window.OrdLiveAnnouncer.announceStatus(spokenMessage);
-      }
+      announceStatus(spokenMessage);
     }
 
     document.querySelectorAll('.tree-card-btn').forEach(function (btn) {
@@ -2790,6 +3035,7 @@
         if (clearFeedback) {
           clearFeedback.innerHTML = 'Working copy clean via <code class="mono">ord status</code>';
         }
+        announceStatus('Working copy clean via ord status. 0 drift.');
         appendCliLog(
           '$ ord status',
           'colocated .ord <-> .git (synced) | 0 uncommitted drift'
@@ -2805,6 +3051,9 @@
             state.data.repo.uncommittedDrift +
             ' drifted files via <code class="mono">ord status</code>';
         }
+        announceStatus(
+          'Detected ' + state.data.repo.uncommittedDrift + ' drifted files via ord status.'
+        );
         appendCliLog(
           '$ ord status',
           'colocated .ord <-> .git (drift detected) | ' +
@@ -2867,6 +3116,7 @@
       var selected = getSelectedBridgeRevision();
       appendCliLog('$ ord git push --dry-run origin main', selected.dryRunOutput);
       renderGitBridge();
+      announceStatus('Refreshed dry-run preview for ' + selected.changeId + '.');
     });
 
     document.getElementById('run-sync-btn').addEventListener('click', function () {
@@ -2916,13 +3166,15 @@
         }
 
         state.proofDirty[bundle.bundleId] = true;
+        var faultMsg =
+          'Fault configuration updated for ' +
+          bundle.bundleId +
+          '. Click Re-verify Offline to evaluate.';
         var feedbackEl = document.getElementById('proof-verify-feedback');
         if (feedbackEl) {
-          feedbackEl.textContent =
-            'Fault configuration updated for ' +
-            bundle.bundleId +
-            '. Click Re-verify Offline to evaluate.';
+          feedbackEl.textContent = faultMsg;
         }
+        announceStatus(faultMsg);
         renderOfflineProofs();
       });
     });
@@ -2966,10 +3218,12 @@
     document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
         state.selectedLogActor = btn.getAttribute('data-actor');
-        document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (b) {
-          b.classList.toggle('is-active', b === btn);
-        });
+        syncLogFilterButtons();
         renderActionLog();
+        var visibleCount = document.getElementById('log-visible-count').textContent;
+        var labelEl = btn.querySelector('span');
+        var filterLabel = labelEl ? labelEl.textContent : state.selectedLogActor;
+        announceStatus('Showing ' + visibleCount + ' for ' + filterLabel + '.');
       });
     });
 
@@ -2996,6 +3250,7 @@
         op.paths.join(', ') +
         ' without rewriting history.';
       document.getElementById('log-undo-feedback').textContent = msg;
+      announceStatus(msg);
       appendCliLog('$ ord undo --dry-run ' + op.opId, msg);
     });
 
@@ -3005,8 +3260,9 @@
       var jsonOut = cliEnvelope('rehearse inventory', buildRehearsalInventoryPayload());
       state.rehearsalLastCmd = cmd;
       state.rehearsalLastJson = jsonOut;
-      document.getElementById('rehearsal-feedback').textContent =
-        'Refreshed candidate inventory (4 listed, 3 ready, 1 missing head).';
+      var invMsg = 'Refreshed candidate inventory (4 listed, 3 ready, 1 missing head).';
+      document.getElementById('rehearsal-feedback').textContent = invMsg;
+      announceStatus(invMsg);
       appendCliLog(cmd, jsonOut);
       renderRehearsalMatrix();
     });
@@ -3032,7 +3288,9 @@
       var jsonOut = cliEnvelope('rehearse pairs', buildRehearsalPairsPayload());
       state.rehearsalLastCmd = cmd;
       state.rehearsalLastJson = jsonOut;
-      document.getElementById('rehearsal-feedback').textContent = 'Logged command: ' + cmd;
+      var copyMsg = 'Logged command: ' + cmd;
+      document.getElementById('rehearsal-feedback').textContent = copyMsg;
+      announceStatus(copyMsg);
       appendCliLog(cmd, jsonOut);
       renderRehearsalMatrix();
     });
@@ -3108,8 +3366,10 @@
       if (!run || run.status !== 'dead') return;
       run.status = 'closed';
       run.ended_at = '2026-12-23T16:00:00Z';
-      document.getElementById('agent-action-feedback').textContent =
+      var closeMsg =
         'Closed dead run ' + run.prefix + ' via Device-signed RUN_CLOSED operation.';
+      document.getElementById('agent-action-feedback').textContent = closeMsg;
+      announceStatus(closeMsg);
       appendCliLog(
         '$ ord agent close ' + run.prefix + ' --json',
         cliEnvelope('agent close', {
@@ -3149,8 +3409,9 @@
         });
       }
       state.selectedOpLogId = redo.new_op_id;
-      document.getElementById('opdiff-feedback').textContent =
-        'Redone ' + redo.redone_op + ' as ' + redo.new_op_id + '.';
+      var redoMsg = 'Redone ' + redo.redone_op + ' as ' + redo.new_op_id + '.';
+      document.getElementById('opdiff-feedback').textContent = redoMsg;
+      announceStatus(redoMsg);
       appendCliLog('$ ord redo --json', cliEnvelope('redo', redo));
       renderOpDiffEvolog();
     });
@@ -3195,9 +3456,11 @@
       var st = state.data.hostedPolicy.status;
       st.sync_enabled = !st.sync_enabled;
       var subcmd = st.sync_enabled ? 'enable-sync' : 'disable-sync';
-      document.getElementById('hosted-sync-feedback').textContent = st.sync_enabled
+      var syncMsg = st.sync_enabled
         ? 'Local transfer gate enabled (offline pin unchanged).'
         : 'Local transfer gate disabled; proofs and active policy unchanged.';
+      document.getElementById('hosted-sync-feedback').textContent = syncMsg;
+      announceStatus(syncMsg);
       appendCliLog(
         '$ ord hosted ' + subcmd + ' && ord hosted status --json',
         cliEnvelope('hosted status', st)
@@ -3228,8 +3491,10 @@
         return r.id === state.selectedHostedRelease;
       });
       if (!rel) return;
-      document.getElementById('hosted-policy-feedback').textContent =
+      var dryRunMsg =
         'Dry-run PASS for ' + rel.id + ' (signature & chain verified; not activated).';
+      document.getElementById('hosted-policy-feedback').textContent = dryRunMsg;
+      announceStatus(dryRunMsg);
       appendCliLog(
         '$ ord hosted policy-import ' + rel.id + ' --dry-run --json',
         cliEnvelope('hosted policy-import', Object.assign({ dry_run: true }, rel))
@@ -3243,8 +3508,9 @@
       if (!rel || rel.activated) return;
       rel.activated = true;
       state.data.hostedPolicy.status.active_policy_version = rel.version;
-      document.getElementById('hosted-policy-feedback').textContent =
-        'Activated signed policy v' + rel.version + ' from ' + rel.id + '.';
+      var activateMsg = 'Activated signed policy v' + rel.version + ' from ' + rel.id + '.';
+      document.getElementById('hosted-policy-feedback').textContent = activateMsg;
+      announceStatus(activateMsg);
       appendCliLog(
         '$ ord hosted policy-import ' + rel.id + ' --json',
         cliEnvelope('hosted policy-import', Object.assign({ dry_run: false }, rel))
@@ -3264,17 +3530,20 @@
     function setOverlayOpen(overlay, triggerBtn, isOpen, options) {
       var opts = options || {};
       var wasFocusInside = overlay.contains(document.activeElement);
+      if (!isOpen && wasFocusInside) {
+        if (!moveFocusSafely([triggerBtn])) {
+          triggerBtn.focus();
+        }
+      }
       overlay.classList.toggle('is-open', isOpen);
       triggerBtn.setAttribute('aria-expanded', String(isOpen));
       if (opts.rootClass) {
         document.documentElement.classList.toggle(opts.rootClass, isOpen);
       }
-      if (isOpen) {
-        if (opts.initialFocusEl) {
+      if (isOpen && opts.initialFocusEl) {
+        if (!moveFocusSafely([opts.initialFocusEl])) {
           opts.initialFocusEl.focus();
         }
-      } else if (wasFocusInside) {
-        triggerBtn.focus();
       }
     }
 
@@ -3340,8 +3609,10 @@
         var el = document.getElementById(id);
         if (el) el.textContent = '';
       });
+      moveFocusSafely([toggleSettingsBtn]);
       renderAll();
       closeSettingsPopover();
+      announceStatus('Prototype fixtures reset to initial state.');
     });
 
     document.addEventListener('keydown', function (e) {
@@ -3384,5 +3655,7 @@
   var initialHash = window.location.hash.replace(/^#/, '');
   if (initialHash) {
     switchView(initialHash, false);
+  } else if (VIEW_TITLES[state.activeView]) {
+    document.title = VIEW_TITLES[state.activeView];
   }
 })();

@@ -1102,15 +1102,52 @@ if (( ${#worker_tests[@]} )); then
     exit 0
 fi
 
-if [[ -z "$compile_only" ]]; then
-    step "cargo fmt --check" "$python" scripts/check_fmt.py
-    step "legacy naming guard" "$python" scripts/check-legacy-names.py
-    step "no #[path] attributes" "$python" scripts/check-no-path-attrs.py
-    step "file-size ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100
-fi
-step "wildcard re-export check" "$python" scripts/check-wildcard-reexports.py
-step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
-step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
+local_static_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+local_static_tmp="$(mktemp -d "${local_static_tmp_base%/}/ord-local-static-XXXXXX")"
+local_static_pid=""
+cleanup_local_static() {
+    if [[ -n "${local_static_pid:-}" ]]; then
+        kill_pid_tree "$local_static_pid"
+        local_static_pid=""
+    fi
+    if [[ -n "${local_static_tmp:-}" ]]; then
+        rm -rf "$local_static_tmp"
+        local_static_tmp=""
+    fi
+}
+trap cleanup_local_static EXIT INT TERM
+
+target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
+step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall --no-default-features
+firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"
+local_static_metadata_json="$local_static_tmp/cargo-metadata.json"
+step "cargo metadata (shared static graph)" generate_static_cargo_metadata "$local_static_metadata_json"
+
+local_static_jobs="$(bg_job_limit)"
+(
+    export PYTHONDONTWRITEBYTECODE=1
+    bg_pool_pids=()
+    trap bg_pool_cleanup EXIT INT TERM
+    if [[ -z "$compile_only" ]]; then
+        bg_pool_launch "$local_static_jobs" "$local_static_tmp/deny" run_cargo_deny "$local_static_metadata_json"
+        bg_pool_launch "$local_static_jobs" "$local_static_tmp/fmt" "$python" scripts/check_fmt.py --metadata-path "$local_static_metadata_json"
+    fi
+    bg_pool_launch "$local_static_jobs" "$local_static_tmp/firewall" "$firewall_bin" --metadata-path "$local_static_metadata_json" .
+    if [[ -z "$compile_only" ]]; then
+        bg_pool_launch "$local_static_jobs" "$local_static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
+        bg_pool_launch "$local_static_jobs" "$local_static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
+    fi
+    bg_pool_launch "$local_static_jobs" "$local_static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
+    if [[ -z "$compile_only" ]]; then
+        bg_pool_launch "$local_static_jobs" "$local_static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100
+    fi
+    bg_pool_wait_all
+    trap - EXIT INT TERM
+) &
+local_static_pid=$!
+
+local_fg_rc=0
+step_rc "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || local_fg_rc=$?
 # The default pass above already lints every workspace target (including
 # pqvcs-hosted-client). Scope secondary feature passes to feature-affected
 # targets: pqvcs-cli-wc/pqvcs-cli-git/pqvcs-cli's additive fault-injection
@@ -1118,13 +1155,42 @@ step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_ar
 # libs, binaries (pqvcs-sign, ord), and backend/integration tests below. Extend
 # these target lists if new fault-injection or interim-backend targets are
 # added.
-step "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings
+if [[ "$local_fg_rc" -eq 0 ]]; then
+    step_rc "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings || local_fg_rc=$?
+fi
 # The interim (no context-string) backend must keep building and linting
 # in the kernel, the signing tool (on-ramp Requirement 1.7), the ord CLI
 # crates (M2 Requirement 1.6) and the key-file crate (M2 task 4.1).
 # Run all seven packages in one Cargo invocation so dependency features unify
 # instead of rebuilding aws-lc-sys and syn per crate.
-step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
+if [[ "$local_fg_rc" -eq 0 ]]; then
+    step_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings || local_fg_rc=$?
+fi
+
+wait "$local_static_pid" || true
+local_static_pid=""
+
+local_static_bg_rc=0
+if [[ -z "$compile_only" ]]; then
+    flush_bg_step "cargo fmt --check" "$local_static_tmp/fmt" || local_static_bg_rc=$?
+    flush_bg_step "legacy naming guard" "$local_static_tmp/legacy_names" || local_static_bg_rc=$?
+    flush_bg_step "no #[path] attributes" "$local_static_tmp/no_path_attrs" || local_static_bg_rc=$?
+    flush_bg_step "file-size ratchet" "$local_static_tmp/file_size_ratchet" || local_static_bg_rc=$?
+fi
+flush_bg_step "wildcard re-export check" "$local_static_tmp/wildcard_reexports" || local_static_bg_rc=$?
+flush_bg_step "locked dependency qualification and build firewall" "$local_static_tmp/firewall" || local_static_bg_rc=$?
+if [[ -z "$compile_only" ]]; then
+    flush_bg_step "cargo deny check" "$local_static_tmp/deny" || local_static_bg_rc=$?
+fi
+
+cleanup_local_static
+trap - EXIT INT TERM
+if [[ "$local_fg_rc" -ne 0 ]]; then
+    exit "$local_fg_rc"
+fi
+if [[ "$local_static_bg_rc" -ne 0 ]]; then
+    exit "$local_static_bg_rc"
+fi
 # The interim build reruns only the tests whose behavior depends on the active
 # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
 # module named `backend_tests` (unit tests) or `backend_*` (modules of
@@ -1197,7 +1263,7 @@ trap cleanup_local_tail EXIT INT TERM
 
 local_tail_jobs="$(bg_job_limit)"
 bg_pool_pids=()
-bg_pool_launch "$local_tail_jobs" "$local_tmp/automation_tests" "$python" -m unittest discover -s scripts/automation
+bg_pool_launch "$local_tail_jobs" "$local_tmp/automation_tests" "$python" scripts/automation/run_tests.py -j "$local_tail_jobs"
 bg_pool_launch "$local_tail_jobs" "$local_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
 bg_pool_launch "$local_tail_jobs" "$local_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py
@@ -1241,6 +1307,5 @@ if [[ "$local_tail_rc" -ne 0 ]]; then
     exit "$local_tail_rc"
 fi
 run_onramp_action_tests
-step "cargo deny check" run_cargo_deny
 
 printf '\033[32mAll checks passed.\033[0m\n'
