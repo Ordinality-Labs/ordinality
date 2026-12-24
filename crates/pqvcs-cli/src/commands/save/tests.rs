@@ -1,4 +1,5 @@
 use super::*;
+use crate::term::Style;
 
 #[test]
 fn strip_repo_prefix_verifies_root_identity() {
