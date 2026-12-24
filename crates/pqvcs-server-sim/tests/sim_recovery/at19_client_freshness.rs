@@ -773,7 +773,7 @@ fn at19_every_crash_point_reopens_exact_old_or_new_state() {
     let input = observation(first, ivl(100, 104), ContinuityAttestation::Genesis);
 
     let runs = seed
-        .enumerate_crashes(|fs| {
+        .enumerate_distinct_crashes(|fs| {
             let mut clock = ClientFreshnessClock::open(fs, paths(prefix), pin.clone())
                 .expect("open before crash probe");
             clock
