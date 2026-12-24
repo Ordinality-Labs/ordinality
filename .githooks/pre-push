@@ -269,6 +269,28 @@ resolve_upstream_base() {
     return 1
 }
 
+is_default_branch_ref() {
+    ref_name="$1"
+    case "$ref_name" in
+        refs/heads/main|refs/heads/master)
+            return 0
+            ;;
+    esac
+    if [ -n "$remote_name" ]; then
+        head_target="$(git symbolic-ref -q "refs/remotes/${remote_name}/HEAD" 2>/dev/null || true)"
+        remote_prefix="refs/remotes/${remote_name}/"
+        case "$head_target" in
+            "${remote_prefix}"*)
+                default_branch="${head_target#"$remote_prefix"}"
+                if [ -n "$default_branch" ] && [ "$ref_name" = "refs/heads/${default_branch}" ]; then
+                    return 0
+                fi
+                ;;
+        esac
+    fi
+    return 1
+}
+
 saw_line=false
 has_non_delete_push=false
 privacy_fail_open=false
@@ -330,8 +352,27 @@ else
                 privacy_fail_open=true
                 break
             fi
-            privacy_ranges="${privacy_ranges:+${privacy_ranges} }${remote_sha}..${local_sha}"
-            changed="$(git diff --name-only --no-renames "$remote_sha...$local_sha" 2>/dev/null || true)"
+            effective_base=""
+            if ! is_default_branch_ref "$remote_ref"; then
+                old_upstream_base="$(resolve_upstream_base "$remote_sha" || true)"
+                upstream_base="$(resolve_upstream_base "$local_sha" || true)"
+                if [ -n "$old_upstream_base" ] \
+                    && [ -n "$upstream_base" ] \
+                    && [ "$upstream_base" != "$old_upstream_base" ] \
+                    && git merge-base --is-ancestor "$old_upstream_base" "$upstream_base" 2>/dev/null; then
+                    effective_base="$upstream_base"
+                fi
+            fi
+            if [ -n "$effective_base" ]; then
+                privacy_ranges="${privacy_ranges:+${privacy_ranges} }${effective_base}..${local_sha}"
+                if [ "$effective_base" = "$local_sha" ]; then
+                    continue
+                fi
+                changed="$(git diff --name-only --no-renames "$effective_base..$local_sha" 2>/dev/null || true)"
+            else
+                privacy_ranges="${privacy_ranges:+${privacy_ranges} }${remote_sha}..${local_sha}"
+                changed="$(git diff --name-only --no-renames "$remote_sha...$local_sha" 2>/dev/null || true)"
+            fi
         fi
 
         case "
