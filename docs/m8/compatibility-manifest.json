@@ -381,8 +381,8 @@
       "path": "docs/format-spec/README.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 4820,
-      "sha384": "sha384:5eb7d1e56df9ae846812cad2e1f83df59372069eae3b38ad544e57df8c09628f1f0d032450a993efcd9da53eb9975737",
+      "bytes": 4910,
+      "sha384": "sha384:ec3f013e0436ee0c8a6dafbcad31ffa6b01034c4c5109caa6b36578e05488ba26d4f17daf76acc3c6c24264728121fc8",
       "notes": "kernel format-spec index and open points"
     },
     {
@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 12541,
-      "sha384": "sha384:ea66e641803fbe7ac90b092373cb07fd0b87480fc2fedc66836d6248c08b90f1cd039157d96625b07356f4aeb2c40265",
+      "bytes": 12502,
+      "sha384": "sha384:3db963fb4ae43bfa3bf9a52f4eb8540b1c76a8441234be02d08457e0f45a47d3bc2ddb9f984bdc9b850554adbd45e376",
       "notes": "canonical encoding and domain-tag rules"
     },
     {
@@ -417,8 +417,8 @@
       "path": "docs/format-spec/04-signed-records.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 19345,
-      "sha384": "sha384:b027d666cc9e64ec8fd7da9a486697da48ea5d53b950991b4155adfa08ba48b97c97f592fe2434d7ff98999a9200653c",
+      "bytes": 37644,
+      "sha384": "sha384:c36e8d0b4a58fe915738b0bf7565eaca2b9dc3d30fa28b57602158d657cb2cf98793695d940c2d19d795228a6d866e08",
       "notes": "v1 signed-record layouts"
     },
     {
