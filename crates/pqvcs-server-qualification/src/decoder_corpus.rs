@@ -22,6 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::LazyLock;
 
 use crate::conformance_index::{
     m4_registry_keys, EvidenceKind, RegistryActivation, RegistryCarrier, RegistryEdition,
@@ -831,8 +832,7 @@ pub fn historical_external_coverage() -> Vec<ExternalCorpus> {
     .collect()
 }
 
-/// Compile the canonical inventory for the executable conformance registry.
-pub fn m4_decoder_corpus() -> Result<DecoderCorpus, CorpusError> {
+static M4_DECODER_CORPUS: LazyLock<Result<DecoderCorpus, CorpusError>> = LazyLock::new(|| {
     let keys = m4_registry_keys();
     let mut targets = decoder_targets();
     targets.extend(supporting_targets());
@@ -842,6 +842,17 @@ pub fn m4_decoder_corpus() -> Result<DecoderCorpus, CorpusError> {
         &targets,
         &historical_external_coverage(),
     )
+});
+
+/// Borrow the canonical decoder corpus inventory from the process-wide cache
+/// without cloning its internal tables.
+pub fn m4_decoder_corpus_ref() -> Result<&'static DecoderCorpus, &'static CorpusError> {
+    M4_DECODER_CORPUS.as_ref()
+}
+
+/// Compile the canonical inventory for the executable conformance registry.
+pub fn m4_decoder_corpus() -> Result<DecoderCorpus, CorpusError> {
+    M4_DECODER_CORPUS.clone()
 }
 
 #[cfg(test)]
