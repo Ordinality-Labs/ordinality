@@ -274,14 +274,11 @@ fn init_ord(work: &Path, key_dir: &Path) -> (Repo, OpIndex, Signer) {
     (repo, idx, signer)
 }
 
-fn open_ord(work: &Path, key_dir: &Path) -> (Repo, OpIndex, Signer) {
+fn open_ord(work: &Path) -> (Repo, OpIndex) {
     let repo = Repo::open(work, LockMode::Write).unwrap();
     let (idx, report) = OpIndex::open(&repo).unwrap();
     assert_eq!(report.discarded_tail_bytes, 0);
-    let key_store = KeyStore::file(key_dir);
-    let mut notice = Vec::new();
-    let signer = device_signer(&repo, &key_store, &mut notice).unwrap();
-    (repo, idx, signer)
+    (repo, idx)
 }
 
 /// Regular files in the fixed fixture tree. Keeping it small is what lets 100
@@ -385,9 +382,10 @@ fn prepare_git_fixture(work: &Path, scratch: &Path) {
     }
 }
 
-fn scan(repo: &Repo, idx: &mut OpIndex, signer: &Signer) {
+fn scan(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Option<ObjectId> {
     let report = scan::snapshot_with(repo, idx, signer, &[]).unwrap();
     assert!(report.too_large.is_empty(), "{:?}", report.too_large);
+    report.op
 }
 
 fn child_drop_bytes(path: &str) -> Vec<u8> {
@@ -418,13 +416,14 @@ struct FixtureTemplate {
     _dir: TestDir,
     work: PathBuf,
     home: PathBuf,
+    signer: Signer,
 }
 
-fn probe_child_objects(clean: &Path, probe: &Path, key_dir: &Path, mode: DropMode) {
+fn probe_child_objects(clean: &Path, probe: &Path, signer: &Signer, mode: DropMode) {
     copy_dir_linking_objects(clean, probe);
-    let (repo, mut idx, signer) = open_ord(probe, key_dir);
+    let (repo, mut idx) = open_ord(probe);
     child_commit(probe, mode);
-    import::import(&repo, &mut idx, &signer).unwrap();
+    import::import(&repo, &mut idx, signer).unwrap();
     copy_missing(&probe.join(".ord/objects"), &clean.join(".ord/objects"));
     copy_missing(&probe.join(".git/objects"), &clean.join(".git/objects"));
 }
@@ -438,12 +437,13 @@ fn make_fixture(key_dir: &Path) -> FixtureTemplate {
     isolate_git_env(&mut env, &home);
 
     prepare_git_fixture(&base, &dir.path().join("link-scratch"));
-    {
+    let signer = {
         let (repo, mut idx, signer) = init_ord(&base, key_dir);
         scan(&repo, &mut idx, &signer);
         let flat = current_flat(&repo, &idx);
         seed_wc_state(&repo, &flat);
-    }
+        signer
+    };
 
     let clean = dir.path().join("clean");
     copy_dir_linking_objects(&base, &clean);
@@ -456,13 +456,14 @@ fn make_fixture(key_dir: &Path) -> FixtureTemplate {
         ("probe-remove", DropMode::Remove),
         ("probe-change", DropMode::Change),
     ] {
-        probe_child_objects(&clean, &dir.path().join(name), key_dir, mode);
+        probe_child_objects(&clean, &dir.path().join(name), &signer, mode);
     }
 
     FixtureTemplate {
         _dir: dir,
         work: clean,
         home,
+        signer,
     }
 }
 
@@ -604,14 +605,15 @@ fn special_state_paths(state: &WcState) -> BTreeSet<Vec<u8>> {
         .collect()
 }
 
-fn run_case(template: &FixtureTemplate, key_dir: &Path, case: &Case) -> Result<(), TestCaseError> {
+fn run_case(template: &FixtureTemplate, case: &Case) -> Result<(), TestCaseError> {
     let dir = TestDir::new("git-wc-prop");
     let work = dir.path().join("work");
     copy_dir_linking_objects(&template.work, &work);
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, &template.home);
 
-    let (repo, mut idx, signer) = open_ord(&work, key_dir);
+    let (repo, mut idx) = open_ord(&work);
+    let signer = &template.signer;
     let property_paths = [
         SYMLINK_ENTRIES[case.symlink].0,
         SUBMODULE_ENTRIES[case.submodule].0,
@@ -624,15 +626,16 @@ fn run_case(template: &FixtureTemplate, key_dir: &Path, case: &Case) -> Result<(
     // never turn those working-copy states into recorded changes.
     for round in 0..case.snapshots {
         perturb_git_states(&work, case, round);
-        scan(&repo, &mut idx, &signer);
-        let now = current_flat(&repo, &idx);
-        prop_assert_eq!(
-            interesting_entries(&now, &property_paths),
-            expected.clone(),
-            "snapshot {} recorded a Git working-copy state: {:?}",
-            round,
-            case
-        );
+        if scan(&repo, &mut idx, signer).is_some() {
+            let now = current_flat(&repo, &idx);
+            prop_assert_eq!(
+                interesting_entries(&now, &property_paths),
+                expected.clone(),
+                "snapshot {} recorded a Git working-copy state: {:?}",
+                round,
+                case
+            );
+        }
     }
 
     // The template carries all three special record kinds through the snapshot
@@ -640,7 +643,7 @@ fn run_case(template: &FixtureTemplate, key_dir: &Path, case: &Case) -> Result<(
     // bit-for-bit and removes or changes drop-*.
     let expected_special = expected_special_paths();
     child_commit(&work, case.drop_mode);
-    import::import(&repo, &mut idx, &signer).unwrap();
+    import::import(&repo, &mut idx, signer).unwrap();
     let after_import = current_flat(&repo, &idx);
     prop_assert_eq!(
         interesting_entries(&after_import, &property_paths),
@@ -657,14 +660,15 @@ fn run_case(template: &FixtureTemplate, key_dir: &Path, case: &Case) -> Result<(
         case
     );
 
-    scan(&repo, &mut idx, &signer);
-    let after_snapshot = current_flat(&repo, &idx);
-    prop_assert_eq!(
-        interesting_entries(&after_snapshot, &property_paths),
-        expected,
-        "the snapshot after import recorded a Git working-copy state: {:?}",
-        case
-    );
+    if scan(&repo, &mut idx, signer).is_some() {
+        let after_snapshot = current_flat(&repo, &idx);
+        prop_assert_eq!(
+            interesting_entries(&after_snapshot, &property_paths),
+            expected,
+            "the snapshot after import recorded a Git working-copy state: {:?}",
+            case
+        );
+    }
     prop_assert_eq!(
         special_state_paths(&WcState::load(&repo).unwrap()),
         expected_special,
@@ -714,7 +718,7 @@ fn git_working_copy_states_are_never_recorded_as_changes_shard(shard: usize) {
     let template = make_fixture(&key_dir);
     let mut runner = TestRunner::new(wc_config(shard, cases));
     runner
-        .run(&case_input(), |case| run_case(&template, &key_dir, &case))
+        .run(&case_input(), |case| run_case(&template, &case))
         .unwrap();
 }
 
