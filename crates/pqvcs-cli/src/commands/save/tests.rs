@@ -208,3 +208,39 @@ fn diff_trees_matches_flatten_oracle_for_added_modified_deleted_and_empty_dirs()
     assert_eq!(init_diff.modified, exp_mod);
     assert_eq!(init_diff.deleted, exp_del);
 }
+
+#[test]
+fn format_save_confirmation_preserves_plain_and_emits_ansi_when_colored() {
+    let proof_path = Path::new(".ord/proofs/abc123.ocp");
+    let plain = format_save_confirmation(
+        "kmnopqrs",
+        1,
+        2,
+        3,
+        b"fix\x1b[31mmsg",
+        Some(proof_path),
+        Style::plain(),
+    );
+    assert_eq!(
+        plain,
+        "saved kmnopqrs (1 added, 2 modified, 3 deleted): fix\\x1b[31mmsg\nproof .ord/proofs/abc123.ocp\n"
+    );
+    assert!(!plain.contains('\x1b'));
+
+    let colored = format_save_confirmation(
+        "kmnopqrs",
+        1,
+        2,
+        3,
+        b"fix\x1b[31mmsg",
+        Some(proof_path),
+        Style::colored(),
+    );
+    assert!(colored.contains("\x1b[1;32msaved\x1b[0m"));
+    assert!(colored.contains("\x1b[1;35mkmnopqrs\x1b[0m"));
+    assert!(colored.contains("\x1b[32m1 added\x1b[0m"));
+    assert!(colored.contains("\x1b[33m2 modified\x1b[0m"));
+    assert!(colored.contains("\x1b[31m3 deleted\x1b[0m"));
+    assert!(colored.contains("fix\\x1b[31mmsg"));
+    assert!(colored.contains("\x1b[1mproof\x1b[0m \x1b[35m.ord/proofs/abc123.ocp\x1b[0m"));
+}

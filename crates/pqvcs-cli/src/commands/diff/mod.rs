@@ -40,10 +40,11 @@ use crate::wc::state::Entry;
 
 /// Maximum blob size considered for fuzzy rename/copy similarity scoring.
 use self::plan::{plan_tree_diffs, PlannedDiffEntry};
+#[cfg(test)]
+pub(crate) use self::render::render_patches;
 pub(crate) use self::render::{
-    collect_matching_paths, diff_files_json, diff_summary_json, render_patches,
-    render_patches_styled, render_patches_styled_with_options, render_stat_entries,
-    render_stat_entries_styled, render_stat_summary, render_stat_summary_styled,
+    collect_matching_paths, diff_files_json, diff_summary_json, render_patches_styled,
+    render_patches_styled_with_options, render_stat_entries_styled, render_stat_summary_styled,
     resolve_changed_filter,
 };
 

@@ -30,6 +30,7 @@ use crate::keys::LazySigner;
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
+use crate::term::Style;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::scan::SnapshotReport;
@@ -319,21 +320,15 @@ fn save_with_terminal(
         .chars()
         .take(CHANGE_PREFIX_CHARS)
         .collect();
-    let mut text = format!(
-        "saved {short_id} ({} added, {} modified, {} deleted)",
+    let text = format_save_confirmation(
+        &short_id,
         diff.added.len(),
         diff.modified.len(),
         diff.deleted.len(),
+        &description,
+        proof_path.as_deref(),
+        ctx.presentation().style(),
     );
-    if !description.is_empty() {
-        text.push_str(": ");
-        text.push_str(&escape(&description));
-    }
-    if let Some(path) = proof_path {
-        text.push_str("\nproof ");
-        text.push_str(&path.display().to_string());
-    }
-    text.push('\n');
     let mut scan = scan;
     let persist_wc_state = || -> Result<(), CliError> {
         if scan.changed.is_some() || scan.save_state() {
@@ -349,6 +344,37 @@ fn save_with_terminal(
             op: id_prefix(&op),
             source: Box::new(source),
         })
+}
+
+fn format_save_confirmation(
+    short_id: &str,
+    added: usize,
+    modified: usize,
+    deleted: usize,
+    description: &[u8],
+    proof_path: Option<&Path>,
+    style: Style,
+) -> String {
+    let mut text = format!(
+        "{} {} ({}, {}, {})",
+        style.ok("saved"),
+        style.change_id_unique(short_id),
+        style.added(&format!("{added} added")),
+        style.modified(&format!("{modified} modified")),
+        style.deleted(&format!("{deleted} deleted")),
+    );
+    if !description.is_empty() {
+        text.push_str(": ");
+        text.push_str(&escape(description));
+    }
+    if let Some(path) = proof_path {
+        text.push('\n');
+        text.push_str(&style.header("proof"));
+        text.push(' ');
+        text.push_str(&style.path(&escape(path.as_os_str().as_encoded_bytes())));
+    }
+    text.push('\n');
+    text
 }
 
 struct TreeDiffSummary {
