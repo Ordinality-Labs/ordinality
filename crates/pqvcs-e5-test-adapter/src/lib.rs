@@ -67,6 +67,9 @@ pub struct ExecutionOptions {
     /// `cargo nextest run`. When `None`, `verify_execution_with_options` falls
     /// back to `NEXTEST_PROFILE` if non-empty, or `"ci"` when `CI` is non-empty.
     pub nextest_profile: Option<String>,
+    /// Verify offline nextest evidence files `(list_json, execution_jsonl)`
+    /// captured from a workspace run instead of invoking `cargo nextest`.
+    pub from_evidence: Option<(PathBuf, PathBuf)>,
     /// Optional prebuilt nextest `.tar.zst` archive to execute instead of
     /// compiling crates.
     pub archive_file: Option<PathBuf>,
@@ -117,6 +120,19 @@ fn set_unique_path(
 }
 
 fn validate_options(options: &ExecutionOptions, cargo_args: &[String]) -> Result<(), AdapterError> {
+    if options.from_evidence.is_some()
+        && (options.workspace_build
+            || options.e5_only
+            || options.nextest_profile.is_some()
+            || options.uses_archive()
+            || options.extract_to.is_some()
+            || !cargo_args.is_empty())
+    {
+        return Err(AdapterError::InvalidArgs(
+            "--from-evidence cannot be combined with live execution flags or cargo arguments"
+                .to_owned(),
+        ));
+    }
     if options.archive_file.is_some() && options.extracted_archive_dir.is_some() {
         return Err(AdapterError::InvalidArgs(
             "--archive-file and --extracted-archive-dir are mutually exclusive".to_owned(),
@@ -144,8 +160,8 @@ fn validate_options(options: &ExecutionOptions, cargo_args: &[String]) -> Result
 
 /// Parse adapter flags (`--workspace-build`, `--e5-only`, `--profile <name>`,
 /// `--profile=<name>`, `--archive-file <path>`, `--extract-to <dir>`,
-/// `--extracted-archive-dir <dir>`) and return the remaining arguments to
-/// forward to `cargo nextest`.
+/// `--extracted-archive-dir <dir>`, `--from-evidence <list.json> <execution.jsonl>`)
+/// and return the remaining arguments to forward to `cargo nextest`.
 ///
 /// Any arguments after a literal `--` delimiter are forwarded verbatim to Cargo.
 pub fn parse_cli_args(args: &[String]) -> Result<(ExecutionOptions, Vec<String>), AdapterError> {
@@ -172,6 +188,29 @@ pub fn parse_cli_args(args: &[String]) -> Result<(ExecutionOptions, Vec<String>)
                     )));
                 }
                 options.nextest_profile = Some(value.clone());
+            }
+            "--from-evidence" => {
+                let list_path = iter.next().ok_or_else(|| {
+                    AdapterError::InvalidArgs(
+                        "--from-evidence requires <list.json> <execution.jsonl>".to_owned(),
+                    )
+                })?;
+                let execution_path = iter.next().ok_or_else(|| {
+                    AdapterError::InvalidArgs(
+                        "--from-evidence requires <list.json> <execution.jsonl>".to_owned(),
+                    )
+                })?;
+                if list_path.is_empty()
+                    || list_path.starts_with('-')
+                    || execution_path.is_empty()
+                    || execution_path.starts_with('-')
+                {
+                    return Err(AdapterError::InvalidArgs(format!(
+                        "--from-evidence requires two valid file paths, got {list_path:?} {execution_path:?}"
+                    )));
+                }
+                options.from_evidence =
+                    Some((PathBuf::from(list_path), PathBuf::from(execution_path)));
             }
             "--archive-file" => {
                 let value = take_path_flag_value("--archive-file", &mut iter)?;
@@ -506,8 +545,10 @@ pub fn parse_test_list(input: &str) -> Result<Vec<String>, AdapterError> {
     Ok(tests)
 }
 
-/// Parse final per-test events from nextest `libtest-json-plus` output.
-pub fn parse_execution_results(input: &str) -> Result<Vec<ParsedExecution>, AdapterError> {
+fn parse_execution_results_inner(
+    input: &str,
+    allow_foreign_binaries: bool,
+) -> Result<Vec<ParsedExecution>, AdapterError> {
     let events = parse_test_events(input).map_err(|detail| evidence_error("execution", detail))?;
     let mut executions = Vec::new();
     for event in events {
@@ -533,6 +574,9 @@ pub fn parse_execution_results(input: &str) -> Result<Vec<ParsedExecution>, Adap
             )
         })?;
         if !is_expected_binary(binary) {
+            if allow_foreign_binaries {
+                continue;
+            }
             return Err(evidence_error(
                 "execution",
                 format!(
@@ -547,6 +591,19 @@ pub fn parse_execution_results(input: &str) -> Result<Vec<ParsedExecution>, Adap
         });
     }
     Ok(executions)
+}
+
+/// Parse final per-test events from nextest `libtest-json-plus` output.
+pub fn parse_execution_results(input: &str) -> Result<Vec<ParsedExecution>, AdapterError> {
+    parse_execution_results_inner(input, false)
+}
+
+/// Parse final per-test events from a workspace-wide nextest `libtest-json-plus`
+/// stream, ignoring non-`pqvcs-server-*` test binaries.
+pub(crate) fn parse_workspace_execution_results(
+    input: &str,
+) -> Result<Vec<ParsedExecution>, AdapterError> {
+    parse_execution_results_inner(input, true)
 }
 
 fn build_list_args_with_archive(
@@ -668,6 +725,51 @@ pub fn build_run_args(
     build_run_args_with_archive(options, inventory, cargo_args, archive)
 }
 
+fn compare_parsed_evidence(
+    inventory: &FeatureInventory,
+    listing: &[String],
+    parsed: &[ParsedExecution],
+) -> Result<ExecutionVerification, AdapterError> {
+    let listing_refs: Vec<&str> = listing.iter().map(String::as_str).collect();
+    let executions: Vec<TestExecution<'_>> = parsed
+        .iter()
+        .map(|execution| TestExecution {
+            selector: execution.selector.as_str(),
+            status: execution.status,
+        })
+        .collect();
+    Ok(inventory.compare_execution(EXECUTION_SCHEMA_VERSION, &listing_refs, &executions)?)
+}
+
+/// Verify E5 execution coverage from pre-captured workspace `nextest list`
+/// JSON and `libtest-json-plus` execution JSONL strings.
+pub(crate) fn verify_evidence(
+    list_json: &str,
+    execution_jsonl: &str,
+) -> Result<ExecutionVerification, AdapterError> {
+    let inventory = m4_e5_test_inventory()?;
+    let listing = parse_test_list(list_json)?;
+    let parsed = parse_workspace_execution_results(execution_jsonl)?;
+    compare_parsed_evidence(&inventory, &listing, &parsed)
+}
+
+/// Verify E5 execution coverage from pre-captured workspace evidence files.
+pub(crate) fn verify_evidence_files(
+    list_path: &Path,
+    execution_path: &Path,
+) -> Result<ExecutionVerification, AdapterError> {
+    let list_json = fs::read_to_string(list_path).map_err(|source| AdapterError::Io {
+        action: "read test-list evidence",
+        source,
+    })?;
+    let execution_jsonl =
+        fs::read_to_string(execution_path).map_err(|source| AdapterError::Io {
+            action: "read execution evidence",
+            source,
+        })?;
+    verify_evidence(&list_json, &execution_jsonl)
+}
+
 /// List, run and compare `pqvcs-server-core` test evidence with explicit
 /// build-scope and filter options.
 ///
@@ -679,6 +781,9 @@ pub fn verify_execution_with_options(
     cargo_args: &[String],
 ) -> Result<ExecutionVerification, AdapterError> {
     validate_options(options, cargo_args)?;
+    if let Some((list_path, execution_path)) = &options.from_evidence {
+        return verify_evidence_files(list_path, execution_path);
+    }
     let inventory = m4_e5_test_inventory()?;
     let mut effective_options = options.clone();
     effective_options.nextest_profile =
@@ -736,16 +841,7 @@ pub fn verify_execution_with_options(
         decode_utf8(run_output.stdout).map_err(|detail| evidence_error("execution", detail))?;
     let parsed = parse_execution_results(&run_json)?;
 
-    let listing_refs: Vec<&str> = listing.iter().map(String::as_str).collect();
-    let executions: Vec<TestExecution<'_>> = parsed
-        .iter()
-        .map(|execution| TestExecution {
-            selector: execution.selector.as_str(),
-            status: execution.status,
-        })
-        .collect();
-    let verification =
-        inventory.compare_execution(EXECUTION_SCHEMA_VERSION, &listing_refs, &executions)?;
+    let verification = compare_parsed_evidence(&inventory, &listing, &parsed)?;
     if !run_status.success() {
         return Err(AdapterError::CommandFailed {
             phase: "test run",

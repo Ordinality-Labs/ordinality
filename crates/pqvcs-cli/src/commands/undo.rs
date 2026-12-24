@@ -673,6 +673,7 @@ mod tests {
                 second_input,
                 output_view: ObjectId::of_encoded(HashAlgorithm::Sha384, b"out"),
                 created: Vec::new(),
+                client_time: 0,
                 undone: false,
             };
 

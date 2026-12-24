@@ -553,7 +553,7 @@ fn confirm_in_loops_on_stat_and_diff_and_declines_on_eof() {
     assert!(accepted);
     let text = String::from_utf8(output).unwrap();
     assert_eq!(text.matches("Undo these changes? [y/N/d/s] ").count(), 3);
-    assert!(text.contains("M hello.txt  +1 -1\n"), "{text}");
+    assert!(text.contains("M hello.txt  +1 -1 +-\n"), "{text}");
     assert!(
         text.contains("1 file changed, 1 insertion(+), 1 deletion(-)\n"),
         "{text}"
@@ -661,6 +661,7 @@ fn render_done_conflict_hints_mention_interactive_resolve_and_show() {
             second_input: None,
             output_view: id.clone(),
             created: Vec::new(),
+            client_time: 0,
             undone: false,
         },
         run_hex: "deadbeef".to_owned(),
