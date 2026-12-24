@@ -35,7 +35,7 @@
       parents: [],
       changedFilesLabel: '1 changed file',
       tooltipStatus: 'verified',
-      proofDigest: 'b3:9a1c4f02e8d1a7b6',
+      proofDigest: 'sha384:9a1c4f02e8d1a7b6',
       reverted: false,
       defaultFile: 'Cargo.toml',
       files: {
@@ -86,7 +86,7 @@
       parents: ['#4089'],
       changedFilesLabel: '3 changed files',
       tooltipStatus: 'verified',
-      proofDigest: 'b3:4d8e2c71f9a03b12',
+      proofDigest: 'sha384:4d8e2c71f9a03b12',
       reverted: false,
       defaultFile: 'src/auth/token.rs',
       files: {
@@ -155,7 +155,7 @@
       parents: ['#4090'],
       changedFilesLabel: '2 changed files',
       tooltipStatus: 'verified',
-      proofDigest: 'b3:8f2a9c41d0e76a55',
+      proofDigest: 'sha384:8f2a9c41d0e76a55',
       reverted: false,
       defaultFile: 'src/auth/token.rs',
       files: {
@@ -220,7 +220,7 @@
       parents: ['#4091'],
       changedFilesLabel: '1 changed file',
       tooltipStatus: 'verified',
-      proofDigest: 'b3:c71e30ab55f29d04',
+      proofDigest: 'sha384:c71e30ab55f29d04',
       reverted: false,
       defaultFile: 'src/auth/session.rs',
       files: {
