@@ -462,6 +462,7 @@ mod tests {
     #[test]
     fn verify_works_offline_on_a_colocated_repo_without_running_the_bridge() {
         let ord = colocated_repo("colocate-offline-verify");
+        #[allow(clippy::disallowed_methods)]
         fs::rename(ord.work().join(".git"), ord.dir().join("offline-git")).unwrap();
         let probe = GitProbe::new(&ord);
         let oplog = ord.work().join(".ord/oplog");
@@ -799,6 +800,7 @@ mod tests {
 
         // 2. Replacing .git with a gitfile fails closed.
         let backup = ord.dir().join("git-backup");
+        #[allow(clippy::disallowed_methods)]
         fs::rename(ord.work().join(".git"), &backup).unwrap();
         fs::write(
             ord.work().join(".git"),
@@ -946,7 +948,6 @@ mod tests {
         );
         fs::write(ord.work().join("hello.txt"), b"hi\n").unwrap();
         let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
-
         let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
         let key_store = KeyStore::file(ord.key_dir());
         let args = SaveArgs {
@@ -958,7 +959,6 @@ mod tests {
             json: false,
             paths: Vec::new(),
         };
-
         {
             let mut env = EnvGuard::new();
             env.set("ORD_CONFIG_HOME", helper_dir.path().as_os_str());
