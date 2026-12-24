@@ -1061,6 +1061,11 @@ textarea.hunk-card-editor:focus-visible {
   background: var(--surface-low);
 }
 
+.data-table tbody tr:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .data-table tbody tr td:first-child {
   border-left: 3px solid transparent;
 }
