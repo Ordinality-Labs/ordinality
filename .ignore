@@ -15,3 +15,8 @@ Cargo.lock
 sidecars/sentry-telemetry/Cargo.lock
 infra/pulumi/package-lock.json
 infra/pulumi/policy/package-lock.json
+
+# Exclude generated JSON and TOML audit, registry, and schema payloads under docs/, artifacts/, and supply-chain/.
+docs/**/*.json
+artifacts/**/*.schema.json
+supply-chain/approved-graph.toml
