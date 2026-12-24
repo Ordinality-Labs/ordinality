@@ -24,7 +24,7 @@ use crate::store::{available_parallel_workers, try_map_parallel, ObjectStore};
 
 mod pipeline;
 
-use pipeline::{prepare_chunk, run_pipelined_chunks, slice_chunk, store_chunks_serial};
+use pipeline::{hash_chunk, run_pipelined_chunks, slice_chunk, store_chunks_serial};
 
 /// Maximum number of chunks processed in one parallel batch window.
 const MAX_BATCH_CHUNKS: usize = 64;
@@ -243,9 +243,8 @@ pub fn store_file(
             if available <= 1 {
                 store_chunks_serial(store, alg, iter)?
             } else {
-                let worker_count = available.saturating_sub(1).max(1);
-                run_pipelined_chunks(store, alg, iter, worker_count, |_, content| {
-                    prepare_chunk(alg, content)
+                run_pipelined_chunks(store, alg, iter, available, |_, content| {
+                    hash_chunk(alg, content)
                 })?
             }
         }

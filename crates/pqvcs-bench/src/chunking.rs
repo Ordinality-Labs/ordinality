@@ -6,6 +6,7 @@
 //! how much of the edited version the original already holds. Formatting the
 //! results is task 14.4.
 use std::collections::HashSet;
+use std::time::Instant;
 
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::encoding::Canonical;
@@ -89,7 +90,7 @@ impl ChunkingConfig {
 }
 
 /// What chunking one version of the file produced.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VersionReport {
     /// The file's length in bytes.
     pub file_len: u64,
@@ -97,6 +98,10 @@ pub struct VersionReport {
     pub chunk_count: usize,
     /// The sum of the manifest's chunk lengths. Equals `file_len`.
     pub chunk_bytes: u64,
+    /// Elapsed wall-clock time of `store_file`, in nanoseconds.
+    pub store_ns: u64,
+    /// Effective `store_file` throughput in MiB/s (`0.0` when `store_ns == 0`).
+    pub throughput_mib_s: f64,
 }
 
 /// The report for one parameter set.
@@ -167,21 +172,35 @@ pub fn generate_files(config: &ChunkingConfig) -> (Vec<u8>, Vec<u8>) {
     (original, edited)
 }
 
-/// Stores `data` and returns its manifest. Errors if the file is under the
-/// chunking threshold, since a blob has no chunks to report.
+/// Stores `data` and returns its manifest along with the elapsed `store_file`
+/// duration in nanoseconds. Errors if the file is under the chunking threshold,
+/// since a blob has no chunks to report.
 fn store_and_read_manifest(
     store: &MemoryStore,
     alg: HashAlgorithm,
     data: &[u8],
     params: &ChunkerParams,
-) -> Result<FileManifest, KernelError> {
+) -> Result<(FileManifest, u64), KernelError> {
+    let start = Instant::now();
     let id = store_file(store, alg, data, params)?;
-    FileManifest::decode(&store.get(&id)?).map_err(|_| {
+    let store_ns = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let manifest = FileManifest::decode(&store.get(&id)?).map_err(|_| {
         KernelError::InvalidParams("file is under the chunking threshold, so it has no chunks")
-    })
+    })?;
+    Ok((manifest, store_ns))
 }
 
-fn version_report(manifest: &FileManifest) -> VersionReport {
+fn throughput_mib_s(bytes: u64, elapsed_ns: u64) -> f64 {
+    if elapsed_ns == 0 {
+        0.0
+    } else {
+        let mib = bytes as f64 / (1u64 << 20) as f64;
+        let secs = elapsed_ns as f64 / 1_000_000_000.0;
+        mib / secs
+    }
+}
+
+fn version_report(manifest: &FileManifest, store_ns: u64) -> VersionReport {
     VersionReport {
         file_len: manifest.total_length,
         chunk_count: manifest.chunks.len(),
@@ -189,6 +208,8 @@ fn version_report(manifest: &FileManifest) -> VersionReport {
             .chunks
             .iter()
             .fold(0u64, |sum, (_, len)| sum.saturating_add(*len)),
+        store_ns,
+        throughput_mib_s: throughput_mib_s(manifest.total_length, store_ns),
     }
 }
 
@@ -208,8 +229,8 @@ pub fn chunking_report(config: &ChunkingConfig) -> Result<Vec<ChunkingReport>, K
     let mut reports = Vec::new();
     for named in &config.param_sets {
         let store = MemoryStore::new(config.alg);
-        let a = store_and_read_manifest(&store, config.alg, &original, &named.params)?;
-        let b = store_and_read_manifest(&store, config.alg, &edited, &named.params)?;
+        let (a, a_ns) = store_and_read_manifest(&store, config.alg, &original, &named.params)?;
+        let (b, b_ns) = store_and_read_manifest(&store, config.alg, &edited, &named.params)?;
 
         let original_ids: HashSet<&ObjectId> = a.chunks.iter().map(|(id, _)| id).collect();
         let (shared_chunks, shared_bytes) = b
@@ -219,11 +240,11 @@ pub fn chunking_report(config: &ChunkingConfig) -> Result<Vec<ChunkingReport>, K
             .fold((0usize, 0u64), |(n, bytes), (_, len)| {
                 (n.saturating_add(1), bytes.saturating_add(*len))
             });
-        let edited_report = version_report(&b);
+        let edited_report = version_report(&b, b_ns);
         reports.push(ChunkingReport {
             label: named.label.clone(),
             params: named.params,
-            original: version_report(&a),
+            original: version_report(&a, a_ns),
             shared_chunk_ratio: ratio(
                 u64::try_from(shared_chunks).unwrap_or(u64::MAX),
                 u64::try_from(edited_report.chunk_count).unwrap_or(u64::MAX),
@@ -278,10 +299,57 @@ mod tests {
         }
     }
 
+    #[derive(Debug, PartialEq)]
+    struct VersionStructure {
+        file_len: u64,
+        chunk_count: usize,
+        chunk_bytes: u64,
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct ReportStructure<'a> {
+        label: &'a str,
+        params: ChunkerParams,
+        original: VersionStructure,
+        edited: VersionStructure,
+        shared_chunks: usize,
+        shared_bytes: u64,
+        shared_chunk_ratio: f64,
+        shared_byte_ratio: f64,
+    }
+
+    fn version_structure(v: &VersionReport) -> VersionStructure {
+        VersionStructure {
+            file_len: v.file_len,
+            chunk_count: v.chunk_count,
+            chunk_bytes: v.chunk_bytes,
+        }
+    }
+
+    fn report_structure(r: &ChunkingReport) -> ReportStructure<'_> {
+        ReportStructure {
+            label: r.label.as_str(),
+            params: r.params,
+            original: version_structure(&r.original),
+            edited: version_structure(&r.edited),
+            shared_chunks: r.shared_chunks,
+            shared_bytes: r.shared_bytes,
+            shared_chunk_ratio: r.shared_chunk_ratio,
+            shared_byte_ratio: r.shared_byte_ratio,
+        }
+    }
+
     #[test]
     fn identical_files_dedupe_completely() {
         for r in chunking_report(&small(0)).unwrap() {
-            assert_eq!(r.original, r.edited, "{}", r.label);
+            assert_eq!(
+                version_structure(&r.original),
+                version_structure(&r.edited),
+                "{}",
+                r.label
+            );
+            assert!(r.original.throughput_mib_s.is_finite() && r.original.throughput_mib_s >= 0.0);
+            assert!(r.edited.throughput_mib_s.is_finite() && r.edited.throughput_mib_s >= 0.0);
             assert_eq!(r.shared_chunks, r.edited.chunk_count, "{}", r.label);
             assert_eq!(r.shared_bytes, r.edited.file_len, "{}", r.label);
             assert_eq!(r.shared_chunk_ratio, 1.0);
@@ -291,9 +359,21 @@ mod tests {
 
     #[test]
     fn the_report_is_deterministic() {
-        assert_eq!(
-            chunking_report(&small(4)).unwrap(),
-            chunking_report(&small(4)).unwrap()
-        );
+        let first = chunking_report(&small(4)).unwrap();
+        let second = chunking_report(&small(4)).unwrap();
+        assert_eq!(first.len(), second.len());
+        for (a, b) in first.iter().zip(second.iter()) {
+            assert_eq!(report_structure(a), report_structure(b));
+            assert!(a.original.store_ns > 0 && a.edited.store_ns > 0);
+            assert!(a.original.throughput_mib_s.is_finite() && a.original.throughput_mib_s > 0.0);
+            assert!(a.edited.throughput_mib_s.is_finite() && a.edited.throughput_mib_s > 0.0);
+        }
+    }
+
+    #[test]
+    fn throughput_guards_against_zero_elapsed_time() {
+        assert_eq!(throughput_mib_s(1 << 20, 0), 0.0);
+        assert_eq!(throughput_mib_s(0, 0), 0.0);
+        assert_eq!(throughput_mib_s(64 << 20, 1_000_000_000), 64.0);
     }
 }

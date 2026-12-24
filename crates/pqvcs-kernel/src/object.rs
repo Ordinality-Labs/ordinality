@@ -49,6 +49,25 @@ pub struct FileManifest {
     pub chunks: Vec<(ObjectId, u64)>,
 }
 
+/// Fixed 19-byte canonical header length for [`DomainTag::CHUNK`]:
+/// `b"pqvcs/chunk/v1\0"` (15 bytes) followed by a 4-byte big-endian payload length.
+pub(crate) const CHUNK_HEADER_LEN: usize = 19;
+
+/// Builds the canonical 19-byte [`DomainTag::CHUNK`] header for a payload of
+/// `content_len` bytes, matching [`Encoder::bytes`].
+///
+/// Returns [`KernelError::InvalidParams`] if `content_len` exceeds `u32::MAX`.
+pub(crate) fn chunk_header(content_len: usize) -> Result<[u8; CHUNK_HEADER_LEN], KernelError> {
+    let len = u32::try_from(content_len).map_err(|_| {
+        KernelError::InvalidParams("byte string or list longer than u32::MAX can't be encoded")
+    })?;
+    let [b0, b1, b2, b3] = len.to_be_bytes();
+    Ok([
+        b'p', b'q', b'v', b'c', b's', b'/', b'c', b'h', b'u', b'n', b'k', b'/', b'v', b'1', 0, b0,
+        b1, b2, b3,
+    ])
+}
+
 /// Exact encoded size for a single-bytes record (`tag`, NUL, 4-byte length, `content`),
 /// or `0` if `content_len` exceeds `u32::MAX` (so `Encoder::bytes` reports
 /// [`KernelError::InvalidParams`] without an oversized allocation).
@@ -530,6 +549,28 @@ mod tests {
                 content_encoded_capacity(Chunk::TAG, (u32::MAX as usize) + 1),
                 0
             );
+        }
+    }
+
+    #[test]
+    fn chunk_header_matches_encode_content_and_streaming_object_id() {
+        for payload in [vec![], b"hello".to_vec(), vec![0x5A; 65_536]] {
+            let encoded = encode_content(DomainTag::CHUNK, &payload).unwrap();
+            let header = chunk_header(payload.len()).unwrap();
+            assert_eq!(header.as_slice(), &encoded[..CHUNK_HEADER_LEN]);
+            assert_eq!(payload.as_slice(), &encoded[CHUNK_HEADER_LEN..]);
+            for alg in HashAlgorithm::ALL {
+                assert_eq!(
+                    ObjectId::of_encoded_slices(alg, &[&header, &payload]),
+                    ObjectId::of_encoded(alg, &encoded)
+                );
+            }
+        }
+        if usize::BITS > 32 {
+            assert!(matches!(
+                chunk_header((u32::MAX as usize) + 1),
+                Err(KernelError::InvalidParams(_))
+            ));
         }
     }
 

@@ -53,6 +53,10 @@ pub mod metric {
     pub const SHARED_CHUNKS: &str = "shared_chunks";
     /// Deduplication between the two versions: shared chunks (or bytes) over the edited version's.
     pub const DEDUP_RATIO: &str = "dedup_ratio";
+    /// Elapsed wall-clock time of `store_file` for one version of the chunking report's file.
+    pub const CHUNK_STORE_TIME: &str = "chunk_store_time";
+    /// Effective `store_file` throughput in MiB/s for one version of the chunking report's file.
+    pub const CHUNK_THROUGHPUT: &str = "chunk_throughput";
 }
 
 /// The CSV header row.
@@ -313,6 +317,30 @@ fn chunking_csv_rows(c: &ChunkingReport, out: &mut String) {
         format!("{:.6}", c.shared_byte_ratio),
         "ratio",
     );
+    row(
+        metric::CHUNK_STORE_TIME,
+        "original",
+        c.original.store_ns.to_string(),
+        "ns",
+    );
+    row(
+        metric::CHUNK_STORE_TIME,
+        "edited",
+        c.edited.store_ns.to_string(),
+        "ns",
+    );
+    row(
+        metric::CHUNK_THROUGHPUT,
+        "original",
+        format!("{:.2}", c.original.throughput_mib_s),
+        "MiB/s",
+    );
+    row(
+        metric::CHUNK_THROUGHPUT,
+        "edited",
+        format!("{:.2}", c.edited.throughput_mib_s),
+        "MiB/s",
+    );
 }
 /// The text of `results.csv`.
 pub fn render_csv(results: &[ConfigResult], chunking: &[ChunkingReport]) -> String {
@@ -451,13 +479,15 @@ bytes) over the edited version's. Sizes are in KiB.\n",
     );
     s.push_str(
         "| Parameters | Min | Avg | Max | Original chunks | Edited chunks | Shared chunks | \
-Chunk dedup | Byte dedup |\n",
+Chunk dedup | Byte dedup | Original (ms) | Original (MiB/s) | Edited (ms) | Edited (MiB/s) |\n",
     );
-    s.push_str("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+    s.push_str(
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n",
+    );
     for c in chunking {
         let _ = writeln!(
             s,
-            "| {} | {} | {} | {} | {} | {} | {} | {:.2}% | {:.2}% |",
+            "| {} | {} | {} | {} | {} | {} | {} | {:.2}% | {:.2}% | {} | {:.2} | {} | {:.2} |",
             c.label,
             u64::from(c.params.min) >> 10,
             u64::from(c.params.avg) >> 10,
@@ -466,7 +496,11 @@ Chunk dedup | Byte dedup |\n",
             c.edited.chunk_count,
             c.shared_chunks,
             c.shared_chunk_ratio * 100.0,
-            c.shared_byte_ratio * 100.0
+            c.shared_byte_ratio * 100.0,
+            millis(c.original.store_ns),
+            c.original.throughput_mib_s,
+            millis(c.edited.store_ns),
+            c.edited.throughput_mib_s,
         );
     }
     s
@@ -662,8 +696,14 @@ mod tests {
         assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_count,original,"));
         assert!(csv.contains(",dedup_ratio,bytes,"));
         assert!(csv.contains(",shared_chunks,edited,"));
+        assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_store_time,original,"));
+        assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_store_time,edited,"));
+        assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_throughput,original,"));
+        assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_throughput,edited,"));
+        assert!(csv.contains(",MiB/s\n"));
         let md = render_markdown(&Environment::detect(1), &config(), &[], &reports);
         assert!(md.contains("\n## Chunking\n"));
+        assert!(md.contains("| Original (ms) | Original (MiB/s) | Edited (ms) | Edited (MiB/s) |"));
         assert!(md.contains("| default 64K/256K/1M | 64 | 256 | 1024 |"));
         assert!(md.contains("## Checkpoints, full-log verification and throughput"));
     }
