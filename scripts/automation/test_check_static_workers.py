@@ -9,33 +9,35 @@ import textwrap
 import unittest
 from pathlib import Path
 
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
+
+from harness_helpers import write_stub_binary as _write_python_stub_binary  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
+
+
+def _write_stub_binary(
+    bin_dir: Path,
+    name: str,
+    python_body: str,
+    posix_sh_body: str | None = None,
+) -> None:
+    if os.name != "nt" and posix_sh_body is not None:
+        wrapper = bin_dir / name
+        wrapper.write_text(f"#!/bin/sh\n{posix_sh_body}", encoding="utf-8")
+        wrapper.chmod(0o755)
+        return
+    _write_python_stub_binary(bin_dir, name, python_body)
 
 
 def _extract_block(text: str, start_marker: str, end_marker: str) -> str:
     start = text.index(start_marker)
     end = text.index(end_marker, start)
     return text[start:end]
-
-
-def _write_stub_binary(bin_dir: Path, name: str, python_body: str) -> None:
-    impl_path = bin_dir / f"{name}_stub.py"
-    impl_path.write_text(python_body, encoding="utf-8")
-    if os.name == "nt":
-        wrapper = bin_dir / f"{name}.cmd"
-        wrapper.write_text(
-            f'@echo off\r\n"{sys.executable}" "{impl_path}" %*\r\n',
-            encoding="utf-8",
-        )
-    else:
-        wrapper = bin_dir / name
-        wrapper.write_text(
-            f'#!/bin/sh\nexec "{sys.executable}" "{impl_path}" "$@"\n',
-            encoding="utf-8",
-        )
-        wrapper.chmod(0o755)
 
 
 class CheckStaticWorkersContractTest(unittest.TestCase):
@@ -47,9 +49,11 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
             'if [[ -n "$ci_lane" ]]; then',
         )
 
-        # Duplicate automation unittest discovery is owned by check (linux automation).
+        # Duplicate automation and M8 lab unittest discovery are owned by check (linux automation).
         self.assertNotIn("automation_tests", ci_static_block)
         self.assertNotIn("discover -s scripts/automation", ci_static_block)
+        self.assertNotIn("m8_lab", ci_static_block)
+        self.assertNotIn("discover -s scripts/m8-lab", ci_static_block)
 
         # Snapshot drift check must remain in --ci-static.
         self.assertIn("$static_tmp/snapshot_drift", ci_static_block)
@@ -97,11 +101,19 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         )
 
         self.assertIn(
-            'bg_pool_launch "$local_tail_jobs" "$local_tmp/automation_tests" "$python" -m unittest discover -s scripts/automation',
+            'bg_pool_launch "$local_tail_jobs" "$local_tmp/automation_tests" "$python" scripts/automation/run_tests.py -j "$local_tail_jobs"',
             local_tail_block,
         )
         self.assertIn(
             'flush_bg_step "automation and snapshot contract tests" "$local_tmp/automation_tests"',
+            local_tail_block,
+        )
+        self.assertIn(
+            'bg_pool_launch "$local_tail_jobs" "$local_tmp/m8_lab" "$python" -m unittest discover -s scripts/m8-lab -p \'test_*.py\'',
+            local_tail_block,
+        )
+        self.assertIn(
+            'flush_bg_step "M8 lab harness unit tests" "$local_tmp/m8_lab"',
             local_tail_block,
         )
 
@@ -124,6 +136,10 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
             "    if ($CiStatic) {",
             "    if ($Worker) {",
         )
+
+        # Duplicate M8 lab unittest discovery is owned by check (linux automation).
+        self.assertNotIn('"m8_lab"', ci_static_block)
+        self.assertNotIn("scripts/m8-lab", ci_static_block)
 
         self.assertIn('$env:PYTHONDONTWRITEBYTECODE = "1"', ci_static_block)
         self.assertIn("--verify-parity --parity-receipt", ci_static_block)
@@ -151,6 +167,44 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         self.assertEqual(len(launched), len(set(launched)))
         self.assertEqual(len(flushed_steps), len(set(flushed_steps)))
         self.assertEqual(set(launched), set(flushed_steps))
+
+        # Windows -CiStatic must use an in-process RunspacePool with zero Start-Job spawns.
+        self.assertNotIn("Start-Job", ci_static_block)
+        self.assertIn("Invoke-HostedClientLibTests -NoExit", ci_static_block)
+
+    def test_check_ps1_record_cargo_json_units_hosted_client_and_local_overlap_contracts(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+
+        record_block = _extract_block(
+            text,
+            "    function Record-CargoJsonUnits(",
+            "    function Invoke-HostedClientLibTests(",
+        )
+        self.assertNotIn("ForEach-Object", record_block)
+        self.assertIn("[IO.File]::AppendAllLines($ActiveUnitsFile", record_block)
+
+        hosted_block = _extract_block(
+            text,
+            "    function Invoke-HostedClientLibTests(",
+            "    $isDeferred8WayArchiveShard =",
+        )
+        self.assertIn(
+            "cargo test @cargoWrapperArgs --locked --no-run --message-format=json-render-diagnostics -p pqvcs-hosted-client --lib",
+            hosted_block,
+        )
+        self.assertIn('Step-TestRun "cargo test (hosted-client)" { & $hostedClientTestExe }', hosted_block)
+
+        local_block = _extract_block(
+            text,
+            '    $runFormat = Test-StepEnabled "Format"',
+            "    function Invoke-BinaryConformanceSuites {",
+        )
+        self.assertIn("Invoke-StaticCargoMetadata $localStaticMetadataPath", local_block)
+        self.assertIn("CreateRunspacePool", local_block)
+        self.assertIn('"scripts/check_fmt.py", "--metadata-path", $localStaticMetadataPath', local_block)
+        self.assertIn('Args = @("--metadata-path", $localStaticMetadataPath, ".")', local_block)
+        self.assertIn('"--metadata-path", $metadataPath, "--locked", "--all-features", "check"', local_block)
+        self.assertNotIn('if (Test-StepEnabled "CargoDeny") {', text)
 
 
 class CheckShCiStaticBehaviorTest(unittest.TestCase):
@@ -251,8 +305,103 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
             """
         )
 
-        _write_stub_binary(bin_dir, "cargo", cargo_stub)
-        _write_stub_binary(bin_dir, "python3", python_stub)
+        cargo_sh_stub = textwrap.dedent(
+            """\
+            debug_dir="${CARGO_TARGET_DIR}/debug"
+            mkdir -p "$debug_dir"
+            if [ "${1:-}" = "build" ]; then
+              for arg in "$@"; do
+                if [ "$arg" = "pqvcs-build-firewall" ]; then
+                  printf '#!/bin/sh\\necho '\\''firewall ok'\\''\\n' > "$debug_dir/pqvcs-build-firewall"
+                  chmod 755 "$debug_dir/pqvcs-build-firewall"
+                  exit 0
+                fi
+                if [ "$arg" = "pqvcs-sign" ]; then
+                  printf '#!/bin/sh\\nexit 0\\n' > "$debug_dir/pqvcs-sign"
+                  chmod 755 "$debug_dir/pqvcs-sign"
+                  exit 0
+                fi
+              done
+            fi
+            if [ "${1:-}" = "test" ]; then
+              printf 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\\n'
+              exit 0
+            fi
+            exit 0
+            """
+        )
+
+        python_sh_stub = textwrap.dedent(
+            """\
+            json_escape() {
+              _s="$1"
+              _out=""
+              while :; do
+                case "$_s" in
+                  *\\\\*)
+                    _out="${_out}${_s%%\\\\*}\\\\\\\\"
+                    _s="${_s#*\\\\}"
+                    ;;
+                  *)
+                    _out="${_out}${_s}"
+                    break
+                    ;;
+                esac
+              done
+              _s="$_out"
+              _out=""
+              while :; do
+                case "$_s" in
+                  *\\"*)
+                    _out="${_out}${_s%%\\"*}\\\\\\""
+                    _s="${_s#*\\"}"
+                    ;;
+                  *)
+                    _out="${_out}${_s}"
+                    break
+                    ;;
+                esac
+              done
+              _escaped="$_out"
+            }
+
+            args_json=""
+            sep=""
+            for arg in "$@"; do
+              json_escape "$arg"
+              args_json="${args_json}${sep}\\"${_escaped}\\""
+              sep=", "
+            done
+
+            json_escape "${PYTHONDONTWRITEBYTECODE:-}"
+            dwb="$_escaped"
+            json_escape "${ORD_CARGO_METADATA_PATH:-}"
+            meta="$_escaped"
+            json_escape "${ORD_FMT_PARITY_RECEIPT:-}"
+            receipt="$_escaped"
+            json_escape "${ORD_FMT_PARITY_RC_PATH:-}"
+            rc_path="$_escaped"
+
+            line="{\\"args\\": [${args_json}], \\"dont_write_bytecode\\": \\"${dwb}\\", \\"metadata_path\\": \\"${meta}\\", \\"parity_receipt\\": \\"${receipt}\\", \\"parity_rc_path\\": \\"${rc_path}\\"}"
+            printf '%s\\n' "$line" >> "$STUB_PYTHON_LOG"
+
+            IFS=' '
+            joined="$*"
+            if [ -n "${STUB_FAIL_ARG_SUBSTR:-}" ]; then
+              case "$joined" in
+                *"$STUB_FAIL_ARG_SUBSTR"*)
+                  printf 'simulated failure for: %s\\n' "$joined" >&2
+                  exit 17
+                  ;;
+              esac
+            fi
+            printf 'stub python ok: %s\\n' "$joined"
+            exit 0
+            """
+        )
+
+        _write_stub_binary(bin_dir, "cargo", cargo_stub, posix_sh_body=cargo_sh_stub)
+        _write_stub_binary(bin_dir, "python3", python_stub, posix_sh_body=python_sh_stub)
         return repo, bin_dir, target_dir, py_log
 
     @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
@@ -280,6 +429,7 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
         self.assertIn("==> context doc and snapshot drift check", ok_proc.stdout)
         self.assertNotIn("==> automation and snapshot contract tests", ok_proc.stdout)
+        self.assertNotIn("==> M8 lab harness unit tests", ok_proc.stdout)
         self.assertIn("Linux CI static checks passed.", ok_proc.stdout)
 
         records = [
@@ -290,6 +440,10 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertFalse(
             any("scripts/automation" in " ".join(r["args"]) and "unittest" in r["args"] for r in records),
             f"unexpected scripts/automation unittest run in --ci-static: {records}",
+        )
+        self.assertFalse(
+            any("scripts/m8-lab" in " ".join(r["args"]) and "unittest" in r["args"] for r in records),
+            f"unexpected scripts/m8-lab unittest run in --ci-static: {records}",
         )
         fmt_records = [r for r in records if r["args"][:1] == ["scripts/check_fmt.py"]]
         self.assertEqual(len(fmt_records), 1, fmt_records)
@@ -350,7 +504,12 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         )
         debug_dir = target_dir / "debug"
         debug_dir.mkdir(parents=True, exist_ok=True)
-        _write_stub_binary(debug_dir, "pqvcs-build-firewall", fw_stub)
+        _write_stub_binary(
+            debug_dir,
+            "pqvcs-build-firewall",
+            fw_stub,
+            posix_sh_body="printf 'firewall ok\\n'\nexit 0\n",
+        )
 
         def run_ps1_ci_static(fail_substr: str = "") -> subprocess.CompletedProcess[str]:
             if py_log.exists():
@@ -372,6 +531,7 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
 
         ok_proc = run_ps1_ci_static()
         self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
+        self.assertNotIn("==> M8 lab harness unit tests", ok_proc.stdout)
         self.assertIn("Windows CI static checks passed.", ok_proc.stdout)
 
         records = [
@@ -379,6 +539,10 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
             for line in py_log.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
+        self.assertFalse(
+            any("scripts/m8-lab" in " ".join(r["args"]) and "unittest" in r["args"] for r in records),
+            f"unexpected scripts/m8-lab unittest run in -CiStatic: {records}",
+        )
         fmt_records = [r for r in records if r["args"][:1] == ["scripts/check_fmt.py"]]
         self.assertEqual(len(fmt_records), 1, fmt_records)
         self.assertIn("--verify-parity", fmt_records[0]["args"])
@@ -410,6 +574,158 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertIn("==> context doc and snapshot drift check", fail_proc.stdout)
         self.assertIn("==> cargo deny check", fail_proc.stdout)
         self.assertNotIn("Windows CI static checks passed.", fail_proc.stdout)
+
+    @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
+    def test_check_sh_local_mode_shares_metadata_overlaps_checks_and_preserves_compile_only(self) -> None:
+        repo, bin_dir, target_dir, py_log = self._prepare_synthetic_repo()
+        cargo_log = self.tmp_root / "local-cargo-invocations.jsonl"
+        fw_log = self.tmp_root / "local-firewall-invocations.jsonl"
+
+        cargo_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            log_file = Path(os.environ["STUB_CARGO_LOG"])
+            with log_file.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(args) + "\\n")
+
+            target_dir = Path(os.environ["CARGO_TARGET_DIR"])
+            debug_dir = target_dir / "debug"
+            debug_dir.mkdir(parents=True, exist_ok=True)
+
+            if args[:1] == ["build"] and "pqvcs-build-firewall" in args:
+                fw = debug_dir / "pqvcs-build-firewall"
+                fw.write_text(
+                    '#!/bin/sh\\n'
+                    'printf "%s\\\\n" "$*" >> "$STUB_FW_LOG"\\n'
+                    'echo "firewall ok"\\n',
+                    encoding="utf-8",
+                )
+                fw.chmod(0o755)
+                raise SystemExit(0)
+
+            if args[:1] == ["build"] and "pqvcs-cli" in args:
+                ord_bin = debug_dir / "ord"
+                ord_bin.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+                ord_bin.chmod(0o755)
+                raise SystemExit(0)
+
+            if args[:1] == ["build"] and "pqvcs-sign" in args:
+                sign = debug_dir / "pqvcs-sign"
+                sign.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+                sign.chmod(0o755)
+                raise SystemExit(0)
+
+            if args[:1] == ["metadata"]:
+                print(json.dumps({"packages": [{"name": "pqvcs-kernel", "targets": [{"doctest": True}]}]}))
+                raise SystemExit(0)
+
+            if args[:1] == ["test"] or args[:1] == ["nextest"]:
+                print("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")
+                raise SystemExit(0)
+
+            raise SystemExit(0)
+            """
+        )
+        _write_stub_binary(bin_dir, "cargo", cargo_stub)
+
+        python_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            if len(args) >= 2 and args[0] == "-c":
+                print("pqvcs-kernel")
+                raise SystemExit(0)
+
+            log_file = Path(os.environ["STUB_PYTHON_LOG"])
+            with log_file.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"args": args}) + "\\n")
+
+            fail_substr = os.environ.get("STUB_FAIL_ARG_SUBSTR", "")
+            joined = " ".join(args)
+            if fail_substr and fail_substr in joined:
+                print(f"simulated local failure for: {joined}", file=sys.stderr)
+                raise SystemExit(19)
+
+            print(f"stub python ok: {joined}")
+            raise SystemExit(0)
+            """
+        )
+        _write_stub_binary(bin_dir, "python3", python_stub)
+
+        def run_local(extra_args: list[str], fail_substr: str = "") -> tuple[subprocess.CompletedProcess[str], list[list[str]], list[list[str]], list[list[str]]]:
+            for p in (cargo_log, fw_log, py_log):
+                if p.exists():
+                    p.unlink()
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+            env["CARGO_TARGET_DIR"] = str(target_dir)
+            env["STUB_CARGO_LOG"] = str(cargo_log)
+            env["STUB_FW_LOG"] = str(fw_log)
+            env["STUB_PYTHON_LOG"] = str(py_log)
+            env["STUB_FAIL_ARG_SUBSTR"] = fail_substr
+            env.pop("CI", None)
+            proc = subprocess.run(
+                ["bash", str(repo / "scripts" / "check.sh"), *extra_args],
+                cwd=repo,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            cargo_calls = [json.loads(l) for l in cargo_log.read_text(encoding="utf-8").splitlines() if l.strip()] if cargo_log.exists() else []
+            fw_calls = [l.split() for l in fw_log.read_text(encoding="utf-8").splitlines() if l.strip()] if fw_log.exists() else []
+            py_calls = [json.loads(l)["args"] for l in py_log.read_text(encoding="utf-8").splitlines() if l.strip()] if py_log.exists() else []
+            return proc, cargo_calls, fw_calls, py_calls
+
+        # 1. Full local mode: single shared metadata (--all-features) shared across fmt, firewall, and deny.
+        ok_proc, cargo_calls, fw_calls, py_calls = run_local([])
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
+        self.assertIn("All checks passed.", ok_proc.stdout)
+
+        all_feat_meta_calls = [c for c in cargo_calls if c[:1] == ["metadata"] and "--all-features" in c]
+        self.assertEqual(len(all_feat_meta_calls), 1, all_feat_meta_calls)
+
+        fmt_calls = [c for c in py_calls if c[:1] == ["scripts/check_fmt.py"]]
+        self.assertEqual(len(fmt_calls), 1, fmt_calls)
+        self.assertIn("--metadata-path", fmt_calls[0])
+        fmt_meta = fmt_calls[0][fmt_calls[0].index("--metadata-path") + 1]
+
+        self.assertEqual(len(fw_calls), 1, fw_calls)
+        self.assertIn("--metadata-path", fw_calls[0])
+        fw_meta = fw_calls[0][fw_calls[0].index("--metadata-path") + 1]
+
+        deny_calls = [c for c in cargo_calls if c[:1] == ["deny"]]
+        self.assertEqual(len(deny_calls), 1, deny_calls)
+        self.assertIn("--metadata-path", deny_calls[0])
+        deny_meta = deny_calls[0][deny_calls[0].index("--metadata-path") + 1]
+
+        self.assertEqual(fmt_meta, fw_meta)
+        self.assertEqual(fw_meta, deny_meta)
+        self.assertFalse(Path(fmt_meta).exists(), f"temp metadata dir not cleaned up: {fmt_meta}")
+
+        # 2. --compile-only skips fmt, 3 pre-clippy guards, and cargo deny, but still runs firewall & wildcard guard.
+        co_proc, co_cargo, co_fw, co_py = run_local(["--compile-only"])
+        self.assertEqual(co_proc.returncode, 0, co_proc.stdout + co_proc.stderr)
+        self.assertEqual([c for c in co_cargo if c[:1] == ["deny"]], [], co_cargo)
+        self.assertEqual([c for c in co_py if c[:1] == ["scripts/check_fmt.py"]], [], co_py)
+        self.assertEqual(len(co_fw), 1, co_fw)
+        self.assertIn("--metadata-path", co_fw[0])
+        self.assertTrue(any(c[:1] == ["scripts/check-wildcard-reexports.py"] for c in co_py), co_py)
+
+        # 3. Failing background static step reports exact step name and exit code.
+        fail_proc, _, _, _ = run_local([], fail_substr="check-no-path-attrs.py")
+        self.assertEqual(fail_proc.returncode, 19, fail_proc.stdout + fail_proc.stderr)
+        self.assertIn("FAILED: no #[path] attributes", fail_proc.stdout)
+        self.assertIn("==> cargo deny check", fail_proc.stdout)
+        self.assertNotIn("All checks passed.", fail_proc.stdout)
 
 
 if __name__ == "__main__":

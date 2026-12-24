@@ -281,8 +281,8 @@ pub fn verify_artifact_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pqvcs_server_qualification::decoder_corpus::m4_decoder_corpus;
-    use pqvcs_server_qualification::e5_test_inventory::m4_e5_test_inventory;
+    use pqvcs_server_qualification::decoder_corpus::m4_decoder_corpus_ref;
+    use pqvcs_server_qualification::e5_test_inventory::m4_e5_test_inventory_ref;
     use serde_json::json;
 
     const SHA40A: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -291,9 +291,9 @@ mod tests {
 
     fn host_json(platform: &str) -> Value {
         let lanes = SelectorLane::all().into_iter().map(|lane| json!({"lane":lane.id(),"listed":3,"executed":3,"passed":3,"comparison":"exact-pass","artifact_sha256":SHA64})).collect::<Vec<_>>();
-        let fuzz = m4_decoder_corpus().unwrap().targets().map(|(_, target)| json!({"target":target.fuzz_target,"compiled":true,"smoke_cases":1,"artifact_sha256":SHA64})).collect::<Vec<_>>();
+        let fuzz = m4_decoder_corpus_ref().unwrap().targets().map(|(_, target)| json!({"target":target.fuzz_target,"compiled":true,"smoke_cases":1,"artifact_sha256":SHA64})).collect::<Vec<_>>();
         let mut outcomes = Vec::new();
-        for (_, feature) in m4_e5_test_inventory().unwrap().features() {
+        for (_, feature) in m4_e5_test_inventory_ref().unwrap().features() {
             for case in &feature.cases {
                 if case.polarity.counts_mutant() {
                     outcomes.push(json!({"case_id":format!("{}/{}",feature.feature,case.case),"detected":true,"artifact_sha256":SHA64}));
@@ -409,8 +409,9 @@ mod tests {
             ),
         ];
 
+        let base = host_json("linux");
         for (level, expected_msg, mutate) in cases {
-            let mut packet = host_json("linux");
+            let mut packet = base.clone();
             mutate(&mut packet);
             let err = match parse_parts(&packet) {
                 Ok(_) => panic!("level {level} should have rejected unexpected field"),
