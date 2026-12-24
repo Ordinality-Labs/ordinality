@@ -195,50 +195,21 @@ pub fn check_entry_name(name: &[u8]) -> Result<(), DecodeError> {
         || name == b"."
         || name == b".."
         || name.iter().any(|&b| b == b'/' || b == 0);
-    if malformed || is_repository_alias(name) {
+    if malformed || pqvcs_path_guard::is_repository_alias(name) {
         Err(invalid("tree entry name"))
     } else {
         Ok(())
     }
 }
 
-/// Whether `name` is an alias of `.ord` or `.git` under the rule in
-/// [`check_entry_name`].
-fn is_repository_alias(name: &[u8]) -> bool {
-    let end = name
-        .iter()
-        .rposition(|&b| b != b' ' && b != b'.')
-        .map_or(0, |p| p.saturating_add(1));
-    let trimmed = name.get(..end).unwrap_or_default();
-    let folded = match std::str::from_utf8(trimmed) {
-        Ok(s) => fold(s).into_bytes(),
-        Err(_) => trimmed.to_ascii_uppercase(),
-    };
-    let short_name = |stem: &[u8]| {
-        folded
-            .strip_prefix(stem)
-            .is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
-    };
-    folded == b".ORD" || folded == b".GIT" || short_name(b"ORD~") || short_name(b"GIT~")
-}
-
 /// Folds each character to its Unicode simple uppercase: the character's
 /// `to_uppercase` when that is exactly one character, otherwise the character
 /// itself. `ı` becomes `I`, so `.gıt` folds to `.GIT`.
 ///
-/// The same rule as the CLI's `wc::portable::fold` (M2 Requirement 10.1); a
-/// copy, so the kernel doesn't depend on the CLI.
-/// `shortcut: not NTFS's upcase table; upgrade if a real clash slips through.`
+/// Delegates to [`pqvcs_path_guard::fold`] so kernel, CLI, and server crates
+/// share one canonical implementation (M2 Requirement 10.1).
 pub fn fold(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            let mut up = c.to_uppercase();
-            match (up.next(), up.next()) {
-                (Some(u), None) => u,
-                _ => c,
-            }
-        })
-        .collect()
+    pqvcs_path_guard::fold(s)
 }
 
 /// A Change_ID: 16 random bytes naming a Change across all its Revisions.

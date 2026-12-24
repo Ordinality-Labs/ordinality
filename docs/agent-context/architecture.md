@@ -2,6 +2,7 @@
 
 ## Crates
 
+- `crates/pqvcs-path-guard/` - zero-I/O, zero-crypto portable path-segment guards shared across kernel, CLI, and server crates.
 - `crates/pqvcs-kernel/` - domain types, canonical records, authorization primitives.
 - `crates/pqvcs-sign/` - signing CLI and signature operations.
 - `crates/pqvcs-keystore/` - key storage and key lifecycle.

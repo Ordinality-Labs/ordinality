@@ -13,6 +13,8 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use pqvcs_path_guard::{is_hfs_repository_alias, is_repository_alias, is_windows_reserved_device};
+
 use crate::delegation_v2::valid_workload_id;
 
 /// Largest accepted `path` / `path-pattern` length in bytes.
@@ -309,7 +311,7 @@ pub fn valid_path(path: &[u8], pattern: bool) -> bool {
 }
 
 fn valid_segment(segment: &[u8], pattern: bool) -> bool {
-    if segment.is_empty() || segment.ends_with(b".") {
+    if segment.is_empty() || segment.ends_with(b".") || segment.ends_with(b" ") {
         return false;
     }
     if segment.iter().any(|byte| matches!(byte, b'\\' | 0)) {
@@ -321,25 +323,9 @@ fn valid_segment(segment: &[u8], pattern: bool) -> bool {
     if segment == b"**" {
         return pattern;
     }
-    if segment.eq_ignore_ascii_case(b".git") || segment.eq_ignore_ascii_case(b".ord") {
-        return false;
-    }
-    let stem = segment
-        .split(|byte| *byte == b'.')
-        .next()
-        .unwrap_or(segment);
-    !is_device_stem(stem)
-}
-
-fn is_device_stem(stem: &[u8]) -> bool {
-    let upper = stem.to_ascii_uppercase();
-    if matches!(upper.as_slice(), b"CON" | b"PRN" | b"AUX" | b"NUL") {
-        return true;
-    }
-    match upper.as_slice() {
-        [b'C', b'O', b'M', digit] | [b'L', b'P', b'T', digit] => matches!(digit, b'1'..=b'9'),
-        _ => false,
-    }
+    !is_repository_alias(segment)
+        && !is_hfs_repository_alias(segment)
+        && !is_windows_reserved_device(segment)
 }
 
 #[cfg(test)]
@@ -490,7 +476,21 @@ mod tests {
             b"a\\b",
             b"a\0b",
             b"trail.",
+            b"trail ",
+            b"dir/space /file",
+            ".g\u{131}t".as_bytes(),
+            b"GIT~1",
+            b"ORD~1",
+            ".g\u{200c}it".as_bytes(),
+            ".o\u{feff}rd".as_bytes(),
+            ".g\u{200c}\u{131}t".as_bytes(),
+            b".g\x01it",
             b"nul.txt",
+            b"COM0",
+            b"LPT0",
+            "COM\u{b9}".as_bytes(),
+            "LPT\u{b2}".as_bytes(),
+            "COM\u{b3}".as_bytes(),
             b"Com9",
             b"lpt1.log",
         ] {
@@ -506,7 +506,7 @@ mod tests {
         assert_eq!(admit(&edge, &pre()), Ok(()));
         let mut com0 = good();
         com0.changes = vec![PathChange::Add(b"com0".to_vec())];
-        assert_eq!(admit(&com0, &pre()), Ok(()));
+        assert_eq!(refuse(&com0).reason, Reason::Path);
     }
 
     #[test]

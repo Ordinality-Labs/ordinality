@@ -556,10 +556,15 @@ fn reachable_names(metadata: &Metadata, root: &Package) -> BTreeMap<String, Stri
 
 fn allowed_trust_workspace_dependency(trust: &str, dependency: &str) -> bool {
     match trust {
-        "pqvcs-kernel" => dependency == trust,
-        "pqvcs-keystore" => dependency == trust || dependency == "pqvcs-kernel",
+        "pqvcs-kernel" => dependency == trust || dependency == "pqvcs-path-guard",
+        "pqvcs-keystore" => {
+            dependency == trust || dependency == "pqvcs-kernel" || dependency == "pqvcs-path-guard"
+        }
         "pqvcs-sign" => {
-            dependency == trust || dependency == "pqvcs-kernel" || dependency == "pqvcs-keystore"
+            dependency == trust
+                || dependency == "pqvcs-kernel"
+                || dependency == "pqvcs-keystore"
+                || dependency == "pqvcs-path-guard"
         }
         _ => false,
     }
@@ -1117,7 +1122,8 @@ fn crate_source_files<'a>(package: &Package, sources: &'a [SourceFile]) -> Vec<&
 fn is_production_scan_target(name: &str) -> bool {
     matches!(
         name,
-        "pqvcs-kernel"
+        "pqvcs-path-guard"
+            | "pqvcs-kernel"
             | "pqvcs-keystore"
             | "pqvcs-sign"
             | "pqvcs-cli-core"
@@ -1286,6 +1292,7 @@ fn check_dev_only_support_crates(metadata: &Metadata, sources: &[SourceFile]) ->
 fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
     let mut out = Vec::new();
     for crate_name in [
+        "pqvcs-path-guard",
         "pqvcs-server-admission",
         "pqvcs-server-concealment",
         "pqvcs-server-error",
@@ -1982,6 +1989,7 @@ mod tests {
         );
 
         for crate_name in [
+            "pqvcs-path-guard",
             "pqvcs-server-error",
             "pqvcs-server-qualification",
             "pqvcs-wire",

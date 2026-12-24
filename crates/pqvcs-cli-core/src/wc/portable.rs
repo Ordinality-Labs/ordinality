@@ -61,30 +61,10 @@ pub const MAX_PATH_CHARS: usize = 260;
 /// The longest name NTFS accepts, in UTF-16 code units (Requirement 10.2).
 const MAX_NAME_UNITS: usize = 255;
 
-/// Windows device names without a digit. `COM` and `LPT` take one more
-/// character: `0` to `9`, or the superscripts `¹`, `²`, `³` (U+00B9, U+00B2,
-/// U+00B3).
-const DEVICE_NAMES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
-
 /// Returns whether `name` folds to `.ord` or `.git` under HFS+ ignorable-codepoint
 /// and case-folding rules.
 pub fn is_hfs_repository_alias(name: &[u8]) -> bool {
-    let Ok(name) = std::str::from_utf8(name) else {
-        return false;
-    };
-    let significant = name.chars().filter(|c| {
-        !matches!(
-            c,
-            '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}'
-        )
-    });
-    let matches = |alias: &str| {
-        significant
-            .clone()
-            .map(|c| c.to_ascii_lowercase())
-            .eq(alias.chars())
-    };
-    matches(".git") || matches(".ord")
+    pqvcs_path_guard::is_hfs_repository_alias(name)
 }
 
 /// Why Windows can't hold `name` as a file name, or `None` when it can.
@@ -105,7 +85,7 @@ pub fn windows_name_problem(name: &[u8]) -> Option<Problem> {
     }) {
         return Some(Problem::BadCharacter);
     }
-    if is_reserved(text) {
+    if pqvcs_path_guard::is_windows_reserved_device(text.as_bytes()) {
         return Some(Problem::ReservedName);
     }
     if text.ends_with(' ') || text.ends_with('.') {
@@ -117,46 +97,14 @@ pub fn windows_name_problem(name: &[u8]) -> Option<Problem> {
     None
 }
 
-/// Whether the part of `text` before its first `.` is a device name, ignoring
-/// ASCII case.
-fn is_reserved(text: &str) -> bool {
-    let stem = text.split('.').next().unwrap_or_default();
-    match stem.len() {
-        3 => DEVICE_NAMES
-            .iter()
-            .any(|device| stem.eq_ignore_ascii_case(device)),
-        4 | 5 => {
-            let (Some(prefix), Some(rest)) = (stem.get(..3), stem.get(3..)) else {
-                return false;
-            };
-            if !prefix.eq_ignore_ascii_case("COM") && !prefix.eq_ignore_ascii_case("LPT") {
-                return false;
-            }
-            let mut chars = rest.chars();
-            matches!(
-                (chars.next(), chars.next()),
-                (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
-            )
-        }
-        _ => false,
-    }
-}
-
 /// Folds each character to its Unicode simple uppercase: the character's
 /// `to_uppercase` when that is exactly one character, otherwise the character
 /// itself (Requirements 2.9, 10.1).
 ///
-/// `shortcut: not NTFS's upcase table; upgrade if a real clash slips through.`
+/// Delegates to [`pqvcs_path_guard::fold`] so kernel, CLI, and server crates
+/// share one canonical implementation.
 pub fn fold(name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            let mut up = c.to_uppercase();
-            match (up.next(), up.next()) {
-                (Some(u), None) => u,
-                _ => c,
-            }
-        })
-        .collect()
+    pqvcs_path_guard::fold(name)
 }
 
 /// The comparison key of a name on a case-insensitive disk: [`fold`] for
