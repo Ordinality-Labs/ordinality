@@ -133,13 +133,6 @@ pub fn typed_id(bytes: &[u8]) -> TypedId {
     }
 }
 
-pub fn fill_id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
-
 fn capsule_id(id: &TypedId) -> (Vec<u8>, Vec<u8>) {
     (id.alg.name().to_vec(), id.digest.clone())
 }
@@ -162,8 +155,8 @@ fn marker_payload(original: &TypedId) -> Vec<u8> {
         rec_ctx(),
         rec_id(original),
         u(ORIGINAL_JSEQ),
-        rec_id(&fill_id(7)),
-        rec_id(&fill_id(8)),
+        rec_id(&TypedId::sha384_filled(7)),
+        rec_id(&TypedId::sha384_filled(8)),
         u(GENERATION),
         u(STATUS),
         u(REASON),
@@ -190,8 +183,8 @@ pub fn marker_facts(original: &TypedId) -> MarkerProofFacts {
     MarkerProofFacts {
         original: original.clone(),
         original_jseq: ORIGINAL_JSEQ,
-        original_header: fill_id(7),
-        redaction_authorization: fill_id(8),
+        original_header: TypedId::sha384_filled(7),
+        redaction_authorization: TypedId::sha384_filled(8),
         tombstone_generation: GENERATION,
         status: STATUS,
         reason_code: REASON,
@@ -213,7 +206,7 @@ pub fn marker_facts(original: &TypedId) -> MarkerProofFacts {
 fn inclusion(index: u64, leaf: &'static [u8]) -> HistoricalPathNeed<'static> {
     HistoricalPathNeed::Inclusion(HistoricalInclusionNeed {
         log: JOURNAL_LOG,
-        head_payload: fill_id(0x90),
+        head_payload: TypedId::sha384_filled(0x90),
         index,
         size: JOURNAL_CUT,
         leaf,
@@ -244,7 +237,7 @@ pub fn object_pins_at(journal_cut_size: u64) -> ObjectClosurePins<'static> {
         region: REGION,
         regional_markers_enabled: true,
         journal_cut_size,
-        journal_checkpoint: fill_id(0x90),
+        journal_checkpoint: TypedId::sha384_filled(0x90),
     }
 }
 
@@ -258,11 +251,11 @@ fn land_receipt_payload() -> Vec<u8> {
         fixed16(TARGET_LOG),
         u(8),
         u(6),
-        wire_id(&fill_id(0x20)),
-        wire_id(&fill_id(0x21)),
-        wire_id(&fill_id(0x22)),
+        wire_id(&TypedId::sha384_filled(0x20)),
+        wire_id(&TypedId::sha384_filled(0x21)),
+        wire_id(&TypedId::sha384_filled(0x22)),
         u(9),
-        wire_id(&fill_id(0x23)),
+        wire_id(&TypedId::sha384_filled(0x23)),
         fixed48([0x30; 48]),
         u(3),
         u(1_000),
@@ -350,7 +343,14 @@ fn encode_manifest_parts(
 }
 
 fn encode_manifest(objects: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
-    encode_manifest_parts(2, &fill_id(0x51), &fill_id(0x52), GENERATION, 7, objects)
+    encode_manifest_parts(
+        2,
+        &TypedId::sha384_filled(0x51),
+        &TypedId::sha384_filled(0x52),
+        GENERATION,
+        7,
+        objects,
+    )
 }
 
 fn encode_capsule_parts(
@@ -410,7 +410,7 @@ pub struct ClosureFixture {
 
 pub fn fixture() -> ClosureFixture {
     let raw = raw_item(b"raw closure object bytes");
-    let marker_original = fill_id(0x42);
+    let marker_original = TypedId::sha384_filled(0x42);
     let marker = marker_item(&marker_original);
     let mut items = vec![raw.clone(), marker.clone()];
     items.sort_by_key(|item| rec_id(&item.original));
@@ -489,8 +489,14 @@ pub fn land_fixture() -> ClosureFixture {
         .map(|item| capsule_id(&item.original))
         .collect();
     manifest_objects.sort_by_key(encoded_capsule_id);
-    let manifest =
-        encode_manifest_parts(1, &fill_id(0x20), &fill_id(0x21), 8, 6, &manifest_objects);
+    let manifest = encode_manifest_parts(
+        1,
+        &TypedId::sha384_filled(0x20),
+        &TypedId::sha384_filled(0x21),
+        8,
+        6,
+        &manifest_objects,
+    );
     fixture.capsule_bytes = encode_capsule_parts(manifest, &section1, &section6, &section12);
     fixture
 }
