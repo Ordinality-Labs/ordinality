@@ -447,22 +447,23 @@ fn from_text_with_key_pair_matches_from_text_and_validates() {
 }
 
 #[test]
-fn from_text_metadata_validates_framing_without_expanding_key_pair() {
+fn metadata_from_text_validates_framing_without_expanding_key_pair() {
     // Valid default and strict keys, with and without one trailing line ending.
     for profile in Profile::ALL {
         let (pair, secret) = KeyPair::generate_exportable(profile).unwrap();
         let text = secret.to_text().unwrap();
         let t = text.as_str();
         for ok in [t.to_owned(), format!("{t}\n"), format!("{t}\r\n")] {
-            let (key_id, alg) = SecretKey::from_text_metadata(&ok).unwrap();
+            let (key_id, alg) = SecretKey::metadata_from_text(&ok).unwrap();
             assert_eq!(key_id, pair.key_id());
             assert_eq!(alg, pair.alg());
         }
     }
 
-    // Malformed text framing and invalid records are rejected.
+    // Malformed text framing and invalid records are rejected without leaking private bytes.
     let (_, strict_secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
     let strict_text = strict_secret.to_text().unwrap();
+    let strict_seed_hex = hex::encode(&strict_secret.private.as_slice()[..MLDSA_SEED_LEN]);
     let t = strict_text.as_str();
     let upper = format!(
         "{SECRET_KEY_TEXT_PREFIX}{}",
@@ -500,10 +501,10 @@ fn from_text_metadata_validates_framing_without_expanding_key_pair() {
         )),
         text_of(&[good.as_slice(), &[0]].concat()),
     ] {
-        assert!(
-            is_secret_key_error(SecretKey::from_text_metadata(&bad)),
-            "{bad:?}"
-        );
+        let err = SecretKey::metadata_from_text(&bad).unwrap_err();
+        assert!(matches!(err, KernelError::SecretKey(_)), "{bad:?}: {err:?}");
+        assert!(!format!("{err}").contains(&strict_seed_hex));
+        assert!(!format!("{err:?}").contains(&strict_seed_hex));
     }
 
     // Bad ECDSA scalars and non-canonical RFC 5915 forms are rejected.
@@ -515,7 +516,7 @@ fn from_text_metadata_validates_framing_without_expanding_key_pair() {
     for scalar in [[0u8; 48], P384_ORDER, n_plus_1, [0xff; 48]] {
         let der = form(&scalar);
         let bytes = encoding(alg.id(), &[seed, &der].concat(), &[0; 48]);
-        assert!(is_secret_key_error(SecretKey::from_text_metadata(
+        assert!(is_secret_key_error(SecretKey::metadata_from_text(
             &text_of(&bytes)
         )));
     }
@@ -524,7 +525,7 @@ fn from_text_metadata_validates_framing_without_expanding_key_pair() {
     let rfc_bytes = rfc_composite_encoding(SigAlgorithm::CompositeMlDsa87EcdsaP384);
     let expected_rfc_id = SecretKey::decode(&rfc_bytes).unwrap().key_id();
     let rfc_text = text_of(&rfc_bytes);
-    let rfc_loaded = SecretKey::from_text_metadata(&rfc_text);
+    let rfc_loaded = SecretKey::metadata_from_text(&rfc_text);
     if cfg!(feature = "mldsa-context") {
         assert_eq!(
             rfc_loaded.unwrap(),
@@ -544,9 +545,10 @@ fn from_text_metadata_validates_framing_without_expanding_key_pair() {
         &tampered_id,
     ));
     assert_eq!(
-        SecretKey::from_text_metadata(&tampered_text).unwrap(),
+        SecretKey::metadata_from_text(&tampered_text).unwrap(),
         (KeyId(tampered_id), good_key.alg())
     );
+    assert!(is_secret_key_error(SecretKey::from_text(&tampered_text)));
     assert!(is_secret_key_error(SecretKey::from_text_with_key_pair(
         &tampered_text
     )));

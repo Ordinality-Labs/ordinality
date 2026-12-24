@@ -58,17 +58,14 @@ fn store_file_reader_pipelined_parity_across_stores() {
 
     // Serial owned-chunk reference matches store_file.
     let serial_store = MemoryStore::new(HashAlgorithm::Sha384);
-    let serial_cdc = StreamCDC::with_level(
+    let serial_cdc = ReaderCdc::new(
         io::Cursor::new(data.as_slice()),
-        params.min as usize,
-        params.avg as usize,
-        params.max as usize,
-        params.level().unwrap(),
+        CdcConfig::from_params(&params).unwrap(),
     );
     let serial_chunks = store_owned_chunks_serial(
         &serial_store,
         HashAlgorithm::Sha384,
-        serial_cdc.map(map_stream_chunk),
+        serial_cdc.map(map_reader_chunk),
     )
     .unwrap();
     assert!(serial_chunks.len() > MAX_BATCH_CHUNKS);

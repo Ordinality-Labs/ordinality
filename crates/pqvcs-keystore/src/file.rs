@@ -250,15 +250,16 @@ impl KeyStore {
             .map(|opt| opt.map(|(key, _pair)| key))
     }
 
-    /// Loads only the `Key_ID` and algorithm of `entry`, or `None` if it
-    /// doesn't exist. Checks the directory's and the file's permissions first
-    /// on Unix, and validates the key text and record framing without expanding
-    /// the cryptographic key pair. Never changes the file.
+    /// Loads only the `(KeyId, SigAlgorithm)` metadata of `entry`, or `None`
+    /// if it doesn't exist. Enforces the same directory, file-permission,
+    /// ownership, `O_NOFOLLOW`, framing, and `ContextUnavailable` checks as
+    /// [`load`](Self::load), without running cryptographic key-pair expansion.
+    /// Never changes the file.
     pub fn load_metadata(
         &self,
         entry: &str,
     ) -> Result<Option<(KeyId, SigAlgorithm)>, KeyStoreError> {
-        self.load_if_present(entry, SecretKey::from_text_metadata)
+        self.load_optional_with(entry, SecretKey::metadata_from_text)
     }
 
     /// Loads `entry` and returns its validated [`KeyPair`], or `None` if it
@@ -325,16 +326,16 @@ impl KeyStore {
     }
 
     fn load_with_pair(&self, entry: &str) -> Result<Option<(SecretKey, KeyPair)>, KeyStoreError> {
-        self.load_if_present(entry, SecretKey::from_text_with_key_pair)
+        self.load_optional_with(entry, SecretKey::from_text_with_key_pair)
     }
 
-    fn load_if_present<T>(
+    fn load_optional_with<T>(
         &self,
         entry: &str,
-        parse: impl FnOnce(&str) -> Result<T, KernelError>,
+        decode: impl FnOnce(&str) -> Result<T, KernelError>,
     ) -> Result<Option<T>, KeyStoreError> {
         match fs::symlink_metadata(self.path(entry)) {
-            Ok(_) => self.load_existing_with(entry, parse).map(Some),
+            Ok(_) => self.read_existing_with(entry, decode).map(Some),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(source) => Err(unreadable(entry, source)),
         }
@@ -367,13 +368,13 @@ impl KeyStore {
 
     /// Loads an entry that exists (Requirements 7.4, 7.7).
     fn load_existing(&self, entry: &str) -> Result<(SecretKey, KeyPair), KeyStoreError> {
-        self.load_existing_with(entry, SecretKey::from_text_with_key_pair)
+        self.read_existing_with(entry, SecretKey::from_text_with_key_pair)
     }
 
-    fn load_existing_with<T>(
+    fn read_existing_with<T>(
         &self,
         entry: &str,
-        parse: impl FnOnce(&str) -> Result<T, KernelError>,
+        decode: impl FnOnce(&str) -> Result<T, KernelError>,
     ) -> Result<T, KeyStoreError> {
         let path = self.path(entry);
         let damaged = || KeyStoreError::Damaged {
@@ -381,7 +382,7 @@ impl KeyStore {
         };
         let bytes = read_private_entry(&self.dir, entry, &path)?.ok_or_else(damaged)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| damaged())?;
-        match parse(text) {
+        match decode(text) {
             Ok(loaded) => Ok(loaded),
             // An RFC-bound key in an Interim_Build is not damage.
             Err(KernelError::ContextUnavailable) => Err(KernelError::ContextUnavailable.into()),

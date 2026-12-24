@@ -111,31 +111,31 @@ fn labels_appear_across_log_who_annotate_blame_and_verify_with_escaping() {
     let other_id = hex::encode(b.other.key().key_id().as_bytes());
     let you12 = &you_id[..12];
     let other12 = &other_id[..12];
-    let sor = b.finish();
+    let ord = b.finish();
 
     // Unlabeled fallback matches baseline output.
-    let log_before = stdout(&ok(sor.run(["log"])));
+    let log_before = stdout(&ok(ord.run(["log"])));
     assert!(log_before.contains(&format!("you {you12}")), "{log_before}");
     assert!(
         log_before.contains(&format!("other device {other12}")),
         "{log_before}"
     );
-    let who_before = stdout(&ok(sor.run(["who"])));
+    let who_before = stdout(&ok(ord.run(["who"])));
     assert!(!who_before.contains("Label:"), "{who_before}");
 
     // Label both keys, including control sequences in the second label to
     // verify terminal escaping everywhere.
-    ok(sor.run(["key", "label", &you_id, "desktop"]));
+    ok(ord.run(["key", "label", &you_id, "desktop"]));
     let hostile_label = "laptop\x1b[31m\nbad";
     let escaped_label = "laptop\\x1b[31m\\x0abad";
-    ok(sor.run(["key", "trust", &other_id, "--label", hostile_label]));
+    ok(ord.run(["key", "trust", &other_id, "--label", hostile_label]));
 
     // `ord who` shows active device label.
-    let who_after = stdout(&ok(sor.run(["who"])));
+    let who_after = stdout(&ok(ord.run(["who"])));
     assert!(who_after.contains("Label:     desktop\n"), "{who_after}");
 
     // `ord log` shows both labels and escapes control bytes.
-    let log_after = stdout(&ok(sor.run(["log"])));
+    let log_after = stdout(&ok(ord.run(["log"])));
     assert!(
         log_after.contains(&format!("you (desktop) {you12}")),
         "{log_after}"
@@ -147,25 +147,25 @@ fn labels_appear_across_log_who_annotate_blame_and_verify_with_escaping() {
     assert!(!log_after.contains('\x1b'), "{log_after}");
 
     // `ord who <path>`, `ord file annotate`, and `ord blame` render the same labels.
-    let who_path = stdout(&ok(sor.run(["who", "a.txt"])));
+    let who_path = stdout(&ok(ord.run(["who", "a.txt"])));
     assert!(
         who_path.contains(&format!("{escaped_label} {other12}")),
         "{who_path}"
     );
     assert!(!who_path.contains('\x1b'), "{who_path}");
 
-    let annotate = stdout(&ok(sor.run(["file", "annotate", "a.txt"])));
+    let annotate = stdout(&ok(ord.run(["file", "annotate", "a.txt"])));
     assert!(
         annotate.contains(&format!("{escaped_label} {other12}")),
         "{annotate}"
     );
     assert!(!annotate.contains('\x1b'), "{annotate}");
 
-    let blame = stdout(&ok(sor.run(["blame", "a.txt"])));
+    let blame = stdout(&ok(ord.run(["blame", "a.txt"])));
     assert_eq!(blame, annotate);
 
     // `ord verify` and `ord key list` also escape control bytes.
-    let verify_text = stdout(&ok(sor.run(["verify"])));
+    let verify_text = stdout(&ok(ord.run(["verify"])));
     assert!(
         verify_text.contains(&format!("  {you_id} device (desktop, untrusted)\n")),
         "{verify_text}"
@@ -176,18 +176,18 @@ fn labels_appear_across_log_who_annotate_blame_and_verify_with_escaping() {
     );
     assert!(!verify_text.contains('\x1b'), "{verify_text}");
 
-    let list_text = stdout(&ok(sor.run(["key", "list"])));
+    let list_text = stdout(&ok(ord.run(["key", "list"])));
     assert!(list_text.contains(escaped_label), "{list_text}");
     assert!(!list_text.contains('\x1b'), "{list_text}");
 }
 
 #[test]
 fn local_store_overrides_global_label_and_trust() {
-    let sor = OrdHarness::new("key-precedence");
-    ok(sor.run(["init", "--no-git"]));
+    let ord = OrdHarness::new("key-precedence");
+    ok(ord.run(["init", "--no-git"]));
 
     // Extract active device Key_ID from `ord who`.
-    let who_out = stdout(&ok(sor.run(["who"])));
+    let who_out = stdout(&ok(ord.run(["who"])));
     let key_id = who_out
         .lines()
         .find_map(|line| line.strip_prefix("Key_ID:    "))
@@ -195,39 +195,39 @@ fn local_store_overrides_global_label_and_trust() {
         .to_owned();
 
     // Trust and label globally.
-    ok(sor.run(["key", "trust", &key_id, "--label", "global-box"]));
-    let list_global = stdout(&ok(sor.run(["key", "list", "--json"])));
+    ok(ord.run(["key", "trust", &key_id, "--label", "global-box"]));
+    let list_global = stdout(&ok(ord.run(["key", "list", "--json"])));
     assert!(
         list_global.contains("\"label\":\"global-box\",\"trusted\":true,\"scope\":\"global\""),
         "{list_global}"
     );
 
     // Override only the label locally: trust remains true from global.
-    ok(sor.run(["key", "label", &key_id, "repo-box", "--local"]));
-    let list_local_label = stdout(&ok(sor.run(["key", "list", "--json"])));
+    ok(ord.run(["key", "label", &key_id, "repo-box", "--local"]));
+    let list_local_label = stdout(&ok(ord.run(["key", "list", "--json"])));
     assert!(
         list_local_label.contains("\"label\":\"repo-box\",\"trusted\":true,\"scope\":\"local\""),
         "{list_local_label}"
     );
-    assert!(stdout(&ok(sor.run(["who"]))).contains("Label:     repo-box\n"));
-    ok(sor.run(["verify", "--trusted-only"]));
+    assert!(stdout(&ok(ord.run(["who"]))).contains("Label:     repo-box\n"));
+    ok(ord.run(["verify", "--trusted-only"]));
 
     // Untrust locally: overrides global trust without removing local label.
-    ok(sor.run(["key", "untrust", &key_id, "--local"]));
-    let list_local_untrust = stdout(&ok(sor.run(["key", "list", "--json"])));
+    ok(ord.run(["key", "untrust", &key_id, "--local"]));
+    let list_local_untrust = stdout(&ok(ord.run(["key", "list", "--json"])));
     assert!(
         list_local_untrust.contains("\"label\":\"repo-box\",\"trusted\":false,\"scope\":\"local\""),
         "{list_local_untrust}"
     );
-    let untrusted_verify = sor.run(["verify", "--trusted-only"]);
+    let untrusted_verify = ord.run(["verify", "--trusted-only"]);
     assert_eq!(untrusted_verify.status.code(), Some(1));
     assert!(stderr(&untrusted_verify).contains(&key_id));
 }
 
 #[test]
 fn untrust_keeps_signer_file_and_verify_trusted_only_checks_device_and_agent_delegators() {
-    let sor = OrdHarness::new("key-trusted-only");
-    let mut h = Hist::new(&sor.work(), HashAlgorithm::Sha384, Profile::Default);
+    let ord = OrdHarness::new("key-trusted-only");
+    let mut h = Hist::new(&ord.work(), HashAlgorithm::Sha384, Profile::Default);
     h.init();
 
     // Second device signer records a snapshot.
@@ -258,14 +258,14 @@ fn untrust_keeps_signer_file_and_verify_trusted_only_checks_device_and_agent_del
     h.close();
 
     // Initially neither device key is trusted -> `--trusted-only` fails with exit 1.
-    let fail_both = sor.run(["verify", "--trusted-only"]);
+    let fail_both = ord.run(["verify", "--trusted-only"]);
     assert_eq!(fail_both.status.code(), Some(1));
     let fail_both_err = stderr(&fail_both);
     assert!(fail_both_err.contains(&you_hex), "{fail_both_err}");
     assert!(fail_both_err.contains(&other_hex), "{fail_both_err}");
 
     // `--trusted-only --json` emits structured error envelope with exit 1.
-    let fail_json = sor.run(["verify", "--trusted-only", "--json"]);
+    let fail_json = ord.run(["verify", "--trusted-only", "--json"]);
     assert_eq!(fail_json.status.code(), Some(1));
     let fail_json_err = stderr(&fail_json);
     assert!(
@@ -275,15 +275,15 @@ fn untrust_keeps_signer_file_and_verify_trusted_only_checks_device_and_agent_del
     assert!(fail_json_err.contains(&you_hex), "{fail_json_err}");
 
     // Trust `h.device` only -> still fails because `other` is untrusted.
-    ok(sor.run(["key", "trust", &you_hex, "--label", "desktop"]));
-    let fail_other = sor.run(["verify", "--trusted-only"]);
+    ok(ord.run(["key", "trust", &you_hex, "--label", "desktop"]));
+    let fail_other = ord.run(["verify", "--trusted-only"]);
     assert_eq!(fail_other.status.code(), Some(1));
     assert!(stderr(&fail_other).contains(&other_hex));
     assert!(!stderr(&fail_other).contains(&you_hex));
 
     // Trust `other` -> `--trusted-only` succeeds and `--json` includes labels & trust.
-    ok(sor.run(["key", "trust", &other_hex, "--label", "laptop"]));
-    let ok_trusted = ok(sor.run(["verify", "--trusted-only"]));
+    ok(ord.run(["key", "trust", &other_hex, "--label", "laptop"]));
+    let ok_trusted = ok(ord.run(["verify", "--trusted-only"]));
     let ok_text = stdout(&ok_trusted);
     assert!(
         ok_text.contains(&format!("  {you_hex} device (desktop, trusted)\n")),
@@ -298,7 +298,7 @@ fn untrust_keeps_signer_file_and_verify_trusted_only_checks_device_and_agent_del
         "agent should inherit delegator label and trust: {ok_text}"
     );
 
-    let ok_json = stdout(&ok(sor.run(["verify", "--trusted-only", "--json"])));
+    let ok_json = stdout(&ok(ord.run(["verify", "--trusted-only", "--json"])));
     assert!(
         ok_json.contains("\"label\":\"desktop\",\"trusted\":true"),
         "{ok_json}"
@@ -314,15 +314,15 @@ fn untrust_keeps_signer_file_and_verify_trusted_only_checks_device_and_agent_del
 
     // Untrust `other`: signer file remains in `.ord/signers/`, plain `ord verify`
     // still succeeds, and `ord verify --trusted-only` rejects it.
-    ok(sor.run(["key", "untrust", &other_hex]));
+    ok(ord.run(["key", "untrust", &other_hex]));
     assert!(
         other_signer_file.is_file(),
         "untrust must not delete .ord/signers/<key_id>"
     );
-    let plain_verify = ok(sor.run(["verify"]));
+    let plain_verify = ok(ord.run(["verify"]));
     assert!(stdout(&plain_verify).contains(&format!("  {other_hex} device (laptop, untrusted)\n")));
 
-    let fail_after_untrust = sor.run(["verify", "--trusted-only"]);
+    let fail_after_untrust = ord.run(["verify", "--trusted-only"]);
     assert_eq!(fail_after_untrust.status.code(), Some(1));
     assert!(stderr(&fail_after_untrust).contains(&other_hex));
 }

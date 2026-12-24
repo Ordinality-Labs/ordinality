@@ -260,8 +260,8 @@ fn load_metadata_handles_valid_missing_malformed_and_tampered_keys() {
 }
 
 #[test]
-fn load_metadata_enforces_unix_permissions_and_symlinks() {
-    let base = std::env::temp_dir().join(format!("pqks-meta-unix-{}", std::process::id()));
+fn load_metadata_enforces_unix_permissions() {
+    let base = std::env::temp_dir().join(format!("pqks-meta-perms-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     let real_dir = base.join("real");
     let store = KeyStore::file(&real_dir);
@@ -277,33 +277,6 @@ fn load_metadata_enforces_unix_permissions_and_symlinks() {
     );
     fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
 
-    // Symlinked key file and dangling symlink are refused.
-    let link_file = real_dir.join("link");
-    std::os::unix::fs::symlink(&key_path, &link_file).unwrap();
-    let link_err = store.load_metadata("link").unwrap_err();
-    assert!(
-        matches!(&link_err, KeyStoreError::Unreadable { entry, .. } if entry == "link"),
-        "{link_err:?}"
-    );
-
-    let dangling = real_dir.join("dangling");
-    std::os::unix::fs::symlink(real_dir.join("missing"), &dangling).unwrap();
-    let dangling_err = store.load_metadata("dangling").unwrap_err();
-    assert!(
-        matches!(&dangling_err, KeyStoreError::Unreadable { entry, .. } if entry == "dangling"),
-        "{dangling_err:?}"
-    );
-
-    // Symlinked key directory is refused.
-    let link_dir = base.join("link-dir");
-    std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
-    let link_store = KeyStore::file(&link_dir);
-    let dir_link_err = link_store.load_metadata("k").unwrap_err();
-    assert!(
-        matches!(&dir_link_err, KeyStoreError::Io { path, .. } if *path == link_dir),
-        "{dir_link_err:?}"
-    );
-
     // Group/world-readable directory is refused.
     fs::set_permissions(&real_dir, fs::Permissions::from_mode(0o755)).unwrap();
     let dir_perm_err = store.load_metadata("k").unwrap_err();
@@ -311,6 +284,73 @@ fn load_metadata_enforces_unix_permissions_and_symlinks() {
         matches!(&dir_perm_err, KeyStoreError::Permissions { path } if *path == real_dir),
         "{dir_perm_err:?}"
     );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn load_metadata_refuses_symlinks_and_non_regular_files() {
+    let base = std::env::temp_dir().join(format!("pqks-meta-unix-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let real_dir = base.join("real");
+    let link_dir = base.join("link");
+    let store = KeyStore::file(&real_dir);
+    let (created_key, _) = store.load_or_create("k", Profile::Strict).unwrap();
+    assert_eq!(
+        store.load_metadata("k").unwrap(),
+        Some((created_key.key_id(), created_key.alg()))
+    );
+
+    // Symlinked key file
+    let link_file = real_dir.join("link");
+    std::os::unix::fs::symlink(real_dir.join("k"), &link_file).unwrap();
+    let err = store.load_metadata("link").unwrap_err();
+    assert!(
+        matches!(&err, KeyStoreError::Unreadable { entry, .. } if entry == "link"),
+        "{err:?}"
+    );
+
+    // Dangling symlink
+    let dangling = real_dir.join("dangling");
+    std::os::unix::fs::symlink(real_dir.join("missing"), &dangling).unwrap();
+    let err = store.load_metadata("dangling").unwrap_err();
+    assert!(
+        matches!(&err, KeyStoreError::Unreadable { entry, .. } if entry == "dangling"),
+        "{err:?}"
+    );
+
+    // Symlinked key directory
+    std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+    let symlink_store = KeyStore::file(&link_dir);
+    let err = symlink_store.load_metadata("k").unwrap_err();
+    assert!(
+        matches!(&err, KeyStoreError::Io { path: p, .. } if *p == link_dir),
+        "{err:?}"
+    );
+
+    // Directory in place of key file
+    let subdir = real_dir.join("subdir");
+    fs::create_dir(&subdir).unwrap();
+    fs::set_permissions(&subdir, fs::Permissions::from_mode(0o700)).unwrap();
+    let err = store.load_metadata("subdir").unwrap_err();
+    assert!(
+        matches!(&err, KeyStoreError::Unreadable { entry, source } if entry == "subdir" && source.kind() == io::ErrorKind::InvalidData),
+        "{err:?}"
+    );
+
+    // FIFO in place of key file
+    let fifo = real_dir.join("pipe");
+    let status = std::process::Command::new("mkfifo")
+        .args(["-m", "600"])
+        .arg(&fifo)
+        .status();
+    if status.is_ok_and(|s| s.success()) {
+        let err = store.load_metadata("pipe").unwrap_err();
+        assert!(
+            matches!(&err, KeyStoreError::Unreadable { entry, source } if entry == "pipe" && source.kind() == io::ErrorKind::InvalidData),
+            "{err:?}"
+        );
+    }
 
     let _ = fs::remove_dir_all(&base);
 }

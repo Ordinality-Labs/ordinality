@@ -190,11 +190,7 @@ impl SecretKey {
     ///   form with `0 < scalar < n`, AWS-LC rejects a part, or the rebuilt
     ///   key's Key_ID differs from the stored one.
     pub fn key_pair(&self) -> Result<KeyPair, KernelError> {
-        if self.alg == SigAlgorithm::CompositeMlDsa87EcdsaP384
-            && !default_backend().supports_context()
-        {
-            return Err(KernelError::ContextUnavailable);
-        }
+        check_context_support(self.alg)?;
         let bad_length = KernelError::SecretKey("private key has the wrong length");
         if self.private.as_slice().len() != private_len(self.alg) {
             return Err(bad_length);
@@ -255,13 +251,7 @@ impl SecretKey {
         }
     }
 
-    /// Parses and decodes a Secret_Key_Text without expanding its key pair.
-    ///
-    /// Accepts exactly [`SECRET_KEY_TEXT_PREFIX`], lowercase hex digits, and at
-    /// most one trailing `\n` or `\r\n`, then validates the canonical record
-    /// framing and field shapes with [`decode`](Self::decode). Decoded bytes
-    /// are held in a [`Zeroizing`] buffer and cleared on drop.
-    fn decode_from_text(text: &str) -> Result<Self, KernelError> {
+    fn decode_text(text: &str) -> Result<Self, KernelError> {
         let rest = text
             .strip_prefix(SECRET_KEY_TEXT_PREFIX)
             .ok_or(KernelError::SecretKey("not a secret key text"))?;
@@ -290,24 +280,6 @@ impl SecretKey {
         Self::decode(bytes.as_slice()).map_err(secret_decode_error)
     }
 
-    /// Loads only the stored [`KeyId`] and [`SigAlgorithm`] from a
-    /// Secret_Key_Text without expanding the cryptographic key pair.
-    ///
-    /// Performs the same text framing, lowercase hex, record decoding, RFC 5915
-    /// ECDSA form/scalar checks, and [`KernelError::ContextUnavailable`] check
-    /// as [`from_text_with_key_pair`](Self::from_text_with_key_pair), while
-    /// skipping ML-DSA-87 / ECDSA-P384 keypair expansion and cryptographic
-    /// `Key_ID` re-derivation. Decoded secret bytes are zeroized before return.
-    pub fn from_text_metadata(text: &str) -> Result<(KeyId, SigAlgorithm), KernelError> {
-        let key = Self::decode_from_text(text)?;
-        if key.alg == SigAlgorithm::CompositeMlDsa87EcdsaP384
-            && !default_backend().supports_context()
-        {
-            return Err(KernelError::ContextUnavailable);
-        }
-        Ok((key.key_id, key.alg))
-    }
-
     /// Loads a Secret_Key_Text and returns both the decoded [`SecretKey`] and
     /// its validated [`KeyPair`] (Requirements 2.5 to 2.7, 2.12).
     ///
@@ -318,9 +290,28 @@ impl SecretKey {
     /// message, except [`KernelError::ContextUnavailable`] for an RFC-bound
     /// key in an Interim_Build.
     pub fn from_text_with_key_pair(text: &str) -> Result<(Self, KeyPair), KernelError> {
-        let key = Self::decode_from_text(text)?;
+        let key = Self::decode_text(text)?;
         let pair = key.key_pair()?;
         Ok((key, pair))
+    }
+
+    /// Decodes only the `(KeyId, SigAlgorithm)` metadata from a
+    /// Secret_Key_Text without rebuilding the cryptographic [`KeyPair`].
+    ///
+    /// Enforces the same text framing, lowercase hex, canonical record
+    /// decoding, ECDSA private-key form, and [`KernelError::ContextUnavailable`]
+    /// checks as [`from_text_with_key_pair`](Self::from_text_with_key_pair),
+    /// while skipping ML-DSA-87 and ECDSA P-384 key expansion. Decoded private
+    /// bytes are zeroized on drop. Intended for read-only display and lookup
+    /// paths; signing and key-export paths must use
+    /// [`from_text_with_key_pair`](Self::from_text_with_key_pair) or
+    /// [`from_text`](Self::from_text).
+    pub fn metadata_from_text(text: &str) -> Result<(KeyId, SigAlgorithm), KernelError> {
+        let key = Self::decode_text(text)?;
+        check_context_support(key.alg)?;
+        let metadata = (key.key_id(), key.alg());
+        drop(key);
+        Ok(metadata)
     }
 
     /// Loads a Secret_Key_Text (Requirements 2.5 to 2.7, 2.12).
@@ -353,6 +344,15 @@ impl SecretKey {
         // impossible here, as every field has a fixed size far below u32::MAX.
         Ok(Zeroizing::new(e.finish()?))
     }
+}
+
+/// Refuses an RFC-bound composite key when the active backend lacks ML-DSA
+/// context-string support (Requirement 2.7).
+fn check_context_support(alg: SigAlgorithm) -> Result<(), KernelError> {
+    if alg == SigAlgorithm::CompositeMlDsa87EcdsaP384 && !default_backend().supports_context() {
+        return Err(KernelError::ContextUnavailable);
+    }
+    Ok(())
 }
 
 /// A fixed secret-key message for a decoding failure; never the input.
