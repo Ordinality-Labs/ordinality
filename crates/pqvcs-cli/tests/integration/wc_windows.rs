@@ -258,7 +258,7 @@ fn repository_alias_trees_are_refused_before_anything_is_written() {
         let result = checkout::checkout(
             &crafted.repo,
             &mut crafted.idx,
-            &crafted.device,
+            crafted.device,
             &from,
             &crafted_tree,
         );
@@ -409,7 +409,7 @@ fn a_file_held_open_is_pending_then_completes_after_the_handle_closes() {
     ));
 
     drop(held);
-    let retry = checkout::retry_pending_report(&f.repo, &mut f.idx, &f.device).unwrap();
+    let retry = checkout::retry_pending_report(&f.repo, &mut f.idx, f.device).unwrap();
     assert_eq!(retry.written, vec![b"a.txt".to_vec()]);
     assert_eq!(read(&f, "a.txt").unwrap(), b"two");
     assert!(matches!(record_of(&f, "a.txt"), Some(PathState::Normal(_))));
@@ -443,7 +443,7 @@ fn a_read_only_file_is_pending_with_its_own_reason() {
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     fs::set_permissions(&path, permissions).unwrap();
-    let retry = checkout::retry_pending_report(&f.repo, &mut f.idx, &f.device).unwrap();
+    let retry = checkout::retry_pending_report(&f.repo, &mut f.idx, f.device).unwrap();
     assert_eq!(retry.written, vec![b"a.txt".to_vec()]);
     assert_eq!(read(&f, "a.txt").unwrap(), b"two");
     assert_eq!(snap(&mut f).op, None);

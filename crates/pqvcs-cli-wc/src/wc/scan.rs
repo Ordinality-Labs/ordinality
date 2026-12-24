@@ -8,7 +8,7 @@ use std::fmt;
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufReader};
 use std::ops::Bound;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -23,9 +23,9 @@ use pqvcs_kernel::KernelError;
 use crate::wc::file_kind;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
-use crate::wc::state::{
-    fingerprint_of_metadata, mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState,
-};
+#[cfg(not(windows))]
+use crate::wc::state::fingerprint_of_metadata;
+use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState};
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
@@ -326,7 +326,7 @@ pub fn scan_revision_with_store_and_rules(
     };
     // Requirement 5.1: a Repository with a Colocated_Git also reads Git's own
     // exclude files, below every `.gitignore`.
-    let excludes_read = scan.add_excludes(repo.root(), repo.dir());
+    let excludes_read = scan.add_excludes(repo.root(), repo.dir(), git_rules.excludes.as_deref());
     // Steps 1 to 3.
     if excludes_read {
         scan.walk(repo.root(), b"", false)?;
@@ -492,11 +492,24 @@ impl Scan<'_> {
     /// missing, so the files it would keep out could come in, and the caller
     /// keeps the whole working copy as it was instead, as for an unreadable
     /// `.gitignore`.
-    fn add_excludes(&mut self, root: &Path, ord_dir: &Path) -> bool {
-        let Some(files) = git_excludes(root, ord_dir) else {
-            return true;
+    fn add_excludes(
+        &mut self,
+        root: &Path,
+        ord_dir: &Path,
+        pre_resolved: Option<&[(ExcludeSource, PathBuf)]>,
+    ) -> bool {
+        let fallback;
+        let files: &[(ExcludeSource, PathBuf)] = match pre_resolved {
+            Some(files) => files,
+            None => match git_excludes(root, ord_dir) {
+                Some(files) => {
+                    fallback = files;
+                    &fallback
+                }
+                None => return true,
+            },
         };
-        for (source, path) in &files {
+        for (source, path) in files {
             let read = match source {
                 ExcludeSource::InfoExclude => read_bounded(path, MAX_EXCLUDE_FILE_BYTES),
                 ExcludeSource::ExcludesFile => {
@@ -598,6 +611,7 @@ impl Scan<'_> {
         // Gate the probe on a case-insensitive listing check, then open by
         // name so the disk's own name rules apply: a case-insensitive disk
         // finds `.GitIgnore` too, as Git does there.
+        let mut pushed_scope = false;
         if !ignored
             && names.iter().any(|(name, _)| {
                 name.as_deref()
@@ -612,7 +626,13 @@ impl Scan<'_> {
                     Ok(None)
                 }
             }) {
-                Ok(Some(c)) => self.rules.add_file(rel, &c),
+                Ok(Some(c)) => {
+                    if rel.is_empty() {
+                        self.rules.add_file(b"", &c);
+                    } else {
+                        pushed_scope = self.rules.push_scope(rel, &c);
+                    }
+                }
                 Ok(None) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => {
@@ -621,6 +641,7 @@ impl Scan<'_> {
                 }
             }
         }
+        let mut result = Ok(());
         for (name, os) in names {
             let Some(name) = name else {
                 let lossy = os.to_string_lossy().into_owned().into_bytes();
@@ -644,9 +665,16 @@ impl Scan<'_> {
                 self.warn(Warning::BadName { path });
                 continue;
             }
-            self.entry(&abs.join(&os), path, ignored)?;
+            let basename_start = path.len().saturating_sub(name.len());
+            if let Err(e) = self.entry(&abs.join(&os), path, basename_start, ignored) {
+                result = Err(e);
+                break;
+            }
         }
-        Ok(())
+        if pushed_scope {
+            self.rules.pop_scope();
+        }
+        result
     }
 
     /// Whether `path` matches a skip-worktree or preserved-conflict entry
@@ -665,7 +693,13 @@ impl Scan<'_> {
     }
 
     /// Step 3 for one directory entry.
-    fn entry(&mut self, abs: &Path, path: Vec<u8>, ignored: bool) -> Result<(), CliError> {
+    fn entry(
+        &mut self,
+        abs: &Path,
+        path: Vec<u8>,
+        basename_start: usize,
+        ignored: bool,
+    ) -> Result<(), CliError> {
         // Git's sparse checkout or `ord resolve`'s preserved conflict list owns
         // this path. It is added back from the Tree in step 4, whatever is or
         // is not on disk here.
@@ -706,7 +740,11 @@ impl Scan<'_> {
                 }
                 return Ok(());
             }
-            let ignored = ignored || self.rules.is_ignored_entry(&path, true);
+            let basename = path.get(basename_start..).unwrap_or(&path);
+            let ignored = ignored
+                || self
+                    .rules
+                    .is_ignored_in_scope_with_basename(&path, basename, true);
             if ignored && !self.tracked_under(&path) {
                 return Ok(());
             }
@@ -723,9 +761,13 @@ impl Scan<'_> {
         let has_nondirectory_entry =
             old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
         let checkout_record = old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
+        let basename = path.get(basename_start..).unwrap_or(&path);
         if !has_nondirectory_entry
             && !checkout_record
-            && (ignored || self.rules.is_ignored_entry(&path, false))
+            && (ignored
+                || self
+                    .rules
+                    .is_ignored_in_scope_with_basename(&path, basename, false))
         {
             return Ok(());
         }
@@ -961,6 +1003,21 @@ impl Scan<'_> {
             Read::Stored(id, size) => (id, size),
             Read::Gone | Read::Failed => return Ok(()),
         };
+        #[cfg(unix)]
+        let fp = (size == meta.len())
+            .then(|| fingerprint_of_metadata(meta))
+            .flatten();
+        #[cfg(windows)]
+        let fp = (size == meta.len())
+            .then(|| {
+                pqvcs_cli_core::windows_file_info::regular_file_info_for_path(abs)
+                    .ok()
+                    .flatten()
+                    .filter(|info| info.size == size && info.mtime_ns == mtime)
+                    .map(|info| info.wc_fingerprint())
+            })
+            .flatten();
+        #[cfg(not(any(unix, windows)))]
         let fp = (size == meta.len())
             .then(|| fingerprint_of_metadata(meta))
             .flatten();
