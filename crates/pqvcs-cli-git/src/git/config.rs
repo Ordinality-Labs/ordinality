@@ -311,6 +311,29 @@ fn validate_warm_cache(
     Ok(Some((git, cache.config)))
 }
 
+/// Reads the last cached [`GitConfig`] when Git is currently unavailable
+/// (e.g. `ORD_GIT` points to a missing binary or `git` is not on `PATH`),
+/// provided the previously recorded binary and configuration inputs still
+/// match. This lets working-copy snapshots preserve settings such as
+/// `core.symlinks = false` instead of reinterpreting Git symlink placeholders
+/// as plain files while Git is temporarily unavailable.
+pub(crate) fn read_cached_config_when_git_unavailable(
+    repo: &Repo,
+) -> Result<Option<GitConfig>, CliError> {
+    let cache_path = repo.dir().join("git").join("config-cache");
+    let Some(cache) = read_cache(&cache_path) else {
+        return Ok(None);
+    };
+    let Ok(binary) = stat_key(&cache.binary.path) else {
+        return Ok(None);
+    };
+    if !config_inputs_match(&cache, &binary) {
+        return Ok(None);
+    }
+    super::colocate::validate_supported_layout(&cache.config)?;
+    Ok(Some(cache.config))
+}
+
 /// Whether the environment variables that select the Git executable still
 /// match the values recorded in `cache`.
 fn executable_env_matches(cache: &Cache) -> bool {
@@ -320,11 +343,10 @@ fn executable_env_matches(cache: &Cache) -> bool {
         && cache.msystem == env_bytes("MSYSTEM")
 }
 
-/// Whether the non-version parts of a cache key still match the filesystem
-/// and the environment that chooses Git's executable and configuration files.
-fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
-    let environment_matches = executable_env_matches(cache)
-        && cache.home == env_bytes("HOME")
+/// Whether the recorded binary, configuration files/candidates, and
+/// configuration-selection environment variables still match `cache`.
+fn config_inputs_match(cache: &Cache, binary: &FileKey) -> bool {
+    let environment_matches = cache.home == env_bytes("HOME")
         && cache.xdg_config_home == env_bytes("XDG_CONFIG_HOME")
         && cache.git_config_nosystem == env_bytes("GIT_CONFIG_NOSYSTEM")
         && cache.userprofile == env_bytes("USERPROFILE");
@@ -340,6 +362,12 @@ fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
         .iter()
         .all(|expected| stat_key(&expected.path).ok() == expected.key);
     files_match && candidates_match
+}
+
+/// Whether the non-version parts of a cache key still match the filesystem
+/// and the environment that chooses Git's executable and configuration files.
+fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
+    executable_env_matches(cache) && config_inputs_match(cache, binary)
 }
 
 /// Reads the effective Git configuration without a Repository or its cache,

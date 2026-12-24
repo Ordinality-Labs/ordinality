@@ -369,8 +369,14 @@ fn git_wc_rules_inner(
                 };
                 match found {
                     Ok(config::FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
-                    Ok(config::FoundGitConfig::Unavailable(_))
-                    | Err(CliError::GitOwnershipRefused(_)) => return Ok(rules),
+                    Ok(config::FoundGitConfig::Unavailable(_)) => {
+                        if let Some(cfg) = config::read_cached_config_when_git_unavailable(repo)? {
+                            rules.symlinks_as_files |= !cfg.symlinks;
+                            rules.excludes = Some(excludes_from_config(&dot_git, &cfg));
+                        }
+                        return Ok(rules);
+                    }
+                    Err(CliError::GitOwnershipRefused(_)) => return Ok(rules),
                     Err(error) => return Err(error),
                 }
             }
