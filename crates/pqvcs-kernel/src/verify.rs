@@ -736,9 +736,30 @@ impl Verifier {
             Some(Err((_, err))) => Err(err),
         }
     }
+    /// [`verify_local_ops`](Self::verify_local_ops) over borrowed records with
+    /// already-decoded headers and payloads, avoiding redundant decoding and
+    /// cloning.
+    pub fn verify_local_ops_decoded(
+        &self,
+        ops: &[BorrowedLocalOp<'_>],
+        device_key: &PublicKey,
+    ) -> Result<(), KernelError> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        match self
+            .verify_local_ops_batches_decoded(&[(ops, device_key)])
+            .into_iter()
+            .next()
+        {
+            Some(Ok(())) | None => Ok(()),
+            Some(Err((_, err))) => Err(err),
+        }
+    }
 }
 
 mod batch;
+pub use batch::BorrowedLocalOp;
 
 #[cfg(test)]
 mod backend_tests;

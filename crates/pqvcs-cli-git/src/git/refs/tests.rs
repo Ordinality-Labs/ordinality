@@ -2750,7 +2750,7 @@ fn flush_barriers_skips_unchanged_historical_reftable_files() {
     let reftable_dir = scratch.git_dir().join("reftable");
 
     // Record existing table files before the transaction.
-    let before_tables: BTreeSet<OsString> = fs::read_dir(&reftable_dir)
+    let before_tables: BTreeSet<std::ffi::OsString> = fs::read_dir(&reftable_dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name())
@@ -2775,7 +2775,7 @@ fn flush_barriers_skips_unchanged_historical_reftable_files() {
         synced.contains(&tables_list),
         "tables.list must be fsynced: {synced:?}"
     );
-    let after_tables: BTreeSet<OsString> = fs::read_dir(&reftable_dir)
+    let after_tables: BTreeSet<std::ffi::OsString> = fs::read_dir(&reftable_dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name())
