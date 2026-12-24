@@ -151,7 +151,18 @@ where
     S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore,
 {
     fn hydrate_service(&mut self) -> Result<CachedArchiveState, LifecycleError> {
-        match self.store.load_journal(&self.subject)? {
+        let min_sequence = match self.store.load(&self.subject)? {
+            Some(head) if head.bytes.starts_with(LIFECYCLE_JOURNAL_HEAD_TAG) => {
+                let (checkpoint_seq, entry_count, _) = parse_lifecycle_journal_head(&head.bytes)?;
+                if entry_count == 0 {
+                    0
+                } else {
+                    checkpoint_seq
+                }
+            }
+            Some(_) | None => 0,
+        };
+        match self.store.load_journal_from(&self.subject, min_sequence)? {
             None => {
                 let mut service = HostedArchiveService::new();
                 service.enable_delta_capture();
@@ -741,3 +752,6 @@ where
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

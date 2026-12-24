@@ -610,12 +610,33 @@ impl PooledClient {
             finished: false,
         })
     }
+
+    /// Starts a read-only `REPEATABLE READ` transaction with `statement_timeout`
+    /// configured in a single SQL round-trip for consistent multi-query reads.
+    pub(crate) fn begin_repeatable_read_only(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<DurableTx<'_>, StorageFailure> {
+        let sql = repeatable_read_only_begin_sql(timeout);
+        self.batch_execute(&sql)?;
+        Ok(DurableTx {
+            client: self,
+            finished: false,
+        })
+    }
 }
 
 pub(crate) fn durable_begin_sql(timeout: Duration) -> String {
     let millis = timeout.as_millis().min(u128::from(u32::MAX));
     format!(
         "BEGIN; SET LOCAL synchronous_commit='remote_apply'; SET LOCAL statement_timeout={millis}"
+    )
+}
+
+pub(crate) fn repeatable_read_only_begin_sql(timeout: Duration) -> String {
+    let millis = timeout.as_millis().min(u128::from(u32::MAX));
+    format!(
+        "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; SET LOCAL statement_timeout={millis}"
     )
 }
 
@@ -890,6 +911,11 @@ mod tests {
         assert_eq!(
             sql,
             "BEGIN; SET LOCAL synchronous_commit='remote_apply'; SET LOCAL statement_timeout=15000"
+        );
+        let ro_sql = repeatable_read_only_begin_sql(Duration::from_secs(15));
+        assert_eq!(
+            ro_sql,
+            "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; SET LOCAL statement_timeout=15000"
         );
     }
 }

@@ -844,3 +844,142 @@ fn recovery_journal_digest_index_o1_lookup_and_legacy_backfill() {
         lookup_sql_total as f64 / 100.0,
     );
 }
+
+#[test]
+#[ignore = "requires live TLS PostgreSQL HA cluster via PQVCS_TEST_PG_URL"]
+fn load_journal_from_uses_primary_key_index_and_bounds_hydration_transfer() {
+    let (url, pem) = (pg_url(), ca_pem());
+    let mut store = build_store(&url, pem.clone(), unique_scope(88), 4);
+    store.install_schema().expect("install schema");
+
+    let subject = b"lifecycle/bounded-hydration-bench";
+    assert!(store
+        .load_journal_from(subject, 0)
+        .expect("absent")
+        .is_none());
+
+    let mut admin = admin_client(&url, &pem);
+    let (interval, trailing) = (256u64, 5u64);
+    let mut next_fence = 1u64;
+    let first = store
+        .append_journal(
+            subject,
+            0,
+            FenceToken::new(0),
+            FenceToken::new(next_fence),
+            &[0x42u8; 101],
+            &[0x11u8; 256],
+            b"audit",
+            &[],
+        )
+        .expect("seed first row");
+    let mut rev = first.revision;
+    next_fence += 1;
+
+    let scope_key: Vec<u8> = admin
+        .query_one(
+            "SELECT scope_key FROM pqvcs_hosted_store.state WHERE subject=$1",
+            &[&subject.as_slice()],
+        )
+        .expect("scope_key")
+        .get(0);
+
+    for cycles in [5u64, 10, 20] {
+        let target_total = cycles * interval + trailing;
+        let mut tx = admin.transaction().expect("seed tx");
+        let stmt = tx
+            .prepare("INSERT INTO pqvcs_hosted_store.journal(scope_key,subject,sequence,payload) VALUES($1,$2,$3,$4)")
+            .expect("prepare");
+        while rev < target_total {
+            rev += 1;
+            let len = if rev % interval == 0 {
+                (rev / interval) as usize * 8_192
+            } else {
+                256
+            };
+            let payload = vec![(rev & 0xff) as u8; len];
+            tx.execute(
+                &stmt,
+                &[
+                    &scope_key,
+                    &subject.as_slice(),
+                    &&rev.to_be_bytes()[..],
+                    &payload,
+                ],
+            )
+            .expect("insert journal");
+        }
+        tx.execute(
+            "UPDATE pqvcs_hosted_store.state SET revision=$3, fence=$4 WHERE scope_key=$1 AND subject=$2",
+            &[&scope_key, &subject.as_slice(), &&rev.to_be_bytes()[..], &&next_fence.to_be_bytes()[..]],
+        )
+        .expect("update head");
+        tx.commit().expect("commit seed");
+        next_fence += 1;
+
+        admin
+            .batch_execute("ANALYZE pqvcs_hosted_store.journal")
+            .expect("analyze");
+        let cp_seq = cycles * interval;
+        let plan: String = admin
+            .query(
+                "EXPLAIN SELECT sequence,payload FROM pqvcs_hosted_store.journal \
+                 WHERE scope_key=$1 AND subject=$2 AND sequence >= $3 ORDER BY sequence ASC",
+                &[&scope_key, &subject.as_slice(), &&cp_seq.to_be_bytes()[..]],
+            )
+            .expect("explain")
+            .iter()
+            .map(|r| r.get::<_, String>(0))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            plan.contains("Index Scan") && plan.contains("journal_pkey"),
+            "got:\n{plan}"
+        );
+
+        let (mut base_t, mut opt_t) = (Vec::with_capacity(10), Vec::with_capacity(10));
+        let (mut base_rows, mut base_bytes, mut opt_rows, mut opt_bytes) = (0, 0, 0, 0);
+        for _ in 0..10 {
+            let t0 = Instant::now();
+            let s = store
+                .load_journal(subject)
+                .expect("load_journal")
+                .expect("some");
+            base_t.push(t0.elapsed());
+            base_rows = s.entries.len();
+            base_bytes = s.entries.iter().map(|e| e.payload.len()).sum();
+
+            let t1 = Instant::now();
+            let b = store
+                .load_journal_from(subject, cp_seq)
+                .expect("load_journal_from")
+                .expect("some");
+            opt_t.push(t1.elapsed());
+            opt_rows = b.entries.len();
+            opt_bytes = b.entries.iter().map(|e| e.payload.len()).sum();
+        }
+        assert_eq!(base_rows, target_total as usize);
+        assert_eq!(opt_rows, (1 + trailing) as usize);
+        println!(
+            "BENCH_HYDRATION cycles={cycles} total_rows={target_total} min_seq={cp_seq} | \
+             BEFORE load_journal: rows={base_rows} payload_bytes={base_bytes} p50_ms={:.3} p95_ms={:.3} | \
+             AFTER load_journal_from: rows={opt_rows} payload_bytes={opt_bytes} p50_ms={:.3} p95_ms={:.3}",
+            percentile_ms(&base_t, 50), percentile_ms(&base_t, 95),
+            percentile_ms(&opt_t, 50), percentile_ms(&opt_t, 95),
+        );
+    }
+
+    let orphan = b"lifecycle/orphan-subject";
+    admin
+        .execute(
+            "INSERT INTO pqvcs_hosted_store.journal(scope_key,subject,sequence,payload) VALUES($1,$2,$3,$4)",
+            &[&scope_key, &orphan.as_slice(), &&1u64.to_be_bytes()[..], &b"orphan".as_slice()],
+        )
+        .expect("insert orphan");
+    let err = store
+        .load_journal_from(orphan, 0)
+        .expect_err("orphan must fail closed");
+    assert!(
+        matches!(err, StorageFailure::Backend(e) if e.kind() == BackendErrorKind::CorruptedState)
+    );
+}

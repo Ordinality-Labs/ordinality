@@ -87,6 +87,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS pending_scope_operation_subject
 ";
 
 const LIST_PREFIX_NON_EMPTY_SQL: &str = "SELECT path FROM ((SELECT path FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path=$2) UNION ALL (SELECT path FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path>=$3 AND path<$4 ORDER BY path LIMIT $5)) AS matched ORDER BY path LIMIT $5";
+const LOAD_JOURNAL_FROM_SQL: &str = "SELECT sequence,payload FROM pqvcs_hosted_store.journal WHERE scope_key=$1 AND subject=$2 AND sequence >= $3 ORDER BY sequence ASC";
 
 const UNAVAILABLE: StorageFailure =
     StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable));
@@ -1017,6 +1018,21 @@ pub trait HostedStateStore {
     /// Loads the subject head row and all append-only journal entries in
     /// ascending sequence order.
     fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure>;
+    /// Loads the subject head row and append-only journal entries with
+    /// `sequence >= min_sequence` in ascending sequence order.
+    fn load_journal_from(
+        &mut self,
+        subject: &[u8],
+        min_sequence: u64,
+    ) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        let Some(mut snapshot) = self.load_journal(subject)? else {
+            return Ok(None);
+        };
+        snapshot
+            .entries
+            .retain(|entry| entry.sequence >= min_sequence);
+        Ok(Some(snapshot))
+    }
     /// Atomically advances the subject head revision and writer fence while
     /// appending one event row to the subject journal, plus mandatory audit
     /// and outbox rows, in one durable transaction.
@@ -1216,6 +1232,45 @@ impl HostedStateStore for PgHostedStore {
             "SELECT sequence,payload FROM pqvcs_hosted_store.journal WHERE scope_key=$1 AND subject=$2 ORDER BY sequence ASC",
             &[&&self.scope_key[..], &subject],
         )?;
+        let Some(head_row) = head_row else {
+            return if entry_rows.is_empty() {
+                Ok(None)
+            } else {
+                Err(CORRUPT)
+            };
+        };
+        let head = StateSnapshot {
+            revision: decode_u64(&head_row.get::<_, Vec<u8>>(0))?,
+            fence: FenceToken::new(decode_u64(&head_row.get::<_, Vec<u8>>(1))?),
+            bytes: head_row.get(2),
+        };
+        let mut entries = Vec::with_capacity(entry_rows.len());
+        for row in entry_rows {
+            entries.push(JournalEntry {
+                sequence: decode_u64(&row.get::<_, Vec<u8>>(0))?,
+                payload: row.get(1),
+            });
+        }
+        Ok(Some(JournalSnapshot { head, entries }))
+    }
+    fn load_journal_from(
+        &mut self,
+        subject: &[u8],
+        min_sequence: u64,
+    ) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        check_record(subject)?;
+        let min_seq_bytes = min_sequence.to_be_bytes();
+        let mut fresh = self.checkout()?;
+        let mut tx = fresh.begin_repeatable_read_only(self.config.statement_timeout)?;
+        let head_row = tx.query_opt(
+            "SELECT revision,fence,state FROM pqvcs_hosted_store.state WHERE scope_key=$1 AND subject=$2",
+            &[&&self.scope_key[..], &subject],
+        )?;
+        let entry_rows = tx.query(
+            LOAD_JOURNAL_FROM_SQL,
+            &[&&self.scope_key[..], &subject, &&min_seq_bytes[..]],
+        )?;
+        tx.commit()?;
         let Some(head_row) = head_row else {
             return if entry_rows.is_empty() {
                 Ok(None)
@@ -2221,4 +2276,15 @@ mod tests {
         trailing.push(0);
         assert!(decode_chunked_export_manifest(&trailing).is_err());
     }
+
+    #[test]
+    fn load_journal_from_sql_uses_primary_key_range_predicate() {
+        assert_eq!(
+            LOAD_JOURNAL_FROM_SQL,
+            "SELECT sequence,payload FROM pqvcs_hosted_store.journal WHERE scope_key=$1 AND subject=$2 AND sequence >= $3 ORDER BY sequence ASC"
+        );
+    }
 }
+
+#[cfg(test)]
+mod journal_tests;
