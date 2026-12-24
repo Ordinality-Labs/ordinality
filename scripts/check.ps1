@@ -558,7 +558,6 @@ try {
         PrototypeAudit = "static"
         PrototypeWorkbenchAudit = "static"
         DocTests = "lane:E5"
-        HostedClientTests = "static"
         CargoDeny = "static"
         FaultTests = "lane:FaultTests"
         NoDefaultTests = "lane:NoDefaultTests"
@@ -795,53 +794,6 @@ try {
                 exit $cmdExit
             }
         }
-    }
-
-    function Invoke-HostedClientLibTests([switch]$NoExit) {
-        if ([string]::IsNullOrEmpty($ActiveUnitsFile)) {
-            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-hosted-client --lib } -NoExit:$NoExit
-            return
-        }
-        $script:lastStepExitCode = 0
-        $activeUnitsParent = Split-Path -Parent $ActiveUnitsFile
-        if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) {
-            New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null
-        }
-        Write-Host "==> build and record active Cargo units (hosted-client)" -ForegroundColor Cyan
-        $buildLines = @(cargo test @cargoWrapperArgs --locked --no-run --message-format=json-render-diagnostics -p pqvcs-hosted-client --lib)
-        $buildExit = $LASTEXITCODE
-        if ($buildLines.Count -gt 0) {
-            [IO.File]::AppendAllLines($ActiveUnitsFile, [string[]]$buildLines, [Text.UTF8Encoding]::new($false))
-        } elseif (-not (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf)) {
-            [IO.File]::AppendAllText($ActiveUnitsFile, "", [Text.UTF8Encoding]::new($false))
-        }
-        if ($buildExit -ne 0) {
-            $script:lastStepExitCode = $buildExit
-            Write-Host "FAILED: build and record active Cargo units (hosted-client)" -ForegroundColor Red
-            if (-not $NoExit) {
-                exit $buildExit
-            }
-            return
-        }
-        $hostedClientTestExe = $null
-        foreach ($line in $buildLines) {
-            $text = [string]$line
-            if ($text.StartsWith("{")) {
-                $msg = $text | ConvertFrom-Json -ErrorAction SilentlyContinue
-                if ($null -ne $msg -and $msg.reason -eq "compiler-artifact" -and $null -ne $msg.profile -and $msg.profile.test -eq $true -and -not [string]::IsNullOrEmpty($msg.executable)) {
-                    $hostedClientTestExe = [string]$msg.executable
-                }
-            }
-        }
-        if ([string]::IsNullOrEmpty($hostedClientTestExe)) {
-            $script:lastStepExitCode = 1
-            Write-Host "FAILED: hosted-client test binary path missing from cargo test JSON output" -ForegroundColor Red
-            if (-not $NoExit) {
-                exit 1
-            }
-            return
-        }
-        Step-TestRun "cargo test (hosted-client)" { & $hostedClientTestExe } -NoExit:$NoExit
     }
 
     $isDeferred8WayArchiveShard = ($CiShard -ne 0 -and $CiLane -eq "" -and $ArchiveFile -ne "" -and $CiShardCount -eq 8)
@@ -1636,7 +1588,7 @@ try {
             @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $firewallBin; Args = @("--metadata-path", $metadataPath, ".") },
             @{ Prefix = (Join-Path $tmpDir "m4"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "docs/m4", "-p", "test_standalone_format.py") },
             @{ Prefix = (Join-Path $tmpDir "snapshot_tests"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") },
-            @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pythonCommand; Args = @("scripts/check-legacy-names.py") },
+            @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pythonCommand; Args = @("scripts/naming-guard.py") },
             @{ Prefix = (Join-Path $tmpDir "no_path_attrs"); Exe = $pythonCommand; Args = @("scripts/check-no-path-attrs.py") },
             @{ Prefix = (Join-Path $tmpDir "wildcard_reexports"); Exe = $pythonCommand; Args = @("scripts/check-wildcard-reexports.py") },
             @{ Prefix = (Join-Path $tmpDir "file_size_ratchet"); Exe = $pythonCommand; Args = @("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100") },
@@ -1740,10 +1692,6 @@ try {
         }
         if ($fgExit -eq 0) {
             Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings } -NoExit
-            if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
-        }
-        if ($fgExit -eq 0) {
-            Invoke-HostedClientLibTests -NoExit
             if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
         }
 
@@ -1900,7 +1848,7 @@ try {
             $wildcardArgs = if ($workerScoped) { $workerWildcardFiles.ToArray() } else { @() }
             $workerStaticSteps = [System.Collections.Generic.List[hashtable]]::new()
             $workerStaticSteps.Add(@{ Name = "cargo fmt --check"; Prefix = (Join-Path $staticTmpDir "fmt"); Script = "scripts/check_fmt.py"; Args = $existingArgs })
-            $workerStaticSteps.Add(@{ Name = "legacy naming guard"; Prefix = (Join-Path $staticTmpDir "legacy_names"); Script = "scripts/check-legacy-names.py"; Args = $existingArgs })
+            $workerStaticSteps.Add(@{ Name = "legacy naming guard"; Prefix = (Join-Path $staticTmpDir "legacy_names"); Script = "scripts/naming-guard.py"; Args = $existingArgs })
             $workerStaticSteps.Add(@{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs"); Script = "scripts/check-no-path-attrs.py"; Args = $existingArgs })
             $ratchetArgs = @("--check-slack", "--slack-tolerance", "100") + $existingArgs
             $workerStaticSteps.Add(@{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet"); Script = "scripts/check-file-size-ratchet.py"; Args = $ratchetArgs })
@@ -2059,7 +2007,7 @@ try {
         if ($runLegacyNames) {
             $prefix = Join-Path $localPreClippyTmpDir "legacy_names"
             $localPreClippyOrderedSteps.Add(@{ Name = "legacy naming guard"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-legacy-names.py") })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/naming-guard.py") })
         }
         if ($runNoPathAttrs) {
             $prefix = Join-Path $localPreClippyTmpDir "no_path_attrs"
@@ -2502,9 +2450,6 @@ try {
         }
     } elseif ($CiStatic) {
         # Static checks have already run above; doctests run in the E5 lane.
-        if (Test-StepEnabled "HostedClientTests") {
-            Invoke-HostedClientLibTests
-        }
     } elseif ($CiLane -ne "") {
         if (Test-StepEnabled "E5") {
             $e5AdapterArgs = @()
@@ -2760,28 +2705,53 @@ try {
                 "--exclude", "pqvcs-server-qualification"
             )
             Step-TestRun "cargo nextest run" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
-        }
-        if (Test-StepEnabled "E5") {
-            $e5AdapterArgs = @("--workspace-build")
-            if (-not $Quick -and $featureArgs.Count -eq 0) {
-                $e5AdapterArgs += "--e5-only"
+            if (Test-StepEnabled "E5") {
+                $e5AdapterArgs = @("--workspace-build")
+                $e5AdapterArgs += $nextestProfileArgs
+                Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
             }
-            $e5AdapterArgs += $nextestProfileArgs
-            Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
-        }
-        if (Test-StepEnabled "DocTests") {
-            Step "cargo test --doc" { Invoke-DocTests }
-        }
-        if (Test-StepEnabled "HostedClientTests") {
-            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-hosted-client --lib }
-        }
-        if ($Quick) {
-            Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
+            if (Test-StepEnabled "DocTests") {
+                Step "cargo test --doc" { Invoke-DocTests }
+            }
+            if ($Quick) {
+                Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
+            } else {
+                # The adapter is the execution lane for the canonical default, backend,
+                # fault-injection and production-refusal selectors; running those lanes
+                # separately would duplicate the full test matrix.
+                Step "feature qualification exact-selector execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-feature-qualification-adapter -- @cargoWrapperArgs }
+            }
         } else {
-            # The adapter is the execution lane for the canonical default, backend,
-            # fault-injection and production-refusal selectors; running those lanes
-            # separately would duplicate the full test matrix.
-            Step "feature qualification exact-selector execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-feature-qualification-adapter -- @cargoWrapperArgs }
+            $prevEvidenceDir = $env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR
+            $createdEvidenceDir = [string]::IsNullOrEmpty($prevEvidenceDir)
+            $evidenceDir = if ($createdEvidenceDir) {
+                $dir = Join-Path ([IO.Path]::GetTempPath()) ("ord-e5-evidence-{0}" -f [guid]::NewGuid())
+                New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                $env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR = $dir
+                $dir
+            } else {
+                $prevEvidenceDir
+            }
+            try {
+                # The adapter is the execution lane for the canonical default, backend,
+                # fault-injection and production-refusal selectors; reuse its captured
+                # DefaultWorkspace streams for E5 verification instead of running the
+                # nine pqvcs-server-* suites twice.
+                Step "feature qualification exact-selector execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-feature-qualification-adapter -- @cargoWrapperArgs }
+                if (Test-StepEnabled "E5") {
+                    $e5ListPath = Join-Path $evidenceDir "default-workspace-list.json"
+                    $e5ExecutionPath = Join-Path $evidenceDir "default-workspace-execution.jsonl"
+                    Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- --from-evidence $e5ListPath $e5ExecutionPath }
+                }
+            } finally {
+                if ($createdEvidenceDir) {
+                    Remove-Item Env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR -ErrorAction SilentlyContinue
+                    Remove-Item -LiteralPath $evidenceDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+            if (Test-StepEnabled "DocTests") {
+                Step "cargo test --doc" { Invoke-DocTests }
+            }
         }
         if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepEnabled "EvidenceGate")) {
             Step "evidence-only gate artifact validation" { ./scripts/evidence-gate.ps1 -ArtifactDir $env:EVIDENCE_GATE_ARTIFACTS }
@@ -2794,9 +2764,6 @@ try {
         } else {
             Step-TestRun "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs --locked @interim --lib --test integration --test backend_integration backend_ }
             Step-TestRun "cargo test (checkout, bridge and export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env }
-        }
-        if (Test-StepEnabled "HostedClientTests") {
-            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-hosted-client --lib }
         }
     }
     if (-not $isCiMode -and (Test-StepEnabled "ConformanceBinary")) {

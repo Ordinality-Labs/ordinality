@@ -181,7 +181,7 @@ mod tests {
         let stat_plain = render_agent_diff(&diffs, true, Style::plain());
         assert_eq!(
             stat_plain,
-            "M src/lib.rs  +2 -1\n1 file changed, 2 insertions(+), 1 deletion(-)\n"
+            "M src/lib.rs  +2 -1 ++-\n1 file changed, 2 insertions(+), 1 deletion(-)\n"
         );
         assert!(!stat_plain.contains('\x1b'));
 
@@ -199,10 +199,20 @@ mod tests {
         assert!(!patch_plain.contains('\x1b'));
         assert!(patch_plain.contains("@@ -1 +1,2 @@"));
 
-        let patch_colored = render_agent_diff(&diffs, false, Style::colored());
+        let style = Style::colored();
+        let patch_colored = render_agent_diff(&diffs, false, style);
         assert!(patch_colored.contains("\x1b[1mdiff --ord a/src/lib.rs b/src/lib.rs\x1b[0m"));
         assert!(patch_colored.contains("\x1b[1;36m@@ -1 +1,2 @@\x1b[0m"));
-        assert!(patch_colored.contains("\x1b[31m-old\x1b[0m"));
-        assert!(patch_colored.contains("\x1b[32m+new\x1b[0m"));
+        assert!(patch_colored.contains(&format!(
+            "{}{}",
+            style.deleted("-"),
+            style.deleted_emphasis("old")
+        )));
+        assert!(patch_colored.contains(&format!(
+            "{}{}",
+            style.added("+"),
+            style.added_emphasis("new")
+        )));
+        assert!(patch_colored.contains(&style.added("+more")));
     }
 }
