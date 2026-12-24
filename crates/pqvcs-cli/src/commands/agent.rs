@@ -1220,8 +1220,8 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "{}",
                 style.header(&format!("changed ({}):", diffs.len()))
             );
-            render_stat_entries(&mut out, diffs, "  ");
-            render_stat_summary(&mut out, diffs);
+            render_stat_entries_styled(&mut out, diffs, "  ", style);
+            render_stat_summary_styled(&mut out, diffs, style);
         }
     } else {
         let _ = writeln!(
@@ -1254,7 +1254,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         if let Some(diffs) = &diffs {
             if !diffs.is_empty() {
                 out.push('\n');
-                render_patches(&mut out, diffs);
+                render_patches_styled(&mut out, diffs, style);
             }
         }
     }
@@ -1298,14 +1298,14 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
     }
-    super::log::print(&out)
+    super::log::print_paged(&out, ctx)
 }
 
 mod diff;
 pub(crate) use diff::filter_changed_paths;
 use diff::{
-    agent_diff, compute_run_diffs, diff_files_json, diff_summary_json, render_patches,
-    render_stat_entries, render_stat_summary,
+    agent_diff, compute_run_diffs, diff_files_json, diff_summary_json, render_patches_styled,
+    render_stat_entries_styled, render_stat_summary_styled,
 };
 
 fn style_file_action(action: FileAction, style: crate::term::Style) -> String {
@@ -1496,14 +1496,10 @@ fn classify_run_status_with_open(
 }
 
 fn decode_record(idx: &OpIndex, position: usize) -> Result<LocalOperationRecord, CliError> {
-    let stored = idx
-        .records()
-        .get(position)
-        .ok_or_else(|| corrupt(position))?;
-    let signed = stored
-        .to_signed::<LocalOperationRecord>()
-        .map_err(|_| corrupt(position))?;
-    signed.decode_record().map_err(|_| corrupt(position))
+    idx.operation(position).map_err(|err| match err {
+        KernelError::Io(source) => CliError::Kernel(KernelError::Io(source)),
+        _ => corrupt(position),
+    })
 }
 
 pub(crate) use crate::ops::{resolve_run, run_end};

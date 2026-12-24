@@ -19,6 +19,7 @@ use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::describe::{self, DescribeArgs};
 use crate::commands::diff::{self, DiffArgs};
+use crate::commands::doctor::{self, DoctorArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
@@ -39,6 +40,7 @@ use crate::commands::rehearse::{self, RehearseCommand};
 use crate::commands::resolve::{self, ResolveArgs};
 use crate::commands::restore::{self, RestoreArgs};
 use crate::commands::save::{self, SaveArgs};
+use crate::commands::shelve::{self, ShelveCommand};
 use crate::commands::show::{self, ShowArgs};
 use crate::commands::split::{self, SplitArgs};
 use crate::commands::squash::{self, SquashArgs};
@@ -145,6 +147,9 @@ enum Command {
     Resolve(ResolveArgs),
     /// Take files back from another revision.
     Restore(RestoreArgs),
+    /// Park and reapply uncommitted working-copy edits as named local shelves.
+    #[command(subcommand)]
+    Shelve(ShelveCommand),
     /// Apply unified diff patches to the working copy.
     Apply(ApplyArgs),
     /// Take back the last step, files included.
@@ -166,6 +171,8 @@ enum Command {
     Provenance(ProvenanceArgs),
     /// Pack loose objects into compressed packfiles and clean up stale files.
     Gc(GcArgs),
+    /// Inspect stranded local work, interrupted operations, and stale locks (read-only).
+    Doctor(DoctorArgs),
     /// Inspect or update repository configuration in `.ord/config`.
     #[command(subcommand)]
     Config(ConfigCommand),
@@ -322,6 +329,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
+        Command::Shelve(command) => shelve::shelve(command, &ctx),
         Command::Apply(a) => apply::apply(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),
         Command::Undo(a) => undo::undo(a, &ctx),
@@ -333,6 +341,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Verify(a) => verify::verify(a, &ctx),
         Command::Provenance(a) => provenance::provenance(a, &ctx),
         Command::Gc(a) => gc::gc(a, &ctx),
+        Command::Doctor(a) => doctor::doctor(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
         Command::Version(a) => version::version_with_quiet(a, cli.global.quiet && !a.json),
@@ -367,6 +376,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Verify(args) if args.json => Some("verify"),
         Command::Provenance(args) if args.is_json() => Some("provenance"),
         Command::Gc(args) if args.json => Some("gc"),
+        Command::Doctor(args) if args.json => Some("doctor"),
         Command::Config(command) => match command {
             ConfigCommand::List(args) if args.json => Some("config list"),
             ConfigCommand::Get(args) if args.json => Some("config get"),
@@ -394,11 +404,22 @@ fn json_command(command: &Command) -> Option<&'static str> {
         },
         Command::Blame(args) if args.json => Some("file annotate"),
         Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
+        Command::Shelve(command) => match command {
+            ShelveCommand::Push(args) if args.json => Some("shelve push"),
+            ShelveCommand::List(args) if args.json => Some("shelve list"),
+            ShelveCommand::Show(args) if args.json => Some("shelve show"),
+            ShelveCommand::Apply(args) if args.json => Some("shelve apply"),
+            ShelveCommand::Pop(args) if args.json => Some("shelve pop"),
+            ShelveCommand::Drop(args) if args.json => Some("shelve drop"),
+            _ => None,
+        },
         Command::Key(KeyCommand::List(args)) if args.json => Some("key list"),
         Command::Rehearse(RehearseCommand::Inventory(args)) if args.json => {
             Some("rehearse inventory")
         }
         Command::Rehearse(RehearseCommand::Pairs(args)) if args.json => Some("rehearse pairs"),
+        Command::Rehearse(RehearseCommand::Plan(args)) if args.json => Some("rehearse plan"),
+        Command::Rehearse(RehearseCommand::Package(args)) if args.json => Some("rehearse package"),
         Command::Rehearse(RehearseCommand::Pr(args)) if args.json => Some("rehearse pr"),
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
@@ -528,6 +549,9 @@ fn finish_exit(
             }
             if let CliError::ProofVerify { output, exit_code } = &e {
                 let _ = crate::term::print_direct(output);
+                return ExitCode::from(*exit_code);
+            }
+            if let CliError::RehearseExit { exit_code } = &e {
                 return ExitCode::from(*exit_code);
             }
             if is_proof_verify && matches!(e, CliError::Io { .. }) {

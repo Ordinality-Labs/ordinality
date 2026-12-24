@@ -155,8 +155,7 @@ mod tests {
 
         let (oplog, _) = OpLogFile::open_read_only(root.join(".ord/oplog")).unwrap();
         let saved = oplog
-            .records()
-            .last()
+            .get(oplog.len() - 1)
             .unwrap()
             .to_signed::<LocalOperationRecord>()
             .unwrap()
@@ -165,7 +164,7 @@ mod tests {
         assert_eq!(saved.operation_type, op_type::SAVE);
         let view = View::decode(&store.get(&saved.outputs[0]).unwrap()).unwrap();
         assert_eq!(view.branch(b"main"), Some(&commit.revision));
-        let operations_before = oplog.records().len();
+        let operations_before = oplog.len();
         drop(oplog);
         paused.finish();
 

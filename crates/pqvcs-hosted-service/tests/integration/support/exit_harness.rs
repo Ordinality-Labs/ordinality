@@ -19,12 +19,10 @@ use super::test_store::{
 
 pub(crate) const EXIT_NOW: u64 = 1_000;
 pub(crate) const EXIT_RETENTION: u64 = 500;
-#[allow(dead_code)]
 pub(crate) const EXIT_CANCEL_EXPORT_SHORT: u64 = 100;
 pub(crate) const EXIT_CANCEL_EXPORT_LONG: u64 = 1_000;
 pub(crate) const EXIT_EXPORTER: [u8; 16] = [12; 16];
 
-#[allow(dead_code)]
 pub(crate) fn default_exit_client_grants() -> BTreeSet<HostedGrant> {
     BTreeSet::from([
         HostedGrant::EnrolledReader,
@@ -120,7 +118,6 @@ pub(crate) fn exit_fixture(
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn exit_terms(scope: &HostedScope, cancellation_export_ms: u64) -> ExternalTermsV1 {
     ExternalTermsV1 {
         tenant_id: [9; 16],
@@ -162,7 +159,6 @@ pub(crate) fn exit_terms(scope: &HostedScope, cancellation_export_ms: u64) -> Ex
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn exit_signature(terms: &ExternalTermsV1, seed: u8) -> G1Signature {
     G1Signature {
         signer_identity: vec![seed],
@@ -176,7 +172,6 @@ pub(crate) fn exit_signature(terms: &ExternalTermsV1, seed: u8) -> G1Signature {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn exit_approval(terms: &ExternalTermsV1) -> ExternalApprovalV1 {
     ExternalApprovalV1 {
         tenant_id: terms.tenant_id,
@@ -209,7 +204,6 @@ pub(crate) fn exit_approval(terms: &ExternalTermsV1) -> ExternalApprovalV1 {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn admitted_exit_terms(
     scope: &HostedScope,
     cancellation_export_ms: u64,
@@ -232,7 +226,6 @@ pub(crate) fn admitted_exit_terms(
     terms
 }
 
-#[allow(dead_code)]
 pub(crate) fn retain_at(
     worker: &mut LifecycleWorker<TestStore>,
     fixture: &Fixture,
@@ -255,7 +248,6 @@ pub(crate) fn retain_at(
     receipt
 }
 
-#[allow(dead_code)]
 pub(crate) fn artifact_from(outcome: HostOutcome<ExportArtifact>) -> ExportArtifact {
     match outcome {
         HostOutcome::Accepted(artifact) | HostOutcome::InertRetry(artifact) => artifact,

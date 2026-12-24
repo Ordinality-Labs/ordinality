@@ -12,6 +12,8 @@ LINUX_GATE_BASE_ENV = {
     "LINUX_DOCS_STATIC_RESULT": "skipped",
     "SCOPE_PULUMI": "false",
     "LINUX_PULUMI_RESULT": "skipped",
+    "SCOPE_SENTRY_SIDECAR": "false",
+    "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
     "LINUX_E5_RESULT": "skipped",
 }
 

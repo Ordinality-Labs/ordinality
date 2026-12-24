@@ -267,7 +267,9 @@ fn init_imports_existing_git_history_before_the_first_snapshot() {
         .iter()
         .position(|op| *op == op_type::GIT_IMPORT)
         .unwrap_or_else(|| panic!("no git import operation in {types:?}"));
-    let sync_id = idx.records()[import_position]
+    let sync_id = idx
+        .record(import_position)
+        .unwrap()
         .to_signed::<LocalOperationRecord>()
         .unwrap()
         .decode_record()
