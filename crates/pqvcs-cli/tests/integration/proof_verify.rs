@@ -662,7 +662,7 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
         .args(["proof", "verify"])
         .arg(&fixture.proof_path)
         .arg("--trust-anchors")
-        .arg(fixture._sor.work().join(".ord").join("signers"))
+        .arg(fixture.ord.work().join(".ord").join("signers"))
         .arg("--object-root")
         .arg(&empty_root)
         .current_dir(dir.path())
@@ -683,7 +683,7 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
         .args(["proof", "verify"])
         .arg(&fixture.proof_path)
         .arg("--trust-anchors")
-        .arg(fixture._sor.work().join(".ord").join("signers"))
+        .arg(fixture.ord.work().join(".ord").join("signers"))
         .arg("--object-root")
         .arg(&empty_root)
         .arg("--json")
@@ -845,7 +845,7 @@ fn proof_show_rejects_fifo_and_symlink_without_hanging_and_accepts_regular_file(
 }
 
 struct ObjectRootFixture {
-    _sor: crate::common::OrdHarness,
+    ord: crate::common::OrdHarness,
     proof_path: PathBuf,
     objects: Vec<([u8; 48], Vec<u8>)>,
 }
@@ -906,7 +906,7 @@ fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
     }
 
     ObjectRootFixture {
-        _sor: ord,
+        ord,
         proof_path,
         objects,
     }
@@ -917,7 +917,7 @@ fn verify_with_object_roots(fixture: &ObjectRootFixture, roots: &[&Path]) -> std
     cmd.args(["proof", "verify"])
         .arg(&fixture.proof_path)
         .arg("--trust-anchors")
-        .arg(fixture._sor.work().join(".ord").join("signers"));
+        .arg(fixture.ord.work().join(".ord").join("signers"));
     for root in roots {
         cmd.arg("--object-root").arg(root);
     }

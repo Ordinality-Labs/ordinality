@@ -1729,6 +1729,7 @@ def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary
     _run_replay_process(protect_command, case, "replay protected proof composition", timeout=120, env=env)
     export.mkdir()
     shutil.copy2(protected, export / "change.ocp")
+    shutil.copytree(work / ".ord" / "signers", export / "signers")
     shutil.copy2(trust_anchors, export / "trust-anchors.bin")
     if not self_contained:
         object_target = export / "objects"

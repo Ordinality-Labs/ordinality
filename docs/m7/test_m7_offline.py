@@ -337,7 +337,7 @@ class HarnessPropagationTests(unittest.TestCase):
         self.assertIn("verify_in_isolated", export)
         self.assertIn("--offline-runner", journey)
         self.assertIn("offline_runner_setting", journey)
-        self.assertIn("verify_in_isolated(directory, object_root)", pilot)
+        self.assertIn("verify_in_isolated(directory, object_root, signers)", pilot)
         self.assertNotIn('"process-environment-only-no-network-namespace".to_owned', pilot)
 
     def test_base_env_preserves_offline_isolation_controls(self) -> None:

@@ -1256,7 +1256,7 @@ struct ProcessedProof {
 
 #[allow(clippy::too_many_arguments)]
 fn process_proof(
-    sor: &Sor,
+    ord: &Sor,
     root: &Path,
     artifacts: &Path,
     witness_addr: SocketAddr,
@@ -1268,7 +1268,7 @@ fn process_proof(
     expected_before: &[u8],
     missing_negative: bool,
 ) -> ProcessedProof {
-    let proof_path = sor.work().join(relative_proof);
+    let proof_path = ord.work().join(relative_proof);
     let v1_bytes = fs::read(&proof_path).unwrap();
     let facts = publication_facts(&v1_bytes);
     assert_eq!(facts.before, expected_before, "before Git head chain");
@@ -1278,11 +1278,11 @@ fn process_proof(
     assert_eq!(facts.mapping, change_proof::sha384(&facts.receipt).to_vec());
     let after_hex = hex(&facts.after);
     let tree_output = git_stdout(
-        &sor.work(),
+        &ord.work(),
         &["rev-parse", &format!("{after_hex}^{{tree}}")],
     );
     assert_eq!(tree_output, hex(&facts.tree));
-    let mapping = run_ord(&sor.work(), &["git", "mapping"]);
+    let mapping = run_ord(&ord.work(), &["git", "mapping"]);
     assert!(mapping.status.success(), "{mapping:?}");
     let mapping_text = String::from_utf8(mapping.stdout).unwrap();
     assert!(
@@ -1298,7 +1298,7 @@ fn process_proof(
         root,
         &proof_path,
         &git_evidence,
-        &sor.work().join(".ord/objects/sha384"),
+        &ord.work().join(".ord/objects/sha384"),
         &artifact,
         epoch,
         tree_size,
@@ -1312,7 +1312,7 @@ fn process_proof(
         &format!("witness-e{epoch}-s{tree_size}"),
     );
     let receipt = artifact.join("receipt.bin");
-    copy_dir(&sor.work().join(".ord/signers"), &artifact.join("signers"));
+    copy_dir(&ord.work().join(".ord/signers"), &artifact.join("signers"));
     let verify_stdout = verify_protected(&artifact);
     if missing_negative {
         assert_missing_receipt_incomplete(&artifact);
