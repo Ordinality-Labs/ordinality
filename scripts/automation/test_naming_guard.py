@@ -526,8 +526,15 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
             "scripts/naming-guard.py",
             "scripts/check-action-pins.py",
             "scripts/automation/run_tests.py",
+            "scripts/check-cli-docs-coverage.py",
+            "docs/prototypes/prototype_audit.py",
+            "docs/prototypes/action-log-workbench/prototype_audit.py",
         ):
             write_text(self.repo / stub_path, "# no-op test stub\n")
+        write_text(
+            self.repo / "scripts" / "test_doc_honesty.py",
+            "import unittest\n\n\nclass StubDocHonestyTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
         write_text(self.repo / "scripts" / "m8-lab" / ".gitkeep", "")
         write_text(
             self.repo / "scripts" / "m8-lab" / "test_sample.py",
