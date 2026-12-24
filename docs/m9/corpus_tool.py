@@ -801,15 +801,14 @@ KNOWN_DISAGREEMENTS = {
 
 # What the rehearsal engine finds on the Trail, pinned. It differs from the
 # published `git merge-tree` totals for two understood reasons:
-#  - 17 pairs conflict in ord and merge cleanly in Git: 16 on
-#    crates/pqvcs-hosted-service/src/lib.rs (ord's text merger conflicts where
-#    Git merges the edits) and 1 modify/delete on m8_adapter/protected.rs;
+#  - 1 pair conflicts in ord and merges cleanly in Git: a modify/delete on
+#    m8_adapter/protected.rs (PR 523 and 497);
 #  - 1 more pair shares a path: Git's `diff --name-only` lists a renamed file
 #    by its new path only, ord sees the delete and the add (PR 523 and 497,
 #    m8_adapter/protected.rs).
 TRAIL_REHEARSAL_PIN = {"pairs": 780, "pairs_sharing_path": 73,
-                       "pairs_conflicting": 46, "pairs_clean_overlap": 27}
-TRAIL_REHEARSAL_DISAGREEMENTS = 17
+                       "pairs_conflicting": 30, "pairs_clean_overlap": 43}
+TRAIL_REHEARSAL_DISAGREEMENTS = 1
 
 
 def replay_synthetic(man, repo, adapter) -> list:
