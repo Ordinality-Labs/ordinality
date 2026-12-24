@@ -154,12 +154,14 @@ impl OrdHarness {
     #[allow(dead_code)]
     pub fn key_holder(name: &str) -> Self {
         let holder = Self::new(name);
-        let init = holder.run(["init", "--no-git"]);
-        assert!(
-            init.status.success(),
-            "ord init --no-git for the shared key: {}",
-            String::from_utf8_lossy(&init.stderr)
-        );
+        key_store(&holder)
+            .load_or_create(
+                pqvcs_keystore::device_entry_name(
+                    pqvcs_kernel::crypto::default_composite_algorithm(),
+                ),
+                Profile::Default,
+            )
+            .expect("create shared device key");
         holder
     }
 

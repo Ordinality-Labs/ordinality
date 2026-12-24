@@ -78,6 +78,22 @@ mod tests {
     }
 
     #[test]
+    fn git_binary_meets_minimum_version() {
+        crate::common::git::verify_git_version();
+    }
+
+    #[test]
+    fn colocated_templates_pass_ord_verify() {
+        let empty = colocated_repo("template-verify-empty");
+        assert_colocated(&empty);
+        ok(ord_command(&empty, &["verify"]));
+
+        let saved = colocated_with_save_repo("template-verify-saved");
+        ok(ord_command(&saved, &["verify"]));
+        assert_eq!(fs::read(saved.work().join("note.txt")).unwrap(), b"first\n");
+    }
+
+    #[test]
     fn git_probe_executable_uses_disk_temp_storage() {
         let ord = OrdHarness::shared("colocate-probe-storage");
         let probe = GitProbe::new(&ord);
