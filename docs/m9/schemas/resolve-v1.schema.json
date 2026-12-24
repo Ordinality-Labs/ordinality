@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/docs/m9/schemas/resolve-v1.schema.json",
+  "title": "Ordinality resolve output (v1)",
+  "description": "Output of `ord resolve --json` for `--list`, `--show`, `--extract`, `--take`, and `--mark-resolved` in the `ordinality.cli.v1` envelope.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "command", "ok", "data"],
+  "properties": {
+    "schema": { "const": "ordinality.cli.v1" },
+    "command": { "const": "resolve" },
+    "ok": { "const": true },
+    "data": {
+      "oneOf": [
+        { "$ref": "#/$defs/list_data" },
+        { "$ref": "#/$defs/show_data" },
+        { "$ref": "#/$defs/extract_data" },
+        { "$ref": "#/$defs/mutate_data" }
+      ]
+    }
+  },
+  "$defs": {
+    "side_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "label", "kind", "detail"],
+      "properties": {
+        "role": { "type": "string", "enum": ["add", "base"] },
+        "label": { "type": "string", "minLength": 1 },
+        "kind": {
+          "type": "string",
+          "enum": ["absent", "file", "executable", "symlink", "directory", "submodule", "conflict"]
+        },
+        "detail": { "type": ["string", "null"] }
+      }
+    },
+    "conflict_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "kind",
+        "origin",
+        "multi_sided",
+        "modified_on_disk",
+        "hunk_count",
+        "sides"
+      ],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "enum": ["text", "binary", "directory", "absent"] },
+        "origin": { "type": "string", "enum": ["undo_run", "merge", "rebase"] },
+        "multi_sided": { "type": "boolean" },
+        "modified_on_disk": { "type": "boolean" },
+        "hunk_count": { "type": ["integer", "null"], "minimum": 0 },
+        "sides": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/side_summary" }
+        }
+      }
+    },
+    "conflict_show_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "kind",
+        "origin",
+        "multi_sided",
+        "modified_on_disk",
+        "hunk_count",
+        "sides",
+        "preview"
+      ],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "enum": ["text", "binary", "directory", "absent"] },
+        "origin": { "type": "string", "enum": ["undo_run", "merge", "rebase"] },
+        "multi_sided": { "type": "boolean" },
+        "modified_on_disk": { "type": "boolean" },
+        "hunk_count": { "type": ["integer", "null"], "minimum": 0 },
+        "sides": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/side_summary" }
+        },
+        "preview": { "type": "string" }
+      }
+    },
+    "list_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "mode", "revision", "is_working_copy", "conflicts"],
+      "properties": {
+        "schema": { "const": "pqvcs/resolve/v1" },
+        "mode": { "const": "list" },
+        "revision": { "type": "string", "minLength": 1 },
+        "is_working_copy": { "type": "boolean" },
+        "conflicts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/conflict_entry" }
+        }
+      }
+    },
+    "show_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "mode", "revision", "is_working_copy", "conflicts"],
+      "properties": {
+        "schema": { "const": "pqvcs/resolve/v1" },
+        "mode": { "const": "show" },
+        "revision": { "type": "string", "minLength": 1 },
+        "is_working_copy": { "type": "boolean" },
+        "conflicts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/conflict_show_entry" }
+        }
+      }
+    },
+    "extract_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "mode",
+        "revision",
+        "is_working_copy",
+        "path",
+        "side",
+        "destination",
+        "kind"
+      ],
+      "properties": {
+        "schema": { "const": "pqvcs/resolve/v1" },
+        "mode": { "const": "extract" },
+        "revision": { "type": "string", "minLength": 1 },
+        "is_working_copy": { "type": "boolean" },
+        "path": { "type": "string", "minLength": 1 },
+        "side": { "type": "string", "minLength": 1 },
+        "destination": { "type": "string", "minLength": 1 },
+        "kind": {
+          "type": "string",
+          "enum": ["absent", "file", "executable", "symlink", "directory", "submodule", "conflict"]
+        }
+      }
+    },
+    "checkout_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["written", "removed", "rescued", "unmaterialized", "pending"],
+      "properties": {
+        "written": { "type": "integer", "minimum": 0 },
+        "removed": { "type": "integer", "minimum": 0 },
+        "rescued": { "type": "integer", "minimum": 0 },
+        "unmaterialized": { "type": "integer", "minimum": 0 },
+        "pending": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "resolved_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "action"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "action": { "type": "string", "minLength": 1 }
+      }
+    },
+    "mutate_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "mode",
+        "revision",
+        "is_working_copy",
+        "op_id",
+        "resolved_revision",
+        "created_revisions",
+        "resolved",
+        "checkout"
+      ],
+      "properties": {
+        "schema": { "const": "pqvcs/resolve/v1" },
+        "mode": { "type": "string", "enum": ["take", "mark_resolved"] },
+        "revision": { "type": "string", "minLength": 1 },
+        "is_working_copy": { "type": "boolean" },
+        "op_id": { "type": "string", "minLength": 1 },
+        "resolved_revision": { "type": "string", "minLength": 1 },
+        "created_revisions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "resolved": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/resolved_item" }
+        },
+        "checkout": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/checkout_counts" }
+          ]
+        }
+      }
+    }
+  }
+}

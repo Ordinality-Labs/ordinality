@@ -30,4 +30,4 @@ mod m6_scope;
 mod m7_witness_rotation;
 mod measurement_checkpoint;
 
-use pqvcs_server_sim::test_common as common;
+use pqvcs_server_sim_test_support as common;
