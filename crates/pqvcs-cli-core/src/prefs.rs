@@ -18,23 +18,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use pqvcs_kernel::history::ChangeId;
+use pqvcs_kernel::regular_file::{self, BoundedFile};
 
-use crate::diag::{closest_match, format_span_diagnostic};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::repo::{bad, flush_dir};
+use crate::temp_name;
 
 mod agent;
+mod template;
 use agent::merge_additive_deny;
 pub use agent::{
     normalize_scope_pattern, parse_agent_hours, parse_agent_pattern_list, validate_agent_name,
     validate_agent_pref_value, validate_agent_profile_name, DEFAULT_AGENT_HOURS,
     DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
+pub use template::ALL_LOG_PLACEHOLDER_NAMES;
 
 /// Largest preference file read (64 KiB). Files larger than this are refused
 /// unread to keep parsing bounded.
@@ -56,27 +58,35 @@ pub const CONFIG_HOME_ENV: &str = "ORD_CONFIG_HOME";
 /// Maximum length of an alias or revset-alias identifier.
 const MAX_ALIAS_NAME_LEN: usize = 64;
 
-/// Attempts at a unique sibling temporary file name for atomic writes.
-const TEMP_TRIES: u32 = 16;
-
 /// Built-in top-level `ord` subcommands that command aliases may not shadow.
 pub const BUILTIN_COMMANDS: &[&str] = &[
     "init",
     "status",
     "diff",
+    "show",
+    "range-diff",
     "save",
+    "describe",
+    "squash",
+    "split",
+    "abandon",
     "rebase",
     "merge",
     "duplicate",
     "resolve",
     "restore",
+    "shelve",
     "apply",
     "undo",
+    "redo",
     "log",
     "evolog",
     "op",
     "who",
     "verify",
+    "provenance",
+    "gc",
+    "doctor",
     "config",
     "proof",
     "version",
@@ -86,7 +96,9 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "file",
     "blame",
     "tag",
+    "key",
     "rehearse",
+    "bugreport",
     "help",
 ];
 
@@ -644,9 +656,16 @@ fn non_empty_env(name: &str) -> Option<OsString> {
 /// Reads and parses a preferences file if it exists, returning an empty
 /// [`Preferences`] when the file does not exist.
 pub fn read_preferences_if_exists(path: &Path) -> Result<Preferences, CliError> {
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Preferences::new()),
+    let bytes = match regular_file::read_bounded_following_symlinks(path, MAX_PREFS_LEN) {
+        Ok(BoundedFile::Bytes(bytes)) => bytes,
+        Ok(BoundedFile::NotFound) => return Ok(Preferences::new()),
+        Ok(BoundedFile::TooLarge) => return Err(bad("preferences", "too long")),
+        Ok(BoundedFile::NotRegular) => {
+            return Err(CliError::Io {
+                path: path.to_path_buf(),
+                source: io::Error::new(io::ErrorKind::InvalidData, "expected a regular file"),
+            });
+        }
         Err(source) => {
             return Err(CliError::Io {
                 path: path.to_path_buf(),
@@ -654,25 +673,6 @@ pub fn read_preferences_if_exists(path: &Path) -> Result<Preferences, CliError> 
             });
         }
     };
-    let read_cap = MAX_PREFS_LEN.saturating_add(1);
-    let hinted = file
-        .metadata()
-        .ok()
-        .map(|meta| meta.len())
-        .filter(|&len| len > 0)
-        .map_or(1024, |len| len.saturating_add(32))
-        .min(read_cap);
-    let initial_cap = usize::try_from(hinted).unwrap_or(1024);
-    let mut bytes = Vec::with_capacity(initial_cap);
-    file.take(read_cap)
-        .read_to_end(&mut bytes)
-        .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_PREFS_LEN) {
-        return Err(bad("preferences", "too long"));
-    }
     Preferences::parse(&bytes)
 }
 
@@ -718,22 +718,8 @@ pub fn write_preferences(path: &Path, prefs: &Preferences) -> Result<(), CliErro
 }
 
 fn make_prefs_temp(parent: &Path) -> Result<(PathBuf, File), CliError> {
-    for _ in 0..TEMP_TRIES {
-        let nonce = hex::encode(ChangeId::random()?.0);
-        let path = parent.join(format!("preferences.tmp-{nonce}"));
-        match File::create_new(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(CliError::Io { path, source }),
-        }
-    }
-    Err(CliError::Io {
-        path: parent.to_path_buf(),
-        source: io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free temporary preferences file name",
-        ),
-    })
+    temp_name::create_prefixed_temp_file(parent, temp_name::PREFERENCES_TEMP_PREFIX)
+        .map_err(|(path, source)| CliError::Io { path, source })
 }
 
 /// Splits a command alias value into `ord` argument tokens without invoking a
@@ -929,32 +915,6 @@ pub enum TemplateSegment {
     Placeholder(LogPlaceholder),
 }
 
-/// All accepted log template placeholder names (14 canonical + 4 shorthands)
-/// used for Levenshtein typo suggestions.
-pub const ALL_LOG_PLACEHOLDER_NAMES: &[&str] = &[
-    "change_id",
-    "change_id_short",
-    "change",
-    "revision",
-    "commit_id",
-    "revision_short",
-    "rev",
-    "time",
-    "signer",
-    "description",
-    "desc",
-    "branches",
-    "tags",
-    "git",
-    "git_author",
-    "git_committer",
-    "op_tag",
-    "working_copy",
-];
-
-/// Full untruncated list of supported placeholders for diagnostic hints.
-const SUPPORTED_PLACEHOLDERS_SUMMARY: &str = "change_id, change_id_short (change), revision (commit_id), revision_short (rev), time, signer, description (desc), branches, tags, git, git_author, git_committer, op_tag, working_copy";
-
 /// Parsed, validated `ord log` formatting template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogTemplate {
@@ -969,10 +929,12 @@ impl LogTemplate {
     /// [`crate::display::escape`], caret underlines, typo hints, and the full
     /// untruncated placeholder list.
     pub fn parse(input: &str) -> Result<Self, CliError> {
-        Self::parse_inner(input).map_err(|diag| CliError::Config {
-            key: "log.template".to_owned(),
-            value: diag,
-        })
+        template::parse_template_segments(input)
+            .map(|segments| Self { segments })
+            .map_err(|diag| CliError::Config {
+                key: "log.template".to_owned(),
+                value: diag,
+            })
     }
 
     /// Parses and validates a CLI `-T` / `--template` argument without panicking.
@@ -981,128 +943,9 @@ impl LogTemplate {
     /// CLI template context with caret underlines, typo hints, and the full
     /// untruncated placeholder list.
     pub fn parse_cli(input: &str) -> Result<Self, CliError> {
-        Self::parse_inner(input).map_err(CliError::InvalidTemplate)
-    }
-
-    /// Parses and validates a log template string, returning a formatted caret
-    /// diagnostic on error.
-    ///
-    /// Supports `{placeholder}`, `{{` / `}}` for literal braces, and `\n`,
-    /// `\t`, `\\`, `\{`, `\}` escape sequences.
-    fn parse_inner(input: &str) -> Result<Self, String> {
-        if input.is_empty() {
-            return Err(format_span_diagnostic(
-                input,
-                0,
-                0,
-                "template cannot be empty",
-                Some(&format!(
-                    "supported placeholders: {SUPPORTED_PLACEHOLDERS_SUMMARY}"
-                )),
-            ));
-        }
-        let mut segments = Vec::new();
-        let mut literal = String::new();
-        let mut chars = input.char_indices().peekable();
-
-        while let Some((idx, ch)) = chars.next() {
-            match ch {
-                '\\' => match chars.next() {
-                    Some((_, 'n')) => literal.push('\n'),
-                    Some((_, 't')) => literal.push('\t'),
-                    Some((_, '\\')) => literal.push('\\'),
-                    Some((_, '{')) => literal.push('{'),
-                    Some((_, '}')) => literal.push('}'),
-                    Some((_, other)) => {
-                        literal.push('\\');
-                        literal.push(other);
-                    }
-                    None => literal.push('\\'),
-                },
-                '{' => {
-                    if chars.peek().is_some_and(|&(_, next)| next == '{') {
-                        let _ = chars.next();
-                        literal.push('{');
-                        continue;
-                    }
-                    let mut name = String::new();
-                    let mut close_end: Option<usize> = None;
-                    for (next_idx, next) in chars.by_ref() {
-                        if next == '}' {
-                            close_end = Some(next_idx.saturating_add(1));
-                            break;
-                        }
-                        if next == '{' {
-                            return Err(format_span_diagnostic(
-                                input,
-                                next_idx,
-                                next_idx.saturating_add(1),
-                                "unexpected '{' inside placeholder",
-                                Some(
-                                    "close the placeholder with '}' or escape a literal brace with '{{'",
-                                ),
-                            ));
-                        }
-                        name.push(next);
-                    }
-                    let Some(end_idx) = close_end else {
-                        return Err(format_span_diagnostic(
-                            input,
-                            idx,
-                            input.len(),
-                            "unclosed '{' placeholder",
-                            Some("add a matching '}' or escape a literal brace with '{{'"),
-                        ));
-                    };
-                    let trimmed = name.trim();
-                    let placeholder = LogPlaceholder::parse(trimmed).ok_or_else(|| {
-                        let hint = match closest_match(
-                            trimmed,
-                            ALL_LOG_PLACEHOLDER_NAMES.iter().copied(),
-                            2,
-                        ) {
-                            Some(suggestion) => format!(
-                                "did you mean '{suggestion}'? Supported placeholders: {SUPPORTED_PLACEHOLDERS_SUMMARY}"
-                            ),
-                            None => {
-                                format!("supported placeholders: {SUPPORTED_PLACEHOLDERS_SUMMARY}")
-                            }
-                        };
-                        format_span_diagnostic(
-                            input,
-                            idx,
-                            end_idx,
-                            &format!("unknown placeholder '{}'", escape(trimmed.as_bytes())),
-                            Some(&hint),
-                        )
-                    })?;
-                    if !literal.is_empty() {
-                        segments.push(TemplateSegment::Literal(std::mem::take(&mut literal)));
-                    }
-                    segments.push(TemplateSegment::Placeholder(placeholder));
-                }
-                '}' => {
-                    if chars.peek().is_some_and(|&(_, next)| next == '}') {
-                        let _ = chars.next();
-                        literal.push('}');
-                    } else {
-                        return Err(format_span_diagnostic(
-                            input,
-                            idx,
-                            idx.saturating_add(1),
-                            "unmatched '}' in template",
-                            Some("escape a literal closing brace with '}}'"),
-                        ));
-                    }
-                }
-                other => literal.push(other),
-            }
-        }
-
-        if !literal.is_empty() {
-            segments.push(TemplateSegment::Literal(literal));
-        }
-        Ok(Self { segments })
+        template::parse_template_segments(input)
+            .map(|segments| Self { segments })
+            .map_err(CliError::InvalidTemplate)
     }
 
     /// Returns the parsed template segments.

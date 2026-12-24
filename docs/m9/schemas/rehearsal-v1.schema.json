@@ -1,17 +1,31 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ordinality.local/docs/m9/schemas/rehearsal-v1.schema.json",
-  "title": "ord rehearse pairs --json (pqvcs/rehearsal/v1, stage pairs)",
-  "description": "The ordinality.cli.v1 envelope around the pairwise rehearsal. Output only: never wire input, never stored by ord. Later stages add groups, graph and waves to this schema.",
+  "title": "ord rehearse pairs / plan --json (pqvcs/rehearsal/v1)",
+  "description": "The ordinality.cli.v1 envelope around pairwise (stage: pairs) and full-stage (stage: plan) rehearsal outputs. Output only: never wire input, never stored by ord.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "command", "ok", "data"],
   "properties": {
     "schema": {"const": "ordinality.cli.v1"},
-    "command": {"const": "rehearse pairs"},
+    "command": {"enum": ["rehearse pairs", "rehearse plan"]},
     "ok": {"const": true},
-    "data": {"$ref": "#/$defs/rehearsal"}
+    "data": {"type": "object"}
   },
+  "oneOf": [
+    {
+      "properties": {
+        "command": {"const": "rehearse pairs"},
+        "data": {"$ref": "#/$defs/rehearsal_pairs"}
+      }
+    },
+    {
+      "properties": {
+        "command": {"const": "rehearse plan"},
+        "data": {"$ref": "#/$defs/rehearsal_plan"}
+      }
+    }
+  ],
   "$defs": {
     "conflict": {
       "type": "object",
@@ -33,7 +47,45 @@
         }
       }
     },
-    "rehearsal": {
+    "base": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["head", "tree"],
+      "properties": {
+        "head": {"type": "string", "minLength": 1},
+        "tree": {"type": "string", "minLength": 1}
+      }
+    },
+    "pair_totals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["candidates", "pairs", "clean_disjoint", "clean_overlap", "conflict", "error"],
+      "properties": {
+        "candidates": {"type": "integer", "minimum": 0},
+        "pairs": {"type": "integer", "minimum": 0},
+        "clean_disjoint": {"type": "integer", "minimum": 0},
+        "clean_overlap": {"type": "integer", "minimum": 0},
+        "conflict": {"type": "integer", "minimum": 0},
+        "error": {"type": "integer", "minimum": 0}
+      }
+    },
+    "completion_rule": {
+      "oneOf": [
+        {
+          "properties": {
+            "complete": {"const": true},
+            "incomplete_reason": {"type": "null"}
+          }
+        },
+        {
+          "properties": {
+            "complete": {"const": false},
+            "incomplete_reason": {"type": "string", "minLength": 1}
+          }
+        }
+      ]
+    },
+    "rehearsal_pairs": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -50,48 +102,48 @@
       "properties": {
         "schema": {"const": "pqvcs/rehearsal/v1"},
         "stage": {"const": "pairs"},
-        "base": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["head", "tree"],
-          "properties": {
-            "head": {"type": "string", "minLength": 1},
-            "tree": {"type": "string", "minLength": 1}
-          }
-        },
+        "base": {"$ref": "#/$defs/base"},
         "complete": {"type": "boolean"},
         "incomplete_reason": {"type": ["string", "null"]},
         "overlay_cap_bytes": {"type": "integer", "minimum": 1},
         "candidates": {"type": "array", "items": {"$ref": "#/$defs/candidate"}},
         "pairs": {"type": "array", "items": {"$ref": "#/$defs/pair"}},
-        "totals": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["candidates", "pairs", "clean_disjoint", "clean_overlap", "conflict", "error"],
-          "properties": {
-            "candidates": {"type": "integer", "minimum": 0},
-            "pairs": {"type": "integer", "minimum": 0},
-            "clean_disjoint": {"type": "integer", "minimum": 0},
-            "clean_overlap": {"type": "integer", "minimum": 0},
-            "conflict": {"type": "integer", "minimum": 0},
-            "error": {"type": "integer", "minimum": 0}
-          }
-        }
+        "totals": {"$ref": "#/$defs/pair_totals"}
       },
-      "oneOf": [
-        {
-          "properties": {
-            "complete": {"const": true},
-            "incomplete_reason": {"type": "null"}
-          }
-        },
-        {
-          "properties": {
-            "complete": {"const": false},
-            "incomplete_reason": {"type": "string"}
-          }
-        }
-      ]
+      "$ref": "#/$defs/completion_rule"
+    },
+    "rehearsal_plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "stage",
+        "base",
+        "complete",
+        "incomplete_reason",
+        "overlay_cap_bytes",
+        "candidates",
+        "pairs",
+        "totals",
+        "groups",
+        "graph",
+        "waves"
+      ],
+      "properties": {
+        "schema": {"const": "pqvcs/rehearsal/v1"},
+        "stage": {"const": "plan"},
+        "base": {"$ref": "#/$defs/base"},
+        "complete": {"type": "boolean"},
+        "incomplete_reason": {"type": ["string", "null"]},
+        "overlay_cap_bytes": {"type": "integer", "minimum": 1},
+        "candidates": {"type": "array", "items": {"$ref": "#/$defs/candidate"}},
+        "pairs": {"type": "array", "items": {"$ref": "#/$defs/pair"}},
+        "totals": {"$ref": "#/$defs/pair_totals"},
+        "groups": {"$ref": "#/$defs/group_report"},
+        "graph": {"$ref": "#/$defs/conflict_graph"},
+        "waves": {"$ref": "#/$defs/wave_plan"}
+      },
+      "$ref": "#/$defs/completion_rule"
     },
     "candidate": {
       "type": "object",
@@ -129,6 +181,191 @@
         "shared_paths": {"type": "array", "items": {"type": "string"}},
         "conflicts": {"type": "array", "items": {"$ref": "#/$defs/conflict"}},
         "error": {"type": ["string", "null"]}
+      }
+    },
+    "order_outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["order", "order_keys", "outcome", "tree", "conflicts", "error"],
+      "properties": {
+        "order": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+        "order_keys": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "outcome": {"enum": ["clean", "conflict", "error"]},
+        "tree": {"type": ["string", "null"]},
+        "conflicts": {"type": "array", "items": {"$ref": "#/$defs/conflict"}},
+        "error": {"type": ["string", "null"]}
+      }
+    },
+    "group_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "members", "class", "orders", "distinct_trees", "conflicts"],
+      "properties": {
+        "key": {"type": "string", "minLength": 1},
+        "members": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 3},
+        "class": {
+          "enum": [
+            "clean",
+            "conflict",
+            "order-dependent-conflict",
+            "divergent-trees",
+            "error"
+          ]
+        },
+        "orders": {"type": "array", "items": {"$ref": "#/$defs/order_outcome"}},
+        "distinct_trees": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "conflicts": {"type": "array", "items": {"$ref": "#/$defs/conflict"}}
+      }
+    },
+    "group_report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["budget", "simulated", "skipped_groups", "totals"],
+      "properties": {
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["group_size", "orders", "max_groups"],
+          "properties": {
+            "group_size": {"type": "integer", "minimum": 3, "maximum": 8},
+            "orders": {"type": ["integer", "null"], "minimum": 1},
+            "max_groups": {"type": "integer", "minimum": 0}
+          }
+        },
+        "simulated": {"type": "array", "items": {"$ref": "#/$defs/group_row"}},
+        "skipped_groups": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "totals": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "simulated",
+            "clean",
+            "conflict",
+            "order_dependent_conflict",
+            "divergent_trees",
+            "error",
+            "skipped"
+          ],
+          "properties": {
+            "simulated": {"type": "integer", "minimum": 0},
+            "clean": {"type": "integer", "minimum": 0},
+            "conflict": {"type": "integer", "minimum": 0},
+            "order_dependent_conflict": {"type": "integer", "minimum": 0},
+            "divergent_trees": {"type": "integer", "minimum": 0},
+            "error": {"type": "integer", "minimum": 0},
+            "skipped": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "graph_node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "state"],
+      "properties": {
+        "index": {"type": "integer", "minimum": 0},
+        "state": {"enum": ["rehearsed", "conflicts-with-base", "unavailable"]}
+      }
+    },
+    "edge_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "paths", "group", "orders"],
+      "properties": {
+        "kind": {
+          "enum": [
+            "pair-conflict",
+            "group-conflict",
+            "order-dependent-conflict",
+            "order-effect"
+          ]
+        },
+        "paths": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "group": {"type": ["string", "null"]},
+        "orders": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "graph_edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["a", "b", "evidence"],
+      "properties": {
+        "a": {"type": "integer", "minimum": 0},
+        "b": {"type": "integer", "minimum": 0},
+        "evidence": {"type": "array", "items": {"$ref": "#/$defs/edge_evidence"}, "minItems": 1}
+      }
+    },
+    "conflict_graph": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nodes", "edges"],
+      "properties": {
+        "nodes": {"type": "array", "items": {"$ref": "#/$defs/graph_node"}},
+        "edges": {"type": "array", "items": {"$ref": "#/$defs/graph_edge"}}
+      }
+    },
+    "wave_placement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "explanation"],
+      "properties": {
+        "index": {"type": "integer", "minimum": 0},
+        "explanation": {"type": "string", "minLength": 1}
+      }
+    },
+    "wave_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["wave", "members", "verified", "tree"],
+      "properties": {
+        "wave": {"type": "integer", "minimum": 1},
+        "members": {"type": "array", "items": {"$ref": "#/$defs/wave_placement"}},
+        "verified": {"type": "boolean"},
+        "tree": {"type": ["string", "null"]}
+      }
+    },
+    "wave_split": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["original_wave", "moved_candidate", "into_wave", "reason", "conflicts"],
+      "properties": {
+        "original_wave": {"type": "integer", "minimum": 1},
+        "moved_candidate": {"type": "integer", "minimum": 0},
+        "into_wave": {"type": "integer", "minimum": 2},
+        "reason": {"type": "string", "minLength": 1},
+        "conflicts": {"type": "array", "items": {"$ref": "#/$defs/conflict"}}
+      }
+    },
+    "excluded_candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "state", "reason"],
+      "properties": {
+        "index": {"type": "integer", "minimum": 0},
+        "state": {"enum": ["conflicts-with-base", "unavailable"]},
+        "reason": {"type": ["string", "null"]}
+      }
+    },
+    "wave_plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rule",
+        "note",
+        "real_conflict_waves",
+        "file_overlap_waves",
+        "waves",
+        "splits",
+        "excluded"
+      ],
+      "properties": {
+        "rule": {"type": "string", "minLength": 1},
+        "note": {"type": "string", "minLength": 1},
+        "real_conflict_waves": {"type": "integer", "minimum": 0},
+        "file_overlap_waves": {"type": "integer", "minimum": 0},
+        "waves": {"type": "array", "items": {"$ref": "#/$defs/wave_row"}},
+        "splits": {"type": "array", "items": {"$ref": "#/$defs/wave_split"}},
+        "excluded": {"type": "array", "items": {"$ref": "#/$defs/excluded_candidate"}}
       }
     }
   }

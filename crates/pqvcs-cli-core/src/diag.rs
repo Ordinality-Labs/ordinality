@@ -18,7 +18,7 @@ const MAX_EDIT_DISTANCE_CHARS: usize = 128;
 ///
 /// Uses a two-row dynamic programming table with bounded character lengths and
 /// panic-free indexing/arithmetic.
-pub fn levenshtein_bounded(a: &str, b: &str, max_dist: usize) -> Option<usize> {
+pub(crate) fn levenshtein_bounded(a: &str, b: &str, max_dist: usize) -> Option<usize> {
     let a_chars: Vec<char> = a
         .chars()
         .take(MAX_EDIT_DISTANCE_CHARS.saturating_add(1))
