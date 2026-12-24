@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-WithDebugInfo] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -9,6 +9,8 @@
 #                 tests on every check; checkpoint tasks use the full run.
 #                 Also runs at most 16 cases per property test (PROPTEST_CASES),
 #                 since Linux CI runs the full counts on every PR.
+#   -WithDebugInfo opt back into line-tables-only debuginfo (overrides default
+#                 debug=0)
 #   -Worker       local static checks plus targeted nextest runs with
 #                 PROPTEST_CASES=16, not full CI (counterpart of check.sh --worker).
 #   -CiBuild      build the workspace nextest archive at -ArchiveFile for
@@ -44,6 +46,7 @@
 param(
     [string]$Features = "",
     [switch]$Quick,
+    [switch]$WithDebugInfo,
     [switch]$Worker,
     [switch]$CiBuild,
     [switch]$CiStatic,
@@ -152,6 +155,10 @@ $originalWrapper = $env:RUSTC_WRAPPER
 $hadBuildWrapper = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER
 $originalBuildWrapper = $env:CARGO_BUILD_RUSTC_WRAPPER
 $originalIncremental = $env:CARGO_INCREMENTAL
+$hadCargoProfileDevDebug = Test-Path Env:CARGO_PROFILE_DEV_DEBUG
+$originalCargoProfileDevDebug = $env:CARGO_PROFILE_DEV_DEBUG
+$hadCargoProfileTestDebug = Test-Path Env:CARGO_PROFILE_TEST_DEBUG
+$originalCargoProfileTestDebug = $env:CARGO_PROFILE_TEST_DEBUG
 $hadM5OfflineRunner = Test-Path Env:ORD_M5_OFFLINE_RUNNER
 $originalM5OfflineRunner = $env:ORD_M5_OFFLINE_RUNNER
 $hadM6OfflineRunner = Test-Path Env:ORD_M6_OFFLINE_RUNNER
@@ -340,6 +347,17 @@ function Test-SccacheLive([string]$ExePath) {
 try {
     if (($Quick -or $Worker) -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "16" }
     if ($env:CI -and $null -eq $originalIncremental) { $env:CARGO_INCREMENTAL = "0" }
+    if ($WithDebugInfo) {
+        $env:CARGO_PROFILE_DEV_DEBUG = "line-tables-only"
+        $env:CARGO_PROFILE_TEST_DEBUG = "line-tables-only"
+    } else {
+        if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_DEV_DEBUG)) {
+            $env:CARGO_PROFILE_DEV_DEBUG = "0"
+        }
+        if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_TEST_DEBUG)) {
+            $env:CARGO_PROFILE_TEST_DEBUG = "0"
+        }
+    }
 
     # Put Git's real binary first on PATH. The Git\cmd launcher starts a second
     # process for every call, and the tests start tens of thousands of Git
@@ -1619,7 +1637,7 @@ try {
             @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $firewallBin; Args = @("--metadata-path", $metadataPath, ".") },
             @{ Prefix = (Join-Path $tmpDir "m4"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "docs/m4", "-p", "test_standalone_format.py") },
             @{ Prefix = (Join-Path $tmpDir "snapshot_tests"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") },
-            @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pythonCommand; Args = @("scripts/check-legacy-names.py") },
+            @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pythonCommand; Args = @("scripts/naming-guard.py") },
             @{ Prefix = (Join-Path $tmpDir "no_path_attrs"); Exe = $pythonCommand; Args = @("scripts/check-no-path-attrs.py") },
             @{ Prefix = (Join-Path $tmpDir "wildcard_reexports"); Exe = $pythonCommand; Args = @("scripts/check-wildcard-reexports.py") },
             @{ Prefix = (Join-Path $tmpDir "file_size_ratchet"); Exe = $pythonCommand; Args = @("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100") },
@@ -1885,7 +1903,7 @@ try {
             $wildcardArgs = if ($workerScoped) { $workerWildcardFiles.ToArray() } else { @() }
             $workerStaticSteps = [System.Collections.Generic.List[hashtable]]::new()
             $workerStaticSteps.Add(@{ Name = "cargo fmt --check"; Prefix = (Join-Path $staticTmpDir "fmt"); Script = "scripts/check_fmt.py"; Args = $existingArgs })
-            $workerStaticSteps.Add(@{ Name = "legacy naming guard"; Prefix = (Join-Path $staticTmpDir "legacy_names"); Script = "scripts/check-legacy-names.py"; Args = $existingArgs })
+            $workerStaticSteps.Add(@{ Name = "legacy naming guard"; Prefix = (Join-Path $staticTmpDir "legacy_names"); Script = "scripts/naming-guard.py"; Args = $existingArgs })
             $workerStaticSteps.Add(@{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs"); Script = "scripts/check-no-path-attrs.py"; Args = $existingArgs })
             $ratchetArgs = @("--check-slack", "--slack-tolerance", "100") + $existingArgs
             $workerStaticSteps.Add(@{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet"); Script = "scripts/check-file-size-ratchet.py"; Args = $ratchetArgs })
@@ -2044,7 +2062,7 @@ try {
         if ($runLegacyNames) {
             $prefix = Join-Path $localPreClippyTmpDir "legacy_names"
             $localPreClippyOrderedSteps.Add(@{ Name = "legacy naming guard"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-legacy-names.py") })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/naming-guard.py") })
         }
         if ($runNoPathAttrs) {
             $prefix = Join-Path $localPreClippyTmpDir "no_path_attrs"
@@ -2834,6 +2852,8 @@ try {
     if ($hadWrapper) { $env:RUSTC_WRAPPER = $originalWrapper } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     if ($hadBuildWrapper) { $env:CARGO_BUILD_RUSTC_WRAPPER = $originalBuildWrapper } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     $env:CARGO_INCREMENTAL = $originalIncremental
+    if ($hadCargoProfileDevDebug) { $env:CARGO_PROFILE_DEV_DEBUG = $originalCargoProfileDevDebug } else { Remove-Item Env:CARGO_PROFILE_DEV_DEBUG -ErrorAction SilentlyContinue }
+    if ($hadCargoProfileTestDebug) { $env:CARGO_PROFILE_TEST_DEBUG = $originalCargoProfileTestDebug } else { Remove-Item Env:CARGO_PROFILE_TEST_DEBUG -ErrorAction SilentlyContinue }
     if ($hadM5OfflineRunner) { $env:ORD_M5_OFFLINE_RUNNER = $originalM5OfflineRunner } else { Remove-Item Env:ORD_M5_OFFLINE_RUNNER -ErrorAction SilentlyContinue }
     if ($hadM6OfflineRunner) { $env:ORD_M6_OFFLINE_RUNNER = $originalM6OfflineRunner } else { Remove-Item Env:ORD_M6_OFFLINE_RUNNER -ErrorAction SilentlyContinue }
     if ($hadM7OfflineProbeReceipt) { $env:ORD_M7_OFFLINE_PROBE_RECEIPT = $originalM7OfflineProbeReceipt } else { Remove-Item Env:ORD_M7_OFFLINE_PROBE_RECEIPT -ErrorAction SilentlyContinue }
