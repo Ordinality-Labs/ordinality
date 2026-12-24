@@ -107,7 +107,7 @@
       <!-- VIEW 1: 3-Way Conflict Resolver & Offline Proof Inspector -->
       <section class="view-panel is-active" id="view-conflict-resolver" data-view-panel="conflict-resolver" aria-label="3-Way Conflict Resolver">
         <h1 class="sr-only">3-Way Conflict Resolver</h1>
-        <div class="resolver-workbench wb-split">
+        <div class="resolver-workbench wb-split" id="resolver-workbench">
           <!-- 1. Left Conflict Queue Rail (220px) -->
           <aside class="resolver-left wb-rail" aria-label="Conflict Queue">
             <div>
@@ -138,10 +138,14 @@
               </div>
               <div class="file-header-right">
                 <span id="resolver-hunk-indicator">Hunk 1 of 2</span>
-                <span>|</span>
+                <span aria-hidden="true">|</span>
                 <span id="resolver-hunk-lines">Lines 42–56</span>
                 <button type="button" class="hunk-nav-btn" id="prev-hunk-btn" title="Previous hunk">Prev</button>
                 <button type="button" class="hunk-nav-btn" id="next-hunk-btn" title="Next hunk">Next</button>
+                <span class="header-divider" aria-hidden="true"></span>
+                <button type="button" class="header-toggle-btn is-active" id="diff-sync-scroll-btn" aria-pressed="true" title="Synchronize horizontal scroll across all three diff columns">Sync Scroll</button>
+                <button type="button" class="header-toggle-btn" id="diff-wrap-btn" aria-pressed="false" title="Toggle soft line wrap in 3-way diff columns">Wrap</button>
+                <button type="button" class="header-toggle-btn" id="expand-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" hidden title="Show Offline Proof &amp; Receipt rail">Proof</button>
               </div>
             </div>
 
@@ -171,14 +175,20 @@
             </div>
           </section>
 
-          <!-- 3. Right Offline Proof & Receipt Pane (340px) -->
-          <aside class="resolver-right wb-rail" aria-label="Offline Proof and Receipt">
+          <!-- 3. Right Offline Proof & Receipt Pane (compact 260px, collapsible) -->
+          <aside class="resolver-right wb-rail" id="resolver-proof-rail" aria-label="Offline Proof and Receipt">
             <div>
               <div class="rail-header">
                 <h2 class="section-label">OFFLINE PROOF &amp; RECEIPT</h2>
+                <button type="button" class="btn btn-sm" id="collapse-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" title="Hide Proof Rail">Collapse</button>
               </div>
               <div class="proof-cmd-strip">
                 <span class="code-chip">ord proof verify --offline</span>
+                <div class="proof-rail-actions">
+                  <button type="button" class="btn btn-sm" id="resolver-reverify-proof-btn">Re-verify Offline</button>
+                  <button type="button" class="btn btn-sm" id="resolver-open-proofs-btn">Open in Offline Proofs</button>
+                </div>
+                <div class="proof-rail-status" id="resolver-proof-verify-status" aria-live="polite">Verified offline: PASS</div>
               </div>
               <div class="kv-table">
                 <div class="kv-row">
@@ -186,11 +196,11 @@
                   <span class="kv-val" id="resolver-proof-id">pcc_8f2a9c41</span>
                 </div>
                 <div class="kv-row">
-                  <span class="kv-label">Ed25519 signature check</span>
+                  <span class="kv-label">ML-DSA-87 + ECDSA P-384 signature check</span>
                   <span class="badge badge-accent badge-mono" id="resolver-proof-sig">PASS</span>
                 </div>
                 <div class="kv-row">
-                  <span class="kv-label">BLAKE3 tree hash match</span>
+                  <span class="kv-label">SHA-384 tree hash match</span>
                   <span class="badge badge-accent badge-mono" id="resolver-proof-hash">PASS</span>
                 </div>
                 <div class="kv-row">
@@ -380,7 +390,7 @@
               <ul class="queue-list" id="proof-bundles-list"></ul>
               <div class="card-section">
                 <div class="notice-bar">
-                  Local-first offline verification only. Evaluates canonical <code class="mono">.ocp</code> digests, Ed25519 signatures, and local ACW scopes without network access.
+                  Local-first offline verification only. Evaluates canonical <code class="mono">.ocp</code> SHA-384 digests, ML-DSA-87 + ECDSA P-384 composite signatures, and local ACW scopes without network access.
                 </div>
               </div>
             </aside>
@@ -403,7 +413,7 @@
                   <button type="button" class="link-btn" id="reset-faults-btn">Reset</button>
                 </div>
                 <div class="fault-chip-group" role="group" aria-label="Simulated verification faults">
-                  <button type="button" class="fault-chip" data-fault="digest" aria-pressed="false">Corrupt BLAKE3 digest</button>
+                  <button type="button" class="fault-chip" data-fault="digest" aria-pressed="false">Corrupt SHA-384 digest</button>
                   <button type="button" class="fault-chip" data-fault="signer" aria-pressed="false">Untrusted signer</button>
                   <button type="button" class="fault-chip" data-fault="scope" aria-pressed="false">Out-of-scope path</button>
                   <button type="button" class="fault-chip" data-fault="parent" aria-pressed="false">Missing parent object</button>
