@@ -30,10 +30,20 @@ import argparse
 import os
 import posixpath
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import Mapping
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from guard_git import (  # noqa: E402
+    git_run,
+    list_staged_files,
+    read_staged_blob,
+    resolve_repo_root,
+)
 
 SELF_PATH = "scripts/privacy-guard.py"
 FORBIDDEN_PREFIXES = (".kiro/", "docs/research/pre-m4/")
@@ -107,46 +117,6 @@ def check_content(rel_path: str, raw: bytes) -> list[str]:
         for match in GMAIL_RE.finditer(text):
             errors.append(f"personal gmail in {rel_path}: {match.group(0)}")
     return errors
-
-
-def git_run(
-    args: list[str],
-    cwd: Path | None = None,
-    check: bool = True,
-) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(cwd) if cwd is not None else None,
-        check=check,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-
-
-def resolve_repo_root(cwd: Path | None = None) -> Path:
-    proc = git_run(["rev-parse", "--show-toplevel"], cwd=cwd, check=False)
-    if proc.returncode == 0:
-        top = proc.stdout.decode("utf-8", errors="surrogateescape").strip()
-        if top:
-            return Path(top)
-    return cwd if cwd is not None else Path.cwd()
-
-
-def list_staged_files(repo_root: Path) -> list[str]:
-    proc = git_run(
-        ["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"],
-        cwd=repo_root,
-        check=True,
-    )
-    raw = proc.stdout.decode("utf-8", errors="surrogateescape")
-    return [entry for entry in raw.split("\x00") if entry]
-
-
-def read_staged_blob(repo_root: Path, rel_path: str) -> bytes | None:
-    proc = git_run(["show", f":{rel_path}"], cwd=repo_root, check=False)
-    if proc.returncode != 0:
-        return None
-    return proc.stdout
 
 
 def resolve_staged_author_email(
