@@ -608,8 +608,11 @@ pub fn render_preview_multi(
                 render_sides_for_origin(conflict.origin, current, base, other).unwrap_or_default();
             return Ok(format_bounded_diff3(&rendered, markers, context_lines));
         }
-        let rendered = render_stacked_multi(&loaded_bases, &loaded_adds);
-        return Ok(String::from_utf8_lossy(&rendered).into_owned());
+        return Ok(format_bounded_multi(
+            &loaded_bases,
+            &loaded_adds,
+            context_lines,
+        ));
     }
 
     if conflict.is_multi_sided() {
@@ -664,7 +667,9 @@ pub fn render_preview_multi(
 }
 
 /// Extracts bounded diff3 conflict windows with up to `context_lines` of
-/// context before and after each conflict block.
+/// context before and after each conflict block, annotated with 1-based line
+/// numbers and `@@ ... @@` hunk headers. Every content line is escaped via
+/// [`crate::display::escape`].
 pub fn format_bounded_diff3(rendered: &[u8], markers: MarkerSet, context_lines: usize) -> String {
     let lines = merge::split_lines(rendered);
     if lines.is_empty() {
@@ -708,18 +713,27 @@ pub fn format_bounded_diff3(rendered: &[u8], markers: MarkerSet, context_lines: 
         windows.push((0, limit));
     }
 
+    let max_line_no = windows
+        .iter()
+        .map(|&(_, end)| end)
+        .max()
+        .unwrap_or(lines.len())
+        .max(1);
+    let num_width = decimal_digits(max_line_no);
+
     let mut out = String::new();
     let mut prev_end = 0usize;
     for (win_start, win_end) in windows {
         if win_start > prev_end {
             out.push_str("...\n");
         }
+        let start_line = win_start.saturating_add(1);
+        out.push_str(&format!("@@ lines {start_line}-{win_end} @@\n"));
         if let Some(slice) = lines.get(win_start..win_end) {
-            for line in slice {
-                out.push_str(&String::from_utf8_lossy(line));
-                if !line.ends_with(b"\n") {
-                    out.push('\n');
-                }
+            for (offset, line) in slice.iter().enumerate() {
+                let line_no = start_line.saturating_add(offset);
+                let escaped = crate::display::escape(strip_crlf(line));
+                out.push_str(&format!("{line_no:>num_width$} | {escaped}\n"));
             }
         }
         prev_end = win_end;
@@ -728,6 +742,107 @@ pub fn format_bounded_diff3(rendered: &[u8], markers: MarkerSet, context_lines: 
         out.push_str("...\n");
     }
     out
+}
+
+/// Renders a bounded, line-numbered inline preview of a multi-sided text
+/// conflict so large multi-sided conflicts do not dump unbounded output.
+fn format_bounded_multi(bases: &[Side], adds: &[Side], context_lines: usize) -> String {
+    let head_lines = context_lines.saturating_add(2);
+    let tail_lines = context_lines.saturating_add(2);
+    let max_section_lines = head_lines.saturating_add(tail_lines);
+
+    let mut max_line_no = 1usize;
+    for side in adds.iter().chain(bases.iter()) {
+        if let Side::Bytes(b) = side {
+            max_line_no = max_line_no.max(merge::split_lines(b).len());
+        }
+    }
+    let num_width = decimal_digits(max_line_no);
+
+    let mut out = format!(
+        "@@ conflict ({} sides, {} bases) @@\n",
+        adds.len(),
+        bases.len(),
+    );
+    out.push_str(&format!("<<<<<<< conflict ({} sides)\n", adds.len()));
+    for (idx, add) in adds.iter().enumerate() {
+        let side_num = idx.saturating_add(1);
+        out.push_str(&format!("+++++++ side {side_num}\n"));
+        push_bounded_side_lines(
+            &mut out,
+            add,
+            head_lines,
+            tail_lines,
+            max_section_lines,
+            num_width,
+        );
+        if let Some(base) = bases.get(idx) {
+            out.push_str(&format!("------- base {side_num}\n"));
+            push_bounded_side_lines(
+                &mut out,
+                base,
+                head_lines,
+                tail_lines,
+                max_section_lines,
+                num_width,
+            );
+        }
+    }
+    out.push_str(">>>>>>> conflict ends\n");
+    out
+}
+
+fn push_bounded_side_lines(
+    out: &mut String,
+    side: &Side,
+    head_lines: usize,
+    tail_lines: usize,
+    max_section_lines: usize,
+    num_width: usize,
+) {
+    let Side::Bytes(b) = side else {
+        return;
+    };
+    let lines = merge::split_lines(b);
+    if lines.is_empty() {
+        return;
+    }
+    if lines.len() <= max_section_lines {
+        for (idx, line) in lines.iter().enumerate() {
+            let line_no = idx.saturating_add(1);
+            let escaped = crate::display::escape(strip_crlf(line));
+            out.push_str(&format!("{line_no:>num_width$} | {escaped}\n"));
+        }
+        return;
+    }
+    if let Some(head) = lines.get(..head_lines) {
+        for (idx, line) in head.iter().enumerate() {
+            let line_no = idx.saturating_add(1);
+            let escaped = crate::display::escape(strip_crlf(line));
+            out.push_str(&format!("{line_no:>num_width$} | {escaped}\n"));
+        }
+    }
+    let tail_start = lines.len().saturating_sub(tail_lines);
+    let omitted = tail_start.saturating_sub(head_lines);
+    let word = if omitted == 1 { "line" } else { "lines" };
+    out.push_str(&format!("... ({omitted} {word} omitted)\n"));
+    if let Some(tail) = lines.get(tail_start..) {
+        for (offset, line) in tail.iter().enumerate() {
+            let line_no = tail_start.saturating_add(offset).saturating_add(1);
+            let escaped = crate::display::escape(strip_crlf(line));
+            out.push_str(&format!("{line_no:>num_width$} | {escaped}\n"));
+        }
+    }
+}
+
+fn decimal_digits(n: usize) -> usize {
+    let mut digits = 1usize;
+    let mut value = n;
+    while value >= 10 {
+        value /= 10;
+        digits = digits.saturating_add(1);
+    }
+    digits
 }
 
 fn strip_crlf(line: &[u8]) -> &[u8] {

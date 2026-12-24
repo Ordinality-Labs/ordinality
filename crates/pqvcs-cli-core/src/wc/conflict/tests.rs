@@ -178,17 +178,82 @@ fn summarize_counts_multiple_text_hunks_and_preview_bounds_context() {
     assert_eq!(summary.hunk_count, Some(2));
 
     let preview = render_preview(&store, &conflict, 2).unwrap();
-    assert!(preview.contains("<<<<<<< ours\n"), "{preview}");
-    assert!(preview.contains("||||||| base\n"), "{preview}");
-    assert!(preview.contains(">>>>>>> theirs\n"), "{preview}");
+    assert!(preview.contains("@@ lines "), "{preview}");
+    assert!(preview.contains(" | <<<<<<< ours\n"), "{preview}");
+    assert!(preview.contains(" | ||||||| base\n"), "{preview}");
+    assert!(preview.contains(" | >>>>>>> theirs\n"), "{preview}");
     assert!(preview.contains("...\n"), "{preview}");
     // Distant context lines l1, l2, l11, l20 should be omitted.
     assert!(!preview.contains("l1\n"), "{preview}");
     assert!(!preview.contains("l11\n"), "{preview}");
     assert!(!preview.contains("l20\n"), "{preview}");
-    // Adjacent context lines should be preserved.
-    assert!(preview.contains("l4\nl5\n"), "{preview}");
-    assert!(preview.contains("l7\nl8\n"), "{preview}");
+    // Adjacent context lines should be preserved with line numbers.
+    assert!(preview.contains(" 4 | l4\n 5 | l5\n"), "{preview}");
+    assert!(
+        preview.contains(" | l7\n") && preview.contains(" | l8\n"),
+        "{preview}"
+    );
+}
+
+#[test]
+fn render_preview_multi_bounds_large_multi_sided_text_and_escapes_controls() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let put = |data: &[u8]| {
+        store_file(
+            &store,
+            HashAlgorithm::Sha384,
+            data,
+            &ChunkerParams::default(),
+        )
+        .unwrap()
+    };
+
+    let make_lines = |prefix: &str, count: usize| -> Vec<u8> {
+        let mut s = String::new();
+        for i in 1..=count {
+            if i == 2 {
+                s.push_str(&format!("{prefix}-\x1b[31minject\n"));
+            } else {
+                s.push_str(&format!("{prefix}-line-{i}\n"));
+            }
+        }
+        s.into_bytes()
+    };
+
+    let mc = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![
+            ConflictSide::entry(EntryKind::File, put(&make_lines("b1", 40))),
+            ConflictSide::entry(EntryKind::File, put(&make_lines("b2", 40))),
+        ],
+        adds: vec![
+            ConflictSide::entry(EntryKind::File, put(&make_lines("s1", 40))),
+            ConflictSide::entry(EntryKind::File, put(&make_lines("s2", 40))),
+            ConflictSide::entry(EntryKind::File, put(&make_lines("s3", 40))),
+        ],
+    };
+
+    let preview = render_preview_multi(&store, &mc, 3).unwrap();
+    assert!(
+        preview.contains("@@ conflict (3 sides, 2 bases) @@\n"),
+        "{preview}"
+    );
+    assert!(
+        preview.contains("<<<<<<< conflict (3 sides)\n"),
+        "{preview}"
+    );
+    assert!(preview.contains("+++++++ side 1\n"), "{preview}");
+    assert!(preview.contains("------- base 1\n"), "{preview}");
+    assert!(preview.contains("+++++++ side 3\n"), "{preview}");
+    assert!(preview.contains(">>>>>>> conflict ends\n"), "{preview}");
+    // Bounded: head and tail lines present, middle lines omitted.
+    assert!(preview.contains(" 1 | s1-line-1\n"), "{preview}");
+    assert!(preview.contains("40 | s1-line-40\n"), "{preview}");
+    assert!(preview.contains("... (30 lines omitted)\n"), "{preview}");
+    assert!(!preview.contains("s1-line-20\n"), "{preview}");
+    // Untrusted ANSI escape bytes are escaped, never emitted raw.
+    assert!(!preview.contains('\x1b'), "{preview}");
+    assert!(preview.contains("\\x1b[31minject\n"), "{preview}");
 }
 
 #[test]
