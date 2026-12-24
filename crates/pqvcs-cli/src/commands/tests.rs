@@ -50,6 +50,11 @@ fn run_context_chains_c_flags_and_preserves_r_external_dir() {
     assert!(RunContext::resolve_from(&root, &[], Some(Path::new("file.txt"))).is_err());
     assert!(RunContext::resolve_from(&root, &[PathBuf::from("a")], Some(Path::new("a"))).is_err());
 
+    let keys_dir = root.join("keys");
+    let with_keys = default_ctx.with_key_store_dir(&keys_dir);
+    assert_eq!(with_keys.key_store_dir(), Some(keys_dir.as_path()));
+    assert_eq!(with_keys.key_store().unwrap().dir(), keys_dir.as_path());
+
     let _ = fs::remove_dir_all(&root);
 }
 
