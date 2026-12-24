@@ -58,6 +58,18 @@ pub(super) const SYNCFS_WAVE_MAX_BYTES: usize = 64 * 1024 * 1024;
 #[cfg(target_os = "linux")]
 pub(super) const SYNCFS_WAVE_MAX_FILES: usize = 1_024;
 
+/// Minimum number of pending file writes on Linux before `write_entries`
+/// switches from [`SyncPool`] per-file `File::sync_all()` to whole-filesystem
+/// `syncfs(2)` barriers.
+#[cfg(target_os = "linux")]
+pub(super) const LINUX_SYNCFS_WRITE_THRESHOLD: usize = 32;
+
+/// Minimum number of surviving dirty directories on Linux before
+/// `flush_dirty_dirs` switches from `flush_dir_raw()` / [`SyncPool::flush_dirs`]
+/// to whole-filesystem `syncfs(2)` barriers.
+#[cfg(target_os = "linux")]
+pub(super) const LINUX_SYNCFS_DIR_THRESHOLD: usize = 16;
+
 #[cfg(all(test, target_os = "linux"))]
 fn configured_syncfs_wave_limits() -> (usize, usize) {
     syncfs_hook::wave_limits().unwrap_or((SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES))
@@ -479,7 +491,7 @@ impl<'a> Ctx<'a> {
             #[cfg(unix)]
             {
                 #[cfg(target_os = "linux")]
-                if self.syncfs_enabled {
+                if self.syncfs_enabled && surviving.len() >= LINUX_SYNCFS_DIR_THRESHOLD {
                     match self.syncfs_barrier(&syncfs_dirs)? {
                         SyncFsOutcome::Synced => return Ok(()),
                         SyncFsOutcome::Unsupported => {}
@@ -533,7 +545,9 @@ impl<'a> Ctx<'a> {
         actions: &HashMap<Vec<u8>, Action>,
     ) -> Result<(), CliError> {
         #[cfg(target_os = "linux")]
-        if self.syncfs_enabled {
+        if self.syncfs_enabled
+            && pending_file_writes(writes, actions) >= LINUX_SYNCFS_WRITE_THRESHOLD
+        {
             return self.write_entries_syncfs(writes, actions);
         }
         self.write_entries_fallback(writes, actions)
@@ -704,4 +718,18 @@ impl<'a> Ctx<'a> {
         }
         Ok(())
     }
+}
+
+#[cfg(target_os = "linux")]
+fn pending_file_writes(writes: &[(Vec<u8>, Entry)], actions: &HashMap<Vec<u8>, Action>) -> usize {
+    writes
+        .iter()
+        .filter(|(path, entry)| {
+            matches!(actions.get(path), Some(Action::Proceed))
+                && matches!(
+                    entry.kind,
+                    EntryKind::File | EntryKind::Executable | EntryKind::Conflict
+                )
+        })
+        .count()
 }

@@ -29,7 +29,7 @@ const RECENT_OPS_LIMIT: usize = 10;
 
 /// Arguments of `ord bugreport`.
 #[derive(Debug, Args)]
-pub struct BugreportArgs {
+pub(crate) struct BugreportArgs {
     /// Write the diagnostic bundle to `<PATH>` instead of standard output.
     #[arg(short = 'o', long, value_name = "PATH")]
     pub output: Option<PathBuf>,
