@@ -2873,7 +2873,7 @@ fn import_failure_before_oplog_commit_leaves_wc_state_intact() {
 
 fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
     let dot_git = crate::git::colocate::validate_dot_git(repo.root()).ok()?;
-    match fast_files_state_with_mapping(repo, &dot_git, format, None) {
+    match fast_files_state_with_mapping(repo, &dot_git, format, None, None) {
         FastFilesRead::State(state) => Some(state),
         FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
     }

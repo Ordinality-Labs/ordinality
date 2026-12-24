@@ -1,6 +1,6 @@
 //! Lazy resource wrappers for colocated Git imports.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
@@ -16,8 +16,8 @@ use super::super::config::GitConfig;
 use super::super::convert::AttributeScratch;
 use super::super::drift::{ParkedName, ParkedNumbering};
 use super::super::objects::CatFile;
-use super::super::refs::GitState;
-use super::{parked_numbering, store, ParsedGitTreeCache, ProbeCache, TreeBudgetCache};
+use super::super::refs::{self, GitState};
+use super::{load, store, ParsedGitTreeCache, ProbeCache, TreeBudgetCache};
 
 /// Lazily starts a single `git --no-replace-objects cat-file --batch` child on
 /// first use, avoiding subprocess overhead on imports that never read Git
@@ -124,6 +124,45 @@ impl<'a> LazyParkedNumbering<'a> {
         };
         Ok(numbering.allocate(base))
     }
+}
+
+fn parked_numbering(
+    object_store: &dyn ObjectStore,
+    idx: &OpIndex,
+    state: &GitState,
+    sync: Option<&GitSyncRecord>,
+    view: &View,
+    cfg: &GitConfig,
+) -> Result<ParkedNumbering, CliError> {
+    #[cfg(test)]
+    record_parked_numbering_call();
+    let mut numbering = ParkedNumbering::new(refs::files_ignorecase(cfg));
+    for (branch, _) in view.branches() {
+        numbering.observe_branch(branch);
+    }
+    for name in state.refs.keys() {
+        numbering.observe_ref(name);
+    }
+    if let Some(sync) = sync {
+        for (name, _) in sync.refs() {
+            numbering.observe_ref(name);
+        }
+    }
+    let mut seen = HashSet::new();
+    for op in idx.ops() {
+        for view_id in op.input_view.iter().chain(std::iter::once(&op.output_view)) {
+            if !seen.insert(view_id.clone()) {
+                continue;
+            }
+            #[cfg(test)]
+            record_parked_numbering_view_load();
+            let historical: View = load(object_store, view_id)?;
+            for (branch, _) in historical.branches() {
+                numbering.observe_branch(branch);
+            }
+        }
+    }
+    Ok(numbering)
 }
 
 #[cfg(test)]
