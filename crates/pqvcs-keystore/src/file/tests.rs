@@ -143,3 +143,174 @@ fn non_regular_key_files_are_refused() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn load_metadata_handles_valid_missing_malformed_and_tampered_keys() {
+    let base = std::env::temp_dir().join(format!("pqks-metadata-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let store = KeyStore::file(base.join("keys"));
+
+    // Missing directory and missing entry return Ok(None).
+    assert_eq!(store.load_metadata("missing").unwrap(), None);
+
+    // Valid default and strict keys match full load.
+    for (entry, profile) in [("default", Profile::Default), ("strict", Profile::Strict)] {
+        let (created_key, _) = store.load_or_create(entry, profile).unwrap();
+        let meta = store.load_metadata(entry).unwrap().unwrap();
+        assert_eq!(meta, (created_key.key_id(), created_key.alg()));
+    }
+    assert_eq!(store.load_metadata("still-missing").unwrap(), None);
+
+    // Malformed text, non-UTF-8, oversized file, and bad ECDSA scalar return Damaged.
+    let write_entry = |name: &str, bytes: &[u8]| {
+        let p = store.path(name);
+        let _ = fs::remove_file(&p);
+        let mut f = create_private(&p).unwrap();
+        f.write_all(bytes).unwrap();
+        f.sync_all().unwrap();
+    };
+
+    write_entry("malformed", b"not-a-secret-key\n");
+    assert!(matches!(
+        store.load_metadata("malformed"),
+        Err(KeyStoreError::Damaged { ref entry }) if entry == "malformed"
+    ));
+
+    write_entry("non-utf8", &[0xff, 0xfe, 0xfd]);
+    assert!(matches!(
+        store.load_metadata("non-utf8"),
+        Err(KeyStoreError::Damaged { ref entry }) if entry == "non-utf8"
+    ));
+
+    write_entry("oversized", &vec![b'a'; MAX_KEY_FILE_LEN + 1]);
+    assert!(matches!(
+        store.load_metadata("oversized"),
+        Err(KeyStoreError::Damaged { ref entry }) if entry == "oversized"
+    ));
+
+    // Construct a composite key with ECDSA scalar = 0.
+    {
+        use pqvcs_kernel::encoding::{DomainTag, Encoder};
+        let mut private = vec![0x11u8; 32];
+        private.extend_from_slice(&[0x30, 0x3e, 0x02, 0x01, 0x01, 0x04, 0x30]);
+        private.extend_from_slice(&[0u8; 48]);
+        private.extend_from_slice(&[0xa0, 0x07, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22]);
+        let mut enc = Encoder::new(DomainTag::SECRET_KEY);
+        enc.bytes(SigAlgorithm::InterimMlDsa87EcdsaP384.id());
+        enc.bytes(&private);
+        enc.bytes(&[0x22u8; 48]);
+        let encoded = enc.finish().unwrap();
+        let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
+        let text = format!("pqvcs-secret-key-v1:{hex}\n");
+        write_entry("bad-scalar", text.as_bytes());
+        assert!(matches!(
+            store.load_metadata("bad-scalar"),
+            Err(KeyStoreError::Damaged { ref entry }) if entry == "bad-scalar"
+        ));
+    }
+
+    // RFC-bound composite key preserves ContextUnavailable in interim builds.
+    {
+        let vector =
+            include_str!("../../../pqvcs-kernel/vectors/onramp/secret-key-rfc-composite.txt");
+        let hex_text = vector
+            .lines()
+            .find_map(|line| line.strip_prefix("text = "))
+            .unwrap();
+        let raw: Vec<u8> = (0..hex_text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex_text[i..i + 2], 16).unwrap())
+            .collect();
+        write_entry("rfc-composite", &raw);
+        let res = store.load_metadata("rfc-composite");
+        if cfg!(feature = "mldsa-context") {
+            let (_id, alg) = res.unwrap().unwrap();
+            assert_eq!(alg, SigAlgorithm::CompositeMlDsa87EcdsaP384);
+        } else {
+            assert!(matches!(
+                res,
+                Err(KeyStoreError::Kernel(KernelError::ContextUnavailable))
+            ));
+        }
+    }
+
+    // Tampered Key_ID with valid framing succeeds in load_metadata, but load_key_pair rejects it.
+    {
+        let (default_key, _) = store.load_or_create("default", Profile::Default).unwrap();
+        let mut encoded = default_key.encode().unwrap().to_vec();
+        let last = encoded.last_mut().unwrap();
+        *last ^= 0x01;
+        let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
+        let text = format!("pqvcs-secret-key-v1:{hex}\n");
+        write_entry("tampered-id", text.as_bytes());
+
+        let mut expected_id = default_key.key_id().0;
+        expected_id[47] ^= 0x01;
+        assert_eq!(
+            store.load_metadata("tampered-id").unwrap(),
+            Some((KeyId(expected_id), default_key.alg()))
+        );
+        assert!(matches!(
+            store.load_key_pair("tampered-id"),
+            Err(KeyStoreError::Damaged { ref entry }) if entry == "tampered-id"
+        ));
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn load_metadata_enforces_unix_permissions_and_symlinks() {
+    let base = std::env::temp_dir().join(format!("pqks-meta-unix-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let real_dir = base.join("real");
+    let store = KeyStore::file(&real_dir);
+    store.load_or_create("k", Profile::Strict).unwrap();
+
+    // Group/world-readable key file is refused.
+    let key_path = store.path("k");
+    fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644)).unwrap();
+    let perm_err = store.load_metadata("k").unwrap_err();
+    assert!(
+        matches!(&perm_err, KeyStoreError::Permissions { path } if *path == key_path),
+        "{perm_err:?}"
+    );
+    fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+    // Symlinked key file and dangling symlink are refused.
+    let link_file = real_dir.join("link");
+    std::os::unix::fs::symlink(&key_path, &link_file).unwrap();
+    let link_err = store.load_metadata("link").unwrap_err();
+    assert!(
+        matches!(&link_err, KeyStoreError::Unreadable { entry, .. } if entry == "link"),
+        "{link_err:?}"
+    );
+
+    let dangling = real_dir.join("dangling");
+    std::os::unix::fs::symlink(real_dir.join("missing"), &dangling).unwrap();
+    let dangling_err = store.load_metadata("dangling").unwrap_err();
+    assert!(
+        matches!(&dangling_err, KeyStoreError::Unreadable { entry, .. } if entry == "dangling"),
+        "{dangling_err:?}"
+    );
+
+    // Symlinked key directory is refused.
+    let link_dir = base.join("link-dir");
+    std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+    let link_store = KeyStore::file(&link_dir);
+    let dir_link_err = link_store.load_metadata("k").unwrap_err();
+    assert!(
+        matches!(&dir_link_err, KeyStoreError::Io { path, .. } if *path == link_dir),
+        "{dir_link_err:?}"
+    );
+
+    // Group/world-readable directory is refused.
+    fs::set_permissions(&real_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let dir_perm_err = store.load_metadata("k").unwrap_err();
+    assert!(
+        matches!(&dir_perm_err, KeyStoreError::Permissions { path } if *path == real_dir),
+        "{dir_perm_err:?}"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}

@@ -2217,3 +2217,109 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
     // 10. Read-only guarantee: `.ord/` was not mutated.
     assert_eq!(listing(&ord.work().join(".ord")), ord_dir_before);
 }
+
+#[test]
+fn readonly_commands_use_device_key_metadata_and_export_verifies_key_pair() {
+    let mut b = Built::new("meta-key-cli", Profile::Default, true);
+    let empty = b.tree(&[]);
+    let r0 = b.change(ChangeId::random().unwrap(), None, &empty, b"init", T0);
+    b.record(By::You, op_type::INIT, &r0, std::slice::from_ref(&r0), None);
+    let full_id = hex::encode(b.you.key().key_id().as_bytes());
+    let you12 = key12(&b.you);
+    let ord = b.finish();
+
+    let key_entry = pqvcs_keystore::device_entry_name(default_composite_algorithm());
+    let key_path = ord.key_dir().join(key_entry);
+    let original_bytes = std::fs::read(&key_path).unwrap();
+
+    // Valid key: `log`, `who`, `key list` (in repo and outside repo), and `key export` work.
+    let log_ok = text(&ok(ord.run(["log", "-n", "1"])));
+    assert!(log_ok.contains(&format!("you {you12}")), "{log_ok}");
+
+    let who_ok = text(&ok(ord.run(["who"])));
+    assert!(
+        who_ok.contains(&format!("Key_ID:    {full_id}")),
+        "{who_ok}"
+    );
+
+    let list_ok = text(&ok(ord.run(["key", "list"])));
+    assert!(list_ok.contains(&full_id), "{list_ok}");
+
+    let outside = ord.dir().join("outside-repo");
+    std::fs::create_dir_all(&outside).unwrap();
+    let list_norepo = text(&ok(ord
+        .command_in(&outside, ["key", "list", "--json"])
+        .output()
+        .unwrap()));
+    assert!(
+        list_norepo.contains(&format!("\"key_id\":\"{full_id}\""))
+            && list_norepo.contains("\"active_device\":true"),
+        "{list_norepo}"
+    );
+
+    let export_ok = ok(ord.run(["key", "export"]));
+    assert!(!export_ok.stdout.is_empty());
+
+    // Malformed key file: `log` warns and falls back to `other device`, while
+    // `who`, `key list`, and `key export` fail cleanly.
+    std::fs::write(&key_path, b"not-a-secret-key\n").unwrap();
+    let log_damaged = ok(ord.run(["log", "-n", "1"]));
+    let log_damaged_out = text(&log_damaged);
+    let log_damaged_err = String::from_utf8_lossy(&log_damaged.stderr);
+    assert!(
+        log_damaged_out.contains(&format!("other device {you12}")),
+        "{log_damaged_out}"
+    );
+    assert!(
+        log_damaged_err.contains("can't read the device key"),
+        "{log_damaged_err}"
+    );
+    assert!(!ord.run(["who"]).status.success());
+    assert!(!ord.run(["key", "list"]).status.success());
+    assert!(!ord
+        .command_in(&outside, ["key", "list"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(!ord.run(["key", "export"]).status.success());
+
+    // Restore valid key and verify Unix permission rejection on read-only paths.
+    std::fs::write(&key_path, &original_bytes).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let log_perm = ok(ord.run(["log", "-n", "1"]));
+        assert!(
+            String::from_utf8_lossy(&log_perm.stderr).contains("can't read the device key"),
+            "{}",
+            String::from_utf8_lossy(&log_perm.stderr)
+        );
+        assert!(!ord.run(["who"]).status.success());
+        assert!(!ord.run(["key", "list"]).status.success());
+        assert!(!ord.run(["key", "export"]).status.success());
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    // Valid framing with a tampered Key_ID: metadata-only `who` / `key list`
+    // read the stored Key_ID, while `key export` still rejects the mismatch.
+    let original_text = std::str::from_utf8(&original_bytes).unwrap().trim_end();
+    let hex_part = original_text.strip_prefix("pqvcs-secret-key-v1:").unwrap();
+    let mut encoded = hex::decode(hex_part).unwrap();
+    *encoded.last_mut().unwrap() ^= 0x01;
+    let tampered_text = format!("pqvcs-secret-key-v1:{}\n", hex::encode(&encoded));
+    std::fs::write(&key_path, tampered_text.as_bytes()).unwrap();
+
+    let mut tampered_id_bytes = hex::decode(&full_id).unwrap();
+    *tampered_id_bytes.last_mut().unwrap() ^= 0x01;
+    let tampered_id = hex::encode(&tampered_id_bytes);
+
+    let who_tampered = text(&ok(ord.run(["who"])));
+    assert!(
+        who_tampered.contains(&format!("Key_ID:    {tampered_id}")),
+        "{who_tampered}"
+    );
+    let export_tampered = ord.run(["key", "export"]);
+    assert!(!export_tampered.status.success());
+}

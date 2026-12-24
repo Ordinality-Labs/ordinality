@@ -255,16 +255,13 @@ impl SecretKey {
         }
     }
 
-    /// Loads a Secret_Key_Text and returns both the decoded [`SecretKey`] and
-    /// its validated [`KeyPair`] (Requirements 2.5 to 2.7, 2.12).
+    /// Parses and decodes a Secret_Key_Text without expanding its key pair.
     ///
     /// Accepts exactly [`SECRET_KEY_TEXT_PREFIX`], lowercase hex digits, and at
-    /// most one trailing `\n` or `\r\n`. Then decodes the record and rebuilds
-    /// the key pair with [`key_pair`](Self::key_pair), which checks the
-    /// Key_ID. Every failure is [`KernelError::SecretKey`] with a fixed
-    /// message, except [`KernelError::ContextUnavailable`] for an RFC-bound
-    /// key in an Interim_Build.
-    pub fn from_text_with_key_pair(text: &str) -> Result<(Self, KeyPair), KernelError> {
+    /// most one trailing `\n` or `\r\n`, then validates the canonical record
+    /// framing and field shapes with [`decode`](Self::decode). Decoded bytes
+    /// are held in a [`Zeroizing`] buffer and cleared on drop.
+    fn decode_from_text(text: &str) -> Result<Self, KernelError> {
         let rest = text
             .strip_prefix(SECRET_KEY_TEXT_PREFIX)
             .ok_or(KernelError::SecretKey("not a secret key text"))?;
@@ -290,7 +287,38 @@ impl SecretKey {
         let mut bytes = Zeroizing::new(vec![0u8; n]);
         hex::decode_to_slice(digits, bytes.as_mut_slice())
             .map_err(|_| KernelError::SecretKey("secret key text is not lowercase hexadecimal"))?;
-        let key = Self::decode(bytes.as_slice()).map_err(secret_decode_error)?;
+        Self::decode(bytes.as_slice()).map_err(secret_decode_error)
+    }
+
+    /// Loads only the stored [`KeyId`] and [`SigAlgorithm`] from a
+    /// Secret_Key_Text without expanding the cryptographic key pair.
+    ///
+    /// Performs the same text framing, lowercase hex, record decoding, RFC 5915
+    /// ECDSA form/scalar checks, and [`KernelError::ContextUnavailable`] check
+    /// as [`from_text_with_key_pair`](Self::from_text_with_key_pair), while
+    /// skipping ML-DSA-87 / ECDSA-P384 keypair expansion and cryptographic
+    /// `Key_ID` re-derivation. Decoded secret bytes are zeroized before return.
+    pub fn from_text_metadata(text: &str) -> Result<(KeyId, SigAlgorithm), KernelError> {
+        let key = Self::decode_from_text(text)?;
+        if key.alg == SigAlgorithm::CompositeMlDsa87EcdsaP384
+            && !default_backend().supports_context()
+        {
+            return Err(KernelError::ContextUnavailable);
+        }
+        Ok((key.key_id, key.alg))
+    }
+
+    /// Loads a Secret_Key_Text and returns both the decoded [`SecretKey`] and
+    /// its validated [`KeyPair`] (Requirements 2.5 to 2.7, 2.12).
+    ///
+    /// Accepts exactly [`SECRET_KEY_TEXT_PREFIX`], lowercase hex digits, and at
+    /// most one trailing `\n` or `\r\n`. Then decodes the record and rebuilds
+    /// the key pair with [`key_pair`](Self::key_pair), which checks the
+    /// Key_ID. Every failure is [`KernelError::SecretKey`] with a fixed
+    /// message, except [`KernelError::ContextUnavailable`] for an RFC-bound
+    /// key in an Interim_Build.
+    pub fn from_text_with_key_pair(text: &str) -> Result<(Self, KeyPair), KernelError> {
+        let key = Self::decode_from_text(text)?;
         let pair = key.key_pair()?;
         Ok((key, pair))
     }
@@ -875,5 +903,111 @@ mod backend_tests {
         } else {
             assert!(matches!(loaded, Err(KernelError::ContextUnavailable)));
         }
+    }
+
+    #[test]
+    fn from_text_metadata_validates_framing_without_expanding_key_pair() {
+        // Valid default and strict keys, with and without one trailing line ending.
+        for profile in Profile::ALL {
+            let (pair, secret) = KeyPair::generate_exportable(profile).unwrap();
+            let text = secret.to_text().unwrap();
+            let t = text.as_str();
+            for ok in [t.to_owned(), format!("{t}\n"), format!("{t}\r\n")] {
+                let (key_id, alg) = SecretKey::from_text_metadata(&ok).unwrap();
+                assert_eq!(key_id, pair.key_id());
+                assert_eq!(alg, pair.alg());
+            }
+        }
+
+        // Malformed text framing and invalid records are rejected.
+        let (_, strict_secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
+        let strict_text = strict_secret.to_text().unwrap();
+        let t = strict_text.as_str();
+        let upper = format!(
+            "{SECRET_KEY_TEXT_PREFIX}{}",
+            t[SECRET_KEY_TEXT_PREFIX.len()..].to_uppercase()
+        );
+        let good = rfc_composite_encoding(SigAlgorithm::InterimMlDsa87EcdsaP384);
+        let good_key = SecretKey::decode(&good).unwrap();
+        let bad_tag = [b"pqvcs/secretkey/v2\0".as_slice(), &good[19..]].concat();
+        for bad in [
+            String::new(),
+            SECRET_KEY_TEXT_PREFIX.to_owned(),
+            format!("{SECRET_KEY_TEXT_PREFIX}\n"),
+            format!("{t}\n\n"),
+            format!("{t}\r"),
+            format!("{t} "),
+            format!(" {t}"),
+            t.replacen("v1:", "v2:", 1),
+            t[..t.len() - 1].to_owned(),
+            format!("{t}00"),
+            upper,
+            format!(
+                "{SECRET_KEY_TEXT_PREFIX}{}",
+                "00".repeat(MAX_ENCODED_LEN + 1)
+            ),
+            text_of(&bad_tag),
+            text_of(&encoding(
+                b"ECDSA-P384",
+                good_key.private.as_slice(),
+                good_key.key_id().as_bytes(),
+            )),
+            text_of(&encoding(
+                good_key.alg().id(),
+                &good_key.private.as_slice()[..95],
+                good_key.key_id().as_bytes(),
+            )),
+            text_of(&[good.as_slice(), &[0]].concat()),
+        ] {
+            assert!(
+                is_secret_key_error(SecretKey::from_text_metadata(&bad)),
+                "{bad:?}"
+            );
+        }
+
+        // Bad ECDSA scalars and non-canonical RFC 5915 forms are rejected.
+        let (_, sk) = rfc("composite");
+        let seed = &sk[..MLDSA_SEED_LEN];
+        let alg = SigAlgorithm::InterimMlDsa87EcdsaP384;
+        let mut n_plus_1 = P384_ORDER;
+        n_plus_1[47] += 1;
+        for scalar in [[0u8; 48], P384_ORDER, n_plus_1, [0xff; 48]] {
+            let der = form(&scalar);
+            let bytes = encoding(alg.id(), &[seed, &der].concat(), &[0; 48]);
+            assert!(is_secret_key_error(SecretKey::from_text_metadata(
+                &text_of(&bytes)
+            )));
+        }
+
+        // ContextUnavailable is preserved for RFC-bound composite keys.
+        let rfc_bytes = rfc_composite_encoding(SigAlgorithm::CompositeMlDsa87EcdsaP384);
+        let expected_rfc_id = SecretKey::decode(&rfc_bytes).unwrap().key_id();
+        let rfc_text = text_of(&rfc_bytes);
+        let rfc_loaded = SecretKey::from_text_metadata(&rfc_text);
+        if cfg!(feature = "mldsa-context") {
+            assert_eq!(
+                rfc_loaded.unwrap(),
+                (expected_rfc_id, SigAlgorithm::CompositeMlDsa87EcdsaP384)
+            );
+        } else {
+            assert!(matches!(rfc_loaded, Err(KernelError::ContextUnavailable)));
+        }
+
+        // Valid framing with a tampered Key_ID succeeds in metadata-only mode
+        // (since cryptographic derivation is skipped), while full loading rejects it.
+        let mut tampered_id = good_key.key_id().0;
+        tampered_id[0] ^= 1;
+        let tampered_text = text_of(&encoding(
+            good_key.alg().id(),
+            good_key.private.as_slice(),
+            &tampered_id,
+        ));
+        assert_eq!(
+            SecretKey::from_text_metadata(&tampered_text).unwrap(),
+            (KeyId(tampered_id), good_key.alg())
+        );
+        assert!(is_secret_key_error(SecretKey::from_text_with_key_pair(
+            &tampered_text
+        )));
     }
 }

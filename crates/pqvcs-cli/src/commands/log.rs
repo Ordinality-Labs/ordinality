@@ -353,9 +353,7 @@ pub(crate) fn device_key(
     store: &KeyStore,
 ) -> Result<Option<(KeyId, SigAlgorithm)>, KeyStoreError> {
     let entry = device_entry_name(device_algorithm(repo.config().profile));
-    Ok(store
-        .load(entry)?
-        .map(|secret| (secret.key_id(), secret.alg())))
+    store.load_metadata(entry)
 }
 
 /// The Device_Key's Key_ID for labels, or `None` with a warning when the key
