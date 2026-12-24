@@ -21,6 +21,10 @@ FACTORY_SETTINGS_PATH = ROOT / ".factory" / "settings.json"
 CURSOR_HOOKS_PATH = ROOT / ".cursor" / "hooks.json"
 IGNORE_PATH = ROOT / ".ignore"
 DOCS_DIR = ROOT / "docs"
+AGENTS_MD_PATH = ROOT / "AGENTS.md"
+CLAUDE_MD_PATH = ROOT / "CLAUDE.md"
+ENTIRE_STREAM_GUIDE_PATH = ROOT / ".entire" / "stream-guide.md"
+ENTIRE_AGENT_GUIDE_PATH = ROOT / ".entire" / "agent-guide.md"
 
 TRACKED_HOOK_FILES: tuple[tuple[str, Path], ...] = (
     (".github/hooks/entire.json", COPILOT_HOOKS_PATH),
@@ -44,6 +48,37 @@ REQUIRED_COPILOT_LIFECYCLE_HOOKS = (
     "subagentStart",
     "subagentStop",
     "userPromptSubmitted",
+)
+
+REQUIRED_CLAUDE_LIFECYCLE_HOOKS = (
+    "SessionStart",
+    "SessionEnd",
+    "Stop",
+    "PostToolUse",
+)
+CLAUDE_EDIT_MATCHER_TOKENS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+MAX_CLAUDE_EDIT_HOOK_TIMEOUT = 10
+MAX_CLAUDE_SESSION_START_TIMEOUT = 10
+MAX_CLAUDE_COMMAND_HOOK_TIMEOUT = 120
+
+ENTIRE_STREAM_GUIDE_FILES: tuple[tuple[str, Path], ...] = (
+    ("AGENTS.md", AGENTS_MD_PATH),
+    ("CLAUDE.md", CLAUDE_MD_PATH),
+    (".entire/stream-guide.md", ENTIRE_STREAM_GUIDE_PATH),
+)
+FORBIDDEN_STREAM_GUIDE_PHRASES: tuple[str, ...] = (
+    "ask to run them outside it",
+    "ask to run it outside the sandbox",
+    "don't try it there first",
+    "proposing the prefix",
+    "proposing the command prefix",
+    "at the start of a task, run `entire stream list",
+    "before editing files, run `entire stream list",
+)
+FORBIDDEN_AGENT_GUIDE_PHRASES: tuple[str, ...] = (
+    "for that query only",
+    "one failure does not retire the tool",
+    "run it before deciding the task does not need it",
 )
 
 REQUIRED_IGNORE_ENTRIES = (
@@ -187,6 +222,111 @@ def is_ignored_by_patterns(rel_path: str, patterns: Sequence[str]) -> bool:
         if _match_single_pattern(rel_path, pattern):
             ignored = not negated
     return ignored
+
+
+def _is_valid_bounded_timeout(value: Any, max_seconds: int) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and 0 < value <= max_seconds
+    )
+
+
+def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[str]:
+    """Validate .claude/settings.json edit hooks are async and every command hook is bounded."""
+    violations: list[str] = []
+    hooks_map = payload.get("hooks")
+    if not isinstance(hooks_map, dict):
+        return [f"{source}: top-level 'hooks' must be an object"]
+
+    for event in REQUIRED_CLAUDE_LIFECYCLE_HOOKS:
+        entries = hooks_map.get(event)
+        if not isinstance(entries, list) or not entries:
+            violations.append(f"{source}: missing required lifecycle hook event {event!r}")
+
+    saw_edit_pretool_hook = False
+    for event_name, entries in hooks_map.items():
+        if not isinstance(event_name, str) or not isinstance(entries, list):
+            continue
+        for idx, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                continue
+            matcher = entry.get("matcher")
+            matcher_tokens = (
+                {tok.strip() for tok in matcher.split("|") if tok.strip()}
+                if isinstance(matcher, str)
+                else set()
+            )
+            is_edit_pretool = event_name == "PreToolUse" and bool(
+                matcher_tokens & CLAUDE_EDIT_MATCHER_TOKENS
+            )
+            nested = entry.get("hooks")
+            hook_items: list[tuple[str, dict[str, Any]]] = []
+            if isinstance(nested, list):
+                for n_idx, nested_entry in enumerate(nested):
+                    if isinstance(nested_entry, dict):
+                        hook_items.append((f"{event_name}[{idx}].hooks[{n_idx}]", nested_entry))
+            elif entry.get("type") == "command" or any(k in entry for k in HOOK_COMMAND_KEYS):
+                hook_items.append((f"{event_name}[{idx}]", entry))
+
+            for loc, hook in hook_items:
+                is_command = hook.get("type") == "command" or any(
+                    isinstance(hook.get(k), str) for k in HOOK_COMMAND_KEYS
+                )
+                if not is_command:
+                    continue
+                timeout = hook.get("timeout")
+                if not _is_valid_bounded_timeout(timeout, MAX_CLAUDE_COMMAND_HOOK_TIMEOUT):
+                    violations.append(
+                        f"{source}: {loc} must set a bounded positive numeric 'timeout' "
+                        f"<= {MAX_CLAUDE_COMMAND_HOOK_TIMEOUT}s (got {timeout!r})"
+                    )
+                if event_name == "SessionStart" and not _is_valid_bounded_timeout(
+                    timeout, MAX_CLAUDE_SESSION_START_TIMEOUT
+                ):
+                    violations.append(
+                        f"{source}: {loc} SessionStart timeout must be <= "
+                        f"{MAX_CLAUDE_SESSION_START_TIMEOUT}s (got {timeout!r})"
+                    )
+                if is_edit_pretool:
+                    saw_edit_pretool_hook = True
+                    if hook.get("async") is not True:
+                        violations.append(
+                            f"{source}: {loc} edit PreToolUse hook must set 'async': true "
+                            f"(got {hook.get('async')!r})"
+                        )
+                    if not _is_valid_bounded_timeout(timeout, MAX_CLAUDE_EDIT_HOOK_TIMEOUT):
+                        violations.append(
+                            f"{source}: {loc} edit PreToolUse timeout must be <= "
+                            f"{MAX_CLAUDE_EDIT_HOOK_TIMEOUT}s (got {timeout!r})"
+                        )
+
+    if not saw_edit_pretool_hook:
+        violations.append(
+            f"{source}: expected a PreToolUse hook matching Edit|Write|MultiEdit|NotebookEdit"
+        )
+    return violations
+
+
+def find_entire_guide_hygiene_violations(guide_texts: dict[str, str]) -> list[str]:
+    """Validate Entire guides are capability-gated and allow session retirement on failure."""
+    violations: list[str] = []
+    for rel_path, text in guide_texts.items():
+        normalized = " ".join(text.lower().split())
+        if rel_path == ".entire/agent-guide.md":
+            forbidden = FORBIDDEN_AGENT_GUIDE_PHRASES
+        else:
+            forbidden = FORBIDDEN_STREAM_GUIDE_PHRASES
+        for phrase in forbidden:
+            if phrase in normalized:
+                violations.append(
+                    f"{rel_path}: contains forbidden sandbox-blocking or no-retire phrase {phrase!r}"
+                )
+        if "path" not in normalized or "retire" not in normalized:
+            violations.append(
+                f"{rel_path}: must document PATH capability gating and session retirement on failure"
+            )
+    return violations
 
 
 def find_large_unignored_docs(
@@ -473,6 +613,152 @@ class AgentNavigationHygieneTest(unittest.TestCase):
                 find_large_unignored_docs(tmp_root, ["docs/m10/corpus/**"]),
                 [],
             )
+
+    def test_claude_settings_edit_hooks_are_async_and_all_hooks_have_bounded_timeouts(self) -> None:
+        payload = json.loads(CLAUDE_SETTINGS_PATH.read_text(encoding="utf-8"))
+        violations = find_claude_hook_hygiene_violations(payload, ".claude/settings.json")
+        self.assertEqual(violations, [], "\n".join(violations))
+
+    def test_claude_hook_hygiene_detector_catches_regressions(self) -> None:
+        base_payload: dict[str, Any] = {
+            "hooks": {
+                "PostToolUse": [
+                    {
+                        "matcher": "Bash",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 10,
+                            }
+                        ],
+                    }
+                ],
+                "PreToolUse": [
+                    {
+                        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 5,
+                            }
+                        ],
+                    }
+                ],
+                "SessionStart": [
+                    {
+                        "matcher": "",
+                        "hooks": [{"type": "command", "command": "sh -c 'exit 0'", "timeout": 5}],
+                    }
+                ],
+                "SessionEnd": [
+                    {
+                        "matcher": "",
+                        "hooks": [{"type": "command", "command": "sh -c 'exit 0'", "timeout": 10}],
+                    }
+                ],
+                "Stop": [
+                    {
+                        "matcher": "",
+                        "hooks": [{"type": "command", "command": "sh -c 'exit 0'", "timeout": 120}],
+                    }
+                ],
+            }
+        }
+        self.assertEqual(find_claude_hook_hygiene_violations(base_payload, "clean.json"), [])
+
+        regressions: list[tuple[str, dict[str, Any]]] = []
+
+        sync_edit = json.loads(json.dumps(base_payload))
+        del sync_edit["hooks"]["PreToolUse"][0]["hooks"][0]["async"]
+        regressions.append(("synchronous edit hook", sync_edit))
+
+        slow_edit = json.loads(json.dumps(base_payload))
+        slow_edit["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 30
+        regressions.append(("excessive edit timeout", slow_edit))
+
+        unbounded_session_end = json.loads(json.dumps(base_payload))
+        del unbounded_session_end["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"]
+        regressions.append(("unbounded SessionEnd", unbounded_session_end))
+
+        slow_session_start = json.loads(json.dumps(base_payload))
+        slow_session_start["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = 30
+        regressions.append(("slow SessionStart", slow_session_start))
+
+        unbounded_bash = json.loads(json.dumps(base_payload))
+        del unbounded_bash["hooks"]["PostToolUse"][0]["hooks"][0]["timeout"]
+        regressions.append(("unbounded PostToolUse Bash", unbounded_bash))
+
+        missing_stop = json.loads(json.dumps(base_payload))
+        del missing_stop["hooks"]["Stop"]
+        regressions.append(("missing Stop lifecycle hook", missing_stop))
+
+        for label, payload in regressions:
+            with self.subTest(regression=label):
+                violations = find_claude_hook_hygiene_violations(payload, f"{label}.json")
+                self.assertTrue(violations, f"expected violation for {label}")
+
+    def test_entire_guides_are_capability_gated_and_allow_session_retirement(self) -> None:
+        guide_texts = {
+            rel_path: path.read_text(encoding="utf-8")
+            for rel_path, path in ENTIRE_STREAM_GUIDE_FILES
+        }
+        guide_texts[".entire/agent-guide.md"] = ENTIRE_AGENT_GUIDE_PATH.read_text(encoding="utf-8")
+        violations = find_entire_guide_hygiene_violations(guide_texts)
+        self.assertEqual(violations, [], "\n".join(violations))
+
+    def test_entire_guide_hygiene_detector_catches_regressions(self) -> None:
+        synthetic_regressions = (
+            (
+                "AGENTS.md init-agents overwrite",
+                {
+                    "AGENTS.md": (
+                        "At the start of a task, run `entire stream list --live --json`.\n"
+                        "In a sandbox they fail: ask to run them\noutside it from the start, "
+                        "proposing the prefix `entire stream list --live`."
+                    )
+                },
+            ),
+            (
+                "CLAUDE.md init-agents overwrite",
+                {
+                    "CLAUDE.md": (
+                        "Before editing files, run `entire stream list --live --touching`.\n"
+                        "ask to run them outside it from the start."
+                    )
+                },
+            ),
+            (
+                "stream-guide.md unsandboxed request",
+                {
+                    ".entire/stream-guide.md": (
+                        "Don't try it there first: ask to run it\noutside the sandbox from the start."
+                    )
+                },
+            ),
+            (
+                "agent-guide.md no-retire regression",
+                {
+                    ".entire/agent-guide.md": (
+                        "Run it before deciding the task does not need it.\n"
+                        "Fall back FOR THAT QUERY ONLY. One failure does not retire the tool."
+                    )
+                },
+            ),
+            (
+                "missing PATH/retire guidance",
+                {
+                    "AGENTS.md": "Run entire stream list when helpful.",
+                },
+            ),
+        )
+        for label, guide_texts in synthetic_regressions:
+            with self.subTest(regression=label):
+                violations = find_entire_guide_hygiene_violations(guide_texts)
+                self.assertTrue(violations, f"expected violation for {label}")
 
 
 if __name__ == "__main__":

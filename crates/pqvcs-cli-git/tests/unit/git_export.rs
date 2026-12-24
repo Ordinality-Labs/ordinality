@@ -552,7 +552,7 @@ fn plans_only_explicit_ref_deletions_and_prefers_the_sync_head() {
 fn catch_up_export_converts_each_revision_under_its_own_attributes() {
     let mut scratch = Scratch::new();
     let root = scratch.fixture.repo.root().to_owned();
-    let sor_dir = scratch.fixture.repo.dir().to_owned();
+    let ord_dir = scratch.fixture.repo.dir().to_owned();
     let utf16: Vec<u8> = "hi\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
     // The checkout holds the later save's rules, plus a deeper file that
     // turns the encoding off, in the work tree and the index.
@@ -571,11 +571,11 @@ fn catch_up_export_converts_each_revision_under_its_own_attributes() {
     )
     .unwrap();
     fs::write(
-        sor_dir.join("global-attributes"),
+        ord_dir.join("global-attributes"),
         b"*.glob working-tree-encoding=UTF-16LE\n",
     )
     .unwrap();
-    let relative = sor_dir
+    let relative = ord_dir
         .strip_prefix(&root)
         .unwrap()
         .join("global-attributes");
@@ -626,7 +626,7 @@ fn catch_up_export_converts_each_revision_under_its_own_attributes() {
     assert_eq!(scratch.raw("blob", &get(&nested, b"b.txt").id), b"hi\n");
     let entries = tree_of(&report.commits[1]);
     assert_eq!(scratch.raw("blob", &get(&entries, b"notes.txt").id), utf16);
-    assert!(!sor_dir.join("git/attributes").exists());
+    assert!(!ord_dir.join("git/attributes").exists());
     assert_eq!(
         scratch.git(&["ls-files"]),
         b".gitattributes\nsub/.gitattributes\n"
