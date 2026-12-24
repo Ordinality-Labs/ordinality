@@ -4884,16 +4884,11 @@ elif "files" in payload:
                 self.assertNotIn("cargo nextest --version", job_body)
 
     def test_setup_rust_toolchain_action_unified_bash_contract(self) -> None:
-        action_text = (
-            ROOT / "actions" / "setup-rust-toolchain" / "action.yml"
-        ).read_text(encoding="utf-8")
+        action_text = (ROOT / "actions" / "setup-rust-toolchain" / "action.yml").read_text(encoding="utf-8")
         self.assertNotIn("shell: pwsh", action_text)
 
         steps = re.split(r"(?=^    - name: )", action_text, flags=re.MULTILINE)
-        steps_by_name = {
-            block.splitlines()[0].split("- name: ", 1)[1].strip(): block
-            for block in steps[1:]
-        }
+        steps_by_name = {block.splitlines()[0].split("- name: ", 1)[1].strip(): block for block in steps[1:]}
         self.assertEqual(
             list(steps_by_name.keys()),
             [
@@ -4907,25 +4902,11 @@ elif "files" in payload:
         resolve_step = steps_by_name["Resolve pinned Rust toolchain cache path"]
         self.assertNotIn("runner.os", resolve_step)
         for token in (
-            "id: rust_toolchain",
-            "if: runner.environment == 'github-hosted'",
-            "shell: bash",
-            "RUSTUP_HOME",
-            "USERPROFILE",
-            "settings.toml",
-            "default_host_triple",
-            "RUNNER_OS",
-            "RUNNER_ARCH",
-            "x86_64-pc-windows-msvc",
-            "aarch64-pc-windows-msvc",
-            "aarch64-apple-darwin",
-            "x86_64-apple-darwin",
-            "aarch64-unknown-linux-gnu",
-            "x86_64-unknown-linux-gnu",
-            "RUNNER_TEMP",
-            "rustc -vV",
-            "cygpath -w",
-            "GITHUB_OUTPUT",
+            "id: rust_toolchain", "if: runner.environment == 'github-hosted'", "shell: bash",
+            "RUSTUP_HOME", "USERPROFILE", "settings.toml", "default_host_triple", "RUNNER_OS", "RUNNER_ARCH",
+            "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "aarch64-apple-darwin", "x86_64-apple-darwin",
+            "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu",
+            "RUNNER_TEMP", "rustc -vV", "cygpath -w", "GITHUB_OUTPUT",
         ):
             self.assertIn(token, resolve_step)
         self.assertLess(resolve_step.index("default_host_triple"), resolve_step.index("x86_64-pc-windows-msvc"))
@@ -4944,13 +4925,7 @@ elif "files" in payload:
         install_step = steps_by_name["Install pinned Rust toolchain"]
         for forbidden in ("if:", "runner.os", "runner.environment"):
             self.assertNotIn(forbidden, install_step)
-        for token in (
-            "shell: bash",
-            'rustc_version="$(rustc --version 2>/dev/null)"',
-            "else",
-            "rustup toolchain install",
-            "cargo --version",
-        ):
+        for token in ("shell: bash", 'rustc_version="$(rustc --version 2>/dev/null)"', "else", "rustup toolchain install", "cargo --version"):
             self.assertIn(token, install_step)
         self.assertLess(install_step.index('rustc_version="$(rustc --version 2>/dev/null)"'), install_step.index("else"))
         self.assertLess(install_step.index("else"), install_step.index("rustup toolchain install"))
