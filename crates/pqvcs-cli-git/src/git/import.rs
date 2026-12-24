@@ -2029,4 +2029,6 @@ pub(crate) fn import_transient(
 }
 
 #[cfg(test)]
+mod sync_point_tests;
+#[cfg(test)]
 mod tests;
