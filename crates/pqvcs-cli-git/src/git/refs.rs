@@ -448,7 +448,9 @@ fn scan_loose_dir(
 }
 
 mod loose_commit;
-use loose_commit::{inspect_loose_tag_object, loose_object_is_commit, LooseTagTarget};
+use loose_commit::{
+    inspect_loose_tag_object, loose_object_is_commit, scan_loose_refs, LooseTagTarget,
+};
 
 fn is_verified_commit(
     git_dir: &Path,
@@ -636,62 +638,6 @@ fn scan_loose_tags(
         known_commits.insert(id.clone());
     }
     Ok(false)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn scan_loose_refs(
-    git_dir: &Path,
-    format: ObjectFormat,
-    refs: &mut BTreeMap<Vec<u8>, GitId>,
-    mut folded_keys: Option<&mut BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
-    raw_tag_oids: &mut BTreeMap<Vec<u8>, GitId>,
-    mapping: Option<&Mapping>,
-    sync_point: Option<&GitSyncRecord>,
-    budget: &mut LooseRefBudget,
-) -> Result<bool, CliError> {
-    let heads = git_dir.join("refs").join("heads");
-    if scan_loose_dir(
-        &heads,
-        b"refs/heads",
-        format,
-        refs,
-        folded_keys.as_deref_mut(),
-        budget,
-    )? {
-        return Ok(true);
-    }
-    let parked = git_dir.join("refs").join("ord").join("parked");
-    if scan_loose_dir(
-        &parked,
-        b"refs/ord/parked",
-        format,
-        refs,
-        folded_keys.as_deref_mut(),
-        budget,
-    )? {
-        return Ok(true);
-    }
-    let remotes = git_dir.join("refs").join("remotes");
-    if scan_loose_dir(
-        &remotes,
-        b"refs/remotes",
-        format,
-        refs,
-        folded_keys.as_deref_mut(),
-        budget,
-    )? {
-        return Ok(true);
-    }
-    scan_loose_tags(
-        git_dir,
-        format,
-        refs,
-        folded_keys,
-        raw_tag_oids,
-        mapping,
-        sync_point,
-        budget,
-    )
 }
 
 fn parse_files_head(
