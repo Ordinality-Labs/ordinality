@@ -101,6 +101,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks"),
     "scripts/check.sh": (
         "test_check_static_workers",
+        "test_generate_firewall_graph",
         "test_gha_sccache_and_scoped_caches",
         "test_githooks",
         "test_sparse_registry_config",
@@ -108,8 +109,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check.ps1": (
         "test_check_ps1",
         "test_check_static_workers",
+        "test_generate_firewall_graph",
         "test_sparse_registry_config",
     ),
+    "scripts/generate-firewall-graph.py": ("test_generate_firewall_graph",),
     ".config/windows-shard-weights.json": ("test_check_ps1", "test_windows_shard_weights"),
     "scripts/update-windows-shard-weights.py": ("test_windows_shard_weights",),
     "scripts/check-action-pins.py": ("test_check_action_pins", "test_githooks"),
@@ -160,6 +163,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_check_static_workers",
         "test_ci_runner",
         "test_ci_scope",
+        "test_generate_firewall_graph",
         "test_githooks",
         "test_naming_guard",
         "test_privacy_guard",
