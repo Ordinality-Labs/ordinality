@@ -13,3 +13,11 @@ rustflags = ["-C", "split-debuginfo=unpacked"]
 # which falls back to sysroot rust-lld.exe).
 [target.x86_64-pc-windows-msvc]
 linker = "lld-link"
+
+[env]
+# Disable AWS-LC's unoptimized (-O0) CPU jitter entropy initialization in
+# non-FIPS workspace builds so cold CLI invocations (pqvcs-sign, ord) seed
+# AWS-LC's DRBG from the OS CSPRNG plus hardware RNG (RDRAND/RNDR) instead of
+# stalling 60-83 ms on startup. Omitting `force = true` allows callers to
+# override with `AWS_LC_SYS_NO_JITTER_ENTROPY=0` in their environment.
+AWS_LC_SYS_NO_JITTER_ENTROPY = "1"

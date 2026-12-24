@@ -96,7 +96,10 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "file",
     "blame",
     "branch",
+    "bookmark",
     "switch",
+    "checkout",
+    "stash",
     "tag",
     "key",
     "rehearse",
@@ -106,8 +109,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "help",
 ];
 
-/// Reserved revset symbols and function names that revset aliases may not
-/// shadow.
+/// Reserved revset symbols and function names that revset aliases may not shadow.
 const RESERVED_REVSET_NAMES: &[&str] = &[
     "@",
     "all",

@@ -16,7 +16,7 @@ mod tests;
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
-use crate::commands::branch::{self, BranchCommand};
+use crate::commands::branch::{self, BranchArgs, BranchCommand};
 use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
@@ -47,6 +47,7 @@ use crate::commands::shelve::{self, ShelveCommand};
 use crate::commands::show::{self, ShowArgs};
 use crate::commands::split::{self, SplitArgs};
 use crate::commands::squash::{self, SquashArgs};
+use crate::commands::stash::{self, StashArgs, StashCommand};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::switch::{self, SwitchArgs};
 use crate::commands::tag::{self, TagCommand};
@@ -295,6 +296,14 @@ enum Command {
     RangeDiff(RangeDiffArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
+    /// List, create, move, or delete named branches.
+    #[command(visible_alias = "bookmark")]
+    Branch(BranchArgs),
+    /// Switch the working copy onto a branch or revision.
+    #[command(visible_alias = "checkout")]
+    Switch(SwitchArgs),
+    /// Stash, list, pop, or drop uncommitted working-copy edits.
+    Stash(StashArgs),
     /// Update the description of a revision.
     Describe(DescribeArgs),
     /// Fold changes from one revision into another.
@@ -362,11 +371,6 @@ enum Command {
     File(FileCommand),
     /// Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`).
     Blame(FileAnnotateArgs),
-    /// Create, list, move, or delete local branches.
-    #[command(subcommand)]
-    Branch(BranchCommand),
-    /// Switch branches or detach HEAD at a revision.
-    Switch(SwitchArgs),
     /// Create, list, or delete lightweight tags.
     #[command(subcommand)]
     Tag(TagCommand),
@@ -525,6 +529,9 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Show(a) => show::show(a, &ctx),
         Command::RangeDiff(a) => range_diff::range_diff(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
+        Command::Branch(a) => branch::branch(a, &ctx),
+        Command::Switch(a) => switch::switch(a, &ctx),
+        Command::Stash(a) => stash::stash(a, &ctx),
         Command::Describe(a) => describe::describe(a, &ctx),
         Command::Squash(a) => squash::squash(a, &ctx),
         Command::Split(a) => split::split(a, &ctx),
@@ -556,8 +563,6 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Git(command) => git::git(command, &ctx),
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
-        Command::Branch(command) => branch::branch(command, &ctx),
-        Command::Switch(a) => switch::switch(a, &ctx),
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
@@ -604,6 +609,7 @@ fn command_label(command: &Command) -> &'static str {
         Command::Blame(_) => "blame",
         Command::Branch(_) => "branch",
         Command::Switch(_) => "switch",
+        Command::Stash(_) => "stash",
         Command::Tag(_) => "tag",
         Command::Key(_) => "key",
         Command::Rehearse(_) => "rehearse",
@@ -679,13 +685,18 @@ fn json_command(command: &Command) -> Option<&'static str> {
             _ => None,
         },
         Command::Blame(args) if args.json => Some("file annotate"),
-        Command::Branch(command) => match command {
-            BranchCommand::List(args) if args.json => Some("branch list"),
-            BranchCommand::Set(args) if args.json => Some("branch set"),
-            BranchCommand::Delete(args) if args.json => Some("branch delete"),
+        Command::Branch(args) => match &args.subcommand {
+            Some(BranchCommand::List(list_args)) if list_args.json => Some("branch list"),
+            Some(BranchCommand::Create(create_args)) if create_args.json => Some("branch create"),
+            Some(BranchCommand::Set(set_args)) if set_args.json => Some("branch set"),
+            Some(BranchCommand::Delete(del_args)) if del_args.json => Some("branch delete"),
             _ => None,
         },
         Command::Switch(args) if args.json => Some("switch"),
+        Command::Stash(args) => match &args.subcommand {
+            Some(StashCommand::List(list_args)) if list_args.json => Some("stash list"),
+            _ => None,
+        },
         Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
         Command::Shelve(command) => match command {
             ShelveCommand::Push(args) if args.json => Some("shelve push"),
