@@ -97,7 +97,7 @@ replace Git, your forge, or your artifact-signing pipeline.
 
 ## Command reference
 
-The `ord` CLI ships 31 local commands covering everyday version control,
+The `ord` CLI ships 35 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -122,6 +122,10 @@ history editing, agent attribution, portable proofs, and Git colocation.
 
 | Command | Description |
 | --- | --- |
+| `ord describe` | Update the description of a revision. |
+| `ord squash` | Fold changes from one revision into another. |
+| `ord split` | Partition a revision into two sequential revisions by path. |
+| `ord abandon` | Remove revisions from the active history and reparent their children. |
 | `ord rebase` | Rebase revisions onto a new destination, preserving conflicts. |
 | `ord merge` | Merge two or more revisions into a multi-parent change. |
 | `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
@@ -344,8 +348,10 @@ Enable the repository's tracked Git hooks once per clone (`.githooks/pre-commit`
 and `.githooks/pre-push`). Both hooks always run `scripts/privacy-guard.py`
 and path-scope Rust, dependency, workflow, and automation checks via
 `scripts/ci-scope.sh`—running formatting, build-firewall, Clippy, `cargo-deny`,
-action-pin, and automation checks on commit, and the matching checks plus the
-full validation suite on push when Rust paths change:
+action-pin, and automation checks on commit, and the matching checks plus
+targeted worker checks (`scripts/check.sh --worker` or
+`pwsh scripts/check.ps1 -Worker` with `PROPTEST_CASES=16`) on push when Rust
+paths change (set `ORD_FULL_PREPUSH=1` to run the full validation suite):
 
 ```console
 scripts/install-hooks.sh        # Linux
