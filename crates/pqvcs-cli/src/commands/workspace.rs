@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use clap::{Args, Subcommand};
+use pqvcs_cli_core::keys::current_signer;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -24,7 +25,6 @@ use crate::error::CliError;
 use crate::git::colocate;
 use crate::git::mapping;
 use crate::json::{self, Json};
-use crate::keys::current_signer;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 use crate::revset;

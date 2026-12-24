@@ -1848,7 +1848,7 @@ fn import_impl(
     let sync_id = store(&batch, &sync)?;
     store(&batch, &prepared.view)?;
     batch.finish()?;
-    record(
+    let op_id = record(
         repo,
         idx,
         signer.resolve()?,
@@ -1857,6 +1857,9 @@ fn import_impl(
         std::slice::from_ref(&sync_id),
         None,
     )?;
+    if publish.is_none() && baseline.is_none() {
+        reconcile_local_head_after_import(repo, &op_id, &state.head, &prepared.view)?;
+    }
     if let Some(wc_state) = prepared.wc_state {
         wc_state.save(repo)?;
         if let Some(ctx) = ctx.as_deref_mut() {
@@ -1884,6 +1887,34 @@ fn outcome_to_summary(outcome: ImportOutcome) -> ImportSummary {
         },
         ImportOutcome::Synced(_, summary) => summary,
     }
+}
+
+fn reconcile_local_head_after_import(
+    repo: &Repo,
+    op_id: &ObjectId,
+    git_head: &HeadState,
+    view: &View,
+) -> Result<(), CliError> {
+    use pqvcs_cli_core::head::{self, LocalHead};
+
+    let Some(current) = head::read(repo)? else {
+        return Ok(());
+    };
+    let desired = match git_head {
+        HeadState::Attached(ref_name) => match branch_for_ref(ref_name) {
+            Some(branch) if view.branch(&branch).is_some() => LocalHead::Attached(branch),
+            _ => LocalHead::Detached,
+        },
+        HeadState::Detached(_) => LocalHead::Detached,
+        HeadState::Unborn(ref_name) => match branch_for_ref(ref_name) {
+            Some(branch) => LocalHead::Attached(branch),
+            None => LocalHead::Detached,
+        },
+    };
+    if current != desired {
+        head::write_transition(repo, op_id, Some(current), &desired)?;
+    }
+    Ok(())
 }
 
 /// Imports Git-side changes using the command's signer.

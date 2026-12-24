@@ -791,7 +791,7 @@ impl<'a> Verify<'a> {
             };
 
             let mut changed = BTreeSet::new();
-            crate::ops::collect_operation_changed_paths(
+            pqvcs_cli_core::ops::collect_operation_changed_paths(
                 store,
                 &mut tree_cache,
                 Some(&before_view),

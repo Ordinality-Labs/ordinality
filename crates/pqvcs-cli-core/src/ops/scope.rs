@@ -2,9 +2,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
@@ -17,7 +18,6 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::Signer;
 use crate::repo::Repo;
-use crate::temp_name;
 use crate::wc::tree::TreeCache;
 
 /// Filename inside `.ord/runs/<run_hex>/` recording rejected paths already
@@ -133,16 +133,13 @@ fn record_reported_scope_violation(repo: &Repo, run: &[u8; 16], paths: &[String]
     if !run_dir.is_dir() {
         return;
     }
-    let Ok((temp_path, mut temp_file)) = temp_name::create_temp_file(run_dir, |suffix| {
-        format!("{SCOPE_REPORTED_FILE}.tmp-{suffix}")
-    }) else {
-        return;
-    };
-    let write_ok = temp_file.write_all(&bytes).is_ok();
-    drop(temp_file);
-    if !write_ok || fs::rename(&temp_path, &path).is_err() {
-        let _ = fs::remove_file(&temp_path);
-    }
+    let _ = atomic_publish_file(
+        &path,
+        &bytes,
+        AtomicPublishOptions::default()
+            .with_temp_prefix("scope-reported.tmp")
+            .with_sync_parent_dir(false),
+    );
 }
 
 /// Reads and removes `.ord/runs/<run_hex>/scope-reported` for an agent signer.

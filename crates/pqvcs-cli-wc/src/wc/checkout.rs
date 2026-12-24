@@ -583,10 +583,9 @@ pub fn retry_pending_with_state(
 
 /// The Tree of the active workspace's Working_Copy_Change in the View `view`.
 fn working_copy_tree(repo: &Repo, view: &ObjectId) -> Result<ObjectId, CliError> {
-    let store = repo.store();
-    let view = View::decode(&store.get(view)?).map_err(KernelError::from)?;
-    let wc_rev = repo.workspace_working_copy(&view)?;
-    let change = Change::decode(&store.get(wc_rev)?).map_err(KernelError::from)?;
+    let view = View::decode(&repo.store().get(view)?).map_err(KernelError::from)?;
+    let change = Change::decode(&repo.store().get(repo.workspace_working_copy(&view)?)?)
+        .map_err(KernelError::from)?;
     Ok(change.tree)
 }
 
@@ -1214,6 +1213,8 @@ struct Ctx<'a> {
     marker: Option<Marker>,
     #[cfg(test)]
     listing_reads: usize,
+    #[cfg(all(test, unix))]
+    other_alias_checks: usize,
     #[cfg(test)]
     force_link_fallback: bool,
     /// Reusable bounded worker pool for fallback/non-Linux file and directory
@@ -1292,6 +1293,8 @@ impl<'a> Ctx<'a> {
             marker: None,
             #[cfg(test)]
             listing_reads: 0,
+            #[cfg(all(test, unix))]
+            other_alias_checks: 0,
             #[cfg(test)]
             force_link_fallback: false,
             sync_pool: SyncPool::new(),
@@ -1483,6 +1486,10 @@ impl<'a> Ctx<'a> {
     /// The relative path of another listed spelling of `path` (see
     /// [`Self::other_case_name`]) that is the very entry answering at `abs`.
     fn other_alias_of(&mut self, path: &[u8], abs: &Path) -> Result<Option<Vec<u8>>, CliError> {
+        #[cfg(all(test, unix))]
+        {
+            self.other_alias_checks = self.other_alias_checks.saturating_add(1);
+        }
         let Some(other) = self.other_case_name(path)? else {
             return Ok(None);
         };
@@ -2710,6 +2717,9 @@ impl<'a> Ctx<'a> {
 
     /// Renames a staged temporary file into `path` within the same verified
     /// parent directory on Unix, or via `fs::rename` on non-Unix.
+    // Driven by `commit_prepared_write`'s custom `is_busy` retry loop with
+    // fault-injection points and per-attempt working-copy rechecks.
+    #[allow(clippy::disallowed_methods)]
     fn rename_staged_into_place(&mut self, path: &[u8], temp: &Path, abs: &Path) -> io::Result<()> {
         #[cfg(unix)]
         {
@@ -3046,23 +3056,19 @@ impl Drop for BatchGuard {
     }
 }
 
-/// The Rescue_Revisions' parent: the active workspace's Working_Copy_Change
-/// Revision before the command's Operation (the last one that isn't a rescue).
+/// Parent for rescue revisions: active workspace's WC revision before the op.
 fn rescue_parent(repo: &Repo, idx: &OpIndex) -> Result<ObjectId, CliError> {
+    let err = KernelError::InvalidParams("checkout needs the init operation first");
     let op = idx
         .ops()
         .iter()
         .rev()
         .find(|op| op.op_type != op_type::RESCUE)
-        .ok_or(KernelError::InvalidParams(
-            "checkout needs the init operation first",
-        ))?;
+        .ok_or(err)?;
     let view_id = op.input_view.as_ref().unwrap_or(&op.output_view);
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
-    Ok(repo
-        .workspace_working_copy(&view)
-        .cloned()
-        .unwrap_or(view.working_copy))
+    let wc = repo.workspace_working_copy(&view).cloned();
+    Ok(wc.unwrap_or(view.working_copy))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3401,6 +3407,8 @@ use self::dir_cache::*;
 use self::plan::name_problem_for_platform;
 use self::plan::{plan_and_diff_trees, Plan};
 
+#[cfg(test)]
+mod dir_cache_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(all(test, target_os = "linux"))]

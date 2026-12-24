@@ -372,7 +372,7 @@ impl Repo {
             set_init_metadata_owner(&temp)?;
             validate_repo_owner(&primary_dir)?;
             claim(&target)?;
-            match fs::rename(&temp, &target) {
+            match pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target) {
                 Ok(()) => flush_dir(&ws_root),
                 Err(source) => {
                     unclaim(&target);
