@@ -459,6 +459,28 @@ impl Repo {
         flush_dir(&self.workspace_dir)
     }
 
+    /// Returns the active workspace's working-copy revision from `view`,
+    /// failing with [`CliError::StaleWorkspace`] if `.ord/wc-rev` disagrees.
+    pub fn checked_workspace_working_copy<'a>(
+        &self,
+        view: &'a View,
+    ) -> Result<&'a ObjectId, CliError> {
+        let ws_rev = self.workspace_working_copy(view)?;
+        if let Some(local_rev) = self.read_wc_rev()? {
+            if local_rev != *ws_rev {
+                return Err(CliError::StaleWorkspace {
+                    workspace: self.workspace_name().to_owned(),
+                });
+            }
+        }
+        Ok(ws_rev)
+    }
+
+    /// Returns a copy of `view` with the active workspace's revision updated to `rev`.
+    pub fn with_workspace_revision(&self, view: &View, rev: ObjectId) -> Result<View, CliError> {
+        Ok(view.with_workspace_revision(self.workspace_name().as_bytes(), rev)?)
+    }
+
     /// Best-effort sync of `.ord/wc-rev` from a stored `View` object id.
     pub fn sync_wc_rev_from_view_id(&self, view_id: Option<&ObjectId>) {
         if let Some(ws_rev) = view_id
