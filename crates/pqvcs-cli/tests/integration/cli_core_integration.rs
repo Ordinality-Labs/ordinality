@@ -21,6 +21,7 @@ mod cli_proof_warrant;
 mod cli_recovery_bugreport;
 mod cli_restore;
 mod cli_save;
+mod cli_show_range_diff;
 mod cli_status;
 mod cli_undo;
 mod cli_usage;
