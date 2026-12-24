@@ -521,7 +521,7 @@
               lines: [
                 { type: 'ctx', oldLine: 18, newLine: 18, text: '  pub fn digest_tree(&self, reader: &mut dyn Read) -> io::Result<[u8; 32]> {' },
                 { type: 'del', oldLine: 19, newLine: null, text: '-     let mut buf = Vec::new();' },
-                { type: 'add', oldLine: null, newLine: 19, text: '+     let mut hasher = sha384::Hasher::new();' },
+                { type: 'add', oldLine: null, newLine: 19, text: '+     let mut hasher = sha2::Sha384::new();' },
                 { type: 'add', oldLine: null, newLine: 20, text: '+     io::copy(reader, &mut hasher)?;' },
                 { type: 'ctx', oldLine: 20, newLine: 21, text: '      Ok(*hasher.finalize().as_bytes())' },
               ],
