@@ -1168,6 +1168,7 @@ struct ProductionMutationGate<H, C, S, St, Cv> {
     operator_bindings: IndependentOperatorBindings,
     recovery: Mutex<RecoveryCoordinator>,
     coordinator: Mutex<Option<TransactionCoordinator<St, Cv>>>,
+    coordinator_configured: bool,
     coordinates: Mutex<DurableCoordinates>,
     inline_lifecycle_transactions: bool,
 }
@@ -1223,6 +1224,7 @@ where
             lifecycle_audit_source: None,
             operator_bindings,
             recovery: Mutex::new(recovery),
+            coordinator_configured: coordinator.is_some(),
             coordinator: Mutex::new(coordinator),
             coordinates: Mutex::new(coordinates),
             inline_lifecycle_transactions: false,
@@ -1338,9 +1340,6 @@ where
         request: &HostedRequest,
         request_scope_digest: [u8; 48],
     ) -> Result<(), TransportError> {
-        let mut coords = self.coordinates.lock().map_err(|_| {
-            TransportError::Rejected("mutation coordinates lock poisoned".to_owned())
-        })?;
         let mut coord_guard = self
             .coordinator
             .lock()
@@ -1371,12 +1370,15 @@ where
                             .to_owned(),
                     ));
                 }
+                let snapshot_coords = *self.coordinates.lock().map_err(|_| {
+                    TransportError::Rejected("mutation coordinates lock poisoned".to_owned())
+                })?;
                 let retry_request = OperationRequest {
                     intent: expected_intent,
                     objects: Vec::new(),
                     commit: CommitInput {
-                        expected_revision: coords.revision,
-                        expected_fence: FenceToken::new(coords.fence),
+                        expected_revision: snapshot_coords.revision,
+                        expected_fence: FenceToken::new(snapshot_coords.fence),
                         state: receipt.state_digest.to_vec(),
                         result: receipt.result.clone(),
                         audit: receipt.audit_digest.to_vec(),
@@ -1387,6 +1389,9 @@ where
                     },
                 };
                 let transaction = coordinator.execute(retry_request).map_err(map_tx_failure)?;
+                let mut coords = self.coordinates.lock().map_err(|_| {
+                    TransportError::Rejected("mutation coordinates lock poisoned".to_owned())
+                })?;
                 if transaction.receipt.revision > coords.revision {
                     coords.revision = transaction.receipt.revision;
                     coords.fence = transaction.receipt.fence.get();
@@ -1406,7 +1411,10 @@ where
             FencedResolution::Absent => {}
         }
 
-        let next_revision = coords.revision.checked_add(1).ok_or_else(|| {
+        let snapshot_coords = *self.coordinates.lock().map_err(|_| {
+            TransportError::Rejected("mutation coordinates lock poisoned".to_owned())
+        })?;
+        let next_revision = snapshot_coords.revision.checked_add(1).ok_or_else(|| {
             TransportError::Rejected("ERR_M8_TX_INPUT: mutation revision overflow".to_owned())
         })?;
         let subject_digest = sha384(audit_subject_for(&request.operation));
@@ -1448,13 +1456,14 @@ where
         };
 
         // 2. Execute fenced transaction + custody-before-ack coverage using the
-        // exact durable (revision, fence) coordinates before inner mutation.
+        // exact durable (revision, fence) coordinates before inner mutation,
+        // without holding self.coordinates or self.operations across I/O.
         let tx_request = OperationRequest {
             intent: expected_intent,
             objects: Vec::new(),
             commit: CommitInput {
-                expected_revision: coords.revision,
-                expected_fence: FenceToken::new(coords.fence),
+                expected_revision: snapshot_coords.revision,
+                expected_fence: FenceToken::new(snapshot_coords.fence),
                 state: committed_audit.audit_event.payload().to_vec(),
                 result: committed_audit.audit_event.digest().to_vec(),
                 audit: committed_audit.audit_event.payload().to_vec(),
@@ -1465,12 +1474,18 @@ where
             },
         };
         let transaction = coordinator.execute(tx_request).map_err(map_tx_failure)?;
-        if transaction.disposition == TransactionDisposition::Accepted
-            || transaction.receipt.revision > coords.revision
         {
-            coords.revision = transaction.receipt.revision;
-            coords.fence = transaction.receipt.fence.get();
+            let mut coords = self.coordinates.lock().map_err(|_| {
+                TransportError::Rejected("mutation coordinates lock poisoned".to_owned())
+            })?;
+            if transaction.disposition == TransactionDisposition::Accepted
+                || transaction.receipt.revision > coords.revision
+            {
+                coords.revision = transaction.receipt.revision;
+                coords.fence = transaction.receipt.fence.get();
+            }
         }
+        drop(coord_guard);
 
         // Keep operator_bindings and recovery actively inspectable for Stage 2.
         let _ = &self.operator_bindings;
@@ -1511,17 +1526,12 @@ where
             // A completely absent transaction/custody pipeline is a pre-dispatch
             // prerequisite failure. Check it before the inner service can commit
             // any business data; post-commit coverage failure remains indeterminate.
-            let guard = self
-                .coordinator
-                .lock()
-                .map_err(|_| TransportError::Rejected("coordinator lock poisoned".to_owned()))?;
-            if guard.is_none() {
+            if !self.coordinator_configured {
                 return Err(TransportError::Rejected(
                     "ERR_M8_CUSTODY_UNAVAILABLE: custody-before-ack pipeline not configured"
                         .to_owned(),
                 ));
             }
-            drop(guard);
             let scope_digest = self.resolve_request_scope_digest(&request)?;
             let next_revision = self
                 .coordinates

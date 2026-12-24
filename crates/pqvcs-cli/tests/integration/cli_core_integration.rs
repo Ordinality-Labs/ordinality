@@ -26,6 +26,7 @@ mod cli_status;
 mod cli_undo;
 mod cli_usage;
 mod cli_verify;
+mod cli_verify_batch;
 mod cli_verify_scope;
 #[allow(dead_code)]
 mod common;

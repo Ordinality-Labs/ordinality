@@ -513,7 +513,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                             keys,
                             identity_position,
                         )?;
-                        delegation_covers(&del.record, &record, server_time)?;
+                        delegation_covers(del.record(), &record, server_time)?;
                     }
                 },
                 DecodedRepoEntry::Delegation { header, record } => {
@@ -703,7 +703,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
 
             let server_time = self.clock_now()?;
             if let Some((ref action, ref del)) = item.delegated_action
-                && let Err(err) = delegation_covers(&del.record, action, server_time)
+                && let Err(err) = delegation_covers(del.record(), action, server_time)
             {
                 outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(err.into())));
                 continue;

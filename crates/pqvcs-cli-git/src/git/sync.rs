@@ -2166,22 +2166,32 @@ struct RecoveryBaseline {
 
 /// The baseline for interference not yet reconciled with the View. While only
 /// the index is pending, every sync after `exported` is a recovery import;
-/// using its published state keeps later Git edits from being compared with
-/// the export's original pre-transaction state again.
+/// using its published state (or `exported` itself when it already matches
+/// `planned`) keeps post-export Git edits from being compared with the
+/// export's original pre-transaction state again.
 fn recovery_interference_baseline(
     repo: &Repo,
     idx: &OpIndex,
     marker: &Marker,
     previous: Option<&GitSyncRecord>,
+    planned: &GitSyncRecord,
 ) -> Result<RecoveryBaseline, CliError> {
-    if let Some(exported) = &marker.exported
-        && let Some(latest) = idx.git_syncs().last()
-        && latest != exported
-    {
-        return load(repo, latest).map(|sync| RecoveryBaseline {
-            sync: Some(sync),
-            reconciled: true,
-        });
+    if let Some(exported) = &marker.exported {
+        if let Some(latest) = idx.git_syncs().last()
+            && latest != exported
+        {
+            return load(repo, latest).map(|sync| RecoveryBaseline {
+                sync: Some(sync),
+                reconciled: true,
+            });
+        }
+        let exported_sync: GitSyncRecord = load(repo, exported)?;
+        if same_git_state(&state_from_sync(&exported_sync), &state_from_sync(planned)) {
+            return Ok(RecoveryBaseline {
+                sync: Some(exported_sync),
+                reconciled: true,
+            });
+        }
     }
     Ok(RecoveryBaseline {
         sync: previous.cloned(),
@@ -2314,7 +2324,7 @@ fn resume_export_with_policy(
         write_marker(repo, &marker)?;
     }
     let interference_previous =
-        recovery_interference_baseline(repo, idx, &marker, previous.as_ref())?;
+        recovery_interference_baseline(repo, idx, &marker, previous.as_ref(), &planned)?;
     let interference = if !recorded {
         if let Some(operation) = index::in_progress(git.git_dir())? {
             print_warning(&format!(
@@ -2340,12 +2350,20 @@ fn resume_export_with_policy(
         }
     } else {
         let current = refs::read_state(git.git_dir(), &cfg, &git)?;
-        detect_interference(
-            &current,
-            interference_previous.sync.as_ref(),
-            &marker,
-            &planned,
-        )
+        if interference_previous.reconciled {
+            if let Some(baseline) = interference_previous.sync.as_ref() {
+                planned_interference(baseline, &current)
+            } else {
+                detect_interference(&current, None, &marker, &planned)
+            }
+        } else {
+            detect_interference(
+                &current,
+                interference_previous.sync.as_ref(),
+                &marker,
+                &planned,
+            )
+        }
     };
 
     let old_commit = if let Some(commit) = &marker.before_head_commit {

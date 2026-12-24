@@ -637,9 +637,8 @@ impl ExistenceCacheKey {
 /// This cache stores only successful metadata probes. Misses are never cached:
 /// a negative cache entry would itself become a durable existence oracle and
 /// would be difficult to invalidate correctly. The owning adapter must call
-/// [`ScopedExistenceCache::invalidate_scope`] or [`ScopedExistenceCache::clear`]
-/// when it mutates objects in the scope. Lookups are deterministic and there
-/// is no wall-clock behavior in the core.
+/// [`ScopedExistenceCache::clear`] when it mutates objects in the scope.
+/// Lookups are deterministic and there is no wall-clock behavior in the core.
 #[derive(Debug, Clone)]
 pub struct ScopedExistenceCache {
     entries: BTreeMap<ExistenceCacheKey, StorageObjectMetadata>,
@@ -703,11 +702,6 @@ impl ScopedExistenceCache {
             self.entries.insert(key, metadata);
         }
         Ok(metadata)
-    }
-
-    /// Drops entries for one exact authority scope.
-    pub fn invalidate_scope(&mut self, scope: ConcealedScope) {
-        self.entries.retain(|key, _| key.scope != scope);
     }
 
     /// Drops every positive entry.

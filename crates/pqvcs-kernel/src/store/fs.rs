@@ -685,11 +685,9 @@ impl FsStoreBatch<'_> {
             true
         } else {
             let existed = dir.try_exists()?;
-            if !existed {
-                record_missing_parents(&dir, &mut state.created_parents)?;
-                fs::create_dir_all(&dir)?;
+            if existed {
+                state.known_dirs.insert(dir.clone());
             }
-            state.known_dirs.insert(dir.clone());
             existed
         };
         if dir_existed && target.try_exists()? {
@@ -702,6 +700,11 @@ impl FsStoreBatch<'_> {
             && snapshot.contains(&id)?
         {
             return Ok(id);
+        }
+        if !dir_existed {
+            record_missing_parents(&dir, &mut state.created_parents)?;
+            fs::create_dir_all(&dir)?;
+            state.known_dirs.insert(dir.clone());
         }
 
         let (temp, mut file) = create_temp(&dir)?;

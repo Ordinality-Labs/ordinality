@@ -1376,6 +1376,7 @@ pub struct QuotaUsage {
 }
 
 impl QuotaUsage {
+    #[cfg(test)]
     fn add_record(&mut self, record: &ReservationRecord) -> Result<(), QuotaError> {
         let totals = record.reservation.totals;
         self.encoded_work_bytes =
@@ -1582,8 +1583,13 @@ pub struct QuotaLedger<S> {
     limits: QuotaLimits,
     records: BTreeMap<ReservationId, ReservationRecord>,
     next_sequence: u64,
+    active_reservations: u64,
     account_generations: BTreeMap<[u8; 16], u64>,
     tenant_generations: BTreeMap<[u8; 16], u64>,
+    domain_usage: BTreeMap<[u8; 16], QuotaUsage>,
+    org_usage: BTreeMap<[u8; 16], QuotaUsage>,
+    account_usage: BTreeMap<[u8; 16], QuotaUsage>,
+    region_usage: BTreeMap<Vec<u8>, QuotaUsage>,
 }
 
 impl<S: StorageFs> QuotaLedger<S> {
@@ -1599,8 +1605,13 @@ impl<S: StorageFs> QuotaLedger<S> {
             limits,
             records: BTreeMap::new(),
             next_sequence: 0,
+            active_reservations: 0,
             account_generations: BTreeMap::new(),
             tenant_generations: BTreeMap::new(),
+            domain_usage: BTreeMap::new(),
+            org_usage: BTreeMap::new(),
+            account_usage: BTreeMap::new(),
+            region_usage: BTreeMap::new(),
         };
         let mut report = RecoveryReport::default();
         for sequence in 0..MAX_LEDGER_EVENTS {
@@ -1889,10 +1900,22 @@ impl<S: StorageFs> QuotaLedger<S> {
     /// arithmetic overflow is an accounting failure rather than a guessed sum.
     pub fn scoped_usage(&self, scope: &QuotaScope) -> Result<ScopedUsage, QuotaError> {
         Ok(ScopedUsage {
-            domain: self.usage_matching(|candidate| candidate.domain == scope.domain)?,
-            org: self.usage_matching(|candidate| candidate.org == scope.org)?,
-            account: self.usage_matching(|candidate| candidate.account == scope.account)?,
-            region: self.usage_matching(|candidate| candidate.region == scope.region)?,
+            domain: self
+                .domain_usage
+                .get(&scope.domain)
+                .copied()
+                .unwrap_or_default(),
+            org: self.org_usage.get(&scope.org).copied().unwrap_or_default(),
+            account: self
+                .account_usage
+                .get(&scope.account)
+                .copied()
+                .unwrap_or_default(),
+            region: self
+                .region_usage
+                .get(scope.region.as_slice())
+                .copied()
+                .unwrap_or_default(),
         })
     }
 
@@ -1930,14 +1953,7 @@ impl<S: StorageFs> QuotaLedger<S> {
             }
             return Err(QuotaError::ReservationConflict(id));
         }
-        let active_reservations = u64::try_from(
-            self.records
-                .values()
-                .filter(|record| matches!(record.status, ReservationStatus::Active))
-                .count(),
-        )
-        .map_err(|_| QuotaError::AccountingOverflow)?;
-        if !has_terminal_event_capacity(self.next_sequence, active_reservations) {
+        if !has_terminal_event_capacity(self.next_sequence, self.active_reservations) {
             return Err(QuotaError::LedgerFull);
         }
 
@@ -1958,6 +1974,7 @@ impl<S: StorageFs> QuotaLedger<S> {
             return Err(QuotaError::Internal);
         }
         self.append_encoded_event(&reserve_bytes)?;
+        self.record_reserve_usage(&stored.scope, &total)?;
         let generations = self.advance_generations(&stored.scope)?;
         let reservation = Reservation {
             id,
@@ -2023,18 +2040,15 @@ impl<S: StorageFs> QuotaLedger<S> {
         };
         let bytes = encode_event(&event)?;
         self.append_encoded_event(&bytes)?;
-        let scope = self
-            .records
-            .get(&id)
-            .ok_or(QuotaError::Internal)?
-            .stored
-            .scope
-            .clone();
+        let (scope, totals) = {
+            let record = self.records.get(&id).ok_or(QuotaError::Internal)?;
+            (record.stored.scope.clone(), record.reservation.totals)
+        };
+        self.record_commit_usage(&scope, &totals)?;
         self.advance_generations(&scope)?;
         let record = self.records.get_mut(&id).ok_or(QuotaError::Internal)?;
         record.status = ReservationStatus::Committed;
         record.terminal_generation = Some(generation);
-        let totals = record.reservation.totals;
         Ok(QuotaCommit {
             id,
             generation,
@@ -2090,6 +2104,7 @@ impl<S: StorageFs> QuotaLedger<S> {
             .stored
             .scope
             .clone();
+        self.record_abort_usage(&scope, &totals)?;
         self.advance_generations(&scope)?;
         let record = self.records.get_mut(&id).ok_or(QuotaError::Internal)?;
         record.status = ReservationStatus::Aborted;
@@ -2102,6 +2117,7 @@ impl<S: StorageFs> QuotaLedger<S> {
         })
     }
 
+    #[cfg(test)]
     fn usage_matching(
         &self,
         matches: impl Fn(&QuotaScope) -> bool,
@@ -2154,21 +2170,7 @@ impl<S: StorageFs> QuotaLedger<S> {
             BudgetDimension::Account,
             BudgetDimension::Region,
         ] {
-            let current = match dimension {
-                BudgetDimension::Domain => {
-                    self.usage_matching(|candidate| candidate.domain == scope.domain)?
-                }
-                BudgetDimension::Org => {
-                    self.usage_matching(|candidate| candidate.org == scope.org)?
-                }
-                BudgetDimension::Account => {
-                    self.usage_matching(|candidate| candidate.account == scope.account)?
-                }
-                BudgetDimension::Region => {
-                    self.usage_matching(|candidate| candidate.region == scope.region)?
-                }
-                BudgetDimension::Request => return Err(QuotaError::Internal),
-            };
+            let current = self.dimension_usage(dimension, scope)?;
             let limits = match dimension {
                 BudgetDimension::Domain => self.limits.domain,
                 BudgetDimension::Org => self.limits.org,
@@ -2249,6 +2251,7 @@ impl<S: StorageFs> QuotaLedger<S> {
                 let terminal_len = terminal_event_len(stored.id)?;
                 let ledger_metadata_bytes = checked_add_u64(reserve_len, terminal_len)?;
                 let total = totals(&stored.charge, &closure, ledger_metadata_bytes)?;
+                self.record_reserve_usage(&stored.scope, &total)?;
                 let generations = self.advance_generations(&stored.scope)?;
                 let reservation = Reservation {
                     id: stored.id,
@@ -2277,20 +2280,27 @@ impl<S: StorageFs> QuotaLedger<S> {
                 if actual_len != expected_len {
                     return Err(QuotaError::LedgerCorrupted("terminal event length"));
                 }
-                let Some(scope) = self
-                    .records
-                    .get(&id)
-                    .map(|record| record.stored.scope.clone())
-                else {
+                let Some((scope, totals, status)) = self.records.get(&id).map(|record| {
+                    (
+                        record.stored.scope.clone(),
+                        record.reservation.totals,
+                        record.status,
+                    )
+                }) else {
                     return Err(QuotaError::LedgerCorrupted("terminal without reservation"));
                 };
+                if status != ReservationStatus::Active {
+                    return Err(QuotaError::LedgerCorrupted("duplicate terminal transition"));
+                }
+                match event {
+                    LedgerEvent::Commit { .. } => self.record_commit_usage(&scope, &totals)?,
+                    LedgerEvent::Abort { .. } => self.record_abort_usage(&scope, &totals)?,
+                    LedgerEvent::Reserve { .. } => return Err(QuotaError::Internal),
+                }
                 self.advance_generations(&scope)?;
                 let Some(record) = self.records.get_mut(&id) else {
                     return Err(QuotaError::Internal);
                 };
-                if record.status != ReservationStatus::Active {
-                    return Err(QuotaError::LedgerCorrupted("duplicate terminal transition"));
-                }
                 record.status = match event {
                     LedgerEvent::Commit { .. } => ReservationStatus::Committed,
                     LedgerEvent::Abort { .. } => ReservationStatus::Aborted,
@@ -2410,3 +2420,8 @@ mod tests {
         );
     }
 }
+
+mod incremental;
+
+#[cfg(test)]
+mod incremental_tests;
