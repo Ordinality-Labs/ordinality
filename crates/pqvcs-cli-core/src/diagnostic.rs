@@ -100,9 +100,9 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("config key '{key}' cannot be changed after repository initialization: {reason}"),
             "create a new repository with 'ord init' if you need a different setting",
         ),
-        err @ CliError::Locked { .. } => CliDiagnostic::with_hint(
-            err.to_string(),
-            "wait for the other 'ord' command to finish and retry (or pass '--lock-timeout <seconds>'); if no 'ord' process is running, check for a stale '.ord/lock'",
+        CliError::Locked { .. } => CliDiagnostic::with_hint(
+            error.to_string(),
+            "wait for the other 'ord' command to finish and retry; if no 'ord' process is running, check for a stale '.ord/lock'",
         ),
         CliError::Kernel(err) => format_kernel_diagnostic(err),
         CliError::KeyStore(err) => format_keystore_diagnostic(err),
@@ -262,6 +262,24 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::Tag(msg) => {
             CliDiagnostic::with_hint(msg.clone(), "run 'ord tag list' to inspect existing tags")
         }
+        CliError::Workspace(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "run 'ord workspace list' to inspect workspaces tracked in this repository",
+        ),
+        CliError::StaleWorkspace { workspace } => CliDiagnostic::with_hint(
+            format!(
+                "workspace '{}' working copy is stale",
+                escape(workspace.as_bytes())
+            ),
+            "run 'ord workspace update-stale' to update this working copy to its current revision",
+        ),
+        CliError::WorkspaceForgotten(workspace) => CliDiagnostic::with_hint(
+            format!(
+                "workspace '{}' has been forgotten from the repository",
+                escape(workspace.as_bytes())
+            ),
+            "run 'ord workspace list' from another workspace, or recreate it with 'ord workspace add'",
+        ),
         CliError::Branch(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord branch list' to inspect existing local branches",
