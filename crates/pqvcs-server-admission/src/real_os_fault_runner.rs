@@ -608,5 +608,4 @@ pub(crate) fn evaluate_real_os_fault_run_parts(
 }
 
 #[cfg(test)]
-#[path = "real_os_fault_runner_tests.rs"]
 mod tests;

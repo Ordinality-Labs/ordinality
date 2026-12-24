@@ -939,5 +939,4 @@ pub fn verify_real_crash_matrix(
 }
 
 #[cfg(test)]
-#[path = "real_crash_matrix_tests.rs"]
 mod tests;
