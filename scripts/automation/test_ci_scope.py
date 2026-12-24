@@ -1599,6 +1599,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                     "test_docs_static_scope",
                     "test_gha_sccache_and_scoped_caches",
                     "test_required_checks",
+                    "test_windows_secondary_sharding",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
                 ],
@@ -1624,7 +1625,16 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             ),
             ([".github/workflows/nightly.yml"], ["test_workflow_cache_keys"]),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
-            (["scripts/ci-scope.sh"], ["test_ci_scope", "test_docs_static_scope", "test_githooks", "test_naming_guard"]),
+            (
+                ["scripts/ci-scope.sh"],
+                [
+                    "test_ci_scope",
+                    "test_docs_static_scope",
+                    "test_githooks",
+                    "test_naming_guard",
+                    "test_windows_secondary_sharding",
+                ],
+            ),
             ([".githooks/pre-commit"], ["test_githooks", "test_githooks_zero_diff"]),
             (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_githooks"]),
             (
@@ -1633,7 +1643,14 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             ),
             (
                 ["scripts/check.ps1"],
-                ["test_check_debuginfo", "test_check_ps1", "test_check_static_workers", "test_generate_firewall_graph", "test_sparse_registry_config"],
+                [
+                    "test_check_debuginfo",
+                    "test_check_ps1",
+                    "test_check_static_workers",
+                    "test_generate_firewall_graph",
+                    "test_sparse_registry_config",
+                    "test_windows_secondary_sharding",
+                ],
             ),
             (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_githooks"]),
             (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage"]),
@@ -1662,7 +1679,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
             (["AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
-            (["Cargo.toml"], ["test_ci_scope", "test_repro_paths", "test_stitch_snapshot"]),
+            (["Cargo.toml"], ["test_ci_scope", "test_repro_paths", "test_stitch_snapshot", "test_windows_secondary_sharding"]),
             (["README.md", "AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (
                 ["README.md", ".github/workflows/privacy-guard.yml"],
@@ -2923,7 +2940,7 @@ elif "files" in payload:
         compile_jobs = (
             "windows_build",
             "windows_static",
-            "windows_secondary",
+            "windows_secondary_build",
         )
         for job_name in compile_jobs:
             with self.subTest(job=job_name):
@@ -3058,7 +3075,8 @@ elif "files" in payload:
 
         for job_name in (
             "windows_build",
-            "windows_secondary",
+            "windows_secondary_build",
+            "windows_secondary_shard",
             "windows_shard",
         ):
             with self.subTest(windows_job=job_name):
@@ -3220,7 +3238,7 @@ elif "files" in payload:
 
         windows_body = self._extract_check_workflow_job_body(workflow_text, "windows")
         self.assertIn(
-            "needs: [scope, windows_build, windows_static, windows_secondary, windows_shard, windows_sentry_sidecar]",
+            "needs: [scope, windows_build, windows_static, windows_secondary_build, windows_secondary_shard, windows_shard, windows_sentry_sidecar]",
             windows_body,
         )
 
@@ -3491,7 +3509,15 @@ elif "files" in payload:
 
         # All six compile jobs plus macos must run Prepare & Prune with active-units,
         # while keeping Save target cache strictly main-push-only.
-        for job_name in ("linux_build", "linux_static", "linux_secondary", "windows_build", "windows_static", "windows_secondary", "macos"):
+        for job_name in (
+            "linux_build",
+            "linux_static",
+            "linux_secondary",
+            "windows_build",
+            "windows_static",
+            "windows_secondary_build",
+            "macos",
+        ):
             with self.subTest(compile_job=job_name):
                 body = self._extract_check_workflow_job_body(workflow_text, job_name)
                 pr_clause = (
@@ -3847,6 +3873,8 @@ elif "files" in payload:
             "e5: ${{ steps.scope.outputs.e5 }}",
             "linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}",
             "windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}",
+            "windows_secondary_build_lanes: ${{ steps.scope.outputs.windows_secondary_build_lanes }}",
+            "windows_secondary_shards: ${{ steps.scope.outputs.windows_secondary_shards }}",
         ):
             self.assertIn(expected, scope_body)
 
@@ -3885,16 +3913,17 @@ elif "files" in payload:
             upload_archive_match.group(1),
         )
 
-        windows_secondary = self._extract_check_workflow_job_body(
-            workflow_text, "windows_secondary"
+        for job_name, expected in (
+            ("windows_secondary_build", "lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_build_lanes || '[]') }}"),
+            ("windows_secondary_shard", "entry: ${{ fromJSON(needs.scope.outputs.windows_secondary_shards || '[]') }}"),
+        ):
+            self.assertIn(expected, self._extract_check_workflow_job_body(workflow_text, job_name))
+        windows_secondary_build = self._extract_check_workflow_job_body(
+            workflow_text, "windows_secondary_build"
         )
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')",
-            windows_secondary,
-        )
-        self.assertIn(
-            "lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_lanes || '[]') }}",
-            windows_secondary,
+            windows_secondary_build,
         )
         windows_static = self._extract_check_workflow_job_body(
             workflow_text, "windows_static"
@@ -3906,7 +3935,7 @@ elif "files" in payload:
             '        run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
             windows_static,
         )
-        for removed_job in ("windows_fault_build", "windows_fault"):
+        for removed_job in ("windows_fault_build", "windows_fault", "windows_secondary"):
             self.assertNotIn(f"\n  {removed_job}:\n", workflow_text)
 
         # Exercise check (linux) gate script with per-lane combinations.
@@ -4232,7 +4261,7 @@ elif "files" in payload:
                 1,
             ),
             (
-                "fault_only_enabled_and_windows_secondary_succeeded_passes",
+                "fault_only_enabled_and_build_and_shard_succeeded_passes",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
@@ -4243,13 +4272,15 @@ elif "files" in payload:
                     "WINDOWS_SECONDARY_LANES": '["FaultTests"]',
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_STATIC_RESULT": "success",
-                    "WINDOWS_SECONDARY_RESULT": "success",
+                    "WINDOWS_SECONDARY_BUILD_RESULT": "success",
+                    "WINDOWS_SECONDARY_SHARD_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 0,
             ),
             (
-                "fault_only_enabled_but_windows_secondary_skipped_fails",
+                "fault_only_enabled_but_build_skipped_fails",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
@@ -4277,7 +4308,7 @@ elif "files" in payload:
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_STATIC_RESULT": "success",
-                    "WINDOWS_SECONDARY_RESULT": "failure",
+                    "WINDOWS_SECONDARY_BUILD_RESULT": "failure",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 1,
@@ -4517,7 +4548,12 @@ elif "files" in payload:
         self.run_gate_script_cases(
             windows_gate_script,
             [(label, env_overrides, expected_rc, None) for label, env_overrides, expected_rc in windows_cases],
-            base_env={"SCOPE_SENTRY_SIDECAR": "false", "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped"},
+            base_env={
+                "WINDOWS_SECONDARY_BUILD_RESULT": "skipped",
+                "WINDOWS_SECONDARY_SHARD_RESULT": "skipped",
+                "SCOPE_SENTRY_SIDECAR": "false",
+                "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
+            },
             use_github_output=False,
             subtest_key="windows_gate_case",
         )
@@ -4795,8 +4831,14 @@ elif "files" in payload:
     def test_compile_jobs_disable_debuginfo(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         compile_jobs = (
-            "linux_build", "linux_static", "linux_secondary", "linux_sentry_sidecar",
-            "windows_build", "windows_static", "windows_secondary", "windows_sentry_sidecar",
+            "linux_build",
+            "linux_static",
+            "linux_secondary",
+            "linux_sentry_sidecar",
+            "windows_build",
+            "windows_static",
+            "windows_secondary_build",
+            "windows_sentry_sidecar",
             "macos",
         )
         for job_name in compile_jobs:

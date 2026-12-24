@@ -489,6 +489,21 @@ build_json_array() {
     printf ']'
 }
 
+build_json_raw_array() {
+    local first=true
+    local item
+    printf '['
+    for item in "$@"; do
+        if [[ "$first" == true ]]; then
+            first=false
+        else
+            printf ','
+        fi
+        printf '%s' "$item"
+    done
+    printf ']'
+}
+
 rust=true
 linux_rust=true
 windows_rust=true
@@ -667,7 +682,24 @@ if [[ "$mode" == "check" ]]; then
     [[ "$fault" == "true" ]] && windows_lanes+=("FaultTests")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action sentry_sidecar=$sentry_sidecar pulumi=$pulumi tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    windows_build_lanes=()
+    windows_shard_entries=()
+    if [[ "$no_default" == "true" ]]; then
+        windows_build_lanes+=("NoDefaultTests")
+        for shard in 1 2; do
+            windows_shard_entries+=("{\"lane\":\"NoDefaultTests\",\"shard\":${shard},\"shard_count\":2}")
+        done
+    fi
+    if [[ "$fault" == "true" ]]; then
+        windows_build_lanes+=("FaultTests")
+        for shard in 1 2 3 4; do
+            windows_shard_entries+=("{\"lane\":\"FaultTests\",\"shard\":${shard},\"shard_count\":4}")
+        done
+    fi
+    windows_secondary_build_lanes="$(build_json_array "${windows_build_lanes[@]}")"
+    windows_secondary_shards="$(build_json_raw_array "${windows_shard_entries[@]}")"
+
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action sentry_sidecar=$sentry_sidecar pulumi=$pulumi tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes windows_secondary_build_lanes=$windows_secondary_build_lanes"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
     echo "linux_rust=$gha_linux_rust" >> "$GITHUB_OUTPUT"
     echo "windows_rust=$gha_windows_rust" >> "$GITHUB_OUTPUT"
@@ -691,6 +723,8 @@ if [[ "$mode" == "check" ]]; then
     echo "e5=$e5" >> "$GITHUB_OUTPUT"
     echo "linux_secondary_lanes=$linux_secondary_lanes" >> "$GITHUB_OUTPUT"
     echo "windows_secondary_lanes=$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
+    echo "windows_secondary_build_lanes=$windows_secondary_build_lanes" >> "$GITHUB_OUTPUT"
+    echo "windows_secondary_shards=$windows_secondary_shards" >> "$GITHUB_OUTPUT"
 else
     echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action sentry_sidecar=$sentry_sidecar pulumi=$pulumi tier=$tier affected_crates=$affected_crates"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
