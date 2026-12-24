@@ -721,6 +721,7 @@ fn open_rejects_symlinked_config_lock_and_oplog() {
         let ord = dir.0.join(".ord");
         let entry = ord.join(name);
         let target = dir.0.join(format!("real-{name}"));
+        #[allow(clippy::disallowed_methods)]
         fs::rename(&entry, &target).unwrap();
         symlink(&target, &entry).unwrap();
 

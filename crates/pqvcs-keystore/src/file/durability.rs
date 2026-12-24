@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
+use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::crypto::KeyId;
 
 use super::{
@@ -94,7 +95,7 @@ impl KeyStore {
         drop(file);
         if written.is_ok() {
             if replace_stale {
-                let _ = fs::rename(&tmp, &marker_path);
+                let _ = rename_with_retry(&tmp, &marker_path);
             } else {
                 match self.hard_link(&tmp, &marker_path) {
                     Ok(()) => {}

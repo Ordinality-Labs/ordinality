@@ -11,10 +11,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::{HostedRequest, HostedResponse, PeerRole, ServiceHandler, TransportError};
 use pqvcs_kernel::crypto::{KeyPair, SecretKey, SigAlgorithm};
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
+use pqvcs_wire::sha384;
 
 use crate::daemon_config::{
     create_private_dir_all, hex_array, hex_encode, load_text_config, read_bounded, write_immutable,
@@ -36,13 +36,6 @@ pub const WITNESS_ROTATION_TAG: &[u8] = b"pqvcs/m8/witness-operator-rotation/v1\
 pub const WITNESS_STATUS_TAG: &[u8] = b"pqvcs/m8/witness-operator-status/v1\0";
 const STATE_FILE: &str = "operator-state.bin";
 const MAX_STATE_BYTES: u64 = 16 * 1024;
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let value = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(value.as_ref());
-    out
-}
 
 fn malformed(field: &'static str) -> TransportError {
     TransportError::MalformedFrame(field)
@@ -217,7 +210,7 @@ fn decode_request_payload(
 }
 
 fn native_note_digest(algorithm: &[u8], note: &[u8]) -> Result<Vec<u8>, TransportError> {
-    use aws_lc_rs::digest::{SHA384, SHA512};
+    use aws_lc_rs::digest::{digest, SHA384, SHA512};
     if algorithm == b"sha384" {
         Ok(digest(&SHA384, note).as_ref().to_vec())
     } else if algorithm == b"sha512" {
