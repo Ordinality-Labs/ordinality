@@ -34,7 +34,7 @@ use zeroize::Zeroizing;
 
 use crate::display::escape;
 use crate::error::ToolError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::output::{self, OutputMode};
 use crate::version::interim_key_note;
 
@@ -231,18 +231,20 @@ pub fn key_with_mode(args: &KeyArgs, mode: OutputMode) -> Result<(), ToolError> 
                     ("laptop_key", Some(path.display().to_string()), *created)
                 }
             };
-            let data = Json::Object(vec![
-                (
-                    "key_id",
-                    Json::text(hex::encode(selected.pair.key_id().as_bytes())),
-                ),
-                ("profile", Json::text(profile_name(selected.pair.profile()))),
-                ("algorithm", Json::text(escape(selected.pair.alg().id()))),
-                ("source_kind", Json::text(source_kind)),
-                ("source_path", Json::opt_text(source_path)),
-                ("created", Json::Bool(created)),
-            ]);
-            output::write_raw_out(&json::success("key", data))
+            let key_id_hex = hex::encode(selected.pair.key_id().as_bytes());
+            let algorithm = escape(selected.pair.alg().id());
+            let capacity = 384usize.saturating_add(source_path.as_ref().map_or(0, String::len));
+            let rendered = json::success_stream("key", capacity, |w| {
+                w.object(|data| {
+                    data.field_str("key_id", &key_id_hex);
+                    data.field_str("profile", profile_name(selected.pair.profile()));
+                    data.field_str("algorithm", &algorithm);
+                    data.field_str("source_kind", source_kind);
+                    data.field_opt_str("source_path", source_path.as_deref());
+                    data.field_bool("created", created);
+                });
+            });
+            output::write_raw_out(&rendered)
         }
     }
 }
@@ -492,6 +494,36 @@ mod tests {
         let selected = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap();
         assert_eq!(selected.pair.key_id(), created.key_id());
         assert!(marker_path.is_file());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_existing_laptop_key_with_stale_marker_reconfirms_with_loaded_key_id() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "pqvcs-sign-key-confirm-stale-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let store = KeyStore::file(&dir);
+        let (created, _) = store
+            .load_or_create(KEY_FILE_NAME, Profile::Strict)
+            .unwrap();
+        let marker_path = store.durability_marker_path(KEY_FILE_NAME);
+        let stale = "pqvcs-keystore-durable-v1\n\
+            0000000000000000000000000000000000000000000000000000000000000000\n";
+        fs::write(&marker_path, stale).unwrap();
+        fs::set_permissions(&marker_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let env = |name: &str| (name == KEY_DIR_VAR).then(|| dir.clone().into_os_string());
+        let selected = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap();
+        assert_eq!(selected.pair.key_id(), created.key_id());
+        let updated = fs::read_to_string(&marker_path).unwrap();
+        assert!(
+            updated.contains(&hex::encode(created.key_id().as_bytes())),
+            "expected updated marker for loaded KeyId, got: {updated:?}"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 }

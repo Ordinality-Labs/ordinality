@@ -5,7 +5,7 @@
 # toolchain from rust-toolchain.toml and packages them into a minimal Debian
 # runtime image with git, bash, and python3 for disposable-repository evaluation.
 
-FROM rust:1.100.1-bookworm AS builder
+FROM docker.io/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS builder
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -19,7 +19,7 @@ COPY crates ./crates
 
 RUN cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
 
-FROM debian:12.11-slim AS runtime
+FROM docker.io/library/debian:12.11-slim@sha256:b1a741487078b369e78119849663d7f1a5341ef2768798f7b7406c4240f86aef AS runtime
 
 LABEL org.opencontainers.image.title="Ordinality Evaluation Container" \
       org.opencontainers.image.description="Local-first early developer preview of Ordinality (ord and pqvcs-sign). No server, no numbered release, no frozen file format, and no cryptographic certification." \
@@ -41,7 +41,18 @@ COPY --from=builder /src/target/release-dist/ord /usr/local/bin/ord
 COPY --from=builder /src/target/release-dist/ord /usr/local/bin/ordinality
 COPY --from=builder /src/target/release-dist/pqvcs-sign /usr/local/bin/pqvcs-sign
 
-RUN chmod 0755 /usr/local/bin/ord /usr/local/bin/ordinality /usr/local/bin/pqvcs-sign
+COPY scripts/m5-demo-contract.sh /opt/ordinality/scripts/m5-demo-contract.sh
+COPY docs/harness_common.py /opt/ordinality/docs/harness_common.py
+COPY docs/m5/demo_contract.py /opt/ordinality/docs/m5/demo_contract.py
+COPY docs/m5/demo-contract-manifest.json /opt/ordinality/docs/m5/demo-contract-manifest.json
+
+RUN printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' 'exec /opt/ordinality/scripts/m5-demo-contract.sh "$@"' > /usr/local/bin/ord-demo \
+    && chmod 0755 \
+        /usr/local/bin/ord \
+        /usr/local/bin/ordinality \
+        /usr/local/bin/pqvcs-sign \
+        /usr/local/bin/ord-demo \
+        /opt/ordinality/scripts/m5-demo-contract.sh
 
 USER dev
 WORKDIR /workspace

@@ -18,6 +18,7 @@ pub mod m6_signed_proof;
 mod m6_witness;
 mod m7_foreign_archive_scope;
 mod regional_status_proof;
+pub mod test_keys;
 
 use pqvcs_server_sim::test_common as common_base;
 
@@ -25,6 +26,7 @@ use pqvcs_server_sim::test_common as common_base;
 mod common {
     pub use super::common_base::*;
     pub use super::m6_signed_proof;
+    pub use super::test_keys;
 
     pub mod encoding {
         use pqvcs_kernel::crypto::KeyPair;
