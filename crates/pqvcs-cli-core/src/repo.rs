@@ -647,7 +647,7 @@ fn is_real_dir(metadata: &fs::Metadata) -> bool {
 
 /// Checks the ownership trust rule for the metadata a repository open relies on.
 #[cfg(unix)]
-pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
+pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
     let metadata = fs::symlink_metadata(dir).map_err(|e| CliError::io(dir, e))?;
     if !metadata.is_dir() {
         return Err(not_repo_dir_error(dir));
@@ -670,7 +670,7 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
 
 /// Checks the ownership trust rule for the metadata a repository open relies on.
 #[cfg(windows)]
-pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
+pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
     let (dir_handle, dir_meta) = open_dir_handle(dir).map_err(|e| CliError::io(dir, e))?;
     if !is_real_dir(&dir_meta) {
         return Err(not_repo_dir_error(dir));
@@ -692,7 +692,7 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
 
 /// Checks the ownership trust rule for the metadata a repository open relies on.
 #[cfg(not(any(unix, windows)))]
-pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
+pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
     let metadata = fs::symlink_metadata(dir).map_err(|e| CliError::io(dir, e))?;
     if !metadata.is_dir() {
         return Err(not_repo_dir_error(dir));
