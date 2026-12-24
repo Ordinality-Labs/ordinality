@@ -7,19 +7,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import test_ci_scope
+import ci_scope_test_support
 
-BASH = test_ci_scope.BASH
-CHECK_WORKFLOW = test_ci_scope.CHECK_WORKFLOW
-ROOT = test_ci_scope.ROOT
-expected_check_outputs = test_ci_scope.expected_check_outputs
-git = test_ci_scope.git
+BASH = ci_scope_test_support.BASH
+CHECK_WORKFLOW = ci_scope_test_support.CHECK_WORKFLOW
+ROOT = ci_scope_test_support.ROOT
+expected_check_outputs = ci_scope_test_support.expected_check_outputs
+git = ci_scope_test_support.git
 
 CHECK_SH = ROOT / "scripts" / "check.sh"
 
 
 def _scope_harness_cls():
-    class _ScopeHarness(test_ci_scope.CiScopeTest):
+    class _ScopeHarness(ci_scope_test_support.CiScopeTestBase):
         def runTest(self) -> None:
             pass
 
