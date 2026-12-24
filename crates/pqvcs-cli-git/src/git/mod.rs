@@ -1,5 +1,6 @@
 //! The colocated Git bridge and its boundaries with the CLI and kernel.
 
+pub(crate) mod atomic_write;
 pub mod attributes;
 pub mod binary;
 pub mod colocate;

@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::encoding::Canonical;
@@ -23,6 +23,7 @@ use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::atomic_write::{atomic_write_with_retry, WriteDurability};
 use super::binary::Git;
 use super::config::{self, FoundGitConfig, GitConfig};
 use super::drift::{branch_for_ref, tag_for_ref};
@@ -161,10 +162,6 @@ fn render_head(head: &HeadState) -> String {
 
 fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     let path = marker_path(repo);
-    let parent = path
-        .parent()
-        .ok_or(CliError::GitData("export marker path"))?;
-    fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
     let mut text = format!("sync = {}\n", marker.sync.render());
     text.push_str(&match &marker.from {
         Some(from) => format!("from = {}\n", from.render()),
@@ -220,20 +217,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
         }
     }
 
-    let temp = parent.join(format!("export-pending.tmp-{}", std::process::id()));
-    let written = fs::File::create(&temp).and_then(|mut file| {
-        file.write_all(text.as_bytes())
-            .and_then(|()| file.sync_all())
-    });
-    if let Err(source) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(io_err(&temp, source));
-    }
-    if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &path) {
-        let _ = fs::remove_file(&temp);
-        return Err(io_err(&path, source));
-    }
-    flush_dir(parent)
+    atomic_write_with_retry(&path, text.as_bytes(), WriteDurability::FULL)
 }
 
 fn remove_marker(repo: &Repo) -> Result<(), CliError> {

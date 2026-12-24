@@ -1,27 +1,25 @@
 //! The relation between Git commits and ord revisions.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitId, GitSyncRecord, ObjectFormat};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId};
+use pqvcs_kernel::history::Change;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::atomic_write::{atomic_write_with_retry, WriteDurability};
 use super::{colocate, validate, MAX_MAPPING_CACHE_BYTES};
 use pqvcs_cli_core::ops::OpIndex;
-use pqvcs_cli_core::repo::{flush_dir, LockMode, Repo};
+use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::CliError;
 
 /// Magic header and draft format version for `.ord/git/mapping-cache`.
 /// This file is a purely derived cache with no format stability guarantee.
 const CACHE_MAGIC: &[u8; 8] = b"ORDMAP\x00\x01";
-const TEMP_TRIES: u32 = 16;
 
 /// The mapping and most recent sync point, replayed from the operation log.
 #[derive(Debug)]
@@ -372,40 +370,7 @@ fn write_cache(
     if (encoded.len() as u64) > MAX_MAPPING_CACHE_BYTES {
         return Ok(());
     }
-    let bridge_dir = repo.dir().join("git");
-    fs::create_dir_all(&bridge_dir).map_err(|source| io_err(&bridge_dir, source))?;
-    let (temp, mut file) = make_temp_file(&bridge_dir)?;
-    if let Err(source) = file.write_all(&encoded).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(&temp);
-        return Err(io_err(&temp, source));
-    }
-    drop(file);
-    let target = cache_path(repo);
-    if let Err(source) = fs::rename(&temp, &target) {
-        let _ = fs::remove_file(&temp);
-        return Err(io_err(&target, source));
-    }
-    flush_dir(&bridge_dir)
-}
-
-fn make_temp_file(dir: &Path) -> Result<(PathBuf, File), CliError> {
-    for _ in 0..TEMP_TRIES {
-        let random = ChangeId::random()?;
-        let path = dir.join(format!("mapping-cache.tmp-{}", hex::encode(random.0)));
-        match File::create_new(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io_err(&path, e)),
-        }
-    }
-    Err(io_err(
-        dir,
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free temporary mapping cache file name",
-        ),
-    ))
+    atomic_write_with_retry(&cache_path(repo), &encoded, WriteDurability::FULL)
 }
 
 fn encode_cache(
@@ -579,13 +544,6 @@ fn take_u32(cursor: &mut &[u8]) -> Option<u32> {
 fn take_u64(cursor: &mut &[u8]) -> Option<u64> {
     let bytes: [u8; 8] = take_bytes(cursor, 8)?.try_into().ok()?;
     Some(u64::from_le_bytes(bytes))
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(test)]
