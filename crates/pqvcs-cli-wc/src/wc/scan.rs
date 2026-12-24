@@ -8,7 +8,7 @@ use std::fmt;
 use std::fs::{self, Metadata};
 use std::io;
 use std::ops::Bound;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::chunk::{
     read_blob_from_reader, read_small_file_blob, ChunkerParams, SmallFileBlob, CHUNK_THRESHOLD,
@@ -18,14 +18,14 @@ use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{check_entry_name, Change, EntryKind, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::regular_file::open_read_only;
+use pqvcs_kernel::regular_file::{
+    open_read_only, read_bounded, read_bounded_following_symlinks, BoundedFile,
+};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::wc::file_kind;
-#[cfg(test)]
-use crate::wc::ignore::ExcludeSource;
-use crate::wc::ignore::IgnoreRules;
+use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
 use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState};
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
@@ -33,7 +33,7 @@ use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::GitWcRules;
+use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
 
 mod helpers;
 use helpers::{has_nested_repository, list_dir, nested_repository};
@@ -539,6 +539,71 @@ impl<'a> Scan<'a> {
         !gone.is_empty()
     }
 
+    /// Adds the Repository's Git exclude files, when it has a Colocated_Git
+    /// (Requirement 5.1): `.git/info/exclude` and the file `core.excludesFile`
+    /// names, below every `.gitignore`. A Repository that isn't colocated has
+    /// none, and its Snapshot reads no Git file at all.
+    ///
+    /// Returns `false` when one of them can't be read: its patterns are
+    /// missing, so the files it would keep out could come in, and the caller
+    /// keeps the whole working copy as it was instead, as for an unreadable
+    /// `.gitignore`.
+    fn add_excludes(
+        &mut self,
+        root: &Path,
+        ord_dir: &Path,
+        pre_resolved: Option<&[(ExcludeSource, PathBuf)]>,
+    ) -> bool {
+        let fallback;
+        let files: &[(ExcludeSource, PathBuf)] = match pre_resolved {
+            Some(files) => files,
+            None => match git_excludes(root, ord_dir) {
+                Some(files) => {
+                    fallback = files;
+                    &fallback
+                }
+                None => return true,
+            },
+        };
+        for (source, path) in files {
+            let read = match source {
+                ExcludeSource::InfoExclude => read_bounded(path, MAX_EXCLUDE_FILE_BYTES),
+                ExcludeSource::ExcludesFile => {
+                    read_bounded_following_symlinks(path, MAX_EXCLUDE_FILE_BYTES)
+                }
+            };
+            match read {
+                Ok(BoundedFile::Bytes(contents)) => self.rules.add_exclude_file(*source, &contents),
+                Ok(BoundedFile::NotFound) => {}
+                Ok(BoundedFile::NotRegular) => {
+                    self.kept.push(Vec::new());
+                    self.warn(Warning::Unreadable {
+                        path: shown_path(root, path, self.folding.case),
+                        error: "expected a regular file".to_string(),
+                    });
+                    return false;
+                }
+                Ok(BoundedFile::TooLarge) => {
+                    self.kept.push(Vec::new());
+                    self.warn(Warning::Unreadable {
+                        path: shown_path(root, path, self.folding.case),
+                        error: format!("exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"),
+                    });
+                    return false;
+                }
+                Err(e) => {
+                    self.kept.push(Vec::new());
+                    self.warn(Warning::Unreadable {
+                        path: shown_path(root, path, self.folding.case),
+                        error: e.to_string(),
+                    });
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Steps 1 to 3 for the directory `abs`, at `rel` (`b""` for the root).
     /// `ignored` says whether an ancestor is ignored.
     fn walk(&mut self, abs: &Path, rel: &[u8], ignored: bool) -> Result<(), CliError> {
@@ -841,107 +906,6 @@ impl<'a> Scan<'a> {
         self.new.insert(path, entry);
     }
 
-    fn apply_file_outcome(&mut self, outcome: FileOutcome<'a>, id: ObjectId) {
-        let FileOutcome {
-            path,
-            size,
-            mtime,
-            fingerprint: fp,
-            kind,
-            git_link_target,
-            old_state: state,
-        } = outcome;
-        // On Windows, or when Git checks symlinks out as plain files, a file
-        // holding exactly the symlink target is still that symlink
-        // (Requirement 11.1).
-        if git_link_target.as_ref() == Some(&id) {
-            let entry = Entry {
-                kind: EntryKind::Symlink,
-                target: id,
-            };
-            // Unlike a symlink Checkout itself had to write as a file, this
-            // is only Git's placeholder while the platform rule applies. A
-            // normal record makes a later ordinary file read as a file again
-            // when `core.symlinks` is enabled.
-            self.record(
-                path,
-                PathState::Normal(entry.clone()),
-                entry,
-                size,
-                mtime,
-                None,
-            );
-            return;
-        }
-        match state {
-            // Unchanged since Checkout couldn't replace it: keep what it wanted
-            // (Requirement 8.12).
-            Some(PathState::Pending {
-                wanted,
-                disk,
-                reason,
-            }) if *disk == id => {
-                let carried = PathState::Pending {
-                    wanted: wanted.clone(),
-                    disk: disk.clone(),
-                    reason: reason.clone(),
-                };
-                self.record_state_only(
-                    &path,
-                    WcRecord {
-                        state: carried,
-                        size,
-                        mtime_ns: mtime,
-                        fingerprint: fp,
-                    },
-                );
-                if let Some(w) = wanted {
-                    self.new.insert(path, w.clone());
-                }
-            }
-            // Untouched since Checkout wrote it (Requirement 8.10).
-            Some(PathState::ConflictWritten { conflict, written })
-                if written.as_ref() == Some(&id) =>
-            {
-                let entry = Entry {
-                    kind: EntryKind::Conflict,
-                    target: conflict.clone(),
-                };
-                let carried = PathState::ConflictWritten {
-                    conflict: conflict.clone(),
-                    written: written.clone(),
-                };
-                self.record(path, carried, entry, size, mtime, fp);
-            }
-            // A link written as a plain file reads back as the link (Requirement 10.5).
-            Some(PathState::SymlinkAsFile { .. }) => {
-                let entry = Entry {
-                    kind: EntryKind::Symlink,
-                    target: id.clone(),
-                };
-                self.record(
-                    path,
-                    PathState::SymlinkAsFile { target: id },
-                    entry,
-                    size,
-                    mtime,
-                    fp,
-                );
-            }
-            _ => {
-                let entry = Entry { kind, target: id };
-                self.record(
-                    path,
-                    PathState::Normal(entry.clone()),
-                    entry,
-                    size,
-                    mtime,
-                    fp,
-                );
-            }
-        }
-    }
-
     fn file(
         &mut self,
         abs: &Path,
@@ -997,7 +961,7 @@ impl<'a> Scan<'a> {
                         old_state: state,
                     },
                     id.clone(),
-                );
+                )?;
                 return Ok(());
             }
         }
@@ -1075,7 +1039,7 @@ impl<'a> Scan<'a> {
                             old_state: state,
                         },
                         id,
-                    );
+                    )?;
                     return Ok(());
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -1104,7 +1068,7 @@ impl<'a> Scan<'a> {
                 old_state: state,
             },
             id,
-        );
+        )?;
         Ok(())
     }
 
@@ -1153,33 +1117,14 @@ impl<'a> Scan<'a> {
             // deletion. A record already there is kept, but its entry follows
             // the current Tree: the record may have been written for an older
             // submodule commit before a restore that Checkout did not touch.
-            if let Some(rec) = old_state
+            let reason = old_state
                 .records
                 .get(path)
-                .filter(|r| matches!(r.state, PathState::Unmaterialized { .. }))
-            {
-                let kept = self.new.get(path) == Some(e);
-                let displaced = self.put_entry(path.clone(), e.clone());
-                if !kept && (displaced || self.seen.contains(path)) {
-                    self.warn(Warning::UnmaterializedKept { path: path.clone() });
-                }
-                if let PathState::Unmaterialized { reason: why, .. } = &rec.state {
-                    self.record_state_only(
-                        path,
-                        WcRecord {
-                            state: PathState::Unmaterialized {
-                                entry: e.clone(),
-                                reason: why.clone(),
-                            },
-                            size: 0,
-                            mtime_ns: 0,
-                            fingerprint: None,
-                        },
-                    );
-                }
-                continue;
-            }
-            // Already put back as part of a nested repository's kept entries.
+                .and_then(|r| match &r.state {
+                    PathState::Unmaterialized { reason: why, .. } => Some(why.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| reason::UNSUPPORTED_KIND.to_vec());
             let kept = self.new.get(path) == Some(e);
             let displaced = self.put_entry(path.clone(), e.clone());
             if !kept && (displaced || self.seen.contains(path)) {
@@ -1190,7 +1135,7 @@ impl<'a> Scan<'a> {
                 WcRecord {
                     state: PathState::Unmaterialized {
                         entry: e.clone(),
-                        reason: reason::UNSUPPORTED_KIND.to_vec(),
+                        reason,
                     },
                     size: 0,
                     mtime_ns: 0,

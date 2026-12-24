@@ -1289,6 +1289,11 @@
         value: verification.evaluatedTreeHash || bundle.treeDigest
       },
       {
+        key: 'signatureAlgorithm',
+        checkKey: 'signature',
+        value: (bundle.showJson && bundle.showJson.signatureAlgorithm) || 'id-MLDSA87-ECDSA-P384-SHA512'
+      },
+      {
         key: 'parentObject',
         checkKey: 'parentChain',
         value: bundle.parentObjectId || bundle.parent

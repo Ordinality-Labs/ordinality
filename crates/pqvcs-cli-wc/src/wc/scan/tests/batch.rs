@@ -348,7 +348,7 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
         skip_paths: BTreeSet::new(),
         skip_folded: BTreeSet::new(),
         new: BTreeMap::new(),
-        visited_records: vec![false; old_state.records.len()],
+        visited_records: Vec::new(),
         upserts: BTreeMap::new(),
         gains_freshness: false,
         seen: HashSet::new(),

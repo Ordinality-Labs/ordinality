@@ -79,29 +79,25 @@ def assert_aria_state_api_mounted(page, label: str) -> None:
     assert has_api, f"{label}: missing window.OrdAriaState helper API"
 
 
-def verify_other_prototypes_live_regions(browser, port: int) -> None:
-    # A. HowItWorks.html
-    page = browser.new_page(viewport={"width": 1280, "height": 800})
+def _new_tracked_page(browser, width: int = 1280, height: int = 800):
+    page = browser.new_page(viewport={"width": width, "height": height})
     page_errors: list[str] = []
     console_errors: list[str] = []
     page.on("pageerror", lambda err: page_errors.append(str(err)))
-    page.on(
-        "console",
-        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
-    )
+    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+    return page, console_errors, page_errors
+
+
+def verify_other_prototypes_live_regions(browser, port: int) -> None:
+    # A. HowItWorks.html
+    page, console_errors, page_errors = _new_tracked_page(browser)
     page.goto(f"http://127.0.0.1:{port}/HowItWorks.html", wait_until="domcontentloaded")
     assert_live_regions_mounted(page, "HowItWorks.html")
     assert_aria_state_api_mounted(page, "HowItWorks.html")
 
     # Active desktop & mobile navigation links expose aria-current="page"
-    assert (
-        page.locator('nav[aria-label="Primary Navigation"] a[href="HowItWorks.html"]').get_attribute("aria-current")
-        == "page"
-    )
-    assert (
-        page.locator('nav[aria-label="Mobile Navigation"] a[href="HowItWorks.html"]').get_attribute("aria-current")
-        == "page"
-    )
+    assert page.locator('nav[aria-label="Primary Navigation"] a[href="HowItWorks.html"]').get_attribute("aria-current") == "page"
+    assert page.locator('nav[aria-label="Mobile Navigation"] a[href="HowItWorks.html"]').get_attribute("aria-current") == "page"
 
     # Mobile menu disclosure attributes
     mobile_btn = page.locator("#mobile-menu-btn")
@@ -141,28 +137,15 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
     page.close()
 
     # B. TryIt.html
-    page = browser.new_page(viewport={"width": 1280, "height": 800})
-    page_errors = []
-    console_errors = []
-    page.on("pageerror", lambda err: page_errors.append(str(err)))
-    page.on(
-        "console",
-        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
-    )
+    page, console_errors, page_errors = _new_tracked_page(browser)
     page.goto(f"http://127.0.0.1:{port}/TryIt.html", wait_until="domcontentloaded")
     assert_live_regions_mounted(page, "TryIt.html")
     assert_aria_state_api_mounted(page, "TryIt.html")
     assert page.locator("#qs-copy-btn").get_attribute("aria-label") == "Copy commands"
 
     # Active desktop & mobile navigation links expose aria-current="page"
-    assert (
-        page.locator('nav[aria-label="Primary Navigation"] a[href="TryIt.html"]').get_attribute("aria-current")
-        == "page"
-    )
-    assert (
-        page.locator('nav[aria-label="Mobile Navigation"] a[href="TryIt.html"]').get_attribute("aria-current")
-        == "page"
-    )
+    assert page.locator('nav[aria-label="Primary Navigation"] a[href="TryIt.html"]').get_attribute("aria-current") == "page"
+    assert page.locator('nav[aria-label="Mobile Navigation"] a[href="TryIt.html"]').get_attribute("aria-current") == "page"
 
     # Mobile menu disclosure attributes
     assert page.locator("#mobile-menu-btn").get_attribute("aria-expanded") == "false"
@@ -239,14 +222,7 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
     page.close()
 
     # C. index.html
-    page = browser.new_page(viewport={"width": 1280, "height": 800})
-    page_errors = []
-    console_errors = []
-    page.on("pageerror", lambda err: page_errors.append(str(err)))
-    page.on(
-        "console",
-        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
-    )
+    page, console_errors, page_errors = _new_tracked_page(browser)
     page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
     assert_live_regions_mounted(page, "index.html")
     assert_aria_state_api_mounted(page, "index.html")
@@ -638,9 +614,10 @@ def verify_dag_zoom_resize_and_keyboard_scroll(
     page.locator("#timeline-scrubber").dispatch_event("input")
     assert_selected_node_visible_in_container("scrub to #4092")
 
-    # Running ord undo --run 8f2a scrolls back to #4090 and keeps it visible
+    # Running ord undo --run 8f2a from #4092 scrolls back to parent #4091 and keeps it visible
     page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
-    assert_selected_node_visible_in_container("ord undo --run 8f2a (#4090)")
+    assert page.locator("#wc-head-label").text_content() == "HEAD: #4091"
+    assert_selected_node_visible_in_container("ord undo --run 8f2a (#4091)")
 
     if screenshots_dir is not None:
         screenshots_dir.mkdir(parents=True, exist_ok=True)
@@ -666,13 +643,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
-            page = browser.new_page(viewport={"width": 1280, "height": 800})
-            page.on(
-                "console",
-                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
-            )
-            page.on("pageerror", lambda err: page_errors.append(str(err)))
-
+            page, console_errors, page_errors = _new_tracked_page(browser)
             page.goto(f"http://127.0.0.1:{port}/Home.html", wait_until="load")
 
             # 1. Verify zero horizontal overflow at 1280x800 and two-tier geometry
@@ -682,11 +653,9 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 """() => Boolean(document.querySelector('#command-output-pre').closest('[aria-live], [role="status"], [role="alert"]'))"""
             )
             assert not output_in_live, "#command-output-pre must stay outside live regions"
-
-            overflow = page.evaluate(
-                "document.documentElement.scrollWidth > document.documentElement.clientWidth"
+            assert not page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth"), (
+                "Home.html has horizontal overflow at 1280x800"
             )
-            assert not overflow, "Home.html has horizontal overflow at 1280x800"
 
             widths = page.evaluate(
                 """() => ({
@@ -698,9 +667,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             )
             assert abs(widths["left"] - 300) <= 1, f"Expected 300px Working Copy panel, got {widths['left']}"
             assert abs(widths["right"] - 940) <= 4, f"Expected ~940px Diff panel, got {widths['right']}"
-            assert abs(widths["graph"] - widths["shell"]) <= 1, (
-                f"Expected full-width Action Graph ({widths['shell']}px), got {widths['graph']}"
-            )
+            assert abs(widths["graph"] - widths["shell"]) <= 1, f"Expected full-width Action Graph, got {widths}"
 
             # Initial state checks (#4091 selected, auto-snapshot working copy with 2 modified files, no staging UI)
             assert page.locator(".stage-checkbox").count() == 0, "Git staging checkboxes must not exist in Home.html"
@@ -709,10 +676,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
             assert "#4091 Agent Run #8f2a" in (page.locator("#selected-revision-summary").text_content() or "")
             assert page.locator("#scrubber-readout").text_content() == "Rev 3 / 4 (#4091)"
-            assert (
-                page.locator("#timeline-scrubber").get_attribute("aria-valuetext")
-                == "Rev 3 of 4, #4091 Agent Run #8f2a"
-            )
+            assert page.locator("#timeline-scrubber").get_attribute("aria-valuetext") == "Rev 3 of 4, #4091 Agent Run #8f2a"
             initial_json = json.loads(page.locator("#command-output-pre").text_content() or "{}")
             assert initial_json["head"] == "#4091"
             assert initial_json["changes"] == [
@@ -752,18 +716,10 @@ def run_verification(screenshots_dir: Path | None) -> None:
                     }""",
                     selector,
                 )
-                assert focus_info is not None and focus_info["matches"], (
-                    f"Expected Tab to focus {label} ({selector}), got {focus_info}"
-                )
-                assert focus_info["outlineStyle"] == "solid", (
-                    f"Expected solid focus ring on {label} ({selector}), got {focus_info}"
-                )
-                assert focus_info["outlineWidth"] == "2px", (
-                    f"Expected 2px focus ring on {label} ({selector}), got {focus_info}"
-                )
-                assert focus_info["outlineColor"] == "rgb(33, 81, 218)", (
-                    f"Expected #2151DA focus ring on {label} ({selector}), got {focus_info}"
-                )
+                assert focus_info is not None and focus_info["matches"], f"Expected Tab to focus {label}, got {focus_info}"
+                assert focus_info["outlineStyle"] == "solid", f"Expected solid focus ring on {label}, got {focus_info}"
+                assert focus_info["outlineWidth"] == "2px", f"Expected 2px focus ring on {label}, got {focus_info}"
+                assert focus_info["outlineColor"] == "rgb(33, 81, 218)", f"Expected #2151DA ring on {label}, got {focus_info}"
                 if screenshots_dir is not None and selector == "#command-palette-input":
                     page.screenshot(
                         path=str(screenshots_dir / "home-workbench-topbar-focus.png"),
@@ -828,10 +784,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.locator(".dag-node[data-id='#4092']").click()
             assert "#4092 Human Checkpoint" in (page.locator("#selected-revision-summary").text_content() or "")
             assert page.locator("#scrubber-readout").text_content() == "Rev 4 / 4 (#4092)"
-            assert (
-                page.locator("#timeline-scrubber").get_attribute("aria-valuetext")
-                == "Rev 4 of 4, #4092 Human Checkpoint"
-            )
+            assert page.locator("#timeline-scrubber").get_attribute("aria-valuetext") == "Rev 4 of 4, #4092 Human Checkpoint"
             assert page.locator("#wc-head-label").text_content() == "HEAD: #4092"
             assert page.locator("#active-file-label").text_content() == "src/auth/session.rs"
             assert "require_same_site_strict" in (page.locator("#diff-lines").text_content() or "")
@@ -841,10 +794,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.locator("#timeline-scrubber").dispatch_event("input")
             assert "#4090 .git Sync" in (page.locator("#selected-revision-summary").text_content() or "")
             assert page.locator("#scrubber-readout").text_content() == "Rev 2 / 4 (#4090)"
-            assert (
-                page.locator("#timeline-scrubber").get_attribute("aria-valuetext")
-                == "Rev 2 of 4, #4090 .git Sync"
-            )
+            assert page.locator("#timeline-scrubber").get_attribute("aria-valuetext") == "Rev 2 of 4, #4090 .git Sync"
             assert page.locator("#wc-head-label").text_content() == "HEAD: #4090"
 
             if screenshots_dir is not None:
@@ -853,14 +803,11 @@ def run_verification(screenshots_dir: Path | None) -> None:
             # Click #4091 node to return to Agent Run #8f2a
             page.locator(".dag-node[data-id='#4091']").click()
             assert "#4091 Agent Run #8f2a" in (page.locator("#selected-revision-summary").text_content() or "")
-            assert (
-                page.locator("#timeline-scrubber").get_attribute("aria-valuetext")
-                == "Rev 3 of 4, #4091 Agent Run #8f2a"
-            )
+            assert page.locator("#timeline-scrubber").get_attribute("aria-valuetext") == "Rev 3 of 4, #4091 Agent Run #8f2a"
             assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
             assert "Duration::seconds(15)" in (page.locator("#diff-lines").text_content() or "")
 
-            # 5. Live ord verb buttons & command input
+            # 5. Live ord verb buttons, dynamic ord save graph expansion, & target-aware ord undo
             page.locator(".ord-verb-btn[data-ord-cmd='ord status']").click()
             status_announcement = wait_for_live_text(page, "#ord-live-status", "ord status exited 0")
             assert "{" not in status_announcement, "ord status live announcement must not recite raw JSON"
@@ -878,21 +825,121 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert "SHA-384" in proof_out
             assert "Ed25519" not in proof_out
             assert "BLAKE3" not in proof_out
+            assert "sha384:" in proof_out
             wait_for_live_text(page, "#ord-live-status", "Proof OK (offline)")
 
+            # ord save mutates revision graph, expands scrubber max/readout, updates HEAD, and appears in ord log
+            assert page.locator(".dag-node").count() == 4
+            assert page.locator("#timeline-scrubber").get_attribute("max") == "3"
             page.locator(".ord-verb-btn[data-ord-cmd='ord save']").click()
             save_out = page.locator("#command-output-pre").text_content() or ""
             assert "Saved local snapshot #4093" in save_out
             wait_for_live_text(page, "#ord-live-status", "Saved local snapshot #4093")
+            assert page.locator(".dag-node").count() == 5
+            assert page.locator(".dag-node[data-id='#4093']").count() == 1
+            assert page.locator("#timeline-scrubber").get_attribute("max") == "4"
+            assert page.locator("#scrubber-readout").text_content() == "Rev 5 / 5 (#4093)"
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #4093"
+            assert "#4093 Local Snapshot" in (page.locator("#selected-revision-summary").text_content() or "")
+            assert page.locator("#hunk-status-badge").text_content() == "MODIFIED"
+            assert page.locator("#btn-revert-hunk").text_content() == "Revert Hunk"
 
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "home-workbench-after-save.png"), full_page=False)
+
+            page.locator(".ord-verb-btn[data-ord-cmd='ord log']").click()
+            log_after_save = page.locator("#command-output-pre").text_content() or ""
+            assert log_after_save.splitlines()[0].startswith("@ #4093 Local Snapshot"), (
+                f"Expected #4093 Local Snapshot at top of ord log, got: {log_after_save}"
+            )
+
+            # 5b. Repository switching loads distinct workspace state and preserves session edits on return
+            page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #2203"
+            assert page.locator("#active-file-label").text_content() == "crates/sdk/src/verify.rs"
+            assert "ord-proof-v0" in (page.locator("#diff-lines").text_content() or "")
+            assert page.locator(".dag-node").count() == 3
+            assert page.locator(".dag-node[data-id='#2203']").count() == 1
+            assert page.locator("#timeline-scrubber").get_attribute("max") == "2"
+            assert page.locator("#scrubber-readout").text_content() == "Rev 3 / 3 (#2203)"
+            sdk_json = json.loads(page.locator("#command-output-pre").text_content() or "{}")
+            assert sdk_json["repo"] == "my-team/core-sdk"
+            assert sdk_json["branch"] == "main"
+            assert sdk_json["head"] == "#2203"
+            assert "staged" not in sdk_json
+            assert sdk_json["changes"] == [
+                {"path": "crates/sdk/src/signer.rs", "kind": "modified"},
+                {"path": "crates/sdk/src/verify.rs", "kind": "modified"},
+            ]
+
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "home-workbench-core-sdk.png"), full_page=False)
+
+            page.locator("#repo-selector").select_option("my-team/app-repo@feat/auth-v2")
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #5103"
+            assert page.locator("#active-file-label").text_content() == "src/auth/oauth2.rs"
+            assert page.locator(".dag-node").count() == 3
+            assert page.locator("#scrubber-readout").text_content() == "Rev 3 / 3 (#5103)"
+
+            # Switching back to my-team/app-repo@main restores #4093 snapshot from earlier in session
+            page.locator("#repo-selector").select_option("my-team/app-repo@main")
+            assert page.locator(".dag-node").count() == 5
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #4093"
+            assert page.locator("#scrubber-readout").text_content() == "Rev 5 / 5 (#4093)"
+
+            # 5c. Target-aware ord undo --run 8f2a from #4092 reverts #4092 and moves HEAD to #4091 (leaving #4091 active)
+            page.locator(".dag-node[data-id='#4092']").click()
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #4092"
             page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
-            undo_out = page.locator("#command-output-pre").text_content() or ""
-            assert "Reverted Agent Run #8f2a" in undo_out
-            assert page.locator("#wc-head-label").text_content() == "HEAD: #4090"
-            wait_for_live_text(page, "#ord-live-status", "Reverted Agent Run #8f2a")
+            undo_4092_out = page.locator("#command-output-pre").text_content() or ""
+            assert "Reverted Human Checkpoint (#4092)" in undo_4092_out
+            assert "#4091" in undo_4092_out
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #4091"
+            assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
+            assert "is-reverted" in (page.locator(".dag-node[data-id='#4092']").get_attribute("class") or "")
+            assert "is-reverted" not in (page.locator(".dag-node[data-id='#4091']").get_attribute("class") or "")
+            wait_for_live_text(page, "#ord-live-status", "Reverted Human Checkpoint (#4092)")
+
+            page.locator(".ord-verb-btn[data-ord-cmd='ord log']").click()
+            log_after_undo = page.locator("#command-output-pre").text_content() or ""
+            assert "o #4092 Human Checkpoint [human:dan] [reverted]" in log_after_undo
+            assert "@ #4091 Agent Run #8f2a [agent:refactor-bot] (HEAD)" in log_after_undo
 
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "home-workbench-after-undo.png"), full_page=False)
+
+            # Attempting ord undo --run 8f2a on already-reverted #4092 returns exit 1
+            page.locator(".dag-node[data-id='#4092']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 1"
+            assert "already reverted" in (page.locator("#command-output-pre").text_content() or "")
+            wait_for_live_text(page, "#ord-live-alert", "already reverted")
+
+            # Attempting ord undo --run 8f2a on root revision #4089 returns exit 1
+            page.locator(".dag-node[data-id='#4089']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 1"
+            assert "root revision #4089" in (page.locator("#command-output-pre").text_content() or "")
+            wait_for_live_text(page, "#ord-live-alert", "root revision #4089")
+
+            # Repeated ord save (>5 nodes) scrolls only inside .svg-dag-container with zero page overflow
+            page.locator(".dag-node[data-id='#4093']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord save']").click()
+            assert page.locator(".dag-node").count() == 6
+            assert page.locator("#scrubber-readout").text_content() == "Rev 6 / 6 (#4094)"
+            scroll_metrics = page.evaluate(
+                """() => {
+                    const container = document.querySelector('.svg-dag-container');
+                    return {
+                        pageOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+                        containerOverflow: container.scrollWidth > container.clientWidth,
+                    };
+                }"""
+            )
+            assert not scroll_metrics["pageOverflow"], f"Page overflowed horizontally at 6 DAG nodes: {scroll_metrics}"
+            assert scroll_metrics["containerOverflow"], (
+                f"Expected .svg-dag-container to scroll horizontally when >5 nodes exist: {scroll_metrics}"
+            )
 
             # 6. Triggering exit 1 error announces assertively via role="alert" without moving focus
             page.locator("#command-palette-input").fill("ord unknown-cmd")

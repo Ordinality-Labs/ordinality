@@ -47,7 +47,7 @@ window.ORD_FIXTURES = {
         hunk: {
           header: '@@ -24,3 +24,4 @@ [dependencies]',
           lines: [
-            { type: 'context', oldNum: 24, newNum: 24, text: 'serde_json = "1.0"' },
+            { type: 'context', oldNum: 24, newNum: 24, text: 'aws-lc-rs = "1.19"' },
             { type: 'add', oldNum: null, newNum: 25, text: 'hex = "0.4" # uncommitted working-copy edit' },
             { type: 'context', oldNum: 25, newNum: 26, text: 'serde = { version = "1.0", features = ["derive"] }' }
           ]
@@ -247,7 +247,7 @@ window.ORD_FIXTURES = {
                 { type: 'context', oldNum: 20, newNum: 20, text: 'pqvcs-keystore = { path = "../pqvcs-keystore" }' },
                 { type: 'add', oldNum: null, newNum: 21, text: 'gix-ref = { version = "0.49", default-features = false }' },
                 { type: 'add', oldNum: null, newNum: 22, text: 'thiserror = "2.0"' },
-                { type: 'context', oldNum: 21, newNum: 23, text: 'serde_json = "1.0"' }
+                { type: 'context', oldNum: 21, newNum: 23, text: 'aws-lc-rs = "1.19"' }
               ]
             }
           ]
@@ -398,6 +398,7 @@ window.ORD_FIXTURES = {
           paths: ['src/auth/*']
         },
         treeHash: 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
+        signatureAlgorithm: 'id-MLDSA87-ECDSA-P384-SHA512',
         parentObject: 'obj_parent_4a91e0c',
         firstRefusal: null
       }
@@ -448,6 +449,7 @@ window.ORD_FIXTURES = {
           paths: ['src/session/*']
         },
         treeHash: 'sha384:9f2e10a4c8b133e2801f55a91d2c7e04',
+        signatureAlgorithm: 'id-MLDSA87-ECDSA-P384-SHA512',
         parentObject: 'obj_parent_4a91e0c',
         firstRefusal: null
       }
@@ -498,6 +500,7 @@ window.ORD_FIXTURES = {
           paths: ['README.md']
         },
         treeHash: 'sha384:72b09f3e55c08a19b2d04e67c1f33a88',
+        signatureAlgorithm: 'id-MLDSA87-ECDSA-P384-SHA512',
         parentObject: 'obj_parent_72b09f3',
         firstRefusal: null
       }
