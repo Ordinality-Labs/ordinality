@@ -1629,16 +1629,11 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_githooks"]),
             (
                 ["scripts/check.sh"],
-                ["test_check_static_workers", "test_generate_firewall_graph", "test_gha_sccache_and_scoped_caches", "test_githooks", "test_sparse_registry_config"],
+                ["test_check_debuginfo", "test_check_static_workers", "test_generate_firewall_graph", "test_gha_sccache_and_scoped_caches", "test_githooks", "test_sparse_registry_config"],
             ),
             (
                 ["scripts/check.ps1"],
-                [
-                    "test_check_ps1",
-                    "test_check_static_workers",
-                    "test_generate_firewall_graph",
-                    "test_sparse_registry_config",
-                ],
+                ["test_check_debuginfo", "test_check_ps1", "test_check_static_workers", "test_generate_firewall_graph", "test_sparse_registry_config"],
             ),
             (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_githooks"]),
             (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage"]),
@@ -4647,7 +4642,7 @@ elif "files" in payload:
         static_script_paths = (
             "scripts/check_fmt.py",
             "scripts/test_check_fmt.py",
-            "scripts/check-legacy-names.py",
+            "scripts/naming-guard.py", "scripts/naming-guard-baseline.json",
             "scripts/check-no-path-attrs.py",
             "scripts/check-wildcard-reexports.py",
             "scripts/check-file-size-ratchet.py",
@@ -4678,7 +4673,7 @@ elif "files" in payload:
                 out_codeql = self.run_classify_stdin(f"{path}\n", mode="codeql", include_metadata=True)
                 self.assertEqual((out_codeql["static_scripts"], out_codeql["rust"]), ("true", "false"))
 
-        # All 20 non-Rust paths and 12 static scripts must remain allowlisted in ci-scope-graph.py
+        # All 20 non-Rust paths and 13 static scripts must remain allowlisted in ci-scope-graph.py
         # when paired with a crate-local change that needs no secondary lanes.
         for path in (*non_rust_paths, *static_script_paths):
             with self.subTest(graph_allowlist_path=path):
