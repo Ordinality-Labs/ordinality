@@ -735,6 +735,32 @@ impl<'a> TreeCache<'a> {
         }
     }
 
+    /// Loads and caches a [`Tree`] object when `id` carries the [`Tree`] domain
+    /// tag, returning `Ok(None)` for non-tree objects and propagating decode
+    /// errors for damaged tree-tagged objects.
+    pub fn load_if_tree(&mut self, id: &ObjectId) -> Result<Option<Rc<Tree>>, CliError> {
+        if let Some(cached) = self.trees.get(id) {
+            return Ok(cached.clone());
+        }
+        let bytes = self.store.get(id)?;
+        match Tree::decode(&bytes) {
+            Ok(tree) => {
+                let tree = Rc::new(tree);
+                self.trees.insert(id.clone(), Some(Rc::clone(&tree)));
+                Ok(Some(tree))
+            }
+            Err(_)
+                if !bytes
+                    .strip_prefix(Tree::TAG.name().as_bytes())
+                    .is_some_and(|rest| rest.first() == Some(&0)) =>
+            {
+                self.trees.insert(id.clone(), None);
+                Ok(None)
+            }
+            Err(e) => Err(KernelError::from(e).into()),
+        }
+    }
+
     /// Reads and validates an object once, returning either a cached [`Tree`]
     /// or its [`ObjectKind`] (`None` for an unknown record tag).
     pub fn inspect_object(&mut self, id: &ObjectId) -> Result<CachedObject, CliError> {

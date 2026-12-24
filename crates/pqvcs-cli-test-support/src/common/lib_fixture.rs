@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
 
 use pqvcs_cli_core::keys::Signer;
 use pqvcs_cli_core::ops::{record, OpIndex};
@@ -27,6 +28,14 @@ use pqvcs_kernel::store::ObjectStore;
 
 static OPS_COUNTER: AtomicU64 = AtomicU64::new(0);
 static GIT_COUNTER: AtomicU64 = AtomicU64::new(0);
+static SHARED_DEVICE: LazyLock<Signer> =
+    LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()));
+
+/// Returns a process-wide read-only device [`Signer`] initialized once per test
+/// binary, avoiding per-fixture ML-DSA-65 key generation.
+pub fn shared_device_signer() -> &'static Signer {
+    &SHARED_DEVICE
+}
 
 /// A temporary directory for library-level repository tests, removed on drop.
 #[derive(Debug)]
@@ -66,14 +75,14 @@ pub struct Fixture {
     pub _dir: OpsTestDir,
     pub repo: Repo,
     pub idx: OpIndex,
-    pub device: Signer,
+    pub device: &'static Signer,
 }
 
 pub fn fixture() -> Fixture {
     let dir = OpsTestDir::new();
     let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
-    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let device = shared_device_signer();
     Fixture {
         _dir: dir,
         repo,
@@ -114,7 +123,7 @@ pub fn init(f: &mut Fixture) -> ObjectId {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::INIT,
         &view(&rev, None),
         std::slice::from_ref(&rev),
@@ -130,7 +139,7 @@ pub fn snapshot(f: &mut Fixture, change: ChangeId, tag: &[u8]) -> (ObjectId, Obj
     let op = record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::SNAPSHOT,
         &view(&rev, None),
         std::slice::from_ref(&rev),
@@ -148,7 +157,7 @@ pub fn undo(f: &mut Fixture, target: &ObjectId) -> ObjectId {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::UNDO,
         &v,
         &[],
@@ -184,20 +193,30 @@ const ISOLATED_REMOVED_VARS: &[&str] = &[
 pub struct GitTestDir(PathBuf);
 
 impl GitTestDir {
-    /// Creates a disk-backed directory under `executable_root()` so fixture
-    /// scripts can execute even when Linux `/dev/shm` is mounted `noexec`.
+    /// Creates a unique directory removed on drop. On Linux, places it under
+    /// `/dev/shm` when `/dev/shm` exists and is writable unless
+    /// `ORD_TEST_DISK_TMP` is set, falling back to [`Self::new_executable`].
     pub fn new(name: &str) -> Self {
+        let n = GIT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = pqvcs_cli_core::test_tmp::temp_root()
+            .join(format!("pqvcs-git-ext-{}-{n}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        if fs::create_dir_all(&path).is_ok() {
+            return Self(path);
+        }
+        Self::new_executable(name)
+    }
+
+    /// Creates a disk-backed directory under `executable_root()` so fixture
+    /// scripts and Git hooks can execute even when Linux `/dev/shm` is mounted
+    /// `noexec`.
+    pub fn new_executable(name: &str) -> Self {
         let n = GIT_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = pqvcs_cli_core::test_tmp::executable_root()
             .join(format!("pqvcs-git-ext-{}-{n}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         Self(path)
-    }
-
-    /// Alias for [`Self::new`] expressing intent for executable fixture scripts.
-    pub fn new_executable(name: &str) -> Self {
-        Self::new(name)
     }
 
     pub fn path(&self) -> &Path {
@@ -246,7 +265,7 @@ pub fn isolate_git_env(env: &mut EnvGuard, home: &Path) {
 
 /// Runs the real Git binary in a scratch repository with thread-local env overrides.
 pub fn real_git(dir: &Path, args: &[&str]) -> Output {
-    let mut command = Command::new("git");
+    let mut command = Command::new(crate::common::git::git_executable());
     apply_to_command(&mut command);
     command.current_dir(dir).args(args).output().unwrap()
 }
@@ -304,7 +323,7 @@ pub fn setup_named(name: &str) -> Fixture {
     fs::create_dir(&wc).unwrap();
     let repo = Repo::init(&wc, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
-    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let device = shared_device_signer();
     let mut f = Fixture {
         _dir: dir,
         repo,
@@ -334,7 +353,7 @@ pub fn read(f: &Fixture, path: &str) -> Option<Vec<u8>> {
 
 /// Snapshots the working copy and returns the [`SnapshotReport`].
 pub fn snap_report(f: &mut Fixture) -> SnapshotReport {
-    snapshot_with(&f.repo, &mut f.idx, &f.device, &[]).unwrap()
+    snapshot_with(&f.repo, &mut f.idx, f.device, &[]).unwrap()
 }
 
 /// Snapshots the working copy and returns whether an Operation was recorded.
@@ -390,7 +409,7 @@ pub fn record_restore(f: &mut Fixture, to: &ObjectId) -> ObjectId {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::RESTORE,
         &v,
         std::slice::from_ref(&rev),
@@ -416,7 +435,7 @@ pub fn assert_no_temp_files(dir: &Path) {
 /// Runs a full restore + checkout to `to` and asserts no marker or temp files remain.
 pub fn go(f: &mut Fixture, to: &ObjectId) -> CheckoutReport {
     let from = record_restore(f, to);
-    let report = checkout::checkout(&f.repo, &mut f.idx, &f.device, &from, to).unwrap();
+    let report = checkout::checkout(&f.repo, &mut f.idx, f.device, &from, to).unwrap();
     assert!(!checkout::marker_path(&f.repo).exists());
     assert_no_temp_files(&root(f));
     report
