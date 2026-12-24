@@ -176,6 +176,7 @@ The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 - `ord config <list|get|set|unset|path> --json`: repository configuration values and updates;
 - `ord evolog --json` and `ord op <log|show|diff> --json`: change evolution history, signed operation listing, operation details, and repository state diffs between operations;
 - `ord tag list --json`: lightweight tags in the current view (`name`, `revision`, and `change_id` under `data.tags`);
+- `ord shelve <push|list|show|apply|pop|drop> --json`: local shelf creation, listing, diff inspection, 3-way merge reapplication, and deletion;
 - `ord key list --json`: active device key, repository signers, and local label/trust store entries (`data.keys`);
 - `ord git mapping --json`: the recorded Git-commit/Revision mapping;
 - `ord file <annotate|list|search> --json` and `ord blame --json` (which emits `"command":"file annotate"`): read-only line attribution, tree listing, and text search results;
@@ -388,6 +389,21 @@ ord restore --from <Change_ID prefix> <path>
 ```
 
 Restore can also print `unmaterialized <path>` and `pending <path>` lines when checkout cannot write a path now.
+
+### `ord shelve <push | list | show | apply | pop | drop>`
+
+Parks and reapplies uncommitted working-copy edits as named local shelves under `.ord/shelves/<name>.json` without creating a saved revision or running `pre-save` hooks.
+
+Subcommands:
+
+- `ord shelve push <name> [-m <message>] [--force] [--dry-run | -n] [--json] [<path>...]`: snapshots uncommitted edits into `.ord/shelves/<name>.json` (`pqvcs/shelf/v1`) and restores the shelved paths (or whole tree) to `@-`.
+- `ord shelve list [--json]`: lists active local shelves with names, timestamps, and messages in deterministic order.
+- `ord shelve show <name> [--stat] [-U <N>] [--json]`: displays the diff between the shelf's `base_tree` and `shelf_tree`.
+- `ord shelve apply <name> [--force] [--dry-run | -n] [--json]`: reapplies the shelf onto the working copy using 3-way merge while keeping the shelf manifest. Overlapping edits are recorded as `EntryKind::Conflict` entries resolvable via `ord resolve`.
+- `ord shelve pop <name> [--force] [--dry-run | -n] [--json]`: reapplies the shelf using 3-way merge and deletes `.ord/shelves/<name>.json` only when the merge is conflict-free; if conflicts occur, the shelf manifest is preserved for recovery.
+- `ord shelve drop <name> [--force] [--dry-run | -n] [--json]`: removes the local shelf manifest so subsequent `ord gc` runs can reclaim unreferenced shelf objects.
+
+Active shelves are local-only (never synced or exported to Git) and are treated as reachability roots by `ord gc`. Mutating `ord shelve` operations refuse to run during an active Git operation unless `--force` is passed.
 
 ### `ord apply [-p <N>] [--reverse] [--check] [--dry-run | -n] [--3way] [--save [-m <message>] [--no-verify]] [--force] [--json] [<patch>...]`
 
@@ -798,17 +814,31 @@ ord: verification failed at operation <position>: <reason>
 
 See [What `verify` proves](#what-verify-proves).
 
-### `ord gc [--dry-run] [--keep-discarded-days <days>] [--json]`
+### `ord doctor [--json]`
+
+Runs a strictly read-only, non-blocking diagnostic scan across the repository and reports any stranded local work or active recovery markers without acquiring an exclusive write lock, taking a snapshot, or modifying `.ord`:
+
+- Dead agent runs (`dead_agent_run`) whose `RUN_START` is open while `.ord/runs/<run>/active` is not locked;
+- Unsaved working-copy edits (`unsaved_files`) scanned through an ephemeral in-memory overlay;
+- Unpublished revisions (`unpublished_revision`) not reachable from exported Git refs or current Views;
+- Interrupted checkouts (`interrupted_checkout`, `.ord/checkout-pending`) and interrupted Git exports (`interrupted_git_export`, `.ord/git/export-pending`);
+- Parked Git commits (`parked_git_commit`) under `parked:<branch>:<n>` or `refs/ord/parked/...`;
+- Contended or stale locks and missing, moved, or foreign workspace roots (`stale_lock_or_root`).
+
+Each reported item includes whether it is reachable elsewhere (`reachable_elsewhere` and `reachability_locations`), whether it blocks `ord gc`, and the exact forward-op recovery command to run next. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"doctor"`, payload schema `"ordinality.doctor.v1"`).
+
+### `ord gc [--dry-run] [--keep-discarded-days <days>] [--force] [--json]`
 
 Compacts reachable loose objects into compressed draft packfiles under `.ord/objects/packs/` and removes unreachable loose objects and stale crash artifacts.
 
-Without `--dry-run`, `ord gc` opens the repository with an exclusive write lock (`LockMode::Write`), does not snapshot the working copy, and records no operations. It walks the full operation-log reachability graph (plus `.ord/wc-state` references), atomically publishes a compressed `.pack` and sorted `.idx` file pair before unlinking superseded loose copies, and cleans up unreachable loose objects, orphaned `.tmp-*` staging files, unpublished `.pack` files, and aged `.discarded-<unix-ms>-<offset>` recovery sidecars.
+Without `--dry-run`, `ord gc` opens the repository with an exclusive write lock (`LockMode::Write`) and runs the same shared read-only orphan scanner used by `ord doctor` before deleting anything. When blocking orphans or active recovery markers exist and `--force` is not passed, `ord gc` refuses without deleting objects, temp files, or recovery sidecars (error kind `gc_blocked_by_orphans`). When clear (or under human `--force`), it walks the full operation-log reachability graph (plus `.ord/wc-state` references), atomically publishes a compressed `.pack` and sorted `.idx` file pair before unlinking superseded loose copies, and cleans up unreachable loose objects, orphaned `.tmp-*` staging files, unpublished `.pack` files, and aged `.discarded-<unix-ms>-<offset>` recovery sidecars.
 
 Flags:
 
-- `--dry-run`: opens the repository with a shared read lock (`LockMode::Read`), reports what would be packed and reclaimed, and modifies no files.
+- `--dry-run`: opens the repository with a shared read lock (`LockMode::Read`), reports what would be packed and reclaimed (and whether the orphan guard would block a real run), and modifies no files.
 - `--keep-discarded-days <days>`: retains `.discarded-<unix-ms>-<offset>` log recovery sidecars newer than `<days>` days (default `7`; pass `0` to remove all discarded sidecars).
-- `--json`: emits the `ordinality.cli.v1` JSON envelope (`"command":"gc"`) with compaction and cleanup counts.
+- `--force`: proceeds even when blocking orphans exist (human-only; refused inside `ord agent` runs with `agent_gc_force`). When unsaved working-copy files exist, records a `RESCUE` (9) forward operation before pruning.
+- `--json`: emits the `ordinality.cli.v1` JSON envelope (`"command":"gc"`) with compaction, cleanup, and guard counts.
 
 ### `ord version [--json]`
 
@@ -887,6 +917,31 @@ Merges every candidate onto one pinned base, then every pair of candidates, in m
 - A Git tree whose attributes hand conversion to Git (`filter`, `ident`, `working-tree-encoding`) is refused, because that needs a scratch directory.
 - `--overlay-cap-mib` (default 1024) bounds the new objects held in memory. Reaching it stops the run with `complete: false` and the reason; finished pairs are kept.
 - The same input gives byte-identical output. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse pairs"`) whose `data.schema` is `pqvcs/rehearsal/v1` (`docs/m9/schemas/rehearsal-v1.schema.json`).
+
+### `ord rehearse plan`
+
+Runs the full local, read-only rehearsal pipeline in one in-memory session: inventory, base rehearsal, pairwise rehearsal, bounded aggregate group and order simulation, pure conflict graph construction, deterministic greedy repair waves, and aggregate wave merge verification and splitting. Opens the repository with `LockMode::Read` and writes nothing to the working copy, `.ord`, `.git`, any ref, or any remote.
+
+`ord rehearse plan [--base <rev>] [--candidate <rev>]... [--github <owner/repo>] [--limit <n>] [--overlay-cap-mib <n>] [--group-size <n>] [--orders <n>] [--max-groups <n>] [--json]`
+
+- Bounded group simulation tests connected sets of pairwise-clean candidates that share at least one changed path up to `--group-size` (default 3, maximum 8), up to `--max-groups` groups (default 512). By default, every group is simulated with each candidate last once; `--orders <n>` caps or selects deterministic orders.
+- Group classes: `clean`, `conflict`, `order-dependent-conflict` (some orders merge cleanly while others conflict, recording exact triggering orders), `divergent-trees` (multiple orders merge cleanly to distinct tree IDs, recording both tree IDs and producing orders), or `error`.
+- The conflict graph includes only `available` candidates as nodes and adds edges only for real pair conflicts, group conflicts, order-dependent conflicts, and order effects (never for clean file overlaps).
+- Repair waves use deterministic greedy smallest-wave coloring (explicitly noted as not claiming minimum-wave optimality), report both `real_conflict_waves` and `file_overlap_waves`, exclude `unavailable` and `conflicts-with-base` candidates with their reasons, and verify each multi-candidate wave by aggregate merge (splitting and recording any wave that still conflicts).
+- Stopping early at `--max-groups` or `--overlay-cap-mib` exits with status `2` and emits `complete: false`, `incomplete_reason`, and `groups.skipped_groups`.
+- With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse plan"`) whose `data.schema` is `pqvcs/rehearsal/v1` and `data.stage` is `"plan"` (`docs/m9/schemas/rehearsal-v1.schema.json`).
+
+### `ord rehearse package`
+
+Emits an advisory-only, digest-bound repair package for one conflicted candidate. Never modifies any branch, working copy, `.ord`, `.git`, ref, or remote.
+
+`ord rehearse package --candidate <rev> [--base <rev>] [--github <owner/repo>] [--limit <n>] [--overlay-cap-mib <n>] [--group-size <n>] [--orders <n>] [--max-groups <n>] [--from-rehearsal <path>] [--check <cmd>]... [--output <path>] [--json]`
+
+- `--candidate <rev>` selects one conflicted candidate by exact name, `source:name`, short branch name (`refs/heads/<name>`), or pinned head. Refuses unavailable or conflict-free candidates.
+- When `--from-rehearsal <path>` is given, parses the saved `ord rehearse plan --json` (or `pairs --json`) output and re-verifies every pinned base head, base tree, and candidate head against the local repository before emitting; mismatched or stale inputs are refused.
+- `--check <cmd>` (repeatable) records caller-provided verification commands verbatim; no checks are invented or executed.
+- `--output <path>` writes the package to a file instead of stdout.
+- With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse package"`) whose `data.schema` is `pqvcs/repair-package/v1` (`docs/m9/schemas/repair-package-v1.schema.json`).
 
 ## What `verify` proves
 
