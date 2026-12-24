@@ -14,10 +14,10 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::HashAlgorithm;
@@ -35,11 +35,24 @@ pub const INDEX_LOCK_BACKOFF_MS: [u64; 5] = [50, 100, 200, 400, 800];
 /// Counter for unique temporary index files inside `.git/`.
 static TEMP_INDEX_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Raw bytes of `.git/index` at capture time, or `None` when `.git/index` did
-/// not exist. Used as the compare-and-swap precondition under `.git/index.lock`
-/// so an index reset never overwrites staging written after capture.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IndexSnapshot(Option<Vec<u8>>);
+/// Raw bytes and modification timestamp of `.git/index` at capture time, or
+/// `None` when `.git/index` did not exist. Equality compares only the raw
+/// index bytes so compare-and-swap validation under `.git/index.lock` remains
+/// strictly content-based while preserving the prior mtime for racy-git
+/// detection during `git read-tree --reset`.
+#[derive(Debug, Clone)]
+pub struct IndexSnapshot {
+    bytes: Option<Vec<u8>>,
+    mtime: Option<SystemTime>,
+}
+
+impl PartialEq for IndexSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes
+    }
+}
+
+impl Eq for IndexSnapshot {}
 
 /// The staged tree and raw `.git/index` snapshot captured together.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,14 +63,35 @@ pub struct CapturedIndex {
     pub snapshot: IndexSnapshot,
 }
 
-/// Reads the current `.git/index` bytes, or `None` if `.git/index` is absent.
+/// Reads an index file's bytes and modification timestamp from one open handle.
+fn read_index_file(path: &Path) -> Result<(Vec<u8>, Option<SystemTime>), CliError> {
+    let mut file = fs::File::open(path).map_err(|e| io_err(path, e))?;
+    let mtime = file.metadata().and_then(|meta| meta.modified()).ok();
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|e| io_err(path, e))?;
+    Ok((bytes, mtime))
+}
+
+/// Reads the current `.git/index` bytes and mtime, or `None` if `.git/index` is absent.
 pub(crate) fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
     let path = git_dir.join("index");
-    match fs::read(&path) {
-        Ok(bytes) => Ok(IndexSnapshot(Some(bytes))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(IndexSnapshot(None)),
-        Err(e) => Err(io_err(&path, e)),
-    }
+    let mut file = match fs::File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(IndexSnapshot {
+                bytes: None,
+                mtime: None,
+            });
+        }
+        Err(e) => return Err(io_err(&path, e)),
+    };
+    let mtime = file.metadata().and_then(|meta| meta.modified()).ok();
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|e| io_err(&path, e))?;
+    Ok(IndexSnapshot {
+        bytes: Some(bytes),
+        mtime,
+    })
 }
 
 mod lock;
@@ -474,7 +508,7 @@ fn capture_staged_with_session(
             return Ok((CaptureRead::Cached(tree), snapshot));
         }
         let temp = TempIndex::new(git.git_dir());
-        if let Some(bytes) = &snapshot.0 {
+        if let Some(bytes) = &snapshot.bytes {
             fs::write(&temp.path, bytes).map_err(|e| io_err(&temp.path, e))?;
         }
         let output = git.run_in(
@@ -553,8 +587,17 @@ fn reset_with_session(
         ResetTarget::Empty => "--empty".to_owned(),
     };
     let temp = TempIndex::new(git.git_dir());
-    if let Some(bytes) = &expected.0 {
-        fs::write(&temp.path, bytes).map_err(|e| io_err(&temp.path, e))?;
+    let mut restored_temp_mtime = true;
+    if let Some(bytes) = &expected.bytes {
+        let mut file = fs::File::create(&temp.path).map_err(|e| io_err(&temp.path, e))?;
+        file.write_all(bytes).map_err(|e| io_err(&temp.path, e))?;
+        if expected
+            .mtime
+            .and_then(|mtime| file.set_modified(mtime).ok())
+            .is_none()
+        {
+            restored_temp_mtime = false;
+        }
     }
     let read_tree_args: Vec<&OsStr> = match target {
         ResetTarget::Commit(_) => vec![
@@ -592,8 +635,18 @@ fn reset_with_session(
             &input,
         )?;
     }
-    let mut replacement = fs::read(&temp.path).map_err(|e| io_err(&temp.path, e))?;
-    match refresh::refresh_zeroed_entries(git, cfg, &mut replacement) {
+    let (mut replacement, temp_mtime) = read_index_file(&temp.path)?;
+    let now = SystemTime::now();
+    let index_write_time = match temp_mtime {
+        Some(mtime) if mtime < now => mtime,
+        _ => now,
+    };
+    let refresh_outcome = if restored_temp_mtime {
+        refresh::refresh_zeroed_entries(git, cfg, &mut replacement, index_write_time)
+    } else {
+        refresh::TargetedRefresh::FallbackToGit
+    };
+    match refresh_outcome {
         refresh::TargetedRefresh::Unchanged => {
             fs::OpenOptions::new()
                 .read(true)
@@ -895,7 +948,7 @@ fn cached_index_tree(
     snapshot: &IndexSnapshot,
     old_head_tree: Option<&GitId>,
 ) -> Option<GitId> {
-    let bytes = snapshot.0.as_ref()?;
+    let bytes = snapshot.bytes.as_ref()?;
     let (digest, tree) = read_last_index_state(&last_index_state_path(git))?;
     if Some(&tree) != old_head_tree || digest != index_state_digest(bytes, &tree) {
         return None;
@@ -1001,6 +1054,9 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 mod refresh;
+
+#[cfg(test)]
+mod racy_tests;
 
 #[cfg(test)]
 mod tests;

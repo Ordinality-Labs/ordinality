@@ -22,10 +22,10 @@ use crate::git::config::{AutoCrlf, Eol, RefStorage};
 /// an injected schedule.
 const FAST: [u64; 5] = [1, 1, 1, 1, 1];
 
-struct Scratch {
-    root: PathBuf,
-    home: PathBuf,
-    work: PathBuf,
+pub(super) struct Scratch {
+    pub(super) root: PathBuf,
+    pub(super) home: PathBuf,
+    pub(super) work: PathBuf,
 }
 
 impl Scratch {
@@ -43,7 +43,7 @@ impl Scratch {
         Scratch { root, home, work }
     }
 
-    fn git_dir(&self) -> PathBuf {
+    pub(super) fn git_dir(&self) -> PathBuf {
         self.work.join(".git")
     }
 }
@@ -93,13 +93,13 @@ fn run_git(scratch: &Scratch, args: &[&str]) -> Output {
     command.output().unwrap()
 }
 
-fn git_ok(scratch: &Scratch, args: &[&str]) -> Output {
+pub(super) fn git_ok(scratch: &Scratch, args: &[&str]) -> Output {
     let out = run_git(scratch, args);
     assert!(out.status.success(), "git {args:?}: {out:?}");
     out
 }
 
-fn init_scratch(name: &str) -> Option<Scratch> {
+pub(super) fn init_scratch(name: &str) -> Option<Scratch> {
     let scratch = Scratch::new(name);
     let init = run_git(&scratch, &["init", "--quiet", "--template=", "-b", "main"]);
     if !init.status.success() {
@@ -110,7 +110,7 @@ fn init_scratch(name: &str) -> Option<Scratch> {
     Some(scratch)
 }
 
-fn find_git(scratch: &Scratch) -> Option<Git> {
+pub(super) fn find_git(scratch: &Scratch) -> Option<Git> {
     match Git::find(&scratch.work) {
         Ok(git) => Some(git),
         Err(unavailable) => {
@@ -120,7 +120,7 @@ fn find_git(scratch: &Scratch) -> Option<Git> {
     }
 }
 
-fn test_config(sparse_checkout: bool) -> GitConfig {
+pub(super) fn test_config(sparse_checkout: bool) -> GitConfig {
     GitConfig {
         autocrlf: AutoCrlf::False,
         eol: Eol::Native,
@@ -142,7 +142,7 @@ fn test_config(sparse_checkout: bool) -> GitConfig {
     }
 }
 
-fn output_text(out: &Output) -> String {
+pub(super) fn output_text(out: &Output) -> String {
     String::from_utf8(out.stdout.clone())
         .unwrap()
         .trim()
@@ -166,11 +166,11 @@ fn head_tree(scratch: &Scratch) -> GitId {
     )))
 }
 
-fn head_id(scratch: &Scratch) -> GitId {
+pub(super) fn head_id(scratch: &Scratch) -> GitId {
     id_from_hex(&output_text(&git_ok(scratch, &["rev-parse", "HEAD"])))
 }
 
-fn commit_file(scratch: &Scratch, path: &str, content: &str) {
+pub(super) fn commit_file(scratch: &Scratch, path: &str, content: &str) {
     fs::write(scratch.work.join(path), content).unwrap();
     git_ok(scratch, &["add", path]);
     git_ok(scratch, &["commit", "--quiet", "-m", path]);
@@ -184,7 +184,7 @@ fn ls_files_t(scratch: &Scratch) -> String {
     output_text(&git_ok(scratch, &["ls-files", "-t"]))
 }
 
-fn status_porcelain(scratch: &Scratch) -> String {
+pub(super) fn status_porcelain(scratch: &Scratch) -> String {
     output_text(&git_ok(scratch, &["status", "--porcelain"]))
 }
 
@@ -863,7 +863,9 @@ fn which_git() -> Option<PathBuf> {
 
 /// A logging wrapper around the real Git: every invocation appends its
 /// arguments to `log`, then runs the real binary.
-fn logging_git(log: &Path) -> Option<(crate::git::binary::test_support::TestDir, PathBuf)> {
+pub(super) fn logging_git(
+    log: &Path,
+) -> Option<(crate::git::binary::test_support::TestDir, PathBuf)> {
     let real = which_git()?;
     #[cfg(not(windows))]
     let unix = format!(
