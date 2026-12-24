@@ -184,3 +184,84 @@ fn write_pack_produces_byte_identical_pack_and_index_across_orders() {
         fs::read(&sum_b.idx_path).unwrap()
     );
 }
+
+#[test]
+fn pack_trailer_crc_matches_full_scan_across_raw_and_lz4_entries() {
+    let dir = TestDir::new("pack-trailer-crc");
+    let packs = dir.path().join("packs");
+
+    let compressible = Blob {
+        content: vec![b'Z'; 12_288],
+    }
+    .encode()
+    .unwrap();
+    let id_lz4 = ObjectId::of_encoded(HashAlgorithm::Sha384, &compressible);
+
+    let tiny = Blob {
+        content: b"raw".to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let id_tiny = ObjectId::of_encoded(HashAlgorithm::Sha384, &tiny);
+
+    let empty = Blob {
+        content: Vec::new(),
+    }
+    .encode()
+    .unwrap();
+    let id_empty = ObjectId::of_encoded(HashAlgorithm::Sha384, &empty);
+
+    let mut rand_bytes = vec![0u8; 4096];
+    aws_lc_rs::rand::fill(&mut rand_bytes).unwrap();
+    let random_blob = Blob {
+        content: rand_bytes,
+    }
+    .encode()
+    .unwrap();
+    let id_raw = ObjectId::of_encoded(HashAlgorithm::Sha384, &random_blob);
+
+    let summary = write_pack(
+        &packs,
+        HashAlgorithm::Sha384,
+        vec![
+            (id_lz4.clone(), compressible.clone()),
+            (id_tiny.clone(), tiny.clone()),
+            (id_empty.clone(), empty.clone()),
+            (id_raw.clone(), random_blob.clone()),
+        ],
+    )
+    .unwrap();
+
+    let pack_bytes = fs::read(&summary.pack_path).unwrap();
+    assert_eq!(u64::try_from(pack_bytes.len()).unwrap(), summary.pack_bytes);
+    assert!(pack_bytes.len() > HEADER_LEN + TRAILER_LEN);
+
+    let body_len = pack_bytes.len() - TRAILER_LEN;
+    let expected_crc = crc32c::crc32c(&pack_bytes[..body_len]);
+    let actual_crc = u32::from_be_bytes(pack_bytes[body_len..].try_into().unwrap());
+    assert_eq!(actual_crc, expected_crc);
+
+    // Verify both raw and LZ4 entries are present in the written pack.
+    let mut saw_raw = false;
+    let mut saw_lz4 = false;
+    let mut pos = HEADER_LEN;
+    while pos < body_len {
+        let comp = pack_bytes[pos];
+        match comp {
+            COMP_RAW => saw_raw = true,
+            COMP_LZ4 => saw_lz4 = true,
+            other => panic!("unexpected compression flag {other}"),
+        }
+        let stored_len =
+            u32::from_be_bytes(pack_bytes[pos + 5..pos + 9].try_into().unwrap()) as usize;
+        pos += ENTRY_HEADER_LEN + stored_len + ENTRY_CRC_LEN;
+    }
+    assert_eq!(pos, body_len);
+    assert!(saw_raw, "expected at least one raw entry");
+    assert!(saw_lz4, "expected at least one LZ4 entry");
+
+    assert_eq!(get_from_packs(&packs, &id_lz4).unwrap(), Some(compressible));
+    assert_eq!(get_from_packs(&packs, &id_tiny).unwrap(), Some(tiny));
+    assert_eq!(get_from_packs(&packs, &id_empty).unwrap(), Some(empty));
+    assert_eq!(get_from_packs(&packs, &id_raw).unwrap(), Some(random_blob));
+}

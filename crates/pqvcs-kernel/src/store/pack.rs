@@ -7,8 +7,8 @@
 //! This format is a draft in the early developer preview and is not frozen.
 //!
 //! Publication is two-phase and atomic:
-//! 1. Write `.pack` to a temp file, `sync_all`, rename to `pack-<id>.pack`, `sync_dir`.
-//! 2. Write `.idx` to a temp file, `sync_all`, rename to `pack-<id>.idx`, `sync_dir`.
+//! 1. Write `.pack` to a temp file, `sync_data`, rename to `pack-<id>.pack`, `sync_dir`.
+//! 2. Write `.idx` to a temp file, `sync_data`, rename to `pack-<id>.idx`, `sync_dir`.
 //!
 //! Readers discover published packs solely through `*.idx` files. A crash before
 //! step 2 completes leaves an orphaned `.pack` (or `.tmp-*`) ignored by readers
@@ -23,6 +23,7 @@ use super::fs::{create_dirs_durably, create_temp, sync_dir, MAX_OBJECT_LEN};
 use super::verified;
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
+use crate::log::combine_prefix_crc;
 use crate::regular_file;
 
 const PACK_MAGIC: &[u8; 8] = b"ORDPACK\x01";
@@ -30,13 +31,18 @@ const IDX_MAGIC: &[u8; 8] = b"ORDPIDX\x01";
 
 #[doc(hidden)]
 pub const HEADER_LEN: usize = 16;
-const TRAILER_LEN: usize = 4;
-const ENTRY_HEADER_LEN: usize = 9; // comp (1) + uncompressed_len (4) + stored_len (4)
-const ENTRY_CRC_LEN: usize = 4;
+#[doc(hidden)]
+pub const TRAILER_LEN: usize = 4;
+#[doc(hidden)]
+pub const ENTRY_HEADER_LEN: usize = 9; // comp (1) + uncompressed_len (4) + stored_len (4)
+#[doc(hidden)]
+pub const ENTRY_CRC_LEN: usize = 4;
 const IDX_RECORD_META_LEN: usize = 16; // offset (8) + stored_len (4) + uncompressed_len (4)
 
-const COMP_RAW: u8 = 0;
-const COMP_LZ4: u8 = 1;
+#[doc(hidden)]
+pub const COMP_RAW: u8 = 0;
+#[doc(hidden)]
+pub const COMP_LZ4: u8 = 1;
 
 /// Maximum index file size accepted on read (256 MiB).
 const MAX_IDX_LEN: u64 = 256 << 20;
@@ -538,6 +544,7 @@ pub mod publish_hook {
 struct EncodedPackEntry {
     entry_hdr: [u8; ENTRY_HEADER_LEN],
     compressed: Option<Vec<u8>>,
+    entry_crc: u32,
     entry_crc_bytes: [u8; ENTRY_CRC_LEN],
     uncompressed_len: u32,
     stored_len: u32,
@@ -546,13 +553,11 @@ struct EncodedPackEntry {
 fn write_pack_chunk(
     writer: &mut impl Write,
     hash: &mut aws_lc_rs::digest::Context,
-    crc: &mut u32,
     off: &mut u64,
     chunk: &[u8],
 ) -> io::Result<()> {
     writer.write_all(chunk)?;
     hash.update(chunk);
-    *crc = crc32c::crc32c_append(*crc, chunk);
     let len_u64 =
         u64::try_from(chunk.len()).map_err(|_| invalid_data("pack chunk length overflow"))?;
     *off = off
@@ -621,6 +626,7 @@ pub fn write_pack(
         Ok(EncodedPackEntry {
             entry_hdr,
             compressed: compressed_opt,
+            entry_crc,
             entry_crc_bytes: entry_crc.to_be_bytes(),
             uncompressed_len,
             stored_len,
@@ -645,18 +651,12 @@ pub fn write_pack(
         HashAlgorithm::Sha384 => &aws_lc_rs::digest::SHA384,
         HashAlgorithm::Sha512 => &aws_lc_rs::digest::SHA512,
     });
-    let mut pack_crc: u32 = 0;
+    let mut pack_crc: u32 = crc32c::crc32c(&pack_header);
     let mut offset: u64 = 0;
 
     let build_result: Result<(Vec<IndexEntry>, u64, u64), KernelError> = (|| {
         let mut pack_writer = io::BufWriter::with_capacity(PACK_WRITE_BUF_CAPACITY, pack_file);
-        write_pack_chunk(
-            &mut pack_writer,
-            &mut hash_ctx,
-            &mut pack_crc,
-            &mut offset,
-            &pack_header,
-        )?;
+        write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, &pack_header)?;
 
         let mut index_entries = Vec::with_capacity(objects.len());
         let mut total_uncompressed: u64 = 0;
@@ -670,24 +670,22 @@ pub fn write_pack(
             write_pack_chunk(
                 &mut pack_writer,
                 &mut hash_ctx,
-                &mut pack_crc,
                 &mut offset,
                 &entry.entry_hdr,
             )?;
+            write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, payload)?;
             write_pack_chunk(
                 &mut pack_writer,
                 &mut hash_ctx,
-                &mut pack_crc,
-                &mut offset,
-                payload,
-            )?;
-            write_pack_chunk(
-                &mut pack_writer,
-                &mut hash_ctx,
-                &mut pack_crc,
                 &mut offset,
                 &entry.entry_crc_bytes,
             )?;
+
+            let entry_body_len = ENTRY_HEADER_LEN
+                .checked_add(payload.len())
+                .ok_or_else(|| invalid_data("pack entry length overflow"))?;
+            pack_crc = combine_prefix_crc(pack_crc, entry.entry_crc, entry_body_len);
+            pack_crc = crc32c::crc32c_append(pack_crc, &entry.entry_crc_bytes);
 
             index_entries.push(IndexEntry {
                 digest: id.digest().to_vec(),
@@ -704,7 +702,7 @@ pub fn write_pack(
             .checked_add(u64::try_from(TRAILER_LEN).unwrap_or(4))
             .ok_or_else(|| invalid_data("pack total length overflow"))?;
         let pack_file = pack_writer.into_inner().map_err(|e| e.into_error())?;
-        pack_file.sync_all()?;
+        pack_file.sync_data()?;
         Ok((index_entries, total_uncompressed, pack_bytes))
     })();
 
@@ -774,7 +772,7 @@ pub fn write_pack(
     let (idx_temp, mut idx_file) = create_temp(packs_dir)?;
     let idx_write = idx_file
         .write_all(&idx_bytes_buf)
-        .and_then(|()| idx_file.sync_all())
+        .and_then(|()| idx_file.sync_data())
         .and_then(|()| {
             drop(idx_file);
             fs::rename(&idx_temp, &idx_path)

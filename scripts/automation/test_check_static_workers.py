@@ -47,9 +47,11 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
             'if [[ -n "$ci_lane" ]]; then',
         )
 
-        # Duplicate automation unittest discovery is owned by check (linux automation).
+        # Duplicate automation and M8 lab unittest discovery are owned by check (linux automation).
         self.assertNotIn("automation_tests", ci_static_block)
         self.assertNotIn("discover -s scripts/automation", ci_static_block)
+        self.assertNotIn("m8_lab", ci_static_block)
+        self.assertNotIn("discover -s scripts/m8-lab", ci_static_block)
 
         # Snapshot drift check must remain in --ci-static.
         self.assertIn("$static_tmp/snapshot_drift", ci_static_block)
@@ -57,6 +59,11 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
 
         # Parallel Python worker pool must disable .pyc writes to avoid races.
         self.assertIn("export PYTHONDONTWRITEBYTECODE=1", ci_static_block)
+        # Worker A runs unified parity mode and Worker B receives metadata + receipt env vars.
+        self.assertIn("--verify-parity --parity-receipt", ci_static_block)
+        self.assertIn('export ORD_CARGO_METADATA_PATH="$static_metadata_json"', ci_static_block)
+        self.assertIn('export ORD_FMT_PARITY_RECEIPT="$static_fmt_receipt"', ci_static_block)
+        self.assertIn('export ORD_FMT_PARITY_RC_PATH="$static_tmp/fmt.rc"', ci_static_block)
 
         launched = re.findall(
             r'(?:run_bg_step|bg_pool_launch\s+"[^"]+")\s+"\$static_tmp/([a-z0-9_]+)"',
@@ -99,6 +106,14 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
             'flush_bg_step "automation and snapshot contract tests" "$local_tmp/automation_tests"',
             local_tail_block,
         )
+        self.assertIn(
+            'bg_pool_launch "$local_tail_jobs" "$local_tmp/m8_lab" "$python" -m unittest discover -s scripts/m8-lab -p \'test_*.py\'',
+            local_tail_block,
+        )
+        self.assertIn(
+            'flush_bg_step "M8 lab harness unit tests" "$local_tmp/m8_lab"',
+            local_tail_block,
+        )
 
         launched = re.findall(
             r'bg_pool_launch\s+"[^"]+"\s+"\$local_tmp/([a-z0-9_]+)"',
@@ -120,7 +135,15 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
             "    if ($Worker) {",
         )
 
+        # Duplicate M8 lab unittest discovery is owned by check (linux automation).
+        self.assertNotIn('"m8_lab"', ci_static_block)
+        self.assertNotIn("scripts/m8-lab", ci_static_block)
+
         self.assertIn('$env:PYTHONDONTWRITEBYTECODE = "1"', ci_static_block)
+        self.assertIn("--verify-parity --parity-receipt", ci_static_block)
+        self.assertIn("$env:ORD_CARGO_METADATA_PATH = $metadataPath", ci_static_block)
+        self.assertIn("$env:ORD_FMT_PARITY_RECEIPT = $fmtReceiptPath", ci_static_block)
+        self.assertIn('$env:ORD_FMT_PARITY_RC_PATH = (Join-Path $tmpDir "fmt.rc")', ci_static_block)
         self.assertIn("CreateRunspacePool", ci_static_block)
 
         worker_a_steps = re.findall(
@@ -224,6 +247,9 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
             entry = {
                 "args": args,
                 "dont_write_bytecode": os.environ.get("PYTHONDONTWRITEBYTECODE", ""),
+                "metadata_path": os.environ.get("ORD_CARGO_METADATA_PATH", ""),
+                "parity_receipt": os.environ.get("ORD_FMT_PARITY_RECEIPT", ""),
+                "parity_rc_path": os.environ.get("ORD_FMT_PARITY_RC_PATH", ""),
             }
             with log_file.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(entry) + "\\n")
@@ -268,6 +294,7 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
         self.assertIn("==> context doc and snapshot drift check", ok_proc.stdout)
         self.assertNotIn("==> automation and snapshot contract tests", ok_proc.stdout)
+        self.assertNotIn("==> M8 lab harness unit tests", ok_proc.stdout)
         self.assertIn("Linux CI static checks passed.", ok_proc.stdout)
 
         records = [
@@ -279,6 +306,14 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
             any("scripts/automation" in " ".join(r["args"]) and "unittest" in r["args"] for r in records),
             f"unexpected scripts/automation unittest run in --ci-static: {records}",
         )
+        self.assertFalse(
+            any("scripts/m8-lab" in " ".join(r["args"]) and "unittest" in r["args"] for r in records),
+            f"unexpected scripts/m8-lab unittest run in --ci-static: {records}",
+        )
+        fmt_records = [r for r in records if r["args"][:1] == ["scripts/check_fmt.py"]]
+        self.assertEqual(len(fmt_records), 1, fmt_records)
+        self.assertIn("--verify-parity", fmt_records[0]["args"])
+        self.assertIn("--parity-receipt", fmt_records[0]["args"])
         worker_b_records = [r for r in records if r["args"][:1] != ["scripts/check_fmt.py"]]
         self.assertTrue(worker_b_records)
         for rec in worker_b_records:
@@ -286,6 +321,18 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
                 rec["dont_write_bytecode"],
                 "1",
                 f"expected PYTHONDONTWRITEBYTECODE=1 for Worker B step: {rec}",
+            )
+            self.assertTrue(
+                rec["metadata_path"].endswith("cargo-metadata.json"),
+                f"expected ORD_CARGO_METADATA_PATH for Worker B step: {rec}",
+            )
+            self.assertTrue(
+                rec["parity_receipt"].endswith("fmt-parity.json"),
+                f"expected ORD_FMT_PARITY_RECEIPT for Worker B step: {rec}",
+            )
+            self.assertTrue(
+                rec["parity_rc_path"].endswith("fmt.rc"),
+                f"expected ORD_FMT_PARITY_RC_PATH for Worker B step: {rec}",
             )
 
         # Simulate a non-zero exit in a parallel Worker B step and verify all later
@@ -344,6 +391,7 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
 
         ok_proc = run_ps1_ci_static()
         self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
+        self.assertNotIn("==> M8 lab harness unit tests", ok_proc.stdout)
         self.assertIn("Windows CI static checks passed.", ok_proc.stdout)
 
         records = [
@@ -351,6 +399,14 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
             for line in py_log.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
+        self.assertFalse(
+            any("scripts/m8-lab" in " ".join(r["args"]) and "unittest" in r["args"] for r in records),
+            f"unexpected scripts/m8-lab unittest run in -CiStatic: {records}",
+        )
+        fmt_records = [r for r in records if r["args"][:1] == ["scripts/check_fmt.py"]]
+        self.assertEqual(len(fmt_records), 1, fmt_records)
+        self.assertIn("--verify-parity", fmt_records[0]["args"])
+        self.assertIn("--parity-receipt", fmt_records[0]["args"])
         worker_b_records = [r for r in records if r["args"][:1] != ["scripts/check_fmt.py"]]
         self.assertTrue(worker_b_records)
         for rec in worker_b_records:
@@ -358,6 +414,18 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
                 rec["dont_write_bytecode"],
                 "1",
                 f"expected PYTHONDONTWRITEBYTECODE=1 for Worker B step: {rec}",
+            )
+            self.assertTrue(
+                rec["metadata_path"].endswith("cargo-metadata.json"),
+                f"expected ORD_CARGO_METADATA_PATH for Worker B step: {rec}",
+            )
+            self.assertTrue(
+                rec["parity_receipt"].endswith("fmt-parity.json"),
+                f"expected ORD_FMT_PARITY_RECEIPT for Worker B step: {rec}",
+            )
+            self.assertTrue(
+                rec["parity_rc_path"].endswith("fmt.rc"),
+                f"expected ORD_FMT_PARITY_RC_PATH for Worker B step: {rec}",
             )
 
         fail_proc = run_ps1_ci_static(fail_substr="docs/m9")

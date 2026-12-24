@@ -189,10 +189,33 @@ resolve_upstream_base() {
     return 1
 }
 
+is_default_branch_ref() {
+    ref_name="$1"
+    case "$ref_name" in
+        refs/heads/main|refs/heads/master)
+            return 0
+            ;;
+    esac
+    if [ -n "$remote_name" ]; then
+        head_target="$(git symbolic-ref -q "refs/remotes/${remote_name}/HEAD" 2>/dev/null || true)"
+        remote_prefix="refs/remotes/${remote_name}/"
+        case "$head_target" in
+            "${remote_prefix}"*)
+                default_branch="${head_target#"$remote_prefix"}"
+                if [ -n "$default_branch" ] && [ "$ref_name" = "refs/heads/${default_branch}" ]; then
+                    return 0
+                fi
+                ;;
+        esac
+    fi
+    return 1
+}
+
 saw_line=false
 has_non_delete_push=false
 privacy_fail_open=false
 privacy_ranges=""
+naming_full=false
 pushed_changed_files=""
 rust_fail_open=false
 needs_rust=false
@@ -248,9 +271,40 @@ else
                 privacy_fail_open=true
                 break
             fi
-            privacy_ranges="${privacy_ranges:+${privacy_ranges} }${remote_sha}..${local_sha}"
-            changed="$(git diff --name-only --no-renames "$remote_sha...$local_sha" 2>/dev/null || true)"
+            effective_base=""
+            if ! is_default_branch_ref "$remote_ref"; then
+                old_upstream_base="$(resolve_upstream_base "$remote_sha" || true)"
+                upstream_base="$(resolve_upstream_base "$local_sha" || true)"
+                if [ -n "$old_upstream_base" ] \
+                    && [ -n "$upstream_base" ] \
+                    && [ "$upstream_base" != "$old_upstream_base" ] \
+                    && git merge-base --is-ancestor "$old_upstream_base" "$upstream_base" 2>/dev/null; then
+                    effective_base="$upstream_base"
+                fi
+            fi
+            if [ -n "$effective_base" ]; then
+                privacy_ranges="${privacy_ranges:+${privacy_ranges} }${effective_base}..${local_sha}"
+                if [ "$effective_base" = "$local_sha" ]; then
+                    continue
+                fi
+                changed="$(git diff --name-only --no-renames "$effective_base..$local_sha" 2>/dev/null || true)"
+            else
+                privacy_ranges="${privacy_ranges:+${privacy_ranges} }${remote_sha}..${local_sha}"
+                changed="$(git diff --name-only --no-renames "$remote_sha...$local_sha" 2>/dev/null || true)"
+            fi
         fi
+
+        case "
+${changed}
+" in
+            *"
+scripts/naming-guard.py
+"*|*"
+scripts/naming-guard-baseline.json
+"*)
+                naming_full=true
+                ;;
+        esac
 
         if ! classify_diff "$changed"; then
             fail_open_all
@@ -280,13 +334,28 @@ run_privacy_guard() {
     step "privacy and hygiene guard" without_hook_git_environment "$python_bin" scripts/privacy-guard.py "$@"
 }
 
+run_naming_guard() {
+    if [ "$privacy_fail_open" = "true" ] \
+        || [ -z "$privacy_ranges" ] \
+        || [ "${ORD_FULL_PREPUSH:-0}" = "1" ] \
+        || [ "$naming_full" = "true" ]; then
+        step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py
+        return
+    fi
+    set --
+    for rev_range in $privacy_ranges; do
+        set -- "$@" --rev-range "$rev_range"
+    done
+    step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py "$@"
+}
+
 if [ "$has_non_delete_push" = "true" ]; then
     if ! python_bin="$(resolve_python)"; then
         printf 'FAILED [pre-push]: Python (python3 or python) is required for privacy, action-pin, automation, and isolated full checks but was not found on PATH.\n' >&2
         exit 1
     fi
     run_privacy_guard
-    step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py
+    run_naming_guard
 fi
 
 if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ]; then
