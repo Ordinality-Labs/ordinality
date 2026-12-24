@@ -18,7 +18,7 @@ Self-contained, zero-dependency desktop interactive prototype suite (`index.html
 
 1. **Action Log (`#action-log`)**: Chronological `ord log` history with actor filtering (`Human`, `Agent Runs`, `Git Bridge`), touched-path inspection, proof jump links, and `ord undo --dry-run` preview.
 2. **Conflict Resolver (`#conflict-resolver`)**: 3-way `ord resolve --3way` workbench with conflict queue (`220px`), split `Base | Ours | Theirs` comparison, per-hunk `Keep Ours` / `Keep Theirs` / `Combine Both` actions, editable `Resolved Output Preview`, and inline `ord proof verify --offline` receipt pane (`340px`).
-3. **Offline Proofs (`#offline-proofs`)**: Dedicated `ord proof verify --offline` and `ord proof show --json` inspector for local `.ocp` PCC proof bundles, Ed25519 signatures, BLAKE3 tree hashes, and local ACW warrant scopes.
+3. **Offline Proofs (`#offline-proofs`)**: Dedicated `ord proof verify --offline` and `ord proof show --json` inspector for local `.ocp` PCC proof bundles, ML-DSA-87 + ECDSA P-384 composite signatures, SHA-384 tree hashes, and local ACW warrant scopes.
 4. **Git Bridge (`#git-bridge`)**: Colocated `.ord <-> .git` drift inspector (`260px` sync rail, `560px` parked/diverged revisions table, `420px` side-by-side `.git tree` vs `.ord tree` inspector and `ord git sync --dry-run` preview).
 5. **Rehearsal Matrix (`#rehearsal-matrix`)**: Read-only multi-candidate integration rehearsal (`ord rehearse inventory --json`, `ord rehearse pairs --base <rev> --json`) with a `220px` candidate rail (`pqvcs/rehearsal-inventory/v1`), central pairwise merge matrix (`pqvcs/rehearsal/v1`), right-hand conflict path and overlay-cap inspector, and bottom `ordinality.cli.v1` JSON strip.
 6. **Agent Guardrails (`#agent-guardrails`)**: Agent run lifecycle and guardrail audit (`ord agent list`, `ord agent show --stat`, `ord agent diff`, `ord agent policy`, `ord agent close`) with status filters (`active`, `ended`, `closed`, `dead`), unified diff / file-stat toggle, layered scope and deny-path policy inspector, and dead-run close action.
@@ -45,7 +45,7 @@ python3 docs/prototypes/prototype_audit.py --json
 python3 -m unittest docs/prototypes/test_prototype_audit.py
 ```
 
-The gate asserts `TOTAL: clutter=0, legacy_sor=0` and `10/10` (`100.0%`) core view coverage, failing with a non-zero exit code if decorative clutter, legacy CLI naming, missing workflow panels, or unshipped/unverified claims are reintroduced.
+The gate asserts `TOTAL: clutter=0, legacy_naming=0` and `10/10` (`100.0%`) core view coverage, failing with a non-zero exit code if decorative clutter, legacy CLI naming, missing workflow panels, or unshipped/unverified claims are reintroduced.
 
 ## Local-First Preview Scope
 

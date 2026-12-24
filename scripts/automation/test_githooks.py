@@ -12,6 +12,7 @@ if _AUTOMATION_DIR not in sys.path:
     sys.path.insert(0, _AUTOMATION_DIR)
 
 from githooks_binary_replay_test import BinaryReplayHooksMixin  # noqa: E402
+from githooks_parallel_test import ParallelPreCommitHooksMixin  # noqa: E402
 from githooks_test_support import (  # noqa: E402
     assert_shared_deps_metadata,
     cleanup_template_cache as _cleanup_template_cache,
@@ -43,7 +44,7 @@ def _get_template_fixture():
     shutil.which("git") and shutil.which("sh") and shutil.which("bash"),
     "hook regression tests need git, sh, and bash",
 )
-class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
+class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest.TestCase):
     _copy_hook_support_into = staticmethod(copy_hook_support_into)
 
     @classmethod
@@ -825,6 +826,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
             ("test_required_checks.py", "RequiredChecksStub"),
             ("test_workflow_concurrency.py", "WorkflowConcurrencyStub"),
             ("test_ci_scope.py", "CiScopeStub"),
+            ("test_gha_sccache_and_scoped_caches.py", "GhaSccacheStub"),
             ("test_repro_paths.py", "ReproPathsStub"),
         )
         for filename, cls_name in ok_stubs:
@@ -884,7 +886,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
 
         # Multi-ref push accumulates paths across pushed refs and runs all owning modules.
         scope_sha = commit_branch("scope-branch", "scripts/ci-scope-graph.py", "GRAPH = True\n", "update ci-scope-graph")
-        assert_targeted(f"{wf_ref}refs/heads/scope-branch {scope_sha} refs/heads/scope-branch {stubs_sha}\n", 4)
+        assert_targeted(f"{wf_ref}refs/heads/scope-branch {scope_sha} refs/heads/scope-branch {stubs_sha}\n", 5)
 
         # Unmapped automation file, ORD_FULL_PREPUSH=1, and empty stdin fail open to the full suite.
         unknown_sha = commit_branch("unknown-branch", "scripts/automation/unknown_helper.py", "VALUE = 1\n", "add unknown automation helper")
@@ -2024,7 +2026,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
         write_executable(
             self.repo / "scripts" / "ci-scope.sh",
             "#!/usr/bin/env bash\n"
-            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\nbinary_replay=false\\n'\n",
+            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\ndocs_static=false\\nbinary_replay=false\\n'\n",
         )
         check_log = self.tmp_root / "push_fail_open.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
@@ -2427,7 +2429,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
             "origin",
         )
         self.assertEqual(rebase_res.returncode, 0, rebase_res.stdout + rebase_res.stderr)
-        self.assertIn("skipping remaining checks", rebase_res.stdout)
+        self.assertIn("no Rust files changed; skipping full check suite", rebase_res.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", rebase_res.stdout)
         self.assertNotIn("automation unit tests", rebase_res.stdout)
         self.assertFalse(check_log.exists())
@@ -2450,7 +2452,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
             "origin",
         )
         self.assertEqual(merge_res.returncode, 0, merge_res.stdout + merge_res.stderr)
-        self.assertIn("skipping remaining checks", merge_res.stdout)
+        self.assertIn("no Rust files changed; skipping full check suite", merge_res.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", merge_res.stdout)
         self.assertNotIn("automation unit tests", merge_res.stdout)
         self.assertFalse(check_log.exists())
@@ -2471,7 +2473,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
             "origin",
         )
         self.assertEqual(real_merge_res.returncode, 0, real_merge_res.stdout + real_merge_res.stderr)
-        self.assertIn("skipping remaining checks", real_merge_res.stdout)
+        self.assertIn("no Rust files changed; skipping full check suite", real_merge_res.stdout)
 
         write_text(self.repo / "docs" / "sync-probe.md", f"leaked path: {BAD_LINUX_HOME}\n")
         git(self.repo, "add", "docs/sync-probe.md")
@@ -2703,7 +2705,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
             "origin",
         )
         self.assertEqual(non_sync_res.returncode, 0, non_sync_res.stdout + non_sync_res.stderr)
-        self.assertIn("skipping remaining checks", non_sync_res.stdout)
+        self.assertIn("no Rust files changed; skipping full check suite", non_sync_res.stdout)
         self.assertFalse(check_log.exists())
         self.assertEqual(
             privacy_args_log.read_text(encoding="utf-8").splitlines(),

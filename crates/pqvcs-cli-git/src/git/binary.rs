@@ -547,6 +547,16 @@ impl Git {
     }
 }
 
+/// Seeds the in-process selected-executable cache for the current environment
+/// selection key when warm `config-cache` validation confirms `exe`.
+pub(crate) fn cache_selected_executable(exe: PathBuf) {
+    let key = ExecutableEnvKey::current();
+    SELECTED_EXECUTABLES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, exe);
+}
+
 /// The Git executable the next lookup would use, resolved like [`Git::find`]
 /// resolves it, without starting the executable. Positive results are cached
 /// per environment selection key for this process.
@@ -730,7 +740,7 @@ fn scrub_environment_interactive(command: &mut Command, stdin_is_tty: bool) {
 }
 
 /// The variable holding the real work tree for commands from [`Git::run_in`].
-pub const WORK_TREE_ENV: &str = "ORD_WORK_TREE";
+pub(crate) const WORK_TREE_ENV: &str = "ORD_WORK_TREE";
 
 /// The command name used in errors: the first plumbing argument, after any
 /// leading `-c <setting>` pairs.

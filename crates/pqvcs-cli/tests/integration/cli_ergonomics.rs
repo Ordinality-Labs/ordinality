@@ -139,7 +139,11 @@ fn global_quiet_and_verbose_flags_work_and_conflict() {
 
     let quiet_ver = ord.run(["--quiet", "version"]);
     assert_eq!(quiet_ver.status.code(), Some(0), "{}", stderr(&quiet_ver));
-    assert!(stdout(&quiet_ver).starts_with("ord "));
+    assert!(
+        quiet_ver.stdout.is_empty(),
+        "expected --quiet version to suppress stdout, got: {}",
+        stdout(&quiet_ver)
+    );
     assert!(quiet_ver.stderr.is_empty());
 
     let verbose_ver = ord.run(["--verbose", "version"]);

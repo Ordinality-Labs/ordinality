@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -245,7 +245,7 @@ fn finish_snapshot(
                 bridge.config(),
             )?);
         }
-        write_stdout(&text)?;
+        crate::term::print_human(&text, presentation)?;
     }
     super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))
 }
@@ -356,14 +356,4 @@ fn io_error(path: &Path, source: io::Error) -> CliError {
         path: path.to_path_buf(),
         source,
     }
-}
-
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
 }

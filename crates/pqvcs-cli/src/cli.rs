@@ -5,6 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use clap::error::ErrorKind;
 use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand};
 
 mod dispatch;
@@ -13,6 +14,7 @@ mod tests;
 
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
+use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::diff::{self, DiffArgs};
@@ -29,7 +31,8 @@ use crate::commands::log::{self, LogArgs};
 use crate::commands::merge::{self, MergeArgs};
 use crate::commands::op::{self, OpCommand};
 use crate::commands::proof_show::{self, ProofCommand};
-use crate::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
+use crate::commands::provenance::{self, ProvenanceArgs};
+use crate::commands::range_diff::{self, RangeDiffArgs};
 use crate::commands::rebase::{self, RebaseArgs};
 use crate::commands::redo::{self, RedoArgs};
 use crate::commands::rehearse::{self, RehearseCommand};
@@ -49,7 +52,8 @@ use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 
-#[derive(Debug, Args)]
+/// Global options accepted before or after any `ord` subcommand.
+#[derive(Debug, Default, PartialEq, Eq, Args)]
 struct GlobalArgs {
     /// Run as if ord was started in <PATH> instead of the current directory.
     /// May be repeated; each path is resolved relative to the previous one.
@@ -85,7 +89,7 @@ struct GlobalArgs {
     /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
     #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
     time: Option<TimeChoice>,
-    /// Suppress non-error advisory output and warnings.
+    /// Suppress human-readable output on success and non-error warnings.
     #[arg(short = 'q', long = "quiet", global = true, conflicts_with = "verbose")]
     quiet: bool,
     /// Emit additional diagnostic context on standard error.
@@ -119,6 +123,9 @@ enum Command {
     Diff(DiffArgs),
     /// Show revision metadata, signer provenance, and diff output.
     Show(ShowArgs),
+    /// Compare two revision ranges or a revision against its predecessor using Change_IDs.
+    #[command(name = "range-diff")]
+    RangeDiff(RangeDiffArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
@@ -188,6 +195,8 @@ enum Command {
     Completions(CompletionsArgs),
     /// Check local environment, key store, preferences, Git, and repository health.
     Doctor(DoctorArgs),
+    /// Generate a sanitized diagnostic bundle for bug reports (read-only).
+    Bugreport(BugreportArgs),
 }
 
 /// Builds the full `clap::Command` definition for `ord` (used by `ord completions`).
@@ -285,18 +294,19 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
-    let verbosity = Verbosity::from_flags(cli.global.quiet, cli.global.verbose);
+    let is_json = json_command(&cli.command).is_some();
+    let verbosity = Verbosity::from_flags(cli.global.quiet && !is_json, cli.global.verbose);
     let presentation = Presentation::resolve(
         cli.global.color,
         cli.global.no_pager,
         cli.global.time,
-        json_command(&cli.command).is_some(),
+        is_json,
         verbosity,
     );
     if let Command::Version(a) = &cli.command {
         if cli.global.change_dir.is_empty() && cli.global.repository.is_none() {
             presentation.verbose("running command: version");
-            return version::version(a);
+            return version::version_with_quiet(a, cli.global.quiet && !a.json);
         }
     }
     let ctx = RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
@@ -310,6 +320,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Status(a) => status::status(a, &ctx),
         Command::Diff(a) => diff::diff(a, &ctx),
         Command::Show(a) => show::show(a, &ctx),
+        Command::RangeDiff(a) => range_diff::range_diff(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
@@ -329,7 +340,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Gc(a) => gc::gc(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
-        Command::Version(a) => version::version(a),
+        Command::Version(a) => version::version_with_quiet(a, cli.global.quiet && !a.json),
         Command::Agent(a) => agent::agent(a, &ctx),
         Command::Hosted(command) => hosted::hosted(command, &ctx),
         Command::Git(command) => git::git(command, &ctx),
@@ -340,15 +351,18 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
         Command::Completions(a) => completions::completions(a, &ctx),
         Command::Doctor(a) => doctor::doctor(a, &ctx),
+        Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
     }
 }
 
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Apply(args) if args.json => Some("apply"),
+        Command::Bugreport(args) if args.json => Some("bugreport"),
         Command::Status(args) if args.json => Some("status"),
         Command::Diff(args) if args.json => Some("diff"),
         Command::Show(args) if args.json => Some("show"),
+        Command::RangeDiff(args) if args.json => Some("range-diff"),
         Command::Evolog(args) if args.json => Some("evolog"),
         Command::Op(command) => match command {
             OpCommand::Log(args) if args.json => Some("op log"),
@@ -358,7 +372,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
         },
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
-        Command::Provenance(args) if args.format == ProvenanceFormat::Json => Some("provenance"),
+        Command::Provenance(args) if args.is_json() => Some("provenance"),
         Command::Gc(args) if args.json => Some("gc"),
         Command::Config(command) => match command {
             ConfigCommand::List(args) if args.json => Some("config list"),
@@ -453,6 +467,21 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 continue;
             }
         }
+        if text == "--no-pager" {
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        if text == "--color" || text == "--time" {
+            if raw_args.get(idx.saturating_add(1)).is_some() {
+                idx = idx.saturating_add(2);
+                continue;
+            }
+            return Ok(raw_args);
+        }
+        if text.starts_with("--color=") || text.starts_with("--time=") {
+            idx = idx.saturating_add(1);
+            continue;
+        }
         if text.starts_with('-') {
             return Ok(raw_args);
         }
@@ -506,7 +535,7 @@ fn finish_exit(
                 return ExitCode::from(*exit_code);
             }
             if let CliError::ProofVerify { output, exit_code } = &e {
-                print!("{output}");
+                let _ = crate::term::print_direct(output);
                 return ExitCode::from(*exit_code);
             }
             if is_proof_verify && matches!(e, CliError::Io { .. }) {
@@ -558,5 +587,13 @@ pub fn run_binary() -> ExitCode {
     };
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli.command);
+    if cli.global.quiet && json_cmd.is_some() {
+        let mut cmd = Cli::command();
+        cmd.error(
+            ErrorKind::ArgumentConflict,
+            "--json can't be combined with --quiet",
+        )
+        .exit();
+    }
     finish_exit(run(&cli), json_cmd, is_proof_verify)
 }

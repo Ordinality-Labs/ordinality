@@ -21,6 +21,9 @@ const MAX_DEPTH: usize = 256;
 /// Default maximum number of decoded trees (and object-kind probes) retained
 /// in a single [`TreeCache`] instance before least-recently-used eviction.
 const DEFAULT_TREE_CACHE_CAPACITY: usize = 4_096;
+/// Default maximum number of subtree conflict summaries retained in a single
+/// [`TreeCache`] instance before least-recently-used eviction.
+const DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY: usize = 65_536;
 
 /// Entry-count and path-byte budget for bounded Merkle tree traversals.
 #[derive(Debug)]
@@ -87,6 +90,33 @@ impl TreeBudget {
                 .checked_sub(sep_prefix_len.saturating_add(name_len))
                 .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
         }
+        Ok(())
+    }
+
+    /// Validates and charges aggregated [`TreeStats`] mounted at `depth` and
+    /// `prefix_len` against the remaining budget.
+    pub fn charge_stats(
+        &mut self,
+        depth: usize,
+        prefix_len: usize,
+        stats: TreeStats,
+    ) -> Result<(), CliError> {
+        self.check_depth(depth.saturating_add(stats.max_depth))?;
+        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
+        self.entries = self
+            .entries
+            .checked_sub(stats.entries)
+            .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
+        let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
+        let total_path_bytes = stats
+            .entries
+            .checked_mul(sep_prefix_len)
+            .and_then(|extra| extra.checked_add(stats.path_bytes))
+            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+        self.path_bytes = self
+            .path_bytes
+            .checked_sub(total_path_bytes)
+            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
         Ok(())
     }
 }
@@ -587,6 +617,15 @@ pub const DEFAULT_BLOB_CACHE_BUDGET: usize = 32 * 1024 * 1024;
 /// (1 MiB, matching the small-file chunking threshold).
 pub const DEFAULT_MAX_CACHED_BLOB_BYTES: usize = 1024 * 1024;
 
+/// Cached conflict summary for a decoded directory subtree.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum SubtreeConflictSummary {
+    /// Subtree contains at least one [`EntryKind::Conflict`] entry.
+    Conflicted,
+    /// Full subtree is conflict-free with aggregated [`TreeStats`].
+    Clean(TreeStats),
+}
+
 /// Caches decoded [`Tree`] objects across structural diffs and path lookups so
 /// untouched subtrees are skipped in O(1) and shared ancestors are decoded once,
 /// while bounding memory with least-recently-used eviction.
@@ -596,6 +635,7 @@ pub struct TreeCache<'a> {
     store: &'a dyn ObjectStore,
     trees: BoundedLruMap<Option<Rc<Tree>>>,
     kinds: BoundedLruMap<Option<ObjectKind>>,
+    conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
     blobs: HashMap<ObjectId, Rc<[u8]>>,
     blob_bytes: usize,
     blob_budget: usize,
@@ -608,6 +648,7 @@ impl std::fmt::Debug for TreeCache<'_> {
         f.debug_struct("TreeCache")
             .field("cached_trees", &self.trees.len())
             .field("cached_kinds", &self.kinds.len())
+            .field("cached_conflict_summaries", &self.conflict_summaries.len())
             .field("cached_blobs", &self.blobs.len())
             .finish()
     }
@@ -629,6 +670,7 @@ impl<'a> TreeCache<'a> {
             store,
             trees: BoundedLruMap::new(max_entries),
             kinds: BoundedLruMap::new(max_entries),
+            conflict_summaries: BoundedLruMap::new(max_entries),
             blobs: HashMap::new(),
             blob_bytes: 0,
             blob_budget: DEFAULT_BLOB_CACHE_BUDGET,
@@ -648,12 +690,25 @@ impl<'a> TreeCache<'a> {
             store,
             trees: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             kinds: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
+            conflict_summaries: BoundedLruMap::new(DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY),
             blobs: HashMap::new(),
             blob_bytes: 0,
             blob_budget,
             max_blob_bytes,
             peak_blob_bytes: 0,
         }
+    }
+
+    pub(super) fn conflict_summary(&mut self, id: &ObjectId) -> Option<SubtreeConflictSummary> {
+        self.conflict_summaries.get(id).copied()
+    }
+
+    pub(super) fn insert_conflict_summary(
+        &mut self,
+        id: ObjectId,
+        summary: SubtreeConflictSummary,
+    ) {
+        self.conflict_summaries.insert(id, summary);
     }
 
     /// Returns a cloned handle to a cached decoded [`Blob`] payload, if present.
@@ -732,6 +787,32 @@ impl<'a> TreeCache<'a> {
                 self.trees.insert(id.clone(), None);
                 Ok(None)
             }
+        }
+    }
+
+    /// Loads and caches a [`Tree`] object when `id` carries the [`Tree`] domain
+    /// tag, returning `Ok(None)` for non-tree objects and propagating decode
+    /// errors for damaged tree-tagged objects.
+    pub fn load_if_tree(&mut self, id: &ObjectId) -> Result<Option<Rc<Tree>>, CliError> {
+        if let Some(cached) = self.trees.get(id) {
+            return Ok(cached.clone());
+        }
+        let bytes = self.store.get(id)?;
+        match Tree::decode(&bytes) {
+            Ok(tree) => {
+                let tree = Rc::new(tree);
+                self.trees.insert(id.clone(), Some(Rc::clone(&tree)));
+                Ok(Some(tree))
+            }
+            Err(_)
+                if !bytes
+                    .strip_prefix(Tree::TAG.name().as_bytes())
+                    .is_some_and(|rest| rest.first() == Some(&0)) =>
+            {
+                self.trees.insert(id.clone(), None);
+                Ok(None)
+            }
+            Err(e) => Err(KernelError::from(e).into()),
         }
     }
 
@@ -2151,62 +2232,81 @@ impl<'a> TreeCache<'a> {
                     },
                 };
 
-                let mut entries: BTreeMap<Vec<u8>, TreeEntry> = match &original_tree {
-                    Some((_, t)) => t
-                        .entries()
-                        .iter()
-                        .map(|e| (e.name.clone(), e.clone()))
-                        .collect(),
-                    None => BTreeMap::new(),
-                };
-
+                let orig_entries: &[TreeEntry] =
+                    original_tree.as_ref().map_or(&[][..], |(_, t)| t.entries());
                 let child_depth = depth.saturating_add(1);
+                let mut updates: Vec<(&[u8], Option<Entry>)> = Vec::with_capacity(children.len());
                 for (name, child_patch) in children {
                     let child_prefix = join(prefix, name);
-                    let child_existing = entries.get(name).cloned();
-                    match self.apply_patch(
+                    let child_existing = original_tree
+                        .as_ref()
+                        .and_then(|(_, orig_tree)| orig_tree.get(name));
+                    let updated = self.apply_patch(
                         write_store,
-                        child_existing.as_ref(),
+                        child_existing,
                         child_patch,
                         &child_prefix,
                         child_depth,
                         budget,
-                    )? {
-                        None => {
-                            entries.remove(name);
-                        }
-                        Some(updated) => {
-                            entries.insert(
-                                name.clone(),
-                                TreeEntry {
-                                    name: name.clone(),
-                                    kind: updated.kind,
-                                    target: updated.target,
-                                },
-                            );
-                        }
+                    )?;
+                    let changed = match (child_existing, &updated) {
+                        (None, None) => false,
+                        (Some(old), Some(new)) => old.kind != new.kind || old.target != new.target,
+                        _ => true,
+                    };
+                    if changed {
+                        updates.push((name.as_slice(), updated));
                     }
                 }
 
-                if entries.is_empty() && depth > 0 {
+                if updates.is_empty() {
+                    if let Some((orig_id, orig_tree)) = original_tree {
+                        return Ok((!orig_tree.entries().is_empty() || depth == 0).then_some(
+                            Entry {
+                                kind: EntryKind::Directory,
+                                target: orig_id,
+                            },
+                        ));
+                    }
+                    if depth > 0 {
+                        return Ok(None);
+                    }
+                }
+
+                let mut out = Vec::with_capacity(orig_entries.len().saturating_add(updates.len()));
+                let mut old_iter = orig_entries.iter().peekable();
+                let mut update_iter = updates.into_iter().peekable();
+                let to_entry = |(name, u): (&[u8], Option<Entry>)| {
+                    u.map(|u| TreeEntry {
+                        name: name.to_vec(),
+                        kind: u.kind,
+                        target: u.target,
+                    })
+                };
+                while let (Some(&old_entry), Some(&(patch_name, _))) =
+                    (old_iter.peek(), update_iter.peek())
+                {
+                    match old_entry.name.as_slice().cmp(patch_name) {
+                        Ordering::Less => {
+                            old_iter.next();
+                            out.push(old_entry.clone());
+                        }
+                        ord => {
+                            if ord == Ordering::Equal {
+                                old_iter.next();
+                            }
+                            out.extend(update_iter.next().and_then(to_entry));
+                        }
+                    }
+                }
+                out.extend(old_iter.cloned());
+                out.extend(update_iter.filter_map(to_entry));
+
+                if out.is_empty() && depth > 0 {
                     return Ok(None);
                 }
 
-                if let Some((orig_id, orig_tree)) = &original_tree {
-                    let unchanged = entries.len() == orig_tree.entries().len()
-                        && entries
-                            .values()
-                            .zip(orig_tree.entries().iter())
-                            .all(|(a, b)| a == b);
-                    if unchanged {
-                        return Ok(Some(Entry {
-                            kind: EntryKind::Directory,
-                            target: orig_id.clone(),
-                        }));
-                    }
-                }
-
-                let tree = Tree::new(entries.into_values().collect())?;
+                let tree = Tree::new(out)?;
                 budget.enter(&tree, prefix)?;
                 let new_id = write_store.unwrap_or(self.store).put(&tree.encode()?)?;
                 self.trees.insert(new_id.clone(), Some(Rc::new(tree)));
