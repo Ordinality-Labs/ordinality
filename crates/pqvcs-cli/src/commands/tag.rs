@@ -21,7 +21,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::git::refs::valid_ref_name;
 use crate::json::{self, Json};
-use crate::keys::current_signer;
+use crate::keys::LazySigner;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -155,8 +155,9 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let (report, mut bridge) =
+        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(&report);
 
     let view_id = idx
@@ -200,7 +201,7 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_type::TAG,
         &next_view,
         &[],
@@ -226,9 +227,9 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let (report, mut bridge) =
-        super::prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
+        super::prepare_for_recovery(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(&report);
 
     let view_id = idx
@@ -254,7 +255,7 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_type::TAG,
         &next_view,
         &[],

@@ -57,14 +57,13 @@ use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 pub use crate::bridge_context::BridgeContext;
 use crate::error::CliError;
 use crate::git::import::ImportSummary;
 use crate::git::mapping::{self, Mapping};
 use crate::git::sync::ExportSummary;
-use crate::keys::SignerProvider;
+use crate::keys::{SignerProvider, VerifiedKeyStore};
 use crate::ops::OpIndex;
 pub(crate) use crate::ops::{open_index_read_only, open_index_write};
 use crate::repo::Repo;
@@ -248,7 +247,7 @@ pub fn prepare_before_snapshot(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
 ) -> Result<BridgeContext, CliError> {
     prepare_before_snapshot_with_policy(repo, idx, signer, key_store, ExportResumePolicy::Strict)
         .map(|(_, ctx)| ctx)
@@ -258,10 +257,10 @@ fn prepare_before_snapshot_with_policy(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
     resume_policy: ExportResumePolicy,
 ) -> Result<(ImportSummary, BridgeContext), CliError> {
-    crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
+    key_store.ensure_for_repo(repo.root())?;
     let (_, mut cached_state) = wc::checkout::retry_pending_with_state(repo, idx, signer)?;
     if wc::checkout::resume_report(repo, idx, signer)?.is_some() {
         cached_state = None;
@@ -280,7 +279,7 @@ fn prepare_before_snapshot_with_policy(
         }
     }
     let ops_before = idx.ops().len();
-    agent::close_dead_runs(repo, idx, key_store, signer)?;
+    agent::close_dead_runs_verified(repo, idx, key_store, signer)?;
     if idx.ops().len() != ops_before {
         cached_state = None;
     }
@@ -312,7 +311,7 @@ pub fn prepare(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
     include: &[Vec<u8>],
 ) -> Result<(SnapshotReport, BridgeContext), CliError> {
     let mut ctx = prepare_before_snapshot(repo, idx, signer, key_store)?;
@@ -328,7 +327,7 @@ pub(crate) fn prepare_for_recovery(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
     include: &[Vec<u8>],
 ) -> Result<(SnapshotReport, BridgeContext), CliError> {
     let (_, mut ctx) = prepare_before_snapshot_with_policy(
@@ -348,7 +347,7 @@ pub(crate) fn prepare_sync(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
 ) -> Result<(SnapshotReport, ImportSummary, BridgeContext), CliError> {
     let (import_summary, mut ctx) = prepare_before_snapshot_with_policy(
         repo,

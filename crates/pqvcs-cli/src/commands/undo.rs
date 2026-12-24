@@ -138,9 +138,11 @@ pub(crate) fn apply_undo_operation(
     // preparation so an unexportable pending Git export cannot block recovery.
     let (report, _) = match kind {
         UndoTargetKind::LatestUndo | UndoTargetKind::OpPrefix(_) => {
-            prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?
+            prepare_for_recovery(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?
         }
-        UndoTargetKind::Redo => prepare(&repo, &mut idx, &signer, &key_store, &[])?,
+        UndoTargetKind::Redo => {
+            prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?
+        }
     };
     for warning in &report.warnings {
         eprintln!("ord: warning: {warning}");

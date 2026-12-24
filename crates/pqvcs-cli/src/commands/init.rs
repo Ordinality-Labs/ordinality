@@ -21,7 +21,9 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::write_warning;
-use crate::keys::{device_signer, ensure_key_store_outside_repo};
+use crate::keys::{
+    device_signer_for_profile, ensure_key_store_outside_repo, Signer, VerifiedKeyStore,
+};
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
 use crate::temp_name;
@@ -73,15 +75,15 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         return Err(CliError::RepositoryExists(target));
     }
     let key_store = KeyStore::device_default()?;
-    ensure_key_store_outside_repo(&root, &key_store)?;
+    let verified_key_store = ensure_key_store_outside_repo(&root, &key_store)?;
     let preflight = if !args.no_git {
         crate::git::colocate::preflight_init(&root)?
     } else {
         None
     };
     let staging = make_staging_dir(&root)?;
-    let op = match build_repository(&staging, &key_store, hash, profile) {
-        Ok(op) => op,
+    let (op, signer) = match build_repository(&staging, &verified_key_store, hash, profile) {
+        Ok(result) => result,
         Err(error) => {
             let _ = fs::remove_dir_all(&staging);
             return Err(error);
@@ -104,7 +106,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
-        finish_snapshot(&root, &key_store, !args.no_git, preflight)
+        finish_snapshot(&root, &signer, !args.no_git, preflight)
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -139,14 +141,14 @@ fn prepare_target_dir(root: &Path) -> Result<(), CliError> {
 /// the real root as one atomic directory entry.
 fn build_repository(
     staging_root: &Path,
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
     hash: HashAlgorithm,
     profile: Profile,
-) -> Result<ObjectId, CliError> {
+) -> Result<(ObjectId, Signer), CliError> {
     let repo = Repo::init(staging_root, hash, profile)?;
     let mut idx = super::open_index_write(&repo)?;
     let mut stderr = io::stderr();
-    let signer = device_signer(&repo, key_store, &mut stderr)?;
+    let signer = device_signer_for_profile(profile, key_store, &mut stderr)?;
 
     let tree = Tree::empty().encode()?;
     let tree_id = repo.store().put(&tree)?;
@@ -160,7 +162,7 @@ fn build_repository(
     };
     let revision = repo.store().put(&change.encode()?)?;
     let view = View::new(revision.clone(), Vec::new())?;
-    record(
+    let op = record(
         &repo,
         &mut idx,
         &signer,
@@ -168,7 +170,8 @@ fn build_repository(
         &view,
         std::slice::from_ref(&revision),
         None,
-    )
+    )?;
+    Ok((op, signer))
 }
 
 /// Opens the renamed repository, colocates with Git unless the user opted
@@ -177,14 +180,12 @@ fn build_repository(
 /// warning names the explicit retry command (Requirement 4).
 fn finish_snapshot(
     cwd: &Path,
-    key_store: &KeyStore,
+    signer: &Signer,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
 ) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let mut stderr = io::stderr();
-    let signer = device_signer(&repo, key_store, &mut stderr)?;
     let mut bridge = super::BridgeContext::default();
     if colocate {
         if let Some((git, config)) = colocate_after_init(&repo, preflight)? {
@@ -194,11 +195,11 @@ fn finish_snapshot(
         crate::git::sync::import_before_snapshot_with_context(
             &repo,
             &mut idx,
-            &signer,
+            signer,
             &mut bridge,
         )?;
     }
-    let report = scan::snapshot_with_context(&repo, &mut idx, &signer, &[], &mut bridge)?;
+    let report = scan::snapshot_with_context(&repo, &mut idx, signer, &[], &mut bridge)?;
     for warning in &report.warnings {
         write_warning(&warning.to_string());
     }
@@ -228,7 +229,7 @@ fn finish_snapshot(
          next: ord status, ord save -m \"<message>\", ord verify\n"
     );
     write_stdout(&text)?;
-    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+    super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))
 }
 
 fn count_tracked_files(repo: &Repo, idx: &OpIndex) -> Result<usize, CliError> {

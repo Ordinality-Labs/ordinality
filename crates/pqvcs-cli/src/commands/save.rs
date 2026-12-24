@@ -26,7 +26,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_view, strip_repo_prefix};
-use crate::keys::LazySigner;
+use crate::keys::{ensure_key_store_outside_repo, LazySigner, VerifiedKeyStore};
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
@@ -78,14 +78,18 @@ fn save_with_terminal(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    let (message, repo) = if args.message.is_none() && is_terminal {
-        let (editor_spec, template, repo_root, config, colocated, signer_kind) = {
+    let (message, repo, verified_key_store) = if args.message.is_none() && is_terminal {
+        let (editor_spec, template, repo_root, config, colocated, signer_kind, verified_key_store) = {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-            let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
-                crate::hooks::SignerKind::Agent
-            } else {
-                crate::hooks::SignerKind::Device
-            };
+            let verified_key_store = ensure_key_store_outside_repo(repo.root(), key_store)?;
+            let signer_kind =
+                if LazySigner::from_verified(&repo, verified_key_store.clone(), SystemClock.now())?
+                    .is_agent()
+                {
+                    crate::hooks::SignerKind::Agent
+                } else {
+                    crate::hooks::SignerKind::Device
+                };
             if args.no_verify && signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
             }
@@ -131,6 +135,7 @@ fn save_with_terminal(
                 repo.config().clone(),
                 colocated,
                 signer_kind,
+                verified_key_store,
             )
         };
         // `repo` and its read lock are dropped before spawning the editor or any hook.
@@ -141,14 +146,18 @@ fn save_with_terminal(
             crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
         }
         let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-        (Some(prompted), repo)
+        (Some(prompted), repo, verified_key_store)
     } else {
         let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-        let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
-            crate::hooks::SignerKind::Agent
-        } else {
-            crate::hooks::SignerKind::Device
-        };
+        let verified_key_store = ensure_key_store_outside_repo(repo.root(), key_store)?;
+        let signer_kind =
+            if LazySigner::from_verified(&repo, verified_key_store.clone(), SystemClock.now())?
+                .is_agent()
+            {
+                crate::hooks::SignerKind::Agent
+            } else {
+                crate::hooks::SignerKind::Device
+            };
         if args.no_verify {
             if signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
@@ -165,13 +174,14 @@ fn save_with_terminal(
                 repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
             }
         }
-        (args.message.clone(), repo)
+        (args.message.clone(), repo, verified_key_store)
     };
 
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
+    let signer = LazySigner::from_verified(&repo, verified_key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
-    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
+    let mut bridge =
+        super::prepare_before_snapshot(&repo, &mut idx, &signer, signer.verified_key_store())?;
     let batch = repo.store().batch();
     let scan = crate::wc::scan::scan_revision_with_store_and_context(
         &repo,
@@ -203,7 +213,11 @@ fn save_with_terminal(
             error => CliError::Proof(error.to_string()),
         })?;
         Some(create_agent_proof(
-            &repo, &batch, resolved, key_store, &snapshot,
+            &repo,
+            &batch,
+            resolved,
+            signer.verified_key_store(),
+            &snapshot,
         )?)
     } else {
         None
@@ -384,7 +398,7 @@ fn create_agent_proof(
     repo: &Repo,
     store: &dyn ObjectStore,
     signer: &crate::keys::Signer,
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
     snapshot: &proof::ProofSnapshot,
 ) -> Result<PathBuf, CliError> {
     let crate::keys::Signer::Agent {
@@ -397,7 +411,7 @@ fn create_agent_proof(
         return Err(KernelError::InvalidParams("agent proof requires an agent signer").into());
     };
     let mut notice = io::stderr();
-    let device = crate::keys::device_signer(repo, key_store, &mut notice)?;
+    let device = crate::keys::device_signer_verified(repo, key_store, &mut notice)?;
     let crate::keys::Signer::Device(device_key) = device else {
         return Err(KernelError::InvalidParams("device_signer returned an agent").into());
     };

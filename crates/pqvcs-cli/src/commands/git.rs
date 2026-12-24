@@ -19,7 +19,7 @@ use crate::git::binary::Git;
 use crate::git::import::ImportSummary;
 use crate::git::sync::{ExportSummary, RefChangeKind};
 use crate::json::{self, Json};
-use crate::keys::LazySigner;
+use crate::keys::{ensure_key_store_outside_repo, LazySigner};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::CliError;
@@ -149,7 +149,8 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
         return super::save::write_stdout("already colocated with Git; nothing to do\n");
     }
     crate::git::colocate::colocate(&repo)?;
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) =
+        super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     super::save::print_snapshot_warnings(&report);
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
     super::save::write_stdout(
@@ -164,7 +165,7 @@ fn sync(ctx: &RunContext) -> Result<(), CliError> {
         return Err(CliError::NotColocated);
     }
     let (report, import_summary, mut bridge) =
-        super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
+        super::prepare_sync(&repo, &mut idx, &signer, signer.verified_key_store())?;
     super::save::print_snapshot_warnings(&report);
     let export_summary =
         super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
@@ -200,11 +201,12 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
         validate_git_arg(refspec, "refspec must be non-empty and not start with '-'")?;
     }
     let (repo, mut idx, key_store) = open_write(ctx)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
+    let signer = LazySigner::from_verified(&repo, verified_key_store.clone(), SystemClock.now())?;
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
-    super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+    super::prepare_before_snapshot(&repo, &mut idx, &signer, signer.verified_key_store())?;
     let git = find_checked_git(&repo, "fetch")?;
 
     let mut git_args: Vec<&OsStr> = vec![OsStr::new("fetch")];
@@ -229,7 +231,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::from_verified(&repo, verified_key_store, SystemClock.now())?;
     let mut post_bridge = super::BridgeContext::default();
     let imported = crate::git::sync::import_before_snapshot_with_context(
         &repo,
@@ -252,12 +254,13 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         validate_git_arg(refspec, "refspec must be non-empty and not start with '-'")?;
     }
     let (repo, mut idx, key_store) = open_write(ctx)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
+    let signer = LazySigner::from_verified(&repo, verified_key_store.clone(), SystemClock.now())?;
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
     let (report, _pre_import, mut bridge) =
-        super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
+        super::prepare_sync(&repo, &mut idx, &signer, signer.verified_key_store())?;
     super::save::print_snapshot_warnings(&report);
     let export_summary =
         super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
@@ -315,7 +318,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::from_verified(&repo, verified_key_store, SystemClock.now())?;
     let mut post_bridge = super::BridgeContext::default();
     let _post_import = crate::git::sync::import_before_snapshot_with_context(
         &repo,

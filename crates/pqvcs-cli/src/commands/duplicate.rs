@@ -73,7 +73,7 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
 
-    let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, _) = super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 

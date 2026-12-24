@@ -22,7 +22,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::display::escape;
 use crate::error::CliError;
-use crate::keys::LazySigner;
+use crate::keys::{ensure_key_store_outside_repo, LazySigner, VerifiedKeyStore};
 use crate::ops::{record, OpIndex};
 use crate::prefs::{LayeredPreferences, PrefKey};
 use crate::repo::{LockMode, Repo};
@@ -585,7 +585,7 @@ fn apply_resolution(
 
     // Run recovery, dead-run cleanup, and Git import before inspecting
     // conflicts, without snapshotting targeted conflict paths yet.
-    super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+    super::prepare_before_snapshot(&repo, &mut idx, &signer, signer.verified_key_store())?;
 
     let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
     if !pre_target.is_wc && matches!(mode, ResolutionMode::MarkResolved { .. }) {
@@ -834,18 +834,20 @@ fn apply_tool_workflow(
     mergetool::validate_tool(&tool, configured_cmd.as_deref())?;
 
     let key_store = KeyStore::device_default()?;
-    let (mut current_target_rev, is_wc, resolved_paths, snapshot_op) = {
+    let (mut current_target_rev, is_wc, resolved_paths, snapshot_op, verified_key_store) = {
         let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
         super::undo::refuse_git_in_progress(&repo, force)?;
         let mut idx = super::open_index_write(&repo)?;
-        let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+        let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
+        let signer =
+            LazySigner::from_verified(&repo, verified_key_store.clone(), SystemClock.now())?;
         let paths = if all {
             Vec::new()
         } else {
             paths_for_repo(&repo, ctx.work_dir(), raw_paths)?
         };
 
-        super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+        super::prepare_before_snapshot(&repo, &mut idx, &signer, signer.verified_key_store())?;
 
         let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
         let pre_conflicts = conflict_entries(&pre_target.flat);
@@ -891,7 +893,13 @@ fn apply_tool_workflow(
         } else {
             pre_target.rev_id
         };
-        (target_rev, pre_target.is_wc, resolved_paths, report.op)
+        (
+            target_rev,
+            pre_target.is_wc,
+            resolved_paths,
+            report.op,
+            verified_key_store,
+        )
     };
     // `repo` and its OS file lock are now dropped before any external merge tool runs.
 
@@ -925,7 +933,7 @@ fn apply_tool_workflow(
             let (new_target_rev, checkout_report) = commit_tool_resolution(
                 ctx,
                 force,
-                &key_store,
+                &verified_key_store,
                 &current_target_rev,
                 is_wc,
                 path,
@@ -1040,7 +1048,7 @@ fn load_tool_initial_output(
 fn commit_tool_resolution(
     ctx: &RunContext,
     force: bool,
-    key_store: &KeyStore,
+    key_store: &VerifiedKeyStore<'_>,
     target_rev: &ObjectId,
     is_wc: bool,
     path: &[u8],
@@ -1051,8 +1059,8 @@ fn commit_tool_resolution(
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
-    super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
+    let signer = LazySigner::from_verified(&repo, key_store.clone(), SystemClock.now())?;
+    super::prepare_before_snapshot(&repo, &mut idx, &signer, signer.verified_key_store())?;
 
     let target = if is_wc {
         load_target_revision(&repo, &idx, None)?

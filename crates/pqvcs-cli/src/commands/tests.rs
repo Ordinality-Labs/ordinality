@@ -2,8 +2,9 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::git::refs::GitState;
-use crate::keys::Signer;
+use crate::keys::{ensure_key_store_outside_repo, Signer};
 use crate::wc::state::WcState;
+use pqvcs_keystore::KeyStore;
 
 #[test]
 fn run_context_chains_c_flags_and_preserves_r_external_dir() {
@@ -68,9 +69,11 @@ fn clean_prepare_and_finish_load_wc_state_once() {
 
     let key_dir = crate::ops::test_support::TestDir::new();
     let key_store = KeyStore::file(key_dir.0.clone());
+    let verified_key_store = ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
 
     crate::wc::state::reset_load_count();
-    let (report, mut bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+    let (report, mut bridge) =
+        prepare(&f.repo, &mut f.idx, &f.device, &verified_key_store, &[]).unwrap();
     finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut bridge)).unwrap();
 
     assert_eq!(
@@ -126,7 +129,9 @@ fn prepare_invalidates_cached_wc_state_after_recovery_and_git_import() {
         s.save(&f.repo).unwrap();
 
         crate::wc::state::reset_load_count();
-        let (_, bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+        let verified_key_store = ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
+        let (_, bridge) =
+            prepare(&f.repo, &mut f.idx, &f.device, &verified_key_store, &[]).unwrap();
         assert!(!f.repo.root().join("gone.txt").exists());
         assert!(bridge
             .wc_state()
@@ -191,7 +196,9 @@ fn prepare_invalidates_cached_wc_state_after_recovery_and_git_import() {
         crate::wc::checkout::begin(&f.repo, &from_tree, &to_tree).unwrap();
 
         crate::wc::state::reset_load_count();
-        let (_, bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+        let verified_key_store = ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
+        let (_, bridge) =
+            prepare(&f.repo, &mut f.idx, &f.device, &verified_key_store, &[]).unwrap();
         assert_eq!(
             fs::read(f.repo.root().join("resumed.txt")).unwrap(),
             b"resumed"
@@ -257,7 +264,9 @@ fn prepare_invalidates_cached_wc_state_after_recovery_and_git_import() {
         fs::write(f.repo.root().join("agent.txt"), b"from-agent").unwrap();
 
         crate::wc::state::reset_load_count();
-        let (_, bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+        let verified_key_store = ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
+        let (_, bridge) =
+            prepare(&f.repo, &mut f.idx, &f.device, &verified_key_store, &[]).unwrap();
         assert!(bridge
             .wc_state()
             .is_some_and(|s| s.records.contains_key(&b"agent.txt"[..])));
@@ -299,7 +308,9 @@ fn prepare_invalidates_cached_wc_state_after_recovery_and_git_import() {
         run_git(&["-c", "maintenance.auto=false", "commit", "-qm", "initial"]);
 
         crate::wc::state::reset_load_count();
-        let (_, bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+        let verified_key_store = ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
+        let (_, bridge) =
+            prepare(&f.repo, &mut f.idx, &f.device, &verified_key_store, &[]).unwrap();
         assert!(bridge
             .wc_state()
             .is_some_and(|s| s.records.contains_key(&b"git.txt"[..])));
@@ -364,4 +375,93 @@ fn bridge_context_invalidates_stale_mapping_and_after_export() {
     assert!(ctx.mapping(&f.idx).is_none());
     assert!(ctx.git_state().is_none());
     assert!(ctx.bridge_marked().is_none());
+}
+
+#[test]
+fn status_json_and_save_allow_empty_validate_key_store_once() {
+    let dir = crate::ops::test_support::TestDir::new();
+    let root = dir.0.join("wc");
+    fs::create_dir(&root).unwrap();
+    let key_dir = crate::ops::test_support::TestDir::new();
+    let key_store = KeyStore::file(key_dir.0.join("keys"));
+
+    {
+        let repo = Repo::init(
+            &root,
+            pqvcs_kernel::hash::HashAlgorithm::Sha384,
+            pqvcs_kernel::crypto::Profile::Default,
+        )
+        .unwrap();
+        let mut idx = open_index_write(&repo).unwrap();
+        let device = crate::keys::device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
+        let tree_id = repo
+            .store()
+            .put(&pqvcs_kernel::history::Tree::empty().encode().unwrap())
+            .unwrap();
+        let change = pqvcs_kernel::history::Change {
+            id: pqvcs_kernel::history::ChangeId::random().unwrap(),
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree: tree_id,
+            description: Vec::new(),
+            time: 1_700_000_000_000,
+        };
+        let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+        let view = View::new(rev.clone(), Vec::new()).unwrap();
+        crate::ops::record(
+            &repo,
+            &mut idx,
+            &device,
+            op_type::INIT,
+            &view,
+            std::slice::from_ref(&rev),
+            None,
+        )
+        .unwrap();
+
+        // 1. Dirty repo through LazySigner + prepare (forces LazySigner::resolve during snapshot).
+        fs::write(root.join("dirty.txt"), b"changed").unwrap();
+        crate::keys::reset_key_store_check_count();
+        let signer = crate::keys::LazySigner::new(&repo, &key_store, 1_700_000_000_000).unwrap();
+        let (report, mut bridge) =
+            prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[]).unwrap();
+        finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).unwrap();
+        assert!(report.op.is_some());
+        assert_eq!(
+            crate::keys::key_store_check_count(),
+            1,
+            "LazySigner + prepare + resolve + finish must validate the key store once"
+        );
+    }
+
+    let ctx = RunContext::resolve_from(&root, &[], None).unwrap();
+
+    // 2. `ord status --json` validates the key store once.
+    crate::keys::reset_key_store_check_count();
+    status::status(&status::StatusArgs { json: true }, &ctx).unwrap();
+    assert_eq!(
+        crate::keys::key_store_check_count(),
+        1,
+        "ord status --json must invoke ensure_key_store_outside_repo once"
+    );
+
+    // 3. `ord save -m x --allow-empty` validates the key store once.
+    crate::keys::reset_key_store_check_count();
+    save::save_with_terminal_for_test(
+        &save::SaveArgs {
+            message: Some("x".to_owned()),
+            include: Vec::new(),
+            allow_empty: true,
+            no_verify: false,
+        },
+        &ctx,
+        &key_store,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        crate::keys::key_store_check_count(),
+        1,
+        "ord save -m x --allow-empty must invoke ensure_key_store_outside_repo once"
+    );
 }

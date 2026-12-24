@@ -281,10 +281,13 @@ fn run_wizard_mergetool(
 ) -> Result<(String, Option<CheckoutReport>), CliError> {
     let (tool, configured_cmd) = resolve_configured_tool(ctx, None)?;
     mergetool::validate_tool(&tool, configured_cmd.as_deref())?;
-    let target_rev = {
+    let key_store = KeyStore::device_default()?;
+    let (target_rev, verified_key_store) = {
         let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let verified_key_store =
+            crate::keys::ensure_key_store_outside_repo(repo.root(), &key_store)?;
         let idx = crate::commands::open_index_read_only(&repo)?;
-        load_working_copy(&repo, &idx)?.rev_id
+        (load_working_copy(&repo, &idx)?.rev_id, verified_key_store)
     };
     let prepared = prepare_tool_file(ctx, &target_rev, true, path)?;
     if &prepared.conflict_id != expected_conflict_id {
@@ -293,7 +296,6 @@ fn run_wizard_mergetool(
             escape(path)
         )));
     }
-    let key_store = KeyStore::device_default()?;
     let merged_bytes = mergetool::run_merge_tool(
         &tool,
         configured_cmd.as_deref(),
@@ -306,7 +308,7 @@ fn run_wizard_mergetool(
     let (_new_rev, checkout_report) = commit_tool_resolution(
         ctx,
         force,
-        &key_store,
+        &verified_key_store,
         &target_rev,
         true,
         path,
@@ -332,7 +334,12 @@ fn commit_wizard_resolution(
     let mut idx = crate::commands::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
-    crate::commands::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+    crate::commands::prepare_before_snapshot(
+        &repo,
+        &mut idx,
+        &signer,
+        signer.verified_key_store(),
+    )?;
 
     let pre_wc = load_working_copy(&repo, &idx)?;
     verify_expected_conflict(&pre_wc.flat, path, expected_conflict_id)?;

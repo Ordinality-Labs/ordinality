@@ -16,7 +16,8 @@ use crate::error::CliError;
 use crate::helpers::corrupt;
 use crate::json::{self, Json};
 use crate::keys::{
-    device_signer, existing_device_signer, Signer, SignerProvider, AGENT_KEY_VAR, AGENT_RUN_VAR,
+    device_signer, existing_device_signer, existing_device_signer_verified, Signer, SignerProvider,
+    VerifiedKeyStore, AGENT_KEY_VAR, AGENT_RUN_VAR,
 };
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -58,6 +59,30 @@ pub fn close_dead_runs(
     idx: &mut OpIndex,
     key_store: &KeyStore,
     current_signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
+    close_dead_runs_with(repo, idx, current_signer, || {
+        existing_device_signer(repo, key_store)
+    })
+}
+
+/// Like [`close_dead_runs`], reusing a [`VerifiedKeyStore`] proof without
+/// repeating key-store canonicalization.
+pub(crate) fn close_dead_runs_verified(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    key_store: &VerifiedKeyStore<'_>,
+    current_signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
+    close_dead_runs_with(repo, idx, current_signer, || {
+        existing_device_signer_verified(repo, key_store)
+    })
+}
+
+fn close_dead_runs_with(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    current_signer: &(impl SignerProvider + ?Sized),
+    load_existing_device: impl FnOnce() -> Result<Option<Signer>, CliError>,
 ) -> Result<(), CliError> {
     struct OpenRun {
         start: ObjectId,
@@ -104,7 +129,7 @@ pub fn close_dead_runs(
                 .decode_record()
                 .map_err(KernelError::from)?
                 .delegator;
-            let Some(signer) = existing_device_signer(repo, key_store)? else {
+            let Some(signer) = load_existing_device()? else {
                 return Err(CliError::DeadRunRecovery);
             };
             if signer.key().key_id() != delegator {
