@@ -87,9 +87,9 @@
         "task": "1.48"
       },
       {
-        "byteLength": 25964,
+        "byteLength": 25556,
         "path": "crates/pqvcs-server-proofs/src/offline_bundle.rs",
-        "sha256": "643d8b62d2f85da1f64fee7581ff88887f6933d73b079940c8336f8146ba7762",
+        "sha256": "e6c21e008bc0e3c58526eb369cea9f2fa3ecc17209c12e8a1a87e8c4097608b8",
         "task": "4.11"
       },
       {
@@ -99,9 +99,9 @@
         "task": "4.32"
       },
       {
-        "byteLength": 34256,
+        "byteLength": 34106,
         "path": "crates/pqvcs-server-sim/tests/sim_atc/at06_at18_warm_artifact.rs",
-        "sha256": "21a7fc6fee671d63e053757ad9e5c7f8b5f5d14d3855ee24315262b686a11c11",
+        "sha256": "f6ec942297faeb11512405706dc62fca229766b2aba79335d927489ac7029bd7",
         "task": "4.32-test"
       }
     ],
@@ -112,7 +112,7 @@
     ]
   },
   "proofSectionCount": 12,
-  "publicationDigest": "69d54e484aa8753002fb4183a3b2002198b6b9f6082e408a39df71d96ca56ca1",
+  "publicationDigest": "3b72a54c557da56c354cc24b947cee1ee0565e56591ca510304ce86855047f87",
   "requirements": [
     "2.6",
     "14.3"
