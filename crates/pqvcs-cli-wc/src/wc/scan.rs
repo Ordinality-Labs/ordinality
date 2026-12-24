@@ -16,7 +16,6 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, EntryKind, View};
-use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -25,225 +24,31 @@ use crate::wc::portable::{is_hfs_repository_alias, portability_warnings_for_adde
 #[cfg(all(test, unix))]
 use crate::wc::state::mtime_ns;
 use crate::wc::state::{reason, Entry, PathState, WcRecord, WcState};
-use crate::wc::tree::{join, EmptyDirs, TreeCache};
+use crate::wc::tree::{join, EmptyDirs, SnapshotTreeState, TreeCache};
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::keys::SignerProvider;
-use pqvcs_cli_core::ops::{record, OpIndex};
+#[cfg(all(test, unix))]
+use pqvcs_cli_core::ops::record;
+use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::GitWcRules;
+#[cfg(all(test, unix))]
+use pqvcs_kernel::record::op_type;
 
 mod helpers;
 mod verify;
 use helpers::list_dir;
 #[cfg(any(test, debug_assertions))]
 pub use helpers::{file_open_count, reset_file_open_count};
+pub use helpers::{record_scan, record_scan_returning_state, scan_revision};
+pub use helpers::{scan_revision_with_rules, scan_revision_with_store};
+pub use helpers::{scan_revision_with_store_and_rules, scan_revision_with_store_at};
+pub use helpers::{snapshot, snapshot_preserving_conflicts, snapshot_with};
+pub use helpers::{snapshot_with_rules, snapshot_with_rules_and_options};
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
 pub use verify::verify_wc_matches_state;
 
-/// Reads the working copy and records a snapshot Operation if it changed
-/// (design.md, "CLI: snapshot"). Returns the Op_ID, or `None` when nothing
-/// changed. Warnings go to standard error.
-pub fn snapshot(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-) -> Result<Option<ObjectId>, CliError> {
-    let report = snapshot_with(repo, idx, signer, &[])?;
-    for w in &report.warnings {
-        eprintln!("ord: warning: {w}");
-    }
-    Ok(report.op)
-}
-
-/// [`snapshot`], adding the untracked paths in `include` (and below them)
-/// whatever their size (`ord save --include`, Requirement 8.11), and
-/// returning the warnings and too-large files instead of printing them.
-/// Paths are relative to the root, `/`-separated.
-///
-/// 1. Walks the root with `read_dir`, entries in name-byte order.
-/// 2. Skips `.ord` and `.git` everywhere, `.ord-init-*` at the root, nested
-///    repositories (keeping their tracked entries) and ignored untracked paths.
-/// 3. Records each file (reusing the WC_State Object_ID on the fast path),
-///    symlink and directory; keeps the previous entries of anything it can't read.
-/// 4. Adds back Unmaterialized_Paths, untouched conflict files and Pending_Paths
-///    whose disk content is unchanged.
-/// 5. Builds the Trees and, if the root differs, records a snapshot Operation.
-/// 6. Warns about new unportable paths and rewrites WC_State.
-pub fn snapshot_with(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    include: &[Vec<u8>],
-) -> Result<SnapshotReport, CliError> {
-    let (report, _) =
-        snapshot_with_rules(repo, idx, signer, include, &[], GitWcRules::default(), None)?;
-    Ok(report)
-}
-
-/// Same as [`snapshot_with`], using caller-supplied [`GitWcRules`] and optional
-/// cached [`WcState`], returning the saved [`WcState`] alongside the report.
-pub fn snapshot_with_rules(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    include: &[Vec<u8>],
-    preserve_conflicts: &[Vec<u8>],
-    git_rules: GitWcRules,
-    cached_wc_state: Option<WcState>,
-) -> Result<(SnapshotReport, WcState), CliError> {
-    let scan = scan_revision_with_rules(
-        repo,
-        idx,
-        include,
-        preserve_conflicts,
-        git_rules,
-        cached_wc_state,
-    )?;
-    record_scan_returning_state(repo, idx, signer, scan)
-}
-
-/// [`snapshot_with`] that preserves the existing `EntryKind::Conflict` entries
-/// and `WC_State` records for `preserve_conflicts` instead of auto-resolving
-/// them if edited on disk. Used by `ord resolve` so unrelated working-copy
-/// edits are snapshotted safely while targeted conflicts remain intact.
-pub fn snapshot_preserving_conflicts(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    preserve_conflicts: &[Vec<u8>],
-) -> Result<SnapshotReport, CliError> {
-    let (report, _) = snapshot_with_rules(
-        repo,
-        idx,
-        signer,
-        &[],
-        preserve_conflicts,
-        GitWcRules::default(),
-        None,
-    )?;
-    Ok(report)
-}
-
-/// Commits a [`RevisionScan`]: records `op_type::SNAPSHOT` when the working
-/// copy changed, saves `WC_State` when needed, and returns the resulting
-/// [`SnapshotReport`].
-pub fn record_scan(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    scan: RevisionScan,
-) -> Result<SnapshotReport, CliError> {
-    let (report, _) = record_scan_returning_state(repo, idx, signer, scan)?;
-    Ok(report)
-}
-
-/// Same as [`record_scan`], also returning the resulting [`WcState`] for
-/// callers that cache it across a command invocation.
-pub fn record_scan_returning_state(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    scan: RevisionScan,
-) -> Result<(SnapshotReport, WcState), CliError> {
-    let RevisionScan {
-        changed,
-        mut state,
-        save_state,
-        state_delta,
-        mut report,
-    } = scan;
-    let did_change = changed.is_some();
-    if let Some((view, rev)) = changed {
-        report.op = Some(record(
-            repo,
-            idx,
-            signer.resolve()?,
-            op_type::SNAPSHOT,
-            &view,
-            std::slice::from_ref(&rev),
-            None,
-        )?);
-    }
-    if did_change || save_state {
-        state.save_with_delta(repo, state_delta.as_ref())?;
-    }
-    Ok((report, state))
-}
-
-/// Steps 1 to 6 of [`snapshot_with`] without recording an Operation or
-/// saving WC_State, for callers that record another Operation type with
-/// the new Revision (a run closed Operation, Requirement 13.10).
-pub fn scan_revision(
-    repo: &Repo,
-    idx: &OpIndex,
-    include: &[Vec<u8>],
-) -> Result<RevisionScan, CliError> {
-    scan_revision_with_rules(repo, idx, include, &[], GitWcRules::default(), None)
-}
-
-/// [`scan_revision`] with caller-supplied [`GitWcRules`], preserved conflicts,
-/// and optional cached [`WcState`].
-pub fn scan_revision_with_rules(
-    repo: &Repo,
-    idx: &OpIndex,
-    include: &[Vec<u8>],
-    preserve_conflicts: &[Vec<u8>],
-    git_rules: GitWcRules,
-    cached_wc_state: Option<WcState>,
-) -> Result<RevisionScan, CliError> {
-    repo.with_store_batch(|batch| {
-        scan_revision_with_store_and_rules(
-            repo,
-            idx,
-            include,
-            preserve_conflicts,
-            batch,
-            None,
-            git_rules,
-            cached_wc_state,
-        )
-    })
-}
-
-/// [`scan_revision`] over a caller-supplied object store. Objects written
-/// while scanning remain the caller's responsibility; no batch is finished
-/// here.
-pub fn scan_revision_with_store(
-    repo: &Repo,
-    idx: &OpIndex,
-    include: &[Vec<u8>],
-    scan_store: &dyn ObjectStore,
-    git_rules: GitWcRules,
-) -> Result<RevisionScan, CliError> {
-    scan_revision_with_store_at(repo, idx, include, scan_store, None, git_rules)
-}
-
-/// [`scan_revision`] over a caller-supplied object store with an optional
-/// explicit revision timestamp. Objects written while scanning remain the
-/// caller's responsibility; no batch is finished here.
-pub fn scan_revision_with_store_at(
-    repo: &Repo,
-    idx: &OpIndex,
-    include: &[Vec<u8>],
-    scan_store: &dyn ObjectStore,
-    change_time: Option<u64>,
-    git_rules: GitWcRules,
-) -> Result<RevisionScan, CliError> {
-    scan_revision_with_store_and_rules(
-        repo,
-        idx,
-        include,
-        &[],
-        scan_store,
-        change_time,
-        git_rules,
-        None,
-    )
-}
-
-/// Full working-copy scan over a caller-supplied object store and [`GitWcRules`].
 #[allow(clippy::too_many_arguments)]
-pub fn scan_revision_with_store_and_rules(
+fn scan_revision_with_store_and_rules_inner(
     repo: &Repo,
     idx: &OpIndex,
     include: &[Vec<u8>],
@@ -252,6 +57,7 @@ pub fn scan_revision_with_store_and_rules(
     change_time: Option<u64>,
     git_rules: GitWcRules,
     cached_wc_state: Option<WcState>,
+    check_portability: bool,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
     let store = repo.store();
@@ -352,7 +158,7 @@ pub fn scan_revision_with_store_and_rules(
         mut report,
         ..
     } = scan;
-    let changed = if new == old {
+    let changed_parts = if new == old {
         None
     } else {
         let delta = diff_flat_entries(&old, &new);
@@ -368,19 +174,43 @@ pub fn scan_revision_with_store_and_rules(
             };
             let rev = scan_store.put(&change.encode()?)?;
             let new_view = repo.view_with_workspace_revision(&view, rev.clone())?;
-            scan_store.put(&new_view.encode()?)?;
-            Some((new_view, rev))
+            let new_view_id = scan_store.put(&new_view.encode()?)?;
+            Some((new_view_id, new_view, rev, change))
         } else {
             None
         }
     };
     // Step 6.
-    for (path, problem) in portability_warnings_for_added(repo.root(), &old, &new) {
-        report.warnings.push(Warning::Portability {
-            path: path.to_vec(),
-            problem,
-        });
+    if check_portability {
+        for (path, problem) in portability_warnings_for_added(repo.root(), &old, &new) {
+            report.warnings.push(Warning::Portability {
+                path: path.to_vec(),
+                problem,
+            });
+        }
     }
+    let (changed, snapshot_tree) = match changed_parts {
+        Some((new_view_id, new_view, rev, change)) => (
+            Some((new_view.clone(), rev)),
+            SnapshotTreeState {
+                view_id: new_view_id,
+                view: new_view,
+                working_copy: change,
+                entries: new,
+                cached_trees: tree_cache.into_cached_trees(),
+            },
+        ),
+        None => (
+            None,
+            SnapshotTreeState {
+                view_id,
+                view,
+                working_copy: old_rev,
+                entries: old,
+                cached_trees: tree_cache.into_cached_trees(),
+            },
+        ),
+    };
     let (save_state, state_delta) = helpers::finalize_state_delta(
         &mut old_state,
         &visited_records,
@@ -396,6 +226,7 @@ pub fn scan_revision_with_store_and_rules(
         save_state,
         state_delta,
         report,
+        snapshot_tree: Some(snapshot_tree),
     })
 }
 
