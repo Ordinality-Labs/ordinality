@@ -81,15 +81,15 @@
     "note": "input evidence only; exact source hashes pin the prerequisite registry, offline bundle and warm-artifact implementations without naming a self-referential publication commit",
     "sources": [
       {
-        "byteLength": 59408,
+        "byteLength": 60384,
         "path": "crates/pqvcs-server-qualification/src/conformance_index.rs",
-        "sha256": "6b34d96061c921ecf58acb494cd6ee26a97cce5ad9fff4f4b6219bf032e9abca",
+        "sha256": "dd8f83ed9a11155cf0db0779db7f49f12742b6d09431351de8c2fe10ea220234",
         "task": "1.48"
       },
       {
-        "byteLength": 25964,
+        "byteLength": 25556,
         "path": "crates/pqvcs-server-proofs/src/offline_bundle.rs",
-        "sha256": "643d8b62d2f85da1f64fee7581ff88887f6933d73b079940c8336f8146ba7762",
+        "sha256": "e6c21e008bc0e3c58526eb369cea9f2fa3ecc17209c12e8a1a87e8c4097608b8",
         "task": "4.11"
       },
       {
@@ -99,9 +99,9 @@
         "task": "4.32"
       },
       {
-        "byteLength": 34256,
+        "byteLength": 34106,
         "path": "crates/pqvcs-server-sim/tests/sim_atc/at06_at18_warm_artifact.rs",
-        "sha256": "21a7fc6fee671d63e053757ad9e5c7f8b5f5d14d3855ee24315262b686a11c11",
+        "sha256": "f6ec942297faeb11512405706dc62fca229766b2aba79335d927489ac7029bd7",
         "task": "4.32-test"
       }
     ],
@@ -112,7 +112,7 @@
     ]
   },
   "proofSectionCount": 12,
-  "publicationDigest": "2f8e30e565657e2ffd5cfef7077c64a25a33f6a67546b3e0efee0c49824a38db",
+  "publicationDigest": "3b72a54c557da56c354cc24b947cee1ee0565e56591ca510304ce86855047f87",
   "requirements": [
     "2.6",
     "14.3"
