@@ -157,6 +157,9 @@ def copy_hook_support_into(
         ("scripts/naming-guard.py", real_naming_guard),
         ("scripts/check-action-pins.py", real_action_pins),
         ("scripts/automation/run_tests.py", real_automation_runner),
+        ("scripts/check-cli-docs-coverage.py", False),
+        ("docs/prototypes/prototype_audit.py", False),
+        ("docs/prototypes/action-log-workbench/prototype_audit.py", False),
     ):
         target = repo / relative
         if use_real:
@@ -164,6 +167,11 @@ def copy_hook_support_into(
             shutil.copy2(ROOT / relative, target)
         else:
             write_text(target, "# no-op test stub\n")
+
+    write_text(
+        repo / "scripts" / "test_doc_honesty.py",
+        "import unittest\n\n\nclass StubDocHonestyTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+    )
 
     write_text(repo / "scripts" / "m8-lab" / ".gitkeep", "")
     if real_m8_lab:
