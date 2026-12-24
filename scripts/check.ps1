@@ -1636,7 +1636,7 @@ try {
             @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $firewallBin; Args = @("--metadata-path", $metadataPath, ".") },
             @{ Prefix = (Join-Path $tmpDir "m4"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "docs/m4", "-p", "test_standalone_format.py") },
             @{ Prefix = (Join-Path $tmpDir "snapshot_tests"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") },
-            @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pythonCommand; Args = @("scripts/check-legacy-names.py") },
+            @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pythonCommand; Args = @("scripts/naming-guard.py") },
             @{ Prefix = (Join-Path $tmpDir "no_path_attrs"); Exe = $pythonCommand; Args = @("scripts/check-no-path-attrs.py") },
             @{ Prefix = (Join-Path $tmpDir "wildcard_reexports"); Exe = $pythonCommand; Args = @("scripts/check-wildcard-reexports.py") },
             @{ Prefix = (Join-Path $tmpDir "file_size_ratchet"); Exe = $pythonCommand; Args = @("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100") },
@@ -1900,7 +1900,7 @@ try {
             $wildcardArgs = if ($workerScoped) { $workerWildcardFiles.ToArray() } else { @() }
             $workerStaticSteps = [System.Collections.Generic.List[hashtable]]::new()
             $workerStaticSteps.Add(@{ Name = "cargo fmt --check"; Prefix = (Join-Path $staticTmpDir "fmt"); Script = "scripts/check_fmt.py"; Args = $existingArgs })
-            $workerStaticSteps.Add(@{ Name = "legacy naming guard"; Prefix = (Join-Path $staticTmpDir "legacy_names"); Script = "scripts/check-legacy-names.py"; Args = $existingArgs })
+            $workerStaticSteps.Add(@{ Name = "legacy naming guard"; Prefix = (Join-Path $staticTmpDir "legacy_names"); Script = "scripts/naming-guard.py"; Args = $existingArgs })
             $workerStaticSteps.Add(@{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs"); Script = "scripts/check-no-path-attrs.py"; Args = $existingArgs })
             $ratchetArgs = @("--check-slack", "--slack-tolerance", "100") + $existingArgs
             $workerStaticSteps.Add(@{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet"); Script = "scripts/check-file-size-ratchet.py"; Args = $ratchetArgs })
@@ -2059,7 +2059,7 @@ try {
         if ($runLegacyNames) {
             $prefix = Join-Path $localPreClippyTmpDir "legacy_names"
             $localPreClippyOrderedSteps.Add(@{ Name = "legacy naming guard"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-legacy-names.py") })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/naming-guard.py") })
         }
         if ($runNoPathAttrs) {
             $prefix = Join-Path $localPreClippyTmpDir "no_path_attrs"

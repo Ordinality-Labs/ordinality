@@ -911,7 +911,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" "$firewall_bin" --metadata-path "$static_metadata_json" .
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m5" "$python" -m unittest discover -s docs/m5 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m6" "$python" -m unittest discover -s docs/m6 -p 'test_*.py'
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/legacy_names" "$python" scripts/naming-guard.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100
@@ -1235,7 +1235,7 @@ if (( ${#worker_tests[@]} )); then
         if [[ "$worker_scoped" -eq 1 ]]; then
             run_bg_step "$worker_tmp/fmt" "$python" scripts/check_fmt.py "${worker_existing_files[@]}" &
             worker_pids+=("$!")
-            run_bg_step "$worker_tmp/legacy_names" "$python" scripts/check-legacy-names.py "${worker_existing_files[@]}" &
+            run_bg_step "$worker_tmp/legacy_names" "$python" scripts/naming-guard.py "${worker_existing_files[@]}" &
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py "${worker_existing_files[@]}" &
             worker_pids+=("$!")
@@ -1252,7 +1252,7 @@ if (( ${#worker_tests[@]} )); then
         else
             run_bg_step "$worker_tmp/fmt" "$python" scripts/check_fmt.py &
             worker_pids+=("$!")
-            run_bg_step "$worker_tmp/legacy_names" "$python" scripts/check-legacy-names.py &
+            run_bg_step "$worker_tmp/legacy_names" "$python" scripts/naming-guard.py &
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py &
             worker_pids+=("$!")
@@ -1352,7 +1352,7 @@ local_static_jobs="$(bg_job_limit)"
     fi
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/firewall" "$firewall_bin" --metadata-path "$local_static_metadata_json" .
     if [[ -z "$compile_only" ]]; then
-        bg_pool_launch "$local_static_jobs" "$local_static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
+        bg_pool_launch "$local_static_jobs" "$local_static_tmp/legacy_names" "$python" scripts/naming-guard.py
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
     fi
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py

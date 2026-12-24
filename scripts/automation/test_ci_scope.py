@@ -4642,7 +4642,7 @@ elif "files" in payload:
         static_script_paths = (
             "scripts/check_fmt.py",
             "scripts/test_check_fmt.py",
-            "scripts/check-legacy-names.py",
+            "scripts/naming-guard.py", "scripts/naming-guard-baseline.json",
             "scripts/check-no-path-attrs.py",
             "scripts/check-wildcard-reexports.py",
             "scripts/check-file-size-ratchet.py",
@@ -4673,7 +4673,7 @@ elif "files" in payload:
                 out_codeql = self.run_classify_stdin(f"{path}\n", mode="codeql", include_metadata=True)
                 self.assertEqual((out_codeql["static_scripts"], out_codeql["rust"]), ("true", "false"))
 
-        # All 20 non-Rust paths and 12 static scripts must remain allowlisted in ci-scope-graph.py
+        # All 20 non-Rust paths and 13 static scripts must remain allowlisted in ci-scope-graph.py
         # when paired with a crate-local change that needs no secondary lanes.
         for path in (*non_rust_paths, *static_script_paths):
             with self.subTest(graph_allowlist_path=path):
