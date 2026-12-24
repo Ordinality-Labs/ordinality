@@ -234,10 +234,7 @@ fn remove_marker(repo: &Repo) -> Result<(), CliError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(CliError::io(path.as_path(), e)),
     }
-    if let Some(parent) = path.parent() {
-        flush_dir(parent)?;
-    }
-    Ok(())
+    path.parent().map_or(Ok(()), flush_dir)
 }
 
 fn parse_object_id(value: &str) -> Result<ObjectId, CliError> {

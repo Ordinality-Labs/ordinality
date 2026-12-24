@@ -143,7 +143,7 @@
     "crates/pqvcs-cli/tests/integration/cli_hosted.rs": 1359,
     "crates/pqvcs-cli/tests/integration/cli_integrate.rs": 1731,
     "crates/pqvcs-cli/tests/integration/cli_log_who.rs": 2302,
-    "crates/pqvcs-cli/tests/integration/cli_preferences.rs": 1064,
+    "crates/pqvcs-cli/tests/integration/cli_preferences.rs": 1164,
     "crates/pqvcs-cli/tests/integration/cli_resolve.rs": 2557,
     "crates/pqvcs-cli/tests/integration/common/fixture.rs": 1137,
     "crates/pqvcs-cli/tests/integration/git_commands.rs": 1316,

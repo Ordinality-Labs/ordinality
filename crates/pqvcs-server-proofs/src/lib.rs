@@ -21,7 +21,6 @@ pub mod bounded_proof_harness;
 pub mod change_proof;
 pub mod cold_trust;
 #[cfg_attr(not(test), allow(dead_code))]
-#[doc(hidden)]
 pub mod durable_acceptance;
 pub mod external_pin;
 pub mod floor_custody;
