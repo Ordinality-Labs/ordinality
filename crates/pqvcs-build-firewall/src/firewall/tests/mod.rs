@@ -611,6 +611,7 @@ fn at_c20_forward_server_core_boundary_mutants_are_typed() {
     );
 
     for crate_name in [
+        "pqvcs-path-guard",
         "pqvcs-server-error",
         "pqvcs-server-qualification",
         "pqvcs-wire",
