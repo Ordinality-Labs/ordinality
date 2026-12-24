@@ -904,6 +904,19 @@ Subcommands:
 
 Tags can be referenced in revsets by exact name (when a branch and tag share a name, the branch takes precedence) or unambiguously as `tag:<name>`. `ord log` displays tag badges alongside branch badges.
 
+### `ord workspace <add | list | forget | update-stale>`
+
+Manages multiple named working copies sharing a single `.ord` object store and signed operation log, including optional linked Git worktree colocation. Each workspace keeps its own working-copy lock, `wc-state`, `checkout-pending`, and `wc-rev` in its local `.ord/` directory while sharing the primary repository's `.ord/objects`, `.ord/oplog`, `.ord/config`, `.ord/signers`, and `.ord/runs`, allowing concurrent `ord agent` runs across separate workspaces without lock contention or mixed attribution.
+
+Subcommands:
+
+- `ord workspace add <path> [--name <name>] [-r <revision> | --revision <revision>] [--json]`: creates a secondary workspace at `<path>` (defaulting the workspace name to the target directory's basename; `default` is reserved for the primary workspace), checking out the requested revision (or `@` when omitted) and recording a signed `workspace` operation in the shared operation log. In a colocated Git repository, creates or attaches a validated linked Git worktree at `<path>` and adds `/.ord/` to the shared Git `info/exclude`. Fails atomically and rolls back local directory setup if any step fails.
+- `ord workspace list [--json]`: opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and lists all workspaces (`default` and every registered secondary workspace) with their current revision and active-workspace marker. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"workspace list"`).
+- `ord workspace forget <name> [--json]`: removes a secondary workspace from the shared repository view and records a signed `workspace` operation without deleting files on disk. Refuses to forget `default`.
+- `ord workspace update-stale [--json]`: updates the current workspace's working copy and local `wc-rev` when another workspace rewrote or moved its target revision (which otherwise refuses mutations with a stale-workspace error).
+
+Single-workspace repositories continue encoding views as `pqvcs/view/v1` (or `v2` when tags are present) until a second workspace is added (`pqvcs/view/v3`).
+
 ### `ord branch <list | set | delete>`
 
 Creates, lists, moves, or deletes local named branches stored in the repository view and synced with colocated Git `refs/heads/*`.
