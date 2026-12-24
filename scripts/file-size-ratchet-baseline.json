@@ -145,7 +145,7 @@
   },
   "test_allowlist": {
     "crates/pqvcs-cli-core/src/wc/tree/tests.rs": 1535,
-    "crates/pqvcs-cli-git/src/git/export/tests.rs": 1589,
+    "crates/pqvcs-cli-git/src/git/export/tests.rs": 1591,
     "crates/pqvcs-cli-git/src/git/import/tests.rs": 2900,
     "crates/pqvcs-cli-git/src/git/index/tests.rs": 1490,
     "crates/pqvcs-cli-git/src/git/refs/tests.rs": 2410,
