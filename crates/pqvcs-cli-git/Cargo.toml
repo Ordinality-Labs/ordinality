@@ -29,3 +29,4 @@ rustix = { workspace = true, features = ["fs", "process"] }
 
 [dev-dependencies]
 pqvcs-dev-feature-unify.workspace = true
+rand.workspace = true
