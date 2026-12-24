@@ -37,5 +37,5 @@ pulumi env run ordinality/dev -- python3 scripts/automation/stitch_snapshot.py b
 ```
 
 `infra/pulumi/esc/ordinality-dev.yaml` defines these ESC environment variables:
-- `SPANNERCG_PROJECT` (`ordinality-spannercg`), `SPANNERCG_INSTANCE` (`spannercg-free`), and `SPANNERCG_REPO_ID` (`danielrwhitaker/ordinality`): used by an external sync wrapper to query SpannerCG status and write the `--spannercg-json` input file (including `files`/`nodes`/`edges` and `references_resolved_pct`).
+- `SPANNERCG_PROJECT` (`ordinality-spannercg`), `SPANNERCG_INSTANCE` (`spannercg-free`), and `SPANNERCG_REPO_ID` (`Ordinality-Labs/ordinality`): used by an external sync wrapper to query SpannerCG status and write the `--spannercg-json` input file (including `files`/`nodes`/`edges` and `references_resolved_pct`).
 - `STITCH_API_KEY`: used only by an external sync wrapper when uploading the generated `snapshot.json` to Stitch; `scripts/automation/stitch_snapshot.py` is offline-only and never reads, logs, or embeds credentials.

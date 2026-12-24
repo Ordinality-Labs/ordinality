@@ -20,9 +20,10 @@ runs:
       if: runner.environment == 'github-hosted' && steps.firewall_cache.outputs.cache-hit != 'true'
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        # Restore the Cargo registry/tools cache populated by linux_build on main.
+        # Restore the Cargo registry/tools cache populated by linux_static on main.
         cache-targets: false
-        shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+        add-rust-environment-hash-key: false
+        shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
         save-if: false
 
     - name: Build pqvcs-build-firewall
