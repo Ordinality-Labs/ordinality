@@ -604,6 +604,7 @@ try {
         CheckFmtTests = "static"
         DocHonesty = "static"
         PrototypeAudit = "static"
+        PrototypeAuditTests = "static"
         DocTests = "doctests"
         AdapterTests = "static"
         CargoDeny = "static"
@@ -2197,7 +2198,11 @@ try {
     }
     if (Test-StepEnabled "PrototypeAudit") {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the prototype suite audit" }
-        $localStaticSteps.Add(@{ Name = "prototype suite audit"; Key = "prototype_audit"; Weight = 1; Args = @("docs/prototypes/prototype_audit.py") })
+        $localStaticSteps.Add(@{ Name = "prototype suite audit"; Key = "prototype_audit"; Weight = 1; Args = @("docs/prototypes/prototype_audit.py", "--json") })
+    }
+    if (Test-StepEnabled "PrototypeAuditTests") {
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the prototype audit unit tests" }
+        $localStaticSteps.Add(@{ Name = "prototype audit unit tests"; Key = "prototype_audit_tests"; Weight = 1; Args = @("-m", "unittest", "docs/prototypes/test_prototype_audit.py") })
     }
     if ($localStaticSteps.Count -gt 0) {
         $pythonCommand = Resolve-PythonCommand $localStaticPythonPurpose
