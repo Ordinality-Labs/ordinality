@@ -1,6 +1,6 @@
 # Three-Column 1280px Action Log Workbench Prototype
 
-A flat, high-density 1280px desktop workbench prototype mapping directly to Ordinality's `ord undo --run` and `ord proof verify` workflows.
+A flat, high-density 1280px desktop workbench prototype mapping directly to Ordinality's `ord undo --run 8f2a` and `ord proof verify` workflows.
 
 ## Structure
 
