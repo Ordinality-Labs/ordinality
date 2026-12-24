@@ -30,7 +30,7 @@ pub enum Cleaned {
 
 /// The result of deciding how to convert a Git blob to working-tree bytes.
 #[derive(Debug)]
-pub enum Smudged {
+pub(crate) enum Smudged {
     /// The bytes to write to a working file.
     Bytes(Vec<u8>),
     /// Git must perform the conversion.
@@ -176,7 +176,7 @@ fn has_text_crlf(blob: &[u8]) -> bool {
 }
 
 /// Converts bytes for the working tree, never doubling existing CRLFs.
-pub fn smudge(attrs: &PathAttrs, cfg: &GitConfig, blob: &[u8]) -> Result<Smudged, CliError> {
+pub(crate) fn smudge(attrs: &PathAttrs, cfg: &GitConfig, blob: &[u8]) -> Result<Smudged, CliError> {
     if asks_git(attrs) {
         return Ok(Smudged::AskGit);
     }
