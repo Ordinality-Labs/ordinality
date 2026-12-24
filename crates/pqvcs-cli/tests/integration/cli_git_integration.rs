@@ -27,6 +27,7 @@ mod git_commands;
 mod git_common;
 #[cfg(windows)]
 mod git_windows;
+mod in_process_helpers;
 mod m8_evidence;
 mod m8_protected;
 mod m9_support;

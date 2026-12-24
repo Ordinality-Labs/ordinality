@@ -19,6 +19,7 @@ use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
+use crate::in_process_helpers::OrdHarnessInProcessExt;
 use pqvcs_cli_test_support::common::fixture::{ord_store_snapshot, Hist, OrdStoreSnapshot};
 use pqvcs_cli_test_support::common::{
     agent_signer, inspect, load_change, load_view, read_work, with_write_repo, OrdHarness,
@@ -77,7 +78,7 @@ fn write_work(ord: &OrdHarness, name: &str, bytes: &[u8]) {
 }
 
 fn run_undo(ord: &OrdHarness) {
-    let out = ord.run(["undo"]);
+    let out = ord.run_in_process(["undo"]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -216,7 +217,7 @@ fn undo_op_restores_the_view_before_the_named_operation() {
     snapshot(&ord);
 
     let prefix = op_prefix(&second.op);
-    let out = ord.run(["undo", "--op", &prefix]);
+    let out = ord.run_in_process(["undo", "--op", &prefix]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -264,7 +265,7 @@ fn undo_op_accepts_the_hash_algorithm_prefix_and_refuses_bad_or_unknown_prefixes
         format!("A{}", &prefix[1..]),
         unmatched,
     ] {
-        let out = ord.run(["undo", "--op", &argument]);
+        let out = ord.run_in_process(["undo", "--op", &argument]);
         assert_eq!(out.status.code(), Some(1), "ord undo --op {argument}");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -276,7 +277,7 @@ fn undo_op_accepts_the_hash_algorithm_prefix_and_refuses_bad_or_unknown_prefixes
     }
 
     let algorithm_prefixed = format!("sha384:{prefix}");
-    let out = ord.run(["undo", "--op", &algorithm_prefixed]);
+    let out = ord.run_in_process(["undo", "--op", &algorithm_prefixed]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -308,7 +309,7 @@ fn undo_op_refuses_a_prefix_matching_two_operations() {
 
     let prefix = op_prefix(&first.op);
     let before = inspect(&ord, |_, idx| idx.ops().len());
-    let out = ord.run(["undo", "--op", &prefix]);
+    let out = ord.run_in_process(["undo", "--op", &prefix]);
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -332,7 +333,7 @@ fn undoing_an_undo_is_a_redo_and_the_next_undo_targets_the_redone_operation() {
     assert_eq!(read_work(&ord, "a.txt"), b"one");
     let first_undo = inspect(&ord, |_, idx| idx.ops().last().unwrap().op_id.clone());
     let prefix = op_prefix(&first_undo);
-    let out = ord.run(["undo", "--op", &prefix]);
+    let out = ord.run_in_process(["undo", "--op", &prefix]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -399,7 +400,7 @@ fn a_fresh_repository_reports_nothing_to_undo_and_records_nothing() {
     init_repo(&ord);
     let operations_before = inspect(&ord, |_, idx| idx.ops().len());
 
-    let out = ord.run(["undo"]);
+    let out = ord.run_in_process(["undo"]);
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -444,7 +445,7 @@ fn a_checkout_failure_after_the_operation_is_recorded_reports_the_operation() {
     });
     fs::remove_file(object_path(&ord, &missing)).unwrap();
 
-    let out = ord.run(["undo"]);
+    let out = ord.run_in_process(["undo"]);
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -468,7 +469,7 @@ fn undo_run_unknown_prefix_is_refused() {
     let ord = OrdHarness::shared("undo-run-unknown-from-core-tests");
     init_repo(&ord);
 
-    let out = ord.run(["undo", "--run", "abcd", "--yes"]);
+    let out = ord.run_in_process(["undo", "--run", "abcd", "--yes"]);
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -486,7 +487,7 @@ fn undo_dry_run_previews_latest_and_op_without_mutating_oplog_or_working_copy() 
     // Fresh repo: dry-run reports nothing to undo without touching oplog.
     let oplog_path = ord.work().join(".ord/oplog");
     let fresh_oplog = fs::read(&oplog_path).unwrap();
-    let empty = ord.run(["undo", "--dry-run"]);
+    let empty = ord.run_in_process(["undo", "--dry-run"]);
     assert_eq!(empty.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&empty.stderr).contains("nothing to undo"));
     assert_eq!(fs::read(&oplog_path).unwrap(), fresh_oplog);
@@ -507,7 +508,7 @@ fn undo_dry_run_previews_latest_and_op_without_mutating_oplog_or_working_copy() 
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     // Plain `ord undo --dry-run` previews undoing op2.
-    let dry = ord.run(["undo", "--dry-run"]);
+    let dry = ord.run_in_process(["undo", "--dry-run"]);
     assert_eq!(
         dry.status.code(),
         Some(0),
@@ -523,7 +524,7 @@ fn undo_dry_run_previews_latest_and_op_without_mutating_oplog_or_working_copy() 
 
     // Short flag `-n` with `--op <prefix>` previews undoing op1.
     let op1_prefix = &hex::encode(op1.op.digest())[..12];
-    let dry_op = ord.run(["undo", "--op", op1_prefix, "-n"]);
+    let dry_op = ord.run_in_process(["undo", "--op", op1_prefix, "-n"]);
     assert_eq!(
         dry_op.status.code(),
         Some(0),
@@ -564,7 +565,7 @@ fn undo_dry_run_simulates_unsaved_working_copy_edits_without_mutation() {
     let state_before: OrdStoreSnapshot = ord_store_snapshot(&ord);
 
     for flag in ["--dry-run", "-n"] {
-        let dry = ord.run(["undo", flag]);
+        let dry = ord.run_in_process(["undo", flag]);
         assert_eq!(
             dry.status.code(),
             Some(0),
@@ -623,7 +624,7 @@ fn undo_op_dry_run_includes_unsaved_files_without_mutation() {
     let state_before = ord_store_snapshot(&ord);
     let op2_prefix = &hex::encode(op2.op.digest())[..12];
 
-    let dry = ord.run(["undo", "--op", op2_prefix, "--dry-run"]);
+    let dry = ord.run_in_process(["undo", "--op", op2_prefix, "--dry-run"]);
     assert_eq!(
         dry.status.code(),
         Some(0),
@@ -641,7 +642,7 @@ fn undo_op_dry_run_includes_unsaved_files_without_mutation() {
     assert_eq!(ord_store_snapshot(&ord), state_before);
 
     // Real `ord undo --op` overwrites a.txt and removes unsaved.txt.
-    let real = ord.run(["undo", "--op", op2_prefix]);
+    let real = ord.run_in_process(["undo", "--op", op2_prefix]);
     assert_eq!(
         real.status.code(),
         Some(0),
@@ -780,7 +781,7 @@ fn redo_restores_undone_state_and_clears_undone_flags() {
     let second_prefix = op_prefix(&second.op);
     let state_before = ord_store_snapshot(&ord);
     for flag in ["--dry-run", "-n"] {
-        let dry = ord.run(["redo", flag]);
+        let dry = ord.run_in_process(["redo", flag]);
         assert_eq!(
             dry.status.code(),
             Some(0),
@@ -803,7 +804,7 @@ fn redo_restores_undone_state_and_clears_undone_flags() {
     }
 
     // Real `ord redo` restores the pre-undo view, prints completion feedback, and clears `undone`.
-    let redo = ord.run(["redo"]);
+    let redo = ord.run_in_process(["redo"]);
     assert_eq!(
         redo.status.code(),
         Some(0),
@@ -827,7 +828,7 @@ fn redo_restores_undone_state_and_clears_undone_flags() {
     });
 
     // Running `ord redo` again fails with exit 1 and "nothing to redo".
-    let again = ord.run(["redo"]);
+    let again = ord.run_in_process(["redo"]);
     assert_eq!(again.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&again.stderr);
     assert!(stderr.contains("nothing to redo"), "stderr: {stderr}");
@@ -839,7 +840,7 @@ fn redo_reverses_repeated_undo_chain_and_stops_when_superseded() {
     init_repo(&ord);
 
     // Nothing to redo right after init.
-    let empty = ord.run(["redo"]);
+    let empty = ord.run_in_process(["redo"]);
     assert_eq!(empty.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&empty.stderr).contains("nothing to redo"),
@@ -861,15 +862,15 @@ fn redo_reverses_repeated_undo_chain_and_stops_when_superseded() {
     assert_eq!(read_work(&ord, "a.txt"), b"v1\n");
 
     // Redo twice: v1 -> v2 -> v3.
-    let r1 = ord.run(["redo"]);
+    let r1 = ord.run_in_process(["redo"]);
     assert_eq!(r1.status.code(), Some(0));
     assert_eq!(read_work(&ord, "a.txt"), b"v2\n");
-    let r2 = ord.run(["redo"]);
+    let r2 = ord.run_in_process(["redo"]);
     assert_eq!(r2.status.code(), Some(0));
     assert_eq!(read_work(&ord, "a.txt"), b"v3\n");
 
     // Third redo has nothing left.
-    let r3 = ord.run(["redo"]);
+    let r3 = ord.run_in_process(["redo"]);
     assert_eq!(r3.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&r3.stderr).contains("nothing to redo"));
 
@@ -879,12 +880,12 @@ fn redo_reverses_repeated_undo_chain_and_stops_when_superseded() {
     write_work(&ord, "a.txt", b"diverged\n");
 
     let state_before = ord_store_snapshot(&ord);
-    let dry_superseded = ord.run(["redo", "--dry-run"]);
+    let dry_superseded = ord.run_in_process(["redo", "--dry-run"]);
     assert_eq!(dry_superseded.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&dry_superseded.stderr).contains("nothing to redo"));
     assert_eq!(ord_store_snapshot(&ord), state_before);
 
-    let real_superseded = ord.run(["redo"]);
+    let real_superseded = ord.run_in_process(["redo"]);
     assert_eq!(real_superseded.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&real_superseded.stderr).contains("nothing to redo"));
     assert_eq!(read_work(&ord, "a.txt"), b"diverged\n");

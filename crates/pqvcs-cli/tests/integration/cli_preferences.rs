@@ -4,7 +4,13 @@
 use std::fs;
 use std::path::Path;
 
+use crate::in_process_helpers::OrdHarnessInProcessExt;
 use pqvcs_cli_test_support::common::{stderr, stdout, OrdHarness, TestDir};
+
+fn run_ok(ord: &OrdHarness, args: &[&str]) {
+    let out = ord.run_in_process(args);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
 
 fn assert_no_pref_temps(dir: &Path) {
     if !dir.is_dir() {
@@ -97,37 +103,25 @@ fn global_config_works_outside_repository_atomically_with_json_scopes() {
 #[test]
 fn layered_precedence_and_validation_preserve_strict_repo_config() {
     let ord = OrdHarness::shared("prefs-layered");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    run_ok(&ord, &["init", "--no-git"]);
 
     // Set global and local preferences; local overrides global.
-    assert_eq!(
-        ord.run(["config", "set", "--global", "merge.tool", "meld"])
-            .status
-            .code(),
-        Some(0)
-    );
-    assert_eq!(
-        ord.run([
+    run_ok(&ord, &["config", "set", "--global", "merge.tool", "meld"]);
+    run_ok(
+        &ord,
+        &[
             "config",
             "set",
             "--global",
             "log.template",
-            "{change_id_short}"
-        ])
-        .status
-        .code(),
-        Some(0)
+            "{change_id_short}",
+        ],
     );
-    assert_eq!(
-        ord.run(["config", "set", "--local", "merge.tool", "vimdiff"])
-            .status
-            .code(),
-        Some(0)
-    );
+    run_ok(&ord, &["config", "set", "--local", "merge.tool", "vimdiff"]);
     assert_no_pref_temps(&ord.work().join(".ord"));
 
     // Effective `merge.tool` comes from local scope; `log.template` from global scope.
-    let get_tool = ord.run(["config", "get", "merge.tool", "--json"]);
+    let get_tool = ord.run_in_process(["config", "get", "merge.tool", "--json"]);
     assert_eq!(get_tool.status.code(), Some(0), "{}", stderr(&get_tool));
     assert!(
         stdout(&get_tool).contains("\"value\":\"vimdiff\",\"mutable\":true,\"scope\":\"local\""),
@@ -135,7 +129,7 @@ fn layered_precedence_and_validation_preserve_strict_repo_config() {
         stdout(&get_tool)
     );
 
-    let get_tpl = ord.run(["config", "get", "log.template", "--json"]);
+    let get_tpl = ord.run_in_process(["config", "get", "log.template", "--json"]);
     assert_eq!(get_tpl.status.code(), Some(0), "{}", stderr(&get_tpl));
     assert!(
         stdout(&get_tpl)
@@ -145,7 +139,7 @@ fn layered_precedence_and_validation_preserve_strict_repo_config() {
     );
 
     // Built-in default for `log.default_revset` reports `default` scope.
-    let get_default = ord.run(["config", "get", "log.default_revset", "--json"]);
+    let get_default = ord.run_in_process(["config", "get", "log.default_revset", "--json"]);
     assert_eq!(
         get_default.status.code(),
         Some(0),
@@ -159,9 +153,9 @@ fn layered_precedence_and_validation_preserve_strict_repo_config() {
     );
 
     // Invalid merge tool and malformed merge.tool_cmd are rejected on write.
-    let bad_tool = ord.run(["config", "set", "--global", "merge.tool", "no-such-tool"]);
+    let bad_tool = ord.run_in_process(["config", "set", "--global", "merge.tool", "no-such-tool"]);
     assert_eq!(bad_tool.status.code(), Some(1));
-    let bad_cmd = ord.run([
+    let bad_cmd = ord.run_in_process([
         "config",
         "set",
         "--global",
@@ -171,7 +165,7 @@ fn layered_precedence_and_validation_preserve_strict_repo_config() {
     assert_eq!(bad_cmd.status.code(), Some(1));
 
     // Repository storage keys cannot be targeted with --global.
-    let bad_scope = ord.run(["config", "set", "--global", "max_new_file_size", "0"]);
+    let bad_scope = ord.run_in_process(["config", "set", "--global", "max_new_file_size", "0"]);
     assert_eq!(bad_scope.status.code(), Some(1));
 
     // `.ord/config` remains strict and untouched by preferences writes.
@@ -183,45 +177,33 @@ fn layered_precedence_and_validation_preserve_strict_repo_config() {
 #[test]
 fn command_aliases_expand_chain_and_reject_shadowing_or_cycles() {
     let ord = OrdHarness::shared("prefs-cmd-aliases");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    run_ok(&ord, &["init", "--no-git"]);
 
     // Define `alias.st = status` and run `ord st`.
-    assert_eq!(
-        ord.run(["config", "set", "--global", "alias.st", "status"])
-            .status
-            .code(),
-        Some(0)
-    );
-    let st = ord.run(["st"]);
-    let status = ord.run(["status"]);
+    run_ok(&ord, &["config", "set", "--global", "alias.st", "status"]);
+    let st = ord.run_in_process(["st"]);
+    let status = ord.run_in_process(["status"]);
     assert_eq!(st.status.code(), Some(0), "{}", stderr(&st));
     assert_eq!(st.stdout, status.stdout);
 
     // Chained alias with arguments forwarded.
-    assert_eq!(
-        ord.run([
+    run_ok(
+        &ord,
+        &[
             "config",
             "set",
             "--global",
             "alias.ll",
-            "log --no-graph -n 1"
-        ])
-        .status
-        .code(),
-        Some(0)
+            "log --no-graph -n 1",
+        ],
     );
-    assert_eq!(
-        ord.run(["config", "set", "--local", "alias.l1", "ll"])
-            .status
-            .code(),
-        Some(0)
-    );
-    let l1 = ord.run(["l1"]);
+    run_ok(&ord, &["config", "set", "--local", "alias.l1", "ll"]);
+    let l1 = ord.run_in_process(["l1"]);
     assert_eq!(l1.status.code(), Some(0), "{}", stderr(&l1));
     assert_eq!(stdout(&l1).lines().count(), 1, "{}", stdout(&l1));
 
     // Shadowing a built-in command is rejected.
-    let shadow = ord.run(["config", "set", "--global", "alias.status", "log"]);
+    let shadow = ord.run_in_process(["config", "set", "--global", "alias.status", "log"]);
     assert_eq!(shadow.status.code(), Some(1));
     assert!(
         stderr(&shadow).contains("cannot shadow a built-in command"),
@@ -231,18 +213,18 @@ fn command_aliases_expand_chain_and_reject_shadowing_or_cycles() {
 
     // Recursive command alias cycle fails cleanly with exit 1.
     assert_eq!(
-        ord.run(["config", "set", "--global", "alias.cyca", "cycb"])
+        ord.run_in_process(["config", "set", "--global", "alias.cyca", "cycb"])
             .status
             .code(),
         Some(0)
     );
     assert_eq!(
-        ord.run(["config", "set", "--global", "alias.cycb", "cyca"])
+        ord.run_in_process(["config", "set", "--global", "alias.cycb", "cyca"])
             .status
             .code(),
         Some(0)
     );
-    let cycle = ord.run(["cyca"]);
+    let cycle = ord.run_in_process(["cyca"]);
     assert_eq!(cycle.status.code(), Some(1));
     assert!(
         stderr(&cycle).contains("recursive alias cycle"),
@@ -256,46 +238,53 @@ mod command_aliases;
 #[test]
 fn revset_aliases_expand_respect_branch_priority_and_detect_cycles() {
     let ord = OrdHarness::shared("prefs-revset-aliases");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     fs::write(ord.work().join("a.txt"), b"one\n").unwrap();
     assert_eq!(
-        ord.run(["save", "-m", "first commit"]).status.code(),
+        ord.run_in_process(["save", "-m", "first commit"])
+            .status
+            .code(),
         Some(0)
     );
     fs::write(ord.work().join("a.txt"), b"two\n").unwrap();
     assert_eq!(
-        ord.run(["save", "-m", "second commit"]).status.code(),
+        ord.run_in_process(["save", "-m", "second commit"])
+            .status
+            .code(),
         Some(0)
     );
 
     // Define `revset-alias.prev = @-` and verify `ord log -r prev` matches `ord log -r @-`.
     assert_eq!(
-        ord.run(["config", "set", "--global", "revset-alias.prev", "@-"])
+        ord.run_in_process(["config", "set", "--global", "revset-alias.prev", "@-"])
             .status
             .code(),
         Some(0)
     );
-    let via_alias = ord.run(["log", "--no-graph", "-r", "prev"]);
-    let via_direct = ord.run(["log", "--no-graph", "-r", "@-"]);
+    let via_alias = ord.run_in_process(["log", "--no-graph", "-r", "prev"]);
+    let via_direct = ord.run_in_process(["log", "--no-graph", "-r", "@-"]);
     assert_eq!(via_alias.status.code(), Some(0), "{}", stderr(&via_alias));
     assert_eq!(via_alias.stdout, via_direct.stdout);
     assert!(stdout(&via_alias).contains("second commit"));
 
     // Recursive revset alias fails cleanly without stack overflow.
     assert_eq!(
-        ord.run(["config", "set", "--local", "revset-alias.loopa", "loopb"])
+        ord.run_in_process(["config", "set", "--local", "revset-alias.loopa", "loopb"])
             .status
             .code(),
         Some(0)
     );
     assert_eq!(
-        ord.run(["config", "set", "--local", "revset-alias.loopb", "loopa"])
+        ord.run_in_process(["config", "set", "--local", "revset-alias.loopb", "loopa"])
             .status
             .code(),
         Some(0)
     );
-    let loop_out = ord.run(["log", "-r", "loopa"]);
+    let loop_out = ord.run_in_process(["log", "-r", "loopa"]);
     assert_eq!(loop_out.status.code(), Some(1));
     assert!(
         stderr(&loop_out).contains("recursive revset alias"),
@@ -307,19 +296,27 @@ fn revset_aliases_expand_respect_branch_priority_and_detect_cycles() {
 #[test]
 fn log_default_revset_and_template_layering_and_escaping() {
     let ord = OrdHarness::shared("prefs-log-templates");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     fs::write(ord.work().join("f.txt"), b"v1\n").unwrap();
     assert_eq!(
-        ord.run(["save", "-m", "first\x1b[31mred"]).status.code(),
+        ord.run_in_process(["save", "-m", "first\x1b[31mred"])
+            .status
+            .code(),
         Some(0)
     );
     fs::write(ord.work().join("f.txt"), b"v2\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "second"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "second"]).status.code(),
+        Some(0)
+    );
 
     // Set global template and local default revset.
     assert_eq!(
-        ord.run([
+        ord.run_in_process([
             "config",
             "set",
             "--global",
@@ -331,14 +328,14 @@ fn log_default_revset_and_template_layering_and_escaping() {
         Some(0)
     );
     assert_eq!(
-        ord.run(["config", "set", "--local", "log.default_revset", "@-"])
+        ord.run_in_process(["config", "set", "--local", "log.default_revset", "@-"])
             .status
             .code(),
         Some(0)
     );
 
     // Default `ord log --no-graph` uses local `log.default_revset` (`@-`) and global `log.template`.
-    let default_log = ord.run(["log", "--no-graph"]);
+    let default_log = ord.run_in_process(["log", "--no-graph"]);
     assert_eq!(
         default_log.status.code(),
         Some(0),
@@ -353,7 +350,7 @@ fn log_default_revset_and_template_layering_and_escaping() {
     assert!(!text.contains('\x1b'), "raw escape leaked: {text}");
 
     // `--template` and `--revision` override both configured defaults.
-    let overridden = ord.run([
+    let overridden = ord.run_in_process([
         "log",
         "--no-graph",
         "-r",
@@ -373,14 +370,23 @@ fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
     use std::os::unix::fs::PermissionsExt;
 
     let ord = OrdHarness::shared("prefs-resolve-tool");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     // Create a 3-way text conflict via `ord merge`.
     fs::write(ord.work().join("doc.txt"), b"base\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "base"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "base"]).status.code(),
+        Some(0)
+    );
 
     fs::write(ord.work().join("doc.txt"), b"left\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "left"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "left"]).status.code(),
+        Some(0)
+    );
 
     // Create a second branch from base via `ord duplicate` / `ord restore`? Even simpler:
     // use `ord undo`? Wait: let's check how `ord merge` works: create a second commit on base,
@@ -405,12 +411,14 @@ fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
     assert_eq!(agent.status.code(), Some(0), "{}", stderr(&agent));
     fs::write(ord.work().join("doc.txt"), b"human-edit\n").unwrap();
     assert_eq!(
-        ord.run(["save", "-m", "human after agent"]).status.code(),
+        ord.run_in_process(["save", "-m", "human after agent"])
+            .status
+            .code(),
         Some(0)
     );
 
     // Find the agent run id from `ord agent list` and run `ord undo --run <id> --yes` to create a conflict.
-    let runs = ord.run(["agent", "list"]);
+    let runs = ord.run_in_process(["agent", "list"]);
     assert_eq!(runs.status.code(), Some(0), "{}", stderr(&runs));
     let run_id = stdout(&runs)
         .lines()
@@ -418,7 +426,7 @@ fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
         .and_then(|line| line.split_whitespace().next())
         .expect("agent run id")
         .to_owned();
-    let undo_run = ord.run(["undo", "--run", &run_id, "--yes"]);
+    let undo_run = ord.run_in_process(["undo", "--run", &run_id, "--yes"]);
     assert_eq!(undo_run.status.code(), Some(0), "{}", stderr(&undo_run));
 
     // Prepare two fake merge tool scripts.
@@ -442,7 +450,7 @@ fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
     // Configure global `merge.tool_cmd` and run `ord resolve --all` without `--tool` or `ORD_MERGETOOL`.
     let pref_cmd = format!("{} $BASE $LOCAL $REMOTE $MERGED", pref_script.display());
     assert_eq!(
-        ord.run(["config", "set", "--global", "merge.tool_cmd", &pref_cmd])
+        ord.run_in_process(["config", "set", "--global", "merge.tool_cmd", &pref_cmd])
             .status
             .code(),
         Some(0)
@@ -460,8 +468,8 @@ fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
 
     // Undo the resolution and verify `ORD_MERGETOOL` overrides `merge.tool_cmd`,
     // and `--tool` overrides preferences (failing fast on an unknown tool name).
-    assert_eq!(ord.run(["undo"]).status.code(), Some(0));
-    let bad_override = ord.run(["resolve", "--tool", "no-such-tool", "--all"]);
+    assert_eq!(ord.run_in_process(["undo"]).status.code(), Some(0));
+    let bad_override = ord.run_in_process(["resolve", "--tool", "no-such-tool", "--all"]);
     assert_eq!(bad_override.status.code(), Some(1));
 
     let env_cmd = format!("{} $BASE $LOCAL $REMOTE $MERGED", env_script.display());
@@ -480,11 +488,14 @@ fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
 #[test]
 fn agent_guardrail_config_crud_validation_and_policy_command() {
     let ord = OrdHarness::shared("prefs-agent-config-policy");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     // Built-in defaults via `ord agent policy` (text & JSON) without mutating oplog.
     let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
-    let default_policy = ord.run(["agent", "policy"]);
+    let default_policy = ord.run_in_process(["agent", "policy"]);
     assert_eq!(
         default_policy.status.code(),
         Some(0),
@@ -505,7 +516,7 @@ fn agent_guardrail_config_crud_validation_and_policy_command() {
         "{default_text}"
     );
 
-    let default_json = ord.run(["agent", "policy", "--json"]);
+    let default_json = ord.run_in_process(["agent", "policy", "--json"]);
     assert_eq!(
         default_json.status.code(),
         Some(0),
@@ -601,12 +612,12 @@ fn agent_guardrail_config_crud_validation_and_policy_command() {
             "crates/secret/**",
         ],
     ] {
-        let out = ord.run(cmd.clone());
+        let out = ord.run_in_process(cmd.clone());
         assert_eq!(out.status.code(), Some(0), "cmd={cmd:?}: {}", stderr(&out));
     }
 
     // `ord config get` and `ord config list` surface effective merged agent guardrails.
-    let get_deny = ord.run(["config", "get", "agent.deny_paths", "--json"]);
+    let get_deny = ord.run_in_process(["config", "get", "agent.deny_paths", "--json"]);
     assert_eq!(get_deny.status.code(), Some(0), "{}", stderr(&get_deny));
     assert!(
         stdout(&get_deny).contains(
@@ -616,7 +627,7 @@ fn agent_guardrail_config_crud_validation_and_policy_command() {
         stdout(&get_deny)
     );
 
-    let list_json = ord.run(["config", "list", "--json"]);
+    let list_json = ord.run_in_process(["config", "list", "--json"]);
     assert_eq!(list_json.status.code(), Some(0), "{}", stderr(&list_json));
     let lj = stdout(&list_json);
     assert!(
@@ -628,7 +639,7 @@ fn agent_guardrail_config_crud_validation_and_policy_command() {
     );
 
     // `ord agent policy --profile docs --json` merges baseline + profile deny_paths with source layers.
-    let docs_policy = ord.run(["agent", "policy", "--profile", "docs", "--json"]);
+    let docs_policy = ord.run_in_process(["agent", "policy", "--profile", "docs", "--json"]);
     assert_eq!(
         docs_policy.status.code(),
         Some(0),
@@ -657,7 +668,8 @@ fn agent_guardrail_config_crud_validation_and_policy_command() {
     );
 
     // Unknown profile fails closed with JSON error envelope when --json is set.
-    let unknown_policy = ord.run(["agent", "policy", "--profile", "nonexistent", "--json"]);
+    let unknown_policy =
+        ord.run_in_process(["agent", "policy", "--profile", "nonexistent", "--json"]);
     assert_eq!(unknown_policy.status.code(), Some(1));
     assert!(
         stderr(&unknown_policy).contains("\"kind\":\"unknown_agent_profile\""),
@@ -706,7 +718,7 @@ fn agent_guardrail_config_crud_validation_and_policy_command() {
             "1",
         ],
     ] {
-        let out = ord.run(bad_cmd.clone());
+        let out = ord.run_in_process(bad_cmd.clone());
         assert_eq!(
             out.status.code(),
             Some(1),
@@ -715,9 +727,9 @@ fn agent_guardrail_config_crud_validation_and_policy_command() {
     }
 
     // `ord config unset` removes a key cleanly.
-    let unset = ord.run(["config", "unset", "--local", "agent.default_name", "--json"]);
+    let unset = ord.run_in_process(["config", "unset", "--local", "agent.default_name", "--json"]);
     assert_eq!(unset.status.code(), Some(0), "{}", stderr(&unset));
-    let after_unset = ord.run(["config", "get", "agent.default_name", "--json"]);
+    let after_unset = ord.run_in_process(["config", "get", "agent.default_name", "--json"]);
     assert!(
         stdout(&after_unset)
             .contains("\"value\":\"global-bot\",\"mutable\":true,\"scope\":\"global\""),
@@ -734,14 +746,17 @@ fn agent_guardrail_config_crud_validation_and_policy_command() {
 #[test]
 fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
     let ord = OrdHarness::shared("prefs-agent-runs");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     let bin = pqvcs_cli_test_support::common::binary();
     let bin_str = bin.to_string_lossy().into_owned();
 
     // Configure global baseline + local baseline + named profile.
     assert_eq!(
-        ord.run([
+        ord.run_in_process([
             "config",
             "set",
             "--global",
@@ -753,13 +768,13 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
         Some(0)
     );
     assert_eq!(
-        ord.run(["config", "set", "--global", "agent.default_hours", "3"])
+        ord.run_in_process(["config", "set", "--global", "agent.default_hours", "3"])
             .status
             .code(),
         Some(0)
     );
     assert_eq!(
-        ord.run([
+        ord.run_in_process([
             "config",
             "set",
             "--global",
@@ -771,19 +786,19 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
         Some(0)
     );
     assert_eq!(
-        ord.run(["config", "set", "--global", "agent.deny_paths", ".env*"])
+        ord.run_in_process(["config", "set", "--global", "agent.deny_paths", ".env*"])
             .status
             .code(),
         Some(0)
     );
     assert_eq!(
-        ord.run(["config", "set", "--local", "agent.deny_paths", "secrets/**"])
+        ord.run_in_process(["config", "set", "--local", "agent.deny_paths", "secrets/**"])
             .status
             .code(),
         Some(0)
     );
     assert_eq!(
-        ord.run([
+        ord.run_in_process([
             "config",
             "set",
             "--local",
@@ -795,13 +810,13 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
         Some(0)
     );
     assert_eq!(
-        ord.run(["config", "set", "--local", "agent.profile.docs.hours", "2"])
+        ord.run_in_process(["config", "set", "--local", "agent.profile.docs.hours", "2"])
             .status
             .code(),
         Some(0)
     );
     assert_eq!(
-        ord.run([
+        ord.run_in_process([
             "config",
             "set",
             "--local",
@@ -813,7 +828,7 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
         Some(0)
     );
     assert_eq!(
-        ord.run([
+        ord.run_in_process([
             "config",
             "set",
             "--local",
@@ -829,14 +844,14 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
     let run1 = ord.run(["agent", "--", &bin_str, "version"]);
     assert_eq!(run1.status.code(), Some(0), "{}", stderr(&run1));
 
-    let list1 = ord.run(["agent", "list"]);
+    let list1 = ord.run_in_process(["agent", "list"]);
     let id1 = stdout(&list1)
         .lines()
         .next()
         .and_then(|l| l.split_whitespace().next())
         .expect("run1 id")
         .to_owned();
-    let show1 = ord.run(["agent", "show", &id1, "--json"]);
+    let show1 = ord.run_in_process(["agent", "show", &id1, "--json"]);
     assert_eq!(show1.status.code(), Some(0), "{}", stderr(&show1));
     let s1 = stdout(&show1);
     assert!(
@@ -850,14 +865,14 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
     let run2 = ord.run(["agent", "--profile", "docs", "--", &bin_str, "version"]);
     assert_eq!(run2.status.code(), Some(0), "{}", stderr(&run2));
 
-    let list2 = ord.run(["agent", "list"]);
+    let list2 = ord.run_in_process(["agent", "list"]);
     let id2 = stdout(&list2)
         .lines()
         .next()
         .and_then(|l| l.split_whitespace().next())
         .expect("run2 id")
         .to_owned();
-    let show2 = ord.run(["agent", "show", &id2, "--json"]);
+    let show2 = ord.run_in_process(["agent", "show", &id2, "--json"]);
     assert_eq!(show2.status.code(), Some(0), "{}", stderr(&show2));
     let s2 = stdout(&show2);
     assert!(
@@ -880,14 +895,14 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
     ]);
     assert_eq!(run3.status.code(), Some(0), "{}", stderr(&run3));
 
-    let list3 = ord.run(["agent", "list"]);
+    let list3 = ord.run_in_process(["agent", "list"]);
     let id3 = stdout(&list3)
         .lines()
         .next()
         .and_then(|l| l.split_whitespace().next())
         .expect("run3 id")
         .to_owned();
-    let show3 = ord.run(["agent", "show", &id3, "--json"]);
+    let show3 = ord.run_in_process(["agent", "show", &id3, "--json"]);
     let s3 = stdout(&show3);
     assert!(
         s3.contains("\"scope\":[\"crates/pqvcs-cli/**\"]")
@@ -909,14 +924,14 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
     ]);
     assert_eq!(run4.status.code(), Some(0), "{}", stderr(&run4));
 
-    let list4 = ord.run(["agent", "list"]);
+    let list4 = ord.run_in_process(["agent", "list"]);
     let id4 = stdout(&list4)
         .lines()
         .next()
         .and_then(|l| l.split_whitespace().next())
         .expect("run4 id")
         .to_owned();
-    let show4 = ord.run(["agent", "show", &id4, "--json"]);
+    let show4 = ord.run_in_process(["agent", "show", &id4, "--json"]);
     let s4 = stdout(&show4);
     assert!(
         s4.contains("\"scope\":[\"docs/**\"]") && s4.contains("\"deny_paths\":[\"only-this/**\"]"),
@@ -949,10 +964,13 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
 #[test]
 fn agent_configured_deny_paths_enforce_scope_violation_at_runtime() {
     let ord = OrdHarness::shared("prefs-agent-enforce");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     assert_eq!(
-        ord.run([
+        ord.run_in_process([
             "config",
             "set",
             "--local",
@@ -984,19 +1002,23 @@ fn agent_configured_deny_paths_enforce_scope_violation_at_runtime() {
 #[test]
 fn core_editor_config_round_trips_global_and_local_without_mutating_storage_config() {
     let ord = OrdHarness::shared("prefs-core-editor");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
     let storage_config_before = fs::read(ord.work().join(".ord/config")).unwrap();
 
     // Global set/get/list.
-    let set_global = ord.run(["config", "set", "--global", "core.editor", "code --wait"]);
+    let set_global =
+        ord.run_in_process(["config", "set", "--global", "core.editor", "code --wait"]);
     assert_eq!(set_global.status.code(), Some(0), "{}", stderr(&set_global));
     assert_eq!(stdout(&set_global), "core.editor = code --wait\n");
 
-    let get_global = ord.run(["config", "get", "--global", "core.editor"]);
+    let get_global = ord.run_in_process(["config", "get", "--global", "core.editor"]);
     assert_eq!(get_global.status.code(), Some(0), "{}", stderr(&get_global));
     assert_eq!(stdout(&get_global), "code --wait\n");
 
-    let list_global = ord.run(["config", "list", "--global"]);
+    let list_global = ord.run_in_process(["config", "list", "--global"]);
     assert_eq!(
         list_global.status.code(),
         Some(0),
@@ -1010,14 +1032,14 @@ fn core_editor_config_round_trips_global_and_local_without_mutating_storage_conf
     );
 
     // Local overrides global in default (auto) scope.
-    let set_local = ord.run(["config", "set", "--local", "core.editor", "hx --grammar"]);
+    let set_local = ord.run_in_process(["config", "set", "--local", "core.editor", "hx --grammar"]);
     assert_eq!(set_local.status.code(), Some(0), "{}", stderr(&set_local));
 
-    let get_auto = ord.run(["config", "get", "core.editor"]);
+    let get_auto = ord.run_in_process(["config", "get", "core.editor"]);
     assert_eq!(get_auto.status.code(), Some(0), "{}", stderr(&get_auto));
     assert_eq!(stdout(&get_auto), "hx --grammar\n");
 
-    let list_local = ord.run(["config", "list", "--local"]);
+    let list_local = ord.run_in_process(["config", "list", "--local"]);
     assert_eq!(list_local.status.code(), Some(0), "{}", stderr(&list_local));
     assert!(
         stdout(&list_local).contains("core.editor = hx --grammar\n"),
@@ -1026,7 +1048,7 @@ fn core_editor_config_round_trips_global_and_local_without_mutating_storage_conf
     );
 
     // Invalid syntax (unterminated quote or whitespace-only) is rejected.
-    let bad_quote = ord.run([
+    let bad_quote = ord.run_in_process([
         "config",
         "set",
         "--global",
@@ -1034,28 +1056,28 @@ fn core_editor_config_round_trips_global_and_local_without_mutating_storage_conf
         "vim 'unterminated",
     ]);
     assert_ne!(bad_quote.status.code(), Some(0));
-    let bad_blank = ord.run(["config", "set", "--local", "core.editor", "   "]);
+    let bad_blank = ord.run_in_process(["config", "set", "--local", "core.editor", "   "]);
     assert_ne!(bad_blank.status.code(), Some(0));
 
     // Unsetting local falls back to global; unsetting global clears it.
-    let unset_local = ord.run(["config", "unset", "--local", "core.editor"]);
+    let unset_local = ord.run_in_process(["config", "unset", "--local", "core.editor"]);
     assert_eq!(
         unset_local.status.code(),
         Some(0),
         "{}",
         stderr(&unset_local)
     );
-    let get_after_local_unset = ord.run(["config", "get", "core.editor"]);
+    let get_after_local_unset = ord.run_in_process(["config", "get", "core.editor"]);
     assert_eq!(stdout(&get_after_local_unset), "code --wait\n");
 
-    let unset_global = ord.run(["config", "unset", "--global", "core.editor"]);
+    let unset_global = ord.run_in_process(["config", "unset", "--global", "core.editor"]);
     assert_eq!(
         unset_global.status.code(),
         Some(0),
         "{}",
         stderr(&unset_global)
     );
-    let get_after_global_unset = ord.run(["config", "get", "core.editor"]);
+    let get_after_global_unset = ord.run_in_process(["config", "get", "core.editor"]);
     assert_ne!(get_after_global_unset.status.code(), Some(0));
 
     // `.ord/config` storage invariants are completely untouched.

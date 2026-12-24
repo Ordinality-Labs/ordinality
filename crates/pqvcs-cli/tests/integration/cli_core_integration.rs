@@ -42,6 +42,7 @@ mod cli_verify_batch;
 mod cli_verify_scope;
 mod common_tests;
 mod golden_wc_state;
+mod in_process_helpers;
 mod undo_revision;
 mod undo_run;
 mod undo_run_preview;

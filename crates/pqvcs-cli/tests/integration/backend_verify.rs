@@ -18,6 +18,7 @@ use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, SignedRecord, StoredRecord};
 use pqvcs_kernel::store::ObjectStore;
 
+use crate::in_process_helpers::OrdHarnessInProcessExt;
 use crate::verify_helpers::VerifyExt as _;
 use pqvcs_cli_test_support::common::fixture::{frames, write_frames, Hist, Item};
 use pqvcs_cli_test_support::common::{OrdHarness, TestDir};
@@ -112,7 +113,7 @@ fn an_unreadable_signer_entry_does_not_hide_operation_signature_failures() {
 
     let name = hex::encode([0u8; 48]);
     fs::create_dir(h.ord().join("signers").join(&name)).unwrap();
-    let out = ord.run(["verify"]);
+    let out = ord.run_in_process(["verify"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -130,7 +131,7 @@ fn an_unreadable_signer_entry_does_not_hide_operation_signature_failures() {
     bodies[1] = stored.encode().unwrap();
     write_frames(&oplog, &bodies);
 
-    let out = ord.run(["verify"]);
+    let out = ord.run_in_process(["verify"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -154,13 +155,13 @@ fn an_unreadable_delegator_signer_file_is_reported_as_unreadable_not_missing() {
     h.device = device;
     h.run_start(&agent);
     h.close();
-    assert!(ord.run(["verify"]).status.success());
+    assert!(ord.run_in_process(["verify"]).status.success());
 
     let name = path.file_name().unwrap().to_str().unwrap().to_owned();
     let run = "09".repeat(16);
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    let out = ord.run(["verify"]);
+    let out = ord.run_in_process(["verify"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -171,7 +172,7 @@ fn an_unreadable_delegator_signer_file_is_reported_as_unreadable_not_missing() {
     );
 
     fs::remove_dir(&path).unwrap();
-    let out = ord.run(["verify"]);
+    let out = ord.run_in_process(["verify"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(

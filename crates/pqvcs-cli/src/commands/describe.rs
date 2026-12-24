@@ -53,7 +53,7 @@ pub fn describe(args: &DescribeArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return describe_dry_run(args, ctx);
     }
-    let key_store = KeyStore::device_default()?;
+    let key_store = crate::keys::device_key_store()?;
     describe_with_terminal(args, ctx, &key_store, io::stdin().is_terminal())
 }
 
