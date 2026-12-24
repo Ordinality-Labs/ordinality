@@ -13,7 +13,9 @@ if _AUTOMATION_DIR not in sys.path:
 
 from githooks_binary_replay_test import BinaryReplayHooksMixin  # noqa: E402
 from githooks_test_support import (  # noqa: E402
+    cleanup_template_cache as _cleanup_template_cache,
     copy_hook_support_into,
+    get_template_fixture,
     git,
     link_tool,
     shell_path,
@@ -32,6 +34,10 @@ LEGACY_DOT = "." + LEGACY_WORD
 LEGACY_BRAND = "successor-" + "ordinal"
 
 
+def _get_template_fixture():
+    return get_template_fixture(NOREPLY_EMAIL, PINNED_SHA)
+
+
 @unittest.skipUnless(
     shutil.which("git") and shutil.which("sh") and shutil.which("bash"),
     "hook regression tests need git, sh, and bash",
@@ -41,59 +47,13 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls._template_tmp = tempfile.TemporaryDirectory()
-        template_root = Path(cls._template_tmp.name)
-
-        rename_repo = template_root / "rename_repo"
-        rename_repo.mkdir()
-        git(rename_repo, "init")
-        git(rename_repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(rename_repo, "config", "user.name", "Hook Test")
-        git(rename_repo, "config", "user.email", NOREPLY_EMAIL)
-        git(rename_repo, "config", "commit.gpgsign", "false")
-        git(rename_repo, "config", "diff.renames", "true")
-        with open(rename_repo / "deny.toml", "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("[graph]\nall-features = true\n")
-        git(rename_repo, "add", "deny.toml")
-        git(rename_repo, "commit", "-m", "initial policy")
-        cls._template_rename_old_sha = git(rename_repo, "rev-parse", "HEAD")
-        (rename_repo / "docs").mkdir()
-        git(rename_repo, "mv", "deny.toml", "docs/deny.md")
-        cls._template_rename_repo = rename_repo
-
-        hook_repo = template_root / "hook_repo"
-        hook_repo.mkdir()
-        git(hook_repo, "init")
-        git(hook_repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(hook_repo, "config", "user.name", "Hook Test")
-        git(hook_repo, "config", "user.email", NOREPLY_EMAIL)
-        git(hook_repo, "config", "commit.gpgsign", "false")
-        cls._copy_hook_support_into(hook_repo)
-        write_text(
-            hook_repo / ".github" / "workflows" / "sample.yml",
-            f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
-        )
-        write_text(
-            hook_repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
-        )
-        write_executable(
-            hook_repo / "scripts" / "check.sh",
-            "#!/usr/bin/env bash\n"
-            "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
-            "  printf 'git environment leaked\\n' >&2\n"
-            "  exit 99\n"
-            "fi\n"
-            "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
-        )
-        git(hook_repo, "add", ".")
-        git(hook_repo, "commit", "-m", "initial")
-        cls._template_hook_head_sha = git(hook_repo, "rev-parse", "HEAD")
-        cls._template_hook_repo = hook_repo
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._template_tmp.cleanup()
+        (
+            cls._template_tmp,
+            cls._template_rename_repo,
+            cls._template_rename_old_sha,
+            cls._template_hook_repo,
+            cls._template_hook_head_sha,
+        ) = _get_template_fixture()
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -326,26 +286,16 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
         real_m8_lab=False,
     ):
         shutil.copytree(self._template_hook_repo, self.repo, dirs_exist_ok=True)
-        if real_privacy_guard:
-            shutil.copy2(
-                ROOT / "scripts" / "privacy-guard.py",
-                self.repo / "scripts" / "privacy-guard.py",
-            )
-        if real_naming_guard:
-            shutil.copy2(
-                ROOT / "scripts" / "naming-guard.py",
-                self.repo / "scripts" / "naming-guard.py",
-            )
-        if real_action_pins:
-            shutil.copy2(
-                ROOT / "scripts" / "check-action-pins.py",
-                self.repo / "scripts" / "check-action-pins.py",
-            )
-        if real_automation_runner:
-            shutil.copy2(
-                ROOT / "scripts" / "automation" / "run_tests.py",
-                self.repo / "scripts" / "automation" / "run_tests.py",
-            )
+        if real_privacy_guard or real_naming_guard:
+            shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
+        for relative, use_real in (
+            ("scripts/privacy-guard.py", real_privacy_guard),
+            ("scripts/naming-guard.py", real_naming_guard),
+            ("scripts/check-action-pins.py", real_action_pins),
+            ("scripts/automation/run_tests.py", real_automation_runner),
+        ):
+            if use_real:
+                shutil.copy2(ROOT / relative, self.repo / relative)
         if real_m8_lab:
             write_text(
                 self.repo / "scripts" / "m8-lab" / "test_sample.py",
@@ -485,6 +435,10 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
         )
         self.assertEqual(
             classify("scripts/ci-scope.sh\n")["automation"],
+            "true",
+        )
+        self.assertEqual(
+            classify("scripts/guard_git.py\n")["automation"],
             "true",
         )
         self.assertEqual(
@@ -1026,18 +980,17 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
             HOOK_TEST_CHECK_LOG=check_log,
         )
 
-        write_text(
-            self.repo / "scripts" / "automation" / "test_required_checks.py",
-            "import unittest\n\n\nclass RequiredChecksStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
+        ok_stubs = (
+            ("test_required_checks.py", "RequiredChecksStub"),
+            ("test_workflow_concurrency.py", "WorkflowConcurrencyStub"),
+            ("test_ci_scope.py", "CiScopeStub"),
+            ("test_repro_paths.py", "ReproPathsStub"),
         )
-        write_text(
-            self.repo / "scripts" / "automation" / "test_workflow_concurrency.py",
-            "import unittest\n\n\nclass WorkflowConcurrencyStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
-        )
-        write_text(
-            self.repo / "scripts" / "automation" / "test_ci_scope.py",
-            "import unittest\n\n\nclass CiScopeStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(3 + 3, 6)\n",
-        )
+        for filename, cls_name in ok_stubs:
+            write_text(
+                self.repo / "scripts" / "automation" / filename,
+                f"import unittest\n\n\nclass {cls_name}(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+            )
         write_text(
             self.repo / "scripts" / "automation" / "test_other.py",
             "import unittest\n\n\nclass OtherStub(unittest.TestCase):\n    def test_fails_when_run(self):\n        self.fail('should not run for targeted push')\n",
@@ -1045,9 +998,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
         git(
             self.repo,
             "add",
-            "scripts/automation/test_required_checks.py",
-            "scripts/automation/test_workflow_concurrency.py",
-            "scripts/automation/test_ci_scope.py",
+            *(f"scripts/automation/{name}" for name, _ in ok_stubs),
             "scripts/automation/test_other.py",
         )
         git(self.repo, "commit", "-m", "add targeted and failing stubs")
@@ -1101,7 +1052,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
         self.assertEqual(multi_ref.returncode, 0, multi_ref.stdout + multi_ref.stderr)
         self.assertIn("GitHub Actions SHA pinning", multi_ref.stdout)
         self.assertIn("automation unit tests", multi_ref.stdout)
-        self.assertRegex(multi_ref.stderr, r"Ran 3 tests in [\d.]+s \(\d+ workers?\)")
+        self.assertRegex(multi_ref.stderr, r"Ran 4 tests in [\d.]+s \(\d+ workers?\)")
         self.assertIn("OK", multi_ref.stderr)
         self.assertNotIn("test_other", multi_ref.stderr)
         self.assertFalse(cargo_log.exists())
@@ -2660,6 +2611,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
 
         # 3. Real privacy-guard.py passes on merged branch (ignores main's BAD_EMAIL commit)
         #    and catches a privacy leak introduced on the branch itself.
+        shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
         shutil.copy2(ROOT / "scripts" / "privacy-guard.py", self.repo / "scripts" / "privacy-guard.py")
         real_merge_res = self.run_hook(
             ".githooks/pre-push",
