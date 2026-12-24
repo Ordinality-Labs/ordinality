@@ -39,6 +39,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".factory/settings.json": ("test_agent_navigation_hygiene",),
     ".cursor/hooks.json": ("test_agent_navigation_hygiene",),
     ".ignore": ("test_agent_navigation_hygiene",),
+    ".spannercgignore": ("test_agent_navigation_hygiene",),
+    "infra/pulumi/esc/ordinality-dev.yaml": (
+        "test_agent_navigation_hygiene",
+        "test_stitch_snapshot",
+    ),
     "CLAUDE.md": ("test_agent_navigation_hygiene",),
     ".entire/stream-guide.md": ("test_agent_navigation_hygiene",),
     ".entire/agent-guide.md": ("test_agent_navigation_hygiene",),
