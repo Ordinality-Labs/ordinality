@@ -87,7 +87,7 @@ pub(crate) fn export_with_config(
             store: &batch,
             git,
             cfg,
-            writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
+            writer: LooseWriter::new_batched(git.git_dir().join("objects"), cfg.object_format),
             reader: None,
             checker: None,
         },
@@ -451,6 +451,15 @@ impl Objects<'_> {
                 "object ID does not match Git's object format",
             ));
         }
+        if let Some(kind) = self.writer.staged_type(id) {
+            return if kind == expected {
+                Ok(true)
+            } else {
+                Err(CliError::GitData(
+                    "unexpected Git object type during export",
+                ))
+            };
+        }
         if loose_object_exists(self.git, id) {
             return Ok(true);
         }
@@ -476,6 +485,15 @@ impl Objects<'_> {
         #[cfg(test)]
         if expected == GitObjectType::Tree {
             record_export_git_tree_read();
+        }
+        if let Some((kind, body)) = self.writer.read_staged(id)? {
+            return if kind == expected {
+                Ok(Some(body))
+            } else {
+                Err(CliError::GitData(
+                    "unexpected Git object type during export",
+                ))
+            };
         }
         let reader = match &mut self.reader {
             Some(reader) => reader,
