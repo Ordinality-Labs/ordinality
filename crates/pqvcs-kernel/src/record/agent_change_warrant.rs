@@ -31,6 +31,7 @@
 //! inside its delegation is enforcement semantics for the pure warrant checker,
 //! not payload decoding.
 
+use crate::crypto::sign::{ParsedVerifyKey, VerifyScratch};
 use crate::crypto::{KeyId, KeyPair, Profile, PublicKey};
 use crate::encoding::{Decoder, DomainTag, Encoder};
 use crate::error::{DecodeError, KernelError, SigError};
@@ -167,13 +168,6 @@ fn invalid(field: &'static str) -> DecodeError {
     DecodeError::InvalidValue { field }
 }
 
-fn check_structure(record: &AgentChangeWarrant) -> Result<(), DecodeError> {
-    match structural_error(record) {
-        Some(field) => Err(invalid(field)),
-        None => Ok(()),
-    }
-}
-
 impl Signable for AgentChangeWarrant {
     const TAG: DomainTag = DomainTag::AGENT_CHANGE_WARRANT;
 
@@ -259,7 +253,7 @@ impl Signable for AgentChangeWarrant {
             maximum_one_use_window: d.u64()?,
             use_key: ObjectId::decode_from(d)?,
         };
-        check_structure(&record)?;
+        debug_assert_eq!(structural_error(&record), None);
         Ok(record)
     }
 }
@@ -329,11 +323,26 @@ pub fn verify_warrant_device_signature(
     profile: Profile,
     device_key: &PublicKey,
 ) -> Result<(), KernelError> {
-    let record = signed.decode_record()?;
-    if device_key.key_id() != record.delegator_key {
+    let payload = signed.decode_payload()?;
+    let parsed_key = ParsedVerifyKey::from_public_key(device_key);
+    if parsed_key.key_id() != payload.record.delegator_key {
         return Err(SigError::KeyIdMismatch.into());
     }
-    signed.verify(profile, device_key)
+    if payload.header.profile != profile {
+        return Err(KernelError::ProfileMismatch {
+            expected: profile,
+            found: payload.header.profile.id().to_vec(),
+        });
+    }
+    if payload.header.alg != signed.signature.alg() || signed.signature.alg().profile() != profile {
+        return Err(SigError::AlgorithmMismatch.into());
+    }
+    if !parsed_key.matches_component_key_ids(&payload.header.component_key_ids) {
+        return Err(SigError::KeyIdMismatch.into());
+    }
+    let mut scratch = VerifyScratch::new()?;
+    parsed_key.verify_signature(&mut scratch, &signed.payload, &signed.signature)?;
+    Ok(())
 }
 
 /// The warrant's object identifier: `alg` applied to the signed payload only.
