@@ -467,10 +467,17 @@ fn symlink_conflict_inspect_extract_and_take() {
     let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
+    // Symlink conflicts must remain unmaterialized rather than writing a regular
+    // marker file on disk.
+    assert!(
+        fs::symlink_metadata(ord.work().join("link")).is_err(),
+        "symlink conflict should not materialize a regular file on disk"
+    );
+
     let list = ord.run(["resolve", "--list"]);
     assert_eq!(list.status.code(), Some(0), "{}", text(&list.stderr));
     let list_out = text(&list.stdout);
-    assert!(list_out.contains("link [text]"), "{list_out}");
+    assert!(list_out.contains("link [symlink]"), "{list_out}");
     assert!(
         list_out.contains("current: symlink (14 bytes)"),
         "{list_out}"
@@ -483,6 +490,18 @@ fn symlink_conflict_inspect_extract_and_take() {
         list_out.contains("before:  symlink (13 bytes)"),
         "{list_out}"
     );
+
+    // Writing a regular file at the symlink conflict path and running
+    // `--mark-resolved` must fail with actionable guidance instead of
+    // recording EntryKind::File.
+    write_work(&ord, "link", b"not-a-symlink\n");
+    let bad_mark = ord.run(["resolve", "--mark-resolved", "link"]);
+    assert_eq!(bad_mark.status.code(), Some(1));
+    let bad_err = text(&bad_mark.stderr);
+    assert!(bad_err.contains("ord resolve --take <side>"), "{bad_err}");
+    assert!(bad_err.contains("symlink"), "{bad_err}");
+    assert_eq!(root_entry_kind(&ord, b"link"), Some(EntryKind::Conflict));
+    fs::remove_file(ord.work().join("link")).unwrap();
 
     let out_dir = TestDir::new("resolve-extract-link");
     let extract_link = out_dir.path().join("extracted-link");
@@ -510,6 +529,121 @@ fn symlink_conflict_inspect_extract_and_take() {
         "target-before"
     );
     assert_eq!(root_entry_kind(&ord, b"link"), Some(EntryKind::Symlink));
+
+    let verify = ord.run(["verify"]);
+    assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
+}
+
+#[cfg(unix)]
+#[test]
+fn merge_symlink_vs_file_conflict_unmaterialized_and_resolves_cleanly() {
+    use std::os::unix::fs::symlink;
+
+    let ord = OrdHarness::shared("resolve-merge-symlink-vs-file");
+    init_repo(&ord);
+    write_work(&ord, "entry", b"base\n");
+    let save_base = ord.run(["save", "-m", "base"]);
+    assert_eq!(
+        save_base.status.code(),
+        Some(0),
+        "{}",
+        text(&save_base.stderr)
+    );
+
+    // Record `base_id`, then save a symlink on `main` and a divergent regular
+    // file commit on `side`.
+    let base_id = with_write_repo(&ord, |repo, idx, _| {
+        let view_id = idx.current_view().unwrap().clone();
+        let view =
+            pqvcs_kernel::history::View::decode(&repo.store().get(&view_id).unwrap()).unwrap();
+        view.branch(b"main").unwrap().clone()
+    });
+
+    // On main, replace `entry` with a symlink.
+    fs::remove_file(ord.work().join("entry")).unwrap();
+    symlink("target-main", ord.work().join("entry")).unwrap();
+    let save_main = ord.run(["save", "-m", "main symlink"]);
+    assert_eq!(
+        save_main.status.code(),
+        Some(0),
+        "{}",
+        text(&save_main.stderr)
+    );
+
+    // Create a divergent commit on branch `side` that modifies `entry` as a regular file.
+    with_write_repo(&ord, |repo, idx, device| {
+        use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+        use pqvcs_kernel::history::TreeEntry;
+        let store = repo.store();
+        let alg = repo.config().hash;
+        let side_blob = store_file(
+            store,
+            alg,
+            b"side regular file\n",
+            &ChunkerParams::default(),
+        )
+        .unwrap();
+        let side_tree = Tree::new(vec![TreeEntry {
+            name: b"entry".to_vec(),
+            kind: EntryKind::File,
+            target: side_blob,
+        }])
+        .unwrap();
+        let side_tree_id = store.put(&side_tree.encode().unwrap()).unwrap();
+        let side_change = Change {
+            id: ChangeId([0x5a; 16]),
+            parents: vec![base_id],
+            tree: side_tree_id,
+            description: b"side file".to_vec(),
+            time: 2,
+            predecessors: Vec::new(),
+        };
+        let side_id = store.put(&side_change.encode().unwrap()).unwrap();
+
+        let view_id = idx.current_view().unwrap().clone();
+        let view = View::decode(&store.get(&view_id).unwrap()).unwrap();
+        let mut branches = view.branches().to_vec();
+        branches.push((b"side".to_vec(), side_id.clone()));
+        let new_view = View::new(view.working_copy.clone(), branches).unwrap();
+        record(
+            repo,
+            idx,
+            device,
+            op_type::RESTORE,
+            &new_view,
+            &[side_id],
+            None,
+        )
+        .unwrap();
+    });
+
+    // Merge `side` into `main` -> symlink-vs-file conflict.
+    let merge = ord.run(["merge", "side", "-m", "merge side"]);
+    assert_eq!(merge.status.code(), Some(0), "{}", text(&merge.stderr));
+
+    // Must not write a regular file with diff3 markers on disk.
+    assert!(
+        fs::symlink_metadata(ord.work().join("entry")).is_err(),
+        "symlink-vs-file conflict must not materialize a regular file on disk"
+    );
+
+    let status = ord.run(["status"]);
+    assert_eq!(status.status.code(), Some(0), "{}", text(&status.stderr));
+    let status_out = text(&status.stdout);
+    assert!(status_out.contains("entry"), "{status_out}");
+    assert!(status_out.contains("symlink"), "{status_out}");
+
+    // Resolving with `--ours` restores the symlink entry and a real symlink on Unix.
+    let ours = ord.run(["resolve", "--take", "ours", "entry"]);
+    assert_eq!(ours.status.code(), Some(0), "{}", text(&ours.stderr));
+    assert_eq!(root_entry_kind(&ord, b"entry"), Some(EntryKind::Symlink));
+    assert_eq!(
+        fs::read_link(ord.work().join("entry"))
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "target-main"
+    );
 
     let verify = ord.run(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));

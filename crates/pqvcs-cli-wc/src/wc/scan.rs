@@ -10,7 +10,7 @@ use std::io::{self, BufReader};
 use std::ops::Bound;
 use std::path::Path;
 
-use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
+use pqvcs_kernel::chunk::{read_file, store_file_reader, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -20,6 +20,7 @@ use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, 
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use crate::wc::conflict;
 use crate::wc::file_kind;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
@@ -1025,6 +1026,33 @@ impl Scan<'_> {
                     written: written.clone(),
                 };
                 self.record(path, carried, entry, size, mtime, fp);
+            }
+            // Partially edited conflict file that still contains conflict
+            // markers: keep EntryKind::Conflict and ConflictWritten so
+            // unresolved diff3 markers are never promoted to PathState::Normal.
+            Some(PathState::ConflictWritten { conflict, written }) => {
+                let bytes = read_file(self.batch, &id)?;
+                if conflict::contains_markers(&bytes) {
+                    let entry = Entry {
+                        kind: EntryKind::Conflict,
+                        target: conflict.clone(),
+                    };
+                    let carried = PathState::ConflictWritten {
+                        conflict: conflict.clone(),
+                        written: written.clone(),
+                    };
+                    self.record(path, carried, entry, 0, 0, None);
+                } else {
+                    let entry = Entry { kind, target: id };
+                    self.record(
+                        path,
+                        PathState::Normal(entry.clone()),
+                        entry,
+                        size,
+                        mtime,
+                        fp,
+                    );
+                }
             }
             // A link written as a plain file reads back as the link (Requirement 10.5).
             Some(PathState::SymlinkAsFile { .. }) => {

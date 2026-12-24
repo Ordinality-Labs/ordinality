@@ -4,10 +4,13 @@
 //! A Tree_Entry of kind conflict points at a Conflict object with three
 //! sides. Checkout writes one file for it:
 //!
-//! - **Text,** when every present side is a file or symlink whose content is
-//!   valid UTF-8 without a zero byte: hunk-level diff3 conflict markers
-//!   wrapping only conflicting hunks (falling back to whole-file markers when
-//!   any side is absent or a recorded conflict has no overlapping line hunks).
+//! - **Text,** when every present side is a file whose content is valid UTF-8
+//!   without a zero byte: hunk-level diff3 conflict markers wrapping only
+//!   conflicting hunks (falling back to whole-file markers when any side is
+//!   absent or a recorded conflict has no overlapping line hunks).
+//! - **Symlink,** when at least one side is a symlink (and no side is a
+//!   directory): no file is written on disk so symlink conflicts are never
+//!   materialized as regular marker files.
 //! - **Binary,** otherwise: the current side's content, or no file at all
 //!   when the current side is absent.
 //!
@@ -131,9 +134,10 @@ pub fn contains_markers(bytes: &[u8]) -> bool {
 pub enum Side {
     /// The path is absent on this side.
     Absent,
-    /// A file, executable file or symlink with these bytes (a symlink's
-    /// bytes are its target).
+    /// A file or executable file with these bytes.
     Bytes(Vec<u8>),
+    /// A symlink with these target bytes.
+    Symlink(Vec<u8>),
     /// A directory: present, but with no file content to show.
     Opaque,
 }
@@ -142,21 +146,29 @@ impl Side {
     /// Reads a Conflict side's content from the Object_Store.
     pub fn load(store: &dyn ObjectStore, side: &ConflictSide) -> Result<Self, CliError> {
         match (side.kind, &side.target) {
-            (Some(EntryKind::File | EntryKind::Executable | EntryKind::Symlink), Some(target)) => {
+            (Some(EntryKind::File | EntryKind::Executable), Some(target)) => {
                 Ok(Self::Bytes(read_file(store, target)?))
+            }
+            (Some(EntryKind::Symlink), Some(target)) => {
+                Ok(Self::Symlink(read_file(store, target)?))
             }
             (Some(_), Some(_)) => Ok(Self::Opaque),
             _ => Ok(Self::Absent),
         }
     }
 
-    /// Whether this side can go between text markers: absent, or bytes that
-    /// are valid UTF-8 without a zero byte.
+    /// Whether this side is a symlink.
+    fn is_symlink(&self) -> bool {
+        matches!(self, Self::Symlink(_))
+    }
+
+    /// Whether this side can go between text markers: absent, or regular-file
+    /// bytes that are valid UTF-8 without a zero byte.
     fn is_text(&self) -> bool {
         match self {
             Self::Absent => true,
             Self::Bytes(b) => merge::is_utf8_text(b),
-            Self::Opaque => false,
+            Self::Symlink(_) | Self::Opaque => false,
         }
     }
 }
@@ -184,10 +196,13 @@ pub fn render_sides_for_origin(
     base: &Side,
     other: &Side,
 ) -> Option<Vec<u8>> {
+    if current.is_symlink() || base.is_symlink() || other.is_symlink() {
+        return None;
+    }
     if !(current.is_text() && base.is_text() && other.is_text()) {
         return match current {
             Side::Bytes(b) => Some(b.clone()),
-            Side::Absent | Side::Opaque => None,
+            Side::Absent | Side::Symlink(_) | Side::Opaque => None,
         };
     }
     let markers = markers_for_origin(origin);
@@ -255,6 +270,10 @@ pub fn render_multi(
         .map(|s| Side::load(store, s))
         .collect::<Result<Vec<_>, _>>()?;
 
+    if loaded_bases.iter().any(Side::is_symlink) || loaded_adds.iter().any(Side::is_symlink) {
+        return Ok(None);
+    }
+
     if let ([base], [current, other]) = (loaded_bases.as_slice(), loaded_adds.as_slice()) {
         return Ok(render_sides_for_origin(
             conflict.origin,
@@ -304,12 +323,15 @@ fn render_stacked_multi(bases: &[Side], adds: &[Side]) -> Vec<u8> {
 /// High-level classification of a [`Conflict`] for inspection and user guidance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConflictKind {
-    /// Every present side is a UTF-8 file or symlink without NUL bytes;
+    /// Every present side is a UTF-8 file without NUL bytes;
     /// checkout writes editable conflict markers.
     Text,
     /// At least one side is non-text binary content and `current` is present;
     /// checkout writes only the raw `current` bytes.
     Binary,
+    /// At least one side is a symlink (and no side is a directory);
+    /// checkout writes no file.
+    Symlink,
     /// At least one side is a directory.
     Directory,
     /// Non-text conflict with `current` absent (or all sides absent);
@@ -323,6 +345,7 @@ impl ConflictKind {
         match self {
             Self::Text => "text",
             Self::Binary => "binary",
+            Self::Symlink => "symlink",
             Self::Directory => "directory",
             Self::Absent => "absent",
         }
@@ -407,6 +430,14 @@ fn classify_loaded_multi(
     {
         return ConflictKind::Directory;
     }
+    if conflict
+        .bases
+        .iter()
+        .chain(conflict.adds.iter())
+        .any(|s| s.kind == Some(EntryKind::Symlink))
+    {
+        return ConflictKind::Symlink;
+    }
     let all_absent = loaded_bases
         .iter()
         .chain(loaded_adds.iter())
@@ -430,7 +461,8 @@ fn summarize_side(
 ) -> Result<SideSummary, CliError> {
     let kind_name = entry_kind_name(side.kind);
     let detail = match (side.kind, &side.target, loaded) {
-        (Some(EntryKind::File | EntryKind::Executable | EntryKind::Symlink), _, Side::Bytes(b)) => {
+        (Some(EntryKind::File | EntryKind::Executable), _, Side::Bytes(b))
+        | (Some(EntryKind::Symlink), _, Side::Symlink(b)) => {
             let len = b.len();
             Some(format!("{len} {}", if len == 1 { "byte" } else { "bytes" }))
         }

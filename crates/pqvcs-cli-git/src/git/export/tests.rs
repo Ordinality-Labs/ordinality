@@ -1184,6 +1184,7 @@ mod export {
                 resolved: HashMap::new(),
                 written: HashMap::new(),
                 commits: Vec::new(),
+                warnings: Vec::new(),
             };
             exporter.resolve(&rev3, &wc).unwrap();
             assert_eq!(exporter.commits.len(), 3);
@@ -2147,5 +2148,83 @@ mod export {
             "{:?}",
             report.warnings
         );
+    }
+
+    #[test]
+    fn warns_when_omitting_unmaterializable_conflicts() {
+        let mut scratch = Scratch::new();
+        let repo = &scratch.fixture.repo;
+
+        let binary_absent_current = store(
+            repo,
+            &Conflict {
+                origin: ConflictOrigin::Merge,
+                current: ConflictSide::absent(),
+                base: ConflictSide::entry(EntryKind::File, blob(repo, b"\x00\x01")),
+                other: ConflictSide::entry(EntryKind::File, blob(repo, b"\x00\x02")),
+            },
+        )
+        .unwrap();
+
+        let symlink_conflict = store(
+            repo,
+            &Conflict {
+                origin: ConflictOrigin::Merge,
+                current: ConflictSide::entry(EntryKind::Symlink, blob(repo, b"target-a")),
+                base: ConflictSide::entry(EntryKind::Symlink, blob(repo, b"target-base")),
+                other: ConflictSide::entry(EntryKind::Symlink, blob(repo, b"target-b")),
+            },
+        )
+        .unwrap();
+
+        let sub_dir = tree(
+            repo,
+            vec![entry(b"child.txt", EntryKind::File, blob(repo, b"hi\n"))],
+        );
+        let dir_vs_file_conflict = store(
+            repo,
+            &Conflict {
+                origin: ConflictOrigin::Merge,
+                current: ConflictSide::entry(EntryKind::Directory, sub_dir),
+                base: ConflictSide::absent(),
+                other: ConflictSide::entry(EntryKind::File, blob(repo, b"file\n")),
+            },
+        )
+        .unwrap();
+
+        let keep = blob(repo, b"kept\n");
+        let root = tree(
+            repo,
+            vec![
+                entry(b"bin.dat", EntryKind::Conflict, binary_absent_current),
+                entry(b"dir_or_file", EntryKind::Conflict, dir_vs_file_conflict),
+                entry(b"keep.txt", EntryKind::File, keep),
+                entry(b"link", EntryKind::Conflict, symlink_conflict),
+            ],
+        );
+        let rev = scratch.revision(1, &root, &[]);
+        scratch.save(&rev, &[(b"main", &rev)]);
+
+        let report = scratch.plan();
+        assert_eq!(report.commits.len(), 1);
+        let rev_hex = hex::encode(rev.digest());
+
+        for omitted in ["bin.dat", "dir_or_file", "link"] {
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains(omitted) && w.contains(&rev_hex)),
+                "expected warning naming {omitted} and {rev_hex}, got: {:?}",
+                report.warnings
+            );
+        }
+
+        // The exported Git tree still succeeds and keeps non-omitted entries.
+        let rec = scratch.record_of(&report.commits[0]);
+        let parsed = parse_commit_body(FORMAT, &rec.body).unwrap();
+        let entries = scratch.tree_of(&parsed.tree);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, b"keep.txt");
     }
 }

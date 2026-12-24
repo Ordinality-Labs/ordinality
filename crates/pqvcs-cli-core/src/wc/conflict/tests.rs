@@ -109,14 +109,42 @@ fn summarize_classifies_text_binary_directory_and_absent_conflicts() {
         origin: ConflictOrigin::UndoRun,
         current: ConflictSide::entry(EntryKind::File, put(b"cur")),
         base: ConflictSide::entry(EntryKind::File, put(b"after")),
-        other: ConflictSide::entry(EntryKind::Symlink, put(b"target")),
+        other: ConflictSide::entry(EntryKind::Executable, put(b"before")),
     };
     let text_sum = summarize(&store, &text_conflict).unwrap();
     assert_eq!(text_sum.kind, ConflictKind::Text);
     assert_eq!(text_sum.hunk_count, Some(1));
     assert_eq!(text_sum.current.render_detailed(), "file (3 bytes)");
     assert_eq!(text_sum.after.render_detailed(), "file (5 bytes)");
-    assert_eq!(text_sum.before.render_detailed(), "symlink (6 bytes)");
+    assert_eq!(text_sum.before.render_detailed(), "executable (6 bytes)");
+
+    let symlink_conflict = Conflict {
+        origin: ConflictOrigin::Merge,
+        current: ConflictSide::entry(EntryKind::Symlink, put(b"target-a")),
+        base: ConflictSide::entry(EntryKind::Symlink, put(b"target-base")),
+        other: ConflictSide::entry(EntryKind::Symlink, put(b"target-b")),
+    };
+    let sym_sum = summarize(&store, &symlink_conflict).unwrap();
+    assert_eq!(sym_sum.kind, ConflictKind::Symlink);
+    assert!(!sym_sum.kind.is_text());
+    assert_eq!(sym_sum.kind.as_str(), "symlink");
+    assert_eq!(sym_sum.hunk_count, None);
+    assert_eq!(sym_sum.current.render_detailed(), "symlink (8 bytes)");
+    assert_eq!(sym_sum.after.render_detailed(), "symlink (11 bytes)");
+    assert_eq!(sym_sum.before.render_detailed(), "symlink (8 bytes)");
+    assert_eq!(render(&store, &symlink_conflict).unwrap(), None);
+
+    let file_vs_symlink = Conflict {
+        origin: ConflictOrigin::Merge,
+        current: ConflictSide::entry(EntryKind::File, put(b"cur\n")),
+        base: ConflictSide::entry(EntryKind::File, put(b"base\n")),
+        other: ConflictSide::entry(EntryKind::Symlink, put(b"target")),
+    };
+    let fvs_sum = summarize(&store, &file_vs_symlink).unwrap();
+    assert_eq!(fvs_sum.kind, ConflictKind::Symlink);
+    assert_eq!(fvs_sum.hunk_count, None);
+    assert_eq!(fvs_sum.before.render_detailed(), "symlink (6 bytes)");
+    assert_eq!(render(&store, &file_vs_symlink).unwrap(), None);
 
     let binary_conflict = Conflict {
         origin: ConflictOrigin::UndoRun,
@@ -272,5 +300,32 @@ fn renders_and_classifies_multi_sided_conflicts() {
     assert_eq!(
         render_multi(&store, &binary_mc).unwrap(),
         Some(b"\x00\x02".to_vec())
+    );
+
+    let symlink_mc = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![
+            ConflictSide::entry(EntryKind::Symlink, put(b"base-target")),
+            ConflictSide::entry(EntryKind::Symlink, put(b"base-target")),
+        ],
+        adds: vec![
+            ConflictSide::entry(EntryKind::Symlink, put(b"side-a")),
+            ConflictSide::entry(EntryKind::Symlink, put(b"side-b")),
+            ConflictSide::entry(EntryKind::File, put(b"side-c\n")),
+        ],
+    };
+    assert_eq!(
+        classify_multi(&store, &symlink_mc).unwrap(),
+        ConflictKind::Symlink
+    );
+    assert_eq!(render_multi(&store, &symlink_mc).unwrap(), None);
+    assert_eq!(
+        render_sides_for_origin(
+            ConflictOrigin::Merge,
+            &Side::Bytes(b"cur\n".to_vec()),
+            &Side::Absent,
+            &Side::Symlink(b"target".to_vec()),
+        ),
+        None
     );
 }
