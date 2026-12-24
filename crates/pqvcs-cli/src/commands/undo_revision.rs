@@ -20,10 +20,10 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
-use super::save::id_prefix;
+use super::save::{id_prefix, write_stdout};
 use super::undo_engine::{
     build_target, confirm, filter_changed_paths_with, plan_changed_paths, render_done_with_header,
-    render_preview, write_stdout, Action, Plan,
+    render_preview, Action, Plan,
 };
 use crate::commands::dry_run::run_dry_run;
 use crate::commands::save::{paths_for_repo, print_snapshot_warnings};

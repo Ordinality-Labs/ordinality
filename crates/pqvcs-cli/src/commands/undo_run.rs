@@ -14,10 +14,10 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
-use super::save::id_prefix;
+use super::save::{id_prefix, write_stdout};
 use super::undo_engine::{
     build_target, confirm, plan_changed_paths, render_done_with_header, render_preview,
-    view_root_tree, write_stdout, Action, Plan, Target,
+    view_root_tree, Action, Plan, Target,
 };
 use crate::commands::agent::{
     changed_by_run_with_cache, filter_changed_paths, resolve_run, run_end,

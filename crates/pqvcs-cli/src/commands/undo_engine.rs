@@ -684,10 +684,6 @@ pub(super) fn render_done_with_header(
     out
 }
 
-pub(super) fn write_stdout(text: &str) -> Result<(), CliError> {
-    crate::term::print_direct(text)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
