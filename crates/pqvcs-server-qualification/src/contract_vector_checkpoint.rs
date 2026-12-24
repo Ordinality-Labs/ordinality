@@ -9,10 +9,10 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::conformance_index::{
-    m4_conformance_manifest, FD15_GENERATOR_IDENTITY, FD15_GENERATOR_SHA256,
+    m4_conformance_manifest_ref, FD15_GENERATOR_IDENTITY, FD15_GENERATOR_SHA256,
     FD15_GENERATOR_VERSION, FD15_INPUTS_SHA256, REGISTRY_SCHEMA_VERSION,
 };
-use crate::decoder_corpus::m4_decoder_corpus;
+use crate::decoder_corpus::m4_decoder_corpus_ref;
 use crate::evidence_gate::{FreezeTree, HostPlatform};
 use crate::validation;
 
@@ -614,7 +614,7 @@ pub fn evaluate_checkpoint(
 
     // Compile in-repo prerequisite registries. This catches accidental drift in
     // tasks 1.48/1.49 without trusting the packet's own claims.
-    let registry_rows = match m4_conformance_manifest() {
+    let registry_rows = match m4_conformance_manifest_ref() {
         Ok(manifest) => manifest.rows().count(),
         Err(_) => {
             out.prerequisite_failures
@@ -622,7 +622,7 @@ pub fn evaluate_checkpoint(
             0
         }
     };
-    let decoder_targets: Vec<&'static str> = match m4_decoder_corpus() {
+    let decoder_targets: Vec<&'static str> = match m4_decoder_corpus_ref() {
         Ok(corpus) => corpus
             .targets()
             .map(|(record_type, _)| record_type)
@@ -1045,7 +1045,7 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let targets = m4_decoder_corpus()
+            let targets = m4_decoder_corpus_ref()
                 .unwrap()
                 .targets()
                 .map(|(record_type, _)| record_type)
@@ -1105,7 +1105,7 @@ mod tests {
                     freeze: freeze(),
                     artifact_sha256: SHA64,
                     registry_schema_version: REGISTRY_SCHEMA_VERSION,
-                    registry_rows: m4_conformance_manifest().unwrap().rows().count(),
+                    registry_rows: m4_conformance_manifest_ref().unwrap().rows().count(),
                     supported_tags: 35,
                     canonical_errors: CANONICAL_VECTOR_ERRORS.len(),
                     feature_floors: 2,
