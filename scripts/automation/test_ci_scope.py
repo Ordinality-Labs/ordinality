@@ -102,7 +102,6 @@ def expected_check_outputs(
         for lane, enabled in (
             ("NoDefaultBackend", no_default),
             ("FaultInjection", fault),
-            ("E5", e5),
         )
         if enabled
     ]
@@ -169,7 +168,7 @@ class CiScopeTest(unittest.TestCase):
         git(cls._template_repo, "init")
         (cls._template_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         with (cls._template_repo / ".git" / "config").open("a", encoding="utf-8") as cfg:
-            cfg.write("\n[user]\n\tname = Scope Test\n\temail = scope-test@example.invalid\n[commit]\n\tgpgsign = false\n")
+            cfg.write("\n[user]\n\tname = Scope Test\n\temail = scope-test@example.invalid\n[commit]\n\tgpgsign = false\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n")
         (cls._template_repo / "README.md").write_text("init\n", encoding="utf-8")
         git(cls._template_repo, "add", "README.md")
         git(cls._template_repo, "commit", "-m", "initial")
@@ -178,7 +177,7 @@ class CiScopeTest(unittest.TestCase):
         # Read-only workspace git fixture with representative PR commits initialized once per class.
         ws_repo = Path(cls._template_tmp.name) / "workspace_repo"
         cls._workspace_template_repo = ws_repo
-        shutil.copytree(cls._template_repo, ws_repo)
+        shutil.copytree(cls._template_repo, ws_repo, ignore=shutil.ignore_patterns("*.lock"))
         root_cargo = ROOT.joinpath("Cargo.toml").read_text(encoding="utf-8")
         (ws_repo / "Cargo.toml").write_text(root_cargo, encoding="utf-8")
         for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
@@ -704,7 +703,7 @@ class CiScopeTest(unittest.TestCase):
                 self.assertEqual(gha_out["e5"], "true")
                 self.assertEqual(gha_out["fault"], "false")
                 self.assertEqual(gha_out["no_default"], "false")
-                self.assertEqual(gha_out["linux_secondary_lanes"], '["E5"]')
+                self.assertEqual(gha_out["linux_secondary_lanes"], "[]")
                 self.assertEqual(gha_out["windows_secondary_lanes"], "[]")
 
                 codeql_gha_out = self.run_gha_mode(
@@ -1594,6 +1593,7 @@ class CiScopeTest(unittest.TestCase):
                 [".github/workflows/check.yml"],
                 [
                     "test_ci_scope",
+                    "test_docs_static_scope",
                     "test_required_checks",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
@@ -1619,7 +1619,7 @@ class CiScopeTest(unittest.TestCase):
             ),
             ([".github/workflows/nightly.yml"], ["test_workflow_cache_keys"]),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
-            (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks", "test_naming_guard"]),
+            (["scripts/ci-scope.sh"], ["test_ci_scope", "test_docs_static_scope", "test_githooks", "test_naming_guard"]),
             ([".githooks/pre-commit"], ["test_githooks", "test_githooks_zero_diff"]),
             (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_githooks"]),
             (
@@ -3043,7 +3043,7 @@ elif "files" in payload:
         self.assertIn("python3 docs/m7/gen_wire_table.py --check", conformance_static_block)
         self.assertIn("! -name 'test_qualification_cases.py'", conformance_static_block)
 
-        for job_name in ("linux_build", "linux_secondary", "linux_shard"):
+        for job_name in ("linux_build", "linux_secondary", "linux_shard", "linux_e5"):
             with self.subTest(linux_job=job_name):
                 self.assertIn(
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
@@ -3246,6 +3246,7 @@ elif "files" in payload:
                 "LINUX_STATIC_RESULT": "skipped",
                 "LINUX_SECONDARY_RESULT": "skipped",
                 "LINUX_SHARD_RESULT": "skipped",
+                "LINUX_E5_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
             }
@@ -3258,12 +3259,13 @@ elif "files" in payload:
                 SCOPE_FAULT="true",
                 SCOPE_NO_DEFAULT="true",
                 SCOPE_E5="true",
-                LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection","E5"]',
+                LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection"]',
                 LINUX_AUTOMATION_RESULT="success",
                 LINUX_BUILD_RESULT="success",
                 LINUX_STATIC_RESULT="success",
                 LINUX_SECONDARY_RESULT="success",
                 LINUX_SHARD_RESULT="success",
+                LINUX_E5_RESULT="success",
             )
             base_env.update(overrides)
             return base_env
@@ -3292,14 +3294,9 @@ elif "files" in payload:
         ]
 
         self.run_gate_script_cases(
-            gate_script,
-            cases,
-            base_env={
-                "SCOPE_CONFORMANCE_STATIC": "false",
-                "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
-            },
-            use_github_output=True,
-            subtest_key="case",
+            gate_script, cases,
+            base_env={"SCOPE_CONFORMANCE_STATIC": "false", "LINUX_CONFORMANCE_STATIC_RESULT": "skipped", "SCOPE_DOCS_STATIC": "false", "LINUX_DOCS_STATIC_RESULT": "skipped"},
+            use_github_output=True, subtest_key="case",
         )
 
     def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
@@ -3852,14 +3849,14 @@ elif "files" in payload:
             self.assertIn(expected, scope_body)
 
         linux_secondary = self._extract_check_workflow_job_body(workflow_text, "linux_secondary")
-        self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
-            linux_secondary,
-        )
-        self.assertIn(
-            "lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}",
-            linux_secondary,
-        )
+        self.assertIn("if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')", linux_secondary)
+        self.assertIn("lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}", linux_secondary)
+
+        linux_e5 = self._extract_check_workflow_job_body(workflow_text, "linux_e5")
+        for expected in ("needs: [scope, linux_build]", "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.e5 == 'true'", "name: linux-nextest-archive", "name: linux-e5-test-adapter", 'scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"'):
+            self.assertIn(expected, linux_e5)
+        for forbidden in ("rust-target-", "uses: ./actions/setup-rust-toolchain"):
+            self.assertNotIn(forbidden, linux_e5)
 
         self.assertIn(
             "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, labeled]\n",
@@ -3958,12 +3955,13 @@ elif "files" in payload:
                     "SCOPE_FAULT": "false",
                     "SCOPE_NO_DEFAULT": "false",
                     "SCOPE_E5": "true",
-                    "LINUX_SECONDARY_LANES": '["E5"]',
+                    "LINUX_SECONDARY_LANES": "[]",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
-                    "LINUX_SECONDARY_RESULT": "success",
+                    "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_E5_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -3971,7 +3969,7 @@ elif "files" in payload:
                 "verify=false",
             ),
             (
-                "e5_enabled_but_secondary_skipped_fails",
+                "e5_enabled_but_linux_e5_skipped_fails",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
@@ -3981,12 +3979,13 @@ elif "files" in payload:
                     "SCOPE_FAULT": "false",
                     "SCOPE_NO_DEFAULT": "false",
                     "SCOPE_E5": "true",
-                    "LINUX_SECONDARY_LANES": '["E5"]',
+                    "LINUX_SECONDARY_LANES": "[]",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_E5_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4192,14 +4191,9 @@ elif "files" in payload:
         )
 
         self.run_gate_script_cases(
-            linux_gate_script,
-            list(linux_cases),
-            base_env={
-                "SCOPE_CONFORMANCE_STATIC": "false",
-                "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
-            },
-            use_github_output=True,
-            subtest_key="linux_gate_case",
+            linux_gate_script, list(linux_cases),
+            base_env={"SCOPE_CONFORMANCE_STATIC": "false", "LINUX_CONFORMANCE_STATIC_RESULT": "skipped", "SCOPE_DOCS_STATIC": "false", "LINUX_DOCS_STATIC_RESULT": "skipped", "LINUX_E5_RESULT": "skipped"},
+            use_github_output=True, subtest_key="linux_gate_case",
         )
 
         # Exercise check (windows) gate script with per-lane combinations.
@@ -4811,7 +4805,7 @@ elif "files" in payload:
         macos_body = macos_match.group(1)
         self.assertIn("runs-on: macos-15", macos_body)
         self.assertIn(
-            "if: github.event_name == 'workflow_dispatch' && needs.scope.outputs.skip != 'true'",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'",
             macos_body,
         )
         self.assertNotIn("mold", macos_body)
@@ -4869,13 +4863,15 @@ elif "files" in payload:
                 self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
                 assert job_match is not None
                 job_body = job_match.group(1)
-
-                self.assertIn(
-                    "      - name: Setup pinned Rust toolchain\n"
-                    "        if: matrix.shard == 1\n"
-                    "        uses: ./actions/setup-rust-toolchain",
-                    job_body,
-                )
+                if job_name == "linux_shard":
+                    self.assertIn(
+                        "      - name: Setup pinned Rust toolchain\n"
+                        "        if: matrix.shard == 1\n"
+                        "        uses: ./actions/setup-rust-toolchain",
+                        job_body,
+                    )
+                else:
+                    self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
                 self.assertNotIn("Swatinem/rust-cache", job_body)
                 self.assertIn(
                     'if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest ',

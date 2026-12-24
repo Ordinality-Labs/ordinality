@@ -27,6 +27,7 @@ use pqvcs_server_foundation::{
 };
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
+mod export_batch;
 mod pool;
 use pool::{ConnectionPool, DurableTx, PgBackend, PoolSettings, PooledClient};
 pub use pool::{
@@ -588,19 +589,6 @@ impl PgHostedStore {
         StoragePath::parse(&p).map_err(|_| StorageFailure::InvalidPath)
     }
 
-    fn export_part_path(
-        &self,
-        export_digest: &[u8; 48],
-        part_index: u32,
-    ) -> Result<StoragePath, StorageFailure> {
-        let mut p = b"archive/export/".to_vec();
-        for byte in export_digest {
-            p.extend_from_slice(format!("{byte:02x}").as_bytes());
-        }
-        p.extend_from_slice(format!("/part/{part_index:08}").as_bytes());
-        StoragePath::parse(&p).map_err(|_| StorageFailure::InvalidPath)
-    }
-
     fn ensure_scope(&self, scope: &HostedScope) -> Result<(), StorageFailure> {
         if scope == &self.scope {
             Ok(())
@@ -837,37 +825,17 @@ impl HostedArchiveStore for PgHostedStore {
             return Err(StorageFailure::BoundsExceeded);
         }
         let manifest_digest = sha384(&manifest);
-        let manifest_path_bytes = path.as_bytes();
         let mut client = self.checkout()?;
         let mut tx = client.begin_durable(self.config.statement_timeout)?;
-        for (idx, chunk) in chunks.iter().enumerate() {
-            let part_index = u32::try_from(idx).map_err(|_| StorageFailure::BoundsExceeded)?;
-            let part_path = self.export_part_path(export_digest, part_index)?;
-            let part_path_bytes = part_path.as_bytes();
-            let part_digest = Self::insert_chunk(&mut tx, &self.scope_key, chunk)?;
-            let fence = fresh_fence(&mut tx)?;
-            tx.execute(
-                "INSERT INTO pqvcs_hosted_store.objects(scope_key,path,digest,generation,fence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope_key,path) DO NOTHING",
-                &[
-                    &&self.scope_key[..],
-                    &part_path_bytes,
-                    &&part_digest[..],
-                    &&0u64.to_be_bytes()[..],
-                    &&fence.to_be_bytes()[..],
-                ],
-            )?;
-        }
-        let stored_manifest_digest = Self::insert_chunk(&mut tx, &self.scope_key, &manifest)?;
-        let fence = fresh_fence(&mut tx)?;
-        let inserted = tx.execute(
-            "INSERT INTO pqvcs_hosted_store.objects(scope_key,path,digest,generation,fence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope_key,path) DO NOTHING",
-            &[
-                &&self.scope_key[..],
-                &manifest_path_bytes,
-                &&stored_manifest_digest[..],
-                &&0u64.to_be_bytes()[..],
-                &&fence.to_be_bytes()[..],
-            ],
+        let inserted = export_batch::publish_chunked_export_tx(
+            &mut tx,
+            &self.scope_key,
+            export_digest,
+            &path,
+            &chunks,
+            &chunk_digests,
+            &manifest,
+            manifest_digest,
         )?;
         tx.commit()?;
         let (_held, mut fresh) = self.checkout_verification(client)?;
@@ -896,30 +864,12 @@ impl HostedArchiveStore for PgHostedStore {
             return Ok(bytes);
         }
         let manifest = decode_chunked_export_manifest(&bytes)?;
-        if manifest.whole_digest != *export_digest {
-            return Err(CORRUPT);
-        }
-        let total_usize = usize::try_from(manifest.total_len).map_err(|_| CORRUPT)?;
-        if total_usize > MAX_EXPORT_BLOB_BYTES {
-            return Err(CORRUPT);
-        }
-        let mut out = Vec::with_capacity(total_usize);
-        for (idx, expected_digest) in manifest.chunk_digests.iter().enumerate() {
-            let part_index = u32::try_from(idx).map_err(|_| CORRUPT)?;
-            let part_path = self.export_part_path(export_digest, part_index)?;
-            let (part_bytes, _) = self.read_object(&mut fresh, &part_path)?;
-            if sha384(&part_bytes) != *expected_digest {
-                return Err(CORRUPT);
-            }
-            if out.len().saturating_add(part_bytes.len()) > total_usize {
-                return Err(CORRUPT);
-            }
-            out.extend_from_slice(&part_bytes);
-        }
-        if out.len() != total_usize || sha384(&out) != manifest.whole_digest {
-            return Err(CORRUPT);
-        }
-        Ok(out)
+        export_batch::read_chunked_export_parts(
+            &mut fresh,
+            &self.scope_key,
+            export_digest,
+            &manifest,
+        )
     }
     fn delete_export_package(
         &mut self,
@@ -1816,6 +1766,18 @@ fn map_pg_error(error: postgres::Error) -> StorageFailure {
         };
     }
     UNAVAILABLE
+}
+
+pub(crate) fn export_part_path(
+    export_digest: &[u8; 48],
+    part_index: u32,
+) -> Result<StoragePath, StorageFailure> {
+    let mut p = b"archive/export/".to_vec();
+    for byte in export_digest {
+        p.extend_from_slice(format!("{byte:02x}").as_bytes());
+    }
+    p.extend_from_slice(format!("/part/{part_index:08}").as_bytes());
+    StoragePath::parse(&p).map_err(|_| StorageFailure::InvalidPath)
 }
 
 fn encode_chunked_export_manifest(
