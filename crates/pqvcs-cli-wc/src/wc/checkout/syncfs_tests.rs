@@ -11,20 +11,26 @@ fn linux_syncfs_batches_ten_depths_into_two_barriers_without_staged_file_fstat()
     let mut map = current_flat(&f);
     let mut paths = Vec::new();
     let mut prefix = String::new();
-    for d in 1..=10 {
+    // 16 depths x 2 files = 32 writes (>= LINUX_SYNCFS_WRITE_THRESHOLD) across
+    // 16 dirty directories (>= LINUX_SYNCFS_DIR_THRESHOLD).
+    let depths = super::sync::LINUX_SYNCFS_DIR_THRESHOLD;
+    let files_per_depth = super::sync::LINUX_SYNCFS_WRITE_THRESHOLD.div_ceil(depths);
+    for d in 1..=depths {
         if !prefix.is_empty() {
             prefix.push('/');
         }
         prefix.push_str(&format!("d{d}"));
-        let p = format!("{prefix}/file{d}.txt");
-        map = with(map, &p, Some(file(&f, format!("v1-{p}").as_bytes())));
-        paths.push(p);
+        for i in 0..files_per_depth {
+            let p = format!("{prefix}/file{d}_{i}.txt");
+            map = with(map, &p, Some(file(&f, format!("v1-{p}").as_bytes())));
+            paths.push(p);
+        }
     }
     let v1 = tree_of(&f, &map);
     let from_init = record_restore(&mut f, &v1);
     checkout(&f.repo, &mut f.idx, &f.device, &from_init, &v1).unwrap();
 
-    // Mutate all 10 files across 10 depths and restore back to v1.
+    // Mutate all files across all depths and restore back to v1.
     for p in &paths {
         write(&f, p, format!("v2-{p}").as_bytes());
     }
@@ -38,7 +44,7 @@ fn linux_syncfs_batches_ten_depths_into_two_barriers_without_staged_file_fstat()
     let counts = super::dir_cache::checkout_probe::counts();
     assert_eq!(
         calls, 2,
-        "expected 1 pre-rename + 1 post-rename syncfs barrier across 10 depths, got {calls}"
+        "expected 1 pre-rename + 1 post-rename syncfs barrier across {depths} depths, got {calls}"
     );
     assert_eq!(
         counts.staged_file_fstats, 0,
@@ -59,28 +65,36 @@ fn linux_syncfs_splits_waves_on_byte_cap_and_file_count_cap() {
         }
     }
 
-    // 1. Byte cap: 5 files of 100 bytes each across 5 depths with max_bytes = 128
-    // should split into 3 pre-rename waves (2 + 2 + 1) + 1 dirty-dir barrier = 4 calls.
+    // 1. Byte cap: 32 files of 100 bytes each across 16 depths with max_bytes = 1_200
+    // should split into 3 pre-rename waves (12 + 12 + 8) + 1 dirty-dir barrier = 4 calls.
     {
         let mut f = setup();
         let mut map = current_flat(&f);
         let mut paths = Vec::new();
         let mut prefix = String::new();
-        for d in 1..=5 {
+        let depths = super::sync::LINUX_SYNCFS_DIR_THRESHOLD;
+        let files_per_depth = super::sync::LINUX_SYNCFS_WRITE_THRESHOLD.div_ceil(depths);
+        for d in 1..=depths {
             if !prefix.is_empty() {
                 prefix.push('/');
             }
             prefix.push_str(&format!("b{d}"));
-            let p = format!("{prefix}/f{d}.bin");
-            map = with(map, &p, Some(file(&f, &[b'a' + (d as u8); 100])));
-            paths.push(p);
+            for i in 0..files_per_depth {
+                let idx = paths.len();
+                let p = format!("{prefix}/f{d}_{i}.bin");
+                map = with(map, &p, Some(file(&f, &[b'a' + (idx % 26) as u8; 100])));
+                paths.push(p);
+            }
         }
         let to = tree_of(&f, &map);
         let from = record_restore(&mut f, &to);
 
         let _guard = WaveLimitsGuard;
         super::sync::syncfs_hook::reset();
-        super::sync::syncfs_hook::set_wave_limits(Some((128, super::sync::SYNCFS_WAVE_MAX_FILES)));
+        super::sync::syncfs_hook::set_wave_limits(Some((
+            1_200,
+            super::sync::SYNCFS_WAVE_MAX_FILES,
+        )));
         checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
         let calls = super::sync::syncfs_hook::take_count();
         assert_eq!(
@@ -89,32 +103,37 @@ fn linux_syncfs_splits_waves_on_byte_cap_and_file_count_cap() {
         );
         assert_no_temp_files(&root(&f));
         for (idx, p) in paths.iter().enumerate() {
-            assert_eq!(read(&f, p).unwrap(), vec![b'a' + ((idx + 1) as u8); 100]);
+            assert_eq!(read(&f, p).unwrap(), vec![b'a' + (idx % 26) as u8; 100]);
         }
     }
 
-    // 2. File-count cap: 7 small files across 7 depths with max_files = 3
-    // should split into 3 pre-rename waves (3 + 3 + 1) + 1 dirty-dir barrier = 4 calls.
+    // 2. File-count cap: 32 small files across 16 depths with max_files = 12
+    // should split into 3 pre-rename waves (12 + 12 + 8) + 1 dirty-dir barrier = 4 calls.
     {
         let mut f = setup();
         let mut map = current_flat(&f);
         let mut paths = Vec::new();
         let mut prefix = String::new();
-        for d in 1..=7 {
+        let depths = super::sync::LINUX_SYNCFS_DIR_THRESHOLD;
+        let files_per_depth = super::sync::LINUX_SYNCFS_WRITE_THRESHOLD.div_ceil(depths);
+        for d in 1..=depths {
             if !prefix.is_empty() {
                 prefix.push('/');
             }
             prefix.push_str(&format!("c{d}"));
-            let p = format!("{prefix}/f{d}.txt");
-            map = with(map, &p, Some(file(&f, format!("small-{d}").as_bytes())));
-            paths.push(p);
+            for i in 0..files_per_depth {
+                let idx = paths.len();
+                let p = format!("{prefix}/f{d}_{i}.txt");
+                map = with(map, &p, Some(file(&f, format!("small-{idx}").as_bytes())));
+                paths.push(p);
+            }
         }
         let to = tree_of(&f, &map);
         let from = record_restore(&mut f, &to);
 
         let _guard = WaveLimitsGuard;
         super::sync::syncfs_hook::reset();
-        super::sync::syncfs_hook::set_wave_limits(Some((super::sync::SYNCFS_WAVE_MAX_BYTES, 3)));
+        super::sync::syncfs_hook::set_wave_limits(Some((super::sync::SYNCFS_WAVE_MAX_BYTES, 12)));
         checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
         let calls = super::sync::syncfs_hook::take_count();
         assert_eq!(
@@ -123,10 +142,7 @@ fn linux_syncfs_splits_waves_on_byte_cap_and_file_count_cap() {
         );
         assert_no_temp_files(&root(&f));
         for (idx, p) in paths.iter().enumerate() {
-            assert_eq!(
-                read(&f, p).unwrap(),
-                format!("small-{}", idx + 1).as_bytes()
-            );
+            assert_eq!(read(&f, p).unwrap(), format!("small-{idx}").as_bytes());
         }
     }
 }
@@ -159,21 +175,26 @@ fn linux_syncfs_lazy_fallback_temps_syncs_wave_and_switches_remaining_writes() {
             }),
         );
         let mut prefix = String::new();
-        for d in 1..=8 {
+        let depths = 8;
+        let files_per_depth = super::sync::LINUX_SYNCFS_WRITE_THRESHOLD.div_ceil(depths);
+        for d in 1..=depths {
             if !prefix.is_empty() {
                 prefix.push('/');
             }
             prefix.push_str(&format!("k{d}"));
-            let p = format!("{prefix}/item{d}.txt");
-            map = with(map, &p, Some(file(&f, format!("payload-{d}").as_bytes())));
-            reg_paths.push(p);
+            for i in 0..files_per_depth {
+                let idx = reg_paths.len();
+                let p = format!("{prefix}/item{d}_{i}.txt");
+                map = with(map, &p, Some(file(&f, format!("payload-{idx}").as_bytes())));
+                reg_paths.push(p);
+            }
         }
         let to = tree_of(&f, &map);
         let from = record_restore(&mut f, &to);
 
         let _guard = WaveLimitsGuard;
         super::sync::syncfs_hook::reset();
-        super::sync::syncfs_hook::set_wave_limits(Some((super::sync::SYNCFS_WAVE_MAX_BYTES, 4)));
+        super::sync::syncfs_hook::set_wave_limits(Some((super::sync::SYNCFS_WAVE_MAX_BYTES, 8)));
         super::sync::syncfs_hook::fail_on_call_errno(0, errno);
         checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
         assert_eq!(
@@ -187,10 +208,7 @@ fn linux_syncfs_lazy_fallback_temps_syncs_wave_and_switches_remaining_writes() {
             PathBuf::from("nonexistent-target")
         );
         for (idx, p) in reg_paths.iter().enumerate() {
-            assert_eq!(
-                read(&f, p).unwrap(),
-                format!("payload-{}", idx + 1).as_bytes()
-            );
+            assert_eq!(read(&f, p).unwrap(), format!("payload-{idx}").as_bytes());
         }
     }
 }
@@ -202,10 +220,20 @@ fn linux_syncfs_multi_device_barriers_without_per_file_fstat() {
     fs::create_dir_all(wc_root.join("dev_a")).unwrap();
     fs::create_dir_all(wc_root.join("dev_b/sub")).unwrap();
 
-    let e1 = file(&f, b"alpha-1");
-    let e2 = file(&f, b"alpha-2");
-    let e3 = file(&f, b"beta-1");
-    let e4 = file(&f, b"beta-2");
+    let per_dev = super::sync::LINUX_SYNCFS_WRITE_THRESHOLD.div_ceil(2);
+    let mut writes = Vec::with_capacity(per_dev * 2);
+    for i in 0..per_dev {
+        writes.push((
+            format!("dev_a/f{i:02}.txt").into_bytes(),
+            file(&f, format!("alpha-{i}").as_bytes()),
+        ));
+    }
+    for i in 0..per_dev {
+        writes.push((
+            format!("dev_b/sub/g{i:02}.txt").into_bytes(),
+            file(&f, format!("beta-{i}").as_bytes()),
+        ));
+    }
     let from = current_tree(&f);
     let parent = f.idx.ops()[0].output_view.clone();
     let cache = TreeCache::new(f.repo.store());
@@ -232,12 +260,6 @@ fn linux_syncfs_multi_device_barriers_without_per_file_fstat() {
         .dir_cache
         .set_cached_dev_for_test(b"dev_b/sub", dev_a ^ 0x55AA));
 
-    let writes = vec![
-        (b"dev_a/f1.txt".to_vec(), e1),
-        (b"dev_a/f2.txt".to_vec(), e2),
-        (b"dev_b/sub/g1.txt".to_vec(), e3),
-        (b"dev_b/sub/g2.txt".to_vec(), e4),
-    ];
     let actions: HashMap<Vec<u8>, Action> = writes
         .iter()
         .map(|(p, _)| (p.clone(), Action::Proceed))
@@ -259,10 +281,16 @@ fn linux_syncfs_multi_device_barriers_without_per_file_fstat() {
         "expected zero per-file fstat calls when parent st_dev is cached"
     );
     assert_no_temp_files(&wc_root);
-    assert_eq!(read(&f, "dev_a/f1.txt").unwrap(), b"alpha-1");
-    assert_eq!(read(&f, "dev_a/f2.txt").unwrap(), b"alpha-2");
-    assert_eq!(read(&f, "dev_b/sub/g1.txt").unwrap(), b"beta-1");
-    assert_eq!(read(&f, "dev_b/sub/g2.txt").unwrap(), b"beta-2");
+    for i in 0..per_dev {
+        assert_eq!(
+            read(&f, &format!("dev_a/f{i:02}.txt")).unwrap(),
+            format!("alpha-{i}").as_bytes()
+        );
+        assert_eq!(
+            read(&f, &format!("dev_b/sub/g{i:02}.txt")).unwrap(),
+            format!("beta-{i}").as_bytes()
+        );
+    }
 }
 
 #[test]
@@ -271,6 +299,14 @@ fn linux_syncfs_flushes_wave_early_on_ancestor_conflict() {
     let wc_root = root(&f);
     let e_parent = file(&f, b"parent-file");
     let e_child = file(&f, b"child-file");
+    let mut writes = vec![(b"pkg".to_vec(), e_parent)];
+    for i in 0..super::sync::LINUX_SYNCFS_WRITE_THRESHOLD.saturating_sub(2) {
+        writes.push((
+            format!("other{i:02}.txt").into_bytes(),
+            file(&f, format!("other-{i}").as_bytes()),
+        ));
+    }
+    writes.push((b"PKG/child.txt".to_vec(), e_child));
     let from = current_tree(&f);
     let parent = f.idx.ops()[0].output_view.clone();
     let cache = TreeCache::new(f.repo.store());
@@ -295,10 +331,6 @@ fn linux_syncfs_flushes_wave_early_on_ancestor_conflict() {
         ..NameFolding::default()
     };
 
-    let writes = vec![
-        (b"pkg".to_vec(), e_parent),
-        (b"PKG/child.txt".to_vec(), e_child),
-    ];
     let actions: HashMap<Vec<u8>, Action> = writes
         .iter()
         .map(|(p, _)| (p.clone(), Action::Proceed))
@@ -316,4 +348,103 @@ fn linux_syncfs_flushes_wave_early_on_ancestor_conflict() {
     assert_no_temp_files(&wc_root);
     assert_eq!(read(&f, "pkg").unwrap(), b"parent-file");
     assert_eq!(read(&f, "PKG/child.txt").unwrap(), b"child-file");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_small_checkouts_skip_syncfs_below_thresholds() {
+    // 1. Single-file checkout invokes zero syncfs calls.
+    let mut f = setup();
+    let mut map = current_flat(&f);
+    map = with(map, "only.txt", Some(file(&f, b"single-file-payload")));
+    let to = tree_of(&f, &map);
+    let from = record_restore(&mut f, &to);
+
+    super::sync::syncfs_hook::reset();
+    checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
+    assert_eq!(super::sync::syncfs_hook::take_count(), 0);
+    assert_no_temp_files(&root(&f));
+    assert_eq!(read(&f, "only.txt").unwrap(), b"single-file-payload");
+
+    // 2. Multi-file checkout just below both thresholds (31 writes < 32 and
+    //    15 surviving dirty dirs: root + 14 subdirs < 16) invokes zero syncfs calls.
+    let mut map2 = current_flat(&f);
+    let mut small_paths = Vec::new();
+    for i in 0..(super::sync::LINUX_SYNCFS_WRITE_THRESHOLD - 1) {
+        let d = i % (super::sync::LINUX_SYNCFS_DIR_THRESHOLD - 2);
+        let p = format!("small{d:02}/f{i:02}.txt");
+        map2 = with(map2, &p, Some(file(&f, format!("small-{p}").as_bytes())));
+        small_paths.push(p);
+    }
+    let to2 = tree_of(&f, &map2);
+    let from2 = record_restore(&mut f, &to2);
+
+    super::sync::syncfs_hook::reset();
+    checkout(&f.repo, &mut f.idx, &f.device, &from2, &to2).unwrap();
+    assert_eq!(super::sync::syncfs_hook::take_count(), 0);
+    assert_no_temp_files(&root(&f));
+    for p in &small_paths {
+        assert_eq!(read(&f, p).unwrap(), format!("small-{p}").as_bytes());
+    }
+
+    // 3. Checkout at the file threshold (32 files) in a single directory (< 16 dirs)
+    //    invokes syncfs for writes (1) and uses flush_dir_raw for the directory (0).
+    let mut map3 = current_flat(&f);
+    let mut flat_paths = Vec::new();
+    for i in 0..super::sync::LINUX_SYNCFS_WRITE_THRESHOLD {
+        let p = format!("flat{i:02}.txt");
+        map3 = with(map3, &p, Some(file(&f, format!("flat-{p}").as_bytes())));
+        flat_paths.push(p);
+    }
+    let to3 = tree_of(&f, &map3);
+    let from3 = record_restore(&mut f, &to3);
+
+    super::sync::syncfs_hook::reset();
+    checkout(&f.repo, &mut f.idx, &f.device, &from3, &to3).unwrap();
+    assert_eq!(super::sync::syncfs_hook::take_count(), 1);
+    assert_no_temp_files(&root(&f));
+    for p in &flat_paths {
+        assert_eq!(read(&f, p).unwrap(), format!("flat-{p}").as_bytes());
+    }
+}
+
+#[test]
+fn linux_syncfs_error_cleans_up_uncommitted_temp_files() {
+    let mut f = setup();
+    let paths: Vec<String> = (0..super::sync::LINUX_SYNCFS_WRITE_THRESHOLD)
+        .map(|i| format!("d{}/f{i:02}.txt", i % 4))
+        .collect();
+    for p in &paths {
+        write(&f, p, b"v1");
+    }
+    assert!(snap(&mut f));
+
+    let mut map = current_flat(&f);
+    for p in &paths {
+        map = with(map, p, Some(file(&f, format!("v2-{p}").as_bytes())));
+    }
+    let to = tree_of(&f, &map);
+    let from = record_restore(&mut f, &to);
+
+    super::sync::syncfs_hook::fail_on_call(0);
+    let err = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap_err();
+    assert_eq!(super::sync::syncfs_hook::take_count(), 1);
+    assert!(
+        matches!(err, CliError::Io { .. }),
+        "unexpected error: {err:?}"
+    );
+    assert_no_temp_files(&root(&f));
+    for p in &paths {
+        assert_eq!(read(&f, p).unwrap(), b"v1");
+    }
+
+    // Resuming after the transient syncfs error completes the checkout.
+    let report = resume_report(&f.repo, &mut f.idx, &f.device)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.written.len(), paths.len());
+    assert_no_temp_files(&root(&f));
+    for p in &paths {
+        assert_eq!(read(&f, p).unwrap(), format!("v2-{p}").as_bytes());
+    }
 }
