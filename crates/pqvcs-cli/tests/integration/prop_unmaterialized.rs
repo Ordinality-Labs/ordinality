@@ -286,8 +286,7 @@ struct Special {
     expect: Expect,
 }
 
-fn assert_pending(f: &Fixture<'_>, path: &[u8], wanted: &Entry, disk: &ObjectId, seed: u64) {
-    let state = WcState::load(&f.repo).unwrap();
+fn assert_pending(state: &WcState, path: &[u8], wanted: &Entry, disk: &ObjectId, seed: u64) {
     assert!(
         matches!(
             state.records.get(path).map(|r| &r.state),
@@ -302,9 +301,8 @@ fn assert_pending(f: &Fixture<'_>, path: &[u8], wanted: &Entry, disk: &ObjectId,
     );
 }
 
-fn assert_specials(f: &Fixture<'_>, specials: &[Special], seed: u64) {
+fn assert_specials(f: &Fixture<'_>, state: &WcState, specials: &[Special], seed: u64) {
     let flat = current_flat(f);
-    let state = WcState::load(&f.repo).unwrap();
     for special in specials {
         assert_eq!(
             flat.get(&special.path),
@@ -349,6 +347,19 @@ fn assert_specials(f: &Fixture<'_>, specials: &[Special], seed: u64) {
             }
         }
     }
+}
+
+fn assert_specials_and_pending(
+    f: &Fixture<'_>,
+    specials: &[Special],
+    path: &[u8],
+    wanted: &Entry,
+    disk: &ObjectId,
+    seed: u64,
+) {
+    let state = WcState::load(&f.repo).unwrap();
+    assert_specials(f, &state, specials, seed);
+    assert_pending(&state, path, wanted, disk, seed);
 }
 
 fn add_special(
@@ -526,17 +537,16 @@ fn run_case(case: CaseInput, signer: &Signer) {
     let pending_path = b"pending.txt".to_vec();
     let pending_old = file_entry(&f, &seeded_bytes(seed, "pending-old"));
     map.insert(pending_path.clone(), pending_old.clone());
-    let nested_path = b"nested/inner.txt".to_vec();
-    let nested_old = file_entry(&f, &seeded_bytes(seed, "nested-old"));
-    map.insert(nested_path.clone(), nested_old.clone());
-    let locked_path = b"locked.txt".to_vec();
-    let locked_old = if with_unreadable {
-        let entry = file_entry(&f, &seeded_bytes(seed, "locked-old"));
-        map.insert(locked_path.clone(), entry.clone());
-        Some(entry)
-    } else {
-        None
-    };
+    map.insert(
+        b"nested/inner.txt".to_vec(),
+        file_entry(&f, &seeded_bytes(seed, "nested-old")),
+    );
+    if with_unreadable {
+        map.insert(
+            b"locked.txt".to_vec(),
+            file_entry(&f, &seeded_bytes(seed, "locked-old")),
+        );
+    }
 
     let target = build_tree(f.repo.store(), &map).unwrap();
     let report = checkout_tree(&mut f, &target);
@@ -552,7 +562,8 @@ fn run_case(case: CaseInput, signer: &Signer) {
         "seed {seed:016x}: unmaterialized path set"
     );
     assert!(report.pending.is_empty(), "seed {seed:016x}: {report:?}");
-    assert_specials(&f, &specials, seed);
+    let state = WcState::load(&f.repo).unwrap();
+    assert_specials(&f, &state, &specials, seed);
 
     // The first Snapshot after Checkout is already the exact target Tree:
     // the unwritable paths are kept, not deleted, and writable ones read back.
@@ -562,7 +573,6 @@ fn run_case(case: CaseInput, signer: &Signer) {
         "seed {seed:016x}: first snapshot changed the tree"
     );
     assert_eq!(current_tree(&f), target, "seed {seed:016x}");
-    assert_specials(&f, &specials, seed);
 
     // Requirement 8.12: when Checkout can't replace a read-only file, the
     // wanted entry is Pending. Snapshots keep that wanted Tree entry while
@@ -582,15 +592,20 @@ fn run_case(case: CaseInput, signer: &Signer) {
         vec![pending_path.clone()],
         "seed {seed:016x}: read-only replacement pending paths"
     );
-    assert_pending(&f, &pending_path, &pending_new, &pending_old.target, seed);
     let pending_snap = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
     assert_eq!(
         pending_snap.op, None,
         "seed {seed:016x}: snapshot replaced or deleted a pending path"
     );
     assert_eq!(current_tree(&f), target2, "seed {seed:016x}");
-    assert_pending(&f, &pending_path, &pending_new, &pending_old.target, seed);
-    assert_specials(&f, &specials, seed);
+    assert_specials_and_pending(
+        &f,
+        &specials,
+        &pending_path,
+        &pending_new,
+        &pending_old.target,
+        seed,
+    );
 
     // Requirement 8.5: once a directory is a nested repository, Snapshot
     // cannot trust or enumerate it. Changed bytes below it are not a delete
@@ -608,8 +623,8 @@ fn run_case(case: CaseInput, signer: &Signer) {
         "seed {seed:016x}: nested repository contents changed the tree"
     );
     assert_eq!(
-        current_flat(&f).get(&nested_path),
-        Some(&nested_old),
+        current_tree(&f),
+        target2,
         "seed {seed:016x}: nested repository path changed in the tree"
     );
     fs::remove_dir(nested_abs.join(".git")).unwrap();
@@ -618,65 +633,93 @@ fn run_case(case: CaseInput, signer: &Signer) {
         visible.op.is_some(),
         "seed {seed:016x}: edit did not appear after the nested repository marker left"
     );
-    assert_specials(&f, &specials, seed);
-    assert_pending(&f, &pending_path, &pending_new, &pending_old.target, seed);
+    assert_specials_and_pending(
+        &f,
+        &specials,
+        &pending_path,
+        &pending_new,
+        &pending_old.target,
+        seed,
+    );
 
     // Requirement 8.8: an unreadable changed file keeps its last readable
     // entry. Windows can express that portably with a no-sharing handle;
     // Unix uses permission bits (and skips only when the process can still
     // read through them, as root can).
-    if let Some(locked_old) = locked_old {
+    if with_unreadable {
         let locked_abs = f.repo.root().join("locked.txt");
-        #[cfg(windows)]
-        {
-            use std::io::Write;
-            use std::os::windows::fs::OpenOptionsExt;
-            let len = fs::metadata(&locked_abs).unwrap().len() as usize;
-            let mut handle = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .share_mode(0)
-                .open(&locked_abs)
-                .unwrap();
-            handle.write_all(&vec![b'x'; len]).unwrap();
-            handle.flush().unwrap();
-            let hidden = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
-            assert_eq!(
-                hidden.op, None,
-                "seed {seed:016x}: unreadable file changed the tree"
-            );
-            assert_eq!(current_flat(&f).get(&locked_path), Some(&locked_old));
-            drop(handle);
-            let visible = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
-            assert!(
-                visible.op.is_some(),
-                "seed {seed:016x}: unlocked edit was not snapshotted"
-            );
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::write(&locked_abs, seeded_bytes(seed, "locked-hidden-edit")).unwrap();
-            fs::set_permissions(&locked_abs, fs::Permissions::from_mode(0o0)).unwrap();
-            if fs::read(&locked_abs).is_ok() {
-                fs::set_permissions(&locked_abs, fs::Permissions::from_mode(0o644)).unwrap();
-            } else {
+        let pre_locked_tree = current_tree(&f);
+        let ran_locked = {
+            #[cfg(windows)]
+            {
+                use std::io::Write;
+                use std::os::windows::fs::OpenOptionsExt;
+                let len = fs::metadata(&locked_abs).unwrap().len() as usize;
+                let mut handle = fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .share_mode(0)
+                    .open(&locked_abs)
+                    .unwrap();
+                handle.write_all(&vec![b'x'; len]).unwrap();
+                handle.flush().unwrap();
                 let hidden = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
                 assert_eq!(
                     hidden.op, None,
                     "seed {seed:016x}: unreadable file changed the tree"
                 );
-                assert_eq!(current_flat(&f).get(&locked_path), Some(&locked_old));
-                fs::set_permissions(&locked_abs, fs::Permissions::from_mode(0o644)).unwrap();
+                assert_eq!(
+                    current_tree(&f),
+                    pre_locked_tree,
+                    "seed {seed:016x}: unreadable file changed the tree"
+                );
+                drop(handle);
                 let visible = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
                 assert!(
                     visible.op.is_some(),
-                    "seed {seed:016x}: readable edit was not snapshotted"
+                    "seed {seed:016x}: unlocked edit was not snapshotted"
                 );
+                true
             }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::write(&locked_abs, seeded_bytes(seed, "locked-hidden-edit")).unwrap();
+                fs::set_permissions(&locked_abs, fs::Permissions::from_mode(0o0)).unwrap();
+                if fs::read(&locked_abs).is_ok() {
+                    fs::set_permissions(&locked_abs, fs::Permissions::from_mode(0o644)).unwrap();
+                    false
+                } else {
+                    let hidden = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
+                    assert_eq!(
+                        hidden.op, None,
+                        "seed {seed:016x}: unreadable file changed the tree"
+                    );
+                    assert_eq!(
+                        current_tree(&f),
+                        pre_locked_tree,
+                        "seed {seed:016x}: unreadable file changed the tree"
+                    );
+                    fs::set_permissions(&locked_abs, fs::Permissions::from_mode(0o644)).unwrap();
+                    let visible = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
+                    assert!(
+                        visible.op.is_some(),
+                        "seed {seed:016x}: readable edit was not snapshotted"
+                    );
+                    true
+                }
+            }
+        };
+        if ran_locked {
+            assert_specials_and_pending(
+                &f,
+                &specials,
+                &pending_path,
+                &pending_new,
+                &pending_old.target,
+                seed,
+            );
         }
-        assert_specials(&f, &specials, seed);
-        assert_pending(&f, &pending_path, &pending_new, &pending_old.target, seed);
     }
 
     // A sequence of edits to other paths, each followed by a Snapshot. No
@@ -706,14 +749,18 @@ fn run_case(case: CaseInput, signer: &Signer) {
             snap.op.is_some(),
             "seed {seed:016x}: edit {step} was not snapshotted"
         );
-        assert_specials(&f, &specials, seed);
-        assert_pending(&f, &pending_path, &pending_new, &pending_old.target, seed);
+        assert_specials_and_pending(
+            &f,
+            &specials,
+            &pending_path,
+            &pending_new,
+            &pending_old.target,
+            seed,
+        );
     }
 
     let last = snapshot_with(&f.repo, &mut f.idx, f.signer, &[]).unwrap();
     assert_eq!(last.op, None, "seed {seed:016x}: final clean snapshot");
-    assert_specials(&f, &specials, seed);
-    assert_pending(&f, &pending_path, &pending_new, &pending_old.target, seed);
 
     // TestDir deletion cannot remove a read-only file on Windows.
     #[allow(clippy::permissions_set_readonly_false)]

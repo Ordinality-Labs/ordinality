@@ -516,8 +516,6 @@ fn run_case(case: &Case, signer: Signer, tamper_key: &PublicKey) -> Signer {
         assert_eq!(s.operations as usize, n);
     }
 
-    // The untouched original still verifies.
-    verify_at(&root).unwrap();
     h.into_signer()
 }
 

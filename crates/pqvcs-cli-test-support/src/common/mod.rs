@@ -884,3 +884,17 @@ where
         },
     )
 }
+
+/// Installs thread-local environment isolation for non-Git in-process `ord`
+/// commands so host user config and global ignore files cannot leak into tests.
+#[allow(dead_code)]
+pub fn isolate_ord_env(ord: &OrdHarness) -> pqvcs_cli_core::test_env::EnvGuard {
+    let mut env = pqvcs_cli_core::test_env::EnvGuard::new();
+    env.set("HOME", ord.dir());
+    env.set("USERPROFILE", ord.dir());
+    env.set("XDG_CONFIG_HOME", ord.dir().join(".config"));
+    env.set("ORD_CONFIG_HOME", ord.dir().join("config-home"));
+    env.set("GIT_CONFIG_NOSYSTEM", "1");
+    env.set("GIT_ATTR_NOSYSTEM", "1");
+    env
+}

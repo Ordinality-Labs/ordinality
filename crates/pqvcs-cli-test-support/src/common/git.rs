@@ -114,6 +114,11 @@ pub fn isolate_git_env(ord: &OrdHarness) -> pqvcs_cli_core::test_env::EnvGuard {
         "ORD_AGENT_RUN",
         "ORD_GIT",
         "ORD_TEST_INDEX_RETRY_MS",
+        "FAKE_GIT_CONFIG_OUTPUT",
+        "FAKE_GIT_CAT_FILE_OUTPUT",
+        "TEST_GIT_MODE",
+        "TEST_GIT_READY",
+        "TEST_GIT_RELEASE",
     ] {
         env.remove(variable);
     }
@@ -472,6 +477,24 @@ impl GitProbe {
 
     pub fn clear(&self) {
         fs::write(&self.trace, "").unwrap();
+    }
+
+    /// Configures thread-local environment overrides so in-process Git calls
+    /// run through this probe's Git shim.
+    pub fn configure_env(&self, env: &mut pqvcs_cli_core::test_env::EnvGuard) {
+        let path = env::var_os("PATH").unwrap();
+        let path = env::join_paths(
+            [self.exe.parent().unwrap().to_path_buf()]
+                .into_iter()
+                .chain(env::split_paths(&path)),
+        )
+        .unwrap();
+        env.set("PATH", path);
+        env.set("TEST_REAL_GIT", &self.real_git);
+        env.set("TEST_GIT_STARTS", &self.trace);
+        env.remove("TEST_GIT_MODE");
+        env.remove("TEST_GIT_READY");
+        env.remove("TEST_GIT_RELEASE");
     }
 }
 
