@@ -37,6 +37,15 @@ class QuietHandler(SimpleHTTPRequestHandler):
         return
 
 
+def _new_tracked_page(browser, width: int = 1280, height: int = 800):
+    page = browser.new_page(viewport={"width": width, "height": height})
+    page_errors: list[str] = []
+    console_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+    return page, console_errors, page_errors
+
+
 def verify_dag_zoom_resize_and_keyboard_scroll(
     browser, port: int, screenshots_dir: Path | None
 ) -> None:
@@ -290,10 +299,10 @@ def verify_dag_zoom_resize_and_keyboard_scroll(
     page.locator("#timeline-scrubber").dispatch_event("input")
     assert_selected_node_visible_in_container("scrub to #4092")
 
-    # Running ord undo --run from #4092 scrolls back to parent #4091 and keeps it visible
-    page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run']").click()
+    # Running ord undo --run 8f2a from #4092 scrolls back to parent #4091 and keeps it visible
+    page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
     assert page.locator("#wc-head-label").text_content() == "HEAD: #4091"
-    assert_selected_node_visible_in_container("ord undo --run (#4091)")
+    assert_selected_node_visible_in_container("ord undo --run 8f2a (#4091)")
 
     if screenshots_dir is not None:
         screenshots_dir.mkdir(parents=True, exist_ok=True)
@@ -319,13 +328,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
-            page = browser.new_page(viewport={"width": 1280, "height": 800})
-            page.on(
-                "console",
-                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
-            )
-            page.on("pageerror", lambda err: page_errors.append(str(err)))
-
+            page, console_errors, page_errors = _new_tracked_page(browser)
             page.goto(f"http://127.0.0.1:{port}/Home.html", wait_until="load")
 
             # 1. Verify zero horizontal overflow at 1280x800 and two-tier geometry
@@ -335,11 +338,9 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 """() => Boolean(document.querySelector('#command-output-pre').closest('[aria-live], [role="status"], [role="alert"]'))"""
             )
             assert not output_in_live, "#command-output-pre must stay outside live regions"
-
-            overflow = page.evaluate(
-                "document.documentElement.scrollWidth > document.documentElement.clientWidth"
+            assert not page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth"), (
+                "Home.html has horizontal overflow at 1280x800"
             )
-            assert not overflow, "Home.html has horizontal overflow at 1280x800"
 
             widths = page.evaluate(
                 """() => ({
@@ -351,23 +352,24 @@ def run_verification(screenshots_dir: Path | None) -> None:
             )
             assert abs(widths["left"] - 300) <= 1, f"Expected 300px Working Copy panel, got {widths['left']}"
             assert abs(widths["right"] - 940) <= 4, f"Expected ~940px Diff panel, got {widths['right']}"
-            assert abs(widths["graph"] - widths["shell"]) <= 1, (
-                f"Expected full-width Action Graph ({widths['shell']}px), got {widths['graph']}"
-            )
+            assert abs(widths["graph"] - widths["shell"]) <= 1, f"Expected full-width Action Graph, got {widths}"
 
-            # Initial state checks (#4091 selected, 1/3 staged, src/auth/token.rs active)
-            assert page.locator("#staged-counter").text_content() == "1/3 staged"
+            # Initial state checks (#4091 selected, auto-snapshot working copy with 2 modified files, no staging UI)
+            assert page.locator(".stage-checkbox").count() == 0, "Git staging checkboxes must not exist in Home.html"
+            assert page.locator("#btn-stage-hunk").count() == 0, "Stage Hunk button must not exist in Home.html"
+            assert page.locator("#wc-change-counter").text_content() == "2 modified"
             assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
             assert "#4091 Agent Run #8f2a" in (page.locator("#selected-revision-summary").text_content() or "")
             assert page.locator("#scrubber-readout").text_content() == "Rev 3 / 4 (#4091)"
-            assert (
-                page.locator("#timeline-scrubber").get_attribute("aria-valuetext")
-                == "Rev 3 of 4, #4091 Agent Run #8f2a"
-            )
+            assert page.locator("#timeline-scrubber").get_attribute("aria-valuetext") == "Rev 3 of 4, #4091 Agent Run #8f2a"
             initial_json = json.loads(page.locator("#command-output-pre").text_content() or "{}")
             assert initial_json["head"] == "#4091"
-            assert initial_json["staged"] == ["src/auth/token.rs"]
-            assert initial_json["modified"] == ["src/auth/session.rs"]
+            assert initial_json["changes"] == [
+                {"path": "src/auth/token.rs", "kind": "modified"},
+                {"path": "src/auth/session.rs", "kind": "modified"},
+            ]
+            assert initial_json["conflicts"] == []
+            assert "staged" not in initial_json
 
             if screenshots_dir is not None:
                 screenshots_dir.mkdir(parents=True, exist_ok=True)
@@ -399,41 +401,17 @@ def run_verification(screenshots_dir: Path | None) -> None:
                     }""",
                     selector,
                 )
-                assert focus_info is not None and focus_info["matches"], (
-                    f"Expected Tab to focus {label} ({selector}), got {focus_info}"
-                )
-                assert focus_info["outlineStyle"] == "solid", (
-                    f"Expected solid focus ring on {label} ({selector}), got {focus_info}"
-                )
-                assert focus_info["outlineWidth"] == "2px", (
-                    f"Expected 2px focus ring on {label} ({selector}), got {focus_info}"
-                )
-                assert focus_info["outlineColor"] == "rgb(33, 81, 218)", (
-                    f"Expected #2151DA focus ring on {label} ({selector}), got {focus_info}"
-                )
+                assert focus_info is not None and focus_info["matches"], f"Expected Tab to focus {label}, got {focus_info}"
+                assert focus_info["outlineStyle"] == "solid", f"Expected solid focus ring on {label}, got {focus_info}"
+                assert focus_info["outlineWidth"] == "2px", f"Expected 2px focus ring on {label}, got {focus_info}"
+                assert focus_info["outlineColor"] == "rgb(33, 81, 218)", f"Expected #2151DA ring on {label}, got {focus_info}"
                 if screenshots_dir is not None and selector == "#command-palette-input":
                     page.screenshot(
                         path=str(screenshots_dir / "home-workbench-topbar-focus.png"),
                         full_page=False,
                     )
 
-            # 2. Checking a file checkbox updates staged count and JSON output
-            session_cb = page.locator("input[data-stage-checkbox='src/auth/session.rs']")
-            session_cb.check()
-            assert page.locator("#staged-counter").text_content() == "2/3 staged"
-            wait_for_live_text(page, "#ord-live-status", "Staged src/auth/session.rs. 2/3 staged.")
-            staged_json = json.loads(page.locator("#command-output-pre").text_content() or "{}")
-            assert staged_json["staged"] == ["src/auth/token.rs", "src/auth/session.rs"]
-            assert staged_json["modified"] == []
-
-            # Uncheck back to verify toggle works both directions
-            session_cb.uncheck()
-            assert page.locator("#staged-counter").text_content() == "1/3 staged"
-            unstaged_json = json.loads(page.locator("#command-output-pre").text_content() or "{}")
-            assert unstaged_json["staged"] == ["src/auth/token.rs"]
-            assert unstaged_json["modified"] == ["src/auth/session.rs"]
-
-            # 2b. Verify WCAG 2.2 SC 2.5.8 24x24px target floor, non-overlapping Run button, and wrapper edge click
+            # 2. Verify WCAG 2.2 SC 2.5.8 24x24px target floor and non-overlapping Run button
             target_metrics = page.evaluate(
                 """() => {
                     const rect = (el) => {
@@ -443,8 +421,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
                     return {
                         runBtn: rect(document.querySelector('#command-run-btn')),
                         cmdInput: rect(document.querySelector('#command-palette-input')),
-                        checkboxTargets: Array.from(document.querySelectorAll('.stage-checkbox-target')).map(rect),
-                        checkboxes: Array.from(document.querySelectorAll('.stage-checkbox')).map(rect),
+                        fileBtns: Array.from(document.querySelectorAll('.file-select-btn')).map(rect),
                         hunkBtns: Array.from(document.querySelectorAll('.btn-hunk')).map(rect),
                     };
                 }"""
@@ -455,82 +432,44 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert target_metrics["cmdInput"]["right"] <= target_metrics["runBtn"]["left"], (
                 f"Expected #command-run-btn not to overlap #command-palette-input: {target_metrics}"
             )
-            assert len(target_metrics["checkboxTargets"]) == 3
-            for r in target_metrics["checkboxTargets"] + target_metrics["checkboxes"] + target_metrics["hunkBtns"]:
+            assert len(target_metrics["fileBtns"]) == 3
+            for r in target_metrics["fileBtns"] + target_metrics["hunkBtns"]:
                 assert r["width"] >= 24 and r["height"] >= 24, f"Expected control >= 24x24px, got {r}"
 
-            session_target = page.locator(
-                "label.stage-checkbox-target:has(input[data-stage-checkbox='src/auth/session.rs'])"
-            )
-            session_target.click(position={"x": 1, "y": 1})
-            assert page.locator("#staged-counter").text_content() == "2/3 staged"
-            assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
-            session_target.click(position={"x": 1, "y": 1})
-            assert page.locator("#staged-counter").text_content() == "1/3 staged"
-            assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
+            # 3. Clicking Revert Hunk and Restore Hunk updates working copy auto-snapshot status and output
+            assert page.locator("#hunk-status-badge").text_content() == "MODIFIED"
+            assert page.locator("#btn-revert-hunk").text_content() == "Revert Hunk"
+            page.locator("#btn-revert-hunk").click()
+            assert page.locator("#hunk-status-badge").text_content() == "REVERTED"
+            assert page.locator("#btn-revert-hunk").text_content() == "Restore Hunk"
+            assert page.locator("#wc-change-counter").text_content() == "1 modified"
+            revert_output = page.locator("#command-output-pre").text_content() or ""
+            assert "Reverted hunk" in revert_output
+            wait_for_live_text(page, "#ord-live-status", "Reverted hunk")
 
-            # 3. Initial file-hunk staging parity on #4091, #4089, and #4092
-            assert page.locator("input[data-stage-checkbox='src/auth/token.rs']").is_checked()
-            assert "is-staged" in (
-                page.locator(".file-row[data-file='src/auth/token.rs'] .file-badge").get_attribute("class") or ""
-            )
-            assert page.locator("#hunk-status-badge").text_content() == "STAGED"
-            assert page.locator("#btn-stage-hunk").text_content() == "Unstage Hunk"
+            page.locator("#btn-revert-hunk").click()
+            assert page.locator("#hunk-status-badge").text_content() == "MODIFIED"
+            assert page.locator("#btn-revert-hunk").text_content() == "Revert Hunk"
+            assert page.locator("#wc-change-counter").text_content() == "2 modified"
+            wait_for_live_text(page, "#ord-live-status", "Restored hunk")
 
-            # Verify #4089 (Cargo.toml) and #4092 (src/auth/session.rs) also agree on initial load
-            page.locator(".dag-node[data-id='#4089']").click()
-            assert page.locator("input[data-stage-checkbox='Cargo.toml']").is_checked()
-            assert page.locator("#hunk-status-badge").text_content() == "STAGED"
-            assert page.locator("#btn-stage-hunk").text_content() == "Unstage Hunk"
-
-            page.locator(".dag-node[data-id='#4092']").click()
-            assert page.locator("input[data-stage-checkbox='src/auth/session.rs']").is_checked()
-            assert page.locator("#hunk-status-badge").text_content() == "STAGED"
-            assert page.locator("#btn-stage-hunk").text_content() == "Unstage Hunk"
-
-            # Return to #4091 and toggle Unstage Hunk -> Stage Hunk
-            page.locator(".dag-node[data-id='#4091']").click()
-            page.locator("#btn-stage-hunk").click()
-            assert page.locator("#hunk-status-badge").text_content() == "UNSTAGED"
-            assert page.locator("#btn-stage-hunk").text_content() == "Stage Hunk"
-            assert not page.locator("input[data-stage-checkbox='src/auth/token.rs']").is_checked()
-            assert page.locator("#staged-counter").text_content() == "0/3 staged"
-            assert "Unstaged hunk" in (page.locator("#command-output-pre").text_content() or "")
-            wait_for_live_text(page, "#ord-live-status", "Unstaged hunk")
-
-            page.locator("#btn-stage-hunk").click()
-            assert page.locator("#hunk-status-badge").text_content() == "STAGED"
-            assert page.locator("#btn-stage-hunk").text_content() == "Unstage Hunk"
-            assert page.locator("input[data-stage-checkbox='src/auth/token.rs']").is_checked()
-            assert page.locator("#staged-counter").text_content() == "1/3 staged"
-            assert "Staged hunk" in (page.locator("#command-output-pre").text_content() or "")
-            wait_for_live_text(page, "#ord-live-status", "Staged hunk")
-
-            # Select src/auth/session.rs and verify diff switches & Stage Hunk updates staged counter
+            # Select src/auth/session.rs and verify diff switches & Revert/Restore Hunk updates change counter
             page.locator(".file-row[data-file='src/auth/session.rs']").click()
             assert page.locator("#active-file-label").text_content() == "src/auth/session.rs"
             assert "Duration::hours(12)" in (page.locator("#diff-lines").text_content() or "")
-            assert page.locator("#hunk-status-badge").text_content() == "UNSTAGED"
-            page.locator("#btn-stage-hunk").click()
-            assert page.locator("#hunk-status-badge").text_content() == "STAGED"
-            assert page.locator("#staged-counter").text_content() == "2/3 staged"
-
-            # Clicking Revert Hunk marks hunk reverted and updates file status
             page.locator("#btn-revert-hunk").click()
             assert page.locator("#hunk-status-badge").text_content() == "REVERTED"
-            assert page.locator("#staged-counter").text_content() == "1/3 staged"
+            assert page.locator("#wc-change-counter").text_content() == "1 modified"
             # Restore hunk so state is clean for subsequent checks
             page.locator("#btn-revert-hunk").click()
-            assert page.locator("#hunk-status-badge").text_content() == "UNSTAGED"
+            assert page.locator("#hunk-status-badge").text_content() == "MODIFIED"
+            assert page.locator("#wc-change-counter").text_content() == "2 modified"
 
             # 4. Clicking DAG nodes and scrubbing timeline synchronizes revision, file tree, and diff
             page.locator(".dag-node[data-id='#4092']").click()
             assert "#4092 Human Checkpoint" in (page.locator("#selected-revision-summary").text_content() or "")
             assert page.locator("#scrubber-readout").text_content() == "Rev 4 / 4 (#4092)"
-            assert (
-                page.locator("#timeline-scrubber").get_attribute("aria-valuetext")
-                == "Rev 4 of 4, #4092 Human Checkpoint"
-            )
+            assert page.locator("#timeline-scrubber").get_attribute("aria-valuetext") == "Rev 4 of 4, #4092 Human Checkpoint"
             assert page.locator("#wc-head-label").text_content() == "HEAD: #4092"
             assert page.locator("#active-file-label").text_content() == "src/auth/session.rs"
             assert "require_same_site_strict" in (page.locator("#diff-lines").text_content() or "")
@@ -540,10 +479,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.locator("#timeline-scrubber").dispatch_event("input")
             assert "#4090 .git Sync" in (page.locator("#selected-revision-summary").text_content() or "")
             assert page.locator("#scrubber-readout").text_content() == "Rev 2 / 4 (#4090)"
-            assert (
-                page.locator("#timeline-scrubber").get_attribute("aria-valuetext")
-                == "Rev 2 of 4, #4090 .git Sync"
-            )
+            assert page.locator("#timeline-scrubber").get_attribute("aria-valuetext") == "Rev 2 of 4, #4090 .git Sync"
             assert page.locator("#wc-head-label").text_content() == "HEAD: #4090"
 
             if screenshots_dir is not None:
@@ -552,10 +488,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             # Click #4091 node to return to Agent Run #8f2a
             page.locator(".dag-node[data-id='#4091']").click()
             assert "#4091 Agent Run #8f2a" in (page.locator("#selected-revision-summary").text_content() or "")
-            assert (
-                page.locator("#timeline-scrubber").get_attribute("aria-valuetext")
-                == "Rev 3 of 4, #4091 Agent Run #8f2a"
-            )
+            assert page.locator("#timeline-scrubber").get_attribute("aria-valuetext") == "Rev 3 of 4, #4091 Agent Run #8f2a"
             assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
             assert "Duration::seconds(15)" in (page.locator("#diff-lines").text_content() or "")
 
@@ -575,6 +508,8 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert "Proof OK (offline)" in proof_out
             assert "ML-DSA-87 + ECDSA P-384" in proof_out
             assert "SHA-384" in proof_out
+            assert "Ed25519" not in proof_out
+            assert "BLAKE3" not in proof_out
             assert "sha384:" in proof_out
             wait_for_live_text(page, "#ord-live-status", "Proof OK (offline)")
 
@@ -591,8 +526,8 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#scrubber-readout").text_content() == "Rev 5 / 5 (#4093)"
             assert page.locator("#wc-head-label").text_content() == "HEAD: #4093"
             assert "#4093 Local Snapshot" in (page.locator("#selected-revision-summary").text_content() or "")
-            assert page.locator("#hunk-status-badge").text_content() == "STAGED"
-            assert page.locator("#btn-stage-hunk").text_content() == "Unstage Hunk"
+            assert page.locator("#hunk-status-badge").text_content() == "MODIFIED"
+            assert page.locator("#btn-revert-hunk").text_content() == "Revert Hunk"
 
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "home-workbench-after-save.png"), full_page=False)
@@ -616,7 +551,11 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert sdk_json["repo"] == "my-team/core-sdk"
             assert sdk_json["branch"] == "main"
             assert sdk_json["head"] == "#2203"
-            assert sdk_json["staged"] == ["crates/sdk/src/verify.rs"]
+            assert "staged" not in sdk_json
+            assert sdk_json["changes"] == [
+                {"path": "crates/sdk/src/signer.rs", "kind": "modified"},
+                {"path": "crates/sdk/src/verify.rs", "kind": "modified"},
+            ]
 
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "home-workbench-core-sdk.png"), full_page=False)
@@ -633,10 +572,10 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#wc-head-label").text_content() == "HEAD: #4093"
             assert page.locator("#scrubber-readout").text_content() == "Rev 5 / 5 (#4093)"
 
-            # 5c. Target-aware ord undo --run from #4092 reverts #4092 and moves HEAD to #4091 (leaving #4091 active)
+            # 5c. Target-aware ord undo --run 8f2a from #4092 reverts #4092 and moves HEAD to #4091 (leaving #4091 active)
             page.locator(".dag-node[data-id='#4092']").click()
             assert page.locator("#wc-head-label").text_content() == "HEAD: #4092"
-            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
             undo_4092_out = page.locator("#command-output-pre").text_content() or ""
             assert "Reverted Human Checkpoint (#4092)" in undo_4092_out
             assert "#4091" in undo_4092_out
@@ -654,16 +593,16 @@ def run_verification(screenshots_dir: Path | None) -> None:
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "home-workbench-after-undo.png"), full_page=False)
 
-            # Attempting ord undo --run on already-reverted #4092 returns exit 1
+            # Attempting ord undo --run 8f2a on already-reverted #4092 returns exit 1
             page.locator(".dag-node[data-id='#4092']").click()
-            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
             assert page.locator("#cmd-status-code").text_content() == "exit 1"
             assert "already reverted" in (page.locator("#command-output-pre").text_content() or "")
             wait_for_live_text(page, "#ord-live-alert", "already reverted")
 
-            # Attempting ord undo --run on root revision #4089 returns exit 1
+            # Attempting ord undo --run 8f2a on root revision #4089 returns exit 1
             page.locator(".dag-node[data-id='#4089']").click()
-            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
             assert page.locator("#cmd-status-code").text_content() == "exit 1"
             assert "root revision #4089" in (page.locator("#command-output-pre").text_content() or "")
             wait_for_live_text(page, "#ord-live-alert", "root revision #4089")
