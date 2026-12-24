@@ -344,14 +344,44 @@ fn prefix_crc_matches(
         })
 }
 
+/// Reflected Castagnoli CRC32C polynomial.
+const CRC32C_POLY: u32 = 0x82F6_3B78;
+
+/// Precomputed 256-entry byte-at-a-time Castagnoli CRC32C lookup table.
+const fn build_crc32c_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    let mut rem: &mut [u32] = &mut table;
+    let mut i: u32 = 0;
+    while let Some((slot, rest)) = rem.split_first_mut() {
+        let mut crc = i;
+        let mut bit: u8 = 0;
+        while bit < 8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ CRC32C_POLY;
+            } else {
+                crc >>= 1;
+            }
+            bit = bit.saturating_add(1);
+        }
+        *slot = crc;
+        rem = rest;
+        i = i.saturating_add(1);
+    }
+    table
+}
+
+const CRC32C_TABLE: [u32; 256] = build_crc32c_table();
+
 /// Builds a prefix-CRC32C table where `prefix[k] == crc32c(&tail[..k])`.
 fn build_prefix_crcs(tail: &[u8]) -> Vec<u32> {
     let mut prefix = Vec::with_capacity(tail.len().saturating_add(1));
-    let mut acc = 0u32;
-    prefix.push(acc);
+    let mut crc = !0u32;
+    prefix.push(!crc);
     for &b in tail {
-        acc = crc32c::crc32c_append(acc, &[b]);
-        prefix.push(acc);
+        let idx = usize::from((crc & 0xff) as u8 ^ b);
+        let entry = CRC32C_TABLE.get(idx).copied().unwrap_or(0);
+        crc = (crc >> 8) ^ entry;
+        prefix.push(!crc);
     }
     prefix
 }
@@ -677,22 +707,6 @@ fn validate_frame_bytes(frame: &[u8], index: u64, len: u32) -> Result<&[u8], Ker
     Ok(body)
 }
 
-/// Validates `frame` and compacts its body to the start of the existing buffer
-/// so callers avoid a second heap allocation.
-fn extract_validated_body(
-    mut frame: Vec<u8>,
-    index: u64,
-    len: u32,
-) -> Result<Vec<u8>, KernelError> {
-    let body_len = validate_frame_bytes(&frame, index, len)?.len();
-    let body_end = body_len
-        .checked_add(4)
-        .ok_or(KernelError::Corrupt { index })?;
-    frame.copy_within(4..body_end, 0);
-    frame.truncate(body_len);
-    Ok(frame)
-}
-
 /// Reads the frame whose body is `len` bytes long from the reader's position
 /// into `buf` and returns the validated body slice without compacting `buf`.
 /// A different length prefix, a short read, a length overflow, or a bad CRC
@@ -709,41 +723,25 @@ pub(crate) fn read_frame_into<'a, R: Read>(
     validate_frame_bytes(buf, index, len)
 }
 
-/// Reads the frame whose body is `len` bytes long from the reader's position
-/// and returns the body. A different length prefix, a short read or a bad
-/// CRC is [`KernelError::Corrupt`] for `index`.
-#[cfg(any(not(unix), test))]
-pub(crate) fn read_frame<R: Read>(
-    reader: &mut R,
-    index: u64,
-    len: u32,
-) -> Result<Vec<u8>, KernelError> {
-    let total_len = frame_buffer_len(index, len)?;
-    let mut buf = vec![0u8; total_len];
-    reader
-        .read_exact(&mut buf)
-        .map_err(|e| read_error(index, e))?;
-    extract_validated_body(buf, index, len)
-}
-
-/// Reads the frame whose body is `len` bytes long from `file` at `offset`
-/// without moving the file's seek cursor, and returns the validated body.
-/// A different length prefix, a short read, a length overflow, or a bad CRC
-/// is [`KernelError::Corrupt`] for `index`.
+/// Reads the frame whose body is `len` bytes long from `file` at `offset` into
+/// `buf` without moving the file's seek cursor, and returns the validated body
+/// slice without compacting `buf`. A different length prefix, a short read, a
+/// length overflow, or a bad CRC is [`KernelError::Corrupt`] for `index`.
 #[cfg(unix)]
-pub(crate) fn read_frame_at(
+pub(crate) fn read_frame_at_into<'a>(
     file: &File,
+    buf: &'a mut Vec<u8>,
     offset: u64,
     index: u64,
     len: u32,
-) -> Result<Vec<u8>, KernelError> {
+) -> Result<&'a [u8], KernelError> {
     use std::os::unix::fs::FileExt;
 
     let total_len = frame_buffer_len(index, len)?;
-    let mut buf = vec![0u8; total_len];
-    file.read_exact_at(&mut buf, offset)
+    buf.resize(total_len, 0);
+    file.read_exact_at(buf, offset)
         .map_err(|e| read_error(index, e))?;
-    extract_validated_body(buf, index, len)
+    validate_frame_bytes(buf, index, len)
 }
 
 /// The frame for `body`, and the body's length.
