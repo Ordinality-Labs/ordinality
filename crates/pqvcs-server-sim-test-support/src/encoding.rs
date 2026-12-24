@@ -39,12 +39,7 @@ pub fn hex(bytes: &[u8]) -> String {
     out
 }
 
-pub fn sha384_array(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
+pub use pqvcs_wire::sha384 as sha384_array;
 
 pub fn native_digest(algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
     let alg = match algorithm {
