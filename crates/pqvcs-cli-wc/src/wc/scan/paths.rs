@@ -81,16 +81,16 @@ pub(super) fn resolve_include_path(root: &Path, path: &[u8], folding: NameFoldin
         let Ok(entries) = list_dir(&dir) else {
             return path.to_vec();
         };
-        let matched = if let Some((_, os)) = entries
+        let matched = if let Some(entry) = entries
             .iter()
-            .find(|(name, _)| name.as_deref() == Some(comp))
+            .find(|entry| entry.name.as_deref() == Some(comp))
         {
-            (comp, os)
+            (comp, &entry.os)
         } else {
             let wanted = folding.key(comp);
-            let mut folded = entries.iter().filter_map(|(name, os)| {
-                let name = name.as_deref()?;
-                (folding.key(name) == wanted).then_some((name, os))
+            let mut folded = entries.iter().filter_map(|entry| {
+                let name = entry.name.as_deref()?;
+                (folding.key(name) == wanted).then_some((name, &entry.os))
             });
             let Some(first) = folded.next() else {
                 return path.to_vec();
@@ -137,26 +137,47 @@ pub(super) fn ancestors(path: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter_map(|(i, _)| path.get(..i))
 }
 
+/// Iterates `(key, value)` pairs of `map` at `path` and below it without
+/// heap allocation for paths under 512 bytes.
+pub(super) fn iter_under<'a, V>(
+    map: &'a BTreeMap<Vec<u8>, V>,
+    path: &'a [u8],
+) -> impl Iterator<Item = (&'a Vec<u8>, &'a V)> + 'a {
+    const STACK_CAP: usize = 512;
+    let exact = if path.is_empty() {
+        None
+    } else {
+        map.get_key_value(path)
+    };
+    let sub_range = if path.is_empty() {
+        map.range::<[u8], _>(..)
+    } else if let Some(lo_len) = path.len().checked_add(1).filter(|&n| n <= STACK_CAP) {
+        let mut lo_buf = [0u8; STACK_CAP];
+        if let Some(head) = lo_buf.get_mut(..path.len()) {
+            head.copy_from_slice(path);
+        }
+        if let Some(sep) = lo_buf.get_mut(path.len()) {
+            *sep = b'/';
+        }
+        let lo = lo_buf.get(..lo_len).unwrap_or(&[]);
+        map.range::<[u8], _>((Bound::Included(lo), Bound::Unbounded))
+    } else {
+        let lo = join(path, b"");
+        map.range::<[u8], _>((Bound::Included(lo.as_slice()), Bound::Unbounded))
+    };
+    exact.into_iter().chain(sub_range.take_while(move |(k, _)| {
+        path.is_empty() || (k.starts_with(path) && k.get(path.len()) == Some(&b'/'))
+    }))
+}
+
+/// Whether `map` has any key at `path` or below it without heap allocation.
+pub(super) fn has_key_under<V>(map: &BTreeMap<Vec<u8>, V>, path: &[u8]) -> bool {
+    iter_under(map, path).next().is_some()
+}
+
 /// The keys of `map` at `path` and below it.
 pub(super) fn keys_under<V>(map: &BTreeMap<Vec<u8>, V>, path: &[u8]) -> Vec<Vec<u8>> {
-    if path.is_empty() {
-        return map.keys().cloned().collect();
-    }
-    // Keys below `path` sort from `path/` up to, not including, `path0`.
-    let lo = join(path, b"");
-    let mut hi = path.to_vec();
-    hi.push(b'0');
-    let mut keys: Vec<Vec<u8>> = map
-        .range::<[u8], _>((
-            Bound::Included(lo.as_slice()),
-            Bound::Excluded(hi.as_slice()),
-        ))
-        .map(|(k, _)| k.clone())
-        .collect();
-    if map.contains_key(path) {
-        keys.push(path.to_vec());
-    }
-    keys
+    iter_under(map, path).map(|(k, _)| k.clone()).collect()
 }
 
 /// A file name as Tree bytes: the raw bytes on Unix, UTF-8 elsewhere, or

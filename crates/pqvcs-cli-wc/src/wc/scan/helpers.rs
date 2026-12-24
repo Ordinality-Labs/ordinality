@@ -149,16 +149,48 @@ impl RevisionScan {
     }
 }
 
+/// One entry returned by [`list_dir`], retaining the cached file type (and
+/// cached metadata on Windows, where `FindNextFile` already provides it).
+pub(super) struct DirListingEntry {
+    pub(super) name: Option<Vec<u8>>,
+    pub(super) os: OsString,
+    pub(super) file_type: Option<fs::FileType>,
+    #[cfg(windows)]
+    pub(super) metadata: Option<fs::Metadata>,
+}
+
+impl DirListingEntry {
+    #[cfg(windows)]
+    pub(super) fn take_metadata(&mut self) -> Option<fs::Metadata> {
+        self.metadata.take()
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn take_metadata(&mut self) -> Option<fs::Metadata> {
+        None
+    }
+}
+
 /// The entries of `dir`, sorted by name bytes; a name is `None` where it
 /// isn't valid Unicode on Windows. Any error listing it is returned.
-pub(super) fn list_dir(dir: &Path) -> io::Result<Vec<(Option<Vec<u8>>, OsString)>> {
-    let mut names = Vec::new();
+pub(super) fn list_dir(dir: &Path) -> io::Result<Vec<DirListingEntry>> {
+    let mut entries = Vec::new();
     for e in fs::read_dir(dir)? {
-        let os = e?.file_name();
-        names.push((os_bytes(&os), os));
+        let e = e?;
+        let os = e.file_name();
+        let file_type = e.file_type().ok();
+        #[cfg(windows)]
+        let metadata = e.metadata().ok();
+        entries.push(DirListingEntry {
+            name: os_bytes(&os),
+            os,
+            file_type,
+            #[cfg(windows)]
+            metadata,
+        });
     }
-    names.sort();
-    Ok(names)
+    entries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.os.cmp(&b.os)));
+    Ok(entries)
 }
 
 /// Whether the directory `dir` holds a `.ord` or `.git` entry of any kind.
