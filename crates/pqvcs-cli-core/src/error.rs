@@ -125,6 +125,9 @@ pub enum CliError {
     /// A revset expression could not be parsed.
     #[error("invalid revset: {0}")]
     InvalidRevset(String),
+    /// A CLI log template (`-T` / `--template`) could not be parsed.
+    #[error("invalid log template: {0}")]
+    InvalidTemplate(String),
     /// A revision prefix names more than one Revision.
     #[error("ambiguous revision {prefix}: {}", .candidates.join(", "))]
     AmbiguousRevision {
@@ -371,6 +374,7 @@ impl CliError {
             Self::UnknownRevision(_) => "unknown_revision",
             Self::InvalidPattern(_) => "invalid_pattern",
             Self::InvalidRevset(_) => "invalid_revset",
+            Self::InvalidTemplate(_) => "invalid_template",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",
             Self::PathNotChangedByRun { .. } => "path_not_changed_by_run",
