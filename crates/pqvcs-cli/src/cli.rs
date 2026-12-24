@@ -8,9 +8,14 @@ use std::process::ExitCode;
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand};
 
+mod alias;
 mod dispatch;
 #[cfg(test)]
 mod tests;
+
+use alias::expand_cli_aliases_from;
+#[cfg(test)]
+use alias::scan_leading_for_alias;
 
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
@@ -54,8 +59,6 @@ use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
-use crate::prefs::{self, LayeredPreferences};
-use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 
@@ -648,116 +651,6 @@ fn json_command(command: &Command) -> Option<&'static str> {
         },
         _ => None,
     }
-}
-
-fn expand_cli_aliases_from(
-    caller_cwd: Option<&Path>,
-    raw_args: Vec<OsString>,
-) -> Result<Vec<OsString>, CliError> {
-    let mut change_dir: Vec<PathBuf> = Vec::new();
-    let mut repository: Option<PathBuf> = None;
-    let mut idx: usize = 1;
-
-    while let Some(arg) = raw_args.get(idx) {
-        let Some(text) = arg.to_str() else {
-            break;
-        };
-        if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
-            return Ok(raw_args);
-        }
-        if text == "-C" {
-            if let Some(dir) = raw_args.get(idx.saturating_add(1)) {
-                change_dir.push(PathBuf::from(dir));
-                idx = idx.saturating_add(2);
-                continue;
-            }
-            return Ok(raw_args);
-        }
-        if let Some(rest) = text.strip_prefix("-C") {
-            if !rest.is_empty() {
-                change_dir.push(PathBuf::from(rest));
-                idx = idx.saturating_add(1);
-                continue;
-            }
-        }
-        if text == "-R" || text == "--repository" {
-            if let Some(dir) = raw_args.get(idx.saturating_add(1)) {
-                repository = Some(PathBuf::from(dir));
-                idx = idx.saturating_add(2);
-                continue;
-            }
-            return Ok(raw_args);
-        }
-        if let Some(rest) = text.strip_prefix("--repository=") {
-            repository = Some(PathBuf::from(rest));
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if let Some(rest) = text.strip_prefix("-R") {
-            if !rest.is_empty() {
-                repository = Some(PathBuf::from(rest));
-                idx = idx.saturating_add(1);
-                continue;
-            }
-        }
-        if text == "--no-pager" {
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text == "--color" || text == "--time" {
-            if raw_args.get(idx.saturating_add(1)).is_some() {
-                idx = idx.saturating_add(2);
-                continue;
-            }
-            return Ok(raw_args);
-        }
-        if text.starts_with("--color=") || text.starts_with("--time=") {
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text.starts_with('-') {
-            return Ok(raw_args);
-        }
-        // Found candidate subcommand token at `idx`.
-        if prefs::is_builtin_command(text) {
-            return Ok(raw_args);
-        }
-        let repo_dir = if !change_dir.is_empty() && repository.is_some() {
-            // Let clap report the conflict between -C and -R.
-            return Ok(raw_args);
-        } else {
-            let resolved = match caller_cwd {
-                Some(cwd) => RunContext::resolve_from(cwd, &change_dir, repository.as_deref()),
-                None => RunContext::resolve(&change_dir, repository.as_deref()),
-            };
-            match resolved {
-                Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
-                Err(_) => None,
-            }
-        };
-        let layered = LayeredPreferences::load(repo_dir.as_deref())?;
-        let aliases = layered.command_aliases();
-        let Some(expanded) = prefs::expand_command_alias(text, &aliases)? else {
-            return Ok(raw_args);
-        };
-
-        let mut out = Vec::with_capacity(
-            raw_args
-                .len()
-                .saturating_sub(1)
-                .saturating_add(expanded.len()),
-        );
-        if let Some(head) = raw_args.get(..idx) {
-            out.extend_from_slice(head);
-        }
-        out.extend(expanded.into_iter().map(OsString::from));
-        if let Some(tail) = raw_args.get(idx.saturating_add(1)..) {
-            out.extend_from_slice(tail);
-        }
-        return Ok(out);
-    }
-
-    Ok(raw_args)
 }
 
 fn finish_exit_code(
