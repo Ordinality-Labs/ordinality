@@ -6,7 +6,7 @@ use aws_lc_rs::signature::{
 };
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::config::{Profile, ProfileSet};
-use pqvcs_server_foundation::rec_codec::{HashAlg, SignedHeader};
+use pqvcs_server_foundation::rec_codec::{HashAlg, SignedHeader, TypedId};
 use pqvcs_server_foundation::storage::StoragePath;
 use pqvcs_server_foundation::storage::{StorageFs, StorageObjectMetadata};
 use pqvcs_server_hosted::stop_observation::{
@@ -44,8 +44,6 @@ pub fn key_id(algorithm: &[u8], public: &[u8]) -> [u8; 48] {
 pub fn typed_strict(public: &[u8]) -> Vec<u8> {
     [b(b"ML-DSA-87"), b(public)].concat()
 }
-
-pub use super::fill_id as id;
 
 /// Public `TEST_ONLY_*` ML-DSA-87 monitor signing seed for stop-observation
 /// tests. Zero security value — never use outside tests.
@@ -169,8 +167,8 @@ pub fn input(fill: u8) -> ObservedStopInput {
         lineage: LINEAGE,
         stop_payload: vec![fill; 128],
         packages: vec![vec![0x40, fill, 1], vec![0x40, fill, 2]],
-        issue_j_head: id(0x31),
-        policy: id(0x32),
+        issue_j_head: TypedId::sha384_filled(0x31),
+        policy: TypedId::sha384_filled(0x32),
     }
 }
 
