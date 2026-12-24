@@ -9,11 +9,11 @@
 
 use std::collections::BTreeMap;
 
-use pqvcs_wire::change_proof::{
+use pqvcs_wire_proofs::change_proof::{
     self, canonical_digest_preimage, domain_digest, evaluate_verified_with_objects, DigestDomain,
     PccValue, ProofEnvelope, ProofTrustAnchors, ProofVerdict, ProofVersion, RecordKind,
 };
-use pqvcs_wire::protected_proof::WitnessTrustAnchors;
+use pqvcs_wire_proofs::protected_proof::WitnessTrustAnchors;
 
 /// Inputs needed to protect one already verified v1 proof.
 #[derive(Debug, Clone, Copy)]
