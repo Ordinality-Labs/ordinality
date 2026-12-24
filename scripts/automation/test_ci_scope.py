@@ -4709,6 +4709,7 @@ elif "files" in payload:
             "scripts/naming-guard-baseline.json",
             "scripts/diff-pe-summary.py",
             "scripts/prune-gha-target-caches.py",
+            "scripts/stitch_loop_sync.py",
             "scripts/update-windows-shard-weights.py",
         ):
             with self.subTest(synced_script=synced_script):
