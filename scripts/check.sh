@@ -669,12 +669,7 @@ if [[ -n "$ci_build" ]]; then
         exit 1
     fi
     mkdir -p "$(dirname "$archive_file")"
-    if command -v zstd >/dev/null 2>&1; then
-        step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
-        step "prune unreferenced archive binaries" "$python" scripts/prune_nextest_archive.py --archive "$archive_file"
-    else
-        step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
-    fi
+    step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
     fi
@@ -746,11 +741,14 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m7" "$python" docs/m7/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/snapshot_drift" "$python" scripts/automation/stitch_snapshot.py check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_workbench_audit" "$python" docs/prototypes/action-log-workbench/prototype_audit.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
         bg_pool_wait_all
         trap - EXIT INT TERM
@@ -822,6 +820,7 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "wildcard re-export check" "$static_tmp/wildcard_reexports" || bg_rc=$?
     flush_bg_step "CLI mldsa-context cfg guard" "$static_tmp/cli_mldsa_cfg" || bg_rc=$?
     flush_bg_step "file-size ratchet" "$static_tmp/file_size_ratchet" || bg_rc=$?
+    flush_bg_step "visibility ratchet" "$static_tmp/visibility_ratchet" || bg_rc=$?
     flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?
     flush_bg_step "M4 wire table check" "$static_tmp/wire_m4" || bg_rc=$?
     flush_bg_step "M7 wire table check" "$static_tmp/wire_m7" || bg_rc=$?
@@ -836,6 +835,8 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "artifact JSON Schema validation" "$static_tmp/artifact_schemas" || bg_rc=$?
     flush_bg_step "parallel rustfmt helper unit tests" "$static_tmp/check_fmt_tests" || bg_rc=$?
     flush_bg_step "documentation honesty check" "$static_tmp/doc_honesty" || bg_rc=$?
+    flush_bg_step "prototype suite audit" "$static_tmp/prototype_audit" || bg_rc=$?
+    flush_bg_step "action-log workbench prototype audit" "$static_tmp/prototype_workbench_audit" || bg_rc=$?
     flush_bg_step "experiment-2 harness self-test" "$static_tmp/experiment2" || bg_rc=$?
     if [[ "$onramp_launched" -eq 1 ]]; then
         flush_bg_step "signing action tests (default profile)" "$static_tmp/onramp_default" || bg_rc=$?
@@ -1111,6 +1112,8 @@ if not fail_closed:
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100 "${worker_existing_files[@]}" &
             worker_pids+=("$!")
+            run_bg_step "$worker_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py &
+            worker_pids+=("$!")
             if [[ ${#worker_wildcard_files[@]} -gt 0 ]]; then
                 run_bg_step "$worker_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py "${worker_wildcard_files[@]}" &
                 worker_pids+=("$!")
@@ -1128,6 +1131,8 @@ if not fail_closed:
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100 &
             worker_pids+=("$!")
+            run_bg_step "$worker_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py &
+            worker_pids+=("$!")
             run_bg_step "$worker_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py &
             worker_pids+=("$!")
         fi
@@ -1143,6 +1148,7 @@ if not fail_closed:
         flush_bg_step "no #[path] attributes" "$worker_tmp/no_path_attrs" || worker_static_rc=$?
         flush_bg_step "CLI mldsa-context cfg guard" "$worker_tmp/cli_mldsa_cfg" || worker_static_rc=$?
         flush_bg_step "file-size ratchet" "$worker_tmp/file_size_ratchet" || worker_static_rc=$?
+        flush_bg_step "visibility ratchet" "$worker_tmp/visibility_ratchet" || worker_static_rc=$?
         if [[ "$worker_run_wildcard" -eq 1 ]]; then
             flush_bg_step "wildcard re-export check" "$worker_tmp/wildcard_reexports" || worker_static_rc=$?
         fi
@@ -1227,6 +1233,7 @@ local_static_jobs="$(bg_job_limit)"
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
     if [[ -z "$compile_only" ]]; then
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100
+        bg_pool_launch "$local_static_jobs" "$local_static_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py
     fi
     bg_pool_wait_all
     trap - EXIT INT TERM
@@ -1264,6 +1271,7 @@ if [[ -z "$compile_only" ]]; then
     flush_bg_step "legacy naming guard" "$local_static_tmp/legacy_names" || local_static_bg_rc=$?
     flush_bg_step "no #[path] attributes" "$local_static_tmp/no_path_attrs" || local_static_bg_rc=$?
     flush_bg_step "file-size ratchet" "$local_static_tmp/file_size_ratchet" || local_static_bg_rc=$?
+    flush_bg_step "visibility ratchet" "$local_static_tmp/visibility_ratchet" || local_static_bg_rc=$?
 fi
 flush_bg_step "wildcard re-export check" "$local_static_tmp/wildcard_reexports" || local_static_bg_rc=$?
 flush_bg_step "CLI mldsa-context cfg guard" "$local_static_tmp/cli_mldsa_cfg" || local_static_bg_rc=$?
@@ -1369,6 +1377,8 @@ bg_pool_launch "$local_tail_jobs" "$local_tmp/wire_m7" "$python" docs/m7/gen_wir
 bg_pool_launch "$local_tail_jobs" "$local_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/snapshot_drift" "$python" scripts/automation/stitch_snapshot.py check
 bg_pool_launch "$local_tail_jobs" "$local_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
+bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py
+bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_workbench_audit" "$python" docs/prototypes/action-log-workbench/prototype_audit.py
 bg_pool_wait_all
 
 local_tail_rc=0
@@ -1388,6 +1398,8 @@ flush_bg_step "context doc and snapshot drift check" "$local_tmp/snapshot_drift"
 flush_bg_step "artifact JSON Schema validation" "$local_tmp/artifact_schemas" || local_tail_rc=$?
 flush_bg_step "parallel rustfmt helper unit tests" "$local_tmp/check_fmt_tests" || local_tail_rc=$?
 flush_bg_step "documentation honesty check" "$local_tmp/doc_honesty" || local_tail_rc=$?
+flush_bg_step "prototype suite audit" "$local_tmp/prototype_audit" || local_tail_rc=$?
+flush_bg_step "action-log workbench prototype audit" "$local_tmp/prototype_workbench_audit" || local_tail_rc=$?
 flush_bg_step "experiment-2 harness self-test" "$local_tmp/experiment2" || local_tail_rc=$?
 
 cleanup_local_tail
