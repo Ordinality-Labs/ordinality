@@ -11,14 +11,15 @@ use std::sync::{Arc, Mutex};
 use crate::{
     decode_archive_payload, decode_export_payload, encode_archive_receipt, encode_cancel_receipt,
     encode_deletion_report, encode_export_artifact, ControlPlaneOperationsAudit,
-    ControlPlaneService, LifecycleTransactionContext, LifecycleWorker,
+    ControlPlaneService, LifecycleReadHandle, LifecycleTransactionContext, LifecycleWorker,
 };
 use pqvcs_hosted_net::{
     HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole, TransportError,
 };
 use pqvcs_hosted_store::transaction::{FencedTransactionStore, TransactionCoverage};
-use pqvcs_hosted_store::{HostedAuditReplay, PgHostedStore, StoreConfig};
+use pqvcs_hosted_store::{HostedAuditReplay, HostedStateStore, PgHostedStore, StoreConfig};
 use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_archive::HostedArchiveStore;
 use pqvcs_server_hosted::hosted_exit::TrustedServiceTime;
 use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller, HostedRequestId};
 use pqvcs_server_proofs::change_proof::sha384;
@@ -74,16 +75,17 @@ pub fn is_mutating_operation(operation: &str) -> bool {
     matches!(operation, "archive" | "export" | "cancel" | "purge")
 }
 
-/// Logical-clock lifecycle and portable-exit handler backed by `PgHostedStore`
-/// and [`LifecycleWorker`].
-pub struct LifecycleExitHandler {
-    control_plane: Arc<ControlPlaneService<PgHostedStore>>,
-    worker: Mutex<LifecycleWorker<PgHostedStore>>,
+/// Logical-clock lifecycle and portable-exit handler backed by a durable store
+/// (defaulting to `PgHostedStore`) and [`LifecycleWorker`].
+pub struct LifecycleExitHandler<S = PgHostedStore, C = S> {
+    control_plane: Arc<ControlPlaneService<C>>,
+    worker: Mutex<LifecycleWorker<S>>,
+    read_handle: LifecycleReadHandle<S>,
     configured_scopes: BTreeMap<WireScope, CoreScope>,
     trusted_time: TrustedServiceTime,
 }
 
-impl LifecycleExitHandler {
+impl LifecycleExitHandler<PgHostedStore, PgHostedStore> {
     /// Opens a durable lifecycle worker on `PgHostedStore` for `primary_scope`,
     /// pinned to the service's logical `trusted_time` interval.
     pub fn new(
@@ -97,31 +99,54 @@ impl LifecycleExitHandler {
             .next()
             .cloned()
             .ok_or_else(|| "ERR_M8_SERVICE_CONFIG: missing primary scope".to_owned())?;
-        let store = PgHostedStore::new(store_config, primary_scope.clone())
+        let store = PgHostedStore::new(store_config, primary_scope)
             .map_err(|_| "ERR_M8_SERVICE_CONFIG: invalid lifecycle store scope".to_owned())?;
-        let _ = primary_scope;
+        Ok(Self::with_store(
+            control_plane,
+            store,
+            configured_scopes,
+            trusted_time,
+        ))
+    }
+}
+
+impl<S, C> LifecycleExitHandler<S, C>
+where
+    S: HostedStateStore + HostedArchiveStore + Clone + Send + 'static,
+    C: HostedStateStore + Send + 'static,
+{
+    /// Opens a durable lifecycle worker backed by an explicit store handle,
+    /// pinned to the service's logical `trusted_time` interval.
+    pub fn with_store(
+        control_plane: Arc<ControlPlaneService<C>>,
+        store: S,
+        configured_scopes: BTreeMap<WireScope, CoreScope>,
+        trusted_time: TimeIntervalMs,
+    ) -> Self {
         let worker = LifecycleWorker::new(store);
-        Ok(Self {
+        let read_handle = worker.read_handle();
+        Self {
             control_plane,
             worker: Mutex::new(worker),
+            read_handle,
             configured_scopes,
             trusted_time: TrustedServiceTime::Known(trusted_time),
-        })
+        }
     }
 
     /// Installs the M8 fenced transaction coordinator, mandatory custody
     /// coverage, and canonical operations-audit chain onto the underlying
     /// [`LifecycleWorker`] so accepted lifecycle effects, canonical audit
     /// events, and custody coverage commit atomically.
-    pub fn install_transaction_coordinator<T, C>(
+    pub fn install_transaction_coordinator<T, Cv>(
         &self,
         store: T,
-        coverage: C,
+        coverage: Cv,
         operations_audit: ControlPlaneOperationsAudit,
     ) -> Result<(), String>
     where
         T: FencedTransactionStore + HostedAuditReplay + Send + 'static,
-        C: TransactionCoverage + Send + 'static,
+        Cv: TransactionCoverage + Send + 'static,
     {
         let mut worker = self.worker.lock().map_err(|_| {
             "ERR_M8_SERVICE_PREREQUISITE: lifecycle worker lock poisoned".to_owned()
@@ -139,11 +164,7 @@ impl LifecycleExitHandler {
         &self,
     ) -> Result<BTreeMap<[u8; 48], pqvcs_server_ops::hosted_operations::AuditChain>, TransportError>
     {
-        let worker = self
-            .worker
-            .lock()
-            .map_err(|_| TransportError::Rejected("lifecycle worker lock poisoned".into()))?;
-        Ok(worker.audit_chains())
+        Ok(self.read_handle.audit_chains())
     }
 
     /// Dispatches one authenticated lifecycle/exit request using the configured
@@ -170,6 +191,35 @@ impl LifecycleExitHandler {
             return Err(TransportError::Rejected(
                 "authenticated identity required".into(),
             ));
+        }
+        if request.operation == "download" {
+            let export_id = HostedRequestId::new(request.payload.clone())
+                .map_err(|_| TransportError::MalformedFrame("export requestID"))?;
+            let outcome = self
+                .control_plane
+                .with_admission_scope(&request.scope, |scope_service, replayed_core| {
+                    let core_scope = self
+                        .configured_scopes
+                        .get(&request.scope)
+                        .or(replayed_core)
+                        .cloned()
+                        .ok_or(TransportError::ScopeDenied)?;
+                    let caller = HostedCaller {
+                        team_id: Some(core_scope.team_id),
+                        principal_id: principal_id(identity),
+                    };
+                    self.read_handle
+                        .download_export_checked(
+                            caller,
+                            &core_scope,
+                            &export_id,
+                            logical_time,
+                            scope_service,
+                        )
+                        .map_err(|error| TransportError::Rejected(error.to_string()))
+                })
+                .map_err(|error| TransportError::Rejected(error.to_string()))??;
+            return encode_outcome(request.request_id, outcome, encode_export_artifact);
         }
         let (scope_service, replayed_scopes) = self
             .control_plane

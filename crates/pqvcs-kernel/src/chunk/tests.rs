@@ -605,7 +605,7 @@ fn read_file_and_verify_chunk_enforce_manifest_bounds() {
 
 /// A reader that yields at most `step` bytes per `read` call and injects
 /// occasional `Interrupted` errors to exercise short-read handling.
-struct ShortReader<'a> {
+pub(super) struct ShortReader<'a> {
     data: &'a [u8],
     pos: usize,
     step: usize,
@@ -613,7 +613,7 @@ struct ShortReader<'a> {
 }
 
 impl<'a> ShortReader<'a> {
-    fn new(data: &'a [u8], step: usize) -> Self {
+    pub(super) fn new(data: &'a [u8], step: usize) -> Self {
         Self {
             data,
             pos: 0,
