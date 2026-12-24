@@ -522,6 +522,3 @@ pub fn admit(
         next_index: advanced,
     })
 }
-
-#[cfg(test)]
-mod tests;

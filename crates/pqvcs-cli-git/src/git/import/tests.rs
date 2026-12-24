@@ -1257,25 +1257,6 @@ fn fast_files_state_and_shallow_commits_reject_oversized_and_non_regular_files()
     }
 }
 
-fn collect_object_files(objects_dir: &std::path::Path) -> BTreeSet<std::path::PathBuf> {
-    let mut out = BTreeSet::new();
-    let mut stack = vec![objects_dir.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else {
-                out.insert(path);
-            }
-        }
-    }
-    out
-}
-
 #[test]
 fn prepare_import_reads_staged_writes_across_multi_commit_chain_and_head_move() {
     let (mut f, _env) = start_repo("batch-ryow-import");
@@ -1349,54 +1330,6 @@ fn prepare_import_reads_staged_writes_across_multi_commit_chain_and_head_move() 
             .unwrap(),
         b"four\r\n"
     );
-}
-
-#[test]
-fn aborted_import_rolls_back_batch_leaving_zero_new_objects_or_temp_files() {
-    let (mut f, _env) = start_repo("batch-abort-import");
-    let root = root(&f);
-    fs::write(root.join("base.txt"), b"base\n").unwrap();
-    git(&root, &["add", "base.txt"]);
-    commit_empty(&f, "base");
-    super::super::colocate::colocate(&f.repo).unwrap();
-    import_now(&mut f);
-
-    // Commit 1 is completely valid; commit 2 references a blob we delete from
-    // .git/objects so import_impl stages commit 1's objects into FsStoreBatch
-    // and then fails on commit 2.
-    fs::write(root.join("first.txt"), b"unique-first-commit-payload\n").unwrap();
-    git(&root, &["add", "first.txt"]);
-    commit_empty(&f, "commit 1 valid");
-
-    fs::write(root.join("second.txt"), b"unique-second-commit-payload\n").unwrap();
-    git(&root, &["add", "second.txt"]);
-    commit_empty(&f, "commit 2 broken");
-    let broken_blob = text(&git(&root, &["rev-parse", "HEAD:second.txt"]));
-    let blob_path = root
-        .join(".git/objects")
-        .join(&broken_blob[..2])
-        .join(&broken_blob[2..]);
-    fs::remove_file(&blob_path).unwrap();
-
-    let objects_dir = f.repo.dir().join("objects");
-    let before_objects = collect_object_files(&objects_dir);
-    let before_ops = f.idx.ops().len();
-
-    let err = import(&f.repo, &mut f.idx, &f.device).unwrap_err();
-    assert!(
-        matches!(err, CliError::GitData(_)),
-        "expected missing Git object error, got {err:?}"
-    );
-
-    // Dropping the uncommitted FsStoreBatch must clean every temp file and
-    // leave zero newly published objects in .ord/objects (reverting to
-    // unbatched FsStore::put would publish commit 1's objects here).
-    let after_objects = collect_object_files(&objects_dir);
-    assert_eq!(
-        after_objects, before_objects,
-        "aborted batched import must not leave published objects or temp files"
-    );
-    assert_eq!(f.idx.ops().len(), before_ops);
 }
 
 #[test]

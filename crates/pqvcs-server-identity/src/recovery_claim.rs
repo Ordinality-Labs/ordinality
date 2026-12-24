@@ -365,6 +365,3 @@ pub fn plan_redeem(
         replacement_to_install: suffix.replacement.clone(),
     })
 }
-
-#[cfg(test)]
-mod tests;

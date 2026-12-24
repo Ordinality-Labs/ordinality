@@ -1,0 +1,836 @@
+use super::*;
+
+#[test]
+fn export_positive_publishes_only_after_sync_and_independent_reread() {
+    let manifest = manifest(1);
+    let input = input_for(&manifest, false, Vec::new(), Profile::Default);
+    let mut spool = MemorySpool::default();
+    let receipt = export_offline_bundle(&mut spool, &input, &OfflineBundleBudget::default())
+        .expect("export succeeds");
+    assert_eq!(receipt.publication.generation, 7);
+    assert_eq!(receipt.publication.fence, FenceToken::new(19));
+    assert_eq!(
+        receipt.byte_len,
+        u64::try_from(spool.published.as_ref().expect("published").len()).expect("len")
+    );
+    assert_eq!(spool.events.first(), Some(&"write"));
+    assert!(
+        spool.events.iter().position(|event| *event == "sync-data")
+            < spool.events.iter().position(|event| *event == "publish")
+    );
+    assert!(
+        spool.events.iter().position(|event| *event == "publish")
+            < spool
+                .events
+                .iter()
+                .position(|event| *event == "sync-parent")
+    );
+    assert!(!spool.discarded);
+
+    let published = spool.published.as_ref().expect("published bytes");
+    let capsule = capsule::decode(published).expect("in-memory framing agrees");
+    capsule::check_manifest_hash(&capsule, &receipt.manifest_hash).expect("manifest hash");
+    let mut readable = SliceBundleBytes::new(published);
+    let index = read_offline_capsule(
+        &mut readable,
+        Profile::Default,
+        &OfflineBundleBudget::default(),
+    )
+    .expect("independent read");
+    assert_eq!(index.bundle_digest, receipt.bundle_digest);
+    assert_eq!(index.manifest.objects.len(), 2);
+    assert_eq!(index.section(6).expect("section 6").items.len(), 2);
+}
+
+#[test]
+fn change_proof_wrapper_binds_capsule_and_receipts_through_publish() {
+    let envelope = crate::change_proof::positive_bytes();
+    let mut spool = MemorySpool::default();
+    let durable = crate::change_proof::positive_durable_acceptance();
+    let receipt = export_change_proof_bundle(&mut spool, &envelope, Profile::Strict, &durable)
+        .expect("canonical PCC wrapper exports");
+    assert_eq!(receipt.envelope_digest, sha384(&envelope));
+    assert_eq!(receipt.byte_len, envelope.len() as u64);
+    assert!(
+        spool.events.iter().position(|event| *event == "sync-data")
+            < spool.events.iter().position(|event| *event == "publish")
+    );
+    assert!(
+        spool.events.iter().position(|event| *event == "publish")
+            < spool
+                .events
+                .iter()
+                .position(|event| *event == "sync-parent")
+    );
+
+    let published = spool.published.as_ref().expect("published proof");
+    let mut source = SliceBundleBytes::new(published);
+    let index = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
+        .expect("fresh offline read reconstructs wrapper");
+    assert_eq!(index.envelope_digest, receipt.envelope_digest);
+    assert_eq!(index.capsule.bundle_digest, receipt.capsule_digest);
+    assert_eq!(index.capsule.manifest_hash, receipt.manifest_hash);
+}
+
+#[test]
+fn local_proof_artifact_identity_and_paths_are_deterministic() {
+    let envelope = crate::change_proof::positive_bytes();
+    let first = prepare_local_proof_artifact(&envelope, 7).expect("valid local artifact");
+    let second = prepare_local_proof_artifact(&envelope, 7).expect("same artifact");
+    assert_eq!(first, second);
+    assert_eq!(first.proof_id, first.proof_digest);
+    assert_eq!(first.proof_id, sha384(&envelope));
+    assert!(first.target_path().as_bytes().starts_with(b".ord/proofs/"));
+    assert!(first.target_path().as_bytes().ends_with(b".ocp"));
+    assert!(first
+        .temporary_path()
+        .as_bytes()
+        .starts_with(b".ord/proofs/."));
+    assert!(first.temporary_path().as_bytes().ends_with(b".7.tmp"));
+    assert_ne!(first.target_path(), first.temporary_path());
+}
+
+#[test]
+fn local_proof_artifact_refuses_before_any_path_or_spool_side_effect() {
+    let error =
+        prepare_local_proof_artifact(b"not-a-proof", 0).expect_err("malformed proof must refuse");
+    assert!(matches!(error, OfflineBundleError::InvalidInput(_)));
+}
+
+#[test]
+fn local_proof_artifact_emission_binds_path_digests_and_durable_receipt() {
+    let envelope = crate::change_proof::positive_bytes();
+    let durable = crate::change_proof::positive_durable_acceptance();
+    let expected = prepare_local_proof_artifact(&envelope, 19).expect("artifact paths");
+    let mut spool = MemorySpool {
+        target_path: Some(expected.target_path().clone()),
+        temporary_path: Some(expected.temporary_path().clone()),
+        ..MemorySpool::default()
+    };
+    let emitted = emit_local_proof_artifact(&mut spool, &envelope, 19, &durable)
+        .expect("accepted proof publishes");
+    assert_eq!(emitted.artifact, expected);
+    assert_eq!(
+        emitted.export.envelope_digest,
+        emitted.artifact.proof_digest
+    );
+    assert_eq!(
+        emitted.export.capsule_digest,
+        emitted.artifact.capsule_digest
+    );
+    assert!(!spool.discarded);
+    assert!(spool.published.is_some());
+}
+
+#[test]
+fn local_proof_artifact_emission_cleans_staged_bytes_on_refusal() {
+    let envelope = crate::change_proof::positive_bytes();
+    let durable = crate::change_proof::positive_durable_acceptance();
+    let expected = prepare_local_proof_artifact(&envelope, 3).expect("artifact paths");
+    let mut spool = MemorySpool {
+        target_path: Some(expected.target_path().clone()),
+        temporary_path: Some(expected.temporary_path().clone()),
+        ..MemorySpool::default()
+    };
+    let error = emit_local_proof_artifact(&mut spool, b"bad proof", 3, &durable)
+        .expect_err("malformed proof is refused");
+    assert!(matches!(error, OfflineBundleError::InvalidInput(_)));
+    assert!(spool.discarded);
+    assert!(spool.staged.is_empty());
+    assert!(spool.published.is_none());
+}
+
+#[test]
+fn local_proof_artifact_emission_rejects_mismatched_spool_paths_and_cleans() {
+    let envelope = crate::change_proof::positive_bytes();
+    let durable = crate::change_proof::positive_durable_acceptance();
+    let wrong_target =
+        pqvcs_server_foundation::storage::StoragePath::parse(b".ord/proofs/wrong.ocp")
+            .expect("valid wrong target");
+    let wrong_temporary =
+        pqvcs_server_foundation::storage::StoragePath::parse(b".ord/proofs/.wrong.tmp")
+            .expect("valid wrong temporary");
+    let mut spool = MemorySpool {
+        target_path: Some(wrong_target),
+        temporary_path: Some(wrong_temporary),
+        ..MemorySpool::default()
+    };
+    let error = emit_local_proof_artifact(&mut spool, &envelope, 3, &durable)
+        .expect_err("the caller's path cannot override default placement");
+    assert!(matches!(error, OfflineBundleError::InvalidInput(_)));
+    assert!(spool.discarded);
+    assert!(spool.staged.is_empty());
+    assert!(spool.published.is_none());
+}
+
+#[test]
+fn change_proof_wrapper_refuses_bad_inputs_before_writing() {
+    let mut spool = MemorySpool::default();
+    let durable = crate::change_proof::positive_durable_acceptance();
+    let error = export_change_proof_bundle(&mut spool, b"not-a-proof", Profile::Strict, &durable)
+        .expect_err("malformed envelope is refused");
+    assert!(matches!(error, OfflineBundleError::InvalidInput(_)));
+    assert!(spool.events.is_empty());
+    assert!(spool.staged.is_empty());
+
+    let envelope = crate::change_proof::positive_bytes();
+    let error = export_change_proof_bundle(&mut spool, &envelope, Profile::Default, &durable)
+        .expect_err("M5 envelope cannot be downgraded from strict profile");
+    assert!(matches!(error, OfflineBundleError::InvalidInput(_)));
+    assert!(spool.events.is_empty());
+
+    let mut wrong_durable = durable.clone();
+    wrong_durable.facts.operation_position += 1;
+    let error = export_change_proof_bundle(&mut spool, &envelope, Profile::Strict, &wrong_durable)
+        .expect_err("receipt facts from another operation cannot be paired");
+    assert!(matches!(error, OfflineBundleError::InvalidInput(_)));
+    assert!(spool.events.is_empty());
+}
+
+#[test]
+fn change_proof_export_rejects_corrupted_staged_reread_and_discards() {
+    let envelope = crate::change_proof::positive_bytes();
+    let durable = crate::change_proof::positive_durable_acceptance();
+    let mut corrupted = envelope.clone();
+    if let Some(byte) = corrupted.last_mut() {
+        *byte = byte.wrapping_add(1);
+    }
+    let mut spool = MemorySpool {
+        corrupt_after_sync: true,
+        ..MemorySpool::default()
+    };
+    let error = export_change_proof_bundle(&mut spool, &envelope, Profile::Strict, &durable)
+        .expect_err("corrupted staged reread must refuse");
+    assert_eq!(
+        error,
+        OfflineBundleError::SpoolDigestMismatch {
+            expected: sha384(&envelope),
+            actual: sha384(&corrupted),
+        }
+    );
+    assert!(spool.discarded);
+    assert!(spool.staged.is_empty());
+    assert!(spool.published.is_none());
+    assert!(!spool.events.contains(&"publish"));
+}
+
+#[test]
+fn change_proof_export_rejects_corrupted_and_trailing_published_rereads() {
+    let envelope = crate::change_proof::positive_bytes();
+    let durable = crate::change_proof::positive_durable_acceptance();
+
+    let mut corrupted_spool = MemorySpool {
+        corrupt_published: true,
+        ..MemorySpool::default()
+    };
+    let error =
+        export_change_proof_bundle(&mut corrupted_spool, &envelope, Profile::Strict, &durable)
+            .expect_err("corrupted published reread must report indeterminate publication");
+    assert_eq!(
+        error,
+        OfflineBundleError::PublicationIndeterminate {
+            stage: "published reread",
+            failure: StorageFailure::Corrupted,
+        }
+    );
+
+    let mut trailing_spool = MemorySpool {
+        trailing_published_byte: Some(0),
+        ..MemorySpool::default()
+    };
+    let error =
+        export_change_proof_bundle(&mut trailing_spool, &envelope, Profile::Strict, &durable)
+            .expect_err("trailing published byte must report indeterminate publication");
+    assert_eq!(
+        error,
+        OfflineBundleError::PublicationIndeterminate {
+            stage: "published reread",
+            failure: StorageFailure::Corrupted,
+        }
+    );
+}
+
+#[test]
+fn change_proof_export_and_emit_preserve_durable_acceptance_error_ordering() {
+    let envelope = crate::change_proof::positive_bytes();
+    let durable = crate::change_proof::positive_durable_acceptance();
+    let mut wrong_durable = durable.clone();
+    wrong_durable.facts.operation_position += 1;
+
+    // In export_change_proof_bundle, durable_acceptance is checked before Profile::Strict.
+    let mut spool = MemorySpool::default();
+    let error = export_change_proof_bundle(&mut spool, &envelope, Profile::Default, &wrong_durable)
+        .expect_err("durable mismatch must surface before strict profile check");
+    assert_eq!(
+        error,
+        OfflineBundleError::InvalidInput("durable receipt facts mismatch")
+    );
+    assert!(spool.events.is_empty());
+
+    // In emit_local_proof_artifact, spool path mismatch surfaces before durable_acceptance.
+    let wrong_target =
+        pqvcs_server_foundation::storage::StoragePath::parse(b".ord/proofs/wrong.ocp")
+            .expect("valid wrong target");
+    let wrong_temporary =
+        pqvcs_server_foundation::storage::StoragePath::parse(b".ord/proofs/.wrong.tmp")
+            .expect("valid wrong temporary");
+    let mut wrong_path_spool = MemorySpool {
+        target_path: Some(wrong_target),
+        temporary_path: Some(wrong_temporary),
+        ..MemorySpool::default()
+    };
+    let error = emit_local_proof_artifact(&mut wrong_path_spool, &envelope, 5, &wrong_durable)
+        .expect_err("spool path mismatch must surface before durable acceptance check");
+    assert_eq!(
+        error,
+        OfflineBundleError::InvalidInput("proof artifact spool path mismatch")
+    );
+    assert!(wrong_path_spool.discarded);
+    assert!(wrong_path_spool.events.is_empty());
+
+    // Once prepare validation and spool paths pass, durable_acceptance is checked and discards.
+    let expected = prepare_local_proof_artifact(&envelope, 5).expect("artifact paths");
+    let mut matched_path_spool = MemorySpool {
+        target_path: Some(expected.target_path().clone()),
+        temporary_path: Some(expected.temporary_path().clone()),
+        ..MemorySpool::default()
+    };
+    let error = emit_local_proof_artifact(&mut matched_path_spool, &envelope, 5, &wrong_durable)
+        .expect_err("durable mismatch must refuse before staging writes");
+    assert_eq!(
+        error,
+        OfflineBundleError::InvalidInput("durable receipt facts mismatch")
+    );
+    assert!(matched_path_spool.discarded);
+    assert!(matched_path_spool.events.is_empty());
+    assert!(matched_path_spool.published.is_none());
+}
+
+#[test]
+fn change_proof_reader_rejects_malformed_truncated_trailing_and_oversized_inputs() {
+    let good = crate::change_proof::positive_bytes();
+    let budget = OfflineBundleBudget::default();
+
+    let mut malformed = good.clone();
+    malformed[0] ^= 1;
+    let mut source = SliceBundleBytes::new(&malformed);
+    assert!(matches!(
+        read_change_proof_bundle(&mut source, &budget),
+        Err(OfflineBundleError::Proof(refusal))
+            if refusal.code == pqvcs_server_proofs::change_proof::RefusalCode::PccSchemaUnsupported
+    ));
+
+    let truncated = good.get(..good.len().saturating_sub(1)).expect("prefix");
+    let mut source = SliceBundleBytes::new(truncated);
+    assert!(matches!(
+        read_change_proof_bundle(&mut source, &budget),
+        Err(OfflineBundleError::Proof(refusal))
+            if refusal.code == pqvcs_server_proofs::change_proof::RefusalCode::PccTruncated
+    ));
+
+    let mut trailing = good.clone();
+    trailing.push(0);
+    let mut source = SliceBundleBytes::new(&trailing);
+    assert!(matches!(
+        read_change_proof_bundle(&mut source, &budget),
+        Err(OfflineBundleError::Proof(refusal))
+            if refusal.code == pqvcs_server_proofs::change_proof::RefusalCode::PccTrailingBytes
+    ));
+
+    let small_budget = OfflineBundleBudget {
+        max_bytes: good.len().saturating_sub(1),
+        ..budget
+    };
+    let mut source = SliceBundleBytes::new(&good);
+    assert!(matches!(
+        read_change_proof_bundle(&mut source, &small_budget),
+        Err(OfflineBundleError::ResourceLimit {
+            resource: "change-proof bytes",
+            ..
+        })
+    ));
+
+    let small_work_budget = OfflineBundleBudget {
+        max_items: 1,
+        ..budget
+    };
+    let mut source = SliceBundleBytes::new(&good);
+    assert!(matches!(
+        read_change_proof_bundle(&mut source, &small_work_budget),
+        Err(OfflineBundleError::Proof(refusal))
+            if refusal.code == pqvcs_server_proofs::change_proof::RefusalCode::PccResourceLimit
+    ));
+}
+
+#[test]
+fn change_proof_reader_checks_the_local_source_length_boundary() {
+    #[derive(Debug)]
+    struct LyingLength<'a> {
+        bytes: &'a [u8],
+        reported_len: u64,
+    }
+
+    impl OfflineBundleBytes for LyingLength<'_> {
+        fn byte_len(&mut self) -> Result<u64, StorageFailure> {
+            Ok(self.reported_len)
+        }
+
+        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, StorageFailure> {
+            let mut source = SliceBundleBytes::new(self.bytes);
+            source.read_at(offset, buf)
+        }
+    }
+
+    let mut bytes = crate::change_proof::positive_bytes();
+    let reported_len = u64::try_from(bytes.len()).expect("length");
+    bytes.push(0);
+    let mut source = LyingLength {
+        bytes: &bytes,
+        reported_len,
+    };
+    assert!(matches!(
+        read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()),
+        Err(OfflineBundleError::Proof(refusal))
+            if refusal.code == pqvcs_server_proofs::change_proof::RefusalCode::PccTrailingBytes
+    ));
+}
+
+#[test]
+fn change_proof_reader_checks_inner_capsule_mutation_corpus() {
+    use pqvcs_server_proofs::change_proof::{decode, PccValue, RecordKind};
+    let envelope = decode(&crate::change_proof::positive_bytes()).expect("fixture");
+    let capsule = envelope.record(RecordKind::Capsule).expect("capsule");
+    let good = capsule.bytes(4).expect("bytes");
+    let manifest_len = capsule.bytes(2).expect("manifest").len();
+    let first_section = TAG.len() + 8 + 4 + manifest_len + 4 + 48 + 4;
+    let mut cases = Vec::new();
+    let mut wrong_tag = good.to_vec();
+    wrong_tag[0] ^= 1;
+    cases.push((wrong_tag, WireErrorKind::UnknownRecord, "tag"));
+    let mut wrong_order = good.to_vec();
+    wrong_order[first_section..first_section + 8].copy_from_slice(&2u64.to_be_bytes());
+    cases.push((wrong_order, WireErrorKind::InvalidValue, "sectionType"));
+    let mut bad_manifest_hash = good.to_vec();
+    bad_manifest_hash[first_section - 5] ^= 1;
+    cases.push((
+        bad_manifest_hash,
+        WireErrorKind::ScopeMismatch,
+        "manifestHash",
+    ));
+    let mut truncated = good.to_vec();
+    truncated.pop();
+    cases.push((truncated, WireErrorKind::Malformed, "sectionBody"));
+    let mut trailing = good.to_vec();
+    trailing.push(0);
+    cases.push((trailing, WireErrorKind::TrailingBytes, "trailing"));
+    let mut oversized_body = good.to_vec();
+    oversized_body[first_section + 8..first_section + 12].copy_from_slice(&u32::MAX.to_be_bytes());
+    cases.push((oversized_body, WireErrorKind::Malformed, "sectionBody"));
+    let mut oversized_items = good.to_vec();
+    oversized_items[first_section + 12..first_section + 16]
+        .copy_from_slice(&u32::MAX.to_be_bytes());
+    // The item count is rejected before allocating its index.
+    cases.push((oversized_items, WireErrorKind::Malformed, "items"));
+
+    for (capsule_bytes, kind, field) in cases {
+        let mut mutant = envelope.clone();
+        *proof_field_mut(&mut mutant, RecordKind::Capsule, 4) = PccValue::Bytes(capsule_bytes);
+        let bytes = reader_fixture_bytes(mutant);
+        let mut source = SliceBundleBytes::new(&bytes);
+        let error = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
+            .expect_err(field);
+        assert!(
+            matches!(error, OfflineBundleError::Wire(error)
+            if error.kind == kind && error.field == field),
+            "{field}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn change_proof_reader_binds_each_exact_digest_and_manifest_projection() {
+    use pqvcs_server_proofs::change_proof::{decode, PccValue, RecordKind, RefusalCode};
+    let envelope = decode(&crate::change_proof::positive_bytes()).expect("fixture");
+    for (kind, id, field) in [
+        (RecordKind::Capsule, 2, "capsule.manifestBytes"),
+        (RecordKind::Capsule, 3, "capsule.manifestHash"),
+        (RecordKind::Capsule, 5, "capsule.capsuleDigest"),
+        (RecordKind::Capsule, 6, "capsule.requestedProfile"),
+        (RecordKind::Result, 14, "result.digests.capsuleDigest"),
+    ] {
+        let mut mutant = envelope.clone();
+        let PccValue::Bytes(value) = proof_field_mut(&mut mutant, kind, id) else {
+            panic!("byte field");
+        };
+        value[0] ^= 1;
+        let bytes = reader_fixture_bytes(mutant);
+        let mut source = SliceBundleBytes::new(&bytes);
+        let error = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
+            .expect_err(field);
+        assert!(matches!(error, OfflineBundleError::Proof(refusal)
+            if refusal.code == RefusalCode::PccCapsuleMismatch && refusal.field == field));
+    }
+    let mut bytes = crate::change_proof::positive_bytes();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    let mut source = SliceBundleBytes::new(&bytes);
+    assert!(matches!(
+        read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()),
+        Err(OfflineBundleError::Proof(refusal))
+            if refusal.code == RefusalCode::PccDigestMismatch
+                && refusal.field == "header.transportDigest"
+    ));
+}
+
+#[test]
+fn streaming_read_reports_item_locations_without_retaining_payloads() {
+    let manifest = manifest(1);
+    let input = input_for(&manifest, false, Vec::new(), Profile::Default);
+    let bytes = encoded(&input);
+    let mut readable = SliceBundleBytes::new(&bytes);
+    let index = read_offline_capsule(
+        &mut readable,
+        Profile::Default,
+        &OfflineBundleBudget::default(),
+    )
+    .expect("valid");
+    let first = index
+        .section(6)
+        .and_then(|section| section.items.first())
+        .copied()
+        .expect("first preimage item");
+    let start = usize::try_from(first.offset).expect("offset");
+    let end = start
+        .checked_add(usize::try_from(first.len).expect("len"))
+        .expect("end");
+    assert_eq!(bytes.get(start..end), Some(&b"preimage-a"[..]));
+    assert_eq!(first.section, 6);
+    assert_eq!(first.index, 0);
+}
+
+#[test]
+fn strict_section_is_empty_only_for_default_profile() {
+    let manifest = manifest(1);
+    let default_input = input_for(&manifest, false, Vec::new(), Profile::Default);
+    let default_bytes = encoded(&default_input);
+    let mut default_read = SliceBundleBytes::new(&default_bytes);
+    assert!(read_offline_capsule(
+        &mut default_read,
+        Profile::Default,
+        &OfflineBundleBudget::default()
+    )
+    .is_ok());
+    let mut strict_read = SliceBundleBytes::new(&default_bytes);
+    let error = read_offline_capsule(
+        &mut strict_read,
+        Profile::Strict,
+        &OfflineBundleBudget::default(),
+    )
+    .expect_err("strict profile requires strict evidence");
+    assert!(matches!(
+        error,
+        OfflineBundleError::IncompleteEvidence {
+            field: "strictSection",
+            ..
+        }
+    ));
+
+    let strict_input = input_for(&manifest, false, vec![&b"strict-head"[..]], Profile::Strict);
+    let strict_bytes = encoded(&strict_input);
+    let mut strict_ok = SliceBundleBytes::new(&strict_bytes);
+    assert!(read_offline_capsule(
+        &mut strict_ok,
+        Profile::Strict,
+        &OfflineBundleBudget::default()
+    )
+    .is_ok());
+    let mut default_with_strict_evidence = SliceBundleBytes::new(&strict_bytes);
+    let error = wire_err(read_offline_capsule(
+        &mut default_with_strict_evidence,
+        Profile::Default,
+        &OfflineBundleBudget::default(),
+    ));
+    assert_eq!(error.kind, WireErrorKind::NotEnabled);
+}
+
+#[test]
+fn export_rejects_profile_strictness_before_first_write() {
+    let manifest = manifest(1);
+    let input = input_for(&manifest, false, Vec::new(), Profile::Strict);
+    let mut spool = MemorySpool::default();
+    let error = export_offline_bundle(&mut spool, &input, &OfflineBundleBudget::default())
+        .expect_err("strict profile cannot export an empty strict section");
+    assert_eq!(error.code(), "ERR_INCOMPLETE_EVIDENCE");
+    assert_eq!(spool.write_calls, 0);
+    assert!(spool.published.is_none());
+}
+
+#[test]
+fn artifact_capsule_keeps_section_one_empty() {
+    let manifest = manifest(2);
+    let input = input_for(&manifest, true, Vec::new(), Profile::Default);
+    let bytes = encoded(&input);
+    let mut readable = SliceBundleBytes::new(&bytes);
+    let index = read_offline_capsule(
+        &mut readable,
+        Profile::Default,
+        &OfflineBundleBudget::default(),
+    )
+    .expect("artifact framing");
+    assert_eq!(index.manifest.subject_kind, SubjectKind::Artifact);
+    assert_eq!(index.section(1).expect("section 1").items.len(), 0);
+}
+
+#[test]
+fn indexed_items_stream_back_in_bounded_chunks() {
+    let manifest = manifest(1);
+    let large = vec![0x31u8; 11];
+    let mut input = input_for(&manifest, false, Vec::new(), Profile::Default);
+    if let Some(section) = input.sections.get_mut(5) {
+        section.items.clear();
+        section.items.push(&large);
+    }
+    let bytes = encoded(&input);
+    let mut readable = SliceBundleBytes::new(&bytes);
+    let index = read_offline_capsule(
+        &mut readable,
+        Profile::Default,
+        &OfflineBundleBudget::default(),
+    )
+    .expect("index");
+
+    #[derive(Debug)]
+    struct VecSink(Vec<u8>);
+    impl OfflineBundleChunkSink for VecSink {
+        fn write_chunk(&mut self, bytes: &[u8]) -> Result<(), StorageFailure> {
+            self.0.extend_from_slice(bytes);
+            Ok(())
+        }
+    }
+    let mut sink = VecSink(Vec::new());
+    let mut readable = SliceBundleBytes::new(&bytes);
+    let location =
+        stream_capsule_item(&mut readable, &index, 6, 0, &mut sink, 4).expect("item stream");
+    assert_eq!(location.len, 11);
+    assert_eq!(sink.0, large);
+
+    let mut sink = VecSink(Vec::new());
+    let mut readable = SliceBundleBytes::new(&bytes);
+    let error =
+        stream_capsule_item(&mut readable, &index, 6, 1, &mut sink, 4).expect_err("absent item");
+    assert!(matches!(error, OfflineBundleError::InvalidInput(_)));
+}
+
+#[test]
+fn malformed_streaming_inputs_retain_exact_wire_refusals() {
+    let manifest = manifest(1);
+    let budget = OfflineBundleBudget::default();
+    let good = raw_capsule(2, &manifest, &raw_sections());
+
+    let wrong_kind = raw_capsule(3, &manifest, &raw_sections());
+    let mut bytes = SliceBundleBytes::new(&wrong_kind);
+    let error = wire_err(read_offline_capsule(&mut bytes, Profile::Default, &budget));
+    assert_eq!(
+        (error.kind, error.field, error.offset),
+        (WireErrorKind::InvalidValue, "kind", 24)
+    );
+
+    let mut trailing = good.clone();
+    trailing.push(0);
+    let mut bytes = SliceBundleBytes::new(&trailing);
+    let error = wire_err(read_offline_capsule(&mut bytes, Profile::Default, &budget));
+    assert_eq!(error.kind, WireErrorKind::TrailingBytes);
+    assert_eq!(error.offset, good.len());
+
+    let mut missing_sections = raw_sections();
+    missing_sections.remove(7);
+    let duplicate = missing_sections[6].clone();
+    missing_sections.insert(6, duplicate);
+    let wrong_order = raw_capsule(2, &manifest, &missing_sections);
+    let mut bytes = SliceBundleBytes::new(&wrong_order);
+    let error = wire_err(read_offline_capsule(&mut bytes, Profile::Default, &budget));
+    assert_eq!(
+        (error.kind, error.field),
+        (WireErrorKind::InvalidValue, "sectionType")
+    );
+
+    let truncated_header = good.get(..20).expect("header prefix");
+    let mut bytes = SliceBundleBytes::new(truncated_header);
+    let error = wire_err(read_offline_capsule(&mut bytes, Profile::Default, &budget));
+    assert_eq!(
+        (error.kind, error.field),
+        (WireErrorKind::Truncated, "kind")
+    );
+
+    let mut truncated_tail = good.clone();
+    truncated_tail.truncate(good.len().saturating_sub(2));
+    let mut bytes = SliceBundleBytes::new(&truncated_tail);
+    let error = wire_err(read_offline_capsule(&mut bytes, Profile::Default, &budget));
+    assert_eq!(error.kind, WireErrorKind::Malformed);
+}
+
+#[test]
+fn malformed_section_count_body_and_item_lengths_are_refused() {
+    let manifest = manifest(1);
+    let budget = OfflineBundleBudget::default();
+
+    let mut few_sections = raw_sections();
+    few_sections.pop();
+    let bytes = raw_capsule(2, &manifest, &few_sections);
+    let mut readable = SliceBundleBytes::new(&bytes);
+    let error = wire_err(read_offline_capsule(
+        &mut readable,
+        Profile::Default,
+        &budget,
+    ));
+    assert_eq!(
+        (error.kind, error.field),
+        (WireErrorKind::InvalidValue, "sections")
+    );
+
+    let mut body_items = e::list(&[]);
+    body_items.extend([0, 0]);
+    let mut section = e::u(1);
+    section.extend(e::b(&body_items));
+    let mut sections = vec![section];
+    sections.extend((2..=12u64).map(|kind| section_wire(kind, &[])));
+    let bytes = raw_capsule(2, &manifest, &sections);
+    let mut readable = SliceBundleBytes::new(&bytes);
+    let error = wire_err(read_offline_capsule(
+        &mut readable,
+        Profile::Default,
+        &budget,
+    ));
+    assert_eq!(error.kind, WireErrorKind::TrailingBytes);
+    assert_eq!(error.field, "sectionBody");
+
+    let mut inner = (1u32).to_be_bytes().to_vec();
+    inner.extend((9u32).to_be_bytes());
+    inner.extend([1, 2]);
+    let mut section = e::u(1);
+    section.extend(e::b(&inner));
+    let mut sections = vec![section];
+    sections.extend((2..=12u64).map(|kind| section_wire(kind, &[])));
+    let bytes = raw_capsule(2, &manifest, &sections);
+    let mut readable = SliceBundleBytes::new(&bytes);
+    let error = wire_err(read_offline_capsule(
+        &mut readable,
+        Profile::Default,
+        &budget,
+    ));
+    assert_eq!(
+        (error.kind, error.field),
+        (WireErrorKind::Malformed, "item")
+    );
+}
+
+#[test]
+fn wrong_manifest_hash_is_scope_mismatch_at_hash_content() {
+    let manifest = manifest(1);
+    let mut bytes = raw_capsule(2, &manifest, &raw_sections());
+    let hash_content_at = TAG.len() + 8 + 4 + manifest.len() + 4;
+    if let Some(byte) = bytes.get_mut(hash_content_at) {
+        *byte = byte.wrapping_add(1);
+    }
+    let mut readable = SliceBundleBytes::new(&bytes);
+    let error = wire_err(read_offline_capsule(
+        &mut readable,
+        Profile::Default,
+        &OfflineBundleBudget::default(),
+    ));
+    assert_eq!(error.kind, WireErrorKind::ScopeMismatch);
+    assert_eq!(error.field, "manifestHash");
+    assert_eq!(error.offset, hash_content_at);
+}
+
+#[test]
+fn byte_and_item_work_budgets_are_enforced_before_unbounded_scanning() {
+    let manifest = manifest(1);
+    let input = input_for(&manifest, false, vec![&b"strict"[..]], Profile::Strict);
+    let bytes = encoded(&input);
+
+    let small_byte_budget = OfflineBundleBudget {
+        max_bytes: bytes.len().saturating_sub(1),
+        ..OfflineBundleBudget::default()
+    };
+    let mut readable = SliceBundleBytes::new(&bytes);
+    let error = read_offline_capsule(&mut readable, Profile::Strict, &small_byte_budget)
+        .expect_err("byte budget");
+    assert!(matches!(
+        error,
+        OfflineBundleError::ResourceLimit {
+            resource: "capsule bytes",
+            ..
+        }
+    ));
+
+    let one_item_budget = OfflineBundleBudget {
+        max_items: 1,
+        ..OfflineBundleBudget::default()
+    };
+    let mut readable = SliceBundleBytes::new(&bytes);
+    let error = read_offline_capsule(&mut readable, Profile::Strict, &one_item_budget)
+        .expect_err("item budget");
+    assert!(matches!(
+        error,
+        OfflineBundleError::ResourceLimit {
+            resource: "capsule items",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn short_reads_are_reassembled_transparently() {
+    let manifest = manifest(1);
+    let input = input_for(&manifest, false, Vec::new(), Profile::Default);
+    let bytes = encoded(&input);
+
+    #[derive(Debug)]
+    struct ShortBytes<'a> {
+        inner: SliceBundleBytes<'a>,
+    }
+    impl<'a> OfflineBundleBytes for ShortBytes<'a> {
+        fn byte_len(&mut self) -> Result<u64, StorageFailure> {
+            self.inner.byte_len()
+        }
+        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, StorageFailure> {
+            let width = buf.len().min(1);
+            let Some(slot) = buf.get_mut(..width) else {
+                return Err(StorageFailure::Corrupted);
+            };
+            self.inner.read_at(offset, slot)
+        }
+    }
+
+    let mut readable = ShortBytes {
+        inner: SliceBundleBytes::new(&bytes),
+    };
+    let index = read_offline_capsule(
+        &mut readable,
+        Profile::Default,
+        &OfflineBundleBudget::default(),
+    )
+    .expect("short reads must not alter framing");
+    assert_eq!(index.byte_len, u64::try_from(bytes.len()).expect("len"));
+}
+
+#[test]
+fn publication_conflict_preserves_the_old_object() {
+    let old = b"old verified bundle".to_vec();
+    let manifest = manifest(1);
+    let input = input_for(&manifest, false, Vec::new(), Profile::Default);
+    let mut spool = MemorySpool {
+        preexisting: Some(old.clone()),
+        ..MemorySpool::default()
+    };
+    let error = export_offline_bundle(&mut spool, &input, &OfflineBundleBudget::default())
+        .expect_err("no replace conflict");
+    assert_eq!(
+        error,
+        OfflineBundleError::Storage(StorageFailure::AlreadyExists)
+    );
+    assert_eq!(spool.preexisting, Some(old));
+    assert!(spool.published.is_none());
+    assert!(!spool.events.contains(&"publish"));
+}

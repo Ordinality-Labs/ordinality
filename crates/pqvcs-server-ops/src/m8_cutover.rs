@@ -2331,4 +2331,59 @@ pub fn evaluate_restore(
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn m8_cutover_restore_quarantines_missing_activation_at_same_generation() {
+        let profile = ProfilePin {
+            profile: Profile::Strict,
+            algorithm: ALG_STRICT.to_vec(),
+            key_ids: vec![[1; 48]],
+        };
+        let unit = CompatibilityUnitPin {
+            profile,
+            format_digests: BTreeMap::new(),
+            unit_digest: [3; 48],
+        };
+        let activation = ActivationRecord {
+            unit,
+            minimum_writer_version: PROTECTED_WRITER_VERSION,
+            activation_generation: 3,
+            policy: RosterPolicyPin {
+                policy_id: [4; 48],
+                digest: [5; 48],
+                epoch: 1,
+            },
+            roster_epoch: 1,
+            roster_digest: [5; 48],
+            transition_id: [6; 48],
+            cut: None,
+            continuity_floor: 1,
+            history_floor: HistoryRetentionFloor {
+                oldest_policy_epoch: 0,
+                oldest_roster_epoch: 0,
+                oldest_receipt_sequence: 0,
+                strict_native_heads_required: true,
+                dependency_kinds: HistoryRetentionFloor::required_dependency_kinds(true),
+                export_closure_digest: [7; 48],
+                requires_private_key: false,
+            },
+        };
+        let authoritative = CutoverDurableState {
+            generation: 3,
+            writer_floor: PROTECTED_WRITER_VERSION,
+            phase: CutoverPhase::Activated,
+            plan: None,
+            activation: Some(activation),
+            last_abort: None,
+            finalized_reviews: BTreeSet::new(),
+        };
+        let mut missing_activation = authoritative.clone();
+        missing_activation.activation = None;
+        assert_eq!(
+            evaluate_restore(Some(&authoritative), &missing_activation),
+            RestoreDisposition::Quarantined(RestoreQuarantine::StaleWriterFloor)
+        );
+    }
+}

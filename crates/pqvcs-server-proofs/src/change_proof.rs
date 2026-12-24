@@ -1742,4 +1742,4 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

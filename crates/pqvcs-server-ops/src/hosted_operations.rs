@@ -2422,4 +2422,85 @@ pub fn summarize_availability(
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+
+    fn d16(seed: u8) -> [u8; 16] {
+        [seed; 16]
+    }
+
+    fn d48(seed: u8) -> [u8; 48] {
+        [seed; 48]
+    }
+
+    fn fact(action: AuditAction, revision: u64, time_ms: u64) -> AuditEventFact {
+        AuditEventFact {
+            scope_digest: d48(1),
+            actor_alias: d16(2),
+            request_digest: d48(3),
+            action,
+            subject_digest: d48(4),
+            revision,
+            outcome: AuditOutcome::Accepted,
+            time_ms,
+        }
+    }
+
+    fn healthy_window(sequence: u64, start_ms: u64) -> SampleWindow {
+        SampleWindow {
+            sequence,
+            start_ms,
+            end_ms: start_ms + QUALIFICATION_SAMPLE_INTERVAL_MS,
+            sample_received: true,
+            samples_in_window: 10,
+            readiness: ServiceReadiness::Ready,
+            unexpected_failure_bps: 0,
+            capacity_millipercent: 0,
+            oldest_request_age_ms: 0,
+            oldest_retry_age_ms: 0,
+            queue_depth: 0,
+            oldest_job_age_ms: 0,
+            witness_lag_ms: 0,
+            export_time_remaining_ms: 0,
+            backup_lag_ms: 0,
+            fair_progress: FairProgress::Preserved,
+            telemetry_sink_available: true,
+            integrity_violation: false,
+            cross_scope_access: false,
+            fork_evidence: false,
+            purge_deadline_missed: false,
+            purge_safety_floor_violation: false,
+        }
+    }
+
+    #[test]
+    fn m7sig_empty_windows_are_unknown_not_healthy() {
+        let mut detector = AlarmDetector::new(DetectorConfig::default()).unwrap();
+        let mut window = healthy_window(1, 1_000);
+        window.samples_in_window = 0;
+        assert!(window.is_unknown_or_empty());
+        assert!(detector.observe(window).unwrap().transitions.is_empty());
+        let mut second = healthy_window(2, 16_000);
+        second.samples_in_window = 0;
+        detector.observe(second).unwrap();
+        assert_eq!(detector.trailing_healthy_windows(), 0);
+    }
+
+    #[test]
+    fn m7sig_audit_chain_replay_detects_tamper() {
+        let mut chain = AuditChain::new(d48(1)).unwrap();
+        let first = chain
+            .prepare_event(fact(AuditAction::Enroll, 1, 1_000))
+            .unwrap();
+        chain.accept_committed(first.clone()).unwrap();
+        let second = chain
+            .prepare_event(fact(AuditAction::Purge, 2, 2_000))
+            .unwrap();
+
+        let mut tampered_fact = second.fact().to_owned();
+        tampered_fact.revision = 3;
+        let tampered = AuditEvent::new(tampered_fact, [0u8; 48]).unwrap();
+        let error = AuditChain::replay(&[first, tampered]).unwrap_err();
+        assert_eq!(error, HostedOperationsError::AuditChainMismatchAfterCommit);
+    }
+}

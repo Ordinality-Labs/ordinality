@@ -1035,4 +1035,17 @@ where
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_record_replay_error_maps_to_malformed_input() {
+        assert_eq!(
+            DomainError::from(ReplayError::new(
+                ReplayErrorKind::MalformedRecord,
+                ReplayPosition::Record
+            )),
+            DomainError::refused(RefusalReason::MalformedInput)
+        );
+    }
+}

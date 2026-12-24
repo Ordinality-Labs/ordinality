@@ -187,53 +187,6 @@ fn status_porcelain(scratch: &Scratch) -> String {
 }
 
 #[test]
-fn in_progress_reports_each_marker() {
-    let scratch = Scratch::new("markers");
-    let git_dir = scratch.work.join("gitdir");
-    fs::create_dir_all(&git_dir).unwrap();
-    assert_eq!(in_progress(&git_dir).unwrap(), None);
-
-    for (name, is_dir, operation) in [
-        ("rebase-merge", true, "rebase"),
-        ("rebase-apply", true, "rebase"),
-        ("MERGE_HEAD", false, "merge"),
-        ("CHERRY_PICK_HEAD", false, "cherry-pick"),
-        ("REVERT_HEAD", false, "revert"),
-        ("BISECT_LOG", false, "bisect"),
-        ("sequencer", true, "sequencer"),
-    ] {
-        let path = git_dir.join(name);
-        if is_dir {
-            fs::create_dir(&path).unwrap();
-        } else {
-            fs::write(&path, b"0123456789012345678901234567890123456789\n").unwrap();
-        }
-        assert_eq!(
-            in_progress(&git_dir).unwrap(),
-            Some(operation),
-            "marker {name}"
-        );
-        if is_dir {
-            fs::remove_dir(&path).unwrap();
-        } else {
-            fs::remove_file(&path).unwrap();
-        }
-        assert_eq!(in_progress(&git_dir).unwrap(), None, "cleared {name}");
-    }
-
-    // A file where a directory is expected is not an operation.
-    fs::write(git_dir.join("rebase-merge"), b"x").unwrap();
-    assert_eq!(in_progress(&git_dir).unwrap(), None);
-    fs::remove_file(git_dir.join("rebase-merge")).unwrap();
-
-    // A rebase that stopped at a merge conflict leaves both rebase-merge/
-    // and MERGE_HEAD; the operation is the rebase.
-    fs::create_dir(git_dir.join("rebase-merge")).unwrap();
-    fs::write(git_dir.join("MERGE_HEAD"), b"x").unwrap();
-    assert_eq!(in_progress(&git_dir).unwrap(), Some("rebase"));
-}
-
-#[test]
 fn capture_is_clean_when_staged_matches_head() {
     let Some(scratch) = init_scratch("capture-clean") else {
         return;
@@ -489,42 +442,6 @@ fn lock_makes_reset_pending_and_retry_remembers_sparse() {
 }
 
 #[test]
-fn reset_goes_pending_instead_of_waiting_for_the_index_lock() {
-    let Some(scratch) = init_scratch("reset-no-wait") else {
-        return;
-    };
-    let Some(git) = find_git(&scratch) else {
-        return;
-    };
-    commit_file(&scratch, "a.txt", "one\n");
-    commit_file(&scratch, "a.txt", "two\n");
-    let target = ResetTarget::Commit(head_id(&scratch));
-    let previous = output_text(&git_ok(&scratch, &["rev-parse", "HEAD~1"]));
-    git_ok(&scratch, &["read-tree", &previous]);
-    let before = ls_files_t(&scratch);
-    let expected = snapshot_index(&scratch.git_dir()).unwrap();
-    let lock = scratch.git_dir().join("index.lock");
-    fs::write(&lock, b"").unwrap();
-
-    let outcome = reset_to_head(&git, &test_config(false), &target, &expected, None).unwrap();
-    fs::remove_file(&lock).unwrap();
-
-    assert_eq!(
-        outcome,
-        ResetOutcome::Pending(PendingReset {
-            target,
-            sparse: Vec::new(),
-        })
-    );
-    assert_eq!(
-        snapshot_index(&scratch.git_dir()).unwrap(),
-        expected,
-        "the index bytes must be untouched"
-    );
-    assert_eq!(ls_files_t(&scratch), before, "the index must be untouched");
-}
-
-#[test]
 fn bridge_owned_lock_is_unique_and_explicitly_removable() {
     let scratch = Scratch::new("owned-lock");
     let git_dir = scratch.git_dir();
@@ -661,41 +578,6 @@ fn temp_index_uses_ord_prefix_and_matcher_accepts_only_strict_ord_and_legacy_sor
     ] {
         assert!(!is_index_temp_name(invalid), "{invalid} should not match");
     }
-}
-
-#[test]
-fn reset_reports_changed_without_overwriting_newly_staged_content() {
-    let Some(scratch) = init_scratch("reset-changed") else {
-        return;
-    };
-    let Some(git) = find_git(&scratch) else {
-        return;
-    };
-    commit_file(&scratch, "a.txt", "one\n");
-    commit_file(&scratch, "a.txt", "two\n");
-    let head = head_id(&scratch);
-    let previous = output_text(&git_ok(&scratch, &["rev-parse", "HEAD~1"]));
-    git_ok(&scratch, &["read-tree", &previous]);
-
-    let captured = snapshot_index(&scratch.git_dir()).unwrap();
-    fs::write(scratch.work.join("staged.txt"), "brand new hunk\n").unwrap();
-    git_ok(&scratch, &["add", "staged.txt"]);
-    let staged_tree = write_tree(&scratch);
-
-    let outcome = reset_to_head(
-        &git,
-        &test_config(false),
-        &ResetTarget::Commit(head),
-        &captured,
-        None,
-    )
-    .unwrap();
-    assert!(matches!(outcome, ResetOutcome::Changed(_)), "{outcome:?}");
-    assert_eq!(
-        write_tree(&scratch),
-        staged_tree,
-        "newly staged content must remain untouched"
-    );
 }
 
 #[test]

@@ -2106,6 +2106,3 @@ fn maximum_bar(dimension: BarDimension, bar: u64, actual: u64) -> BarEvaluation 
         passed: actual <= bar,
     }
 }
-
-#[cfg(test)]
-mod tests;

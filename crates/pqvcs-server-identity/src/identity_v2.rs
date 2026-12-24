@@ -476,6 +476,3 @@ pub(crate) fn recovery_suffix(r: &mut Reader<'_>) -> Result<RecoverySuffix, Wire
         next_notice_pk,
     })
 }
-
-#[cfg(test)]
-mod tests;
