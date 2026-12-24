@@ -64,7 +64,8 @@ mod lock;
 #[cfg(test)]
 use lock::{is_index_temp_name, INDEX_LOCK_OWNER_MAGIC};
 use lock::{
-    is_lock_contention, lock_path, recover_interrupted_index_update, OwnedIndexLock, TempIndex,
+    is_lock_contention, lock_path, nul_join, recover_interrupted_index_update, trim_newline,
+    OwnedIndexLock, TempIndex,
 };
 
 /// The state file remembering which paths the Bridge marked skip-worktree:
@@ -938,14 +939,10 @@ tree = {}
     Ok(())
 }
 
-fn state_path(repo: &Repo) -> PathBuf {
-    repo.dir().join("git").join(SKIP_WORKTREE_FILE)
-}
+mod state;
+use state::{read_marked, state_path, write_marked};
 
 mod refresh;
-mod state;
-
-use state::{nul_join, read_marked, trim_newline, write_marked};
 
 #[cfg(test)]
 mod tests;

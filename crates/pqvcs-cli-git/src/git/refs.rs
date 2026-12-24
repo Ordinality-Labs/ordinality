@@ -1,7 +1,7 @@
 //! Managed Git refs and compare-and-swap transactions.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -25,12 +25,12 @@ pub(crate) use barriers::file_sync_log;
 pub(crate) use barriers::flush_barriers;
 use barriers::{flush_transaction_dirs_scoped, BarrierSnapshot};
 pub(crate) use txn::can_unify_transaction;
-use txn::{
-    expected_absence_holds, head_link_matches, plan_unified_head, raw_ref_present, ref_error,
-    skip_absence_precheck, transaction_input, transaction_input_with_head, update_head, HeadTxnOp,
-};
 #[cfg(test)]
-use txn::{files_ref_present, moved_error};
+use txn::moved_error;
+use txn::{
+    head_link_matches, is_mixed_case_head, plan_unified_head, run_update_ref_stdin,
+    transaction_input, transaction_input_with_head, update_head, HeadTxnOp,
+};
 
 /// Git 2.46 added `symref-update` and `symref-verify` to `update-ref --stdin`.
 const SYMREF_TXN_VERSION: (u32, u32, u32) = (2, 46, 0);
@@ -1058,93 +1058,10 @@ pub(crate) fn read_head_and_commit(
     }
 }
 
-fn rev_parse_head(git: &Git) -> Result<GitId, CliError> {
-    let rev_parse = OsStr::new("rev-parse");
-    let verify = OsStr::new("--verify");
-    let head = OsStr::new("HEAD");
-    let out = git.run(&[rev_parse, verify, head], &[])?;
-    let lines = byte_lines(&out);
-    if lines.len() != 1 {
-        return Err(CliError::GitData("malformed Git HEAD object id"));
-    }
-    let line = lines
-        .first()
-        .ok_or(CliError::GitData("malformed Git HEAD object id"))?;
-    parse_git_id_any(line).ok_or(CliError::GitData("invalid Git HEAD object id"))
-}
-
-fn trim_ascii_whitespace(mut data: &[u8]) -> &[u8] {
-    while let Some((first, rest)) = data.split_first() {
-        if !first.is_ascii_whitespace() {
-            break;
-        }
-        data = rest;
-    }
-    while let Some((last, rest)) = data.split_last() {
-        if !last.is_ascii_whitespace() {
-            break;
-        }
-        data = rest;
-    }
-    data
-}
-
-fn parse_head_file(data: &[u8]) -> Result<HeadLink, CliError> {
-    let data = trim_ascii_whitespace(data);
-    if let Some(target) = data.strip_prefix(b"ref:") {
-        let target = trim_ascii_whitespace(target);
-        if !valid_head_ref_name(target) {
-            return Err(CliError::GitData("invalid Git HEAD ref name"));
-        }
-        return Ok(HeadLink::Symbolic(target.to_vec()));
-    }
-    parse_git_id_any(data)
-        .map(HeadLink::Detached)
-        .ok_or(CliError::GitData("malformed Git HEAD"))
-}
-
-fn read_files_head_link(git_dir: &Path) -> Result<HeadLink, CliError> {
-    let path = git_dir.join("HEAD");
-    let data = match read_bounded(&path, MAX_REF_FILE_BYTES) {
-        Ok(BoundedFile::Bytes(data)) => data,
-        Ok(BoundedFile::NotFound) => {
-            return Err(CliError::GitData("missing Git HEAD"));
-        }
-        Ok(BoundedFile::NotRegular) => {
-            return Err(CliError::GitData("Git HEAD is not a regular file"));
-        }
-        Ok(BoundedFile::TooLarge) => {
-            return Err(CliError::GitData("Git HEAD exceeds size limit"));
-        }
-        Err(e) => return Err(CliError::io(path.as_path(), e)),
-    };
-    parse_head_file(&data)
-}
-
-/// Reads what `HEAD` names, one level deep, without following a symbolic branch.
-fn read_head_link(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<HeadLink, CliError> {
-    match &cfg.ref_storage {
-        RefStorage::Files => read_files_head_link(git_dir),
-        // Reftable needs Git 2.45 or later, so `--no-recurse` (Git 2.39) is always there.
-        RefStorage::Reftable => {
-            let command = OsStr::new("symbolic-ref");
-            let no_recurse = OsStr::new("--no-recurse");
-            let quiet = OsStr::new("-q");
-            let end_of_options = OsStr::new("--");
-            let head = OsStr::new("HEAD");
-            match git.run(&[command, no_recurse, quiet, end_of_options, head], &[]) {
-                Ok(out) => Ok(HeadLink::Symbolic(parse_symbolic_ref(&out)?)),
-                Err(error) if cli_git_status(&error) == Some(1) => {
-                    rev_parse_head(git).map(HeadLink::Detached)
-                }
-                Err(error) => Err(error),
-            }
-        }
-    }
-}
-
 mod head;
-use head::read_head_fallback;
+#[cfg(test)]
+use head::parse_head_file;
+use head::{read_files_head_link, read_head_fallback, read_head_link, rev_parse_head};
 
 pub(crate) fn read_state_fallback(
     git_dir: &Path,
@@ -1293,6 +1210,79 @@ fn exact_loose_ref_spelling(git_dir: &Path, name: &[u8]) -> Result<bool, CliErro
     Ok(true)
 }
 
+// A symbolic ref whose target is missing still has its loose file, though
+// `for-each-ref` leaves it out. On case-insensitive filesystems, verify exact
+// on-disk component spelling so a case-colliding loose ref does not trigger
+// false `RefError::Moved` retry loops.
+fn files_ref_present(git_dir: &Path, name: &[u8], ignorecase: bool) -> Result<bool, CliError> {
+    let path = loose_ref_path(git_dir, name)?;
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => Ok(false),
+        Ok(_) => {
+            if ignorecase {
+                exact_loose_ref_spelling(git_dir, name)
+            } else {
+                Ok(true)
+            }
+        }
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(CliError::io(path.as_path(), e)),
+    }
+}
+
+// Reftable needs Git 2.45 or later, so `--no-recurse` (Git 2.39) is always
+// there. A direct ref is left to `update-ref`'s own existence check.
+fn reftable_symbolic_ref_present(git: &Git, name: &[u8]) -> Result<bool, CliError> {
+    let Some(name_os) = os_name(name) else {
+        return Err(CliError::GitData("Git ref name is not representable"));
+    };
+    let command = OsStr::new("symbolic-ref");
+    let no_recurse = OsStr::new("--no-recurse");
+    let quiet = OsStr::new("-q");
+    let end_of_options = OsStr::new("--");
+    match git.run(&[command, no_recurse, quiet, end_of_options, name_os], &[]) {
+        Ok(_) => Ok(true),
+        Err(error) if cli_git_status(&error) == Some(1) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn raw_ref_present(cfg: &GitConfig, git: &Git, name: &[u8]) -> Result<bool, CliError> {
+    match &cfg.ref_storage {
+        RefStorage::Files => files_ref_present(git.git_dir(), name, cfg.ignorecase),
+        RefStorage::Reftable => reftable_symbolic_ref_present(git, name),
+    }
+}
+
+// Before Git 2.52, a no-deref `create` or zero-old `verify` passes over a
+// symbolic ref whose target is missing, and `create` replaces it. So each ref
+// expected to be absent is checked without following it before the batch is
+// sent. Git 2.52 also checks under its ref lock; older Git leaves the window
+// between this check and `prepare`.
+fn expected_absence_holds(
+    updates: &[RefUpdate],
+    mut present: impl FnMut(&[u8]) -> Result<bool, CliError>,
+) -> Result<bool, CliError> {
+    for update in updates.iter().filter(|update| update.old.is_none()) {
+        if present(&update.name)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn skip_absence_precheck(cfg: &GitConfig, git: &Git) -> bool {
+    matches!(cfg.ref_storage, RefStorage::Reftable)
+        && git.version() >= DANGLING_SYMREF_CHECK_VERSION
+}
+
 /// Applies ref updates atomically, then applies a requested HEAD update.
 ///
 /// On Git 2.46 or newer, compatible ref and `HEAD` updates are merged into a
@@ -1321,22 +1311,7 @@ pub fn transaction(
     let snapshot = BarrierSnapshot::capture(cfg, git.git_dir(), updates);
     let reason = format!("ord: {message}");
 
-    let mixed_case_head = if files_ignorecase(cfg) {
-        if let Some(update) = head {
-            if matches!(update.old, HeadState::Attached(_) | HeadState::Unborn(_)) {
-                let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-                !head_link_matches(&link, &update.old, false)
-            } else {
-                false
-            }
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-
-    if !mixed_case_head && can_unify_transaction(git, updates, head) {
+    if !is_mixed_case_head(cfg, git, head)? && can_unify_transaction(git, updates, head) {
         let head_op = head.and_then(|h| plan_unified_head(updates, h));
         if let Some(update) = head {
             if let HeadState::Attached(name) | HeadState::Unborn(name) = &update.new {
@@ -1371,16 +1346,7 @@ pub fn transaction(
             head_op.is_some() && !matches!(head_op, Some(HeadTxnOp::AlreadySymbolicVerifyPre));
         if !updates.is_empty() || emits_head_cmd {
             let input = transaction_input_with_head(updates, head_op.as_ref());
-            let update_ref = OsStr::new("update-ref");
-            let stdin = OsStr::new("--stdin");
-            let nul = OsStr::new("-z");
-            let message_arg = OsStr::new("-m");
-            let reason_os = OsString::from(reason);
-            let result = git.run(
-                &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
-                &input,
-            );
-            result.map_err(ref_error)?;
+            run_update_ref_stdin(git, &input, &reason)?;
         }
         if !updates.is_empty() {
             super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
@@ -1409,16 +1375,7 @@ pub fn transaction(
     }
     if !updates.is_empty() {
         let input = transaction_input(updates);
-        let update_ref = OsStr::new("update-ref");
-        let stdin = OsStr::new("--stdin");
-        let nul = OsStr::new("-z");
-        let message_arg = OsStr::new("-m");
-        let reason_os = OsString::from(reason.clone());
-        let result = git.run(
-            &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
-            &input,
-        );
-        result.map_err(ref_error)?;
+        run_update_ref_stdin(git, &input, &reason)?;
         super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
             .map_err(RefError::Cli)?;
     }

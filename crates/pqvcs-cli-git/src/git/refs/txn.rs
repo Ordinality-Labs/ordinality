@@ -1,18 +1,14 @@
 //! Unified `update-ref --stdin -z` transaction planning and `HEAD` updates.
 
 use std::ffi::{OsStr, OsString};
-use std::fs;
-use std::io;
-use std::path::Path;
 
 use pqvcs_kernel::git::{GitId, HeadState};
 
 use super::super::binary::Git;
-use super::super::config::{GitConfig, RefStorage};
+use super::super::config::GitConfig;
 use super::{
-    cli_git_status, exact_loose_ref_spelling, files_ignorecase, loose_ref_path, os_name,
-    read_head_link, rev_parse_head, valid_head_ref_name, HeadLink, HeadUpdate, RefError, RefUpdate,
-    DANGLING_SYMREF_CHECK_VERSION, SYMREF_TXN_VERSION,
+    cli_git_status, files_ignorecase, os_name, read_head_link, rev_parse_head, valid_head_ref_name,
+    HeadLink, HeadUpdate, RefError, RefUpdate, SYMREF_TXN_VERSION,
 };
 use pqvcs_cli_core::wc::portable::fold_key;
 use pqvcs_cli_core::CliError;
@@ -311,79 +307,34 @@ pub(super) fn update_head(
     }
 }
 
-// A symbolic ref whose target is missing still has its loose file, though
-// `for-each-ref` leaves it out. On case-insensitive filesystems, verify exact
-// on-disk component spelling so a case-colliding loose ref does not trigger
-// false `RefError::Moved` retry loops.
-pub(super) fn files_ref_present(
-    git_dir: &Path,
-    name: &[u8],
-    ignorecase: bool,
-) -> Result<bool, CliError> {
-    let path = loose_ref_path(git_dir, name)?;
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.is_dir() => Ok(false),
-        Ok(_) => {
-            if ignorecase {
-                exact_loose_ref_spelling(git_dir, name)
-            } else {
-                Ok(true)
-            }
-        }
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(false)
-        }
-        Err(e) => Err(CliError::io(path.as_path(), e)),
+pub(super) fn is_mixed_case_head(
+    cfg: &GitConfig,
+    git: &Git,
+    head: Option<&HeadUpdate>,
+) -> Result<bool, RefError> {
+    if !files_ignorecase(cfg) {
+        return Ok(false);
     }
-}
-
-// Reftable needs Git 2.45 or later, so `--no-recurse` (Git 2.39) is always
-// there. A direct ref is left to `update-ref`'s own existence check.
-fn reftable_symbolic_ref_present(git: &Git, name: &[u8]) -> Result<bool, CliError> {
-    let Some(name_os) = os_name(name) else {
-        return Err(CliError::GitData("Git ref name is not representable"));
+    let Some(update) = head else {
+        return Ok(false);
     };
-    let command = OsStr::new("symbolic-ref");
-    let no_recurse = OsStr::new("--no-recurse");
-    let quiet = OsStr::new("-q");
-    let end_of_options = OsStr::new("--");
-    match git.run(&[command, no_recurse, quiet, end_of_options, name_os], &[]) {
-        Ok(_) => Ok(true),
-        Err(error) if cli_git_status(&error) == Some(1) => Ok(false),
-        Err(error) => Err(error),
+    if !matches!(update.old, HeadState::Attached(_) | HeadState::Unborn(_)) {
+        return Ok(false);
     }
+    let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
+    Ok(!head_link_matches(&link, &update.old, false))
 }
 
-pub(super) fn raw_ref_present(cfg: &GitConfig, git: &Git, name: &[u8]) -> Result<bool, CliError> {
-    match &cfg.ref_storage {
-        RefStorage::Files => files_ref_present(git.git_dir(), name, cfg.ignorecase),
-        RefStorage::Reftable => reftable_symbolic_ref_present(git, name),
-    }
-}
-
-// Before Git 2.52, a no-deref `create` or zero-old `verify` passes over a
-// symbolic ref whose target is missing, and `create` replaces it. So each ref
-// expected to be absent is checked without following it before the batch is
-// sent. Git 2.52 also checks under its ref lock; older Git leaves the window
-// between this check and `prepare`.
-pub(super) fn expected_absence_holds(
-    updates: &[RefUpdate],
-    mut present: impl FnMut(&[u8]) -> Result<bool, CliError>,
-) -> Result<bool, CliError> {
-    for update in updates.iter().filter(|update| update.old.is_none()) {
-        if present(&update.name)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-pub(super) fn skip_absence_precheck(cfg: &GitConfig, git: &Git) -> bool {
-    matches!(cfg.ref_storage, RefStorage::Reftable)
-        && git.version() >= DANGLING_SYMREF_CHECK_VERSION
+pub(super) fn run_update_ref_stdin(git: &Git, input: &[u8], reason: &str) -> Result<(), RefError> {
+    let update_ref = OsStr::new("update-ref");
+    let stdin = OsStr::new("--stdin");
+    let nul = OsStr::new("-z");
+    let message_arg = OsStr::new("-m");
+    let reason_os = OsString::from(reason);
+    let result = git.run(
+        &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
+        input,
+    );
+    result.map_err(ref_error)?;
+    Ok(())
 }

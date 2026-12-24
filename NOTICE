@@ -21,10 +21,7 @@ The dependency walk starts at every workspace binary target:
     pqvcs-e5-test-adapter::pqvcs-e5-test-adapter
     pqvcs-evidence-gate-adapter::pqvcs-evidence-gate-adapter
     pqvcs-feature-qualification-adapter::pqvcs-feature-qualification-adapter
-    pqvcs-hosted-service::backup_custody
     pqvcs-hosted-service::pqvcs-hosted-service
-    pqvcs-hosted-service::telemetry_server
-    pqvcs-hosted-service::witness_operator
     pqvcs-m8-production-adapter::pqvcs-m8-production-adapter
     pqvcs-m8-production-service::pqvcs-m8-production-service
     pqvcs-server-sim::real_os_sim_helper
@@ -41,17 +38,13 @@ retained because Cargo models them as normal dependencies and their
 expansions are compiled into the artifacts. This is intentionally
 conservative while release packaging is still being decided.
 
-The resulting list has 141 packages.
+The resulting list has 62 packages.
 
 THIRD-PARTY PACKAGES
 
 anstyle 1.0.15
   License: MIT OR Apache-2.0
   Repository: https://github.com/rust-cli/anstyle.git
-
-async-trait 0.1.92
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/dtolnay/async-trait
 
 aws-lc-rs 1.19.0
   License: ISC AND (Apache-2.0 OR ISC)
@@ -61,37 +54,13 @@ aws-lc-sys 0.47.0
   License: ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)
   Repository: https://github.com/aws/aws-lc-rs
 
-base64 0.23.1
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/marshallpierce/rust-base64
-
 bitflags 2.13.2
   License: MIT OR Apache-2.0
   Repository: https://github.com/bitflags/bitflags
 
-block-buffer 0.12.3
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/RustCrypto/utils
-
-bumpalo 3.20.4
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/fitzgen/bumpalo
-
-byteorder 1.5.1
-  License: Unlicense OR MIT
-  Repository: https://github.com/BurntSushi/byteorder
-
-bytes 1.12.2
-  License: MIT
-  Repository: https://github.com/tokio-rs/bytes
-
 cfg-if 1.0.5
   License: MIT OR Apache-2.0
   Repository: https://github.com/rust-lang/cfg-if
-
-chacha20 0.10.2
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/RustCrypto/stream-ciphers
 
 clap 4.6.10
   License: MIT OR Apache-2.0
@@ -109,89 +78,21 @@ clap_lex 1.1.2
   License: MIT OR Apache-2.0
   Repository: https://github.com/clap-rs/clap
 
-cmov 0.5.4
-  License: Apache-2.0 OR MIT
-  Repository: https://github.com/RustCrypto/utils
-
-const-oid 0.10.3
-  License: Apache-2.0 OR MIT
-  Repository: https://github.com/RustCrypto/formats
-
-core-foundation 0.10.1
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/servo/core-foundation-rs
-
-core-foundation-sys 0.8.7
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/servo/core-foundation-rs
-
-cpufeatures 0.3.1
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/RustCrypto/utils
-
 crc32c 0.6.9
   License: MIT OR Apache-2.0
   Repository: https://github.com/zowens/crc32c
-
-crypto-common 0.2.2
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/RustCrypto/traits
-
-ctutils 0.4.9
-  License: Apache-2.0 OR MIT
-  Repository: https://github.com/RustCrypto/utils
-
-digest 0.11.3
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/RustCrypto/traits
 
 errno 0.3.15
   License: MIT OR Apache-2.0
   Repository: https://github.com/lambda-fairy/rust-errno
 
-fallible-iterator 0.2.0
-  License: MIT/Apache-2.0
-  Repository: https://github.com/sfackler/rust-fallible-iterator
-
 fastcdc 5.0.0
   License: MIT
   Repository: https://github.com/nlfiedler/fastcdc-rs
 
-fastrand 2.5.0
-  License: Apache-2.0 OR MIT
-  Repository: https://github.com/smol-rs/fastrand
-
-foreign-types 0.3.2
-  License: MIT/Apache-2.0
-  Repository: https://github.com/sfackler/foreign-types
-
-foreign-types-shared 0.1.1
-  License: MIT/Apache-2.0
-  Repository: https://github.com/sfackler/foreign-types
-
 fs-mac-unicode 0.2.1
   License: MIT AND Unicode-3.0
   Repository: https://github.com/danifunker/rusty-backup
-
-futures-channel 0.3.34
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-lang/futures-rs
-
-futures-core 0.3.34
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-lang/futures-rs
-
-futures-sink 0.3.34
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-lang/futures-rs
-
-futures-task 0.3.34
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-lang/futures-rs
-
-futures-util 0.3.34
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-lang/futures-rs
 
 getrandom 0.2.17
   License: MIT OR Apache-2.0
@@ -209,129 +110,29 @@ hex 0.4.3
   License: MIT OR Apache-2.0
   Repository: https://github.com/KokaKiwi/rust-hex
 
-hmac 0.13.0
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/RustCrypto/MACs
-
-hybrid-array 0.4.16
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/RustCrypto/hybrid-array
-
 itoa 1.0.19
   License: MIT OR Apache-2.0
   Repository: https://github.com/dtolnay/itoa
-
-js-sys 0.3.107
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys
 
 libc 0.2.191
   License: MIT OR Apache-2.0
   Repository: https://github.com/rust-lang/libc
 
-libredox 0.1.25
-  License: MIT
-  Repository: https://gitlab.redox-os.org/redox-os/libredox.git
-
 linux-raw-sys 0.12.1
   License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
   Repository: https://github.com/sunfishcode/linux-raw-sys
-
-lock_api 0.4.14
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/Amanieu/parking_lot
-
-log 0.4.35
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-lang/log
 
 lz4_flex 0.14.2
   License: MIT
   Repository: https://github.com/pseitz/lz4_flex
 
-md-5 0.11.0
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/RustCrypto/hashes
-
 memchr 2.8.3
   License: Unlicense OR MIT
   Repository: https://github.com/BurntSushi/memchr
 
-mio 1.2.6
-  License: MIT
-  Repository: https://github.com/tokio-rs/mio
-
-native-tls 0.2.18
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-native-tls/rust-native-tls
-
-objc2-core-foundation 0.3.2
-  License: Zlib OR Apache-2.0 OR MIT
-  Repository: https://github.com/madsmtm/objc2
-
-objc2-system-configuration 0.3.2
-  License: Zlib OR Apache-2.0 OR MIT
-  Repository: https://github.com/madsmtm/objc2
-
 once_cell 1.21.4
   License: MIT OR Apache-2.0
   Repository: https://github.com/matklad/once_cell
-
-openssl 0.10.82
-  License: Apache-2.0
-  Repository: https://github.com/rust-openssl/rust-openssl
-
-openssl-macros 0.1.2
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-openssl/rust-openssl
-
-openssl-probe 0.2.2
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rustls/openssl-probe
-
-openssl-sys 0.9.118
-  License: MIT
-  Repository: https://github.com/rust-openssl/rust-openssl
-
-parking_lot 0.12.5
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/Amanieu/parking_lot
-
-parking_lot_core 0.9.12
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/Amanieu/parking_lot
-
-percent-encoding 2.3.2
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/servo/rust-url/
-
-phf 0.13.1
-  License: MIT
-  Repository: https://github.com/rust-phf/rust-phf
-
-phf_shared 0.13.1
-  License: MIT
-  Repository: https://github.com/rust-phf/rust-phf
-
-pin-project-lite 0.2.19
-  License: Apache-2.0 OR MIT
-  Repository: https://github.com/taiki-e/pin-project-lite
-
-postgres 0.19.15
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-postgres/rust-postgres
-
-postgres-native-tls 0.5.3
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-postgres/rust-postgres
-
-postgres-protocol 0.6.13
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-postgres/rust-postgres
-
-postgres-types 0.2.15
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-postgres/rust-postgres
 
 proc-macro2 1.0.107
   License: MIT OR Apache-2.0
@@ -345,17 +146,9 @@ r-efi 6.0.0
   License: MIT OR Apache-2.0 OR LGPL-2.1-or-later
   Repository: https://github.com/r-efi/r-efi
 
-rand 0.10.4
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-random/rand
-
 rand_core 0.10.1
   License: MIT OR Apache-2.0
   Repository: https://github.com/rust-random/rand_core
-
-redox_syscall 0.5.18
-  License: MIT
-  Repository: https://gitlab.redox-os.org/redox-os/syscall
 
 ring 0.17.14
   License: Apache-2.0 AND ISC
@@ -377,22 +170,6 @@ rustls-webpki 0.103.17
   License: ISC
   Repository: https://github.com/rustls/webpki
 
-schannel 0.1.31
-  License: MIT
-  Repository: https://github.com/steffengy/schannel-rs
-
-scopeguard 1.2.0
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/bluss/scopeguard
-
-security-framework 3.7.0
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/kornelski/rust-security-framework
-
-security-framework-sys 2.17.0
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/kornelski/rust-security-framework
-
 serde 1.0.230
   License: MIT OR Apache-2.0
   Repository: https://github.com/serde-rs/serde
@@ -409,30 +186,6 @@ serde_json 1.0.157
   License: MIT OR Apache-2.0
   Repository: https://github.com/serde-rs/json
 
-sha2 0.11.3
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/RustCrypto/hashes
-
-siphasher 1.0.5
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/jedisct1/rust-siphash
-
-slab 0.4.12
-  License: MIT
-  Repository: https://github.com/tokio-rs/slab
-
-smallvec 1.16.6
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/smallvec/smallvec
-
-socket2 0.6.7
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-lang/socket2
-
-stringprep 0.1.5
-  License: MIT/Apache-2.0
-  Repository: https://github.com/sfackler/rust-stringprep
-
 subtle 2.6.1
   License: BSD-3-Clause
   Repository: https://github.com/dalek-cryptography/subtle
@@ -440,10 +193,6 @@ subtle 2.6.1
 syn 3.0.10
   License: MIT OR Apache-2.0
   Repository: https://github.com/dtolnay/syn
-
-tempfile 3.27.0
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/Stebalien/tempfile
 
 thiserror 2.0.21
   License: MIT OR Apache-2.0
@@ -457,30 +206,6 @@ tinyvec 1.13.3
   License: Zlib OR Apache-2.0 OR MIT
   Repository: https://github.com/Lokathor/tinyvec
 
-tokio 1.54.2
-  License: MIT
-  Repository: https://github.com/tokio-rs/tokio
-
-tokio-native-tls 0.3.1
-  License: MIT
-  Repository: https://github.com/tokio-rs/tls
-
-tokio-postgres 0.7.19
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-postgres/rust-postgres
-
-tokio-util 0.7.20
-  License: MIT
-  Repository: https://github.com/tokio-rs/tokio
-
-typenum 1.20.1
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/paholg/typenum
-
-unicode-bidi 0.3.18
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/servo/unicode-bidi
-
 unicode-ident 1.0.27
   License: (MIT OR Apache-2.0) AND Unicode-3.0
   Repository: https://github.com/dtolnay/unicode-ident
@@ -488,10 +213,6 @@ unicode-ident 1.0.27
 unicode-normalization 0.1.26
   License: (MIT OR Apache-2.0) AND Unicode-3.0
   Repository: https://github.com/unicode-rs/unicode-normalization
-
-unicode-properties 0.1.5
-  License: (MIT OR Apache-2.0) AND Unicode-3.0
-  Repository: https://github.com/unicode-rs/unicode-properties
 
 unicode-width 0.2.3
   License: MIT OR Apache-2.0
@@ -504,42 +225,6 @@ untrusted 0.9.0
 wasi 0.11.1+wasi-snapshot-preview1
   License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
   Repository: https://github.com/bytecodealliance/wasi
-
-wasi 0.14.7+wasi-0.2.4
-  License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
-  Repository: https://github.com/bytecodealliance/wasi-rs
-
-wasip2 1.0.4+wasi-0.2.12
-  License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
-  Repository: https://github.com/bytecodealliance/wasi-rs
-
-wasite 1.0.2
-  License: Apache-2.0 OR BSL-1.0 OR MIT
-  Repository: https://github.com/ardaku/wasite
-
-wasm-bindgen 0.2.130
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/wasm-bindgen/wasm-bindgen
-
-wasm-bindgen-macro 0.2.130
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro
-
-wasm-bindgen-macro-support 0.2.130
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support
-
-wasm-bindgen-shared 0.2.130
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared
-
-web-sys 0.3.107
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys
-
-whoami 2.1.3
-  License: Apache-2.0 OR BSL-1.0 OR MIT
-  Repository: https://github.com/ardaku/whoami
 
 windows-link 0.101.0
   License: MIT OR Apache-2.0
@@ -596,10 +281,6 @@ windows_x86_64_gnullvm 0.52.6
 windows_x86_64_msvc 0.52.6
   License: MIT OR Apache-2.0
   Repository: https://github.com/microsoft/windows-rs
-
-wit-bindgen 0.57.1
-  License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
-  Repository: https://github.com/bytecodealliance/wit-bindgen
 
 zeroize 1.9.2
   License: Apache-2.0 OR MIT
