@@ -98,7 +98,7 @@ fn squash_with_terminal(
     }
     let message = if args.message.is_none() && args.paths.is_empty() && is_terminal {
         let prompt = {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = ctx.open_repo(LockMode::Read)?;
             refuse_git_in_progress(&repo, args.force)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);

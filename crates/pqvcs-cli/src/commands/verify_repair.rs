@@ -121,7 +121,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
     if args.dry_run {
         return repair_dry_run(args, ctx);
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let diagnosis = diagnose_repo(&repo, args.local_trust_only)?;
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
@@ -212,7 +212,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
 }
 
 fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let diagnosis = diagnose_repo(&repo, args.local_trust_only)?;
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {

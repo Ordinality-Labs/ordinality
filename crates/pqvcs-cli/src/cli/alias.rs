@@ -69,14 +69,17 @@ pub(super) fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan>
             idx = idx.saturating_add(1);
             continue;
         }
-        if text == "--color" || text == "--time" {
+        if text == "--color" || text == "--time" || text == "--lock-timeout" {
             if raw_args.get(idx.saturating_add(1)).is_some() {
                 idx = idx.saturating_add(2);
                 continue;
             }
             return None;
         }
-        if text.starts_with("--color=") || text.starts_with("--time=") {
+        if text.starts_with("--color=")
+            || text.starts_with("--time=")
+            || text.starts_with("--lock-timeout=")
+        {
             idx = idx.saturating_add(1);
             continue;
         }

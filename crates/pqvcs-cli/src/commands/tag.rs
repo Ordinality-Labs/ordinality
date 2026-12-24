@@ -101,7 +101,7 @@ fn validate_tag_name(name: &str) -> Result<(), CliError> {
 }
 
 fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let view = match idx.current_view() {
         Some(view_id) => Some(load_view(&repo, view_id)?),
@@ -155,7 +155,7 @@ fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     validate_tag_name(&args.name)?;
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
     let mut notice = ctx.stderr_writer();
@@ -228,7 +228,7 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
     let mut notice = ctx.stderr_writer();

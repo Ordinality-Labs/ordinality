@@ -25,7 +25,7 @@ use crate::rehearse::plan::{self, PlanRequest};
 use crate::rehearse::plan_render;
 use crate::rehearse::plan_types::{GroupBudget, GroupClass};
 use crate::rehearse::{pairs_export, pairs_matrix, pairs_render, render};
-use crate::repo::{LockMode, Repo};
+use crate::repo::LockMode;
 
 /// Subcommands of `ord rehearse`.
 #[derive(Debug, Subcommand)]
@@ -333,7 +333,7 @@ fn pr(args: &PrArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let request = Request {
         explicit: args.candidates.clone(),
         github: args.github.clone(),
@@ -349,7 +349,7 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let request = PairsRequest {
         candidates: Request {
             explicit: args.candidates.clone(),
@@ -387,7 +387,7 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let request = PlanRequest {
         pairs: PairsRequest {
             candidates: Request {
@@ -429,7 +429,7 @@ fn rehearsal_exit(result: &crate::rehearse::pairs_types::Rehearsal) -> Result<()
 }
 
 fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let request = PackageRequest {
         candidate: args.candidate.clone(),
         from_rehearsal: args.from_rehearsal.clone(),

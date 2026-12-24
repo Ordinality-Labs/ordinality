@@ -291,6 +291,7 @@ impl OrdHarness {
         S: AsRef<OsStr>,
     {
         let mut guard = pqvcs_cli::test_env::EnvGuard::new();
+        guard.remove("ORD_KEY_DIR");
         guard.set("PQVCS_KEY_DIR", self.key_dir());
         guard.set("PQVCS_SIGN_KEY_DIR", self.sign_key_dir());
         guard.set("ORD_CONFIG_HOME", self.dir().join("config-home"));

@@ -202,21 +202,26 @@ fn init_refuses_when_key_store_is_inside_working_copy() {
     let inside = ord.work().join(".keys");
 
     for key_dir in [inside.as_os_str(), std::ffi::OsStr::new(".keys")] {
-        let out = ord
-            .command_in(&ord.work(), ["init", "--no-git"])
-            .env("PQVCS_KEY_DIR", key_dir)
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(1));
-        let stderr = text(&out.stderr);
-        assert!(stderr.contains("PQVCS_KEY_DIR"), "{stderr}");
-        assert!(stderr.contains("inside working copy"), "{stderr}");
-        assert!(!ord.work().join(".ord").exists());
-        assert!(
-            !inside.exists(),
-            "no key directory created inside working copy"
-        );
-        assert_no_init_leftovers(&ord);
+        for var in ["ORD_KEY_DIR", "PQVCS_KEY_DIR"] {
+            let out = ord
+                .command_in(&ord.work(), ["init", "--no-git"])
+                .env_remove("ORD_KEY_DIR")
+                .env_remove("PQVCS_KEY_DIR")
+                .env(var, key_dir)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1));
+            let stderr = text(&out.stderr);
+            assert!(stderr.contains("ORD_KEY_DIR"), "{stderr}");
+            assert!(stderr.contains("hint: "), "{stderr}");
+            assert!(stderr.contains("inside working copy"), "{stderr}");
+            assert!(!ord.work().join(".ord").exists());
+            assert!(
+                !inside.exists(),
+                "no key directory created inside working copy"
+            );
+            assert_no_init_leftovers(&ord);
+        }
     }
 }
 

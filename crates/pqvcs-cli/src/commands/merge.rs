@@ -110,7 +110,7 @@ fn merge_with_terminal(
     }
     let message = if args.message.is_none() && is_terminal && !args.json {
         let prompt = {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = ctx.open_repo(LockMode::Read)?;
             refuse_git_in_progress(&repo, args.force)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -140,7 +140,7 @@ fn merge_with_terminal(
     } else {
         args.message.clone()
     };
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer =

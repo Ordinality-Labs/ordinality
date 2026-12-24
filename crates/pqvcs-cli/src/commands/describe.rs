@@ -82,7 +82,7 @@ fn describe_with_terminal(
         Some(msg) => msg.clone(),
         None if is_terminal => {
             let (editor_spec, template) = {
-                let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+                let repo = ctx.open_repo(LockMode::Read)?;
                 refuse_git_in_progress(&repo, args.force)?;
                 let idx = super::open_index_read_only(&repo)?;
                 let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);

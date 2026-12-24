@@ -4,6 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand};
@@ -65,7 +66,10 @@ use crate::CliError;
 const CLI_AFTER_HELP: &str = "\
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 17 functions
-  ord help templates   Complete log template placeholders, escapes, and styling rules";
+  ord help templates   Complete log template placeholders, escapes, and styling rules
+
+Experimental preview commands (hidden from the default list):
+  Run `ord hosted --help` (local-only offline pins/policies; no remote server) or `ord rehearse --help` (unstable candidate rehearsal preview) to opt in.";
 
 const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide
@@ -207,12 +211,54 @@ struct GlobalArgs {
         help_heading = "Global Options"
     )]
     time: Option<TimeChoice>,
+    /// Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds).
+    #[arg(
+        long = "lock-timeout",
+        value_name = "DURATION",
+        value_parser = parse_lock_timeout,
+        global = true
+    )]
+    lock_timeout: Option<Duration>,
     /// Suppress human-readable output on success and non-error warnings.
     #[arg(short = 'q', long = "quiet", global = true, conflicts_with = "verbose")]
     quiet: bool,
     /// Emit additional diagnostic context on standard error.
     #[arg(short = 'v', long = "verbose", global = true, conflicts_with = "quiet")]
     verbose: bool,
+}
+
+fn parse_lock_timeout(raw: &str) -> Result<Duration, String> {
+    if raw.is_empty() {
+        return Err("lock timeout cannot be empty".to_owned());
+    }
+    if let Some(ms_str) = raw.strip_suffix("ms") {
+        let ms = parse_unsigned_digits(ms_str, raw)?;
+        return Ok(Duration::from_millis(ms));
+    }
+    if let Some(sec_str) = raw.strip_suffix('s') {
+        let secs = parse_unsigned_digits(sec_str, raw)?;
+        return Ok(Duration::from_secs(secs));
+    }
+    if let Some(min_str) = raw.strip_suffix('m') {
+        let mins = parse_unsigned_digits(min_str, raw)?;
+        let secs = mins
+            .checked_mul(60)
+            .ok_or_else(|| format!("lock timeout '{raw}' is too large"))?;
+        return Ok(Duration::from_secs(secs));
+    }
+    let ms = parse_unsigned_digits(raw, raw)?;
+    Ok(Duration::from_millis(ms))
+}
+
+fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "invalid lock timeout '{raw}': expected milliseconds or a duration like 500ms, 10s, or 2m"
+        ));
+    }
+    digits
+        .parse::<u64>()
+        .map_err(|_| format!("lock timeout '{raw}' is too large"))
 }
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -308,7 +354,7 @@ enum Command {
     /// Manage local-only enrollment pins, signed policies, and sync gates (no remote server).
     ///
     /// These subcommands manage local pins and policy state and never contact a remote host.
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
@@ -330,7 +376,7 @@ enum Command {
     #[command(subcommand)]
     Key(KeyCommand),
     /// Rehearse integrating several candidates without changing anything.
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Rehearse(RehearseCommand),
     /// Generate shell completion scripts for bash, zsh, fish, or powershell.
     Completions(CompletionsArgs),
@@ -407,7 +453,9 @@ fn run_fast_path(fast: FastPath, ctx: &RunContext) -> (Result<(), CliError>, Opt
             (
                 status::status(
                     &StatusArgs::default(),
-                    &ctx.clone().with_presentation(presentation),
+                    &ctx.clone()
+                        .with_presentation(presentation)
+                        .with_command_label("status"),
                 ),
                 None,
             )
@@ -419,7 +467,7 @@ fn run_fast_path(fast: FastPath, ctx: &RunContext) -> (Result<(), CliError>, Opt
                     local: false,
                     json,
                 }),
-                ctx,
+                &ctx.clone().with_command_label("config list"),
             ),
             json.then_some("config list"),
         ),
@@ -430,7 +478,7 @@ fn run_fast_path(fast: FastPath, ctx: &RunContext) -> (Result<(), CliError>, Opt
                     local: false,
                     json,
                 }),
-                ctx,
+                &ctx.clone().with_command_label("config path"),
             ),
             json.then_some("config path"),
         ),
@@ -499,7 +547,10 @@ fn run_with_sinks(
         verbosity,
         ctx.stdout_is_terminal(),
     );
-    let ctx = ctx.with_presentation(presentation);
+    let ctx = ctx
+        .with_presentation(presentation)
+        .with_lock_timeout(cli.global.lock_timeout)
+        .with_command_label(command_label(&cli.command));
     presentation.verbose(&format!(
         "working directory: {}",
         crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
@@ -549,6 +600,53 @@ fn run_with_sinks(
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
         Command::Completions(a) => completions::completions(a, &ctx),
         Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
+    }
+}
+
+fn command_label(command: &Command) -> &'static str {
+    match command {
+        Command::Init(_) => "init",
+        Command::Status(_) => "status",
+        Command::Diff(_) => "diff",
+        Command::Show(_) => "show",
+        Command::RangeDiff(_) => "range-diff",
+        Command::Save(_) => "save",
+        Command::Describe(_) => "describe",
+        Command::Squash(_) => "squash",
+        Command::Split(_) => "split",
+        Command::Abandon(_) => "abandon",
+        Command::Rebase(_) => "rebase",
+        Command::Merge(_) => "merge",
+        Command::Duplicate(_) => "duplicate",
+        Command::Resolve(_) => "resolve",
+        Command::Restore(_) => "restore",
+        Command::Apply(_) => "apply",
+        Command::Undo(_) => "undo",
+        Command::Redo(_) => "redo",
+        Command::Log(_) => "log",
+        Command::Evolog(_) => "evolog",
+        Command::Op(_) => "op",
+        Command::Who(_) => "who",
+        Command::Verify(_) => "verify",
+        Command::Provenance(_) => "provenance",
+        Command::Gc(_) => "gc",
+        Command::Config(_) => "config",
+        Command::Proof(_) => "proof",
+        Command::Version(_) => "version",
+        Command::Agent(_) => "agent",
+        Command::Hosted(_) => "hosted",
+        Command::Git(_) => "git",
+        Command::File(_) => "file",
+        Command::Blame(_) => "blame",
+        Command::Branch(_) => "branch",
+        Command::Switch(_) => "switch",
+        Command::Tag(_) => "tag",
+        Command::Key(_) => "key",
+        Command::Rehearse(_) => "rehearse",
+        Command::Shelve(_) => "shelve",
+        Command::Doctor(_) => "doctor",
+        Command::Completions(_) => "completions",
+        Command::Bugreport(_) => "bugreport",
     }
 }
 
@@ -673,13 +771,13 @@ fn finish_exit_code(
                 return *exit_code;
             }
             if is_proof_verify && matches!(e, CliError::Io { .. }) {
-                ctx.write_stderr_line(&format!("ord: {e}"));
+                ctx.write_stderr_line(&e.diagnostic().render_terminal());
                 return 74;
             }
             if let Some(command) = json_cmd {
                 ctx.write_stderr_line(crate::json::error(command, &e).trim_end());
             } else {
-                ctx.write_stderr_line(&format!("ord: {e}"));
+                ctx.write_stderr_line(&e.diagnostic().render_terminal());
             }
             1
         }
@@ -711,7 +809,7 @@ where
     let base_ctx = match RunContext::resolve_from(caller_cwd, &[], None) {
         Ok(ctx) => ctx.with_output_buffers(stdout_buf.clone(), stderr_buf.clone()),
         Err(e) => {
-            let msg = format!("ord: {e}\n");
+            let msg = format!("{}\n", e.diagnostic().render_terminal());
             return InProcessOutput {
                 exit_code: 1,
                 stdout: Vec::new(),
@@ -746,7 +844,7 @@ where
     let expanded_args = match expand_cli_aliases_from(Some(caller_cwd), raw_args) {
         Ok(args) => args,
         Err(e) => {
-            base_ctx.write_stderr_line(&format!("ord: {e}"));
+            base_ctx.write_stderr_line(&e.diagnostic().render_terminal());
             return InProcessOutput {
                 exit_code: 1,
                 stdout: stdout_buf.take_bytes(),
@@ -842,7 +940,7 @@ pub fn run_binary() -> ExitCode {
     let expanded_args = match expand_cli_aliases_from(None, raw_args) {
         Ok(args) => args,
         Err(e) => {
-            eprintln!("ord: {e}");
+            eprintln!("{}", e.diagnostic().render_terminal());
             return ExitCode::FAILURE;
         }
     };

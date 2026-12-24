@@ -374,7 +374,8 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     let stderr = text(&out.stderr);
-    assert!(stderr.contains("PQVCS_KEY_DIR"), "{stderr}");
+    assert!(stderr.contains("ORD_KEY_DIR"), "{stderr}");
+    assert!(stderr.contains("hint: "), "{stderr}");
     assert!(stderr.contains("inside working copy"), "{stderr}");
 
     // Confirm the key file was never snapshotted into the operation log.
