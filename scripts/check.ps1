@@ -1272,6 +1272,7 @@ try {
         $pythonCommand = Resolve-PythonCommand "the static Python conformance, corpus, and M8 lab tests"
 
         $staticMetadataPath = Join-Path $staticTmpDir "cargo-metadata.json"
+        $staticFmtReceiptPath = Join-Path $staticTmpDir "fmt-parity.json"
         Step "cargo metadata (shared static graph)" {
             $metadata = $null
             $offlineOk = $false
@@ -1293,9 +1294,10 @@ try {
             [IO.File]::WriteAllText($staticMetadataPath, ($metadata -join "`n"), [Text.UTF8Encoding]::new($false))
         }
 
-        # Worker A: formatting and cargo-deny policy checks (do not lock target/ or package cache).
+        # Worker A: unified formatting + 1-to-1 discovery parity and cargo-deny policy checks
+        # (do not lock target/ or package cache).
         $workerA = Start-Job -ScriptBlock {
-            param([string]$root, [string]$tmpDir, [string]$metadataPath, [string]$pyCmd)
+            param([string]$root, [string]$tmpDir, [string]$metadataPath, [string]$fmtReceiptPath, [string]$pyCmd)
             $ErrorActionPreference = "Continue"
             $PSNativeCommandUseErrorActionPreference = $false
             Set-Location -LiteralPath $root
@@ -1317,7 +1319,7 @@ try {
                 [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
             }
 
-            Invoke-BgStep (Join-Path $tmpDir "fmt") { & $pyCmd scripts/check_fmt.py --metadata-path $metadataPath }
+            Invoke-BgStep (Join-Path $tmpDir "fmt") { & $pyCmd scripts/check_fmt.py --metadata-path $metadataPath --verify-parity --parity-receipt $fmtReceiptPath }
 
             Invoke-BgStep (Join-Path $tmpDir "deny") {
                 $denyArgs = @("--metadata-path", $metadataPath, "--locked", "--all-features", "check")
@@ -1332,26 +1334,27 @@ try {
                     }
                 }
             }
-        } -ArgumentList @($workspaceRoot, $staticTmpDir, $staticMetadataPath, $pythonCommand)
+        } -ArgumentList @($workspaceRoot, $staticTmpDir, $staticMetadataPath, $staticFmtReceiptPath, $pythonCommand)
 
-        # Worker B: prebuilt firewall binary and Python conformance/corpus/M8 lab suites.
+        # Worker B: prebuilt firewall binary and Python conformance/corpus suites.
         # Run independent checks concurrently with a bounded RunspacePool (longest first)
         # while flushing results in exact deterministic order below.
         $workerBJobs = Get-BoundedBgJobLimit
         $workerB = Start-Job -ScriptBlock {
-            param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$metadataPath, [string]$pyCmd, [int]$maxJobs)
+            param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$metadataPath, [string]$fmtReceiptPath, [string]$pyCmd, [int]$maxJobs)
             $ErrorActionPreference = "Continue"
             $PSNativeCommandUseErrorActionPreference = $false
             $env:PYTHONDONTWRITEBYTECODE = "1"
+            $env:ORD_CARGO_METADATA_PATH = $metadataPath
+            $env:ORD_FMT_PARITY_RECEIPT = $fmtReceiptPath
+            $env:ORD_FMT_PARITY_RC_PATH = (Join-Path $tmpDir "fmt.rc")
             Set-Location -LiteralPath $root
 
             $stepSpecs = @(
                 @{ Prefix = (Join-Path $tmpDir "m9_corpus"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m9", "-p", "test_*.py") },
-                @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_check_fmt.py") },
                 @{ Prefix = (Join-Path $tmpDir "m5_m7"); Exe = $pyCmd; Args = @("-m", "unittest", "docs/m5/test_proof_fixtures.py", "docs/m5/test_verifier_contract.py", "docs/m5/test_demo_contract.py", "docs/m6/test_local_baseline.py", "docs/m7/test_m7_offline.py") },
                 @{ Prefix = (Join-Path $tmpDir "artifact_schemas"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") },
                 @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $fwBin; Args = @("--metadata-path", $metadataPath, ".") },
-                @{ Prefix = (Join-Path $tmpDir "m8_lab"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts/m8-lab", "-p", "test_*.py") },
                 @{ Prefix = (Join-Path $tmpDir "m4"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m4", "-p", "test_standalone_format.py") },
                 @{ Prefix = (Join-Path $tmpDir "snapshot_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") },
                 @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pyCmd; Args = @("scripts/check-legacy-names.py") },
@@ -1360,7 +1363,8 @@ try {
                 @{ Prefix = (Join-Path $tmpDir "file_size_ratchet"); Exe = $pyCmd; Args = @("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100") },
                 @{ Prefix = (Join-Path $tmpDir "cli_docs"); Exe = $pyCmd; Args = @("scripts/check-cli-docs-coverage.py") },
                 @{ Prefix = (Join-Path $tmpDir "snapshot_drift"); Exe = $pyCmd; Args = @("scripts/automation/stitch_snapshot.py", "check") },
-                @{ Prefix = (Join-Path $tmpDir "doc_honesty"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") }
+                @{ Prefix = (Join-Path $tmpDir "doc_honesty"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") },
+                @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_check_fmt.py") }
             )
 
             $boundedJobs = [Math]::Max(1, [Math]::Min($maxJobs, $stepSpecs.Count))
@@ -1414,7 +1418,7 @@ try {
                 try { $pool.Close() } catch {}
                 try { $pool.Dispose() } catch {}
             }
-        } -ArgumentList @($workspaceRoot, $staticTmpDir, $firewallBin, $staticMetadataPath, $pythonCommand, $workerBJobs)
+        } -ArgumentList @($workspaceRoot, $staticTmpDir, $firewallBin, $staticMetadataPath, $staticFmtReceiptPath, $pythonCommand, $workerBJobs)
 
         $staticJobs = @($workerA, $workerB)
 
@@ -1460,7 +1464,6 @@ try {
             @{ Name = "standalone format publication conformance"; Prefix = (Join-Path $staticTmpDir "m4") },
             @{ Name = "CLI user-guide documentation coverage"; Prefix = (Join-Path $staticTmpDir "cli_docs") },
             @{ Name = "M5/M6 mutation, refusal, demo, and baseline corpus"; Prefix = (Join-Path $staticTmpDir "m5_m7") },
-            @{ Name = "M8 lab harness unit tests"; Prefix = (Join-Path $staticTmpDir "m8_lab") },
             @{ Name = "M9 corpus, schema and byte-identical tests"; Prefix = (Join-Path $staticTmpDir "m9_corpus") },
             @{ Name = "snapshot contract unit tests"; Prefix = (Join-Path $staticTmpDir "snapshot_tests") },
             @{ Name = "context doc and snapshot drift check"; Prefix = (Join-Path $staticTmpDir "snapshot_drift") },

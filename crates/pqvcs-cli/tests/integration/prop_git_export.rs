@@ -236,7 +236,9 @@ fn setup(ord: &OrdHarness, seeded: bool) -> (Refs, Option<Observed>) {
         .unwrap()
         .write_all(
             b"\n[core]\n\tautocrlf = false\n\teol = lf\n\tfilemode = false\n\n\
-              [user]\n\tname = Export Test\n\temail = export@ord.invalid\n",
+              [user]\n\tname = Export Test\n\temail = export@ord.invalid\n\n\
+              [maintenance]\n\tauto = false\n\n\
+              [gc]\n\tauto = 0\n",
         )
         .unwrap();
     ord_ok(ord, &["init", "--no-git"]);
@@ -346,6 +348,7 @@ fn git_tree(trees: &HashMap<GitId, Vec<u8>>, tree_id: &GitId, prefix: &str, out:
     }
 }
 
+#[derive(Clone)]
 struct Verified {
     id: GitId,
     root: (ObjectId, GitId),
@@ -629,6 +632,15 @@ fn object_catalog(ord: &OrdHarness) -> (HashSet<GitId>, Vec<String>) {
     (commits, trees)
 }
 
+#[derive(Clone)]
+struct OracleState {
+    protected: Refs,
+    observed: Option<Observed>,
+    head: HeadState,
+    verified: HashMap<ObjectId, Verified>,
+    trees: HashMap<GitId, Vec<u8>>,
+}
+
 struct Oracle<'a> {
     ord: &'a OrdHarness,
     protected: Refs,
@@ -638,7 +650,44 @@ struct Oracle<'a> {
     trees: HashMap<GitId, Vec<u8>>,
 }
 
-impl Oracle<'_> {
+impl<'a> Oracle<'a> {
+    fn new(ord: &'a OrdHarness, seeded: bool, protected: Refs, observed: Option<Observed>) -> Self {
+        let head = if seeded {
+            HeadState::Attached(TOPIC.as_bytes().to_vec())
+        } else {
+            HeadState::Unborn(MAIN.as_bytes().to_vec())
+        };
+        Self {
+            ord,
+            protected,
+            observed,
+            head,
+            verified: HashMap::new(),
+            trees: HashMap::new(),
+        }
+    }
+
+    fn from_state(ord: &'a OrdHarness, state: OracleState) -> Self {
+        Self {
+            ord,
+            protected: state.protected,
+            observed: state.observed,
+            head: state.head,
+            verified: state.verified,
+            trees: state.trees,
+        }
+    }
+
+    fn into_state(self) -> OracleState {
+        OracleState {
+            protected: self.protected,
+            observed: self.observed,
+            head: self.head,
+            verified: self.verified,
+            trees: self.trees,
+        }
+    }
+
     fn check_fsck(&self) {
         // These repositories never get a commit-graph or multi-pack index, so
         // skip the two verify processes fsck would start for them.
@@ -827,83 +876,7 @@ fn edit(ord: &OrdHarness, position: usize, input: u64) {
     .unwrap();
 }
 
-struct ExportTemplates {
-    unseeded: (RepoTemplate, Refs),
-    seeded: (RepoTemplate, Refs, Observed),
-}
-
-impl ExportTemplates {
-    fn new() -> Self {
-        let mut unseeded_protected = None;
-        let unseeded_repo = RepoTemplate::new("git-export-template-unseeded", |ord| {
-            let (protected, observed) = setup(ord, false);
-            assert!(observed.is_none());
-            unseeded_protected = Some(protected);
-        });
-        let mut seeded_state = None;
-        let seeded_repo =
-            RepoTemplate::sharing_keys("git-export-template-seeded", unseeded_repo.ord(), |ord| {
-                let (protected, observed) = setup(ord, true);
-                seeded_state = Some((protected, observed.expect("seeded template state")));
-            });
-        let (seeded_protected, seeded_observed) = seeded_state.expect("seeded template state");
-        Self {
-            unseeded: (
-                unseeded_repo,
-                unseeded_protected.expect("unseeded template state"),
-            ),
-            seeded: (seeded_repo, seeded_protected, seeded_observed),
-        }
-    }
-
-    fn instantiate(&self, seeded: bool) -> (OrdHarness, Refs, Option<Observed>) {
-        if seeded {
-            let (template, protected, observed) = &self.seeded;
-            (
-                template.instantiate("git-export"),
-                protected.clone(),
-                Some(observed.clone()),
-            )
-        } else {
-            let (template, protected) = &self.unseeded;
-            (template.instantiate("git-export"), protected.clone(), None)
-        }
-    }
-}
-
-/// Runs one seeded case in `ord` using pre-initialized setup state.
-fn run_case_with_setup(
-    seed: u64,
-    ord: OrdHarness,
-    seeded: bool,
-    protected: Refs,
-    observed: Option<Observed>,
-) {
-    use Step::{Move, Restore, Save};
-    const ORDERS: [[Step; 3]; 6] = [
-        [Save, Restore, Move],
-        [Save, Move, Restore],
-        [Restore, Save, Move],
-        [Restore, Move, Save],
-        [Move, Save, Restore],
-        [Move, Restore, Save],
-    ];
-    let head = if seeded {
-        HeadState::Attached(TOPIC.as_bytes().to_vec())
-    } else {
-        HeadState::Unborn(MAIN.as_bytes().to_vec())
-    };
-    let mut oracle = Oracle {
-        ord: &ord,
-        protected,
-        observed,
-        head,
-        verified: HashMap::new(),
-        trees: HashMap::new(),
-    };
-
-    ord_ok(&ord, &["git", "sync"]);
-    oracle.check("initial sync");
+fn write_static_fixtures(ord: &OrdHarness) {
     fs::create_dir(ord.work().join("stable")).unwrap();
     for (name, bytes) in [
         (".gitattributes", ATTRIBUTES),
@@ -914,6 +887,65 @@ fn run_case_with_setup(
     ] {
         fs::write(ord.work().join(name), bytes).unwrap();
     }
+}
+
+struct ExportTemplates {
+    unseeded: (RepoTemplate, OracleState),
+    seeded: (RepoTemplate, OracleState),
+}
+
+impl ExportTemplates {
+    fn new() -> Self {
+        let mut unseeded_state = None;
+        let unseeded_repo = RepoTemplate::new("git-export-template-unseeded", |ord| {
+            let (protected, observed) = setup(ord, false);
+            assert!(observed.is_none());
+            let mut oracle = Oracle::new(ord, false, protected, observed);
+            ord_ok(ord, &["git", "sync"]);
+            oracle.check("initial sync");
+            write_static_fixtures(ord);
+            unseeded_state = Some(oracle.into_state());
+        });
+        let mut seeded_state = None;
+        let seeded_repo =
+            RepoTemplate::sharing_keys("git-export-template-seeded", unseeded_repo.ord(), |ord| {
+                let (protected, observed) = setup(ord, true);
+                assert!(observed.is_some());
+                let mut oracle = Oracle::new(ord, true, protected, observed);
+                ord_ok(ord, &["git", "sync"]);
+                oracle.check("initial sync");
+                write_static_fixtures(ord);
+                seeded_state = Some(oracle.into_state());
+            });
+        Self {
+            unseeded: (
+                unseeded_repo,
+                unseeded_state.expect("unseeded template state"),
+            ),
+            seeded: (seeded_repo, seeded_state.expect("seeded template state")),
+        }
+    }
+
+    fn instantiate(&self, seeded: bool) -> (OrdHarness, OracleState) {
+        let (template, state) = if seeded { &self.seeded } else { &self.unseeded };
+        (template.instantiate("git-export"), state.clone())
+    }
+}
+
+/// Runs one case in `ord` starting from a pre-synced template with static
+/// fixtures already written and `state` populated from the initial sync check.
+fn run_case_from_synced(seed: u64, ord: OrdHarness, state: OracleState) {
+    use Step::{Move, Restore, Save};
+    const ORDERS: [[Step; 3]; 6] = [
+        [Save, Restore, Move],
+        [Save, Move, Restore],
+        [Restore, Save, Move],
+        [Restore, Move, Save],
+        [Move, Save, Restore],
+        [Move, Restore, Save],
+    ];
+    let mut oracle = Oracle::from_state(&ord, state);
+
     fs::write(ord.work().join(STORY), format!("first {seed:x}\r\n")).unwrap();
     ord_ok(&ord, &["save", "-m", "first"]);
     let anchor = oracle.check("first save").unwrap();
@@ -945,6 +977,25 @@ fn run_case_with_setup(
         oracle.check(&format!("seed {seed:#018x}, step {position}: {step:?}"));
     }
     oracle.check_fsck();
+}
+
+/// Runs one seeded case in `ord` from scratch, including initial `git sync`,
+/// initial oracle verification, and static fixture writes.
+fn run_case_with_setup(
+    seed: u64,
+    ord: OrdHarness,
+    seeded: bool,
+    protected: Refs,
+    observed: Option<Observed>,
+) {
+    let state = {
+        let mut oracle = Oracle::new(&ord, seeded, protected, observed);
+        ord_ok(&ord, &["git", "sync"]);
+        oracle.check("initial sync");
+        write_static_fixtures(&ord);
+        oracle.into_state()
+    };
+    run_case_from_synced(seed, ord, state);
 }
 
 #[test]
@@ -988,8 +1039,8 @@ fn exported_history_is_what_git_expects_shard(shard: usize) {
         || any::<u64>().no_shrink(),
         |&seed| {
             let seeded = seed.rotate_right(8).is_multiple_of(4);
-            let (ord, protected, observed) = templates.instantiate(seeded);
-            run_case_with_setup(seed, ord, seeded, protected, observed);
+            let (ord, state) = templates.instantiate(seeded);
+            run_case_from_synced(seed, ord, state);
             Ok(())
         },
     )
