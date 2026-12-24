@@ -115,9 +115,12 @@ impl KeyPair {
                 "composite key has no ECDSA half",
             ))?;
             let m = composite_message(payload);
+            let mut sig =
+                Vec::with_capacity(MLDSA87_SIGNATURE_LEN.saturating_add(MAX_ECDSA_P384_DER_LEN));
+            sig.resize(MLDSA87_SIGNATURE_LEN, 0);
             // A backend without context support refuses the RFC label, so an
             // interim signature is never produced under the RFC ID (Requirement 6.6).
-            let mut sig = backend.sign(mldsa_sk, &m, mldsa_context(alg))?;
+            backend.sign_into(mldsa_sk, &m, mldsa_context(alg), &mut sig)?;
             let ecdsa = ecdsa_sk
                 .key()
                 .sign(&SystemRandom::new(), &m)
@@ -281,6 +284,17 @@ impl ParsedVerifyKey {
         match (declared, self.ecdsa_key_id) {
             ([m, e], Some(ecdsa)) => *m == self.mldsa_key_id && *e == ecdsa,
             ([m], None) => *m == self.mldsa_key_id,
+            _ => false,
+        }
+    }
+
+    /// Whether raw component Key_ID slices match this key's component Key_IDs in order.
+    pub(crate) fn matches_component_key_id_slices(&self, declared: &[&[u8]]) -> bool {
+        match (declared, self.ecdsa_key_id) {
+            ([m, e], Some(ecdsa)) => {
+                *m == self.mldsa_key_id.as_bytes().as_slice() && *e == ecdsa.as_bytes().as_slice()
+            }
+            ([m], None) => *m == self.mldsa_key_id.as_bytes().as_slice(),
             _ => false,
         }
     }
@@ -711,5 +725,16 @@ mod backend_tests {
         let k = KeyPair::from_parts(SigAlgorithm::CompositeMlDsa87EcdsaP384, mldsa, Some(ecdsa))
             .unwrap();
         assert!(matches!(k.sign(b"p"), Err(KernelError::ContextUnavailable)));
+    }
+
+    #[test]
+    fn composite_signature_preallocates_without_reallocation() {
+        let k = KeyPair::generate(Profile::Default).unwrap();
+        let sig = k.sign(b"payload").unwrap();
+        assert_eq!(
+            sig.bytes.capacity(),
+            MLDSA87_SIGNATURE_LEN + MAX_ECDSA_P384_DER_LEN
+        );
+        verify_signature(k.public(), b"payload", &sig).unwrap();
     }
 }

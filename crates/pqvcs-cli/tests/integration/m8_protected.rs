@@ -220,7 +220,7 @@ fn prepare_v1_case(dir: &TestDir, name: &str, evidence: &[u8]) -> PreparedV1Case
     let git_evidence = case.join("git-evidence.bin");
     fs::write(&git_evidence, receipt).unwrap();
     let store_objects = case.join("store-objects");
-    copy_dir(&ord.work().join(".ord/objects/sha384"), &store_objects);
+    hardlink_dir(&ord.work().join(".ord/objects/sha384"), &store_objects);
     let trust_anchors = case.join("trust-anchors");
     copy_dir(&ord.work().join(".ord/signers"), &trust_anchors);
     PreparedV1Case {
@@ -292,6 +292,19 @@ fn copy_dir(source: &Path, target: &Path) {
         if entry.is_dir() {
             copy_dir(&entry, &destination);
         } else {
+            fs::copy(&entry, &destination).unwrap();
+        }
+    }
+}
+
+fn hardlink_dir(source: &Path, target: &Path) {
+    fs::create_dir(target).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap().path();
+        let destination = target.join(entry.file_name().unwrap());
+        if entry.is_dir() {
+            hardlink_dir(&entry, &destination);
+        } else if fs::hard_link(&entry, &destination).is_err() {
             fs::copy(&entry, &destination).unwrap();
         }
     }
@@ -634,4 +647,48 @@ fn m8_protected_refuses_forged_signatures_and_missing_trust_anchors() {
         !forged_out.exists(),
         "forged proof must not create output file"
     );
+}
+
+#[test]
+fn proof_protect_exits_zero_on_broken_pipe() {
+    let root = workspace_root();
+    let dir = TestDir::new("m8-protect-broken-pipe");
+    let case = prepare_v1_case(&dir, "pipe", b"pipe-protected\n");
+    let artifact = case.case_dir.join("artifact");
+    run_evidence_helper(&root, &case.v1, &case.git_evidence, &artifact, true);
+    let out_path = dir.path().join("protected-pipe.ocp");
+
+    let mut child = Command::new(binary())
+        .args(["proof", "protect"])
+        .arg(&case.v1)
+        .arg("--descriptor")
+        .arg(artifact.join("descriptor.bin"))
+        .arg("--reconciliation")
+        .arg(artifact.join("reconciliation.bin"))
+        .arg("--evaluation-time")
+        .arg("150")
+        .arg("--trust-anchors")
+        .arg(&case.trust_anchors)
+        .arg("--witness-trust-anchors")
+        .arg(artifact.join("trust-anchors.bin"))
+        .arg("-o")
+        .arg(&out_path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "expected clean exit on BrokenPipe for proof protect, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("panic"),
+        "unexpected panic on BrokenPipe: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(out_path.exists(), "protected proof should still be written");
 }

@@ -4,7 +4,7 @@
 
 This document defines the M2 history objects, the Operation_Log and the files next to it, so that an independent verifier can be written from it and the M1 format specification alone. M2 changes no M1 tag or encoding (M2 Requirement 2.1).
 
-Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`), and the golden vectors in `crates/pqvcs-kernel/vectors/history/`, which `crates/pqvcs-kernel/tests/integration/golden_history.rs` checks against both the kernel and an independent reference encoder. Historical requirement numbers such as "Requirement N.M" and "M1 Req. N.M" are internal milestone labels not shipped in this repository.
+Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`), and the golden vectors in `crates/pqvcs-kernel/vectors/history/`, which `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` checks against both the kernel and an independent reference encoder. Historical requirement numbers such as "Requirement N.M" and "M1 Req. N.M" are internal milestone labels not shipped in this repository.
 
 ## 1. Conventions
 
@@ -138,7 +138,7 @@ Vector `tree.txt`, case `sha512`: one file `a` pointing at the SHA-512 Object_ID
 
 ## 4. Room for encrypted objects (E11)
 
-The E11 format check (`docs/research/m2-e11-tree-format-check.md`) asked whether an M2 Tree can later point at a Phase 2 encrypted object without a new Tree version and without changing any existing ID. The answer is yes, because the formats follow these rules (Requirement 3):
+The E11 format check asked whether an M2 Tree can later point at a Phase 2 encrypted object without a new Tree version and without changing any existing ID. The answer is yes, because the formats follow these rules (Requirement 3):
 
 1. **A Tree_Entry holds its name, its kind and its target Object_ID, and nothing else** (Requirement 3.1). No plaintext size, plaintext digest, content type or line-ending flag of the target appears in a Tree, so nothing about a restricted target leaks and no field has to be added later.
 2. **The kind says what to put on disk, not which object kind the target is.** The target's own domain tag says whether it is a blob, a manifest, a Tree, a Conflict or, later, a sealed object (Requirement 3.3). A Tree accepts an Object_ID of any object kind as the target of any Entry_Kind.
@@ -635,7 +635,7 @@ Vector `stored-record.txt`, case `snapshot-operation`: the payload is the `snaps
 00001213 {sig_bytes}                          ; 3 enc(signature), 4,627 bytes
 ```
 
-The frame that `OpLogFile::append` writes for it, 5,133 bytes, which `stored_record_frames_are_what_the_operation_log_writes` in `golden_history.rs` checks against a real file:
+The frame that `OpLogFile::append` writes for it, 5,133 bytes, which `stored_record_frames_are_what_the_operation_log_writes` in `backend_golden_history.rs` checks against a real file:
 
 ```hex stored-record.txt snapshot-operation frame
 00001405    ; length: 5,125 bytes
@@ -869,14 +869,13 @@ Precedence: when both files are loaded, repo-local entries override user-global 
 
 `ord verify` (Requirement 16) checks, offline: each signer's Operations with the M1 local-operation chain check ([06-verifier.md, 6.9](../format-spec/06-verifier.md#69-local-operation-chains)), using `.ord/signers/` for device keys and the named Delegation's agent key for agent keys; that each signer file's name is its Key_ID and each Delegation verifies under a device key there; that each agent-signed Operation names its Delegation's Entry_ID and Run_ID, is signed by that Delegation's agent key, has a client time inside the Delegation's window, and that the Delegation lasts at most 7 days; that each Operation's first input is the previous Operation's first output; that every undo's second input names an earlier Operation; that every object reachable from any Operation's outputs is stored, hashes to its Object_ID, and decodes as its kind when that kind is known; and that every path modified by an agent-signed Operation is covered by the Delegation's repository path scopes (allow and `!`-prefixed deny patterns, enforced via `check_agent_scopes` per [06-verifier.md, 6.6–6.7](../format-spec/06-verifier.md#66-path-patterns)). Success proves the history is consistent and which Key_IDs signed it. It doesn't prove a key belongs to a given person until M4's identity log.
 
-## 11. How the worked examples were checked
+## 11. How the worked examples are checked
 
-Every hex and text block above was compared with the vector files by a throwaway PowerShell script run on Dec 6, 2026, against the files at commit `2dffce0`, and then deleted; no repository test reads this document yet. The script:
+Every `hex` and `text` worked example above is verified on every `cargo test` run by `crates/pqvcs-kernel/tests/integration/format_doc_m2.rs` (following the same pattern as `crates/pqvcs-sign/tests/integration/format_doc.rs` for `docs/onramp/format.md`). The integration test:
 
-1. parsed each vector file into cases of `key = hex` lines, keeping repeated keys in order;
-2. for each block, joined its hex items and substituted each `{key}` or `{key[n]}` with that case's bytes, then required the result to equal the named field byte for byte, or, for `contains` blocks, to appear in it; `text` blocks were compared as ASCII;
-3. required every file in `vectors/history/` to have at least one block.
+1. parses each `.txt` vector file in `crates/pqvcs-kernel/vectors/history/` into `tcId` cases of `key = hex` lines, preserving repeated keys in order;
+2. for each ```` ```hex <file> <tcId> <field> ```` or ```` ```text <file> <tcId> <field> ```` block, joins its hex items and substitutes each `{key}` or `{key[n]}` with that case's bytes, then requires the result to equal `<field>` (or `<field>[n]`) byte for byte, or, for `contains` blocks, to appear as a contiguous slice inside it (`text` blocks are compared as ASCII);
+3. requires every `.txt` file in `crates/pqvcs-kernel/vectors/history/` to appear in at least one verified worked example block;
+4. asserts that every M2 domain tag in `DomainTag::ALL` is documented in section 2's domain tag table and that every `ConflictOrigin` code is documented in section 7.
 
-The same run also recomputed, with .NET's SHA-384 and SHA-512, every `sha384` and `sha512` value in the seven files from its case's `encoding`; recomputed the stored record's CRC32C with the bitwise definition in section 9 and checked that `frame` is length, encoding and CRC; rendered both Change_IDs with the alphabet of section 5; checked the two Operation chains and the three Op_ID references of section 8; and checked that the `every-kind` targets are the digests of the objects section 3 describes (the `all-sides` Conflict, the empty Tree, the blobs `../README` and `#!/bin/sh\necho hi\n`, and a `pqvcs/sealed/v1` record holding `ciphertext`). Those extra encodings were built only to check the descriptions; none of their bytes is shown here.
-
-A repository test that checks this document on every build, like `crates/pqvcs-sign/tests/integration/format_doc.rs` does for `docs/onramp/format.md`, would need the block syntax above, with a tcId and `{key[n]}`.
+Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), and `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints) against `WcState::decode` and `WcState::encode`.

@@ -24,7 +24,7 @@ use pqvcs_wire::change_proof::{
     PccRefusal, ProofEnvelope, ProofRecord, RecordKind, RefusalCode,
 };
 use pqvcs_wire::merge::{MERGE_ENGINE_ID, MERGE_ENGINE_VERSION};
-use pqvcs_wire::rec_codec::{put_b, put_id, put_id_list, put_n, put_u64, HashAlg, TypedId};
+use pqvcs_wire::rec_codec::{put_b, put_id, put_id_list, put_n, put_u64, TypedId};
 
 use super::proof_output;
 use super::RunContext;
@@ -49,7 +49,7 @@ pub struct ProofCreateArgs {
     #[arg(long, value_name = "PATH")]
     pub warrant: Option<PathBuf>,
     /// Write the proof bundle here instead of the default digest path.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'o', long, value_name = "PATH")]
     pub output: Option<PathBuf>,
 }
 
@@ -63,7 +63,7 @@ pub struct ProofWarrantArgs {
     #[arg(long, conflicts_with = "run")]
     pub latest: bool,
     /// Write the signed `.acw` warrant to this path.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'o', long, value_name = "PATH")]
     pub output: PathBuf,
     /// Emit JSON output.
     #[arg(long)]
@@ -277,9 +277,12 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
         ])
         .render()
             + "\n";
-        print!("{output}");
+        crate::term::print_direct(&output)?;
     } else {
-        println!("warrant {}", args.output.display());
+        crate::term::print_human(
+            &format!("warrant {}\n", args.output.display()),
+            ctx.presentation(),
+        )?;
     }
     Ok(())
 }
@@ -312,13 +315,6 @@ fn list_field(id: u64, value: Vec<Vec<u8>>) -> change_proof::PccField {
     }
 }
 
-fn typed_id(digest: Vec<u8>) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest,
-    }
-}
-
 type CapsuleParts = (Vec<u8>, Vec<u8>, [u8; 48]);
 
 fn capsule_bytes(
@@ -331,15 +327,15 @@ fn capsule_bytes(
     put_u64(&mut manifest, 1);
     put_b(&mut manifest, domain).map_err(|e| CliError::Proof(e.to_string()))?;
     put_b(&mut manifest, repo).map_err(|e| CliError::Proof(e.to_string()))?;
-    put_id(&mut manifest, &typed_id(subject.to_vec()))
+    put_id(&mut manifest, &TypedId::sha384(subject.to_vec()))
         .map_err(|e| CliError::Proof(e.to_string()))?;
-    put_id(&mut manifest, &typed_id(result.to_vec()))
+    put_id(&mut manifest, &TypedId::sha384(result.to_vec()))
         .map_err(|e| CliError::Proof(e.to_string()))?;
     put_u64(&mut manifest, 1);
     put_u64(&mut manifest, 0);
-    put_id_list(&mut manifest, &[typed_id(subject.to_vec())])
+    put_id_list(&mut manifest, &[TypedId::sha384(subject.to_vec())])
         .map_err(|e| CliError::Proof(e.to_string()))?;
-    put_id_list(&mut manifest, &[typed_id(result.to_vec())])
+    put_id_list(&mut manifest, &[TypedId::sha384(result.to_vec())])
         .map_err(|e| CliError::Proof(e.to_string()))?;
     let manifest_hash = change_proof::sha384(&manifest);
     let mut out = Vec::new();
@@ -537,10 +533,11 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             ) {
                 if args.json {
                     return Err(proof_output::create_refused(
-                        proof_output::format_create_refusal(
+                        proof_output::format_create_refusal_styled(
                             &error,
                             &warrant.fields.paths,
                             args.json,
+                            ctx.presentation().style(),
                         ),
                     ));
                 }
@@ -590,10 +587,11 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         Some((signed_warrant, warrant, delegation_record)) => {
             let emit_refusal = |refusal: PccRefusal| {
                 if refusal.code == RefusalCode::AcwScope || args.json {
-                    proof_output::create_refused(proof_output::format_create_refusal(
+                    proof_output::create_refused(proof_output::format_create_refusal_styled(
                         &refusal,
                         &warrant.fields.paths,
                         args.json,
+                        ctx.presentation().style(),
                     ))
                 } else {
                     CliError::Proof(refusal.to_string())
@@ -1186,10 +1184,22 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         if args.json {
             Ok(output)
         } else {
-            Ok(format!("proof {}\n", proof_path.display()))
+            let style = ctx.presentation().style();
+            let escaped_path = crate::display::escape(proof_path.as_os_str().as_encoded_bytes());
+            Ok(format!(
+                "{} {}\n",
+                style.ok("proof"),
+                style.path(&escaped_path)
+            ))
         }
     })()
-    .and_then(|rendered| super::save::write_stdout(&rendered))
+    .and_then(|rendered| {
+        if args.json {
+            crate::term::print_direct(&rendered)
+        } else {
+            crate::term::print_human(&rendered, ctx.presentation())
+        }
+    })
     .map_err(|source| CliError::RecordedThenFailed {
         op: super::save::id_prefix(&save_op),
         source: Box::new(source),

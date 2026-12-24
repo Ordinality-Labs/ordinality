@@ -954,6 +954,7 @@ mod tests {
             include: Vec::new(),
             allow_empty: false,
             no_verify: false,
+            paths: Vec::new(),
         };
 
         {

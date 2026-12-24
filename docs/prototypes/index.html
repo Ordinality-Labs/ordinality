@@ -60,9 +60,30 @@
           <h2 class="section-label">ORD CLI COMMAND LOG</h2>
           <span class="code-chip">local-first</span>
         </div>
-        <button type="button" class="btn btn-sm" id="close-cli-btn">Close</button>
+        <div class="cli-drawer-head-actions">
+          <button type="button" class="btn btn-sm" id="cli-filter-btn" aria-pressed="false" aria-controls="cli-filter-bar">Filter</button>
+          <button type="button" class="btn btn-sm" id="cli-clear-btn">Clear</button>
+          <button type="button" class="btn btn-sm" id="close-cli-btn">Close</button>
+        </div>
+      </div>
+      <div class="cli-filter-bar is-hidden" id="cli-filter-bar">
+        <label class="sr-only" for="cli-filter-input">Filter CLI command log</label>
+        <input type="text" class="cli-filter-input" id="cli-filter-input" placeholder="Filter logged commands or output...">
+        <button type="button" class="btn btn-xs" id="cli-filter-clear-btn">Reset</button>
+      </div>
+      <div class="cli-quick-chips" id="cli-quick-chips" role="group" aria-label="Quick ord commands">
+        <button type="button" class="cli-chip-btn" data-quick-cmd="ord status">ord status</button>
+        <button type="button" class="cli-chip-btn" data-quick-cmd="ord log --actor agent">ord log --actor agent</button>
+        <button type="button" class="cli-chip-btn" data-quick-cmd="ord undo --dry-run">ord undo --dry-run</button>
+        <button type="button" class="cli-chip-btn" data-quick-cmd="ord proof verify --offline">ord proof verify --offline</button>
       </div>
       <div class="cli-drawer-body" id="cli-log-entries" tabindex="0" role="region" aria-label="ord CLI command log output"></div>
+      <form class="cli-command-form" id="cli-command-form" autocomplete="off">
+        <span class="cli-prompt" aria-hidden="true">$</span>
+        <label class="sr-only" for="cli-command-input">Run ord command</label>
+        <input type="text" class="cli-command-input" id="cli-command-input" placeholder="Run ord command (e.g. ord status, ord log --actor agent, ord undo op_91f4c2)...">
+        <button type="submit" class="btn btn-sm btn-primary" id="cli-run-btn">Run</button>
+      </form>
     </aside>
 
     <!-- Static Prototype Disclosure & Cross-Page Walkthrough Bar -->
@@ -82,7 +103,7 @@
             <a class="ord-walkthrough-link" href="Home.html">Home Workbench</a>
             <a class="ord-walkthrough-link" href="HowItWorks.html">How It Works</a>
             <a class="ord-walkthrough-link is-current" href="index.html" aria-current="page">Core Suite</a>
-            <a class="ord-walkthrough-link" href="action-log-workbench/index.html">Action Log</a>
+            <a class="ord-walkthrough-link" href="index.html#action-log">Action Log</a>
             <a class="ord-walkthrough-link" href="TryIt.html">Try It</a>
           </div>
           <a class="ord-walkthrough-repo" href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>
@@ -107,7 +128,7 @@
       <!-- VIEW 1: 3-Way Conflict Resolver & Offline Proof Inspector -->
       <section class="view-panel is-active" id="view-conflict-resolver" data-view-panel="conflict-resolver" aria-label="3-Way Conflict Resolver">
         <h1 class="sr-only">3-Way Conflict Resolver</h1>
-        <div class="resolver-workbench wb-split">
+        <div class="resolver-workbench wb-split" id="resolver-workbench">
           <!-- 1. Left Conflict Queue Rail (220px) -->
           <aside class="resolver-left wb-rail" aria-label="Conflict Queue">
             <div>
@@ -134,14 +155,18 @@
             <div class="file-header">
               <div class="file-header-left">
                 <span class="file-header-path" id="resolver-file-path">src/auth/token.rs</span>
-                <span class="code-chip">ord resolve --3way</span>
+                <span class="code-chip">ord resolve --show</span>
               </div>
               <div class="file-header-right">
                 <span id="resolver-hunk-indicator">Hunk 1 of 2</span>
-                <span>|</span>
+                <span aria-hidden="true">|</span>
                 <span id="resolver-hunk-lines">Lines 42–56</span>
                 <button type="button" class="hunk-nav-btn" id="prev-hunk-btn" title="Previous hunk">Prev</button>
                 <button type="button" class="hunk-nav-btn" id="next-hunk-btn" title="Next hunk">Next</button>
+                <span class="header-divider" aria-hidden="true"></span>
+                <button type="button" class="header-toggle-btn is-active" id="diff-sync-scroll-btn" aria-pressed="true" title="Synchronize horizontal scroll across all three diff columns">Sync Scroll</button>
+                <button type="button" class="header-toggle-btn" id="diff-wrap-btn" aria-pressed="false" title="Toggle soft line wrap in 3-way diff columns">Wrap</button>
+                <button type="button" class="header-toggle-btn" id="expand-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" hidden title="Show Offline Proof &amp; Receipt rail">Proof</button>
               </div>
             </div>
 
@@ -171,14 +196,20 @@
             </div>
           </section>
 
-          <!-- 3. Right Offline Proof & Receipt Pane (340px) -->
-          <aside class="resolver-right wb-rail" aria-label="Offline Proof and Receipt">
+          <!-- 3. Right Offline Proof & Receipt Pane (compact 260px, collapsible) -->
+          <aside class="resolver-right wb-rail" id="resolver-proof-rail" aria-label="Offline Proof and Receipt">
             <div>
               <div class="rail-header">
                 <h2 class="section-label">OFFLINE PROOF &amp; RECEIPT</h2>
+                <button type="button" class="btn btn-sm" id="collapse-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" title="Hide Proof Rail">Collapse</button>
               </div>
               <div class="proof-cmd-strip">
-                <span class="code-chip">ord proof verify --offline</span>
+                <span class="code-chip" id="resolver-proof-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp</span>
+                <div class="proof-rail-actions">
+                  <button type="button" class="btn btn-sm" id="resolver-reverify-proof-btn">Re-verify Offline</button>
+                  <button type="button" class="btn btn-sm" id="resolver-open-proofs-btn">Open in Offline Proofs</button>
+                </div>
+                <div class="proof-rail-status" id="resolver-proof-verify-status" aria-live="polite">Verified offline: PASS</div>
               </div>
               <div class="kv-table">
                 <div class="kv-row">
@@ -186,11 +217,11 @@
                   <span class="kv-val" id="resolver-proof-id">pcc_8f2a9c41</span>
                 </div>
                 <div class="kv-row">
-                  <span class="kv-label">Ed25519 signature check</span>
+                  <span class="kv-label">ML-DSA-87 + ECDSA P-384 signature check</span>
                   <span class="badge badge-accent badge-mono" id="resolver-proof-sig">PASS</span>
                 </div>
                 <div class="kv-row">
-                  <span class="kv-label">BLAKE3 tree hash match</span>
+                  <span class="kv-label">SHA-384 tree hash match</span>
                   <span class="badge badge-accent badge-mono" id="resolver-proof-hash">PASS</span>
                 </div>
                 <div class="kv-row">
@@ -366,7 +397,7 @@
         </div>
       </section>
 
-      <!-- VIEW 3: Offline Proofs Inspector (ord proof show / ord proof verify --offline) -->
+      <!-- VIEW 3: Offline Proofs Inspector (ord proof show / ord proof verify) -->
       <section class="view-panel" id="view-offline-proofs" data-view-panel="offline-proofs" aria-label="Offline Proofs Inspector">
         <h1 class="sr-only">Offline Proofs Inspector</h1>
         <div class="workbench-container">
@@ -380,7 +411,7 @@
               <ul class="queue-list" id="proof-bundles-list"></ul>
               <div class="card-section">
                 <div class="notice-bar">
-                  Local-first offline verification only. Evaluates canonical <code class="mono">.ocp</code> digests, Ed25519 signatures, and local ACW scopes without network access.
+                  Local-first offline verification only. Evaluates canonical <code class="mono">.ocp</code> SHA-384 digests, ML-DSA-87 + ECDSA P-384 composite signatures, and local ACW scopes without network access.
                 </div>
               </div>
             </aside>
@@ -390,7 +421,7 @@
               <div class="card-header">
                 <div class="file-header-left">
                   <h2 class="panel-heading" id="proof-detail-title">pcc_8f2a9c41</h2>
-                  <span class="code-chip">ord proof verify --offline</span>
+                  <span class="code-chip" id="proof-detail-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json</span>
                 </div>
                 <span class="badge badge-accent badge-mono" id="proof-detail-verdict">ACCEPTED (EXIT 0)</span>
               </div>
@@ -403,7 +434,7 @@
                   <button type="button" class="link-btn" id="reset-faults-btn">Reset</button>
                 </div>
                 <div class="fault-chip-group" role="group" aria-label="Simulated verification faults">
-                  <button type="button" class="fault-chip" data-fault="digest" aria-pressed="false">Corrupt BLAKE3 digest</button>
+                  <button type="button" class="fault-chip" data-fault="digest" aria-pressed="false">Corrupt SHA-384 digest</button>
                   <button type="button" class="fault-chip" data-fault="signer" aria-pressed="false">Untrusted signer</button>
                   <button type="button" class="fault-chip" data-fault="scope" aria-pressed="false">Out-of-scope path</button>
                   <button type="button" class="fault-chip" data-fault="parent" aria-pressed="false">Missing parent object</button>
@@ -440,7 +471,7 @@
               <div class="card-section">
                 <div class="diagnostic-banner" id="proof-diagnostic-banner">
                   <span class="mono">diagnosticOnly: true</span>
-                  <span>Unverified until <code class="mono">ord proof verify --offline</code> runs</span>
+                  <span>Unverified until <code class="mono">ord proof verify</code> runs</span>
                 </div>
                 <div class="json-viewer" id="proof-json-viewer" role="region" aria-label="Diagnostic JSON projection" tabindex="0"></div>
               </div>
@@ -474,6 +505,10 @@
                 </div>
               </div>
               <div class="card-section">
+                <h3 class="section-label mb-2">DELEGATION TREE</h3>
+                <ul class="log-delegation-tree" id="log-delegation-tree"></ul>
+              </div>
+              <div class="card-section">
                 <h3 class="section-label mb-2">WORKING COPY</h3>
                 <div class="notice-bar">
                   Tracked in <code class="mono">.ord/</code>. Signed operations verify local history; Git author fields remain unverified claims.
@@ -488,7 +523,7 @@
                   <h2 class="panel-heading">Operation History</h2>
                   <span class="badge" id="log-visible-count">4 operations</span>
                 </div>
-                <span class="mono text-muted" style="font-size: 11px;">ord log --limit 20</span>
+                <span class="mono text-muted" style="font-size: 11px;">ord log -n 20</span>
               </div>
               <div class="wb-2d-scroll" style="overflow-x: auto;">
                 <table class="data-table">
@@ -504,6 +539,10 @@
                   <tbody id="action-log-tbody"></tbody>
                 </table>
               </div>
+              <div class="log-empty-state is-hidden" id="log-empty-state">
+                <p class="text-muted">No operations match the active actor and delegation filter.</p>
+                <button type="button" class="btn btn-sm" id="log-reset-filters-btn">Reset Filters</button>
+              </div>
             </section>
 
             <!-- Right Operation Inspector -->
@@ -518,18 +557,34 @@
               <div class="card-section">
                 <h3 class="section-label mb-2">RECORDED COMMAND</h3>
                 <div class="dry-run-box">
-                  <div class="dry-run-cmd" id="log-detail-cmd">$ ord agent run --warrant acw_4092_8f2a</div>
+                  <div class="dry-run-cmd" id="log-detail-cmd">$ ord agent --scope "src/auth/*" -- claude "update ttl clock"</div>
                   <div class="dry-run-out" id="log-detail-summary"></div>
                 </div>
               </div>
               <div class="card-section">
                 <h3 class="section-label mb-2">TOUCHED PATHS</h3>
-                <div id="log-detail-paths"></div>
+                <div class="log-path-tabs" id="log-detail-paths" role="tablist" aria-label="Touched files"></div>
+                <div class="log-inline-diff is-hidden" id="log-inline-diff" role="region" aria-label="Inline unified diff preview">
+                  <div class="log-inline-diff-head">
+                    <span class="log-diff-filename" id="log-diff-filename">src/auth/token.rs</span>
+                    <button type="button" class="link-btn is-hidden" id="log-open-resolver-btn">Open in Conflict Resolver</button>
+                  </div>
+                  <div class="log-diff-lines" id="log-diff-lines" tabindex="0" role="region" aria-label="Unified diff lines"></div>
+                </div>
               </div>
               <div class="card-section">
-                <div class="action-row-end" style="margin-top: 0;">
+                <div class="action-row-end" id="log-default-actions" style="margin-top: 0;">
                   <button type="button" class="btn" id="log-inspect-proof-btn">Inspect Proof</button>
-                  <button type="button" class="btn btn-primary" id="log-undo-preview-btn">Preview ord undo</button>
+                  <button type="button" class="btn btn-primary" id="log-undo-preview-btn" aria-expanded="false" aria-controls="log-undo-confirm-box">Preview ord undo</button>
+                </div>
+                <div class="log-undo-confirm-box is-hidden" id="log-undo-confirm-box" role="region" aria-label="Undo dry-run confirmation">
+                  <p class="log-undo-confirm-title" id="log-undo-confirm-title">Undo Dry-Run Ready</p>
+                  <ul class="log-undo-plan-list" id="log-undo-plan-list" aria-label="Planned undo file operations"></ul>
+                  <div class="log-undo-confirm-actions">
+                    <button type="button" class="btn btn-sm btn-primary" id="log-undo-confirm-btn">Confirm ord undo</button>
+                    <button type="button" class="btn btn-sm" id="log-undo-cancel-btn">Cancel</button>
+                    <button type="button" class="btn btn-sm" id="log-undo-inspect-proof-btn">Inspect Proof</button>
+                  </div>
                 </div>
                 <div class="save-feedback" id="log-undo-feedback"></div>
               </div>
