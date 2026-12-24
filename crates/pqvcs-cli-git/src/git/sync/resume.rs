@@ -250,6 +250,7 @@ fn resume_export_with_policy(
         &_mapping,
         &planned,
         &mut marker,
+        None,
     )?;
 
     if !recorded {
