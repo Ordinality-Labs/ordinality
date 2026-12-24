@@ -1,5 +1,6 @@
 //! AT-C12/AT-09 real operating-system filesystem fault-runner evidence (task 6.3).
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -67,7 +68,11 @@ fn helper_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_real_os_fault_helper"))
 }
 
-fn run_helper(root: &Path, fault: Option<(u64, RealOsWriteStage)>) -> Output {
+fn run_helper(
+    root: &Path,
+    fault: Option<(u64, RealOsWriteStage)>,
+    resume_from_version: Option<u64>,
+) -> Output {
     let mut command = Command::new(helper_binary());
     command.arg("--root").arg(root);
     if let Some((version, stage)) = fault {
@@ -77,7 +82,99 @@ fn run_helper(root: &Path, fault: Option<(u64, RealOsWriteStage)>) -> Output {
             .arg("--stage")
             .arg(stage.as_str());
     }
+    if let Some(resume_version) = resume_from_version {
+        command
+            .arg("--resume-from-version")
+            .arg(resume_version.to_string());
+    }
     command.output().expect("spawn real-OS fault helper")
+}
+
+fn assert_clean_seed_scan(root: &Path) {
+    let scan = RealFs::scan_readonly(root).expect("scan seeded real-OS directory");
+    assert_eq!(scan.logical_objects, 1, "seeded directory has one history");
+    assert_eq!(
+        scan.temporary_files, 0,
+        "seeded directory has no temp files"
+    );
+    assert_eq!(
+        scan.lock_directories, 0,
+        "seeded directory has no lock directories"
+    );
+    assert_eq!(
+        scan.corrupt_objects, 0,
+        "seeded directory has no corrupt objects"
+    );
+    assert_eq!(
+        scan.unexpected_entries, 0,
+        "seeded directory has no unexpected entries"
+    );
+}
+
+struct PreseededSnapshots {
+    _root: TestDir,
+    files: BTreeMap<usize, PathBuf>,
+}
+
+impl PreseededSnapshots {
+    fn build(needed_versions: &[usize]) -> Self {
+        let seed_work = TestDir::new("seed-work");
+        let snapshot_root = TestDir::new("seed-snapshots");
+        let mut files = BTreeMap::new();
+        let source_file = seed_work.path.join("real-os").join("history");
+
+        let mut capture_snapshot = |version: usize| {
+            if !needed_versions.contains(&version) {
+                return;
+            }
+            assert_clean_seed_scan(&seed_work.path);
+            let snapshot_dir = snapshot_root
+                .path
+                .join(format!("v{version}"))
+                .join("real-os");
+            fs::create_dir_all(&snapshot_dir).expect("create snapshot directory");
+            let snapshot_file = snapshot_dir.join("history");
+            fs::copy(&source_file, &snapshot_file).expect("copy committed seed snapshot");
+            files.insert(version, snapshot_file);
+        };
+
+        let mut storage = RealFs::new(seed_work.path.clone());
+        let mut recorder = RealProcessRecorder::create(
+            &mut storage,
+            scenario_paths(),
+            scenario_metadata(),
+            RealProcessRecorderLimits::interface_default(),
+        )
+        .expect("create seed recorder");
+        capture_snapshot(0);
+        for step in 1..=REAL_OS_SCENARIO_EVENTS {
+            capture_scenario_step(&mut recorder, &mut storage, step)
+                .expect("advance seed recorder");
+            capture_snapshot(step);
+        }
+
+        for &version in needed_versions {
+            assert!(
+                files.contains_key(&version),
+                "missing pre-seeded snapshot for version {version}"
+            );
+        }
+        Self {
+            _root: snapshot_root,
+            files,
+        }
+    }
+
+    fn seed_into(&self, version: usize, target_root: &Path) {
+        let seed_file = self
+            .files
+            .get(&version)
+            .unwrap_or_else(|| panic!("missing seed snapshot for version {version}"));
+        let dest_dir = target_root.join("real-os");
+        fs::create_dir_all(&dest_dir).expect("create seeded real-os directory");
+        fs::copy(seed_file, dest_dir.join("history")).expect("copy seeded real-os history");
+        assert_clean_seed_scan(target_root);
+    }
 }
 
 fn artifact_observation(scan: RealFsArtifactScan) -> RealOsArtifactObservation {
@@ -163,7 +260,7 @@ fn evaluate_case(
 fn positive_real_os_fault_free_run_seals_and_checks_legal() {
     let versions = canonical_versions().expect("canonical versions");
     let temp = TestDir::new("complete");
-    let output = run_helper(&temp.path, None);
+    let output = run_helper(&temp.path, None, None);
     assert!(
         output.status.success(),
         "helper failed: {}",
@@ -204,6 +301,12 @@ fn positive_real_os_process_kill_matrix_matches_crash_oracle() {
         REAL_OS_SCENARIO_EVENTS,
         REAL_OS_SCENARIO_EVENTS + 1,
     ];
+    let needed_seeds: Vec<usize> = targets
+        .iter()
+        .copied()
+        .filter_map(|target| target.checked_sub(1))
+        .collect();
+    let seeds = PreseededSnapshots::build(&needed_seeds);
     let stages = [
         RealOsWriteStage::BeforeLock,
         RealOsWriteStage::LockAcquired,
@@ -227,9 +330,17 @@ fn positive_real_os_process_kill_matrix_matches_crash_oracle() {
                     break;
                 };
                 let temp = TestDir::new("crash");
+                let resume_from_version = if target > 0 {
+                    let seed_version = target - 1;
+                    seeds.seed_into(seed_version, &temp.path);
+                    Some(u64::try_from(seed_version).expect("small seed version"))
+                } else {
+                    None
+                };
                 let output = run_helper(
                     &temp.path,
                     Some((u64::try_from(target).expect("small target"), stage)),
+                    resume_from_version,
                 );
                 assert!(
                     output.status.success(),
@@ -336,7 +447,7 @@ fn positive_real_os_stale_writer_and_wrong_fence_are_non_mutating() {
 fn positive_interrupted_artifacts_are_visible_and_recovery_is_mutation_free() {
     let versions = canonical_versions().expect("canonical versions");
     let temp = TestDir::new("artifacts");
-    let output = run_helper(&temp.path, Some((2, RealOsWriteStage::TempSynced)));
+    let output = run_helper(&temp.path, Some((2, RealOsWriteStage::TempSynced)), None);
     assert!(output.status.success());
     let scan = RealFs::scan_readonly(&temp.path).expect("interrupted artifact scan");
     assert!(
