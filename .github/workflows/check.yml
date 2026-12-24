@@ -43,6 +43,7 @@ jobs:
       cache_pruning: ${{ steps.scope.outputs.cache_pruning }}
       sign_action: ${{ steps.scope.outputs.sign_action }}
       verify_proof_action: ${{ steps.scope.outputs.verify_proof_action }}
+      pulumi: ${{ steps.scope.outputs.pulumi }}
       tier: ${{ steps.scope.outputs.tier }}
       fault: ${{ steps.scope.outputs.fault }}
       no_default: ${{ steps.scope.outputs.no_default }}
@@ -153,6 +154,37 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
           python3 scripts/check-cli-docs-coverage.py
           python3 docs/prototypes/prototype_audit.py
+
+  linux_pulumi:
+    name: check (linux pulumi)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.pulumi == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            infra/pulumi/package-lock.json
+            infra/pulumi/policy/package-lock.json
+      - name: Validate Pulumi infra package
+        working-directory: infra/pulumi
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Validate Pulumi policy package
+        working-directory: infra/pulumi/policy
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
 
   linux_build:
     name: check (linux build)
@@ -512,9 +544,9 @@ jobs:
           rm -f "$active_units"
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
           echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
-      - name: Cache cargo-nextest
+      - name: Restore cargo-nextest cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-nextest*
           key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
@@ -1090,7 +1122,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_build, linux_static, linux_secondary, linux_shard, linux_e5, linux_sign_action, linux_verify_proof_action, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_pulumi, linux_build, linux_static, linux_secondary, linux_shard, linux_e5, linux_sign_action, linux_verify_proof_action, prune_target_caches_dry_run]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -1112,6 +1144,7 @@ jobs:
           SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_SIGN_ACTION: ${{ needs.scope.outputs.sign_action }}
           SCOPE_VERIFY_PROOF_ACTION: ${{ needs.scope.outputs.verify_proof_action }}
+          SCOPE_PULUMI: ${{ needs.scope.outputs.pulumi }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
           SCOPE_E5: ${{ needs.scope.outputs.e5 }}
@@ -1119,6 +1152,7 @@ jobs:
           LINUX_AUTOMATION_RESULT: ${{ needs.linux_automation.result }}
           LINUX_CONFORMANCE_STATIC_RESULT: ${{ needs.linux_conformance_static.result }}
           LINUX_DOCS_STATIC_RESULT: ${{ needs.linux_docs_static.result }}
+          LINUX_PULUMI_RESULT: ${{ needs.linux_pulumi.result }}
           LINUX_BUILD_RESULT: ${{ needs.linux_build.result }}
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
@@ -1128,10 +1162,11 @@ jobs:
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, pulumi=$SCOPE_PULUMI, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
+          echo "linux_pulumi result: $LINUX_PULUMI_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
@@ -1192,10 +1227,25 @@ jobs:
               verify_proof_action_ok=true
             fi
           fi
+          need_linux_pulumi=false
+          if [[ "$SCOPE_PULUMI" == "true" ]]; then
+            need_linux_pulumi=true
+          fi
+          linux_pulumi_ok=false
+          if [[ "$need_linux_pulumi" == "true" ]]; then
+            if [[ "$LINUX_PULUMI_RESULT" == "success" ]]; then
+              linux_pulumi_ok=true
+            fi
+          else
+            if [[ "$LINUX_PULUMI_RESULT" == "skipped" || "$LINUX_PULUMI_RESULT" == "success" ]]; then
+              linux_pulumi_ok=true
+            fi
+          fi
           if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$LINUX_AUTOMATION_RESULT" == "skipped" || "$LINUX_AUTOMATION_RESULT" == "success" ) &&
                   ( "$LINUX_CONFORMANCE_STATIC_RESULT" == "skipped" || "$LINUX_CONFORMANCE_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_DOCS_STATIC_RESULT" == "skipped" || "$LINUX_DOCS_STATIC_RESULT" == "success" ) &&
+                  ( "$LINUX_PULUMI_RESULT" == "skipped" || "$LINUX_PULUMI_RESULT" == "success" ) &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
@@ -1243,6 +1293,7 @@ jobs:
             if [[ "$linux_automation_ok" == "true" &&
                   "$linux_conformance_static_ok" == "true" &&
                   "$linux_docs_static_ok" == "true" &&
+                  "$linux_pulumi_ok" == "true" &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   "$linux_static_ok" == "true" &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
@@ -1262,6 +1313,9 @@ jobs:
             fi
             if [[ "$linux_docs_static_ok" != "true" ]]; then
               echo "linux_docs_static failed, was cancelled, or was unexpectedly skipped (result=$LINUX_DOCS_STATIC_RESULT, docs_static=$SCOPE_DOCS_STATIC)."
+            fi
+            if [[ "$linux_pulumi_ok" != "true" ]]; then
+              echo "linux_pulumi failed, was cancelled, or did not complete (result=$LINUX_PULUMI_RESULT, required=$need_linux_pulumi)."
             fi
             if [[ "$linux_static_ok" != "true" ]]; then
               echo "linux_static failed, was cancelled, or was unexpectedly skipped (result=$LINUX_STATIC_RESULT, static_scripts=$SCOPE_STATIC_SCRIPTS)."
@@ -1307,6 +1361,10 @@ jobs:
           fi
           if [[ "$LINUX_DOCS_STATIC_RESULT" != "skipped" && "$LINUX_DOCS_STATIC_RESULT" != "success" ]]; then
             echo "linux_docs_static failed or was cancelled (result=$LINUX_DOCS_STATIC_RESULT)."
+            failed=1
+          fi
+          if [[ "$linux_pulumi_ok" != "true" ]]; then
+            echo "linux_pulumi failed, was cancelled, or did not complete (result=$LINUX_PULUMI_RESULT, required=$need_linux_pulumi)."
             failed=1
           fi
           if [[ "$sign_action_ok" != "true" ]]; then
@@ -1829,9 +1887,9 @@ jobs:
           Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
           python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
           "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Cache cargo-nextest
+      - name: Restore cargo-nextest cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-nextest*
           key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152

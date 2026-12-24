@@ -141,7 +141,7 @@ HOME_DIRECT_CONTROLS = (
     ("working-copy-list", 'id="file-tree-list"'),
     ("unified-diff-view", 'id="diff-container"'),
     ("ord-verb-toolbar", 'class="ord-verb-btn'),
-    ("clickable-dag-nodes", 'class="dag-node'),
+    ("clickable-dag-nodes", 'id="dag-svg"'),
     ("timeline-scrubber", 'id="timeline-scrubber"'),
 )
 
@@ -166,6 +166,10 @@ UNSHIPPED_PATTERNS: dict[str, re.Pattern[str]] = {
         r"\b(?:CNSA\s*2\.0|FIPS\s*140|BSI\s*&amp;\s*ANSSI)\b",
         re.IGNORECASE,
     ),
+    "outdated-crypto": re.compile(
+        r"(?:\bEd25519\b|\bBLAKE3\b|(?<![#\w])b3:)",
+        re.IGNORECASE,
+    ),
 }
 
 LEGACY_PATTERNS = (
@@ -185,6 +189,9 @@ HONESTY_PATTERNS = (
     ("unsupported_cnsa", re.compile(r"\bCNSA\b", re.IGNORECASE)),
     ("unsupported_hsm", re.compile(r"\bHSM\b|\bhardware-backed\b", re.IGNORECASE)),
     ("unsupported_soc2", re.compile(r"\bSOC\s*2\b|\bISO\s*27001\b|\bFedRAMP\b", re.IGNORECASE)),
+    ("outdated_ed25519", re.compile(r"\bEd25519\b", re.IGNORECASE)),
+    ("outdated_blake3", re.compile(r"\bBLAKE3\b", re.IGNORECASE)),
+    ("outdated_b3_prefix", re.compile(r"(?<![#\w])b3:", re.IGNORECASE)),
 )
 
 SUITE_CLUTTER_PATTERNS = (
@@ -607,6 +614,22 @@ def audit() -> dict[str, object]:
                 for rule, pattern in EXTERNAL_CDN_PATTERNS:
                     if pattern.search(line):
                         clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+
+    scanned_rel = set(ASSET_FILES)
+    for extra_path in sorted(PROTOTYPE_DIR.rglob("*")):
+        if not extra_path.is_file() or extra_path.suffix.lower() not in {".html", ".js"}:
+            continue
+        rel_name = extra_path.relative_to(PROTOTYPE_DIR).as_posix()
+        if rel_name in scanned_rel:
+            continue
+        text = extra_path.read_text(encoding="utf-8")
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in LEGACY_PATTERNS:
+                if pattern.search(line):
+                    legacy_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+            for rule, pattern in HONESTY_PATTERNS:
+                if pattern.search(line):
+                    honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
 
     html_path = PROTOTYPE_DIR / "index.html"
     html_text = html_path.read_text(encoding="utf-8") if html_path.exists() else ""
