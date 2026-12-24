@@ -57,7 +57,7 @@ pub(crate) fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cli
     if args.json && !args.yes {
         return Err(CliError::NeedsYes);
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;
@@ -308,7 +308,8 @@ fn prepare_revision(
             }
         })?;
 
-    let current_change = load_change_from_store(store, &current_view.working_copy)?;
+    let current_change =
+        load_change_from_store(store, repo.workspace_working_copy(&current_view)?)?;
     let plans = plan_changed_paths(
         store,
         &mut tree_cache,

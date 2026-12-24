@@ -162,7 +162,7 @@ pub(crate) fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), C
         )));
     }
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
 
     let stored_view_id = idx.current_view().ok_or(KernelError::InvalidParams(
@@ -196,6 +196,8 @@ pub(crate) fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), C
     let (left_ids, right_ids) =
         resolve_ranges(&repo, &overlay, &idx, &effective_view, &mut listing, args)?;
 
+    let effective_wc = repo.workspace_working_copy(&effective_view)?;
+    let stored_wc = repo.workspace_working_copy(&stored_view)?;
     let mut tree_cache = TreeCache::new(&overlay);
     let mut left_revs = Vec::with_capacity(left_ids.len());
     for id in &left_ids {
@@ -204,8 +206,8 @@ pub(crate) fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), C
             &idx,
             &mut listing,
             &mut tree_cache,
-            &effective_view,
-            &stored_view,
+            effective_wc,
+            stored_wc,
             used_simulated,
             id,
             args.context,
@@ -219,8 +221,8 @@ pub(crate) fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), C
             &idx,
             &mut listing,
             &mut tree_cache,
-            &effective_view,
-            &stored_view,
+            effective_wc,
+            stored_wc,
             used_simulated,
             id,
             args.context,
@@ -305,14 +307,14 @@ fn resolve_ranges<S: ObjectStore>(
         return Ok((vec![old_id], vec![new_id]));
     }
 
+    let wc = repo.workspace_working_copy(view)?;
     match args.specs.as_slice() {
         [range1, range2] => {
             let left_set = revset::resolve_set_with(repo, store, idx, Some(view), range1, listing)?;
             let right_set =
                 revset::resolve_set_with(repo, store, idx, Some(view), range2, listing)?;
-            let left_ordered = order_oldest_first(store, idx, Some(&view.working_copy), &left_set)?;
-            let right_ordered =
-                order_oldest_first(store, idx, Some(&view.working_copy), &right_set)?;
+            let left_ordered = order_oldest_first(store, idx, Some(wc), &left_set)?;
+            let right_ordered = order_oldest_first(store, idx, Some(wc), &right_set)?;
             Ok((left_ordered, right_ordered))
         }
         [base_expr, rev1_expr, rev2_expr] => {
@@ -327,9 +329,8 @@ fn resolve_ranges<S: ObjectStore>(
             let mut right_set = revset::ancestors_of_cached(store, [rev2_id], &mut cache)?;
             right_set.retain(|id| !base_anc.contains(id));
 
-            let left_ordered = order_oldest_first(store, idx, Some(&view.working_copy), &left_set)?;
-            let right_ordered =
-                order_oldest_first(store, idx, Some(&view.working_copy), &right_set)?;
+            let left_ordered = order_oldest_first(store, idx, Some(wc), &left_set)?;
+            let right_ordered = order_oldest_first(store, idx, Some(wc), &right_set)?;
             Ok((left_ordered, right_ordered))
         }
         _ => Err(CliError::Kernel(KernelError::InvalidParams(
@@ -472,8 +473,8 @@ fn load_revision_data<S: ObjectStore>(
     idx: &OpIndex,
     listing: &mut Listing<'_, S>,
     tree_cache: &mut TreeCache<'_>,
-    effective_view: &View,
-    stored_view: &View,
+    effective_wc: &ObjectId,
+    stored_wc: &ObjectId,
     used_simulated: bool,
     id: &ObjectId,
     context: usize,
@@ -481,8 +482,8 @@ fn load_revision_data<S: ObjectStore>(
     let change = load_change(store, id)?;
     let has_conflict = tree_cache.has_conflict(&change.tree)?;
     let creator = idx.creator(id).or_else(|| {
-        if used_simulated && id == &effective_view.working_copy {
-            idx.creator(&stored_view.working_copy)
+        if used_simulated && id == effective_wc {
+            idx.creator(stored_wc)
         } else {
             None
         }
