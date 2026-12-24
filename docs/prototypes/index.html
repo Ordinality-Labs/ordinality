@@ -195,6 +195,10 @@
                     <div class="stat-box-val" id="bridge-drift-count">0 drift</div>
                   </div>
                 </div>
+                <div class="drift-controls-row">
+                  <button type="button" class="btn btn-sm drift-toggle-btn" id="simulate-drift-btn" aria-pressed="false">Simulate Drift</button>
+                  <button type="button" class="btn btn-sm" id="resolve-drift-btn">Resolve Drift</button>
+                </div>
               </div>
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
@@ -214,33 +218,51 @@
               </div>
             </aside>
 
-            <!-- 2. Center Parked & Diverged Revisions Table -->
-            <section class="card" aria-label="Parked and Diverged Revisions">
-              <div class="card-header">
-                <div class="file-header-left">
-                  <h2 class="panel-heading">Parked &amp; Diverged Revisions</h2>
-                  <span class="badge" id="bridge-revisions-count">3 revisions</span>
+            <!-- 2. Center Parked & Diverged Revisions Table + Unified Tree Diff -->
+            <div class="bridge-center-col">
+              <section class="card" aria-label="Parked and Diverged Revisions">
+                <div class="card-header">
+                  <div class="file-header-left">
+                    <h2 class="panel-heading">Parked &amp; Diverged Revisions</h2>
+                    <span class="badge" id="bridge-revisions-count">3 revisions</span>
+                  </div>
+                  <div id="bridge-filter-slot">
+                    <span class="mono text-muted" style="font-size: 11px;">ord git mapping</span>
+                  </div>
                 </div>
-                <span class="mono text-muted" style="font-size: 11px;">ord log --bridge</span>
-              </div>
-              <div class="wb-2d-scroll" style="overflow-x: auto;">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Change ID</th>
-                      <th>Git Commit SHA</th>
-                      <th>Status</th>
-                      <th class="text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody id="bridge-revisions-tbody"></tbody>
-                </table>
-              </div>
-              <div class="card-footer">
-                <span id="bridge-table-summary">Showing 3 of 3 tracked bridge revisions</span>
-                <span>Click any row to inspect tree &amp; ref state</span>
-              </div>
-            </section>
+                <div class="wb-2d-scroll" style="overflow-x: auto;">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Change ID</th>
+                        <th>Git Commit SHA</th>
+                        <th>Status</th>
+                        <th class="text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="bridge-revisions-tbody"></tbody>
+                  </table>
+                </div>
+                <div class="card-footer">
+                  <span id="bridge-table-summary">Showing 3 of 3 tracked bridge revisions</span>
+                  <span>Click any row to inspect tree &amp; ref state</span>
+                </div>
+              </section>
+
+              <section class="card" id="bridge-diff-card" aria-label="Unified Tree Diff">
+                <div class="card-header">
+                  <h2 class="panel-heading">Unified Tree Diff</h2>
+                  <span class="mono text-muted" style="font-size: 11px;" id="bridge-diff-meta">ord diff · ord-change-7c1b</span>
+                </div>
+                <div class="bridge-diff-tabs" id="bridge-diff-tabs" role="tablist" aria-label="Affected files in revision"></div>
+                <div class="bridge-diff-drift-banner" id="bridge-diff-drift-banner" hidden></div>
+                <div class="bridge-diff-subheader" id="bridge-diff-subheader">
+                  <span class="bridge-diff-tree-label" id="bridge-diff-git-label">--- .git tree 9f2e10a4c8b1</span>
+                  <span class="bridge-diff-tree-label is-focused-tree" id="bridge-diff-ord-label">+++ .ord tree 4c8b19f2e10a</span>
+                </div>
+                <div class="bridge-diff-body" id="bridge-diff-body" tabindex="0" role="region" aria-label="Unified tree diff" data-focus-side="ord"></div>
+              </section>
+            </div>
 
             <!-- 3. Right Side-by-Side Ref & Tree Inspector (420px) -->
             <aside class="card" aria-label="Ref and Tree Inspector">
@@ -254,22 +276,22 @@
               <div class="card-section">
                 <div class="section-label mb-2">.GIT VS .ORD TREE COMPARISON</div>
                 <div class="stat-grid-2">
-                  <div class="tree-card">
+                  <button type="button" class="tree-card tree-card-btn" id="tree-card-git" data-tree-side="git" aria-pressed="false">
                     <div class="tree-card-head">
-                      <span style="font-weight: 500;">.git tree</span>
+                      <span class="tree-card-title">.git tree</span>
                       <span class="text-muted">HEAD</span>
                     </div>
                     <div class="tree-hash text-muted" id="git-tree-hash">tree 9f2e10a4c8b1</div>
                     <div class="tree-ref" id="git-tree-ref">refs/heads/main</div>
-                  </div>
-                  <div class="tree-card">
+                  </button>
+                  <button type="button" class="tree-card tree-card-btn is-active" id="tree-card-ord" data-tree-side="ord" aria-pressed="true">
                     <div class="tree-card-head">
-                      <span class="text-accent" style="font-weight: 500;">.ord tree</span>
+                      <span class="tree-card-title text-accent">.ord tree</span>
                       <span class="text-muted">working</span>
                     </div>
                     <div class="tree-hash" id="ord-tree-hash">tree 4c8b19f2e10a</div>
                     <div class="tree-ref" id="ord-tree-ref">refs/ord/heads/main</div>
-                  </div>
+                  </button>
                 </div>
               </div>
               <div class="card-section">
@@ -281,11 +303,11 @@
               </div>
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 6px; border-bottom: none;">
-                  <span class="section-label" id="inspector-preview-label">DRY-RUN PREVIEW</span>
+                  <span class="section-label" id="inspector-preview-label">CLI SYNC PREVIEW</span>
                   <span class="mono text-muted" style="font-size: 11px;">ord git sync</span>
                 </div>
                 <div class="dry-run-box">
-                  <div class="dry-run-cmd" id="dry-run-cmd">$ ord git sync --dry-run</div>
+                  <div class="dry-run-cmd" id="dry-run-cmd">$ ord git push --dry-run origin main</div>
                   <div class="dry-run-out" id="dry-run-output"></div>
                 </div>
                 <div class="action-row-end">
@@ -323,16 +345,42 @@
                   <h2 class="panel-heading" id="proof-detail-title">pcc_8f2a9c41</h2>
                   <span class="code-chip">ord proof verify --offline</span>
                 </div>
-                <span class="badge badge-accent badge-mono" id="proof-detail-verdict">VERIFIED (OFFLINE)</span>
+                <span class="badge badge-accent badge-mono" id="proof-detail-verdict">ACCEPTED (EXIT 0)</span>
               </div>
               <div class="kv-table" id="proof-detail-meta"></div>
+
+              <!-- Fault & Tamper Simulator Toolbar -->
+              <div class="card-section fault-simulator-bar" id="proof-fault-simulator" aria-label="Fault and Tamper Simulator">
+                <div class="fault-simulator-head">
+                  <span class="section-label">FAULT SIMULATOR</span>
+                  <button type="button" class="link-btn" id="reset-faults-btn">Reset</button>
+                </div>
+                <div class="fault-chip-group" role="group" aria-label="Simulated verification faults">
+                  <button type="button" class="fault-chip" data-fault="digest" aria-pressed="false">Corrupt BLAKE3 digest</button>
+                  <button type="button" class="fault-chip" data-fault="signer" aria-pressed="false">Untrusted signer</button>
+                  <button type="button" class="fault-chip" data-fault="scope" aria-pressed="false">Out-of-scope path</button>
+                  <button type="button" class="fault-chip" data-fault="parent" aria-pressed="false">Missing parent object</button>
+                </div>
+              </div>
+
+              <!-- Live Warrant Scope Path Tester -->
+              <div class="card-section warrant-tester-bar" id="warrant-scope-tester" aria-label="Warrant Scope Path Tester">
+                <div class="warrant-tester-row">
+                  <label class="section-label" for="scope-path-input">WARRANT SCOPE TESTER</label>
+                  <input type="text" class="warrant-input" id="scope-path-input" placeholder="e.g. src/auth/token.rs" aria-label="Test file path against warrant scope">
+                  <button type="button" class="btn btn-sm" id="test-path-btn">Test Path</button>
+                </div>
+                <div class="warrant-result" id="scope-test-result" role="status" aria-live="polite"></div>
+              </div>
+
+              <!-- Verification Checklist -->
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
                   <span class="section-label">VERIFICATION CHECKLIST</span>
                   <button type="button" class="btn btn-sm btn-primary" id="rerun-proof-verify-btn">Re-verify Offline</button>
                 </div>
                 <div id="proof-checks-list"></div>
-                <div class="save-feedback" id="proof-verify-feedback" aria-live="polite"></div>
+                <div class="save-feedback" id="proof-verify-feedback" role="status" aria-live="polite"></div>
               </div>
             </section>
 
@@ -343,7 +391,11 @@
                 <span class="mono text-muted" style="font-size: 11px;">ord proof show --json</span>
               </div>
               <div class="card-section">
-                <pre class="json-viewer" id="proof-json-viewer"></pre>
+                <div class="diagnostic-banner" id="proof-diagnostic-banner">
+                  <span class="mono">diagnosticOnly: true</span>
+                  <span>Unverified until <code class="mono">ord proof verify --offline</code> runs</span>
+                </div>
+                <div class="json-viewer" id="proof-json-viewer" role="region" aria-label="Diagnostic JSON projection" tabindex="0"></div>
               </div>
               <div class="card-footer">
                 <span>Draft schema (not frozen)</span>
