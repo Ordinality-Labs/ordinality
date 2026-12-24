@@ -20,9 +20,9 @@ use crate::repo::Repo;
 use crate::term::Style;
 use crate::wc::tree::TreeCache;
 
-pub(super) use crate::ops::take_reported_scope_violation;
 pub(crate) use crate::ops::{delegation_scope_patterns, enforce_agent_scope, uncovered_paths};
 pub(crate) use crate::prefs::normalize_scope_pattern;
+pub(super) use pqvcs_cli_core::ops::take_reported_scope_violation;
 
 /// Builds the signed `DelegationScope.patterns` list from validated `--scope`
 /// and `--deny-path` arguments. Defaults to `**` only when `--scope` is omitted.
