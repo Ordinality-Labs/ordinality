@@ -57,6 +57,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     ".github/workflows/storefront-drift.yml": ("test_storefront_audit",),
     ".github/workflows/repro.yml": (
+        "test_aws_lc_prefix",
         "test_repro_paths",
         "test_required_checks",
         "test_storefront_audit",
@@ -74,6 +75,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/workflows/codeql.yml": ("test_ci_scope", "test_workflow_cache_keys"),
     ".github/codeql/codeql-config.yml": ("test_ci_scope",),
     ".github/workflows/check.yml": (
+        "test_aws_lc_prefix",
         "test_ci_scope",
         "test_configure_windows_lld_link",
         "test_docs_static_scope",
@@ -95,6 +97,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/ci-scope-graph.py": ("test_ci_scope", "test_repro_paths"),
     "scripts/sccache-probe.sh": ("test_ci_runner",),
+    "scripts/aws-lc-prefix.py": ("test_aws_lc_prefix",),
     "Dockerfile": ("test_ci_runner",),
     "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks"),
     "scripts/check.sh": (
