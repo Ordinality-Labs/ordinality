@@ -5,7 +5,11 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{ArgAction, Parser, Subcommand};
+use clap::{ArgAction, Args, Parser, Subcommand};
+
+mod dispatch;
+#[cfg(test)]
+mod tests;
 
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
@@ -141,21 +145,8 @@ EXAMPLES
   ord log --no-graph -T '{change} {rev} {signer} {desc}'
 ";
 
-/// Local-first signed, undoable version control with Git colocation,
-/// coding-agent attribution, and offline proof verification.
-///
-/// Early developer preview: runs locally with no remote server or daemon,
-/// contacting the network only for `ord git fetch`, `ord git push`, and
-/// `ord rehearse --github`. Every change is recorded as a signed operation,
-/// and `ord undo` takes it back.
-#[derive(Debug, Parser)]
-#[command(
-    name = "ord",
-    version = version::CLAP_VERSION,
-    arg_required_else_help = true,
-    after_help = CLI_AFTER_HELP
-)]
-struct Cli {
+#[derive(Debug, Args)]
+struct GlobalArgs {
     /// Run as if ord was started in <PATH> instead of the current directory.
     /// May be repeated; each path is resolved relative to the previous one.
     #[arg(
@@ -190,6 +181,25 @@ struct Cli {
     /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
     #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
     time: Option<TimeChoice>,
+}
+
+/// Local-first signed, undoable version control with Git colocation,
+/// coding-agent attribution, and offline proof verification.
+///
+/// Early developer preview: runs locally with no remote server or daemon,
+/// contacting the network only for `ord git fetch`, `ord git push`, and
+/// `ord rehearse --github`. Every change is recorded as a signed operation,
+/// and `ord undo` takes it back.
+#[derive(Debug, Parser)]
+#[command(
+    name = "ord",
+    version = version::CLAP_VERSION,
+    arg_required_else_help = true,
+    after_help = CLI_AFTER_HELP
+)]
+struct Cli {
+    #[command(flatten)]
+    global: GlobalArgs,
     #[command(subcommand)]
     command: Command,
 }
@@ -359,17 +369,17 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
 
 fn run(cli: &Cli) -> Result<(), CliError> {
     if let Command::Version(a) = &cli.command {
-        if cli.change_dir.is_empty() && cli.repository.is_none() {
+        if cli.global.change_dir.is_empty() && cli.global.repository.is_none() {
             return version::version(a);
         }
     }
     let presentation = Presentation::resolve(
-        cli.color,
-        cli.no_pager,
-        cli.time,
+        cli.global.color,
+        cli.global.no_pager,
+        cli.global.time,
         json_command(&cli.command).is_some(),
     );
-    let ctx = RunContext::resolve(&cli.change_dir, cli.repository.as_deref())?
+    let ctx = RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
         .with_presentation(presentation);
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
@@ -621,131 +631,11 @@ pub fn run_binary() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let cli = Cli::parse_from(expanded_args);
+    let cli = match dispatch::parse_cli_from(&expanded_args) {
+        Ok(cli) => cli,
+        Err(err) => err.exit(),
+    };
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli.command);
     finish_exit(run(&cli), json_cmd, is_proof_verify)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn os_args(items: &[&str]) -> Vec<OsString> {
-        items.iter().map(OsString::from).collect()
-    }
-
-    #[test]
-    fn fast_path_matches_exact_commands() {
-        assert_eq!(
-            match_fast_path(&os_args(&["version"])),
-            Some(FastPath::Version { json: false })
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["--version"])),
-            Some(FastPath::Version { json: false })
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["-V"])),
-            Some(FastPath::Version { json: false })
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["version", "--json"])),
-            Some(FastPath::Version { json: true })
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["status"])),
-            Some(FastPath::Status)
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["config", "list"])),
-            Some(FastPath::ConfigList { json: false })
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["config", "list", "--json"])),
-            Some(FastPath::ConfigList { json: true })
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["config", "path"])),
-            Some(FastPath::ConfigPath { json: false })
-        );
-        assert_eq!(
-            match_fast_path(&os_args(&["config", "path", "--json"])),
-            Some(FastPath::ConfigPath { json: true })
-        );
-    }
-
-    #[test]
-    fn fast_path_falls_through_for_flags_help_and_extra_args() {
-        for args in [
-            &[][..],
-            &["-h"],
-            &["--help"],
-            &["version", "--help"],
-            &["version", "-h"],
-            &["version", "--json", "--json"],
-            &["--json", "version"],
-            &["-C", ".", "version"],
-            &["-C", ".", "--version"],
-            &["-C", ".", "-V"],
-            &["--version", "--extra"],
-            &["-V", "--extra"],
-            &["-R", ".", "version"],
-            &["--repository", ".", "version"],
-            &["status", "--help"],
-            &["status", "--json"],
-            &["-C", ".", "status"],
-            &["-R", ".", "status"],
-            &["config"],
-            &["config", "--help"],
-            &["config", "list", "--help"],
-            &["config", "list", "--json", "--extra"],
-            &["config", "path", "--help"],
-            &["config", "get", "format"],
-            &["save", "-m", "hi"],
-        ] {
-            assert_eq!(match_fast_path(&os_args(args)), None, "args={args:?}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn fast_path_rejects_non_utf8_trailing_arg() {
-        use std::os::unix::ffi::OsStrExt;
-        let bad = OsStr::from_bytes(b"\xff").to_os_string();
-        assert_eq!(
-            match_fast_path(&[OsString::from("version"), bad.clone()]),
-            None
-        );
-        assert_eq!(
-            match_fast_path(&[OsString::from("config"), OsString::from("list"), bad]),
-            None
-        );
-    }
-
-    #[test]
-    fn help_topics_cover_all_revset_functions_and_template_placeholders() {
-        let revsets = help_topic_text(&os_args(&["help", "revsets"])).unwrap();
-        for func in crate::revset::REVSET_FUNCTIONS {
-            assert!(
-                revsets.contains(&format!("{func}(")),
-                "ord help revsets missing {func}(...)"
-            );
-        }
-        for op in ["A..B", "..B", "A..", "A & B", "A ~ B", "A | B"] {
-            assert!(revsets.contains(op), "ord help revsets missing {op}");
-        }
-
-        let templates = help_topic_text(&os_args(&["help", "templates"])).unwrap();
-        for name in crate::prefs::ALL_LOG_PLACEHOLDER_NAMES {
-            assert!(
-                templates.contains(&format!("{{{name}}}")),
-                "ord help templates missing {{{name}}}"
-            );
-        }
-
-        assert_eq!(help_topic_text(&os_args(&["help"])), None);
-        assert_eq!(help_topic_text(&os_args(&["help", "log"])), None);
-        assert_eq!(help_topic_text(&os_args(&["help", "unknown"])), None);
-    }
 }
