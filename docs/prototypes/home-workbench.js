@@ -271,7 +271,7 @@
     }
     const hexA = acc.toString(16).padStart(8, '0');
     const hexB = ((acc ^ 0x5a3c9f1d) >>> 0).toString(16).padStart(8, '0');
-    return 'sha384:' + hexA + hexB;
+    return 'b3:' + hexA + hexB;
   }
 
   function renderFileTree() {
