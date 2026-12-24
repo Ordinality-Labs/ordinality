@@ -25,7 +25,6 @@ fn set_mtime(path: &Path, time: SystemTime) {
         .unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn reset_smudges_racy_same_second_same_size_edit_without_git_refresh() {
     let Some(scratch) = init_scratch("reset-racy-smudge") else {
@@ -118,7 +117,6 @@ fn reset_smudges_racy_same_second_same_size_edit_without_git_refresh() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn reset_restores_prior_index_mtime_for_read_tree_and_falls_back_when_missing() {
     let Some(scratch) = init_scratch("reset-temp-mtime") else {

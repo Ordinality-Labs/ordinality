@@ -1055,7 +1055,7 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 
 mod refresh;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod racy_tests;
 
 #[cfg(test)]
