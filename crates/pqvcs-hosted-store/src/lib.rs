@@ -283,6 +283,7 @@ pub struct PgTlsSessionObservation {
 }
 
 /// PostgreSQL adapter pinned to one validated hosted scope.
+#[derive(Clone)]
 pub struct PgHostedStore {
     config: StoreConfig,
     scope: HostedScope,

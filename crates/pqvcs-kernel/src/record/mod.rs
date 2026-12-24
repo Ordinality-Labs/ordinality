@@ -41,8 +41,9 @@ pub use identity::{ApprovalRecord, ApproverRole, IdentityChange, IdentityRecord}
 pub use localop::{op_id, op_type, previous_operation_hash, LocalOperationRecord};
 pub use stored::{PublicKeyFile, StoredRecord};
 pub use warrant_enforcement::{
-    enforce_warrant, AcceptedWarrantUse, WarrantContext, WarrantEnforcementError,
-    WarrantEnforcementResult, WarrantUseState,
+    enforce_warrant, enforce_warrant_with_verified_delegation, AcceptedWarrantUse,
+    VerifiedWarrantContext, WarrantContext, WarrantEnforcementError, WarrantEnforcementResult,
+    WarrantUseState,
 };
 
 use crate::crypto::{
