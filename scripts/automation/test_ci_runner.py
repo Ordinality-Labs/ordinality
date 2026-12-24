@@ -365,7 +365,6 @@ if [[ "$sub" == "stop" ]]; then
     exit 0
 fi
 if [[ "$sub" == "run" ]]; then
-    echo "run $*" >> "{self.podman_log}"
     is_warm=0
     cname=""
     prev=""
@@ -379,6 +378,7 @@ if [[ "$sub" == "run" ]]; then
         prev="$a"
     done
     if [[ "$is_warm" -eq 1 ]]; then
+        echo "run $*" >> "{self.podman_log}"
         cat >/dev/null
         delay="$(cat "{self.warm_delay_file}")"
         if [[ "$delay" != "0" ]]; then
@@ -401,6 +401,7 @@ if [[ "$sub" == "run" ]]; then
         trap 'cleanup_sleep; exit 143' TERM INT
     fi
     sleep_secs="$(cat "{self.container_sleep_file}")"
+    echo "run $*" >> "{self.podman_log}"
     if [[ "$sleep_secs" != "0" ]]; then
         sleep "$sleep_secs" </dev/null >/dev/null 2>&1 &
         sleep_pid=$!
