@@ -17,6 +17,7 @@ use crate::commands::agent::AgentArgs;
 use crate::commands::apply::ApplyArgs;
 use crate::commands::branch::{BranchCommand, BranchDeleteArgs, BranchListArgs, BranchSetArgs};
 use crate::commands::bugreport::BugreportArgs;
+use crate::commands::completions::CompletionsArgs;
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
@@ -114,6 +115,7 @@ pub(super) enum TopCommand {
     Tag,
     Key,
     Rehearse,
+    Completions,
     Bugreport,
 }
 
@@ -160,6 +162,7 @@ impl TopCommand {
             "tag" => Some(Self::Tag),
             "key" => Some(Self::Key),
             "rehearse" => Some(Self::Rehearse),
+            "completions" => Some(Self::Completions),
             "bugreport" => Some(Self::Bugreport),
             _ => None,
         }
@@ -207,6 +210,7 @@ impl TopCommand {
             Self::Tag => "tag",
             Self::Key => "key",
             Self::Rehearse => "rehearse",
+            Self::Completions => "completions",
             Self::Bugreport => "bugreport",
         }
     }
@@ -307,7 +311,7 @@ impl TopCommand {
                 .about("Pack loose objects into compressed packfiles and clean up stale files")
                 .long_about(None),
             Self::Doctor => cmd
-                .about("Inspect stranded local work, interrupted operations, and stale locks (read-only)")
+                .about("Check local environment, repository health, stranded work, and stale locks (read-only)")
                 .long_about(None),
             Self::Config => cmd
                 .about("Inspect or update repository configuration in `.ord/config`")
@@ -347,6 +351,9 @@ impl TopCommand {
                 .long_about(None),
             Self::Rehearse => cmd
                 .about("Rehearse integrating several candidates without changing anything")
+                .long_about(None),
+            Self::Completions => cmd
+                .about("Generate shell completion scripts for bash, zsh, fish, or powershell")
                 .long_about(None),
             Self::Bugreport => cmd
                 .about("Generate a sanitized diagnostic bundle for bug reports (read-only)")
@@ -712,7 +719,7 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
         if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
             return None;
         }
-        if matches!(text, "--no-pager" | "-q" | "--quiet") {
+        if matches!(text, "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose") {
             idx = idx.saturating_add(1);
             continue;
         }
@@ -852,6 +859,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Rehearse => RehearseCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
+            TopCommand::Completions => CompletionsArgs::augment_args(base),
             TopCommand::Bugreport => BugreportArgs::augment_args(base),
         }
     };
@@ -927,6 +935,9 @@ fn extract_top_command(
         TopCommand::Tag => Command::Tag(TagCommand::from_arg_matches(sub_matches)?),
         TopCommand::Key => Command::Key(KeyCommand::from_arg_matches(sub_matches)?),
         TopCommand::Rehearse => Command::Rehearse(RehearseCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Completions => {
+            Command::Completions(CompletionsArgs::from_arg_matches(sub_matches)?)
+        }
         TopCommand::Bugreport => Command::Bugreport(BugreportArgs::from_arg_matches(sub_matches)?),
     };
     Ok(Some(command))
