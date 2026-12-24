@@ -97,7 +97,7 @@ replace Git, your forge, or your artifact-signing pipeline.
 
 ## Command reference
 
-The `ord` CLI ships 37 local commands covering everyday version control,
+The `ord` CLI ships 39 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, offline hosted controls,
 and Git colocation.
 
@@ -111,11 +111,13 @@ and Git colocation.
 | `ord save` | Describe the current change and start a new one. |
 | `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
 | `ord restore` | Take files back from another revision. |
+| `ord shelve` | Park and reapply uncommitted working-copy edits as named local shelves (`push`, `list`, `show`, `apply`, `pop`, `drop`). |
 | `ord apply` | Apply unified diff patches to the working copy. |
 | `ord undo` | Take back the last operation—or an entire agent run via `ord undo --run <prefix>`—files included. |
 | `ord redo` | Redo the last undone step, files included. |
 | `ord config` | Inspect or update repository configuration (`list`, `get`, `set`, `unset`, `path`). |
 | `ord gc` | Pack loose objects into compressed packfiles and clean up stale files. |
+| `ord doctor` | Inspect stranded local work, interrupted operations, and stale locks (read-only). |
 | `ord version` | Identify this Ordinality binary (supports `--json`). |
 | `ord bugreport` | Generate a sanitized diagnostic bundle for bug reports (read-only). |
 
