@@ -609,7 +609,8 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
             [f'["--rev-range", "{base_sha}..{doc_sha}", "--rev-range", "{base_sha}..{side_sha}"]'],
         )
 
-        # ORD_FULL_PREPUSH=1, fail-open new branch, detached HEAD, and baseline/script edits fall back.
+        # ORD_FULL_PREPUSH=1, fail-open new branch, and baseline/script edits fall back;
+        # detached HEAD still scopes to the pushed rev range from stdin.
         full_env = {**env, "ORD_FULL_PREPUSH": "1"}
         self.assertEqual(
             run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n", full_env),
@@ -622,7 +623,7 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         git(self.repo, "checkout", "--detach", doc_sha)
         self.assertEqual(
             run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n"),
-            ['["--strict-baseline"]'],
+            [f'["--rev-range", "{base_sha}..{doc_sha}"]'],
         )
         git(self.repo, "checkout", "main")
         base_edit = commit(
@@ -640,8 +641,8 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
             ['["--strict-baseline"]'],
         )
 
-        # End-to-end with real naming-guard.py: untouched legacy file is skipped on docs-only push,
-        # caught on baseline edit / detached HEAD, and newly introduced legacy tokens fail scoped push.
+        # End-to-end with real naming-guard.py: untouched legacy file is skipped on docs-only push
+        # (including detached HEAD), caught on baseline edit, and newly introduced legacy tokens fail scoped push.
         shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
         shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")
         write_text(self.repo / "docs" / "preexisting.md", f"preexisting: {LEGACY_WORD}\n")
@@ -676,11 +677,17 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         self.assertIn("docs/preexisting.md:1:", bl_fail.stderr)
 
         git(self.repo, "checkout", "--detach", real_clean)
-        det_fail = self._run_pre_push(
+        det_pass = self._run_pre_push(
             env, f"refs/heads/main {real_clean} refs/heads/main {real_base}\n"
         )
-        self.assertNotEqual(det_fail.returncode, 0)
-        self.assertIn("docs/preexisting.md:1:", det_fail.stderr)
+        self.assertEqual(det_pass.returncode, 0, det_pass.stdout + det_pass.stderr)
+        self.assertIn("Naming guard passed (1 changed files checked).", det_pass.stdout)
+
+        det_bad = self._run_pre_push(
+            env, f"refs/heads/main {real_bad} refs/heads/main {real_clean}\n"
+        )
+        self.assertNotEqual(det_bad.returncode, 0)
+        self.assertIn("docs/new-legacy.md:1:", det_bad.stderr)
 
     def test_pre_push_enforces_strict_naming_guard_baseline(self) -> None:
         bin_dir = self.tmp_root / "strict_bin"
