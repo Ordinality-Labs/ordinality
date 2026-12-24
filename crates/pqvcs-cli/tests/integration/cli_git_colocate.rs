@@ -5,7 +5,6 @@ use std::fs;
 use std::path::PathBuf;
 
 use pqvcs_cli::ops::OpIndex;
-use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::record::op_type;
 
 use crate::common::fixture::Hist;
@@ -17,6 +16,7 @@ mod tests {
     use std::path::Path;
 
     use pqvcs_cli::repo::{LockMode, Repo};
+    use pqvcs_kernel::atomic_rename::rename_with_retry;
     use pqvcs_kernel::encoding::Canonical;
     use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord, Origin};
     use pqvcs_kernel::history::{Change, View};

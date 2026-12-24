@@ -9,7 +9,7 @@
 /// single subproblem before falling back to prefix/suffix matching.
 /// Keeps worst-case runtime and working memory strictly bounded on huge,
 /// completely unrelated files.
-pub const MAX_EDIT_DISTANCE: usize = 4_096;
+const MAX_EDIT_DISTANCE: usize = 4_096;
 
 /// Appends `(a_start, b_start, len)` matching runs in strictly ascending order
 /// using common prefix/suffix trimming and Myers' linear-space
