@@ -143,6 +143,7 @@
     emptyStream: document.getElementById('empty-stream'),
     resetFiltersBtn: document.getElementById('reset-filters-btn'),
     topbarVerifyBtn: document.getElementById('topbar-verify-btn'),
+    topbarVerifyLabel: document.getElementById('topbar-verify-label'),
     previewUndoBtn: document.getElementById('preview-undo-btn'),
     dryRunPanel: document.getElementById('dry-run-panel'),
     dryRunStatus: document.getElementById('dry-run-status'),
@@ -153,9 +154,11 @@
     inspectorId: document.getElementById('inspector-action-id'),
     inspectorTitle: document.getElementById('inspector-action-title'),
     inspectorSubtitle: document.getElementById('inspector-action-subtitle'),
+    tablist: document.querySelector('.inspector-tabs'),
     tabs: Array.from(document.querySelectorAll('.inspector-tab')),
     tabPanels: Array.from(document.querySelectorAll('.tab-panel')),
     tabBtnDiffs: document.getElementById('tab-btn-diffs'),
+    tabBtnProof: document.getElementById('tab-btn-proof'),
     diffFileSwitcher: document.getElementById('diff-file-switcher'),
     diffFilename: document.getElementById('diff-filename'),
     diffStats: document.getElementById('diff-stats'),
@@ -253,6 +256,9 @@
     el.inspectorTitle.textContent = `${action.title}${titleSuffix}`;
     el.inspectorSubtitle.textContent = action.subtitle;
     el.tabBtnDiffs.textContent = `File Diffs (${action.files.length})`;
+    if (el.topbarVerifyLabel) {
+      el.topbarVerifyLabel.textContent = `Offline Verified · #${action.id}`;
+    }
 
     // File switcher
     el.diffFileSwitcher.innerHTML = '';
@@ -318,10 +324,14 @@
     el.warrantTtl.textContent = action.warrant.ttl;
 
     // Tabs
+    if (inspectorTablist) {
+      inspectorTablist.sync(state.tab);
+    }
     el.tabs.forEach((tab) => {
       const active = tab.dataset.tab === state.tab;
       tab.classList.toggle('is-active', active);
       tab.setAttribute('aria-selected', String(active));
+      tab.setAttribute('tabindex', active ? '0' : '-1');
     });
     el.tabPanels.forEach((panel) => {
       panel.classList.toggle('is-hidden', panel.id !== `tab-${state.tab}`);
@@ -368,16 +378,35 @@
     });
   });
 
-  el.tabs.forEach((tab) => {
-    tab.addEventListener('click', () => {
-      state.tab = tab.dataset.tab;
-      renderInspector();
+  const inspectorTablist =
+    window.OrdKeyboardWidgets &&
+    typeof window.OrdKeyboardWidgets.bindTablist === 'function' &&
+    el.tablist
+      ? window.OrdKeyboardWidgets.bindTablist(el.tablist, {
+          activeId: state.tab,
+          onSelect: (tabId) => {
+            if (!tabId) return;
+            state.tab = tabId;
+            renderInspector();
+          },
+        })
+      : null;
+
+  if (!inspectorTablist) {
+    el.tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        state.tab = tab.dataset.tab;
+        renderInspector();
+      });
     });
-  });
+  }
 
   el.topbarVerifyBtn.addEventListener('click', () => {
     state.tab = 'proof';
     renderInspector();
+    if (el.tabBtnProof) {
+      el.tabBtnProof.focus();
+    }
   });
 
   el.previewUndoBtn.addEventListener('click', () => {
