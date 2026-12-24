@@ -6,8 +6,10 @@
 A signed record is stored as two values: its **payload** (the canonical bytes
 that were signed) and its **signature** (an algorithm ID and signature bytes).
 M1 defines six signed record types: action, delegation, identity, approval,
-local operation and checkpoint. The checkpoint is described with the logs in
-[5.5](05-logs.md#55-checkpoint); everything in 4.1 to 4.4 applies to it too.
+local operation and checkpoint. M5 adds three signed record types: agent change
+warrant, hosted policy release and hosted policy decision. The checkpoint is
+described with the logs in [5.5](05-logs.md#55-checkpoint); everything in 4.1
+to 4.4 applies to it and to the M5 signed records too.
 
 ## 4.1 Signed header
 
@@ -396,3 +398,314 @@ Vector: `vectors/records/localop.txt`. Its two cases form a chain:
 `first-operation` has `previous` = 48 zero bytes, and `second-operation` has
 `previous` = `62c9bb25...f81e6f11`, which is the SHA-384 of
 `first-operation`'s `encoding` (its `sha384` value).
+
+## 4.10 Agent change warrant
+
+Tag `pqvcs/agent-change-warrant/v1`. A device-authorized, one-use authorization
+for one exact proposed agent change (M5). Fields after the header:
+
+| # | Field | Encoding | Decoder checks |
+| --- | --- | --- | --- |
+| 1 | warrant ID | `bytes` | raw SHA-384 (48 bytes) or SHA-512 (64 bytes) digest (`InvalidValue`) |
+| 2 | nonce | `bytes` | 16 to 64 bytes (`MIN_NONCE_LEN` to `MAX_NONCE_LEN`; `InvalidValue`) |
+| 3 | repository ID | `bytes` | exactly 16 bytes (`REPOSITORY_ID_LEN`; `InvalidValue`) |
+| 4 | branch or target | `bytes` | non-empty and at most 4,096 bytes (`MAX_BRANCH_OR_TARGET_BYTES`; `InvalidValue`) |
+| 5 | agent run ID | `bytes` | non-empty and at most 64 bytes (`MAX_RUN_BYTES`; `InvalidValue`) |
+| 6 | delegation Entry_ID | `bytes` | raw SHA-384 (48 bytes) or SHA-512 (64 bytes) digest (`InvalidValue`) |
+| 7 | agent Key_ID | `bytes` | exactly 48 bytes (`InvalidValue`) |
+| 8 | delegator device Key_ID | `bytes` | exactly 48 bytes (`InvalidValue`) |
+| 9 | action type | `u64` | 1 to 10 (same codes as [4.5](#45-action-record); `InvalidValue` otherwise) |
+| 10 | paths | `list<bytes>` | at most 65,536 items (`MAX_WARRANT_PATHS`, minimum item size 4); each a valid W3 path; strictly ascending unsigned byte order (`InvalidValue`) |
+| 11 | previous revision | `Object_ID` ([2.2](02-objects.md#22-object_id)) | known hash algorithm and matching digest length |
+| 12 | previous tree | `Object_ID` | as in 2.2 |
+| 13 | proposal/result digest | `Object_ID` | as in 2.2 |
+| 14 | policy digest | `Object_ID` | as in 2.2 |
+| 15 | policy epoch | `u64` | none at decode |
+| 16 | not-before | `u64` | none at decode (inclusive start of validity window, ms since Unix epoch) |
+| 17 | expiry | `u64` | none at decode (inclusive end of validity window, ms since Unix epoch) |
+| 18 | maximum one-use window | `u64` | none at decode (ms) |
+| 19 | one-use key | `Object_ID` | as in 2.2 |
+
+Exact structural bounds (`crates/pqvcs-kernel/src/record/agent_change_warrant.rs`):
+
+| Constant | Value | Applies to |
+| --- | --- | --- |
+| `REPOSITORY_ID_LEN` | `16` | field 3 (`repository ID`), exact length in bytes |
+| `MIN_NONCE_LEN` | `16` | field 2 (`nonce`), minimum length in bytes |
+| `MAX_NONCE_LEN` | `64` | field 2 (`nonce`), maximum length in bytes |
+| `MAX_BRANCH_OR_TARGET_BYTES` | `4096` | field 4 (`branch or target`), maximum length in bytes (must be non-empty) |
+| `MAX_RUN_BYTES` | `64` | field 5 (`agent run ID`), maximum length in bytes (must be non-empty) |
+| `MAX_WARRANT_PATHS` | `65536` | field 10 (`paths`), maximum list count (checked before allocation) |
+| `MAX_WARRANT_PATH_BYTES` | `4096` | each item in field 10 (`paths`), maximum length in bytes |
+| `MAX_WARRANT_PATH_SEGMENT_BYTES` | `255` | each `/`-separated segment of a path in field 10, maximum length in bytes |
+
+**W3 path validation and canonical order (field 10).** A declared count greater
+than `MAX_WARRANT_PATHS` (65,536) is rejected before allocation with
+`InvalidValue` (if within the bound but larger than the remaining input permits
+at 4 bytes per item, `CountExceedsInput`). An empty path list is structurally
+valid at decode. Every path item MUST satisfy all of the following W3 rules
+(`InvalidValue` otherwise):
+
+- Non-empty and at most `MAX_WARRANT_PATH_BYTES` (4,096) bytes.
+- Split on `/` (`0x2f`): every segment MUST be non-empty (forbidding leading
+  `/`, trailing `/`, and `//`), at most `MAX_WARRANT_PATH_SEGMENT_BYTES` (255)
+  bytes, neither `.` nor `..`, and composed solely of ASCII alphanumeric bytes
+  (`0-9`, `A-Z`, `a-z`) or `.`, `_`, `-`.
+- The list MUST be in strictly ascending lexicographic unsigned byte order
+  (`paths[i] < paths[i + 1]`), which also forbids duplicate paths.
+
+**One-use key (`use_key`, field 19).** The one-use key binds the warrant to the
+repository, warrant ID and proposal digest:
+
+```text
+use_key = Object_ID(alg, alg(repository || warrant_id || proposal.digest()))
+```
+
+where `repository` is the 16-byte repository ID (field 3), `warrant_id` is the
+raw 48- or 64-byte digest (field 1), and `proposal.digest()` is the raw digest
+bytes of field 13. The concatenation is unambiguous for well-formed warrants
+because `repository` is fixed-width (16 bytes) and `warrant_id` is a
+fixed-width digest.
+
+**Structural decoding vs. M5 enforcement semantics.** Decoding is structural
+and fail-closed: malformed canonical bytes, unknown action codes, out-of-bound
+fields, invalid W3 paths, duplicate paths and non-canonical path order fail
+with `DecodeError` (`InvalidValue`, `Truncated`, `LengthExceedsInput`,
+`CountExceedsInput`, `TrailingBytes` or `UnknownRecord`). Every known action
+code (1 to 10) decodes. Checking that the action type is `1` (land), that the
+validity window is usable, that field 19 equals `use_key`, that the signing
+device key equals field 8 and verifies the signature ([4.4](#44-checking-a-signed-payload)),
+and that the warrant falls within its delegation belongs to M5 enforcement, not
+payload decoding.
+
+The warrant's object identifier (`warrant_object_id`) is `Object_ID(H, H(payload))`,
+the typed form of Entry_ID ([4.2](#42-entry_id)); signature bytes are excluded
+([4.3](#43-the-signature-bytes-rule-e1)).
+
+Vector: `crates/pqvcs-kernel/vectors/records/agent-change-warrant.txt`
+(`vectors/records/agent-change-warrant.txt`).
+
+### Worked example: `land-strict-sha512`
+
+Strict profile, ML-DSA-87 device key, SHA-512 digest IDs and Object_IDs, 3
+sorted W3 paths. 959 bytes (`0x03bf`):
+
+```text
+offset  bytes                                   field
+0000    "pqvcs/agent-change-warrant/v1" 00      H1 (30 bytes)
+001e    00 00 00 17 "pqvcs-profile-strict-v1"   H2 (23 bytes)
+0039    00 00 00 09 "ML-DSA-87"                 H3
+0046    00 00 00 01                             H4: 1 Key_ID
+004a    00 00 00 30 4e 58 59 bc ... ac 36 33 94   strict Key_ID (48)
+007e    00 00 00 40 aa aa ... aa                1  warrant ID (64 × 0xaa)
+00c2    00 00 00 20 00 11 22 33 ... dc ed fe 0f 2  nonce (32 bytes)
+00e6    00 00 00 10 a0 b1 c2 d3 ... 6c 7d 8e 9f 3  repository ID (16 bytes)
+00fa    00 00 00 19 "refs/ord/heads/release-m5" 4  branch or target (25 bytes)
+0117    00 00 00 15 "agent-run-sha512-0002"     5  agent run ID (21 bytes)
+0130    00 00 00 40 bb bb ... bb                6  delegation Entry_ID (64 × 0xbb)
+0174    00 00 00 30 10 28 88 b4 ... f6 80 22 b6 7  agent Key_ID (48)
+01a8    00 00 00 30 4e 58 59 bc ... ac 36 33 94 8  delegator device Key_ID (48)
+01dc    00 00 00 00 00 00 00 01                 9  action type 1 (land)
+01e4    00 00 00 03                             10 paths: 3 items
+01e8    00 00 00 0a "Cargo.toml"
+01f6    00 00 00 11 "docs/m5/design.md"
+020b    00 00 00 0a "src/lib.rs"
+0219    00 00 00 06 "sha512"                    11 previous revision alg
+0223    00 00 00 40 cc cc ... cc                   digest (64 × 0xcc)
+0267    00 00 00 06 "sha512"                    12 previous tree alg
+0271    00 00 00 40 dd dd ... dd                   digest (64 × 0xdd)
+02b5    00 00 00 06 "sha512"                    13 proposal/result alg
+02bf    00 00 00 40 ee ee ... ee                   digest (64 × 0xee)
+0303    00 00 00 06 "sha512"                    14 policy digest alg
+030d    00 00 00 40 ff ff ... ff                   digest (64 × 0xff)
+0351    00 00 00 00 00 00 00 2a                 15 policy epoch 42
+0359    00 00 01 8b cf e5 68 00                 16 not-before 1,700,000,000,000
+0361    00 00 01 8b cf ee 8f c0                 17 expiry     1,700,000,600,000
+0369    00 00 00 00 00 09 27 c0                 18 max one-use window 600,000
+0371    00 00 00 06 "sha512"                    19 one-use key alg
+037b    00 00 00 40 fe 68 90 66 ... f0 d0 21 9a    digest (SHA-512 of repo||id||proposal)
+03bf    (end)
+```
+
+Entry_IDs: SHA-384
+`e3e3e084ecd140f2d515d35053be3b8f9fa5e5d31f8574b0b29f2bd68bbf1d54234267beb43d48ece9364baea83d17f3`,
+SHA-512
+`0c4f9e88cdb98a35b1eae03ed1a850c7e894d19097a94fa7bfda29883268cfa0b6fa5a34849465d1999df552a381fa98a6fc0804b083914f06774c7f89e61b95`.
+
+The `land-default-sha384` case shows the default-profile composite header with
+SHA-384 digest IDs and Object_IDs.
+
+## 4.11 Hosted policy release
+
+Tag `pqvcs/hosted-policy-release/v2`. A team-bound, signed, portable release of
+the exact canonical policy bytes for one pinned repository policy version (M5).
+Fields after the header:
+
+| # | Field | Encoding | Decoder checks |
+| --- | --- | --- | --- |
+| 1 | team ID | `bytes` | exactly 16 bytes (`HOSTED_POLICY_TEAM_LEN`; `InvalidValue`) |
+| 2 | repository ID | `bytes` | exactly 16 bytes (`HOSTED_POLICY_REPOSITORY_LEN`; `InvalidValue`) |
+| 3 | branch or target | `bytes` | non-empty and at most 4,096 bytes (`MAX_HOSTED_POLICY_TARGET_BYTES`; `InvalidValue`) |
+| 4 | policy ID | `bytes` | exactly 48 bytes (`HOSTED_POLICY_DIGEST_LEN`; `InvalidValue`) |
+| 5 | policy epoch | `u64` | see field 8 |
+| 6 | policy version | `u64` | none at decode |
+| 7 | declared policy digest | `bytes` | exactly 48 bytes (`HOSTED_POLICY_DIGEST_LEN`; `InvalidValue`) |
+| 8 | predecessor policy digest | `bytes`, empty = absent | empty for epoch 0 (`InvalidValue` if non-empty when field 5 is 0); otherwise empty or exactly 48 bytes (`HOSTED_POLICY_DIGEST_LEN`; `InvalidValue`) |
+| 9 | canonical policy bytes | `bytes` | non-empty and at most 262,144 bytes (`MAX_HOSTED_POLICY_BYTES`; `InvalidValue`) |
+
+Exact structural bounds (`crates/pqvcs-kernel/src/record/hosted_policy.rs`):
+
+| Constant | Value | Applies to |
+| --- | --- | --- |
+| `HOSTED_POLICY_TEAM_LEN` | `16` | field 1 (`team ID`), exact length in bytes |
+| `HOSTED_POLICY_REPOSITORY_LEN` | `16` | field 2 (`repository ID`), exact length in bytes |
+| `HOSTED_POLICY_DIGEST_LEN` | `48` | fields 4, 7 and non-empty field 8, exact length in bytes (SHA-384) |
+| `MAX_HOSTED_POLICY_TARGET_BYTES` | `4096` | field 3 (`branch or target`), maximum length in bytes (must be non-empty) |
+| `MAX_HOSTED_POLICY_BYTES` | `262144` | field 9 (`canonical policy bytes`), maximum length in bytes (must be non-empty) |
+
+**Epoch-zero empty predecessor rule.** When field 5 (`policy epoch`) is `0`,
+field 8 (`predecessor policy digest`) MUST be empty (`00000000`); any non-empty
+value is rejected with `InvalidValue`. Whenever field 8 is non-empty, it MUST
+be exactly 48 bytes (`HOSTED_POLICY_DIGEST_LEN`). The predecessor field is a
+binding input for the epoch-chain validator; this record does not itself prove
+epoch continuity.
+
+**Decoder check order.** Fields 2 through 7 (the shared repository/policy
+scope) are validated immediately after reading field 7; fields 1, 8 and 9 are
+validated after all 9 fields have been read.
+
+**Offline portability guarantees and scope of decoding.** The payload carries
+the complete canonical policy bytes directly in field 9. It contains no URL,
+object reference, clock reading, retention handle or other host-dependent
+input, so a local evaluator can use the signed bytes completely offline once
+received. Signature bytes are transported separately (for example in a
+`StoredRecord`), never inside the signed preimage ([4.3](#43-the-signature-bytes-rule-e1)).
+Decoding is structural only: cryptographic verification, signer authorization,
+recomputing `declared policy digest` over `canonical policy bytes`, epoch-chain
+continuity and binding to the evaluated repository or proposal are verifier and
+adapter responsibilities.
+
+Vector: `crates/pqvcs-kernel/vectors/records/hosted-policy-release.txt`
+(`vectors/records/hosted-policy-release.txt`).
+
+### Worked example: `epoch-zero-genesis`
+
+Strict profile, epoch 0, version 0, empty predecessor digest, 9-byte policy
+`"policy-v0"`. 323 bytes (`0x0143`):
+
+```text
+offset  bytes                                   field
+0000    "pqvcs/hosted-policy-release/v2" 00     H1 (31 bytes)
+001f    00 00 00 17 "pqvcs-profile-strict-v1"   H2 (23 bytes)
+003a    00 00 00 09 "ML-DSA-87"                 H3
+0047    00 00 00 01                             H4: 1 Key_ID
+004b    00 00 00 30 4e 58 59 bc ... ac 36 33 94   strict Key_ID (48)
+007f    00 00 00 10 01 01 ... 01                1  team ID (16 × 0x01)
+0093    00 00 00 10 07 07 ... 07                2  repository ID (16 × 0x07)
+00a7    00 00 00 0f "refs/heads/main"           3  branch or target (15 bytes)
+00ba    00 00 00 30 08 08 ... 08                4  policy ID (48 × 0x08)
+00ee    00 00 00 00 00 00 00 00                 5  policy epoch 0
+00f6    00 00 00 00 00 00 00 00                 6  policy version 0
+00fe    00 00 00 30 09 09 ... 09                7  declared policy digest (48 × 0x09)
+0132    00 00 00 00                             8  predecessor policy digest (empty)
+0136    00 00 00 09 "policy-v0"                 9  canonical policy bytes (9 bytes)
+0143    (end)
+```
+
+Entry_IDs: SHA-384
+`efe0488496cf80625d089c2ac081c1e67ee957e165dc799ef1aed10824334afb0d7fb53d559f0168590409bf23ce9703`,
+SHA-512
+`aad2b2e8c193b120858ef26468bc455a7b638cabc5a38a00107d740b5adbc794e1b6d14a0501dbce2ac245906cd3eb32969cc663a84d744b0f82a20d9061fab5`.
+
+The `epoch-one-chained` case shows the default-profile composite header with
+epoch 1, version 3 and a 48-byte `predecessor policy digest`.
+
+## 4.12 Hosted policy decision
+
+Tag `pqvcs/hosted-policy-decision/v1`. Signed, portable rule-decision frames
+for one proposal under one pinned repository policy version (M5). Fields after
+the header:
+
+| # | Field | Encoding | Decoder checks |
+| --- | --- | --- | --- |
+| 1 | repository ID | `bytes` | exactly 16 bytes (`HOSTED_POLICY_REPOSITORY_LEN`; `InvalidValue`) |
+| 2 | branch or target | `bytes` | non-empty and at most 4,096 bytes (`MAX_HOSTED_POLICY_TARGET_BYTES`; `InvalidValue`) |
+| 3 | policy ID | `bytes` | exactly 48 bytes (`HOSTED_POLICY_DIGEST_LEN`; `InvalidValue`) |
+| 4 | policy epoch | `u64` | none at decode |
+| 5 | policy version | `u64` | none at decode |
+| 6 | policy digest | `bytes` | exactly 48 bytes (`HOSTED_POLICY_DIGEST_LEN`; `InvalidValue`) |
+| 7 | proposal digest | `bytes` | exactly 48 bytes (`HOSTED_POLICY_DIGEST_LEN`; `InvalidValue`) |
+| 8 | decision frames | `list<bytes>` | 1 to 256 items (`MAX_HOSTED_POLICY_DECISION_FRAMES`, minimum item size 4); each non-empty and at most 4,096 bytes (`MAX_HOSTED_POLICY_DECISION_FRAME_BYTES`); strictly ascending unsigned byte order (`InvalidValue`) |
+
+Exact structural bounds (`crates/pqvcs-kernel/src/record/hosted_policy.rs`):
+
+| Constant | Value | Applies to |
+| --- | --- | --- |
+| `HOSTED_POLICY_REPOSITORY_LEN` | `16` | field 1 (`repository ID`), exact length in bytes |
+| `HOSTED_POLICY_DIGEST_LEN` | `48` | fields 3, 6 and 7, exact length in bytes (SHA-384) |
+| `MAX_HOSTED_POLICY_TARGET_BYTES` | `4096` | field 2 (`branch or target`), maximum length in bytes (must be non-empty) |
+| `MAX_HOSTED_POLICY_DECISION_FRAMES` | `256` | field 8 (`decision frames`), maximum list count (checked before allocation; must be non-empty) |
+| `MAX_HOSTED_POLICY_DECISION_FRAME_BYTES` | `4096` | each item in field 8 (`decision frames`), maximum length in bytes (must be non-empty) |
+
+**Decision frame ordering and bounds (field 8).** A declared count greater than
+`MAX_HOSTED_POLICY_DECISION_FRAMES` (256) is rejected before allocation with
+`InvalidValue` (if within the bound but larger than the remaining input permits
+at 4 bytes per item, `CountExceedsInput`). After reading the items, the decoder
+checks that:
+
+- The list is non-empty (at least 1 frame).
+- Every frame is non-empty and at most `MAX_HOSTED_POLICY_DECISION_FRAME_BYTES`
+  (4,096) bytes.
+- Frames are in strictly ascending lexicographic unsigned byte order
+  (`frames[i] < frames[i + 1]`), forbidding both out-of-order and duplicate
+  frames.
+
+Any violation fails with `InvalidValue`.
+
+**Structural decoding vs. local replay semantics.** Each frame carries the
+canonical framed `(rule, decision, reason)` byte string used by the local M5
+evaluator. Like [4.11](#411-hosted-policy-release), the record contains no URL,
+object reference, clock reading or host-dependent handle, and signature bytes
+are transported separately. Decoding is structural only: it checks canonical
+framing, field bounds and strict byte ordering of frames. The frames are
+evidence inputs to local replay, not a hosted verdict; cryptographic
+verification, signer authorization, internal frame parsing, policy-digest
+matching and local replay against the policy release and proposal belong to the
+verifier and local evaluator.
+
+Vector: `crates/pqvcs-kernel/vectors/records/hosted-policy-decision.txt`
+(`vectors/records/hosted-policy-decision.txt`).
+
+### Worked example: `multi-frame-strict`
+
+Strict profile, epoch 2, version 5, 2 strictly byte-ordered decision frames
+(frame 1 starts with `00000003 0000000a`, which sorts before frame 2's
+`00000003 0000000f`). 448 bytes (`0x01c0`):
+
+```text
+offset  bytes                                   field
+0000    "pqvcs/hosted-policy-decision/v1" 00    H1 (32 bytes)
+0020    00 00 00 17 "pqvcs-profile-strict-v1"   H2 (23 bytes)
+003b    00 00 00 09 "ML-DSA-87"                 H3
+0048    00 00 00 01                             H4: 1 Key_ID
+004c    00 00 00 30 4e 58 59 bc ... ac 36 33 94   strict Key_ID (48)
+0080    00 00 00 10 17 17 ... 17                1  repository ID (16 × 0x17)
+0094    00 00 00 12 "refs/ord/protected"        2  branch or target (18 bytes)
+00aa    00 00 00 30 18 18 ... 18                3  policy ID (48 × 0x18)
+00de    00 00 00 00 00 00 00 02                 4  policy epoch 2
+00e6    00 00 00 00 00 00 00 05                 5  policy version 5
+00ee    00 00 00 30 19 19 ... 19                6  policy digest (48 × 0x19)
+0122    00 00 00 30 15 15 ... 15                7  proposal digest (48 × 0x15)
+0156    00 00 00 02                             8  decision frames: 2 items
+015a    00 00 00 34 00 00 00 03 ... 65 66 69 78    frame 1 (52 bytes)
+0192    00 00 00 2a 00 00 00 03 ... 6f 66 20 32    frame 2 (42 bytes)
+01c0    (end)
+```
+
+Entry_IDs: SHA-384
+`648499edff61080c284fa034c1735b728ad3d76184ef969a9b68fe8ee900ef9598813e4a1241d267297241ddc9be5392`,
+SHA-512
+`2d5b85ee9fc7cbda256fb0bb261b742c7b3654e06cf31597428a2117a9bc6967d278ab6f9d9b08ed9afa257cf317d243a56d4cd0a396717eac65fd735328a8fb`.
+
+The `single-frame-composite` case shows the default-profile composite header
+with one decision frame.

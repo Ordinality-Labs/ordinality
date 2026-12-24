@@ -28,7 +28,7 @@ labels not shipped in this repository.
 | [01-encoding.md](01-encoding.md) | Canonical encoding, decoder rules, domain tags, the golden vector file format |
 | [02-objects.md](02-objects.md) | Hash algorithms, Object_IDs, blobs, chunks, file manifests, chunking, the object store layout |
 | [03-keys-and-signatures.md](03-keys-and-signatures.md) | Profiles, algorithm IDs, public keys, typed public keys, Key_IDs, composite (RFC 10073) and strict signatures, strict DER |
-| [04-signed-records.md](04-signed-records.md) | The signed header, Entry_IDs, the signature-bytes rule (E1), and the action, approval, delegation, identity and local operation records |
+| [04-signed-records.md](04-signed-records.md) | The signed header, Entry_IDs, the signature-bytes rule (E1), the M1 action, approval, delegation, identity and local operation records, and the M5 agent change warrant, hosted policy release and hosted policy decision records |
 | [05-logs.md](05-logs.md) | Server envelopes, stored entries, the log file, Merkle trees and proofs, checkpoints, log-key certificates |
 | [06-verifier.md](06-verifier.md) | Every check a verifier makes, in order: signatures, repository logs, identity logs, local operation chains, checkpoints, chunks |
 
