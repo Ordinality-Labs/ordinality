@@ -17,6 +17,7 @@ use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::branch::{self, BranchArgs, BranchCommand};
 use crate::commands::bugreport::{self, BugreportArgs};
+use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::describe::{self, DescribeArgs};
 use crate::commands::diff::{self, DiffArgs};
@@ -56,7 +57,7 @@ use crate::commands::who::{self, WhoArgs};
 use crate::commands::{undo_revision, undo_run, verify, RunContext};
 use crate::prefs::{self, LayeredPreferences};
 use crate::repo::Repo;
-use crate::term::{ColorChoice, Presentation, TimeChoice};
+use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 
 const CLI_AFTER_HELP: &str = "\
@@ -204,9 +205,12 @@ struct GlobalArgs {
         help_heading = "Global Options"
     )]
     time: Option<TimeChoice>,
-    /// Suppress human-readable output on success.
-    #[arg(short = 'q', long = "quiet", global = true)]
+    /// Suppress human-readable output on success and non-error warnings.
+    #[arg(short = 'q', long = "quiet", global = true, conflicts_with = "verbose")]
     quiet: bool,
+    /// Emit additional diagnostic context on standard error.
+    #[arg(short = 'v', long = "verbose", global = true, conflicts_with = "quiet")]
+    verbose: bool,
 }
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -295,7 +299,7 @@ enum Command {
     Provenance(ProvenanceArgs),
     /// Pack loose objects into compressed packfiles and clean up stale files.
     Gc(GcArgs),
-    /// Inspect stranded local work, interrupted operations, and stale locks (read-only).
+    /// Check local environment, repository health, stranded work, and stale locks (read-only).
     Doctor(DoctorArgs),
     /// Inspect or update repository configuration in `.ord/config`.
     #[command(subcommand)]
@@ -329,8 +333,15 @@ enum Command {
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand)]
     Rehearse(RehearseCommand),
+    /// Generate shell completion scripts for bash, zsh, fish, or powershell.
+    Completions(CompletionsArgs),
     /// Generate a sanitized diagnostic bundle for bug reports (read-only).
     Bugreport(BugreportArgs),
+}
+
+/// Builds the full `clap::Command` definition for `ord` (used by `ord completions`).
+pub(crate) fn build_cli_command() -> clap::Command {
+    Cli::command()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,7 +398,8 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
         ),
         FastPath::Status => (
             RunContext::current().and_then(|ctx| {
-                let presentation = Presentation::resolve(ColorChoice::Auto, false, None, false);
+                let presentation =
+                    Presentation::resolve(ColorChoice::Auto, false, None, false, Verbosity::Normal);
                 status::status(&StatusArgs::default(), &ctx.with_presentation(presentation))
             }),
             None,
@@ -423,22 +435,37 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
 
 fn run(cli: &Cli) -> Result<(), CliError> {
     if let Command::Version(a) = &cli.command {
+        let presentation = Presentation {
+            verbosity: Verbosity::from_flags(cli.global.quiet && !a.json, cli.global.verbose),
+            ..Presentation::plain()
+        };
         if !cli.global.change_dir.is_empty() || cli.global.repository.is_some() {
-            let _ctx =
+            let ctx =
                 RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?;
+            presentation.verbose(&format!(
+                "working directory: {}",
+                crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
+            ));
+        } else {
+            presentation.verbose("running command: version");
         }
         return version::version_with_quiet(a, cli.global.quiet && !a.json);
     }
     let is_json = json_command(&cli.command).is_some();
+    let verbosity = Verbosity::from_flags(cli.global.quiet && !is_json, cli.global.verbose);
     let presentation = Presentation::resolve(
         cli.global.color,
         cli.global.no_pager,
         cli.global.time,
         is_json,
-    )
-    .with_quiet(cli.global.quiet && !is_json);
+        verbosity,
+    );
     let ctx = RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
         .with_presentation(presentation);
+    presentation.verbose(&format!(
+        "working directory: {}",
+        crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
+    ));
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
@@ -483,6 +510,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
+        Command::Completions(a) => completions::completions(a, &ctx),
         Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
     }
 }
@@ -593,17 +621,22 @@ fn json_command(command: &Command) -> Option<&'static str> {
     }
 }
 
-fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
+#[derive(Debug, PartialEq, Eq)]
+struct AliasScan {
+    candidate_idx: usize,
+    change_dir: Vec<PathBuf>,
+    repository: Option<PathBuf>,
+}
+
+fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan> {
     let mut change_dir: Vec<PathBuf> = Vec::new();
     let mut repository: Option<PathBuf> = None;
     let mut idx: usize = 1;
 
     while let Some(arg) = raw_args.get(idx) {
-        let Some(text) = arg.to_str() else {
-            break;
-        };
+        let text = arg.to_str()?;
         if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
-            return Ok(raw_args);
+            return None;
         }
         if text == "-C" {
             if let Some(dir) = raw_args.get(idx.saturating_add(1)) {
@@ -611,7 +644,7 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 idx = idx.saturating_add(2);
                 continue;
             }
-            return Ok(raw_args);
+            return None;
         }
         if let Some(rest) = text.strip_prefix("-C") {
             if !rest.is_empty() {
@@ -626,7 +659,7 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 idx = idx.saturating_add(2);
                 continue;
             }
-            return Ok(raw_args);
+            return None;
         }
         if let Some(rest) = text.strip_prefix("--repository=") {
             repository = Some(PathBuf::from(rest));
@@ -640,7 +673,12 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 continue;
             }
         }
-        if text == "--no-pager" {
+        if text == "--no-pager"
+            || text == "-q"
+            || text == "--quiet"
+            || text == "-v"
+            || text == "--verbose"
+        {
             idx = idx.saturating_add(1);
             continue;
         }
@@ -649,51 +687,66 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 idx = idx.saturating_add(2);
                 continue;
             }
-            return Ok(raw_args);
+            return None;
         }
         if text.starts_with("--color=") || text.starts_with("--time=") {
             idx = idx.saturating_add(1);
             continue;
         }
         if text.starts_with('-') {
-            return Ok(raw_args);
+            return None;
         }
-        // Found candidate subcommand token at `idx`.
-        if prefs::is_builtin_command(text) {
-            return Ok(raw_args);
-        }
-        let repo_dir = if !change_dir.is_empty() && repository.is_some() {
-            // Let clap report the conflict between -C and -R.
-            return Ok(raw_args);
-        } else {
-            match RunContext::resolve(&change_dir, repository.as_deref()) {
-                Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
-                Err(_) => None,
-            }
-        };
-        let layered = LayeredPreferences::load(repo_dir.as_deref())?;
-        let aliases = layered.command_aliases();
-        let Some(expanded) = prefs::expand_command_alias(text, &aliases)? else {
-            return Ok(raw_args);
-        };
-
-        let mut out = Vec::with_capacity(
-            raw_args
-                .len()
-                .saturating_sub(1)
-                .saturating_add(expanded.len()),
-        );
-        if let Some(head) = raw_args.get(..idx) {
-            out.extend_from_slice(head);
-        }
-        out.extend(expanded.into_iter().map(OsString::from));
-        if let Some(tail) = raw_args.get(idx.saturating_add(1)..) {
-            out.extend_from_slice(tail);
-        }
-        return Ok(out);
+        return Some(AliasScan {
+            candidate_idx: idx,
+            change_dir,
+            repository,
+        });
     }
 
-    Ok(raw_args)
+    None
+}
+
+fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
+    let Some(scan) = scan_leading_for_alias(&raw_args) else {
+        return Ok(raw_args);
+    };
+    let idx = scan.candidate_idx;
+    let Some(text) = raw_args.get(idx).and_then(|arg| arg.to_str()) else {
+        return Ok(raw_args);
+    };
+    // Found candidate subcommand token at `idx`.
+    if prefs::is_builtin_command(text) {
+        return Ok(raw_args);
+    }
+    let repo_dir = if !scan.change_dir.is_empty() && scan.repository.is_some() {
+        // Let clap report the conflict between -C and -R.
+        return Ok(raw_args);
+    } else {
+        match RunContext::resolve(&scan.change_dir, scan.repository.as_deref()) {
+            Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
+            Err(_) => None,
+        }
+    };
+    let layered = LayeredPreferences::load(repo_dir.as_deref())?;
+    let aliases = layered.command_aliases();
+    let Some(expanded) = prefs::expand_command_alias(text, &aliases)? else {
+        return Ok(raw_args);
+    };
+
+    let mut out = Vec::with_capacity(
+        raw_args
+            .len()
+            .saturating_sub(1)
+            .saturating_add(expanded.len()),
+    );
+    if let Some(head) = raw_args.get(..idx) {
+        out.extend_from_slice(head);
+    }
+    out.extend(expanded.into_iter().map(OsString::from));
+    if let Some(tail) = raw_args.get(idx.saturating_add(1)..) {
+        out.extend_from_slice(tail);
+    }
+    Ok(out)
 }
 
 fn finish_exit(

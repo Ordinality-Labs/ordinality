@@ -10,6 +10,8 @@ LINUX_GATE_BASE_ENV = {
     "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
     "SCOPE_DOCS_STATIC": "false",
     "LINUX_DOCS_STATIC_RESULT": "skipped",
+    "SCOPE_PROTOTYPE_BROWSER": "false",
+    "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
     "SCOPE_PULUMI": "false",
     "LINUX_PULUMI_RESULT": "skipped",
     "SCOPE_SENTRY_SIDECAR": "false",

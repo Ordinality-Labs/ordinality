@@ -38,7 +38,8 @@ pub use agent::{
 };
 pub use template::ALL_LOG_PLACEHOLDER_NAMES;
 
-/// Largest preference file read (64 KiB); larger files are refused unread.
+/// Largest preference file read (64 KiB). Files larger than this are refused
+/// unread to keep parsing bounded.
 pub(crate) const MAX_PREFS_LEN: u64 = 64 * 1024;
 
 /// Maximum command alias expansion depth before failing cleanly.
@@ -102,6 +103,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "tag",
     "key",
     "rehearse",
+    "completions",
     "bugreport",
     "help",
 ];
@@ -186,6 +188,10 @@ impl AgentProfileField {
 pub enum PrefKey {
     /// Preferred interactive commit/merge editor (`core.editor`).
     CoreEditor,
+    /// Preferred author display name (`user.name`).
+    UserName,
+    /// Preferred author email address (`user.email`).
+    UserEmail,
     /// Default merge tool preset or `custom`/`env` (`merge.tool`).
     MergeTool,
     /// Custom merge tool command template (`merge.tool_cmd`).
@@ -220,6 +226,8 @@ impl PrefKey {
     pub fn parse(key: &str) -> Result<Self, CliError> {
         match key {
             "core.editor" => Ok(Self::CoreEditor),
+            "user.name" => Ok(Self::UserName),
+            "user.email" => Ok(Self::UserEmail),
             "merge.tool" => Ok(Self::MergeTool),
             "merge.tool_cmd" => Ok(Self::MergeToolCmd),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
@@ -258,6 +266,8 @@ impl PrefKey {
     pub fn as_key_string(&self) -> String {
         match self {
             Self::CoreEditor => "core.editor".to_owned(),
+            Self::UserName => "user.name".to_owned(),
+            Self::UserEmail => "user.email".to_owned(),
             Self::MergeTool => "merge.tool".to_owned(),
             Self::MergeToolCmd => "merge.tool_cmd".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
@@ -300,7 +310,7 @@ impl PrefKey {
 
 /// Validates a command alias name: non-empty ASCII identifier that does not
 /// shadow any built-in `ord` subcommand.
-pub fn validate_command_alias_name(name: &str) -> Result<(), CliError> {
+pub(crate) fn validate_command_alias_name(name: &str) -> Result<(), CliError> {
     if !is_valid_alias_ident(name) {
         return Err(bad(
             &format!("alias.{name}"),

@@ -7,6 +7,7 @@ pub mod apply;
 pub(crate) mod auto_pack;
 pub(crate) mod branch;
 pub(crate) mod bugreport;
+pub(crate) mod completions;
 pub(crate) mod config;
 pub mod describe;
 pub mod diff;
