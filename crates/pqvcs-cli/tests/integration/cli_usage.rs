@@ -25,6 +25,35 @@ fn usage_errors_exit_2() {
 }
 
 #[test]
+fn proof_verify_usage_errors_exit_64_without_verdict_json() {
+    let ord = OrdHarness::new("proof-verify-usage");
+    for args in [
+        &["proof", "verify"][..],
+        &["proof", "verify", "--json"],
+        &["proof", "verify", "--unknown-flag"],
+        &["proof", "verify", "bundle.ocp", "--unknown-flag"],
+        &["-C", ".", "proof", "verify", "--unknown-flag"],
+    ] {
+        let out = ord.run(args);
+        assert_eq!(out.status.code(), Some(64), "ord {args:?}");
+        assert!(
+            out.stdout.is_empty(),
+            "ord {args:?} wrote unexpected stdout: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            !out.stderr.is_empty(),
+            "ord {args:?} should write usage text to stderr"
+        );
+    }
+
+    let help = ord.run(["proof", "verify", "--help"]);
+    assert_eq!(help.status.code(), Some(0));
+    assert!(!help.stdout.is_empty());
+    assert!(help.stderr.is_empty());
+}
+
+#[test]
 fn commands_outside_a_repository_exit_1() {
     let ord = OrdHarness::new("no-repo");
     for args in [
