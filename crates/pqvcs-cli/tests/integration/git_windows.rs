@@ -12,7 +12,7 @@ mod tests {
 
     use crate::cli_git_colocate::{git_ok, ok, ord_command};
     use crate::common::{stderr, OrdHarness};
-    use crate::git_common::{git, init_git};
+    use crate::git_common::{colocated_repo, git, init_git};
 
     fn save(ord: &OrdHarness, path: &str, bytes: &[u8], message: &str) {
         fs::write(ord.work().join(path), bytes).unwrap();
@@ -108,9 +108,7 @@ mod tests {
 
     #[test]
     fn case_only_git_mv_imports_and_verifies() {
-        let ord = OrdHarness::shared("windows-case-only-git-mv");
-        init_git(&ord, "false");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("windows-case-only-git-mv");
         save(&ord, "Name.txt", b"case rename\n", "before rename");
         let mv = git(&ord, ["mv", "-f", "Name.txt", "name.txt"]);
         assert!(mv.status.success(), "{mv:?}");
@@ -125,9 +123,7 @@ mod tests {
 
     #[test]
     fn index_lock_held_by_a_second_process_retries_then_completes() {
-        let ord = OrdHarness::shared("windows-index-lock-process");
-        init_git(&ord, "false");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("windows-index-lock-process");
         save(&ord, "note.txt", b"first\r\n", "first");
         let lock = ord.work().join(".git/index.lock");
         fs::write(&lock, b"held by a second process\r\n").unwrap();
@@ -178,9 +174,7 @@ mod tests {
 
     #[test]
     fn marker_repo_survives_git_clean_fdx_and_fd_x() {
-        let ord = OrdHarness::shared("windows-marker-clean");
-        init_git(&ord, "false");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("windows-marker-clean");
         let oplog = ord.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
 
@@ -195,9 +189,7 @@ mod tests {
 
     #[test]
     fn git_for_windows_reads_a_loose_object_written_by_ord() {
-        let ord = OrdHarness::shared("windows-loose-object");
-        init_git(&ord, "false");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("windows-loose-object");
         save(&ord, "loose.txt", b"loose object bytes\r\n", "loose object");
         let id = git_ok(&ord, &["rev-parse", "HEAD"]);
         let id = String::from_utf8(id).unwrap().trim().to_owned();
@@ -216,9 +208,7 @@ mod tests {
 
     #[test]
     fn case_only_directory_rename_checkout_replaces_empty_and_protects_non_empty() {
-        let ord = OrdHarness::new("windows-case-dir-rename");
-        init_git(&ord, "false");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("windows-case-dir-rename");
 
         fs::create_dir_all(ord.work().join("Dir")).unwrap();
         save(&ord, "Dir/file.txt", b"upper dir\r\n", "upper dir");
@@ -266,9 +256,7 @@ mod tests {
 
     #[test]
     fn mixed_case_head_syncs_and_saves_without_git_busy() {
-        let ord = OrdHarness::new("windows-mixed-case-head");
-        init_git(&ord, "false");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("windows-mixed-case-head");
         save(&ord, "note.txt", b"first\r\n", "first");
 
         // Point `.git/HEAD` at a mixed-case spelling of `refs/heads/main`.
@@ -285,9 +273,7 @@ mod tests {
 
     #[test]
     fn loose_ref_overrides_packed_ref_differing_only_in_case() {
-        let ord = OrdHarness::new("windows-loose-over-packed-case");
-        init_git(&ord, "false");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("windows-loose-over-packed-case");
         save(&ord, "a.txt", b"one\r\n", "one");
         let first = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
             .unwrap()
@@ -310,9 +296,7 @@ mod tests {
 
     #[test]
     fn case_colliding_branch_export_warns_without_git_busy() {
-        let ord = OrdHarness::new("windows-case-colliding-branches");
-        init_git(&ord, "false");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("windows-case-colliding-branches");
         save(&ord, "a.txt", b"one\r\n", "one");
         let first = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
             .unwrap()
@@ -350,9 +334,7 @@ mod tests {
 
     #[test]
     fn sparse_checkout_case_folding_avoids_duplicate_entries() {
-        let ord = OrdHarness::new("windows-sparse-case-folding");
-        init_git(&ord, "false");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("windows-sparse-case-folding");
         fs::create_dir_all(ord.work().join("Sparse")).unwrap();
         save(&ord, "Sparse/Hidden.txt", b"original\r\n", "initial sparse");
         save(&ord, "visible.txt", b"shown\r\n", "visible");

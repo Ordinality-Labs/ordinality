@@ -92,7 +92,7 @@ impl LooseWriter {
         let target = dir.join(name);
         if target
             .try_exists()
-            .map_err(|source| io_error(&target, source))?
+            .map_err(|source| CliError::io(target.as_path(), source))?
         {
             // The bytes were made durable by whoever published this object;
             // what this writer must still confirm before depending on it is
@@ -104,7 +104,7 @@ impl LooseWriter {
         if !state.known_dirs.contains(&dir) {
             let objects_existed = self.objects_dir.is_dir();
             let shard_existed = dir.is_dir();
-            fs::create_dir_all(&dir).map_err(|source| io_error(&dir, source))?;
+            fs::create_dir_all(&dir).map_err(|source| CliError::io(dir.as_path(), source))?;
             if !objects_existed {
                 if let Some(parent) = self.objects_dir.parent() {
                     state.pending_dirs.insert(parent.to_path_buf());
@@ -121,7 +121,7 @@ impl LooseWriter {
         if let Err(source) = write_stored_zlib(&mut file, header.as_bytes(), body) {
             drop(file);
             let _ = fs::remove_file(&temp);
-            return Err(io_error(&temp, source));
+            return Err(CliError::io(temp.as_path(), source));
         }
 
         state.pending_dirs.insert(dir);
@@ -191,7 +191,7 @@ impl LooseWriter {
             };
             (item.ty, item.temp.clone())
         };
-        let raw = fs::read(&temp).map_err(|source| io_error(&temp, source))?;
+        let raw = fs::read(&temp).map_err(|source| CliError::io(temp.as_path(), source))?;
         let (decoded_ty, body) = decode_stored_zlib_object(&raw)?;
         if decoded_ty != ty {
             return Err(CliError::GitData("staged loose object type mismatch"));
@@ -217,7 +217,7 @@ impl LooseWriter {
                 Ok(dir) => dir,
                 Err(source) => {
                     cleanup_staged(staged);
-                    return Err(io_error(&self.objects_dir, source));
+                    return Err(CliError::io(self.objects_dir.as_path(), source));
                 }
             };
             match syncfs_objects_dir(&objects_dir) {
@@ -228,7 +228,7 @@ impl LooseWriter {
                 }
                 Err(source) => {
                     cleanup_staged(staged);
-                    return Err(io_error(&self.objects_dir, source));
+                    return Err(CliError::io(self.objects_dir.as_path(), source));
                 }
             }
             publish_staged_objects(staged)?;
@@ -240,7 +240,7 @@ impl LooseWriter {
                 Err(source) if is_syncfs_unsupported(&source) => {
                     flush_pending_dirs(&mut state.pending_dirs)
                 }
-                Err(source) => Err(io_error(&self.objects_dir, source)),
+                Err(source) => Err(CliError::io(self.objects_dir.as_path(), source)),
             };
         }
 
@@ -282,7 +282,7 @@ fn sync_and_publish_staged(staged: Vec<StagedObject>) -> Result<(), CliError> {
         if let Err(source) = sync_res {
             let temp = item.temp.clone();
             cleanup_staged(staged);
-            return Err(io_error(&temp, source));
+            return Err(CliError::io(temp, source));
         }
     }
     publish_staged_objects(staged)
@@ -298,7 +298,7 @@ fn publish_staged_objects(staged: Vec<StagedObject>) -> Result<(), CliError> {
         let published = match fs::hard_link(&temp, &target) {
             Ok(()) => Ok(()),
             Err(source) if source.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(source) => Err(io_error(&target, source)),
+            Err(source) => Err(CliError::io(target.as_path(), source)),
         };
         // Temporary-file cleanup is best effort: it does not change whether
         // publication happened, and a stale temporary object is not armed.
@@ -460,16 +460,9 @@ fn decode_stored_zlib_object(raw: &[u8]) -> Result<(GitObjectType, Vec<u8>), Cli
     Ok((ty, body.to_vec()))
 }
 
-fn io_error(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
 fn create_temp(dir: &Path) -> Result<(PathBuf, File), CliError> {
     temp_name::create_temp_file(dir, |suffix| format!("tmp_obj_{suffix}"))
-        .map_err(|(path, source)| io_error(&path, source))
+        .map_err(|(path, source)| CliError::io(path, source))
 }
 
 fn write_stored_zlib(out: &mut impl Write, header: &[u8], body: &[u8]) -> io::Result<()> {
@@ -515,8 +508,21 @@ const CAT_FILE_OBJECT_LIMIT: u64 = 256 * 1024 * 1024;
 
 #[cfg(test)]
 std::thread_local! {
+    static CAT_FILE_STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CAT_FILE_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CAT_FILE_BLOB_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_cat_file_start() {
+    CAT_FILE_STARTS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// Resets and returns the number of `CatFile` processes started on the current
+/// thread.
+#[cfg(test)]
+pub(in crate::git) fn take_cat_file_starts() -> usize {
+    CAT_FILE_STARTS.with(|count| count.replace(0))
 }
 
 #[cfg(test)]
@@ -550,11 +556,15 @@ pub struct CatFile {
 impl CatFile {
     /// Starts one Git child for all reads through this reader.
     pub fn start(git: &Git) -> Result<Self, CliError> {
+        #[cfg(test)]
+        record_cat_file_start();
         let batch = git.batch(&[OsStr::new("cat-file"), OsStr::new("--batch")])?;
         Ok(Self { batch })
     }
 
     pub(crate) fn start_without_replacements(git: &Git) -> Result<Self, CliError> {
+        #[cfg(test)]
+        record_cat_file_start();
         let batch = git.batch(&[
             OsStr::new("--no-replace-objects"),
             OsStr::new("cat-file"),

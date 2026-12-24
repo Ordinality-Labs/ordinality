@@ -1,5 +1,5 @@
 /* Realistic local JSON fixtures modeled on `ord resolve`, `ord proof show`,
- * `ord proof verify --offline`, `ord git sync`, `ord git mapping`, and `ord log`.
+ * `ord proof verify`, `ord git sync`, `ord git mapping`, and `ord log`.
  * Strictly uses post-migration `ord` / `.ord` / `refs/ord/` / `ord-change` naming
  * and local-first preview honesty (no unshipped compliance or daemon claims).
  */
@@ -63,6 +63,7 @@ window.ORD_FIXTURES = {
       saved: false,
       proof: {
         bundleId: 'pcc_8f2a9c41',
+        filePath: '.ord/proofs/pcc_8f2a9c41.ocp',
         signatureCheck: 'PASS',
         sha384TreeMatch: 'PASS',
         warrantScope: 'src/auth/*',
@@ -150,6 +151,7 @@ window.ORD_FIXTURES = {
       saved: false,
       proof: {
         bundleId: 'pcc_7c1b02e8',
+        filePath: '.ord/proofs/pcc_7c1b02e8.ocp',
         signatureCheck: 'PASS',
         sha384TreeMatch: 'PASS',
         warrantScope: 'src/session/*',
@@ -505,16 +507,75 @@ window.ORD_FIXTURES = {
     }
   ],
 
+  delegationTree: [
+    {
+      id: 'root',
+      label: 'Repo Root',
+      indent: 0,
+      meta: null,
+      scope: null
+    },
+    {
+      id: 'human:dan',
+      label: 'Human: dan',
+      indent: 1,
+      meta: 'Local device key (#4092)',
+      scope: null
+    },
+    {
+      id: 'agent:refactor-bot',
+      label: 'agent:refactor-bot',
+      indent: 2,
+      meta: 'Warrant acw_4092_8f2a · TTL 42m',
+      scope: 'scope: src/auth/*'
+    }
+  ],
+
   actionLog: [
     {
       opId: 'op_91f4c2',
-      command: 'ord agent run --warrant acw_4092_8f2a',
+      command: 'ord agent --scope "src/auth/*" -- claude "update ttl clock"',
       changeId: 'ord-change-3e90',
       actorType: 'agent',
       actorLabel: 'Agent Run #8f2a',
+      delegationNode: 'agent:refactor-bot',
+      runId: '8f2a',
       timestamp: '15:52:10',
       status: '2 conflicts',
+      reversible: true,
+      reverted: false,
+      preservedLabel: '#4092',
       paths: ['src/auth/token.rs', 'src/session/store.rs'],
+      files: [
+        {
+          path: 'src/auth/token.rs',
+          stats: '+3 -2',
+          conflicted: true,
+          conflictId: 'token-rs',
+          lines: [
+            { kind: 'ctx', num: '41', text: '  pub fn refresh_token(&self, session: &Session) -> Duration {' },
+            { kind: 'del', num: '42', text: '-   if token.is_legacy() { return Duration::from_secs(0); }' },
+            { kind: 'del', num: '43', text: '-   let ttl = self.config.max_age;' },
+            { kind: 'add', num: '42', text: '+   if token.is_legacy() { return self.reject_legacy_ttl(); }' },
+            { kind: 'add', num: '43', text: '+   let ttl = self.config.sliding_refresh_window();' },
+            { kind: 'add', num: '44', text: '+   self.audit_log.record_check(session.id());' },
+            { kind: 'ctx', num: '45', text: '    session.extend_expiry(ttl)' }
+          ]
+        },
+        {
+          path: 'src/session/store.rs',
+          stats: '+2 -1',
+          conflicted: true,
+          conflictId: 'store-rs',
+          lines: [
+            { kind: 'ctx', num: '88', text: '  pub fn evict_expired(&mut self, now: Instant) {' },
+            { kind: 'del', num: '89', text: '-   self.entries.retain(|_, s| s.expires_at > now);' },
+            { kind: 'add', num: '89', text: '+   let cutoff = self.sliding_deadline(now);' },
+            { kind: 'add', num: '90', text: '+   self.entries.retain(|_, s| s.expires_at > cutoff);' },
+            { kind: 'ctx', num: '91', text: '  }' }
+          ]
+        }
+      ],
       summary: 'Agent run updated token TTL clock and session eviction; 2 files marked conflicted against Human #4092 working copy.',
       proofId: 'pcc_8f2a9c41'
     },
@@ -524,9 +585,41 @@ window.ORD_FIXTURES = {
       changeId: 'ord-change-4092',
       actorType: 'human',
       actorLabel: 'Human #4092',
+      delegationNode: 'human:dan',
+      runId: null,
       timestamp: '15:49:22',
       status: 'Signed',
+      reversible: true,
+      reverted: false,
+      preservedLabel: 'prior checkpoints',
       paths: ['src/auth/token.rs', 'src/session/store.rs'],
+      files: [
+        {
+          path: 'src/auth/token.rs',
+          stats: '+2 -1',
+          conflicted: false,
+          conflictId: 'token-rs',
+          lines: [
+            { kind: 'ctx', num: '42', text: '  pub fn verify_ttl(claims: &Claims) -> bool {' },
+            { kind: 'del', num: '43', text: '-   claims.exp > SystemTime::now().as_secs()' },
+            { kind: 'add', num: '43', text: '+   let skew = Duration::from_secs(30);' },
+            { kind: 'add', num: '44', text: '+   claims.exp + skew > now_utc()' },
+            { kind: 'ctx', num: '45', text: '  }' }
+          ]
+        },
+        {
+          path: 'src/session/store.rs',
+          stats: '+1 -1',
+          conflicted: false,
+          conflictId: 'store-rs',
+          lines: [
+            { kind: 'ctx', num: '114', text: '  pub fn evict_expired(&mut self, cutoff: u64) {' },
+            { kind: 'del', num: '115', text: '-   self.entries.retain(|_, v| v.expires_at > cutoff);' },
+            { kind: 'add', num: '115', text: '+   self.entries.retain(|_, v| v.expires_at >= cutoff);' },
+            { kind: 'ctx', num: '116', text: '  }' }
+          ]
+        }
+      ],
       summary: 'Saved local working-copy snapshot with ML-DSA-87 + ECDSA P-384 operation signature to .ord/objects.',
       proofId: 'pcc_7c1b02e8'
     },
@@ -536,9 +629,41 @@ window.ORD_FIXTURES = {
       changeId: 'ord-change-7c1b',
       actorType: 'bridge',
       actorLabel: 'Git Bridge',
+      delegationNode: 'root',
+      runId: null,
       timestamp: '15:41:05',
       status: '1 parked',
+      reversible: true,
+      reverted: false,
+      preservedLabel: '.git HEAD',
       paths: ['src/git/bridge.rs', 'Cargo.toml'],
+      files: [
+        {
+          path: 'src/git/bridge.rs',
+          stats: '+2 -1',
+          conflicted: false,
+          conflictId: null,
+          lines: [
+            { kind: 'ctx', num: '41', text: '  let head_ref = ctx.resolve_git_head()?;' },
+            { kind: 'del', num: '42', text: '- export_ref("refs/heads/main", "refs/heads/main")?;' },
+            { kind: 'add', num: '42', text: '+ export_ref("refs/ord/heads/main", "refs/heads/main")?;' },
+            { kind: 'add', num: '43', text: '+ record_parked_revision("ord-change-7c1b")?;' },
+            { kind: 'ctx', num: '44', text: '  ctx.verify_colocation_trees()?;' }
+          ]
+        },
+        {
+          path: 'Cargo.toml',
+          stats: '+2 -0',
+          conflicted: false,
+          conflictId: null,
+          lines: [
+            { kind: 'ctx', num: '20', text: '  pqvcs-keystore = { path = "../pqvcs-keystore" }' },
+            { kind: 'add', num: '21', text: '+ gix-ref = { version = "0.49", default-features = false }' },
+            { kind: 'add', num: '22', text: '+ thiserror = "2.0"' },
+            { kind: 'ctx', num: '23', text: '  aws-lc-rs = "1.19"' }
+          ]
+        }
+      ],
       summary: 'Imported colocated .git commit a4f9d21 and parked ord-change-7c1b pending explicit bridge apply.',
       proofId: 'pcc_7c1b02e8'
     },
@@ -548,9 +673,29 @@ window.ORD_FIXTURES = {
       changeId: 'ord-change-1b04',
       actorType: 'bridge',
       actorLabel: 'Git Bridge',
+      delegationNode: 'root',
+      runId: null,
       timestamp: '15:20:41',
       status: 'Synced',
+      reversible: true,
+      reverted: false,
+      preservedLabel: '.git refs',
       paths: ['README.md'],
+      files: [
+        {
+          path: 'README.md',
+          stats: '+2 -1',
+          conflicted: false,
+          conflictId: null,
+          lines: [
+            { kind: 'ctx', num: '38', text: '  Run `ord git sync` to synchronize colocated `.ord` and `.git` refs.' },
+            { kind: 'del', num: '39', text: '- Mappings are stored internally in `.ord/bridge.log`.' },
+            { kind: 'add', num: '39', text: '+ Inspect mappings offline with `ord git mapping --json`.' },
+            { kind: 'add', num: '40', text: '+ Preview remote ref updates with `ord git push --dry-run origin main`.' },
+            { kind: 'ctx', num: '41', text: '  Trees match identically (tree 72b09f3e55c0).' }
+          ]
+        }
+      ],
       summary: 'Synchronized refs/ord/heads/main -> refs/heads/main (tree 72b09f3e55c0).',
       proofId: 'pcc_1b049a12'
     }
