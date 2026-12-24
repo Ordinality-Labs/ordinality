@@ -67,12 +67,14 @@ mod topo;
 use template::LOG_AFTER_HELP;
 
 pub(crate) use format::format_stat_bar;
-use format::{
-    classify_node, collect_conflicts, empty_format_output, load_git_operations, normalize_op_type,
-    render_export_format, render_local_operation, resolve_render_options, CachedReadStore,
-    ExportInput, ObservedIdentity,
+pub(super) use format::{
+    classify_node, collect_conflicts, empty_format_output, render_export_format,
+    render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
 };
-pub(super) use format::{render_git_operation, GitOperationInfo};
+use format::{
+    load_git_operations, normalize_op_type, render_local_operation, CachedReadStore,
+    ObservedIdentity,
+};
 pub use format::{GraphStyleArg, LogFormat};
 
 use topo::{
@@ -186,7 +188,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
     }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let prefs = LayeredPreferences::load(Some(repo.dir()))?;
     let paths: Vec<Vec<Vec<u8>>> = args
         .paths
@@ -343,6 +345,7 @@ pub(crate) fn type_name(t: u64) -> String {
         op_type::TAG => "tag",
         op_type::OP_RESTORE => "op restore",
         op_type::UNDO_SELECTIVE => "undo selective",
+        op_type::WORKSPACE => "workspace",
         other => return format!("type {other}"),
     }
     .to_owned()
@@ -541,6 +544,11 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// The resolved terminal presentation settings for this listing.
     pub(crate) fn presentation(&self) -> Presentation {
         self.presentation
+    }
+
+    /// Reference timestamp in milliseconds since Unix epoch for relative times.
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.now_ms
     }
 
     fn get_git_object(&mut self, id: &ObjectId) -> Result<Vec<u8>, CliError> {
@@ -806,16 +814,22 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         view: &View,
         query: &RevisionQuery<'_>,
     ) -> Result<String, CliError> {
+        let active_wc = self.repo.workspace_working_copy(view)?;
         let mut roots = Vec::with_capacity(if query.all {
             view.branches()
                 .len()
                 .saturating_add(view.tags().len())
+                .saturating_add(view.workspaces().len())
                 .saturating_add(1)
         } else {
             1
         });
-        roots.push(view.working_copy.clone());
+        roots.push(active_wc.clone());
         if query.all {
+            roots.push(view.working_copy.clone());
+            for (_, rev) in view.workspaces() {
+                roots.push(rev.clone());
+            }
             for (_, rev) in view.branches() {
                 roots.push(rev.clone());
             }
@@ -839,12 +853,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         for root in roots {
             if discovered.insert(root.clone()) {
                 ensure_change_cached(self.store, &root, &mut changes)?;
-                heap.push(make_topo_key(
-                    &root,
-                    &changes,
-                    self.idx,
-                    Some(&view.working_copy),
-                ));
+                heap.push(make_topo_key(&root, &changes, self.idx, Some(active_wc)));
             }
         }
 
@@ -1027,7 +1036,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             rev_hex_strings.values().map(String::as_str),
             MIN_UNIQUE_PREFIX,
         );
-        let working_copy = view.map(|v| &v.working_copy);
+        let working_copy = view.and_then(|v| self.repo.workspace_working_copy(v).ok());
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();

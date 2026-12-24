@@ -53,9 +53,16 @@ use self::lazy::{
 use self::lazy::{ImportCaches, LazyCatFile, LazyParkedNumbering};
 pub use self::overlay_tree::{convert_git_tree, Converted};
 #[cfg(test)]
-use self::probe::{attribute_probe_tree, take_attribute_probe_tree_reads};
-use self::probe::{attribute_probe_tree_inner, probe_attributes, ProbeOutcome};
-pub(in crate::git) use self::probe::{probe_attributes_for_rescue, ProbeCache};
+use self::probe::{
+    attribute_probe_tree, record_conversion_dir_enter, take_attribute_probe_tree_reads,
+    take_conversion_dir_enters,
+};
+use self::probe::{
+    attribute_probe_tree_inner, probe_attributes, probe_attributes_with_filter, ProbeOutcome,
+};
+pub(in crate::git) use self::probe::{
+    probe_attributes_for_rescue, probe_attributes_for_rescue_with_filter, ProbeCache,
+};
 #[cfg(test)]
 use tree_budget::take_tree_budget_reads;
 use tree_budget::{validate_git_tree_budget, TreeBudgetCache};
@@ -136,7 +143,10 @@ fn sync_head_commit(
             .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
         {
             let view: View = load(repo.store(), &op.output_view)?;
-            let working: Change = load(repo.store(), &view.working_copy)?;
+            let wc_id = repo
+                .workspace_working_copy(&view)
+                .unwrap_or(&view.working_copy);
+            let working: Change = load(repo.store(), wc_id)?;
             return Ok(working
                 .parents
                 .first()
@@ -309,7 +319,7 @@ fn available_commit_tree(reader: &mut CatFile, commit: &GitId) -> Result<Option<
 pub fn shallow_commits(git: &Git, format: ObjectFormat) -> Result<HashSet<GitId>, CliError> {
     #[cfg(test)]
     record_shallow_commits_call();
-    let path = git.git_dir().join("shallow");
+    let path = git.common_dir().join("shallow");
     let text = match read_bounded(&path, MAX_SHALLOW_FILE_BYTES) {
         Ok(BoundedFile::Bytes(text)) => text,
         Ok(BoundedFile::NotFound) => return Ok(HashSet::new()),
@@ -625,6 +635,8 @@ impl Conversion<'_> {
         parent_ord: Option<&ObjectId>,
         ancestor_attr_changed: bool,
     ) -> Result<ConvertFrame, CliError> {
+        #[cfg(test)]
+        record_conversion_dir_enter();
         let entries = self
             .tree_cache
             .get_or_parse(self.reader, self.cfg.object_format, tree_id)?;
@@ -728,10 +740,12 @@ impl Conversion<'_> {
                                 AttrReuse::Check { parent_attrs, .. } => {
                                     if entry.mode == 0o040000 {
                                         !frame.ancestor_attr_changed
-                                            && !self.attrs.has_delegated_rules()
+                                            && !self.attrs.has_delegated_rules_in_subtree(&path)
                                     } else if matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) {
                                         if !frame.ancestor_attr_changed
-                                            && !self.attrs.has_delegated_rules()
+                                            && !self
+                                                .attrs
+                                                .has_delegated_rules_for_dir(&frame.prefix)
                                         {
                                             true
                                         } else {
@@ -1258,7 +1272,8 @@ fn prepare_import(
         "Git import needs a current view",
     ))?;
     let old_view: View = load(object_store, view_id)?;
-    let old_working: Change = load(object_store, &old_view.working_copy)?;
+    let old_wc_id = repo.workspace_working_copy(&old_view)?;
+    let old_working: Change = load(object_store, old_wc_id)?;
     let tips_only = sync.is_none();
     let values = changed_values(state, sync);
     let roots: Vec<GitId> = values
@@ -1398,29 +1413,32 @@ fn prepare_import(
                 } else {
                     None
                 };
-                if probe.pruned
-                    && (attrs.has_delegated_rules()
+                let dir_has_delegated = |dir: &[u8]| {
+                    attrs.has_delegated_rules_in_subtree(dir)
                         || parent_attrs
                             .as_deref()
-                            .is_some_and(Attributes::has_delegated_rules))
-                {
-                    let full_probe = probe_attributes(
+                            .is_some_and(|parent| parent.has_delegated_rules_in_subtree(dir))
+                };
+                if probe.pruned_dirs.iter().any(|dir| dir_has_delegated(dir)) {
+                    let scoped_probe = probe_attributes_with_filter(
                         repo,
                         object_store,
                         cat_file,
                         cfg.object_format,
                         &parsed.tree,
-                        None,
-                        None,
+                        parent_git_tree.as_ref(),
+                        parent_tree.as_ref(),
                         &mut caches.probe_cache,
                         &mut caches.tree_cache,
                         false,
+                        &dir_has_delegated,
                     )?;
-                    let full_attrs_tree =
-                        full_probe.tree.unwrap_or_else(|| caches.empty_tree.clone());
+                    let scoped_attrs_tree = scoped_probe
+                        .tree
+                        .unwrap_or_else(|| caches.empty_tree.clone());
                     attrs = caches
                         .attrs_loader
-                        .load_in(object_store, &full_attrs_tree)?;
+                        .load_in(object_store, &scoped_attrs_tree)?;
                 }
                 let mut conversion = Conversion {
                     repo,
@@ -1507,7 +1525,7 @@ fn prepare_import(
         &old_view,
         &mut numbering,
     )?;
-    let mut working_copy = old_view.working_copy.clone();
+    let mut working_copy = repo.workspace_working_copy(&old_view)?.clone();
     let old_head = match sync {
         Some(sync) => sync_head_commit(repo, idx, mapping, sync, sync_override)?,
         None => None,
@@ -1615,11 +1633,13 @@ fn prepare_import(
         }
     }
 
-    let view = View::new_with_tags(
-        working_copy,
+    let view = View::new_with_workspaces(
+        old_view.working_copy.clone(),
         branches.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
         tags.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
-    )?;
+        old_view.workspaces().to_vec(),
+    )?
+    .with_workspace_revision(repo.workspace_name().as_bytes(), working_copy)?;
     Ok(Prepared {
         view,
         commits,
