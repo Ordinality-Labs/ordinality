@@ -574,3 +574,132 @@ fn walk_scope_cursor_matches_nested_and_git_exclude_precedence() {
     assert!(!r.is_ignored_in_scope(b"sub/only", false));
     assert!(!r.is_ignored_in_scope(b"root.log", false));
 }
+
+#[test]
+fn ignore_case_matches_literals_prefixes_suffixes_globs_and_classes() {
+    let patterns = concat!(
+        ".env\n",
+        "build/\n",
+        "temp-*\n",
+        "*.log\n",
+        "!KEEP.LOG\n",
+        "*.gen.rs\n",
+        "!Special.Gen.RS\n",
+        "foo*.bar\n",
+        "ab*bc\n",
+        "[a-c]x\n",
+        "[A-C]y\n",
+        "[!a-c]z\n",
+        "[A-z]w\n",
+        "[Z-a]v\n",
+        "q?r\n",
+        "a/**/b\n",
+        "/RootOnly\n",
+    );
+
+    // Case-sensitive default (`IgnoreRules::new()` and `with_ignore_case(false)`).
+    for sensitive in [IgnoreRules::new(), IgnoreRules::with_ignore_case(false)] {
+        let mut r = sensitive;
+        r.add_file(b"", patterns.as_bytes());
+        assert!(ignored(&r, ".env"));
+        assert!(!ignored(&r, ".ENV"));
+        assert!(!ignored_dir(&r, "Build"));
+        assert!(!ignored(&r, "Build/out.txt"));
+        assert!(!ignored(&r, "TEMP-1"));
+        assert!(ignored(&r, "a.log"));
+        assert!(!ignored(&r, "a.LOG"));
+        assert!(ignored(&r, "keep.log"));
+        assert!(!ignored(&r, "FOO123.BAR"));
+        assert!(!ignored(&r, "Bx"));
+        assert!(!ignored(&r, "by"));
+        assert!(ignored(&r, "Bz"));
+        assert!(!ignored(&r, "A/mid/B"));
+        assert!(!ignored(&r, "rootonly"));
+    }
+
+    // Case-insensitive (`IgnoreRules::with_ignore_case(true)`).
+    let mut r = IgnoreRules::with_ignore_case(true);
+    r.add_file(b"", patterns.as_bytes());
+
+    // Literals & dir-only.
+    assert!(ignored(&r, ".env"));
+    assert!(ignored(&r, ".ENV"));
+    assert!(ignored(&r, "Sub/.Env"));
+    assert!(ignored_dir(&r, "Build"));
+    assert!(ignored(&r, "Build/out.txt"));
+    assert!(!ignored(&r, "Build"));
+    assert!(ignored(&r, "rootonly"));
+    assert!(ignored(&r, "ROOTONLY"));
+    assert!(!ignored(&r, "sub/ROOTONLY"));
+
+    // Prefixes, suffixes (indexed extensions), and mixed-case negations.
+    assert!(ignored(&r, "TEMP-123"));
+    assert!(ignored(&r, "a.LOG"));
+    assert!(!ignored(&r, "keep.log"));
+    assert!(!ignored(&r, "Keep.Log"));
+    assert!(ignored(&r, "src/MOD.GEN.RS"));
+    assert!(!ignored(&r, "src/special.gen.rs"));
+
+    // PrefixSuffix.
+    assert!(ignored(&r, "FOO123.BAR"));
+    assert!(ignored(&r, "Foo.Bar"));
+    assert!(!ignored(&r, "ABc"));
+    assert!(ignored(&r, "ABbc"));
+    assert!(ignored(&r, "AbXBc"));
+
+    // Globs and character classes matching Git's WM_CASEFOLD semantics.
+    assert!(ignored(&r, "bx"));
+    assert!(ignored(&r, "BX"));
+    assert!(ignored(&r, "by"));
+    assert!(ignored(&r, "BY"));
+    assert!(ignored(&r, "dz"));
+    assert!(!ignored(&r, "aZ"));
+    assert!(!ignored(&r, "Az"));
+    assert!(ignored(&r, "Dz"));
+    assert!(ignored(&r, "_w"));
+    assert!(ignored(&r, "Aw"));
+    assert!(ignored(&r, "zw"));
+    assert!(ignored(&r, "zv"));
+    assert!(ignored(&r, "Zv"));
+    assert!(ignored(&r, "_v"));
+    assert!(ignored(&r, "av"));
+    assert!(ignored(&r, "Av"));
+    assert!(ignored(&r, "Q1R"));
+
+    // Multi-segment `**` patterns.
+    assert!(ignored(&r, "A/B"));
+    assert!(ignored(&r, "A/x/y/B"));
+    assert!(!ignored(&r, "B"));
+}
+
+#[test]
+fn ignore_case_nested_dirs_walk_scope_excludes_and_non_ascii() {
+    let mut r = IgnoreRules::with_ignore_case(true);
+    r.add_exclude_file(ExcludeSource::ExcludesFile, b"*.TMP\n");
+    r.add_exclude_file(ExcludeSource::InfoExclude, b"!Keep.Tmp\n");
+    r.add_file(b"", b".env\n!keep.env\n");
+    r.add_file(b"Sub", b"!SubKeep.tmp\n/LocalOnly\n");
+
+    // Excludes and literal negations fold across layers.
+    assert!(ignored(&r, "a.tmp"));
+    assert!(!ignored(&r, "KEEP.TMP"));
+    assert!(ignored(&r, ".ENV"));
+    assert!(!ignored(&r, "KEEP.ENV"));
+
+    // Nested `.gitignore` dir key folds case-insensitively.
+    assert!(!ignored(&r, "sub/subkeep.TMP"));
+    assert!(ignored(&r, "sub/localonly"));
+    assert!(!ignored(&r, "sub/deep/localonly"));
+
+    // Walk-stack scopes inherit `ignore_case`.
+    assert!(r.push_scope(b"Work", b"*.LOG\n!Ok.Log\n"));
+    assert!(r.is_ignored_in_scope_with_basename(b"Work/app.log", b"app.log", false));
+    assert!(!r.is_ignored_in_scope_with_basename(b"Work/OK.LOG", b"OK.LOG", false));
+    r.pop_scope();
+
+    // Non-ASCII bytes are NOT Unicode case-folded (matches Git's ASCII WM_CASEFOLD).
+    let mut non_ascii = IgnoreRules::with_ignore_case(true);
+    non_ascii.add_file(b"", "caf\u{e9}\n".as_bytes());
+    assert!(ignored(&non_ascii, "CAF\u{e9}"));
+    assert!(!ignored(&non_ascii, "caf\u{c9}"));
+}
