@@ -54,10 +54,6 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("-p", "pqvcs-cli", "-e", "no-dev"),
         ("syn@3.0.10", "rustix@1.1.6"),
     ),
-    "pqvcs-build-firewall": (
-        ("-p", "pqvcs-build-firewall"),
-        ("rustix@1.1.6",),
-    ),
     "pqvcs-hosted-service": (
         ("-p", "pqvcs-hosted-service"),
         ("rustix@1.1.6",),

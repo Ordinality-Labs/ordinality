@@ -187,7 +187,6 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
     );
     for (scope_name, scope_args) in [
         ("pqvcs-kernel", &["-p", "pqvcs-kernel"][..]),
-        ("pqvcs-build-firewall", &["-p", "pqvcs-build-firewall"][..]),
         ("pqvcs-hosted-service", &["-p", "pqvcs-hosted-service"][..]),
         ("pqvcs-cli", &["-p", "pqvcs-cli"][..]),
         ("pqvcs-cli-no-dev", &["-p", "pqvcs-cli", "-e", "no-dev"][..]),
