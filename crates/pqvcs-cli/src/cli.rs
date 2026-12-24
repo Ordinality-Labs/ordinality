@@ -356,6 +356,8 @@ fn command_name(command: &Command) -> &'static str {
             GitCommand::Sync => "git sync",
             GitCommand::Fetch(_) => "git fetch",
             GitCommand::Push(_) => "git push",
+            GitCommand::Lfs(_) => "git lfs",
+            GitCommand::Submodule(_) => "git submodule",
             GitCommand::Mapping(_) => "git mapping",
         },
         Command::File(cmd) => match cmd {
@@ -389,6 +391,7 @@ fn supports_json(command: &Command) -> bool {
     match command {
         Command::File(FileCommand::Show(_)) => false,
         Command::Agent(args) if args.subcommand.is_none() => false,
+        Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
         Command::Proof(ProofCommand::Protect(_)) => false,
         Command::Hosted(cmd) => matches!(
             &**cmd,
@@ -624,7 +627,18 @@ pub fn run_binary() -> ExitCode {
     };
     let cli = match dispatch::parse_cli_from(&expanded_args) {
         Ok(cli) => cli,
-        Err(err) => err.exit(),
+        Err(err) => {
+            if dispatch::targets_proof_verify(&expanded_args)
+                && !matches!(
+                    err.kind(),
+                    clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+                )
+            {
+                let _ = err.print();
+                return ExitCode::from(64);
+            }
+            err.exit();
+        }
     };
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli);

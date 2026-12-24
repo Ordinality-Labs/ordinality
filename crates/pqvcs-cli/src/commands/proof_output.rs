@@ -10,10 +10,30 @@ use std::fmt::Write as _;
 use pqvcs_wire::change_proof::{
     IncompleteProof, MissingDependency, PccRefusal, ProofDigests, ProofVersion, RefusalCode,
 };
+use pqvcs_wire::proof_composition::ProofDependency;
 
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json::{self, Json};
+
+/// Verified witness-quorum status for an accepted proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum WitnessQuorumState {
+    /// Policy did not require witness-quorum evidence.
+    NotRequired,
+    /// Required witness-quorum evidence was verified.
+    Verified,
+}
+
+impl WitnessQuorumState {
+    /// Stable snake_case projection used in verifier JSON output.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotRequired => "not_required",
+            Self::Verified => "verified",
+        }
+    }
+}
 
 pub(crate) const CREATE_SCHEMA: &str = "pqvcs/proof-create-result/v1";
 const VERIFY_CONTRACT: &str = "pqvcs/read-only-verifier-contract/v1";
@@ -83,8 +103,111 @@ fn evidence_map(statuses: [&str; 8]) -> Json {
     ])
 }
 
+fn refusal_evidence_statuses(field: &str) -> [&'static str; 8] {
+    if field.starts_with("header.") || field.starts_with("envelope.") {
+        return ["not_checked"; 8];
+    }
+    if field.starts_with("capsule.") || field.starts_with("result.") {
+        return ["verified"; 8];
+    }
+    let mut statuses = ["not_checked"; 8];
+    let category = if field.starts_with("repository.") {
+        0
+    } else if field.starts_with("proposal.") {
+        1
+    } else if field.starts_with("policy.") {
+        2
+    } else if field.starts_with("warrant.") {
+        3
+    } else if field.starts_with("authorization.") {
+        4
+    } else if field.starts_with("integration.") {
+        5
+    } else if field.starts_with("durability.") {
+        6
+    } else if field.starts_with("publication.") {
+        7
+    } else {
+        return statuses;
+    };
+    for status in statuses.iter_mut().take(category) {
+        *status = "verified";
+    }
+    if let Some(status) = statuses.get_mut(category) {
+        *status = "refused";
+    }
+    statuses
+}
+
+fn sorted_scope_json(expected_scope: &[Vec<u8>]) -> Json {
+    let mut ordered: Vec<&[u8]> = expected_scope.iter().map(Vec::as_slice).collect();
+    ordered.sort_unstable();
+    Json::Array(
+        ordered
+            .into_iter()
+            .map(|path| Json::text(String::from_utf8_lossy(path).into_owned()))
+            .collect(),
+    )
+}
+
 fn digest(bytes: &[u8; 48]) -> Json {
     Json::text(format!("sha384:{}", hex::encode(bytes)))
+}
+
+fn missing_dependency_field(item: &MissingDependency) -> &'static str {
+    match item {
+        MissingDependency::Object { field, .. } => field,
+        MissingDependency::CapsuleSection(_) => "capsule.sections",
+        MissingDependency::PolicyEvidence => "policy.policyBytes",
+        MissingDependency::AuthorizationEvidence => "authorization.actionBytes",
+        MissingDependency::DurabilityEvidence => "durability.operationReceipt",
+        MissingDependency::PublicationEvidence => "publication.publicationReceipt",
+        MissingDependency::IntegrationEvidence => "integration.evidence",
+        MissingDependency::WarrantEvidence => "warrant.present",
+        MissingDependency::WitnessEvidence => "publication.witness",
+        MissingDependency::ProofComposition(
+            ProofDependency::WitnessQuorum | ProofDependency::StrictWitness,
+        ) => "publication.witness",
+        MissingDependency::ProofComposition(_) => "capsule.composition",
+    }
+}
+
+fn incomplete_primary(missing: &BTreeSet<MissingDependency>) -> (RefusalCode, &'static str) {
+    match missing.iter().next() {
+        Some(MissingDependency::Object { field, .. }) => (RefusalCode::PccMissingObject, field),
+        Some(MissingDependency::CapsuleSection(_)) => {
+            (RefusalCode::PccCapsuleIncomplete, "capsule.sections")
+        }
+        Some(MissingDependency::PolicyEvidence) => {
+            (RefusalCode::PccPolicyMissing, "policy.policyBytes")
+        }
+        Some(MissingDependency::AuthorizationEvidence) => (
+            RefusalCode::PccAuthorizationIncomplete,
+            "authorization.actionBytes",
+        ),
+        Some(MissingDependency::DurabilityEvidence) => (
+            RefusalCode::PccDurabilityIncomplete,
+            "durability.operationReceipt",
+        ),
+        Some(MissingDependency::PublicationEvidence) => (
+            RefusalCode::PccPublicationMissing,
+            "publication.publicationReceipt",
+        ),
+        Some(MissingDependency::IntegrationEvidence) => {
+            (RefusalCode::PccMissingObject, "integration.evidence")
+        }
+        Some(MissingDependency::WarrantEvidence) => (RefusalCode::AcwRequired, "warrant.present"),
+        Some(MissingDependency::WitnessEvidence) => {
+            (RefusalCode::PccWitnessRequired, "publication.witness")
+        }
+        Some(MissingDependency::ProofComposition(
+            ProofDependency::WitnessQuorum | ProofDependency::StrictWitness,
+        )) => (RefusalCode::PccWitnessRequired, "publication.witness"),
+        Some(MissingDependency::ProofComposition(_)) => {
+            (RefusalCode::PccCapsuleIncomplete, "capsule.composition")
+        }
+        None => (RefusalCode::PccMissingObject, "proof.evidence"),
+    }
 }
 
 fn missing_json(missing: &BTreeSet<MissingDependency>) -> Json {
@@ -101,7 +224,10 @@ fn missing_json(missing: &BTreeSet<MissingDependency>) -> Json {
                     ("category", Json::text("capsule-section")),
                     ("section", Json::Number(*section)),
                 ]),
-                other => Json::Object(vec![("category", Json::text(other.category()))]),
+                other => Json::Object(vec![
+                    ("category", Json::text(other.category())),
+                    ("field", Json::text(missing_dependency_field(other))),
+                ]),
             })
             .collect(),
     )
@@ -145,37 +271,36 @@ pub(crate) fn format_create_refusal(
             .as_ref()
             .map(|path| String::from_utf8_lossy(path).into_owned());
         let next_action = create_refusal_next_action(refusal, path_text.as_deref(), true);
-        let extra = vec![
+        let mut extra = vec![
+            ("contract", Json::text(VERIFY_CONTRACT)),
             ("accepted", Json::Bool(false)),
             ("status", Json::text("refused")),
             ("code", Json::text(refusal.code_str())),
             ("field", Json::text(refusal.field)),
             ("path", path_text.clone().map_or(Json::Null, Json::text)),
-            ("rule", Json::text("canonical-path-coverage")),
-            (
-                "expected_scope",
-                Json::Array(
-                    expected_scope
-                        .iter()
-                        .map(|path| Json::text(String::from_utf8_lossy(path).into_owned()))
-                        .collect(),
-                ),
-            ),
+        ];
+        if refusal.code == RefusalCode::AcwScope {
+            extra.push(("rule", Json::text("canonical-path-coverage")));
+            extra.push(("expected_scope", sorted_scope_json(expected_scope)));
+        }
+        extra.extend([
             ("next_action", Json::text(next_action)),
             (
                 "evidence",
-                evidence_map([
-                    "verified",
-                    "verified",
-                    "verified",
-                    "refused",
-                    "not_checked",
-                    "not_checked",
-                    "not_checked",
-                    "not_checked",
-                ]),
+                evidence_map(refusal_evidence_statuses(refusal.field)),
             ),
-        ];
+            ("missing_dependencies", Json::Array(Vec::new())),
+            ("resource_budget", budget_json()),
+            ("evaluation_time", Json::Null),
+            ("input", input_json(ProofVersion::V1)),
+            (
+                "offset",
+                refusal
+                    .offset
+                    .map_or(Json::Null, |offset| Json::Number(offset as u64)),
+            ),
+            ("cause", Json::Null),
+        ]);
         if legacy_proof_json() {
             let mut legacy = vec![("schema", Json::text(REFUSAL_SCHEMA))];
             legacy.extend(extra);
@@ -221,6 +346,7 @@ pub(crate) fn create_refused(output: String, json: bool) -> CliError {
 /// Formats an accepted `ord proof verify` result in either JSON or plain human text.
 pub(crate) fn format_verify_accepted(
     digests: &ProofDigests,
+    witness_quorum: WitnessQuorumState,
     evaluation_time: Option<u64>,
     version: ProofVersion,
     json: bool,
@@ -241,7 +367,7 @@ pub(crate) fn format_verify_accepted(
             Json::Object(vec![
                 ("integrity", Json::text("verified")),
                 ("authorization", Json::text("verified")),
-                ("witness_quorum", Json::text("not_required")),
+                ("witness_quorum", Json::text(witness_quorum.as_str())),
             ]),
         ),
         ("missing_dependencies", Json::Array(Vec::new())),
@@ -263,38 +389,14 @@ pub(crate) fn format_verify_accepted(
 /// Formats an `ord proof verify` refusal (including parse failures) in either JSON or plain human text.
 pub(crate) fn format_verify_refusal(
     refusal: &PccRefusal,
+    expected_scope: Option<&[Vec<u8>]>,
+    cause: Option<Json>,
     evaluation_time: Option<u64>,
     version: ProofVersion,
     json: bool,
 ) -> String {
     if json {
-        let mut statuses = ["not_checked"; 8];
-        let category = if refusal.field.starts_with("repository.") {
-            0
-        } else if refusal.field.starts_with("proposal.") {
-            1
-        } else if refusal.field.starts_with("policy.") {
-            2
-        } else if refusal.field.starts_with("warrant.") {
-            3
-        } else if refusal.field.starts_with("authorization.") {
-            4
-        } else if refusal.field.starts_with("integration.") {
-            5
-        } else if refusal.field.starts_with("durability.") {
-            6
-        } else if refusal.field.starts_with("publication.") {
-            7
-        } else {
-            0
-        };
-        for status in statuses.iter_mut().take(category) {
-            *status = "verified";
-        }
-        if let Some(status) = statuses.get_mut(category) {
-            *status = "refused";
-        }
-        let extra = vec![
+        let mut fields = vec![
             ("contract", Json::text(VERIFY_CONTRACT)),
             ("accepted", Json::Bool(false)),
             ("status", Json::text("refused")),
@@ -307,8 +409,20 @@ pub(crate) fn format_verify_refusal(
                     .as_ref()
                     .map_or(Json::Null, |path| Json::text(String::from_utf8_lossy(path))),
             ),
+        ];
+        if refusal.code == RefusalCode::AcwScope {
+            fields.push(("rule", Json::text("canonical-path-coverage")));
+            fields.push((
+                "expected_scope",
+                sorted_scope_json(expected_scope.unwrap_or(&[])),
+            ));
+        }
+        fields.extend([
             ("next_action", Json::text(refusal.next_action())),
-            ("evidence", evidence_map(statuses)),
+            (
+                "evidence",
+                evidence_map(refusal_evidence_statuses(refusal.field)),
+            ),
             ("missing_dependencies", Json::Array(Vec::new())),
             ("resource_budget", budget_json()),
             (
@@ -322,17 +436,18 @@ pub(crate) fn format_verify_refusal(
                     .offset
                     .map_or(Json::Null, |offset| Json::Number(offset as u64)),
             ),
-        ];
+            ("cause", cause.unwrap_or(Json::Null)),
+        ]);
         if legacy_proof_json() {
             let mut legacy = vec![("schema", Json::text(REFUSAL_SCHEMA))];
-            legacy.extend(extra);
+            legacy.extend(fields);
             return Json::Object(legacy).render() + "\n";
         }
         let mut message = format!("proof refused: {} at {}", refusal.code_str(), refusal.field);
         if let Some(path) = &refusal.path {
             let _ = write!(message, " (path: {})", String::from_utf8_lossy(path));
         }
-        return json::error_with_fields("proof verify", "proof_refused", &message, extra);
+        return json::error_with_fields("proof verify", "proof_refused", &message, fields);
     }
 
     let mut out = String::new();
@@ -358,14 +473,15 @@ pub(crate) fn format_verify_incomplete(
     json: bool,
 ) -> String {
     if json {
+        let (code, field) = incomplete_primary(&incomplete.missing);
         let extra = vec![
             ("contract", Json::text(VERIFY_CONTRACT)),
             ("accepted", Json::Bool(false)),
             ("status", Json::text("incomplete")),
-            ("code", Json::text("ERR_PCC_MISSING_OBJECT")),
-            ("field", Json::text("proof.evidence")),
+            ("code", Json::text(code.as_str())),
+            ("field", Json::text(field)),
             ("path", Json::Null),
-            ("next_action", Json::text("supply-evidence-object")),
+            ("next_action", Json::text(code.next_action())),
             ("evidence", evidence_map(["not_checked"; 8])),
             ("missing_dependencies", missing_json(&incomplete.missing)),
             ("resource_budget", budget_json()),
@@ -375,6 +491,7 @@ pub(crate) fn format_verify_incomplete(
             ),
             ("input", input_json(version)),
             ("offset", Json::Null),
+            ("cause", Json::Null),
         ];
         if legacy_proof_json() {
             let mut legacy = vec![("schema", Json::text(INCOMPLETE_SCHEMA))];
@@ -447,18 +564,52 @@ mod tests {
     #[test]
     fn verify_refusal_and_incomplete_format_human_and_json_modes() {
         let refusal = PccRefusal::new(RefusalCode::PccCapsuleMismatch, "envelope.bytes");
-        let json = format_verify_refusal(&refusal, None, ProofVersion::V1, true);
+        let json = format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, true);
         assert!(json.contains("\"schema\":\"ordinality.cli.v1\""));
         assert!(json.contains("\"kind\":\"proof_refused\""));
         assert!(json.contains("pqvcs/change-proof/v1"));
-        let json_v2 = format_verify_refusal(&refusal, None, ProofVersion::V2, true);
+        assert!(json.contains("\"cause\":null"), "{json}");
+        let json_v2 = format_verify_refusal(&refusal, None, None, None, ProofVersion::V2, true);
         assert!(json_v2.contains("pqvcs/change-proof/v2"));
         assert!(json_v2.contains("pqvcs/change-proof/envelope-digest/v2"));
-        let human = format_verify_refusal(&refusal, None, ProofVersion::V1, false);
+        let human = format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, false);
         assert!(!human.trim_start().starts_with('{'), "{human}");
         assert!(human.contains("ERR_PCC_CAPSULE_MISMATCH"), "{human}");
         assert!(human.contains("envelope.bytes"), "{human}");
         assert!(human.contains("next action:"), "{human}");
+
+        let mut scope_refusal = PccRefusal::at_path(
+            RefusalCode::AcwScope,
+            "warrant.paths",
+            b"demo/out-of-scope.txt",
+        );
+        scope_refusal.offset = None;
+        let scope = vec![b"demo/z.txt".to_vec(), b"demo/a.txt".to_vec()];
+        let scope_json = format_verify_refusal(
+            &scope_refusal,
+            Some(&scope),
+            None,
+            None,
+            ProofVersion::V1,
+            true,
+        );
+        assert!(
+            scope_json.contains("\"code\":\"ERR_ACW_SCOPE\""),
+            "{scope_json}"
+        );
+        assert!(
+            scope_json.contains("\"rule\":\"canonical-path-coverage\""),
+            "{scope_json}"
+        );
+        assert!(
+            scope_json.contains("\"expected_scope\":[\"demo/a.txt\",\"demo/z.txt\"]"),
+            "{scope_json}"
+        );
+        assert!(scope_json.contains("\"cause\":null"), "{scope_json}");
+        assert!(
+            scope_json.contains("\"next_action\":\"narrow-change-or-reissue\""),
+            "{scope_json}"
+        );
 
         let mut missing = BTreeSet::new();
         missing.insert(MissingDependency::Object {
@@ -469,6 +620,19 @@ mod tests {
         let inc_json = format_verify_incomplete(&incomplete, None, ProofVersion::V1, true);
         assert!(inc_json.contains("\"schema\":\"ordinality.cli.v1\""));
         assert!(inc_json.contains("\"kind\":\"proof_incomplete\""));
+        assert!(
+            inc_json.contains("\"code\":\"ERR_PCC_MISSING_OBJECT\""),
+            "{inc_json}"
+        );
+        assert!(
+            inc_json.contains("\"field\":\"proposal.outputObjectIds\""),
+            "{inc_json}"
+        );
+        assert!(
+            inc_json.contains("\"next_action\":\"supply-evidence-object\""),
+            "{inc_json}"
+        );
+        assert!(inc_json.contains("\"cause\":null"), "{inc_json}");
         let inc_human = format_verify_incomplete(&incomplete, None, ProofVersion::V1, false);
         assert!(!inc_human.trim_start().starts_with('{'), "{inc_human}");
         assert!(inc_human.contains("proof incomplete"), "{inc_human}");
@@ -477,6 +641,91 @@ mod tests {
             "{inc_human}"
         );
         assert!(inc_human.contains("next action:"), "{inc_human}");
+
+        let witness_incomplete = IncompleteProof {
+            missing: BTreeSet::from([MissingDependency::WitnessEvidence]),
+        };
+        let witness_json =
+            format_verify_incomplete(&witness_incomplete, None, ProofVersion::V2, true);
+        assert!(
+            witness_json.contains("\"code\":\"ERR_PCC_WITNESS_REQUIRED\""),
+            "{witness_json}"
+        );
+        assert!(
+            witness_json.contains("\"field\":\"publication.witness\""),
+            "{witness_json}"
+        );
+        assert!(
+            witness_json.contains("\"next_action\":\"supply-required-witness\""),
+            "{witness_json}"
+        );
+        assert!(
+            witness_json.contains(
+                "\"missing_dependencies\":[{\"category\":\"witness-evidence\",\"field\":\"publication.witness\"}]"
+            ),
+            "{witness_json}"
+        );
+
+        let capsule_incomplete = IncompleteProof {
+            missing: BTreeSet::from([MissingDependency::CapsuleSection(11)]),
+        };
+        let capsule_json =
+            format_verify_incomplete(&capsule_incomplete, None, ProofVersion::V1, true);
+        assert!(
+            capsule_json.contains("\"code\":\"ERR_PCC_CAPSULE_INCOMPLETE\""),
+            "{capsule_json}"
+        );
+        assert!(
+            capsule_json.contains("\"field\":\"capsule.sections\""),
+            "{capsule_json}"
+        );
+        assert!(
+            capsule_json.contains("\"next_action\":\"supply-complete-capsule\""),
+            "{capsule_json}"
+        );
+        assert!(
+            capsule_json.contains(
+                "\"missing_dependencies\":[{\"category\":\"capsule-section\",\"section\":11}]"
+            ),
+            "{capsule_json}"
+        );
+    }
+
+    #[test]
+    fn verify_accepted_reflects_witness_quorum_state() {
+        let digests = ProofDigests {
+            change_proof_envelope: [0x11; 48],
+            proposal: [0x22; 48],
+            policy: [0x33; 48],
+            warrant: [0x44; 48],
+            authorization: [0x55; 48],
+            integration: [0x66; 48],
+            durability: [0x77; 48],
+            publication: [0x88; 48],
+            capsule: [0x99; 48],
+        };
+        let not_req = format_verify_accepted(
+            &digests,
+            WitnessQuorumState::NotRequired,
+            None,
+            ProofVersion::V1,
+            true,
+        );
+        assert!(
+            not_req.contains("\"witness_quorum\":\"not_required\""),
+            "{not_req}"
+        );
+        let verified = format_verify_accepted(
+            &digests,
+            WitnessQuorumState::Verified,
+            Some(150),
+            ProofVersion::V2,
+            true,
+        );
+        assert!(
+            verified.contains("\"witness_quorum\":\"verified\""),
+            "{verified}"
+        );
     }
 
     #[test]
@@ -503,13 +752,14 @@ mod tests {
             "{create_human}"
         );
 
-        let verify_json = format_verify_refusal(&refusal, None, ProofVersion::V1, true);
+        let verify_json = format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, true);
         assert!(
             verify_json.contains("\"next_action\":\"issue-warrant\""),
             "{verify_json}"
         );
 
-        let verify_human = format_verify_refusal(&refusal, None, ProofVersion::V1, false);
+        let verify_human =
+            format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, false);
         assert!(
             verify_human.contains("next action: ord proof warrant --run <run_id> --output <path>"),
             "{verify_human}"

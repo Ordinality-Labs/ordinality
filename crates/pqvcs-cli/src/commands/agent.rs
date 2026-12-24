@@ -447,6 +447,7 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
                         }
                         None
                     }
+                    Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
                     Err(CliError::AgentWindow) => {
                         delegation_expired();
                         return Ok(());
@@ -461,6 +462,7 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
                 Err(error) => return Err(error),
             }
         }
+        Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
         Err(CliError::AgentWindow) => {
             delegation_expired();
             return Ok(());

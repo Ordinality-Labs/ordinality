@@ -63,7 +63,7 @@ pub enum CliError {
     #[error("nothing to save")]
     NothingToSave,
     /// `--no-verify` was passed during an `ord agent` session.
-    #[error("refusing --no-verify during an agent run: pre-save hooks are mandatory for agents")]
+    #[error("refusing --no-verify during an agent run: repository hooks are mandatory for agents")]
     AgentNoVerify,
     /// A pre-save hook could not be validated, started, or exited non-zero.
     #[error(

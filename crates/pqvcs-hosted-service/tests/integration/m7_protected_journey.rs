@@ -356,8 +356,7 @@ fn proof_scope_negative(work: &Path, first_warrant: &str, artifacts: &Path) {
         &["proof", "create", "--json", "--warrant", first_warrant],
     );
     fs::remove_file(work.join("demo/out-of-scope.txt")).unwrap();
-    assert!(!negative.status.success());
-    assert!(negative.stdout.is_empty(), "{negative:?}");
+    assert!(!negative.status.success() && negative.stdout.is_empty());
     let refusal = String::from_utf8(negative.stderr).unwrap();
     for needle in [
         "\"code\":\"ERR_ACW_SCOPE\"",
@@ -638,10 +637,7 @@ fn verify_protected(artifact: &Path) -> Vec<u8> {
     assert_eq!(snapshot_tree(&verifier), before);
     let text = String::from_utf8(first.stdout.clone()).unwrap();
     assert!(text.contains("\"accepted\":true"), "{text}");
-    assert!(
-        text.contains("\"witness_quorum\":\"not_required\""),
-        "{text}"
-    );
+    assert!(text.contains("\"witness_quorum\":\"verified\""), "{text}");
     first.stdout
 }
 
@@ -673,8 +669,7 @@ fn assert_missing_receipt_incomplete(artifact: &Path) {
         .current_dir(&incomplete_dir)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(3), "{out:?}");
-    assert!(out.stdout.is_empty(), "{out:?}");
+    assert!(out.status.code() == Some(3) && out.stdout.is_empty());
     let text = String::from_utf8(out.stderr).unwrap();
     assert!(text.contains("\"status\":\"incomplete\""), "{text}");
     assert!(text.contains("publication.evidenceDescriptor"), "{text}");
@@ -1374,8 +1369,7 @@ fn build_substituted(
         .current_dir(output)
         .output()
         .unwrap();
-    assert_eq!(verify.status.code(), Some(1), "{verify:?}");
-    assert!(verify.stdout.is_empty(), "{verify:?}");
+    assert!(verify.status.code() == Some(1) && verify.stdout.is_empty());
     let text = String::from_utf8(verify.stderr).unwrap();
     assert!(
         text.contains("\"code\":\"ERR_PCC_WITNESS_MISMATCH\""),
