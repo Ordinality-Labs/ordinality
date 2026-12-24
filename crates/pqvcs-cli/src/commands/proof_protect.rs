@@ -117,9 +117,7 @@ pub fn protect(args: &ProofProtectArgs, ctx: &RunContext) -> Result<(), CliError
 
 #[cfg(test)]
 mod tests {
-    use super::proof_trust::{
-        load_required_trust_anchors, load_trust_anchor_path, read_bounded_limit,
-    };
+    use super::proof_trust::read_bounded_limit;
     use super::*;
     use std::io;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -168,6 +166,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn read_bounded_and_trust_anchors_reject_fifos_and_symlinks_without_blocking() {
+        use super::proof_trust::{load_required_trust_anchors, load_trust_anchor_path};
         use std::os::unix::fs::symlink;
 
         let dir = TempDir::new("unix-nonregular");
