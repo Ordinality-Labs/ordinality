@@ -12,11 +12,12 @@ Zero-clutter 1280px HTML prototypes for Ordinality, standardized on the flat Ord
 - `Home.html` (`home-fixtures.js`, `home-workbench.js`): Coupled 1280px direct-manipulation workspace with Top Command Bar (`$ ord status --json`), 300px Working Copy with staging checkboxes, 940px inline unified diff with per-hunk `Stage Hunk` / `Revert Hunk` actions and live `ord` verb toolbar, and a clickable/scrubbable 1280px Action Graph & Timeline.
 - `HowItWorks.html`, `TryIt.html`: Static 1280px zero-clutter screens for architecture walkthrough and quickstart commands.
 
-## Core Workflow Prototype Suite (`index.html`) — Covered Core Views (10/10)
+## Unified 1280px Offline Shell (`index.html`) — Covered Core Views (11/11)
 
-Self-contained, zero-dependency desktop interactive prototype suite (`index.html`, `styles.css`, `fixtures.js`, `app.js`) covering all ten `ord` CLI workflow families:
+Self-contained, zero-dependency, 100% offline desktop workbench (`index.html`, `tokens.css`, `styles.css`, `workbench-layout.css`, `walkthrough-chrome.css`, `home-fixtures.js`, `home-workbench.js`, `fixtures.js`, `app.js`) consolidating Working Copy and all core `ord` CLI workflows under one persistent two-row navigation shell with URL hash routing (`#<view>?repo=<repo>&rev=<rev>`):
 
-1. **Action Log (`#action-log`)**: Chronological `ord log` history with actor filtering (`Human`, `Agent Runs`, `Git Bridge`), touched-path inspection, proof jump links, and `ord undo --dry-run` preview.
+0. **Working Copy (`#working-copy`, default)**: Coupled 1280px direct-manipulation workspace with Top Command Bar (`$ ord status --json`), 300px Working Copy with staging checkboxes, 940px inline unified diff with per-hunk `Stage Hunk` / `Revert Hunk` actions and live `ord` verb toolbar, and a clickable/scrubbable 1280px Action Graph & Timeline.
+1. **Action Log (`#action-log`)**: Interactive three-column Action Log workbench (replaces the retired standalone `action-log-workbench/` shell) with Delegation Tree filtering, inline `ord undo --run` dry-run preview & confirmation controls, and a 3-tab inspector (`File Diffs`, `Offline Proof`, `Warrant Scope`).
 2. **Conflict Resolver (`#conflict-resolver`)**: 3-way `ord resolve --3way` workbench with conflict queue (`220px`), split `Base | Ours | Theirs` comparison, per-hunk `Keep Ours` / `Keep Theirs` / `Combine Both` actions, editable `Resolved Output Preview`, and inline `ord proof verify --offline` receipt pane (`340px`).
 3. **Offline Proofs (`#offline-proofs`)**: Dedicated `ord proof verify --offline` and `ord proof show --json` inspector for local `.ocp` PCC proof bundles, Ed25519 signatures, BLAKE3 tree hashes, and local ACW warrant scopes.
 4. **Git Bridge (`#git-bridge`)**: Colocated `.ord <-> .git` drift inspector (`260px` sync rail, `560px` parked/diverged revisions table, `420px` side-by-side `.git tree` vs `.ord tree` inspector and `ord git sync --dry-run` preview).
@@ -45,7 +46,7 @@ python3 docs/prototypes/prototype_audit.py --json
 python3 -m unittest docs/prototypes/test_prototype_audit.py
 ```
 
-The gate asserts `TOTAL: clutter=0, legacy_naming=0` and `10/10` (`100.0%`) core view coverage, failing with a non-zero exit code if decorative clutter, legacy CLI naming, missing workflow panels, or unshipped/unverified claims are reintroduced.
+The gate asserts `TOTAL: clutter=0, legacy_naming=0` and `11/11` (`100.0%`) core view coverage, failing with a non-zero exit code if decorative clutter, legacy CLI naming, missing workflow panels, external CDN assets, or unshipped/unverified claims are reintroduced.
 
 ## Local-First Preview Scope
 

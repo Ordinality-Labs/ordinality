@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ordinality — Core Workflow Prototype Suite (1280px)</title>
+  <title>Ordinality — Unified Desktop Workbench (1280px)</title>
   <link rel="stylesheet" href="./tokens.css">
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./workbench-layout.css">
@@ -12,44 +12,76 @@
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
   <div class="app-shell wb-shell">
-    <!-- Shared Flat 1280px Top Navigation Bar -->
-    <header class="topbar wb-topbar">
-      <div class="topbar-left wb-topbar-group">
-        <a class="brand" href="#conflict-resolver">Ordinality</a>
+    <!-- Unified Flat 1280px Two-Row Top Navigation Bar -->
+    <header class="topbar unified-header wb-topbar" data-purpose="unified-desktop-header">
+      <!-- Row 1: Wordmark, Repository Selector & Inline ord Command Bar -->
+      <div class="header-row-1">
+        <div class="header-row-1-left wb-topbar-group">
+          <a class="wordmark brand" href="#working-copy">
+            <span class="wordmark-mark" aria-hidden="true">Ø</span>
+            <span>Ordinality</span>
+          </a>
+          <span aria-hidden="true" class="divider-v"></span>
+          <div>
+            <label class="sr-only" for="repo-selector">Repository</label>
+            <select class="repo-selector" data-purpose="repository-selector" id="repo-selector">
+              <option selected value="my-team/app-repo@main">my-team/app-repo @ main</option>
+              <option value="my-team/app-repo@feat/auth-v2">my-team/app-repo @ feat/auth-v2</option>
+              <option value="my-team/core-sdk@main">my-team/core-sdk @ main</option>
+            </select>
+          </div>
+        </div>
+        <div class="header-row-1-right wb-topbar-group">
+          <form class="command-palette" data-purpose="command-palette" id="command-palette-form">
+            <div class="command-palette-wrap">
+              <input
+                aria-label="Command palette"
+                class="command-input"
+                id="command-palette-input"
+                type="text"
+                value="$ ord status --json"
+              >
+              <button class="command-run-btn" id="command-run-btn" type="submit">Run</button>
+            </div>
+          </form>
+          <button type="button" class="icon-btn" id="toggle-cli-btn" aria-label="Toggle ord CLI command log" aria-controls="cli-drawer" aria-expanded="false" title="Open ord CLI command log">
+            <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+              <rect x="1.5" y="2.5" width="13" height="11" rx="1"></rect>
+              <path d="M4.5 6l2.5 2-2.5 2M8.5 10h3"></path>
+            </svg>
+          </button>
+          <button type="button" class="icon-btn" id="toggle-settings-btn" aria-label="Workbench settings and preview info" aria-controls="settings-popover" aria-expanded="false" title="Workbench info">
+            <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.2"></circle>
+              <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Row 2: Unified Workflow Switcher & Onboarding Doc Links -->
+      <div class="header-row-2">
         <nav aria-label="Primary" class="primary-nav">
+          <button type="button" class="nav-tab" data-view="working-copy" aria-current="page">Working Copy</button>
+          <button type="button" class="nav-tab" data-view="conflict-resolver">Conflict Resolver</button>
           <button type="button" class="nav-tab" data-view="action-log">Action Log</button>
-          <button type="button" class="nav-tab" data-view="conflict-resolver" aria-current="page">Conflict Resolver</button>
           <button type="button" class="nav-tab" data-view="offline-proofs">Offline Proofs</button>
           <button type="button" class="nav-tab" data-view="git-bridge">Git Bridge</button>
-          <button type="button" class="nav-tab" data-view="rehearsal-matrix">Rehearsal Matrix</button>
-          <button type="button" class="nav-tab" data-view="agent-guardrails">Agent Guardrails</button>
-          <button type="button" class="nav-tab" data-view="op-diff-evolog">Op Diff &amp; Evolog</button>
-          <button type="button" class="nav-tab" data-view="key-trust-blame">Key Trust &amp; Blame</button>
-          <button type="button" class="nav-tab" data-view="hosted-policy-gates">Hosted Policy</button>
+          <details class="more-views-menu" id="more-views-menu">
+            <summary class="more-views-summary">More Views</summary>
+            <div class="more-views-popover">
+              <button type="button" class="nav-tab" data-view="rehearsal-matrix">Rehearsal Matrix</button>
+              <button type="button" class="nav-tab" data-view="agent-guardrails">Agent Guardrails</button>
+              <button type="button" class="nav-tab" data-view="op-diff-evolog">Op Diff &amp; Evolog</button>
+              <button type="button" class="nav-tab" data-view="key-trust-blame">Key Trust &amp; Blame</button>
+              <button type="button" class="nav-tab" data-view="hosted-policy-gates">Hosted Policy</button>
+            </div>
+          </details>
         </nav>
-      </div>
-      <div class="topbar-right wb-topbar-group">
-        <div class="repo-pill" title="Active colocated repository">
-          <svg class="icon-svg-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
-            <circle cx="4" cy="3.5" r="1.5"></circle>
-            <circle cx="12" cy="5.5" r="1.5"></circle>
-            <circle cx="4" cy="12.5" r="1.5"></circle>
-            <path d="M4 5v6M4 8.5h4.5a3.5 3.5 0 0 0 3.5-1.5"></path>
-          </svg>
-          <span>my-team/app-repo @ main</span>
+        <div class="header-doc-links">
+          <a href="HowItWorks.html">How It Works</a>
+          <a href="TryIt.html">Try It</a>
         </div>
-        <button type="button" class="icon-btn" id="toggle-cli-btn" aria-label="Toggle ord CLI command log" aria-controls="cli-drawer" aria-expanded="false" title="Open ord CLI command log">
-          <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
-            <rect x="1.5" y="2.5" width="13" height="11" rx="1"></rect>
-            <path d="M4.5 6l2.5 2-2.5 2M8.5 10h3"></path>
-          </svg>
-        </button>
-        <button type="button" class="icon-btn" id="toggle-settings-btn" aria-label="Workbench settings and preview info" aria-controls="settings-popover" aria-expanded="false" title="Workbench info">
-          <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
-            <circle cx="8" cy="8" r="2.2"></circle>
-            <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"></path>
-          </svg>
-        </button>
       </div>
     </header>
 
@@ -65,31 +97,6 @@
       <div class="cli-drawer-body" id="cli-log-entries" tabindex="0" role="region" aria-label="ord CLI command log output"></div>
     </aside>
 
-    <!-- Static Prototype Disclosure & Cross-Page Walkthrough Bar -->
-    <div class="ord-walkthrough-bar">
-      <div class="ord-preview-banner" role="region" aria-label="Static prototype disclosure" data-prototype-disclosure="static-preview">
-        <div class="ord-preview-banner-inner">
-          <span class="ord-preview-pill">Static Prototype</span>
-          <p class="ord-preview-copy">
-            <strong>Interactive browser walkthrough using simulated local fixtures</strong> — no live backend, daemon, or server is connected.
-          </p>
-        </div>
-      </div>
-      <div class="ord-walkthrough-nav-wrap">
-        <nav aria-label="Prototype walkthrough" class="ord-walkthrough-nav">
-          <div class="ord-walkthrough-links">
-            <span class="ord-walkthrough-label">Walkthrough</span>
-            <a class="ord-walkthrough-link" href="Home.html">Home Workbench</a>
-            <a class="ord-walkthrough-link" href="HowItWorks.html">How It Works</a>
-            <a class="ord-walkthrough-link is-current" href="index.html" aria-current="page">Core Suite</a>
-            <a class="ord-walkthrough-link" href="action-log-workbench/index.html">Action Log</a>
-            <a class="ord-walkthrough-link" href="TryIt.html">Try It</a>
-          </div>
-          <a class="ord-walkthrough-repo" href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>
-        </nav>
-      </div>
-    </div>
-
     <!-- Preview Honesty / Settings Popover -->
     <div class="settings-popover" id="settings-popover" role="region" aria-label="Prototype scope and preview info">
       <h2 class="section-label mb-2">LOCAL-FIRST PREVIEW SCOPE</h2>
@@ -104,8 +111,136 @@
 
     <!-- Main Workbench Views -->
     <main id="main-content" tabindex="-1">
+      <!-- VIEW 0: Working Copy File-Diff Workspace & Action Graph Timeline -->
+      <section class="view-panel is-active" id="view-working-copy" data-view-panel="working-copy" aria-label="Working Copy Workspace">
+        <h1 class="sr-only">Working Copy Workspace</h1>
+        <div class="wc-shell">
+          <!-- Upper Split Pane (300px Working Copy + 940px Diff & Command Output) -->
+          <div class="upper-split-pane wb-split" data-purpose="upper-split-pane">
+            <aside class="file-tree-panel wb-rail" data-purpose="file-tree-panel" aria-label="Working Copy">
+              <div class="panel-header">
+                <h2 class="section-heading">Working Copy</h2>
+                <span class="staged-counter" id="staged-counter">1/3 staged</span>
+              </div>
+
+              <ul
+                class="file-tree-list"
+                data-purpose="file-tree-list"
+                id="file-tree-list"
+                aria-label="Working copy files"
+              ></ul>
+
+              <div class="file-tree-footer">
+                <span id="wc-head-label">HEAD: #4091</span>
+                <span id="wc-sync-label">.git synced</span>
+              </div>
+            </aside>
+
+            <section class="diff-command-pane wb-main" data-purpose="diff-command-pane" aria-label="Diff and Command Output">
+              <!-- Live ord Verb Toolbar -->
+              <div class="ord-verb-toolbar" data-purpose="ord-verb-toolbar" role="toolbar" aria-label="ord commands">
+                <div class="verb-group">
+                  <button class="ord-verb-btn is-active" data-ord-cmd="ord status" aria-pressed="true" type="button">ord status</button>
+                  <button class="ord-verb-btn" data-ord-cmd="ord diff" aria-pressed="false" type="button">ord diff</button>
+                  <button class="ord-verb-btn" data-ord-cmd="ord save" aria-pressed="false" type="button">ord save</button>
+                  <button class="ord-verb-btn" data-ord-cmd="ord undo --run" aria-pressed="false" type="button">ord undo --run</button>
+                  <button class="ord-verb-btn" data-ord-cmd="ord log" aria-pressed="false" type="button">ord log</button>
+                  <button class="ord-verb-btn" data-ord-cmd="ord proof verify" aria-pressed="false" type="button">ord proof verify</button>
+                </div>
+                <span class="active-file-label" id="active-file-label">src/auth/token.rs</span>
+              </div>
+
+              <!-- Inline Unified Diff View -->
+              <div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" tabindex="0" role="region" aria-label="File diff code"></div>
+
+              <!-- Live Command Output Strip -->
+              <div class="command-output-panel" data-purpose="command-output-panel">
+                <div class="command-output-head">
+                  <span>COMMAND OUTPUT</span>
+                  <span class="cmd-status-code" id="cmd-status-code">exit 0</span>
+                </div>
+                <pre class="command-output-pre" id="command-output-pre"></pre>
+              </div>
+            </section>
+          </div>
+
+          <!-- Bottom Interactive Action Graph & Timeline (1280px) -->
+          <section class="action-graph-timeline" data-purpose="action-graph-timeline" aria-label="Action Graph and Timeline">
+            <div class="graph-header">
+              <h2 class="section-heading">Action Graph &amp; Timeline</h2>
+              <span class="selected-revision-summary" id="selected-revision-summary">
+                Selected: <strong class="summary-highlight">#4091 Agent Run #8f2a</strong> (2 changed files)
+              </span>
+            </div>
+
+            <div class="svg-dag-container wb-2d-scroll" data-purpose="svg-dag-container" tabindex="0" role="region" aria-label="Revision Action Graph timeline">
+              <svg aria-label="Revision Action Graph" class="dag-svg" id="dag-svg" role="group" viewBox="0 0 1200 130">
+                <!-- Connector Edges -->
+                <line stroke="var(--graph-edge, #64748B)" stroke-width="2" x1="150" x2="450" y1="45" y2="45"></line>
+                <line stroke="var(--graph-edge, #64748B)" stroke-width="2" x1="450" x2="750" y1="45" y2="45"></line>
+                <line stroke="var(--graph-edge, #64748B)" stroke-width="2" x1="750" x2="1050" y1="45" y2="45"></line>
+
+                <!-- Selected Revision Cobalt Ring -->
+                <circle cx="750" cy="45" fill="none" id="active-ring" r="15" stroke="#2151DA" stroke-width="2"></circle>
+
+                <!-- Node #4089: Init -->
+                <g class="dag-node" data-id="#4089" data-label="Init" data-rev="0" role="button" tabindex="0" aria-label="#4089 Init" aria-pressed="false">
+                  <rect x="75" y="22" width="150" height="62" fill="transparent" pointer-events="all"></rect>
+                  <circle class="dag-dot" cx="150" cy="45" fill="#FFFFFF" r="10" stroke="#64748B" stroke-width="2"></circle>
+                  <text class="dag-label" fill="#0F172A" text-anchor="middle" x="150" y="75">#4089 Init</text>
+                </g>
+
+                <!-- Node #4090: .git Sync -->
+                <g class="dag-node" data-id="#4090" data-label=".git Sync" data-rev="1" role="button" tabindex="0" aria-label="#4090 .git Sync" aria-pressed="false">
+                  <rect x="375" y="22" width="150" height="62" fill="transparent" pointer-events="all"></rect>
+                  <circle class="dag-dot" cx="450" cy="45" fill="#FFFFFF" r="10" stroke="#64748B" stroke-width="2"></circle>
+                  <text class="dag-label" fill="#0F172A" text-anchor="middle" x="450" y="75">#4090 .git Sync</text>
+                </g>
+
+                <!-- Node #4091: Agent Run #8f2a -->
+                <g class="dag-node is-selected" data-id="#4091" data-label="Agent Run #8f2a" data-rev="2" role="button" tabindex="0" aria-label="#4091 Agent Run #8f2a" aria-pressed="true">
+                  <rect x="660" y="22" width="180" height="62" fill="transparent" pointer-events="all"></rect>
+                  <circle class="dag-dot" cx="750" cy="45" fill="#2151DA" r="10" stroke="#FFFFFF" stroke-width="2"></circle>
+                  <text class="dag-label" fill="#2151DA" font-weight="600" text-anchor="middle" x="750" y="75">#4091 Agent Run #8f2a</text>
+                </g>
+
+                <!-- Node #4092: Human Checkpoint -->
+                <g class="dag-node" data-id="#4092" data-label="Human Checkpoint" data-rev="3" role="button" tabindex="0" aria-label="#4092 Human Checkpoint" aria-pressed="false">
+                  <rect x="960" y="22" width="180" height="62" fill="transparent" pointer-events="all"></rect>
+                  <circle class="dag-dot" cx="1050" cy="45" fill="#FFFFFF" r="10" stroke="#64748B" stroke-width="2"></circle>
+                  <text class="dag-label" fill="#0F172A" text-anchor="middle" x="1050" y="75">#4092 Human Checkpoint</text>
+                </g>
+
+                <!-- Expanded Tooltip -->
+                <g id="dag-tooltip" transform="translate(640, 86)">
+                  <rect fill="#FFFFFF" height="32" stroke="#2151DA" stroke-width="1" width="220" x="0" y="0"></rect>
+                  <text class="dag-tooltip-text" fill="#0F172A" id="dag-tooltip-text" text-anchor="middle" x="110" y="20">2 changed files · verified</text>
+                </g>
+              </svg>
+            </div>
+
+            <!-- Draggable Timeline Scrubber Bar -->
+            <div class="timeline-scrubber-bar" data-purpose="timeline-scrubber-bar">
+              <label class="scrubber-label" for="timeline-scrubber">SCRUBBER</label>
+              <input
+                aria-label="Timeline revision scrubber"
+                aria-valuetext="Rev 3 of 4, #4091 Agent Run #8f2a"
+                class="timeline-scrubber"
+                id="timeline-scrubber"
+                max="3"
+                min="0"
+                step="1"
+                type="range"
+                value="2"
+              >
+              <span class="scrubber-readout" id="scrubber-readout">Rev 3 / 4 (#4091)</span>
+            </div>
+          </section>
+        </div>
+      </section>
+
       <!-- VIEW 1: 3-Way Conflict Resolver & Offline Proof Inspector -->
-      <section class="view-panel is-active" id="view-conflict-resolver" data-view-panel="conflict-resolver" aria-label="3-Way Conflict Resolver">
+      <section class="view-panel" id="view-conflict-resolver" data-view-panel="conflict-resolver" aria-label="3-Way Conflict Resolver">
         <h1 class="sr-only">3-Way Conflict Resolver</h1>
         <div class="resolver-workbench wb-split">
           <!-- 1. Left Conflict Queue Rail (220px) -->
@@ -453,88 +588,317 @@
         </div>
       </section>
 
-      <!-- VIEW 4: Action Log & Working Copy Timeline (ord log / ord undo) -->
+      <!-- VIEW 4: Canonical Three-Column Action Log Workbench (ord log / ord undo) -->
       <section class="view-panel" id="view-action-log" data-view-panel="action-log" aria-label="Action Log and Operation Timeline">
         <h1 class="sr-only">Action Log &amp; Operation Timeline</h1>
-        <div class="workbench-container">
-          <div class="log-grid wb-grid">
-            <!-- Left Filter Rail -->
-            <aside class="card" aria-label="Operation Filters">
-              <div class="card-header">
-                <h2 class="panel-heading">Operation Scope</h2>
-                <span class="mono text-muted" style="font-size: 11px;">ord log</span>
-              </div>
-              <div class="card-section">
-                <h3 class="section-label mb-2">FILTER BY ACTOR</h3>
-                <div class="filter-pill-list" id="log-filter-list">
-                  <button type="button" class="filter-btn is-active" data-actor="all" aria-pressed="true"><span>All operations</span><span class="mono" id="count-actor-all">4</span></button>
-                  <button type="button" class="filter-btn" data-actor="human" aria-pressed="false"><span>Human (#4092)</span><span class="mono" id="count-actor-human">1</span></button>
-                  <button type="button" class="filter-btn" data-actor="agent" aria-pressed="false"><span>Agent Runs</span><span class="mono" id="count-actor-agent">1</span></button>
-                  <button type="button" class="filter-btn" data-actor="bridge" aria-pressed="false"><span>Git Bridge</span><span class="mono" id="count-actor-bridge">2</span></button>
-                </div>
-              </div>
-              <div class="card-section">
-                <h3 class="section-label mb-2">WORKING COPY</h3>
-                <div class="notice-bar">
-                  Tracked in <code class="mono">.ord/</code>. Signed operations verify local history; Git author fields remain unverified claims.
-                </div>
-              </div>
-            </aside>
-
-            <!-- Center Timeline Table -->
-            <section class="card" aria-label="Signed Operation Timeline">
-              <div class="card-header">
-                <div class="file-header-left">
-                  <h2 class="panel-heading">Operation History</h2>
-                  <span class="badge" id="log-visible-count">4 operations</span>
-                </div>
-                <span class="mono text-muted" style="font-size: 11px;">ord log --limit 20</span>
-              </div>
-              <div class="wb-2d-scroll" style="overflow-x: auto;">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Op ID</th>
-                      <th>Change ID</th>
-                      <th>Actor</th>
-                      <th>Status</th>
-                      <th class="text-right">Time</th>
-                    </tr>
-                  </thead>
-                  <tbody id="action-log-tbody"></tbody>
-                </table>
+        <div class="al-workbench-grid wb-split">
+          <!-- Left Rail (240px): Actor Filters & Delegation Tree -->
+          <aside class="left-rail wb-rail" data-purpose="left-rail" aria-label="Action filters and delegation tree">
+            <section aria-label="Action filters" class="rail-section">
+              <h2 class="section-label">Filter Stream</h2>
+              <div class="filter-pills" id="filter-pills" role="group" aria-label="Actor filter">
+                <button class="filter-pill is-active" data-filter="all" aria-pressed="true" type="button">All</button>
+                <button class="filter-pill" data-filter="human" aria-pressed="false" type="button">Human</button>
+                <button class="filter-pill" data-filter="agent" aria-pressed="false" type="button">Agent</button>
               </div>
             </section>
 
-            <!-- Right Operation Inspector -->
-            <aside class="card" aria-label="Operation Details">
-              <div class="card-header">
-                <div>
-                  <h2 class="panel-heading" id="log-detail-op">op_91f4c2</h2>
-                  <div class="mono text-accent" style="font-size: 11px;" id="log-detail-change">ord-change-3e90</div>
+            <section aria-label="Delegation tree" class="rail-section rail-section-bordered">
+              <h2 class="section-label">Delegation Tree</h2>
+              <ul class="delegation-tree" id="delegation-tree">
+                <li>
+                  <button class="tree-node" data-node="root" aria-pressed="false" type="button">
+                    <span class="tree-node-root">Repo Root</span>
+                  </button>
+                </li>
+                <li class="tree-indent-1">
+                  <button class="tree-node" data-node="human:dan" aria-pressed="false" type="button">
+                    <span>├─ Human: dan</span>
+                  </button>
+                </li>
+                <li class="tree-indent-2">
+                  <button class="tree-node tree-node-agent" data-node="agent:refactor-bot" aria-pressed="false" type="button">
+                    <span class="tree-agent-header">
+                      <span class="tree-agent-name">agent:refactor-bot</span>
+                    </span>
+                    <span class="tree-agent-meta">Warrant #w-92 · TTL 42m</span>
+                    <span class="tree-agent-scope" id="warrant-scope-chip">scope: src/auth/*</span>
+                  </button>
+                </li>
+              </ul>
+            </section>
+          </aside>
+
+          <!-- Center Action Stream (460px) -->
+          <section class="center-stream wb-main" data-purpose="action-log-stream" aria-label="Action Log Stream">
+            <div class="stream-header">
+              <h2 class="section-label">Action Log</h2>
+              <span class="stream-count" id="stream-count">3 events</span>
+            </div>
+
+            <div class="action-cards" id="action-cards">
+              <!-- Card #4092: Human Checkpoint -->
+              <article class="action-card" data-id="4092" data-actor="human" data-node="human:dan">
+                <button class="action-card-select" type="button" aria-pressed="false">
+                  <span class="card-top">
+                    <span class="card-badges">
+                      <span class="card-id">#4092</span>
+                      <span class="card-kind-badge">Human Checkpoint</span>
+                    </span>
+                    <span class="card-time tabular-nums">2m ago</span>
+                  </span>
+                  <span class="card-summary">
+                    <span class="actor-human">dan</span> saved <span class="summary-strong">"Fix session cookie expiry check"</span>
+                  </span>
+                </button>
+              </article>
+
+              <!-- Card #4091: Agent Run #8f2a (Selected by default) -->
+              <article class="action-card is-selected" data-id="4091" data-actor="agent" data-node="agent:refactor-bot">
+                <button class="action-card-select" type="button" aria-pressed="true">
+                  <span class="card-top">
+                    <span class="card-badges">
+                      <span class="card-id">#4091</span>
+                      <span class="card-kind-badge card-kind-agent" id="card-4091-badge">Agent Run #8f2a</span>
+                    </span>
+                    <span class="card-time tabular-nums">5m ago</span>
+                  </span>
+                  <span class="card-summary">
+                    <span class="actor-agent">agent:refactor-bot</span> modified <span class="summary-mono">4 files in src/auth/</span>
+                  </span>
+                </button>
+
+                <!-- Direct-Manipulation Undo Controls & Inline Dry-Run Panel -->
+                <div class="card-actions">
+                  <div class="card-actions-row">
+                    <button
+                      class="al-btn-primary"
+                      id="preview-undo-btn"
+                      type="button"
+                      aria-expanded="false"
+                      aria-controls="dry-run-panel"
+                    >
+                      Preview Undo Run #8f2a
+                    </button>
+                    <span class="warrant-tag">Warrant #w-92</span>
+                  </div>
+
+                  <div class="dry-run-panel is-hidden" id="dry-run-panel" role="region" aria-label="Undo dry-run preview">
+                    <div class="dry-run-header">
+                      <span class="dry-run-status" id="dry-run-status">Dry-run ready</span>
+                      <span class="dry-run-impact">2 files restored, #4092 preserved</span>
+                    </div>
+                    <ul class="dry-run-files" aria-label="Planned file operations">
+                      <li><span class="dry-run-op">revert</span><span>src/auth/token.rs</span></li>
+                      <li><span class="dry-run-op">revert</span><span>src/auth/session.rs</span></li>
+                      <li><span class="dry-run-op dry-run-op-keep">preserve</span><span>#4092 Human Checkpoint (untouched)</span></li>
+                    </ul>
+                    <div class="dry-run-controls">
+                      <button class="btn-confirm" id="confirm-undo-btn" type="button">
+                        Confirm ord undo --run 8f2a
+                      </button>
+                      <button class="btn-ghost" id="cancel-undo-btn" type="button">
+                        Dismiss
+                      </button>
+                    </div>
+                    <div class="undo-feedback is-hidden" id="undo-feedback">
+                      OK: Executed ord undo --run 8f2a (2 files restored, #4092 preserved)
+                    </div>
+                  </div>
                 </div>
-                <span class="badge" id="log-detail-status">2 conflicts</span>
+              </article>
+
+              <!-- Card #4090: .git Bridge Synced -->
+              <article class="action-card" data-id="4090" data-actor="human" data-node="root">
+                <button class="action-card-select" type="button" aria-pressed="false">
+                  <span class="card-top">
+                    <span class="card-badges">
+                      <span class="card-id">#4090</span>
+                      <span class="card-kind-badge">.git Bridge Synced</span>
+                    </span>
+                    <span class="card-time tabular-nums">14m ago</span>
+                  </span>
+                  <span class="card-summary card-summary-muted">
+                    Imported existing Git history alongside <span class="summary-mono-ink">.git</span>
+                  </span>
+                </button>
+              </article>
+            </div>
+
+            <div class="empty-stream is-hidden" id="empty-stream">
+              <p>No action log events match the current filter.</p>
+              <button class="btn-ghost" id="reset-filters-btn" type="button">Reset filters</button>
+            </div>
+          </section>
+
+          <!-- Right Detail Inspector (520px+) -->
+          <aside class="right-inspector wb-rail" data-purpose="right-inspector-pane" aria-label="Action detail inspector">
+            <div class="inspector-header">
+              <div class="inspector-title-row">
+                <span class="inspector-id" id="inspector-action-id">#4091</span>
+                <h2 class="inspector-title" id="inspector-action-title">Agent Run #8f2a</h2>
               </div>
-              <div class="card-section">
-                <h3 class="section-label mb-2">RECORDED COMMAND</h3>
-                <div class="dry-run-box">
-                  <div class="dry-run-cmd" id="log-detail-cmd">$ ord agent run --warrant acw_4092_8f2a</div>
-                  <div class="dry-run-out" id="log-detail-summary"></div>
+              <p class="inspector-subtitle" id="inspector-action-subtitle">
+                actor: agent:refactor-bot · warrant: #w-92 · 4 files in src/auth/
+              </p>
+            </div>
+
+            <div class="inspector-tabs" role="tablist" aria-label="Inspector views">
+              <button
+                class="inspector-tab is-active"
+                id="tab-btn-diffs"
+                data-tab="diffs"
+                role="tab"
+                aria-selected="true"
+                aria-controls="tab-diffs"
+                tabindex="0"
+                type="button"
+              >
+                File Diffs (2)
+              </button>
+              <button
+                class="inspector-tab"
+                id="tab-btn-proof"
+                data-tab="proof"
+                role="tab"
+                aria-selected="false"
+                aria-controls="tab-proof"
+                tabindex="-1"
+                type="button"
+              >
+                Offline Proof
+              </button>
+              <button
+                class="inspector-tab"
+                id="tab-btn-warrant"
+                data-tab="warrant"
+                role="tab"
+                aria-selected="false"
+                aria-controls="tab-warrant"
+                tabindex="-1"
+                type="button"
+              >
+                Warrant Scope
+              </button>
+            </div>
+
+            <!-- Tab 1: File Diffs -->
+            <div class="tab-panel" id="tab-diffs" role="tabpanel" aria-labelledby="tab-btn-diffs">
+              <div class="diff-file-switcher" id="diff-file-switcher" role="group" aria-label="Changed files"></div>
+
+              <div class="diff-card">
+                <div class="diff-card-header">
+                  <span class="diff-filename" id="diff-filename">src/auth/token.rs</span>
+                  <span class="diff-stats tabular-nums" id="diff-stats">+3 -2</span>
+                </div>
+                <div class="diff-scroll wb-2d-scroll" id="diff-lines" tabindex="0" role="region" aria-label="File diff code"></div>
+              </div>
+
+              <!-- Compact Offline Verification Checklist Summary -->
+              <div class="checklist-card">
+                <h3 class="section-label">Offline Verification Checklist</h3>
+                <dl class="checklist-dl">
+                  <div class="checklist-row">
+                    <dt>PCC Receipt Hash</dt>
+                    <dd id="summary-pcc-hash">sha384:9f82c1e4...7b0a</dd>
+                  </div>
+                  <div class="checklist-row">
+                    <dt>Ed25519 Signature Status</dt>
+                    <dd class="text-cobalt" id="summary-sig-status">Valid (Local Keyring)</dd>
+                  </div>
+                  <div class="checklist-row checklist-row-last">
+                    <dt>Local-Only Verification</dt>
+                    <dd class="tabular-nums" id="summary-verified-at">2025-05-12T14:22:09Z</dd>
+                  </div>
+                </dl>
+              </div>
+            </div>
+
+            <!-- Tab 2: Offline Proof -->
+            <div class="tab-panel is-hidden" id="tab-proof" role="tabpanel" aria-labelledby="tab-btn-proof">
+              <div class="checklist-card">
+                <div class="proof-card-top">
+                  <div>
+                    <h3 class="proof-title" id="proof-title">Cryptographic Receipt (#4091)</h3>
+                    <p class="proof-desc">
+                      Verified locally with zero network calls using <code>ord proof verify</code>.
+                    </p>
+                  </div>
+                  <button class="btn-outline" id="reverify-proof-btn" type="button">
+                    Run ord proof verify
+                  </button>
+                </div>
+
+                <dl class="checklist-dl proof-dl">
+                  <div class="checklist-row">
+                    <dt>PCC Receipt Hash</dt>
+                    <dd id="proof-pcc-hash">sha384:9f82c1e4...7b0a</dd>
+                  </div>
+                  <div class="checklist-row">
+                    <dt>Ed25519 Signature Status</dt>
+                    <dd class="text-cobalt" id="proof-sig-status">Valid (Local Keyring)</dd>
+                  </div>
+                  <div class="checklist-row">
+                    <dt>Local-Only Verification Timestamp</dt>
+                    <dd class="tabular-nums" id="proof-verified-at">2025-05-12T14:22:09Z</dd>
+                  </div>
+                  <div class="checklist-row">
+                    <dt>Verification Command</dt>
+                    <dd id="proof-cli-cmd">ord proof verify .ord/proofs/4091.ocp --json</dd>
+                  </div>
+                  <div class="checklist-row">
+                    <dt>Root Hash</dt>
+                    <dd id="proof-root-hash">0x8f2a99c01b4e7d22a10f</dd>
+                  </div>
+                  <div class="checklist-row checklist-row-last">
+                    <dt>Parent Checkpoint</dt>
+                    <dd id="proof-parent">#4090 (.git Bridge)</dd>
+                  </div>
+                </dl>
+
+                <div class="proof-run-status is-hidden" id="proof-run-status"></div>
+                <div class="action-row-end">
+                  <button class="btn btn-sm" id="al-open-offline-proofs-btn" type="button">Open Full Offline Proofs</button>
                 </div>
               </div>
-              <div class="card-section">
-                <h3 class="section-label mb-2">TOUCHED PATHS</h3>
-                <div id="log-detail-paths"></div>
-              </div>
-              <div class="card-section">
-                <div class="action-row-end" style="margin-top: 0;">
-                  <button type="button" class="btn" id="log-inspect-proof-btn">Inspect Proof</button>
-                  <button type="button" class="btn btn-primary" id="log-undo-preview-btn">Preview ord undo</button>
+            </div>
+
+            <!-- Tab 3: Warrant Scope -->
+            <div class="tab-panel is-hidden" id="tab-warrant" role="tabpanel" aria-labelledby="tab-btn-warrant">
+              <div class="checklist-card">
+                <div class="proof-card-top">
+                  <div>
+                    <h3 class="proof-title" id="warrant-title">Warrant #w-92</h3>
+                    <p class="proof-desc" id="warrant-desc">
+                      Explicit scoped authorization binding agent mutations to declared paths.
+                    </p>
+                  </div>
+                  <button class="btn-outline" id="filter-by-warrant-btn" type="button">
+                    Filter by actor
+                  </button>
                 </div>
-                <div class="save-feedback" id="log-undo-feedback"></div>
+
+                <dl class="checklist-dl proof-dl">
+                  <div class="checklist-row">
+                    <dt>Delegated By</dt>
+                    <dd id="warrant-delegated-by">Human: dan</dd>
+                  </div>
+                  <div class="checklist-row">
+                    <dt>Assignee</dt>
+                    <dd class="text-cobalt" id="warrant-assignee">agent:refactor-bot</dd>
+                  </div>
+                  <div class="checklist-row">
+                    <dt>Allowed Paths</dt>
+                    <dd id="warrant-paths">src/auth/*</dd>
+                  </div>
+                  <div class="checklist-row checklist-row-last">
+                    <dt>TTL Remaining</dt>
+                    <dd class="tabular-nums" id="warrant-ttl">42m</dd>
+                  </div>
+                </dl>
               </div>
-            </aside>
-          </div>
+            </div>
+          </aside>
         </div>
       </section>
 
@@ -908,12 +1272,31 @@
         </div>
       </section>
     </main>
+
+    <!-- Compact Static Prototype Disclosure Footer -->
+    <footer class="shell-footer-disclosure" data-prototype-disclosure="static-preview" aria-label="Static prototype disclosure">
+      <div class="shell-footer-inner">
+        <p class="shell-footer-copy">
+          <span class="ord-preview-pill">Static Prototype</span>
+          <span>Interactive browser walkthrough using simulated local fixtures — no live backend, daemon, or server is connected.</span>
+        </p>
+        <div class="shell-footer-links">
+          <a href="index.html">Unified Shell</a>
+          <a href="Home.html">Working Copy</a>
+          <a href="HowItWorks.html">How It Works</a>
+          <a href="TryIt.html">Try It</a>
+          <a href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>
+        </div>
+      </div>
+    </footer>
   </div>
 
   <script src="./live-announcer.js"></script>
   <script src="./focus-manager.js"></script>
   <script src="./aria-state.js"></script>
   <script src="./keyboard-widgets.js"></script>
+  <script src="./home-fixtures.js"></script>
+  <script src="./home-workbench.js"></script>
   <script src="./fixtures.js"></script>
   <script src="./app.js"></script>
 </body>

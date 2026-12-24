@@ -528,7 +528,6 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
             "scripts/automation/run_tests.py",
             "scripts/check-cli-docs-coverage.py",
             "docs/prototypes/prototype_audit.py",
-            "docs/prototypes/action-log-workbench/prototype_audit.py",
         ):
             write_text(self.repo / stub_path, "# no-op test stub\n")
         write_text(
