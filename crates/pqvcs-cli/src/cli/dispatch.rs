@@ -19,6 +19,7 @@ use super::{Cli, Command, GlobalArgs};
 use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
 use crate::commands::apply::ApplyArgs;
+use crate::commands::bisect::BisectCommand;
 use crate::commands::branch::BranchArgs;
 use crate::commands::bugreport::BugreportArgs;
 use crate::commands::completions::CompletionsArgs;
@@ -103,6 +104,7 @@ pub(super) enum TopCommand {
     Tag,
     Key,
     Rehearse,
+    Bisect,
     Workspace,
     Completions,
     Bugreport,
@@ -152,6 +154,7 @@ impl TopCommand {
             "tag" => Some(Self::Tag),
             "key" => Some(Self::Key),
             "rehearse" => Some(Self::Rehearse),
+            "bisect" => Some(Self::Bisect),
             "workspace" => Some(Self::Workspace),
             "completions" => Some(Self::Completions),
             "bugreport" => Some(Self::Bugreport),
@@ -202,6 +205,7 @@ impl TopCommand {
             Self::Tag => "tag",
             Self::Key => "key",
             Self::Rehearse => "rehearse",
+            Self::Bisect => "bisect",
             Self::Workspace => "workspace",
             Self::Completions => "completions",
             Self::Bugreport => "bugreport",
@@ -221,6 +225,7 @@ impl TopCommand {
                 | Self::Tag
                 | Self::Key
                 | Self::Rehearse
+                | Self::Bisect
                 | Self::Workspace
         )
     }
@@ -349,6 +354,9 @@ impl TopCommand {
                 .long_about(None),
             Self::Rehearse => cmd
                 .about("Rehearse integrating several candidates without changing anything")
+                .long_about(None),
+            Self::Bisect => cmd
+                .about("Binary-search revision history to isolate a regression without recording operations")
                 .long_about(None),
             Self::Workspace => cmd
                 .about("Add, list, forget, or update linked workspaces sharing this repository")
@@ -528,6 +536,9 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Rehearse => RehearseCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
+            TopCommand::Bisect => BisectCommand::augment_subcommands(
+                base.subcommand_required(true).arg_required_else_help(true),
+            ),
             TopCommand::Workspace => WorkspaceCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
@@ -612,6 +623,7 @@ fn extract_top_command(
         TopCommand::Tag => Command::Tag(TagCommand::from_arg_matches(sub_matches)?),
         TopCommand::Key => Command::Key(KeyCommand::from_arg_matches(sub_matches)?),
         TopCommand::Rehearse => Command::Rehearse(RehearseCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Bisect => Command::Bisect(BisectCommand::from_arg_matches(sub_matches)?),
         TopCommand::Workspace => {
             Command::Workspace(WorkspaceCommand::from_arg_matches(sub_matches)?)
         }

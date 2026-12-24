@@ -1415,11 +1415,7 @@ pub(in crate::git::export) mod export {
             commits: Vec::new(),
             warnings: Vec::new(),
         };
-        let view: View = load(
-            &scratch.fixture.repo,
-            scratch.fixture.idx.current_view().unwrap(),
-        )
-        .unwrap();
+        let view = init_view(&scratch);
         let wc: Change = load(&scratch.fixture.repo, &view.working_copy).unwrap();
         let mut resolved = HashMap::new();
         resolved.insert(rev1.clone(), Ok(GitId::new(FORMAT, &[1; 20]).unwrap()));
@@ -1455,11 +1451,7 @@ pub(in crate::git::export) mod export {
         cfg.ref_storage = RefStorage::Files;
         cfg.ignorecase = true;
         let mapping = mapping::Mapping::empty();
-        let view: View = load(
-            &scratch.fixture.repo,
-            scratch.fixture.idx.current_view().unwrap(),
-        )
-        .unwrap();
+        let view = init_view(&scratch);
         let wc: Change = load(&scratch.fixture.repo, &view.working_copy).unwrap();
         let mut observed_refs = BTreeMap::new();
         observed_refs.insert(

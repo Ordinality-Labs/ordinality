@@ -126,6 +126,7 @@ fn save_with_terminal(
     {
         let (editor_spec, template, repo_dir, repo_root, config, colocated, signer_kind, pre_scan) = {
             let repo = ctx.open_repo(LockMode::Read)?;
+            super::bisect::refuse_bisect_in_progress(&repo)?;
             let signer_kind = resolve_signer_kind(ctx, &repo, key_store)?;
             if args.no_verify && signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
@@ -257,6 +258,7 @@ fn save_with_terminal(
         )
     } else {
         let mut repo = ctx.open_repo(LockMode::Write)?;
+        super::bisect::refuse_bisect_in_progress(&repo)?;
         let signer_kind = resolve_signer_kind(ctx, &repo, key_store)?;
         let mut resolved_message = args.message.clone();
         if args.no_verify {

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use clap::{Args, Subcommand};
+use pqvcs_cli_core::helpers::strip_windows_verbatim_prefix;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -462,9 +463,10 @@ fn resolve_git_commit_for_worktree(
             return Ok(hex::encode(git_id.bytes()));
         }
     }
+    let root = strip_windows_verbatim_prefix(repo.root());
     let output = Command::new("git")
         .arg("-C")
-        .arg(repo.root())
+        .arg(root.as_ref())
         .args(["rev-parse", "--verify", "HEAD"])
         .output()
         .map_err(|source| CliError::Io {
@@ -491,11 +493,13 @@ fn run_git_worktree_add(
     ws_root: &Path,
     commit_hex: &str,
 ) -> Result<(), CliError> {
+    let primary_root = strip_windows_verbatim_prefix(primary_root);
+    let ws_root = strip_windows_verbatim_prefix(ws_root);
     let output = Command::new("git")
         .arg("-C")
-        .arg(primary_root)
+        .arg(primary_root.as_ref())
         .args(["worktree", "add", "--detach"])
-        .arg(ws_root)
+        .arg(ws_root.as_ref())
         .arg(commit_hex)
         .output()
         .map_err(|source| CliError::Io {
@@ -512,11 +516,13 @@ fn run_git_worktree_add(
 }
 
 fn run_git_worktree_remove(primary_root: &Path, ws_root: &Path) -> Result<(), CliError> {
+    let primary_root = strip_windows_verbatim_prefix(primary_root);
+    let ws_root = strip_windows_verbatim_prefix(ws_root);
     let _ = Command::new("git")
         .arg("-C")
-        .arg(primary_root)
+        .arg(primary_root.as_ref())
         .args(["worktree", "remove", "--force"])
-        .arg(ws_root)
+        .arg(ws_root.as_ref())
         .output();
     Ok(())
 }

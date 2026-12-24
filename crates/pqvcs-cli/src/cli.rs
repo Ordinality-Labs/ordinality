@@ -25,6 +25,7 @@ use alias::scan_leading_for_alias;
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
+use crate::commands::bisect::{self, BisectCommand};
 use crate::commands::branch::{self, BranchArgs, BranchCommand};
 use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::completions::{self, CompletionsArgs};
@@ -302,6 +303,9 @@ enum Command {
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand, hide = true)]
     Rehearse(RehearseCommand),
+    /// Binary-search revision history to isolate a regression without recording operations.
+    #[command(subcommand)]
+    Bisect(BisectCommand),
     /// Add, list, forget, or update linked workspaces sharing this repository.
     #[command(subcommand)]
     Workspace(WorkspaceCommand),
@@ -566,6 +570,15 @@ fn command_name(command: &Command) -> &'static str {
             RehearseCommand::Package(_) => "rehearse package",
             RehearseCommand::Pr(_) => "rehearse pr",
         },
+        Command::Bisect(cmd) => match cmd {
+            BisectCommand::Start(_) => "bisect start",
+            BisectCommand::Good(_) => "bisect good",
+            BisectCommand::Bad(_) => "bisect bad",
+            BisectCommand::Skip(_) => "bisect skip",
+            BisectCommand::Run(_) => "bisect run",
+            BisectCommand::Status(_) => "bisect status",
+            BisectCommand::Reset(_) => "bisect reset",
+        },
         Command::Workspace(cmd) => match cmd {
             WorkspaceCommand::Add(_) => "workspace add",
             WorkspaceCommand::List(_) => "workspace list",
@@ -726,6 +739,7 @@ fn run_with_sinks(
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
+        Command::Bisect(command) => bisect::bisect(command, &ctx),
         Command::Workspace(command) => workspace::workspace(command, &ctx),
         Command::Completions(a) => completions::completions(a, &ctx),
         Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
@@ -773,6 +787,7 @@ fn command_label(command: &Command) -> &'static str {
         Command::Tag(_) => "tag",
         Command::Key(_) => "key",
         Command::Rehearse(_) => "rehearse",
+        Command::Bisect(_) => "bisect",
         Command::Workspace(_) => "workspace",
         Command::Shelve(_) => "shelve",
         Command::Doctor(_) => "doctor",
