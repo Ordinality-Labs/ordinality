@@ -97,7 +97,7 @@ replace Git, your forge, or your artifact-signing pipeline.
 
 ## Command reference
 
-The `ord` CLI ships 33 local commands covering everyday version control,
+The `ord` CLI ships 37 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, offline hosted controls,
 and Git colocation.
 
@@ -123,11 +123,15 @@ and Git colocation.
 
 | Command | Description |
 | --- | --- |
+| `ord describe` | Update the description of a revision. |
+| `ord squash` | Fold changes from one revision into another. |
+| `ord split` | Partition a revision into two sequential revisions by path. |
+| `ord abandon` | Remove revisions from the active history and reparent their children. |
 | `ord rebase` | Rebase revisions onto a new destination, preserving conflicts. |
 | `ord merge` | Merge two or more revisions into a multi-parent change. |
 | `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
 | `ord resolve` | Inspect and resolve working-copy conflicts. |
-| `ord rehearse` | Rehearse integrating several candidates without changing anything (`inventory`, `pairs`, `pr`). |
+| `ord rehearse` | Rehearse integrating several candidates without changing anything (`inventory`, `pairs`, `plan`, `package`, `pr`). |
 
 ### Agent control, proofs, and verification
 
@@ -562,7 +566,7 @@ published test keys only; never use them for real signatures.
 
 ## Repository layout
 
-The Cargo workspace contains 32 crates under `crates/`:
+The Cargo workspace contains 34 crates under `crates/`:
 
 - **Core, keystore, signing, and benchmarks:** `crates/pqvcs-kernel` (trust
   kernel and golden format vectors), `crates/pqvcs-keystore` (software key-file
@@ -578,8 +582,9 @@ The Cargo workspace contains 32 crates under `crates/`:
   `crates/pqvcs-hosted-client` (standalone mTLS client transport),
   `crates/pqvcs-hosted-net` (mTLS 1.3 transport layer),
   `crates/pqvcs-hosted-store` (fenced PostgreSQL store and custody adapters),
-  and `crates/pqvcs-hosted-service` (synthetic, local-only qualification
-  service binaries)
+  `crates/pqvcs-hosted-service`, `crates/pqvcs-m8-production-service`, and
+  `crates/pqvcs-m8-production-adapter` (synthetic, local-only qualification
+  service and adapter binaries)
 - **Sans-I/O server domain and simulation crates:**
   `crates/pqvcs-server-foundation`, `crates/pqvcs-server-error`,
   `crates/pqvcs-server-admission`, `crates/pqvcs-server-concealment`,
