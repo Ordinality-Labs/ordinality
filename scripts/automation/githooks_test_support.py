@@ -1,4 +1,6 @@
-"""Shared constants and filesystem/git helpers for scripts/automation/test_githooks.py."""
+"""Shared filesystem, git, and hook-template helpers for test_githooks.py."""
+
+from __future__ import annotations
 
 import os
 import shutil
@@ -6,17 +8,9 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-ZERO_OID = "0" * 40
-PINNED_SHA = "a" * 40
-NOREPLY_EMAIL = "12345+hook-test@users.noreply.github.com"
-BAD_EMAIL = "hook-test@example.invalid"
-BAD_LINUX_HOME = "/" + "home" + "/" + "jdoe/work"
-LEGACY_WORD = "s" + "or"
-LEGACY_DOT = "." + LEGACY_WORD
-LEGACY_BRAND = "successor-" + "ordinal"
 
 
-def write_executable(path, content):
+def write_executable(path: Path, content: str) -> None:
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(content)
     path.chmod(0o755)
@@ -28,7 +22,7 @@ def write_executable(path, content):
                 handle.write(f'@echo off\n"{sh_exe}" "%~dp0{path.name}" %*\n')
 
 
-def link_tool(found, target):
+def link_tool(found: str, target: Path) -> None:
     if target.exists():
         return
     if os.name == "nt":
@@ -37,17 +31,17 @@ def link_tool(found, target):
         os.symlink(found, target)
 
 
-def write_text(path, content):
+def write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(content)
 
 
-def shell_path(path):
+def shell_path(path: Path | str) -> str:
     return str(path).replace("\\", "/")
 
 
-def git(repo, *args):
+def git(repo: Path, *args: str) -> str:
     result = subprocess.run(
         ["git", "-C", str(repo), *args],
         check=True,
@@ -58,14 +52,14 @@ def git(repo, *args):
 
 
 def copy_hook_support_into(
-    repo,
+    repo: Path,
     *,
-    real_privacy_guard=False,
-    real_naming_guard=False,
-    real_action_pins=False,
-    real_automation_runner=False,
-    real_m8_lab=False,
-):
+    real_privacy_guard: bool = False,
+    real_naming_guard: bool = False,
+    real_action_pins: bool = False,
+    real_automation_runner: bool = False,
+    real_m8_lab: bool = False,
+) -> None:
     for relative in (
         ".githooks/pre-commit",
         ".githooks/pre-push",
