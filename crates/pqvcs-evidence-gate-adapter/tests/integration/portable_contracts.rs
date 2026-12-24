@@ -406,14 +406,17 @@ fn portable_inventory_contract_rejects_escaping_duplicate_and_overlimit_entries(
         "strictly ordered by unique name",
     );
 
-    let per_proof = MAX_ARCHIVE_OBJECTS_PER_PROOF;
-    let selected = (MAX_EXPORT_OBJECTS / per_proof) + 1;
-    let proof_entries: Vec<Value> = (0..=selected)
-        .map(|index| export_proof_entry(0x41 + index as u8, index, per_proof))
+    let full_proofs = MAX_EXPORT_OBJECTS / MAX_ARCHIVE_OBJECTS_PER_PROOF;
+    let remainder = (MAX_EXPORT_OBJECTS % MAX_ARCHIVE_OBJECTS_PER_PROOF) + 1;
+    let proof_entries: Vec<Value> = (0..full_proofs)
+        .map(|_| MAX_ARCHIVE_OBJECTS_PER_PROOF)
+        .chain(std::iter::once(remainder))
+        .enumerate()
+        .map(|(index, count)| export_proof_entry(0x41 + index as u8, index, count))
         .collect();
     let mut multi = inventory_message("export", Vec::new());
     multi["proofs"] = json!(proof_entries);
-    let multi_ids: Vec<[u8; 48]> = (0..=selected)
+    let multi_ids: Vec<[u8; 48]> = (0..proof_entries.len())
         .map(|index| [0x41 + index as u8; 48])
         .collect();
     expect_shape(
@@ -427,6 +430,16 @@ fn portable_inventory_contract_rejects_escaping_duplicate_and_overlimit_entries(
             },
         ),
         "export inventory exceeds fixture budget",
+    );
+
+    let mut non_array_objects = inventory_message("export", Vec::new());
+    non_array_objects["proofs"][0]["objects"] = json!("not-an-array");
+    expect_shape(
+        parse_inventory_contract(
+            serde_json::to_vec(&non_array_objects).unwrap().as_slice(),
+            &expected,
+        ),
+        "missing array field objects",
     );
 }
 

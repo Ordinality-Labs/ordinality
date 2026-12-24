@@ -359,7 +359,37 @@ def run_verification(screenshots_dir: Path | None) -> None:
             )
             assert not overflow, "index.html has horizontal overflow at 1280x800"
 
-            # Verify Tab reaches topbar controls with visible 2px #2151DA outline
+            # Verify Tab #1 focuses .skip-link with visible 2px #2151DA outline
+            page.keyboard.press("Tab")
+            skip_focus = page.evaluate(
+                """() => {
+                    const el = document.activeElement;
+                    if (!el) return null;
+                    const style = window.getComputedStyle(el);
+                    const rect = el.getBoundingClientRect();
+                    return {
+                        isSkipLink: el.classList.contains('skip-link'),
+                        href: el.getAttribute('href'),
+                        width: rect.width,
+                        height: rect.height,
+                        outlineStyle: style.outlineStyle,
+                        outlineWidth: style.outlineWidth,
+                        outlineColor: style.outlineColor,
+                    };
+                }"""
+            )
+            assert skip_focus is not None and skip_focus["isSkipLink"], (
+                f"Expected Tab #1 to focus .skip-link, got {skip_focus}"
+            )
+            assert skip_focus["href"] == "#main-content", f"Expected #main-content href, got {skip_focus}"
+            assert skip_focus["width"] > 40 and skip_focus["height"] > 20, (
+                f"Expected .skip-link to be visible on focus, got {skip_focus}"
+            )
+            assert skip_focus["outlineStyle"] == "solid" and skip_focus["outlineWidth"] == "2px", (
+                f"Expected 2px solid focus ring on .skip-link, got {skip_focus}"
+            )
+
+            # Verify subsequent Tabs reach topbar controls with visible 2px #2151DA outline
             topbar_count = page.locator(".topbar a, .topbar button").count()
             assert topbar_count >= 2, f"Expected topbar controls in index.html, found {topbar_count}"
             for i in range(topbar_count):
@@ -471,6 +501,44 @@ def run_verification(screenshots_dir: Path | None) -> None:
                         arg=after,
                         timeout=3000,
                     )
+
+            # 1b. Verify resolved hunk editors are native <textarea> elements with aria-labelledby
+            assert page.locator('#resolved-hunks-container [contenteditable="true"]').count() == 0, (
+                "Expected no contenteditable hunk editors in #resolved-hunks-container"
+            )
+            hunk_editors = page.locator("#resolved-hunks-container textarea.hunk-card-editor")
+            assert hunk_editors.count() == 2, f"Expected 2 native textarea hunk editors, got {hunk_editors.count()}"
+            for idx in range(hunk_editors.count()):
+                editor = hunk_editors.nth(idx)
+                head_id = editor.get_attribute("aria-labelledby")
+                assert head_id, f"Expected aria-labelledby on hunk editor #{idx}"
+                head_el = page.locator(f"#{head_id}")
+                assert head_el.count() == 1, f"Expected matching header #{head_id} for hunk editor #{idx}"
+                expected_name = " ".join((head_el.inner_text() or "").split())
+                # Verify accessibility tree accessible name matches header text via get_by_role
+                assert page.get_by_role("textbox", name=expected_name).count() == 1, (
+                    f"Expected textbox accessible name {expected_name!r} for hunk editor #{idx}"
+                )
+
+            # Clicking an unselected hunk card's textarea must keep focus and allow typing to resolve pending hunk
+            second_editor = hunk_editors.nth(1)
+            second_editor.click()
+            active_editor_idx = page.evaluate(
+                "() => document.activeElement && document.activeElement.getAttribute('data-hunk-editor')"
+            )
+            assert active_editor_idx == "1", (
+                f"Expected clicking unselected hunk textarea to preserve focus on editor 1, got {active_editor_idx!r}"
+            )
+            second_editor.fill("fn verify_token(token: &str) -> Result<Claims, AuthError> {\n    Ok(Claims::default())\n}")
+            assert "2/2" in (page.locator("#conflict-queue-list .queue-item-btn.is-selected").inner_text() or ""), (
+                "Expected typing resolved text in pending hunk textarea to update queue count to 2/2"
+            )
+            if screenshots_dir is not None:
+                screenshots_dir.mkdir(parents=True, exist_ok=True)
+                page.screenshot(
+                    path=str(screenshots_dir / "conflict-resolver-textarea-editor.png"),
+                    full_page=False,
+                )
 
             # 2. Verify overlay focus management, Escape dismissal, and scroll clearance
             _verify_overlay_focus_and_clearance(browser, port, screenshots_dir)
