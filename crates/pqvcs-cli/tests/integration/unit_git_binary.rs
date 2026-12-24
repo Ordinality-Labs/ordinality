@@ -272,5 +272,8 @@ fn git_for_windows_cmd_trampoline_is_unwrapped() {
     env.set("PATH", &cmd);
     env.set("PATHEXT", ".EXE");
 
-    assert_eq!(find_on_path(), Some(mingw_bin.join("git.exe")));
+    assert_eq!(
+        pqvcs_cli::git::binary::find_on_path(),
+        Some(mingw_bin.join("git.exe"))
+    );
 }
