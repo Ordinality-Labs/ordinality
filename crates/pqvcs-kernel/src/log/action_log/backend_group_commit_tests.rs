@@ -6,7 +6,7 @@ use super::backend_tests::{
 };
 use super::*;
 use crate::identity::MAX_DELEGATION_MS;
-use crate::record::{ApproverRole, IdentityChange};
+use crate::record::{ApproverRole, IdentityChange, SignedHeader};
 use crate::test_helpers::{approval, identity_rec};
 
 #[test]
@@ -487,12 +487,12 @@ fn identity_failed_append_batch_rolls_back_state_and_allows_retry() {
         .unwrap()
         .contains_key(&SignedHeader::for_key(recovered.public())));
     {
-        let inner = log.lock_log().unwrap();
-        let model = inner.key_state_model().unwrap();
+        let state = log.read_state().unwrap();
+        let model = &state.identity.as_ref().unwrap().model;
         assert_eq!(model.state(&alice.key_id(), 1), KeyState::Valid);
         assert_eq!(model.state(&bob.key_id(), 10), KeyState::NotYetAdded);
         assert_eq!(model.state(&recovered.key_id(), 10), KeyState::NotYetAdded);
-        assert!(inner.index_of(&recovery_id).is_none());
+        assert!(!state.entry_ids.contains_key(&recovery_id));
     }
 
     // Subsequent retry of all 4 records succeeds cleanly because rollback left

@@ -3,8 +3,9 @@
 
 use std::sync::{Arc, Mutex};
 
+use super::concurrent::{ConcurrentActionLog, DelegationLoadMap};
 use super::waiter::{DelegationLoadFlight, VerifiedAppend};
-use super::{ConcurrentActionLog, DelegationLoadMap, ParsedVerifyKey};
+use crate::crypto::sign::ParsedVerifyKey;
 use crate::crypto::Signature;
 use crate::error::{DelegationError, KernelError};
 use crate::log::authorize::{
@@ -13,7 +14,7 @@ use crate::log::authorize::{
     verify_decoded_payload, verify_stored_delegation, DecodedIdentityEntry, DecodedRepoEntry,
     PreverifiedIdentityEntry, VerifiedDelegation, DEFAULT_DELEGATION_CACHE_CAPACITY,
 };
-use crate::log::{KeyResolver, LogStorage, ServerEnvelope, StoredEntry};
+use crate::log::{KeyResolver, LogStorage, ServerEnvelope};
 use crate::record::{SignedHeader, SignedRecord};
 
 enum DelegationLookup {
@@ -90,13 +91,12 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             return Ok(0);
         }
 
-        let to_verify = {
-            let log = self.lock_log()?;
-            let mut uncached: Vec<(Vec<u8>, u64)> = log
-                .state
+        let uncached = {
+            let state = self.read_state()?;
+            let mut uncached: Vec<(Vec<u8>, u64)> = state
                 .delegation_indices
                 .iter()
-                .filter(|(id, _)| log.state.delegations.get(id).is_none())
+                .filter(|(id, _)| state.delegations.get(id).is_none())
                 .cloned()
                 .collect();
             if uncached.len() > DEFAULT_DELEGATION_CACHE_CAPACITY {
@@ -105,17 +105,22 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                     .saturating_sub(DEFAULT_DELEGATION_CACHE_CAPACITY);
                 uncached.drain(..start);
             }
+            uncached
+        };
+
+        if uncached.is_empty() {
+            return Ok(0);
+        }
+
+        let to_verify = {
+            let storage = self.lock_storage()?;
             let mut entries = Vec::with_capacity(uncached.len());
             for (entry_id, index) in uncached {
-                let stored = log.storage.get(index)?;
+                let stored = storage.get(index)?;
                 entries.push((entry_id, stored));
             }
             entries
         };
-
-        if to_verify.is_empty() {
-            return Ok(0);
-        }
 
         let mut verified = Vec::with_capacity(to_verify.len());
         for (entry_id, stored) in to_verify {
@@ -129,12 +134,14 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
 
         let count = verified.len();
         if count > 0 {
-            let mut log = self.lock_log()?;
+            {
+                let mut state = self.write_state()?;
+                for (entry_id, del) in &verified {
+                    state.delegations.insert(entry_id.clone(), Arc::clone(del));
+                }
+            }
             let mut cache = self.write_delegation_cache()?;
             for (entry_id, del) in verified {
-                log.state
-                    .delegations
-                    .insert(entry_id.clone(), Arc::clone(&del));
                 cache.insert(entry_id, del);
             }
         }
@@ -180,13 +187,8 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                         match self.resolve_delegation(delegation_id, keys, identity_position)? {
                             DelegationLookup::Verified(del) => del,
                             DelegationLookup::FallbackExclusive => {
-                                return self.with_exclusive_log(|log| {
-                                    let (res, newly_cached) =
-                                        log.append_inner(payload, sig, keys, identity_position);
-                                    if let Some((id, verified)) = newly_cached {
-                                        self.write_delegation_cache()?.insert(id, verified);
-                                    }
-                                    res
+                                return self.with_exclusive_log(|| {
+                                    self.append_exclusive(payload, sig, keys, identity_position)
                                 });
                             }
                         };
@@ -257,8 +259,8 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                     let mirror_key = self.read_identity_signers()?.get(&header).cloned();
                     let Some(parsed_key) = mirror_key else {
                         let added_pk = record.change.public_key().cloned();
-                        return self.with_exclusive_log(|log| {
-                            let res = log.append(payload, sig, keys, identity_position);
+                        return self.with_exclusive_log(|| {
+                            let res = self.append_exclusive(payload, sig, keys, identity_position);
                             if res.is_ok() {
                                 if let Some(pk) = added_pk {
                                     self.write_identity_signers()?.insert(
@@ -280,8 +282,8 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             DecodedIdentityEntry::Approval { header, record } => {
                 let mirror_key = self.read_identity_signers()?.get(&header).cloned();
                 let Some(parsed_key) = mirror_key else {
-                    return self.with_exclusive_log(|log| {
-                        log.append(payload, sig, keys, identity_position)
+                    return self.with_exclusive_log(|| {
+                        self.append_exclusive(payload, sig, keys, identity_position)
                     });
                 };
                 verify_decoded_identity_with_key(&header, &parsed_key, payload, sig)?;
@@ -354,20 +356,21 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                 return Ok(DelegationLookup::Verified(del));
             }
 
-            // Briefly acquire the log lock to check committed state and read
-            // stored delegation bytes without holding the lock during verify.
+            // Briefly acquire the read-state lock to check committed state,
+            // then read stored delegation bytes without holding `state` during I/O
+            // or verification.
             enum StorageProbe {
                 Cached(Arc<VerifiedDelegation>),
-                Stored(StoredEntry),
+                Index(u64),
                 Absent,
             }
 
             let probe = {
-                let log = self.lock_log()?;
-                if let Some(del) = log.state.delegations.get(delegation_id) {
+                let state = self.read_state()?;
+                if let Some(del) = state.delegations.get(delegation_id) {
                     StorageProbe::Cached(del)
-                } else if let Some(&index) = log.state.entry_ids.get(delegation_id) {
-                    StorageProbe::Stored(log.storage.get(index)?)
+                } else if let Some(&index) = state.entry_ids.get(delegation_id) {
+                    StorageProbe::Index(index)
                 } else {
                     StorageProbe::Absent
                 }
@@ -380,18 +383,16 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                     guard.finish_ok(Arc::clone(&del));
                     return Ok(DelegationLookup::Verified(del));
                 }
-                StorageProbe::Stored(stored) => {
+                StorageProbe::Index(index) => {
+                    let stored = self.get(index)?;
                     let signed = SignedRecord::from_parts(stored.payload, stored.signature);
                     let verified =
                         verify_stored_delegation(&signed, self.profile, keys, identity_position)?;
-                    {
-                        let mut log = self.lock_log()?;
-                        log.state
-                            .delegations
-                            .insert(delegation_id.to_vec(), Arc::clone(&verified));
-                        self.write_delegation_cache()?
-                            .insert(delegation_id.to_vec(), Arc::clone(&verified));
-                    }
+                    self.write_state()?
+                        .delegations
+                        .insert(delegation_id.to_vec(), Arc::clone(&verified));
+                    self.write_delegation_cache()?
+                        .insert(delegation_id.to_vec(), Arc::clone(&verified));
                     guard.finish_ok(Arc::clone(&verified));
                     return Ok(DelegationLookup::Verified(verified));
                 }

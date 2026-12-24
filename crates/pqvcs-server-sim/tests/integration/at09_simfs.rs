@@ -559,3 +559,163 @@ fn at09_positive_sync_dir_preserves_durable_flag_after_override_false() {
     );
     assert_eq!(fs.durable_bytes(&file2), Some(b"promoted".to_vec()));
 }
+
+#[test]
+fn at09_positive_enumerate_distinct_crash_plans_matches_unique_states_in_first_seen_order() {
+    use pqvcs_server_hosted::physical_disposal::PhysicalDisposalFs;
+
+    let fault = StorageFailure::Backend(BackendError::with_detail(
+        BackendErrorKind::Unavailable,
+        "at09 distinct fault",
+    ));
+    let delayed_fault = StorageFailure::Backend(BackendError::with_detail(
+        BackendErrorKind::Unavailable,
+        "at09 distinct delayed fault",
+    ));
+    let tracked_dirs = [path("seed"), path("objects"), path("other")];
+
+    let workload = |fs: &mut SimFs| {
+        let dir = path("objects");
+        let a = path("objects/a");
+        let b = path("objects/b");
+
+        fs.create_exclusive(&a, b"alpha-payload").expect("create a");
+        assert!(fs.override_data_durable(&a, false));
+        fs.sync_dir(&dir).expect("sync a with unsynced data");
+
+        // Read-only calls and unchanged resyncs must not create duplicate distinct captures.
+        let mut buf = [0u8; 5];
+        assert_eq!(fs.read_at(&a, 0, &mut buf).expect("read a"), 5);
+        assert!(fs.stat(&a).is_ok());
+        assert!(fs.list_prefix(&dir, 8).is_ok());
+        fs.sync_dir(&dir).expect("unchanged resync");
+
+        // Promoting data_durable and syncing mutates durable state.
+        assert!(fs.override_data_durable(&a, true));
+        fs.sync_dir(&dir).expect("promote a data_durable");
+
+        // Publish with delayed fault mutates faults_after.
+        let receipt = fs
+            .publish(&b, b"beta-v1", PublishMode::NoReplace)
+            .expect("publish b");
+        assert_eq!(
+            fs.publish(
+                &b,
+                b"beta-v2",
+                PublishMode::ReplaceExpected {
+                    generation: receipt.generation,
+                    fence: receipt.fence,
+                },
+            ),
+            Err(delayed_fault)
+        );
+        let receipt2 = fs
+            .publish(
+                &b,
+                b"beta-v2",
+                PublishMode::ReplaceExpected {
+                    generation: receipt.generation,
+                    fence: receipt.fence,
+                },
+            )
+            .expect("replace b after delayed fault");
+        fs.sync_dir(&dir).expect("sync b");
+
+        // Unlink hits persistent fault, then clears fault and unlinks.
+        assert_eq!(
+            fs.unlink_expected(&b, receipt2.generation, receipt2.fence),
+            Err(fault)
+        );
+        fs.clear_failure(SimStorageOperation::Unlink);
+        fs.unlink_expected(&b, receipt2.generation, receipt2.fence)
+            .expect("unlink b");
+        fs.sync_dir(&dir).expect("sync unlink");
+    };
+
+    for crash_mode in [CrashMode::DropUnsynced, CrashMode::KeepTornPrefix(4)] {
+        let mut seed = SimFs::with_crash_mode(crash_mode);
+        seed.create_exclusive(&path("seed/initial"), b"seed-bytes")
+            .expect("seed setup");
+        seed.sync_dir(&path("seed")).expect("sync seed");
+        seed.inject_failure(SimStorageOperation::Unlink, fault);
+        seed.inject_failure_after(SimStorageOperation::Publish, 1, delayed_fault);
+
+        let raw = SimFs::enumerate_crash_plans(&seed, workload).expect("raw enumeration");
+        let distinct =
+            SimFs::enumerate_distinct_crash_plans(&seed, workload).expect("distinct enumeration");
+        let distinct_method = seed
+            .enumerate_distinct_crashes(workload)
+            .expect("distinct method enumeration");
+
+        assert!(
+            distinct.len() < raw.len(),
+            "distinct enumeration must emit fewer runs than raw ({} vs {})",
+            distinct.len(),
+            raw.len()
+        );
+        assert_eq!(distinct.len(), distinct_method.len());
+        for (a, b) in distinct.iter().zip(&distinct_method) {
+            assert_eq!(a.plan(), b.plan());
+            assert_eq!(a.fs().durable_snapshot(), b.fs().durable_snapshot());
+            assert_eq!(a.before_positions(), b.before_positions());
+            assert_eq!(a.after_positions(), b.after_positions());
+        }
+
+        let represented_total: u64 = distinct.iter().map(|run| run.represented_positions()).sum();
+        assert_eq!(represented_total, raw.len() as u64);
+
+        // Extract unique (durable_snapshot, synced_dirs) in first-seen order from raw and distinct.
+        let extract_unique = |runs: &[pqvcs_server_sim::CrashRun]| {
+            let mut seen = Vec::new();
+            for run in runs {
+                let state = (
+                    run.fs().durable_snapshot(),
+                    tracked_dirs
+                        .iter()
+                        .map(|dir| run.fs().dir_was_synced(dir))
+                        .collect::<Vec<_>>(),
+                );
+                if !seen.contains(&state) {
+                    seen.push(state);
+                }
+            }
+            seen
+        };
+
+        let raw_unique = extract_unique(&raw);
+        let distinct_unique = extract_unique(&distinct);
+        assert_eq!(
+            distinct_unique, raw_unique,
+            "distinct enumeration must preserve exact unique (durable_snapshot, synced_dirs) set and first-seen order for {crash_mode:?}"
+        );
+
+        // Every distinct run's CrashPlan must match the raw run at the same plan in durable state,
+        // synced_dirs, and post-crash fault behavior, and plans must be strictly increasing.
+        let mut prev_plan: Option<CrashPlan> = None;
+        for run in &distinct {
+            if let Some(prev) = prev_plan {
+                assert!(prev < run.plan(), "plans must be strictly increasing");
+            }
+            prev_plan = Some(run.plan());
+
+            let matching_raw = raw
+                .iter()
+                .find(|raw_run| raw_run.plan() == run.plan())
+                .expect("distinct plan must exist in raw plans");
+            assert_eq!(
+                run.fs().durable_snapshot(),
+                matching_raw.fs().durable_snapshot()
+            );
+            assert_eq!(
+                run.fs().volatile_snapshot(),
+                matching_raw.fs().volatile_snapshot()
+            );
+            for dir in &tracked_dirs {
+                assert_eq!(
+                    run.fs().dir_was_synced(dir),
+                    matching_raw.fs().dir_was_synced(dir)
+                );
+            }
+        }
+    }
+}

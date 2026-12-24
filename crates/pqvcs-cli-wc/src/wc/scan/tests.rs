@@ -605,6 +605,8 @@ fn symlink_fast_path_respects_racy_margin_and_non_symlink_records() {
     );
 }
 
+mod batch;
+
 #[test]
 fn add_excludes_uses_pre_resolved_excludes_and_falls_back_when_unset() {
     let make_colocated = || {

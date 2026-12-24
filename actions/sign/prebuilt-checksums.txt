@@ -1,0 +1,5 @@
+# Pinned SHA-384 checksums for prebuilt pqvcs-sign release binaries.
+# Format: <version> <asset-name> <96-hex-sha384>
+# Blank lines and '#' comments are ignored.
+# When a release publishes prebuilt binaries, add their verified SHA-384 digests
+# here so actions/sign downloads and verifies them instead of building from source.
