@@ -1,0 +1,701 @@
+#!/usr/bin/env python3
+"""Read-only GitHub storefront and remote branch hygiene drift audit.
+
+Verifies public repository storefront metadata and health for
+Ordinality-Labs/ordinality without ever mutating repository settings or
+deleting remote branches (strictly GET/HEAD requests only):
+
+- Curated preview-honest repository topics
+- Agent-first, preview-honest repository description aligned with README.md
+- Homepage URL reachability (empty/unset or HTTP 2xx)
+- GitHub Discussions enabled (has_discussions=true)
+- Automatic head branch deletion on merge (delete_branch_on_merge=true)
+- Community profile health_percentage == 100 with CODE_OF_CONDUCT.md detected
+- Latest completed main-branch workflow conclusions for check.yml, codeql.yml,
+  and repro.yml
+- Remote branch count against a configurable threshold, with an optional
+  read-only dry-run branch candidate report for manual maintainer sign-off
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+DEFAULT_REPO = "Ordinality-Labs/ordinality"
+DEFAULT_API_URL = "https://api.github.com"
+DEFAULT_MAX_BRANCHES = 50
+MAX_PAGINATION_PAGES = 50
+
+EXPECTED_CURATED_TOPICS: tuple[str, ...] = (
+    "rust",
+    "version-control",
+    "post-quantum",
+    "ml-dsa",
+    "git-bridge",
+    "cryptography",
+    "local-first",
+)
+
+REQUIRED_MAIN_WORKFLOWS: tuple[str, ...] = (
+    "check.yml",
+    "codeql.yml",
+    "repro.yml",
+)
+
+STATIC_EXCLUDED_BRANCHES: frozenset[str] = frozenset(
+    {"main", "stitch/pr-assets", "gh-pages"}
+)
+STALE_BRANCH_PREFIXES: tuple[str, ...] = (
+    "SCRUM-",
+    "m4-task-",
+    "m4/",
+    "m5-task-",
+    "m8/",
+    "stitch/",
+    "devin/",
+    "cursor/",
+    "dependabot/",
+)
+
+# Preview honesty rules matching CONTRIBUTING.md and scripts/test_doc_honesty.py.
+ALLOWED_FIPS_ALGORITHM_STD_RE = re.compile(
+    r"\bFIPS\s+(?:180-4|186-5|197|198-1|202|203|204|205)\b",
+    re.IGNORECASE,
+)
+FORBIDDEN_HONESTY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("FIPS validation claim", re.compile(r"\bfips\b", re.IGNORECASE)),
+    ("CNSA 2.0 compliance claim", re.compile(r"\bcnsa\s*2\.0\b|\bcnsa\b", re.IGNORECASE)),
+    (
+        "cryptographic certification claim",
+        re.compile(r"\b(?:cryptographic\s+)?certif(?:ied|ication)\b", re.IGNORECASE),
+    ),
+    ("hardware-backed key claim", re.compile(r"\bhardware[- ]backed\b", re.IGNORECASE)),
+    (
+        "frozen file format claim",
+        re.compile(r"\bfrozen\s+(?:file\s+)?formats?\b", re.IGNORECASE),
+    ),
+)
+FORBIDDEN_TOPIC_RE = re.compile(
+    r"(?:^|-)(?:fips|fips-\d+|cnsa|cnsa-2|certified|certification|hardware-backed|frozen-format)(?:$|-)",
+    re.IGNORECASE,
+)
+AGENT_DESCRIPTION_RE = re.compile(r"\bagents?\b", re.IGNORECASE)
+GIT_WORKFLOW_DESCRIPTION_RE = re.compile(
+    r"\b(?:git|version\s+control|proof|rollback)\b", re.IGNORECASE
+)
+NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
+
+
+class StorefrontAuditError(RuntimeError):
+    """Raised when a read-only GitHub API request fails."""
+
+
+@dataclass(frozen=True)
+class BranchAuditResult:
+    excluded: tuple[str, ...]
+    candidates: tuple[tuple[str, str], ...]
+    manual_review: tuple[tuple[str, str], ...]
+
+
+def resolve_token(
+    token_env: str | None = None,
+    *,
+    allow_anonymous: bool = False,
+) -> str | None:
+    """Resolve a read-only GitHub API token from environment or gh CLI."""
+    if token_env:
+        token = os.environ.get(token_env, "").strip()
+        if not token:
+            raise StorefrontAuditError(
+                f"Required environment variable {token_env} is not set or empty."
+            )
+        return token
+
+    for env_name in ("STOREFRONT_AUDIT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"):
+        token = os.environ.get(env_name, "").strip()
+        if token:
+            return token
+
+    try:
+        output = subprocess.check_output(
+            ["gh", "auth", "token"],
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+        token = output.decode("utf-8", errors="replace").strip()
+        if token:
+            return token
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    if allow_anonymous:
+        return None
+
+    raise StorefrontAuditError(
+        "No GitHub API token found. Set STOREFRONT_AUDIT_TOKEN, GH_TOKEN, or "
+        "GITHUB_TOKEN (or pass --allow-anonymous for unauthenticated read-only checks)."
+    )
+
+
+def github_api_get_json(
+    url: str,
+    *,
+    token: str | None,
+    timeout: int = 30,
+) -> tuple[Any, dict[str, str]]:
+    """Perform a strictly read-only GET request against the GitHub REST API."""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "ordinality-storefront-audit",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    request = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read().decode("utf-8")
+            resp_headers = {k.lower(): v for k, v in response.headers.items()}
+            return json.loads(body), resp_headers
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            parsed = json.loads(err_body)
+            detail = parsed.get("message") or err_body
+        except Exception:
+            detail = exc.reason if isinstance(exc.reason, str) else str(exc)
+        raise StorefrontAuditError(
+            f"GitHub API GET {url} failed with HTTP {exc.code}: {detail}"
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise StorefrontAuditError(
+            f"GitHub API GET {url} network error: {exc.reason}"
+        ) from exc
+
+
+def _extract_next_link(headers: dict[str, str]) -> str | None:
+    link_header = headers.get("link", "")
+    match = NEXT_LINK_RE.search(link_header)
+    return match.group(1) if match else None
+
+
+def github_api_get_paginated(
+    url: str,
+    *,
+    token: str | None,
+    max_pages: int = MAX_PAGINATION_PAGES,
+) -> list[Any]:
+    """Fetch a paginated GitHub REST API list endpoint using GET only."""
+    items: list[Any] = []
+    next_url: str | None = url
+    pages = 0
+    while next_url and pages < max_pages:
+        data, headers = github_api_get_json(next_url, token=token)
+        if not isinstance(data, list):
+            raise StorefrontAuditError(
+                f"Expected list response from {next_url}, got {type(data).__name__}"
+            )
+        items.extend(data)
+        pages += 1
+        next_url = _extract_next_link(headers)
+    return items
+
+
+def check_homepage_url(url: str, *, timeout: int = 15) -> tuple[bool, str]:
+    """Verify a non-empty homepage URL returns HTTP 2xx via HEAD (GET fallback)."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False, f"invalid homepage URL scheme or host: {url!r}"
+
+    headers = {"User-Agent": "ordinality-storefront-audit"}
+    for method in ("HEAD", "GET"):
+        request = urllib.request.Request(url, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                status = getattr(response, "status", 200)
+                if 200 <= status < 300:
+                    return True, f"HTTP {status}"
+                return False, f"HTTP {status}"
+        except urllib.error.HTTPError as exc:
+            if method == "HEAD" and exc.code in (405, 501):
+                continue
+            return False, f"HTTP {exc.code}"
+        except urllib.error.URLError as exc:
+            return False, f"network error: {exc.reason}"
+    return False, "request failed"
+
+
+def find_topic_drift(topics: Any) -> list[str]:
+    """Verify repository topics are non-empty, curated, and preview-honest."""
+    drift: list[str] = []
+    if not isinstance(topics, list) or not topics:
+        return ["topics: repository has no topics configured"]
+
+    normalized = [str(t).strip().lower() for t in topics if str(t).strip()]
+    topic_set = set(normalized)
+
+    missing = [t for t in EXPECTED_CURATED_TOPICS if t not in topic_set]
+    if missing:
+        drift.append(
+            f"topics: missing curated preview-honest topics: {', '.join(missing)}"
+        )
+
+    for topic in sorted(topic_set):
+        if FORBIDDEN_TOPIC_RE.search(topic):
+            drift.append(
+                f"topics: preview-honesty violation in topic {topic!r}"
+            )
+
+    return drift
+
+
+def find_description_drift(description: Any) -> list[str]:
+    """Verify repository description is agent-first and preview-honest."""
+    if not isinstance(description, str) or not description.strip():
+        return ["description: repository description is empty"]
+
+    text = description.strip()
+    drift: list[str] = []
+
+    if not AGENT_DESCRIPTION_RE.search(text):
+        drift.append(
+            "description: must reflect agent-first positioning aligned with README.md "
+            f"(got {text!r})"
+        )
+
+    if not GIT_WORKFLOW_DESCRIPTION_RE.search(text):
+        drift.append(
+            "description: must mention Git, version control, proof, or rollback "
+            f"(got {text!r})"
+        )
+
+    cleaned = ALLOWED_FIPS_ALGORITHM_STD_RE.sub("", text)
+    for label, pattern in FORBIDDEN_HONESTY_PATTERNS:
+        if pattern.search(cleaned):
+            drift.append(
+                f"description: preview-honesty violation ({label}) in {text!r}"
+            )
+
+    return drift
+
+
+def find_repo_settings_drift(
+    repo_data: dict[str, Any],
+    *,
+    homepage_checker: Callable[[str], tuple[bool, str]] = check_homepage_url,
+) -> list[str]:
+    """Audit repository metadata: topics, description, homepage, Discussions, auto-delete."""
+    drift: list[str] = []
+    drift.extend(find_topic_drift(repo_data.get("topics")))
+    drift.extend(find_description_drift(repo_data.get("description")))
+
+    raw_homepage = repo_data.get("homepage")
+    homepage = raw_homepage.strip() if isinstance(raw_homepage, str) else ""
+    if homepage:
+        ok, detail = homepage_checker(homepage)
+        if not ok:
+            drift.append(f"homepage: {homepage!r} is unreachable ({detail})")
+
+    has_discussions = repo_data.get("has_discussions")
+    if has_discussions is not True:
+        drift.append(
+            f"has_discussions: expected True, got {has_discussions!r}"
+        )
+
+    delete_on_merge = repo_data.get("delete_branch_on_merge")
+    if delete_on_merge is not True:
+        hint = (
+            " (disabled or not visible to current token scope)"
+            if delete_on_merge is None
+            else ""
+        )
+        drift.append(
+            f"delete_branch_on_merge: expected True, got {delete_on_merge!r}{hint}"
+        )
+
+    return drift
+
+
+def find_community_health_drift(profile_data: dict[str, Any]) -> list[str]:
+    """Audit GitHub community profile health percentage and CODE_OF_CONDUCT.md."""
+    drift: list[str] = []
+    health = profile_data.get("health_percentage")
+    if health != 100:
+        drift.append(f"community_profile: health_percentage expected 100, got {health!r}")
+
+    files = profile_data.get("files")
+    coc = files.get("code_of_conduct") if isinstance(files, dict) else None
+    if not coc:
+        drift.append("community_profile: CODE_OF_CONDUCT.md not detected (code_of_conduct is null)")
+
+    return drift
+
+
+def find_workflow_badge_drift(
+    workflow_runs: dict[str, list[dict[str, Any]]],
+    *,
+    required_workflows: tuple[str, ...] = REQUIRED_MAIN_WORKFLOWS,
+) -> list[str]:
+    """Audit latest completed main-branch workflow runs for README badge health."""
+    drift: list[str] = []
+    for workflow in required_workflows:
+        runs = workflow_runs.get(workflow, [])
+        if not runs:
+            drift.append(
+                f"workflow({workflow}): no completed runs found on branch 'main'"
+            )
+            continue
+        latest = runs[0]
+        conclusion = latest.get("conclusion")
+        run_id = latest.get("id")
+        if conclusion != "success":
+            drift.append(
+                f"workflow({workflow}): latest completed main run {run_id} concluded as "
+                f"{conclusion!r}, expected 'success'"
+            )
+    return drift
+
+
+def find_branch_count_drift(
+    branches: list[dict[str, Any]],
+    *,
+    max_branches: int = DEFAULT_MAX_BRANCHES,
+) -> list[str]:
+    """Check remote branch count against the configured alert threshold."""
+    count = len(branches)
+    if count > max_branches:
+        return [
+            f"branches: {count} remote branches exceeds threshold of {max_branches}"
+        ]
+    return []
+
+
+def classify_remote_branches(
+    branches: list[dict[str, Any]],
+    *,
+    open_pr_refs: set[str],
+    merged_pr_refs: set[str],
+    closed_pr_refs: set[str],
+) -> BranchAuditResult:
+    """Classify remote branches into excluded, prune candidates, and manual review.
+
+    Strictly mirrors the mandatory exclusion rules in
+    docs/github-storefront-and-branch-hygiene.md. Never deletes anything.
+    """
+    excluded: list[str] = []
+    candidates: list[tuple[str, str]] = []
+    manual_review: list[tuple[str, str]] = []
+
+    for branch in branches:
+        name = str(branch.get("name", "")).strip()
+        if not name:
+            continue
+        protected = bool(branch.get("protected"))
+        if (
+            name in STATIC_EXCLUDED_BRANCHES
+            or protected
+            or name in open_pr_refs
+            or name.startswith("entire/")
+        ):
+            excluded.append(name)
+            continue
+
+        if name in merged_pr_refs:
+            candidates.append((name, "merged-pr"))
+        elif name in closed_pr_refs and name.startswith(STALE_BRANCH_PREFIXES):
+            candidates.append((name, "closed-pr-stale-prefix"))
+        elif name.startswith(STALE_BRANCH_PREFIXES):
+            manual_review.append((name, "unmerged-stale-prefix-needs-review"))
+        else:
+            manual_review.append((name, "unmerged-other-needs-review"))
+
+    return BranchAuditResult(
+        excluded=tuple(sorted(excluded)),
+        candidates=tuple(sorted(candidates)),
+        manual_review=tuple(sorted(manual_review)),
+    )
+
+
+def write_branch_report(
+    report_dir: Path,
+    *,
+    repo: str,
+    total_branches: int,
+    max_branches: int,
+    result: BranchAuditResult,
+) -> Path:
+    """Write read-only dry-run branch candidate artifacts for manual sign-off."""
+    report_dir.mkdir(parents=True, exist_ok=True)
+
+    (report_dir / "excluded.txt").write_text(
+        "\n".join(result.excluded) + ("\n" if result.excluded else ""),
+        encoding="utf-8",
+    )
+    (report_dir / "candidates.txt").write_text(
+        "\n".join(f"{name}\t{reason}" for name, reason in result.candidates)
+        + ("\n" if result.candidates else ""),
+        encoding="utf-8",
+    )
+    (report_dir / "manual-review.txt").write_text(
+        "\n".join(f"{name}\t{reason}" for name, reason in result.manual_review)
+        + ("\n" if result.manual_review else ""),
+        encoding="utf-8",
+    )
+
+    summary_lines = [
+        f"# Dry-Run Remote Branch Hygiene Summary ({repo})",
+        "",
+        "> **Read-only audit:** No remote branches were deleted by this job.",
+        "> Follow `docs/github-storefront-and-branch-hygiene.md` for manual",
+        "> maintainer review and sign-off before deleting any remote ref.",
+        "",
+        f"- Total remote branches: **{total_branches}** (threshold: {max_branches})",
+        f"- Excluded (protected / `main` / open PR / infra): **{len(result.excluded)}**",
+        f"- Prune candidates (merged PR or closed-PR stale prefix): **{len(result.candidates)}**",
+        f"- Manual review required (unmerged): **{len(result.manual_review)}**",
+        "",
+    ]
+    if result.candidates:
+        summary_lines.append("## Sample prune candidates (up to 25)")
+        summary_lines.append("")
+        for name, reason in result.candidates[:25]:
+            summary_lines.append(f"- `{name}` ({reason})")
+        if len(result.candidates) > 25:
+            summary_lines.append(f"- ... and {len(result.candidates) - 25} more in `candidates.txt`")
+        summary_lines.append("")
+
+    summary_path = report_dir / "summary.md"
+    summary_path.write_text("\n".join(summary_lines), encoding="utf-8")
+    return summary_path
+
+
+def format_audit_report(
+    drift: list[str],
+    *,
+    repo: str,
+    branch_count: int,
+    max_branches: int,
+) -> str:
+    """Format a human-readable storefront drift report."""
+    if not drift:
+        return (
+            f"Storefront audit passed for {repo}: 0 drift findings "
+            f"(remote branches: {branch_count}/{max_branches})."
+        )
+    lines = [
+        f"Storefront drift detected in {repo} ({len(drift)} finding(s)):",
+    ]
+    for item in drift:
+        lines.append(f"  - {item}")
+    lines.append("")
+    lines.append(
+        "Remediation runbook: docs/github-storefront-and-branch-hygiene.md"
+    )
+    return "\n".join(lines)
+
+
+def _fetch_pr_ref_sets(
+    api_url: str,
+    repo: str,
+    *,
+    token: str | None,
+) -> tuple[set[str], set[str], set[str]]:
+    base = api_url.rstrip("/")
+    open_prs = github_api_get_paginated(
+        f"{base}/repos/{repo}/pulls?state=open&per_page=100",
+        token=token,
+    )
+    closed_prs = github_api_get_paginated(
+        f"{base}/repos/{repo}/pulls?state=closed&per_page=100",
+        token=token,
+    )
+
+    open_refs: set[str] = set()
+    for pr in open_prs:
+        if not isinstance(pr, dict):
+            continue
+        head_ref = (pr.get("head") or {}).get("ref")
+        base_ref = (pr.get("base") or {}).get("ref")
+        if isinstance(head_ref, str) and head_ref:
+            open_refs.add(head_ref)
+        if isinstance(base_ref, str) and base_ref:
+            open_refs.add(base_ref)
+
+    merged_refs: set[str] = set()
+    closed_only_refs: set[str] = set()
+    for pr in closed_prs:
+        if not isinstance(pr, dict):
+            continue
+        head_ref = (pr.get("head") or {}).get("ref")
+        if not isinstance(head_ref, str) or not head_ref:
+            continue
+        if pr.get("merged_at"):
+            merged_refs.add(head_ref)
+        else:
+            closed_only_refs.add(head_ref)
+
+    return open_refs, merged_refs, closed_only_refs
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Read-only audit of GitHub storefront metadata, community health, "
+            "main-branch workflow badges, and remote branch count."
+        )
+    )
+    parser.add_argument(
+        "--repo",
+        default=DEFAULT_REPO,
+        help=f"GitHub repository in owner/name format (default: {DEFAULT_REPO}).",
+    )
+    parser.add_argument(
+        "--api-url",
+        default=os.environ.get("GITHUB_API_URL", DEFAULT_API_URL),
+        help=f"GitHub REST API base URL (default: {DEFAULT_API_URL}).",
+    )
+    parser.add_argument(
+        "--token-env",
+        default=None,
+        help="Read the GitHub token strictly from this environment variable.",
+    )
+    parser.add_argument(
+        "--allow-anonymous",
+        action="store_true",
+        help="Allow unauthenticated GET requests when no token is configured.",
+    )
+    parser.add_argument(
+        "--max-branches",
+        type=int,
+        default=DEFAULT_MAX_BRANCHES,
+        help=f"Maximum allowed remote branches before flagging drift (default: {DEFAULT_MAX_BRANCHES}).",
+    )
+    parser.add_argument(
+        "--branch-report-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Directory to write read-only dry-run branch candidate files when "
+            "remote branches exceed --max-branches."
+        ),
+    )
+    parser.add_argument(
+        "--always-write-branch-report",
+        action="store_true",
+        help="Always write the dry-run branch report when --branch-report-dir is set.",
+    )
+    parser.add_argument(
+        "--step-summary",
+        type=Path,
+        default=None,
+        help="Optional Markdown file (e.g. $GITHUB_STEP_SUMMARY) to append audit summary to.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    base = args.api_url.rstrip("/")
+
+    try:
+        token = resolve_token(args.token_env, allow_anonymous=args.allow_anonymous)
+        repo_data, _ = github_api_get_json(f"{base}/repos/{args.repo}", token=token)
+        profile_data, _ = github_api_get_json(
+            f"{base}/repos/{args.repo}/community/profile", token=token
+        )
+        workflow_runs: dict[str, list[dict[str, Any]]] = {}
+        for wf in REQUIRED_MAIN_WORKFLOWS:
+            wf_data, _ = github_api_get_json(
+                f"{base}/repos/{args.repo}/actions/workflows/{wf}/runs"
+                "?branch=main&status=completed&per_page=1",
+                token=token,
+            )
+            runs = wf_data.get("workflow_runs") if isinstance(wf_data, dict) else []
+            workflow_runs[wf] = runs if isinstance(runs, list) else []
+
+        branches = github_api_get_paginated(
+            f"{base}/repos/{args.repo}/branches?per_page=100",
+            token=token,
+        )
+    except StorefrontAuditError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    drift: list[str] = []
+    drift.extend(find_repo_settings_drift(repo_data))
+    drift.extend(find_community_health_drift(profile_data))
+    drift.extend(find_workflow_badge_drift(workflow_runs))
+    drift.extend(find_branch_count_drift(branches, max_branches=args.max_branches))
+
+    branch_summary_path: Path | None = None
+    if args.branch_report_dir is not None and (
+        args.always_write_branch_report or len(branches) > args.max_branches
+    ):
+        try:
+            open_refs, merged_refs, closed_refs = _fetch_pr_ref_sets(
+                base, args.repo, token=token
+            )
+            classification = classify_remote_branches(
+                branches,
+                open_pr_refs=open_refs,
+                merged_pr_refs=merged_refs,
+                closed_pr_refs=closed_refs,
+            )
+            branch_summary_path = write_branch_report(
+                args.branch_report_dir,
+                repo=args.repo,
+                total_branches=len(branches),
+                max_branches=args.max_branches,
+                result=classification,
+            )
+        except StorefrontAuditError as exc:
+            print(f"ERROR: failed to build dry-run branch report: {exc}", file=sys.stderr)
+            return 1
+
+    report = format_audit_report(
+        drift,
+        repo=args.repo,
+        branch_count=len(branches),
+        max_branches=args.max_branches,
+    )
+
+    if args.step_summary is not None:
+        summary_md = [f"## Storefront Drift Audit ({args.repo})", ""]
+        if drift:
+            summary_md.append(f"Found **{len(drift)}** drift finding(s):")
+            summary_md.append("")
+            for item in drift:
+                summary_md.append(f"- {item}")
+        else:
+            summary_md.append(
+                f"Passed with **0** drift findings (remote branches: {len(branches)}/{args.max_branches})."
+            )
+        summary_md.append("")
+        if branch_summary_path is not None:
+            summary_md.append(branch_summary_path.read_text(encoding="utf-8"))
+        with args.step_summary.open("a", encoding="utf-8") as fh:
+            fh.write("\n".join(summary_md) + "\n")
+
+    if drift:
+        print(report, file=sys.stderr)
+        return 1
+
+    print(report)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
