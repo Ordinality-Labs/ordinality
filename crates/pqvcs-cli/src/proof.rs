@@ -1882,4 +1882,6 @@ pub fn capture_working_copy_ephemeral_for_run(
 }
 
 #[cfg(test)]
+mod budget_tests;
+#[cfg(test)]
 mod tests;
