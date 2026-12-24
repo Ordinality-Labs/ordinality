@@ -349,7 +349,7 @@ fn has_sibling_case_variant(
     key: &[u8],
     folding: NameFolding,
 ) -> Result<bool, CliError> {
-    let budget = TreeBudget::default();
+    let mut budget = TreeBudget::default();
     let mut dirs: Vec<Rc<Tree>> = vec![cache.load(root)?];
     for (depth, parent) in parents.iter().enumerate() {
         budget.check_depth(depth)?;
@@ -379,7 +379,7 @@ fn has_sibling_case_variant(
             if !is_exact && folding.key(&entry.name).as_slice() != key {
                 continue;
             }
-            if !cache.entry_has_content(entry, depth, EmptyDirs::Omit, &budget)? {
+            if !cache.entry_has_content(entry, depth, EmptyDirs::Omit, &mut budget)? {
                 continue;
             }
             if is_exact {
@@ -439,7 +439,7 @@ fn collect_case_matches_at(
         }
         let path = join(prefix, &entry.name);
         if rest.is_empty() {
-            if cache.entry_has_content(entry, depth, EmptyDirs::Omit, &ctx.budget)? {
+            if cache.entry_has_content(entry, depth, EmptyDirs::Omit, &mut ctx.budget)? {
                 ctx.out.insert(path);
             }
         } else if entry.kind == EntryKind::Directory {
@@ -463,7 +463,7 @@ fn apply_restore_paths(
     if resolved_paths.iter().any(|p| p.is_empty()) {
         return Ok(source_root.clone());
     }
-    let budget = TreeBudget::default();
+    let mut budget = TreeBudget::default();
     let mut patches = Vec::with_capacity(resolved_paths.len());
     for path in resolved_paths {
         let patch = match cache.entry_at(source_root, path)? {
@@ -472,7 +472,7 @@ fn apply_restore_paths(
                 if entry.kind == EntryKind::Directory {
                     if let Some(sub) = cache.try_load(&entry.target)? {
                         let depth = path.split(|&b| b == b'/').count();
-                        if cache.subtree_has_leaf(&sub, depth, EmptyDirs::Omit, &budget)? {
+                        if cache.subtree_has_leaf(&sub, depth, EmptyDirs::Omit, &mut budget)? {
                             TreePatch::Set(entry)
                         } else {
                             TreePatch::Remove

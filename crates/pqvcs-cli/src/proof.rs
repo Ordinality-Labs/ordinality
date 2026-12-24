@@ -1232,7 +1232,11 @@ impl<'a> DiffContext<'a> {
         depth: usize,
         is_new: bool,
     ) -> Result<(), ProofSnapshotError> {
-        self.budget.check_depth(depth)?;
+        self.budget.enter_raw(
+            depth,
+            prefix.len(),
+            tree.entries().iter().map(|entry| entry.name.len()),
+        )?;
         let child_depth = depth.saturating_add(1);
         for entry in tree.entries() {
             let path = join(prefix, &entry.name);
@@ -1304,15 +1308,30 @@ impl<'a> DiffContext<'a> {
             match old_entry.name.cmp(&new_entry.name) {
                 Ordering::Less => {
                     old_entries.next();
+                    self.budget.enter_raw(
+                        depth,
+                        prefix.len(),
+                        std::iter::once(old_entry.name.len()),
+                    )?;
                     self.collect_entry_leaves(old_entry, prefix, depth, false)?;
                 }
                 Ordering::Greater => {
                     new_entries.next();
+                    self.budget.enter_raw(
+                        depth,
+                        prefix.len(),
+                        std::iter::once(new_entry.name.len()),
+                    )?;
                     self.collect_entry_leaves(new_entry, prefix, depth, true)?;
                 }
                 Ordering::Equal => {
                     old_entries.next();
                     new_entries.next();
+                    self.budget.enter_raw(
+                        depth,
+                        prefix.len(),
+                        std::iter::once(old_entry.name.len()),
+                    )?;
                     if old_entry.kind == new_entry.kind && old_entry.target == new_entry.target {
                         continue;
                     }
@@ -1358,9 +1377,13 @@ impl<'a> DiffContext<'a> {
             }
         }
         for old_entry in old_entries {
+            self.budget
+                .enter_raw(depth, prefix.len(), std::iter::once(old_entry.name.len()))?;
             self.collect_entry_leaves(old_entry, prefix, depth, false)?;
         }
         for new_entry in new_entries {
+            self.budget
+                .enter_raw(depth, prefix.len(), std::iter::once(new_entry.name.len()))?;
             self.collect_entry_leaves(new_entry, prefix, depth, true)?;
         }
         Ok(())

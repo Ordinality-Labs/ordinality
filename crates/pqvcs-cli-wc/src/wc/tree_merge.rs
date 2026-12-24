@@ -10,7 +10,7 @@
 //!   first-class [`EntryKind::Conflict`] entries in the resulting [`Tree`].
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use pqvcs_kernel::chunk::{read_file, read_file_prefix, store_file, ChunkerParams};
@@ -24,7 +24,7 @@ use pqvcs_kernel::KernelError;
 
 use crate::wc::merge::{self, MergeOutcome};
 use crate::wc::state::Entry;
-use crate::wc::tree::{join, EntryClass, TreeBudget, TreeCache};
+use crate::wc::tree::{join, EntryClass, TreeBudget, TreeCache, TreeStats};
 use pqvcs_cli_core::error::CliError;
 
 /// Result of a 3-way tree merge.
@@ -160,53 +160,124 @@ pub fn conflict_paths(
 ) -> Result<Vec<Vec<u8>>, CliError> {
     let mut cache = TreeCache::new(store);
     let mut budget = TreeBudget::default();
+    let mut clean_trees = HashMap::new();
     let mut out = Vec::new();
-    collect_conflict_paths_in_tree(&mut cache, tree_id, b"", &mut budget, &mut out)?;
+    let tree = cache.load(tree_id)?;
+    collect_conflict_paths_in_tree(
+        &mut cache,
+        tree_id,
+        &tree,
+        b"",
+        0,
+        &mut budget,
+        &mut clean_trees,
+        &mut out,
+    )?;
     out.sort();
     out.dedup();
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_conflict_paths_in_tree(
     cache: &mut TreeCache<'_>,
     tree_id: &ObjectId,
+    tree: &Tree,
     prefix: &[u8],
+    depth: usize,
     budget: &mut TreeBudget,
+    clean_trees: &mut HashMap<ObjectId, TreeStats>,
     out: &mut Vec<Vec<u8>>,
-) -> Result<(), CliError> {
-    let tree = cache.load(tree_id)?;
-    budget.enter(&tree, prefix)?;
+) -> Result<Option<TreeStats>, CliError> {
+    if let Some(&stats) = clean_trees.get(tree_id) {
+        budget.charge_stats(stats, depth, prefix.len())?;
+        return Ok(Some(stats));
+    }
+    budget.enter_raw(
+        depth,
+        prefix.len(),
+        tree.entries().iter().map(|entry| entry.name.len()),
+    )?;
+    let mut stats = Some(TreeStats::default());
+    let child_depth = depth.saturating_add(1);
+    let sep_prefix_len = prefix.len().saturating_add(usize::from(!prefix.is_empty()));
     for entry in tree.entries() {
         if entry.kind == EntryKind::Conflict {
             out.push(join(prefix, &entry.name));
+            stats = None;
         } else if entry.kind == EntryKind::Directory {
-            if let Some(sub) = cache.try_load(&entry.target)? {
+            if let Some(&child_stats) = clean_trees.get(&entry.target) {
+                let child_prefix_len = sep_prefix_len.saturating_add(entry.name.len());
+                budget.charge_stats(child_stats, child_depth, child_prefix_len)?;
+                if let Some(ref mut current_stats) = stats {
+                    current_stats.add_entry(entry.name.len(), Some(child_stats))?;
+                }
+            } else if let Some(sub) = cache.try_load(&entry.target)? {
                 if !sub.entries().is_empty() {
                     let path = join(prefix, &entry.name);
-                    collect_conflict_paths_in_tree(cache, &entry.target, &path, budget, out)?;
+                    match collect_conflict_paths_in_tree(
+                        cache,
+                        &entry.target,
+                        &sub,
+                        &path,
+                        child_depth,
+                        budget,
+                        clean_trees,
+                        out,
+                    )? {
+                        Some(child_stats) => {
+                            if let Some(ref mut current_stats) = stats {
+                                current_stats.add_entry(entry.name.len(), Some(child_stats))?;
+                            }
+                        }
+                        None => {
+                            stats = None;
+                        }
+                    }
+                } else if let Some(ref mut current_stats) = stats {
+                    current_stats.add_entry(entry.name.len(), None)?;
                 }
+            } else if let Some(ref mut current_stats) = stats {
+                current_stats.add_entry(entry.name.len(), None)?;
             }
+        } else if let Some(ref mut current_stats) = stats {
+            current_stats.add_entry(entry.name.len(), None)?;
         }
     }
-    Ok(())
+    if let Some(clean_stats) = stats {
+        clean_trees.insert(tree_id.clone(), clean_stats);
+    }
+    Ok(stats)
 }
 
 fn collect_entry_conflicts(
     ctx: &mut MergeCtx<'_, '_>,
     prefix: &[u8],
+    depth: usize,
     entry: &TreeEntry,
 ) -> Result<(), CliError> {
     if entry.kind == EntryKind::Conflict {
         ctx.conflicts.push(join(prefix, &entry.name));
     } else if entry.kind == EntryKind::Directory {
+        let child_depth = depth.saturating_add(1);
+        let sep_prefix_len = prefix.len().saturating_add(usize::from(!prefix.is_empty()));
+        if let Some(&child_stats) = ctx.clean_trees.get(&entry.target) {
+            let child_prefix_len = sep_prefix_len.saturating_add(entry.name.len());
+            ctx.budget
+                .charge_stats(child_stats, child_depth, child_prefix_len)?;
+            return Ok(());
+        }
         if let Some(sub) = ctx.cache.try_load(&entry.target)? {
             if !sub.entries().is_empty() {
                 let path = join(prefix, &entry.name);
                 collect_conflict_paths_in_tree(
                     ctx.cache,
                     &entry.target,
+                    &sub,
                     &path,
+                    child_depth,
                     &mut ctx.budget,
+                    &mut ctx.clean_trees,
                     &mut ctx.conflicts,
                 )?;
             }
@@ -242,6 +313,7 @@ struct MergeCtx<'a, 'b> {
     hash_alg: HashAlgorithm,
     origin: ConflictOrigin,
     budget: TreeBudget,
+    clean_trees: HashMap<ObjectId, TreeStats>,
     conflicts: Vec<Vec<u8>>,
 }
 
@@ -258,8 +330,19 @@ pub fn merge_trees_with_cache(
 ) -> Result<TreeMergeResult, CliError> {
     if ours_tree == theirs_tree {
         let mut budget = TreeBudget::default();
+        let mut clean_trees = HashMap::new();
         let mut conflicts = Vec::new();
-        collect_conflict_paths_in_tree(cache, ours_tree, b"", &mut budget, &mut conflicts)?;
+        let tree = cache.load(ours_tree)?;
+        collect_conflict_paths_in_tree(
+            cache,
+            ours_tree,
+            &tree,
+            b"",
+            0,
+            &mut budget,
+            &mut clean_trees,
+            &mut conflicts,
+        )?;
         conflicts.sort();
         conflicts.dedup();
         return Ok(TreeMergeResult {
@@ -269,8 +352,19 @@ pub fn merge_trees_with_cache(
     }
     if ours_tree == base_tree {
         let mut budget = TreeBudget::default();
+        let mut clean_trees = HashMap::new();
         let mut conflicts = Vec::new();
-        collect_conflict_paths_in_tree(cache, theirs_tree, b"", &mut budget, &mut conflicts)?;
+        let tree = cache.load(theirs_tree)?;
+        collect_conflict_paths_in_tree(
+            cache,
+            theirs_tree,
+            &tree,
+            b"",
+            0,
+            &mut budget,
+            &mut clean_trees,
+            &mut conflicts,
+        )?;
         conflicts.sort();
         conflicts.dedup();
         return Ok(TreeMergeResult {
@@ -280,8 +374,19 @@ pub fn merge_trees_with_cache(
     }
     if theirs_tree == base_tree {
         let mut budget = TreeBudget::default();
+        let mut clean_trees = HashMap::new();
         let mut conflicts = Vec::new();
-        collect_conflict_paths_in_tree(cache, ours_tree, b"", &mut budget, &mut conflicts)?;
+        let tree = cache.load(ours_tree)?;
+        collect_conflict_paths_in_tree(
+            cache,
+            ours_tree,
+            &tree,
+            b"",
+            0,
+            &mut budget,
+            &mut clean_trees,
+            &mut conflicts,
+        )?;
         conflicts.sort();
         conflicts.dedup();
         return Ok(TreeMergeResult {
@@ -299,6 +404,7 @@ pub fn merge_trees_with_cache(
         hash_alg,
         origin,
         budget: TreeBudget::default(),
+        clean_trees: HashMap::new(),
         conflicts: Vec::new(),
     };
     let entries = merge_dir_entries(&mut ctx, Some(&base), Some(&ours), Some(&theirs), b"", 0)?;
@@ -436,7 +542,7 @@ fn resolve_entry_step<'a>(
     if o == t {
         if o != b {
             if let Some(entry) = o {
-                collect_entry_conflicts(ctx, prefix, entry)?;
+                collect_entry_conflicts(ctx, prefix, depth, entry)?;
             }
         } else if let Some(entry) = o.filter(|e| e.kind == EntryKind::Conflict) {
             ctx.conflicts.push(join(prefix, &entry.name));
@@ -445,13 +551,13 @@ fn resolve_entry_step<'a>(
     }
     if o == b {
         if let Some(entry) = t {
-            collect_entry_conflicts(ctx, prefix, entry)?;
+            collect_entry_conflicts(ctx, prefix, depth, entry)?;
         }
         return Ok(EntryStep::Done(t.cloned()));
     }
     if t == b {
         if let Some(entry) = o {
-            collect_entry_conflicts(ctx, prefix, entry)?;
+            collect_entry_conflicts(ctx, prefix, depth, entry)?;
         }
         return Ok(EntryStep::Done(o.cloned()));
     }
@@ -476,12 +582,30 @@ fn resolve_entry_step<'a>(
                 t: Some((te, tt)),
             })
         }
-        (Classified::Leaf(_), Classified::ExpandedDir(oe, _), Classified::Absent) => {
-            collect_entry_conflicts(ctx, prefix, oe)?;
+        (Classified::Leaf(_), Classified::ExpandedDir(oe, ot), Classified::Absent) => {
+            collect_conflict_paths_in_tree(
+                ctx.cache,
+                &oe.target,
+                &ot,
+                &path,
+                child_depth,
+                &mut ctx.budget,
+                &mut ctx.clean_trees,
+                &mut ctx.conflicts,
+            )?;
             Ok(EntryStep::Done(Some(oe.clone())))
         }
-        (Classified::Leaf(_), Classified::Absent, Classified::ExpandedDir(te, _)) => {
-            collect_entry_conflicts(ctx, prefix, te)?;
+        (Classified::Leaf(_), Classified::Absent, Classified::ExpandedDir(te, tt)) => {
+            collect_conflict_paths_in_tree(
+                ctx.cache,
+                &te.target,
+                &tt,
+                &path,
+                child_depth,
+                &mut ctx.budget,
+                &mut ctx.clean_trees,
+                &mut ctx.conflicts,
+            )?;
             Ok(EntryStep::Done(Some(te.clone())))
         }
         (Classified::ExpandedDir(be, bt), Classified::ExpandedDir(oe, ot), Classified::Absent) => {
