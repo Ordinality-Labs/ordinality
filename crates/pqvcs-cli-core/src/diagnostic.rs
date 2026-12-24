@@ -307,6 +307,14 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "check the arguments passed to 'ord rehearse' and retry",
         ),
+        CliError::Bisect(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "run 'ord bisect status' to inspect bisect state or 'ord bisect reset' to end the session",
+        ),
+        CliError::BisectInProgress => CliDiagnostic::with_hint(
+            "a bisect session is in progress; your bisect state and working copy were kept unchanged",
+            "run 'ord bisect reset' to end the session before running this command",
+        ),
         CliError::AgentEnv(msg) => CliDiagnostic::with_hint(
             format!("agent environment: {msg}"),
             "unset both ORD_AGENT_RUN and ORD_AGENT_KEY outside an agent run, or launch via 'ord agent'",
