@@ -47,8 +47,8 @@ def md():
     w = o.append
     w("# M4 approved wire table (EXT-APPROVED-WIRE-TABLE)\n")
     w("**Status:** approved by delegation for M4 core codec work. Dan Whitaker gave blanket authority on 2026-12-14 to decide anything needed to move M4; choices are in section 6 and logged as D-13. This file is generated: edit `docs/m4/wire_table_data.py`, run `python docs/m4/gen_wire_table.py`, and CI-check with `--check`. The machine-readable twin is `docs/m4/approved-wire-table.json`.\n")
-    w(f"**Source spec:** `.kiro/specs/m4-server-core/` at labs/master `{d.SPEC_REV}`. Citations: `D:` design.md heading, `R:` requirement number, `FD15:` file in `docs/research/pre-m4/fd15-vectors/`.\n")
-    w("**Closing evidence for the gate:** the SHA-256 of this file as merged, recorded in `docs/decisions-log.md`. Any later edit invalidates it (R: 17.3). This table selects bytes only. It is not signed-vector evidence, not DF-10 closure, and not an implementation authorization.\n")
+    w(f"**Source spec:** M4 server-core specification at labs/master `{d.SPEC_REV}`. Citations: `D:` design heading, `R:` requirement number, `FD15:` FD-15 vector corpus file.\n")
+    w("**Closing evidence for the gate:** the SHA-256 of this file as merged. Any later edit invalidates it (R: 17.3). This table selects bytes only. It is not signed-vector evidence, not DF-10 closure, and not an implementation authorization.\n")
     w("## 1. Scope\n")
     w("Every format named by tasks 1.10-1.41 has one row in section 4, in task order. Section 5 adds the three supporting records those rows embed. Tasks 1.42-1.47 (reserved names) are listed in section 5 as refused. Format status is `core` (enabled in M4), `companion-gated` (codec encodes and decodes; admission refuses until the signed capability manifest enables it) or reserved.\n")
     w("## 2. Primitives\n")
@@ -76,7 +76,6 @@ def md():
     w(table(d.DECISIONS, ["Id", "Question", "Choice", "Why", "How to reverse"]) + "\n")
     w("## 7. Not settled here\n")
     w("- Signed positive vectors and independent hashes for every row remain DF-10/EV-FD15-CORPUS work. This table only fixes the grammar they test.\n")
-    w("- `fd15_complete.py` envelope_v2() must be regenerated to the DW-05 layout before it is used as a golden for task 1.11.\n")
     w("- The three FD-15 ambiguities 4-7 and 11 (concrete key bytes, roots and proof nodes) need fixture inputs, not grammar; they stay with the vector task (1.49, 1.100).\n")
     for x in d.SECTION7_EXTRA:
         w("- " + x + "\n")

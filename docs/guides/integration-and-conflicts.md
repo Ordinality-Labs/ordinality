@@ -149,3 +149,57 @@ ord resolve --mark-resolved notes.txt
 ord resolve --tool --all
 ord resolve --tool meld --all
 ```
+
+---
+
+### `ord describe [-r <rev>] [-m <message>] [--dry-run] [--force]`
+
+Updates the description of a revision (defaulting to the working-copy revision `@`), preserving its `Change_ID`, recording the prior revision in `Change.predecessors`, and replaying any descendants.
+
+Arguments and flags:
+
+- `-r <rev>` / `--revision <rev>`: revision whose description to update (default `@`).
+- `-m <message>` / `--message <message>`: new description text (opens the configured editor on an interactive terminal when omitted).
+- `-n` / `--dry-run`: preview the rewrite without modifying the repository or working copy.
+- `--force`: allow describing while a colocated Git operation is in progress.
+
+---
+
+### `ord squash [-r <rev> | --from <rev> --into <dest>] [-m <message>] [--dry-run] [--force] [<path>...]`
+
+Folds all or selected path changes from a source revision into a destination revision (defaulting to squashing `@` into `@-`), recording both prior revisions in `Change.predecessors` and replaying descendants with conflict preservation.
+
+Arguments and flags:
+
+- `-r <rev>` / `--revision <rev>`: source revision to squash into its parent (cannot be combined with `--from` or `--into`).
+- `--from <rev>` / `--into <dest>`: explicit source and destination revisions.
+- `-m <message>` / `--message <message>`: description for the resulting destination revision.
+- `<path>...`: optional paths to squash; remaining changes stay in the source revision.
+- `-n` / `--dry-run`: preview the rewrite without modifying the repository or working copy.
+- `--force`: allow squashing while a colocated Git operation is in progress.
+
+---
+
+### `ord split [-r <rev>] [-m <message>] [--dry-run] [--force] [<path>...]`
+
+Splits a revision (defaulting to `@`) into two sequential revisions by path: the first revision keeps the original `Change_ID` with the selected paths, and the second revision receives a new `Change_ID` with the remaining changes. Descendants are replayed onto the second revision.
+
+Arguments and flags:
+
+- `-r <rev>` / `--revision <rev>`: revision to split (default `@`).
+- `-m <message>` / `--message <message>`: description for the first split revision.
+- `<path>...`: paths to place into the first revision.
+- `-n` / `--dry-run`: preview the rewrite without modifying the repository or working copy.
+- `--force`: allow splitting while a colocated Git operation is in progress.
+
+---
+
+### `ord abandon [<rev>...] [--dry-run] [--force]`
+
+Abandons one or more revisions (defaulting to `@`), reparenting non-abandoned descendants onto surviving parents with conflict preservation, updating affected local branches, and checking out the updated working copy when `@` is abandoned.
+
+Arguments and flags:
+
+- `<rev>...`: revision(s) to abandon (default `@`).
+- `-n` / `--dry-run`: preview the rewrite without modifying the repository or working copy.
+- `--force`: allow abandoning while a colocated Git operation is in progress.
