@@ -146,14 +146,6 @@ fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError> {
     store_in(repo.store(), object)
 }
 
-fn render_head(head: &HeadState) -> String {
-    match head {
-        HeadState::Attached(name) => format!("attached {}", hex::encode(name)),
-        HeadState::Unborn(name) => format!("unborn {}", hex::encode(name)),
-        HeadState::Detached(id) => format!("detached {}", hex::encode(id.bytes())),
-    }
-}
-
 fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     let path = marker_path(repo);
     let parent = path
@@ -1444,7 +1436,7 @@ fn detect_interference(
 mod state;
 use state::{
     copy_state, first_sync_has_unreconciled_commit, logical_sync_state, marker_observed_state,
-    same_git_state, state_from_sync, sync_for_state,
+    render_head, same_git_state, state_from_sync, sync_for_state,
 };
 
 fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
