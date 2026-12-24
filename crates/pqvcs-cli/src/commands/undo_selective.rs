@@ -14,10 +14,10 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
-use super::save::id_prefix;
+use super::save::{id_prefix, write_stdout};
 use super::undo_run::{
     build_target, confirm, plan_changed_paths, render_done_with_header, render_plan_json,
-    render_preview, view_root_tree, write_stdout, Action, Prepared,
+    render_preview, view_root_tree, Action, Prepared,
 };
 use crate::commands::dry_run::run_dry_run;
 use crate::commands::save::print_snapshot_warnings;
