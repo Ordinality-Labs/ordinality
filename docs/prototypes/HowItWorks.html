@@ -42,7 +42,7 @@
             <path d="M3 8h10M9 4l4 4-4 4"></path>
           </svg>
         </a>
-        <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation menu" aria-expanded="false" class="ord-mobile-btn">
+        <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobile-menu" class="ord-mobile-btn">
           <svg class="ord-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
             <path d="M3 5h14M3 10h14M3 15h14"></path>
           </svg>
@@ -170,7 +170,7 @@
             <span class="ord-badge-chip">main</span>
           </div>
           <div class="ord-row-wrap">
-            <button id="verify-offline-btn" type="button" class="ord-btn ord-btn-sm ord-text-cobalt">
+            <button id="verify-offline-btn" type="button" aria-expanded="false" aria-controls="verify-drawer" class="ord-btn ord-btn-sm ord-text-cobalt">
               <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                 <path d="M8 1.8l5 2v4.3c0 3.1-2.1 5.4-5 6.3-2.9-.9-5-3.2-5-6.3V3.8l5-2z"></path>
               </svg>
@@ -289,14 +289,23 @@
   </footer>
 
   <script src="./live-announcer.js"></script>
+  <script src="./aria-state.js"></script>
   <script>
+    var ariaState = window.OrdAriaState;
     var menuBtn = document.getElementById('mobile-menu-btn');
     var mobileMenu = document.getElementById('mobile-menu');
     if (menuBtn && mobileMenu) {
+      if (ariaState) {
+        ariaState.syncDisclosure(menuBtn, mobileMenu);
+      }
       menuBtn.addEventListener('click', function () {
-        var h = mobileMenu.classList.contains('hidden');
-        mobileMenu.classList.toggle('hidden', !h);
-        menuBtn.setAttribute('aria-expanded', h ? 'true' : 'false');
+        var willExpand = mobileMenu.classList.contains('hidden');
+        if (ariaState) {
+          ariaState.syncDisclosure(menuBtn, mobileMenu, willExpand);
+        } else {
+          mobileMenu.classList.toggle('hidden', !willExpand);
+          menuBtn.setAttribute('aria-expanded', willExpand ? 'true' : 'false');
+        }
       });
       document.addEventListener('keydown', function (event) {
         if (event.key === 'Escape' && !mobileMenu.classList.contains('hidden')) {
@@ -315,23 +324,24 @@
       '3': ['Stage 03:', 'Every action is signed with composite post-quantum keys and verified offline with <code class="ord-code">ord verify</code> or <code class="ord-code">ord proof verify</code>.', 'Local-only · Offline ready']
     };
     var readout = document.getElementById('stage-readout');
-    document.querySelectorAll('.stage-card').forEach(function (card) {
+    var stageCards = document.querySelectorAll('.stage-card');
+    stageCards.forEach(function (card) {
       card.addEventListener('click', function () {
         var s = card.getAttribute('data-stage');
-        document.querySelectorAll('.stage-card').forEach(function (c) {
-          c.classList.remove('is-active');
-          c.setAttribute('aria-pressed', 'false');
+        if (ariaState) {
+          ariaState.syncPressedGroup(stageCards, card, { activeClass: 'is-active' });
+        } else {
+          stageCards.forEach(function (c) {
+            c.classList.toggle('is-active', c === card);
+            c.setAttribute('aria-pressed', c === card ? 'true' : 'false');
+          });
+        }
+        stageCards.forEach(function (c) {
           var badge = c.querySelector('.stage-active-badge');
           if (badge) {
-            badge.classList.add('hidden');
+            badge.classList.toggle('hidden', c !== card);
           }
         });
-        card.classList.add('is-active');
-        card.setAttribute('aria-pressed', 'true');
-        var activeBadge = card.querySelector('.stage-active-badge');
-        if (activeBadge) {
-          activeBadge.classList.remove('hidden');
-        }
         if (readout && stageCopy[s]) {
           readout.innerHTML = '<div><span class="ord-mono ord-text-cobalt" style="margin-right:8px;font-weight:600;">' + stageCopy[s][0] + '</span> ' + stageCopy[s][1] + '</div><span class="ord-badge-chip">' + stageCopy[s][2] + '</span>';
           if (window.OrdLiveAnnouncer) {
@@ -340,15 +350,18 @@
         }
       });
     });
-    document.querySelectorAll('.filter-btn').forEach(function (btn) {
+    var filterBtns = document.querySelectorAll('.filter-btn');
+    filterBtns.forEach(function (btn) {
       btn.addEventListener('click', function () {
         var f = btn.getAttribute('data-filter');
-        document.querySelectorAll('.filter-btn').forEach(function (b) {
-          b.classList.remove('is-active');
-          b.setAttribute('aria-pressed', 'false');
-        });
-        btn.classList.add('is-active');
-        btn.setAttribute('aria-pressed', 'true');
+        if (ariaState) {
+          ariaState.syncPressedGroup(filterBtns, btn, { activeClass: 'is-active' });
+        } else {
+          filterBtns.forEach(function (b) {
+            b.classList.toggle('is-active', b === btn);
+            b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+          });
+        }
         var visibleCount = 0;
         document.querySelectorAll('.action-card').forEach(function (c) {
           var hide = f !== 'all' && c.getAttribute('data-type') !== f;
@@ -369,10 +382,19 @@
     var verifyBtn = document.getElementById('verify-offline-btn');
     var verifyDrawer = document.getElementById('verify-drawer');
     if (verifyBtn && verifyDrawer) {
+      if (ariaState) {
+        ariaState.syncDisclosure(verifyBtn, verifyDrawer);
+      }
       verifyBtn.addEventListener('click', function () {
-        var isHidden = verifyDrawer.classList.toggle('hidden');
+        var willExpand = verifyDrawer.classList.contains('hidden');
+        if (ariaState) {
+          ariaState.syncDisclosure(verifyBtn, verifyDrawer, willExpand);
+        } else {
+          verifyDrawer.classList.toggle('hidden', !willExpand);
+          verifyBtn.setAttribute('aria-expanded', willExpand ? 'true' : 'false');
+        }
         if (window.OrdLiveAnnouncer) {
-          if (!isHidden) {
+          if (willExpand) {
             var verifyText = verifyDrawer.textContent.replace(/\s+/g, ' ').trim();
             window.OrdLiveAnnouncer.announceStatus(verifyText);
           } else {
