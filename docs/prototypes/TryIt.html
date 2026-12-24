@@ -5,227 +5,296 @@
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
   <title>Ordinality — Try It Locally</title>
   <link rel="stylesheet" href="./tokens.css">
-  <link href="https://fonts.googleapis.com" rel="preconnect">
-  <link crossorigin href="https://fonts.gstatic.com" rel="preconnect">
-  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&amp;family=Geist:wght@400;500;600&amp;family=Metrophobic&amp;display=swap" rel="stylesheet">
-  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
-  <style>
-    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
-  </style>
-  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-  <script id="tailwind-config">
-globalThis.tailwind = globalThis.tailwind || {};
-globalThis.tailwind.config = {
-  darkMode: 'class',
-  theme: {
-    extend: {
-      colors: {
-        'canvas': '#F8FAFC',
-        'panel': '#FFFFFF',
-        'hairline': '#E2E8F0',
-        'control-border': 'var(--control-border, #64748B)',
-        'control-border-hover': 'var(--control-border-hover, #475569)',
-        'ink': '#0F172A',
-        'ink-secondary': '#475569',
-        'ink-muted': '#64748B',
-        'primary': '#2151DA',
-        'on-primary': '#FFFFFF',
-        'primary-hover': '#1D4ED8',
-        'secondary': '#0039B5',
-        'tertiary': '#3158E0',
-        'error': '#BA1A1A',
-        'success': '#047857',
-      },
-      borderRadius: {
-        'sm': '2px',
-        'DEFAULT': '4px',
-        'md': '6px',
-        'lg': '8px',
-        'xl': '10px',
-        'full': '9999px',
-      },
-      fontFamily: {
-        'display': ['"Metrophobic"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-        'headline': ['"Metrophobic"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-        'title': ['"Geist"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-        'body': ['"Geist"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-        'label': ['"Geist Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
-      },
-      fontSize: {
-        'headline-lg': ['38px', { lineHeight: '1.2', fontWeight: '400' }],
-        'headline-lg-mobile': ['28px', { lineHeight: '1.25', fontWeight: '400' }],
-        'headline-md': ['26px', { lineHeight: '1.25', fontWeight: '400' }],
-        'headline-sm': ['20px', { lineHeight: '1.3', fontWeight: '400' }],
-        'title-lg': ['18px', { lineHeight: '1.35', fontWeight: '600' }],
-        'body-lg': ['16px', { lineHeight: '1.5', fontWeight: '400' }],
-        'body-md': ['14px', { lineHeight: '1.5', fontWeight: '400' }],
-        'body-sm': ['13px', { lineHeight: '1.45', fontWeight: '400' }],
-        'label-lg': ['13px', { lineHeight: '1.4', fontWeight: '500' }],
-        'label-md': ['12px', { lineHeight: '1.4', fontWeight: '500' }],
-        'label-sm': ['11px', { lineHeight: '1.4', fontWeight: '500' }],
-      },
-      transitionDuration: {
-        'fast': '150ms',
-      },
-    },
-  },
-};
-if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
-  </script>
+  <link rel="stylesheet" href="./walkthrough-chrome.css">
 </head>
-<body class="bg-[#F8FAFC] text-[#0F172A] font-body text-body-md antialiased selection:bg-[#2151DA] selection:text-[#FFFFFF] min-h-screen flex flex-col">
+<body class="ord-page">
 
   <!-- Flat Opaque Sticky Header -->
-  <header class="sticky top-0 z-50 border-b border-[#E2E8F0] bg-[#FFFFFF]">
-    <div class="w-full max-w-[1280px] mx-auto px-6 md:px-8 h-16 flex items-center justify-between gap-4">
-      <div class="flex items-center gap-8">
-        <a class="flex items-baseline gap-2.5" href="Home.html">
-          <span class="font-headline text-headline-sm text-[#0F172A] tracking-tight inline-flex items-baseline">
+  <header class="ord-header">
+    <div class="ord-container ord-header-inner">
+      <div class="ord-header-left">
+        <a class="ord-brand-link" href="Home.html">
+          <span class="ord-brand-wordmark">
             <svg aria-hidden="true" width="16" height="19" viewBox="0 0 56 68" fill="none" style="transform:translateY(2px);margin-right:-0.5px;">
-              <path class="fill-primary" fill-rule="evenodd" clip-rule="evenodd" d="M28 7C16 7 6.5 19 6.5 34C6.5 49 16 61 28 61C40 61 49.5 49 49.5 34C49.5 19 40 7 28 7ZM28 13C19.8 13 13.5 22.4 13.5 34C13.5 45.6 19.8 55 28 55C36.2 55 42.5 45.6 42.5 34C42.5 22.4 36.2 13 28 13Z"></path>
+              <path fill="#2151DA" fill-rule="evenodd" clip-rule="evenodd" d="M28 7C16 7 6.5 19 6.5 34C6.5 49 16 61 28 61C40 61 49.5 49 49.5 34C49.5 19 40 7 28 7ZM28 13C19.8 13 13.5 22.4 13.5 34C13.5 45.6 19.8 55 28 55C36.2 55 42.5 45.6 42.5 34C42.5 22.4 36.2 13 28 13Z"></path>
               <line stroke="#2151DA" x1="6.5" y1="59" x2="49.5" y2="9" stroke-width="5.5" stroke-linecap="round"></line>
             </svg>
             <span>rdinality</span>
           </span>
-          <span class="hidden sm:inline font-label text-label-sm text-ink-secondary">ordinality.dev</span>
+          <span class="ord-brand-domain">ordinality.dev</span>
         </a>
-        <nav aria-label="Primary Navigation" class="hidden md:flex items-center gap-6">
-          <a class="font-label text-label-md text-ink-secondary hover:text-[#0F172A] transition-colors duration-fast" href="Home.html">Home</a>
-          <a class="font-label text-label-md text-ink-secondary hover:text-[#0F172A] transition-colors duration-fast" href="HowItWorks.html">How It Works</a>
-          <a class="font-label text-label-md text-[#2151DA] font-medium" href="TryIt.html">Try It</a>
+        <nav aria-label="Primary Navigation" class="ord-header-nav">
+          <a href="Home.html">Home</a>
+          <a href="HowItWorks.html">How It Works</a>
+          <a href="index.html">Core Suite</a>
+          <a href="action-log-workbench/index.html">Action Log</a>
+          <a href="TryIt.html" aria-current="page">Try It</a>
         </nav>
       </div>
-      <div class="flex items-center gap-3">
-        <span class="hidden lg:inline-flex items-center px-3 py-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] font-label text-label-sm text-[#0F172A]">
+      <div class="ord-header-right">
+        <span class="ord-badge-chip ord-badge-chip--desktop">
           EARLY PREVIEW · APACHE 2.0
         </span>
-        <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation menu" aria-expanded="false" class="md:hidden inline-flex items-center justify-center p-2 rounded border border-control-border hover:border-control-border-hover bg-[#FFFFFF] text-[#0F172A]">
-          <span class="material-symbols-outlined text-headline-sm">menu</span>
+        <a class="ord-btn ord-btn-sm" href="https://github.com/Ordinality-Labs/ordinality">
+          <span>GitHub</span>
+          <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M5 11L11 5M6 5h5v5"></path>
+          </svg>
+        </a>
+        <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation menu" aria-expanded="false" class="ord-mobile-btn">
+          <svg class="ord-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M3 5h14M3 10h14M3 15h14"></path>
+          </svg>
         </button>
       </div>
     </div>
-    <div id="mobile-menu" class="hidden md:hidden border-t border-[#E2E8F0] bg-[#FFFFFF] px-6 py-4">
-      <nav aria-label="Mobile Navigation" class="flex flex-col gap-3">
-        <a class="font-label text-label-md text-ink-secondary" href="Home.html">Home</a>
-        <a class="font-label text-label-md text-ink-secondary" href="HowItWorks.html">How It Works</a>
-        <a class="font-label text-label-md text-[#2151DA] font-medium" href="TryIt.html">Try It</a>
+    <div id="mobile-menu" class="hidden ord-mobile-menu">
+      <nav aria-label="Mobile Navigation">
+        <a href="Home.html">Home</a>
+        <a href="HowItWorks.html">How It Works</a>
+        <a href="index.html">Core Suite</a>
+        <a href="action-log-workbench/index.html">Action Log Inspector</a>
+        <a href="TryIt.html" aria-current="page">Try It</a>
+        <a href="https://github.com/Ordinality-Labs/ordinality">GitHub Repository</a>
       </nav>
     </div>
   </header>
 
-  <main class="flex-1">
+  <!-- Static Prototype Disclosure & Cross-Page Walkthrough Bar -->
+  <div class="ord-walkthrough-bar">
+    <div class="ord-preview-banner" role="region" aria-label="Static prototype disclosure" data-prototype-disclosure="static-preview">
+      <div class="ord-preview-banner-inner">
+        <span class="ord-preview-pill">Static Prototype</span>
+        <p class="ord-preview-copy">
+          <strong>Interactive browser walkthrough using simulated local fixtures</strong> — no live backend, daemon, or server is connected.
+        </p>
+      </div>
+    </div>
+    <div class="ord-walkthrough-nav-wrap">
+      <nav aria-label="Prototype walkthrough" class="ord-walkthrough-nav">
+        <div class="ord-walkthrough-links">
+          <span class="ord-walkthrough-label">Walkthrough</span>
+          <a class="ord-walkthrough-link" href="Home.html">Home Workbench</a>
+          <a class="ord-walkthrough-link" href="HowItWorks.html">How It Works</a>
+          <a class="ord-walkthrough-link" href="index.html">Core Suite</a>
+          <a class="ord-walkthrough-link" href="action-log-workbench/index.html">Action Log</a>
+          <a class="ord-walkthrough-link is-current" href="TryIt.html" aria-current="page">Try It</a>
+        </div>
+        <a class="ord-walkthrough-repo" href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>
+      </nav>
+    </div>
+  </div>
+
+  <main class="ord-main">
     <!-- Hero + Flat Hairline Command Deck -->
-    <section class="bg-[#F8FAFC] border-b border-[#E2E8F0]">
-      <div class="w-full max-w-[1280px] mx-auto px-6 md:px-8 py-12 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-        <div class="lg:col-span-6 space-y-4">
-          <div class="inline-flex items-center px-3 py-1 rounded border border-[#E2E8F0] bg-[#FFFFFF]">
-            <span class="font-label text-label-sm text-secondary">TRY ORDINALITY · APACHE 2.0</span>
+    <section class="ord-hero-section">
+      <div class="ord-container ord-hero-grid">
+        <div class="ord-stack-md">
+          <div>
+            <span class="ord-eyebrow">TRY ORDINALITY · SOURCE PREVIEW · APACHE 2.0</span>
           </div>
-          <h1 class="font-headline text-headline-lg-mobile md:text-headline-lg text-[#0F172A] text-balance">
-            Local-first CLI. Ready to run on your machine today.
+          <h1 class="ord-h1">
+            Local-first CLI. Build from source and run on your machine today.
           </h1>
-          <p class="font-body text-body-lg text-ink-secondary">
-            The <code class="font-label text-[#2151DA]">ord</code> CLI is free, Apache 2.0 open source, and runs entirely on one computer with no server, daemon, or account required.
+          <p class="ord-lead">
+            The <code class="ord-code-accent">ord</code> CLI is free, Apache 2.0 open source, and runs entirely on one computer with no server, daemon, or account required. Build the binary from the GitHub repository below, then run the quickstart commands in any disposable directory.
           </p>
+          <div class="ord-row-wrap">
+            <a class="ord-btn ord-btn-primary" href="https://github.com/Ordinality-Labs/ordinality">
+              <span>Clone on GitHub</span>
+              <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M5 11L11 5M6 5h5v5"></path>
+              </svg>
+            </a>
+            <a class="ord-btn" href="HowItWorks.html">
+              <span>See How It Works</span>
+            </a>
+            <a class="ord-btn" href="index.html">
+              <span>Open Core Suite</span>
+            </a>
+          </div>
         </div>
 
-        <div class="lg:col-span-6 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] overflow-hidden">
-          <div class="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap gap-2">
-              <button type="button" data-qs="cli" class="qs-tab px-3 py-1.5 rounded bg-[#2151DA] text-[#FFFFFF] font-label text-label-sm transition-colors duration-fast">Local CLI</button>
-              <button type="button" data-qs="git" class="qs-tab px-3 py-1.5 rounded bg-[#FFFFFF] border border-control-border hover:border-control-border-hover text-ink-secondary hover:text-[#0F172A] font-label text-label-sm transition-colors duration-fast">Sync .git Repo</button>
-              <button type="button" data-qs="proof" class="qs-tab px-3 py-1.5 rounded bg-[#FFFFFF] border border-control-border hover:border-control-border-hover text-ink-secondary hover:text-[#0F172A] font-label text-label-sm transition-colors duration-fast">Verify Offline</button>
+        <div class="ord-deck">
+          <div class="ord-deck-header">
+            <div class="ord-deck-tabs" role="tablist" aria-label="Quickstart command tabs">
+              <button type="button" data-qs="install" class="qs-tab ord-tab-btn is-active" aria-pressed="true">1. Build &amp; Install</button>
+              <button type="button" data-qs="cli" class="qs-tab ord-tab-btn" aria-pressed="false">2. Local CLI</button>
+              <button type="button" data-qs="git" class="qs-tab ord-tab-btn" aria-pressed="false">3. Sync .git</button>
+              <button type="button" data-qs="proof" class="qs-tab ord-tab-btn" aria-pressed="false">4. Verify Offline</button>
             </div>
-            <button id="qs-copy-btn" type="button" aria-label="Copy commands" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#FFFFFF] border border-control-border hover:border-control-border-hover font-label text-label-sm text-ink-secondary hover:text-[#0F172A] transition-colors duration-fast">
-              <span class="material-symbols-outlined text-body-sm">content_copy</span>
+            <button id="qs-copy-btn" type="button" aria-label="Copy commands" class="ord-btn ord-btn-sm">
+              <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <rect x="5" y="5" width="8" height="9" rx="1"></rect>
+                <path d="M3 11V3a1 1 0 0 1 1-1h7"></path>
+              </svg>
               <span>Copy</span>
             </button>
           </div>
-          <div id="qs-box" class="p-6 font-label text-label-sm text-[#0F172A] space-y-2.5">
-            <div><span class="text-[#2151DA]">$</span> ord init</div>
-            <div><span class="text-[#2151DA]">$</span> ord agent -- claude &#34;add tests&#34;</div>
-            <div class="p-2.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] text-secondary mt-2">✓ Auto-snapshots &amp; local signing active</div>
+          <div id="qs-box" class="ord-deck-body">
+            <div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>git clone https://github.com/Ordinality-Labs/ordinality.git &amp;&amp; cd ordinality</div>
+            <div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</div>
+            <div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>./target/release/ord version --json</div>
+            <div class="ord-cmd-note">
+              <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                <circle cx="8" cy="8" r="6"></circle>
+                <path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path>
+              </svg>
+              <span>Source-only early preview: invoke ./target/release/ord or run scripts/install-ord.sh --alias-only</span>
+            </div>
           </div>
+          <div id="qs-copy-feedback" class="ord-copy-feedback hidden" role="status" aria-live="polite"></div>
         </div>
       </div>
     </section>
 
-    <div class="w-full max-w-[1280px] mx-auto px-6 md:px-8 py-12 space-y-12">
-      <section class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
-        <article class="bg-[#FFFFFF] border border-[#2151DA] rounded-lg p-6 flex flex-col justify-between space-y-6">
-          <div class="space-y-4">
-            <div class="flex justify-between font-label text-label-sm"><span class="px-2 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] text-[#2151DA]">LOCAL CLI</span><span class="text-secondary">FREE · APACHE 2.0</span></div>
-            <h2 class="font-headline text-headline-sm text-[#0F172A]">Ordinality CLI (ord)</h2>
-            <div class="pt-2 border-t border-[#E2E8F0]">
-              <div class="font-headline text-headline-md text-[#0F172A]">Local-First</div>
-              <p class="font-label text-label-sm text-ink-muted mt-0.5">No account or daemon required</p>
+    <div class="ord-container ord-section-body">
+      <!-- Build & Install Reference -->
+      <section class="ord-install-box" aria-label="Build and install from source">
+        <div class="ord-row-between">
+          <div class="ord-stack-sm">
+            <span class="ord-mono ord-text-cobalt" style="font-size:11px;font-weight:600;">STEP 0 · INSTALL FROM SOURCE</span>
+            <h2 class="ord-h2">Build the <code class="ord-code">ord</code> binary locally</h2>
+          </div>
+          <a class="ord-btn ord-btn-sm" href="https://github.com/Ordinality-Labs/ordinality#building-from-source">Full build docs on GitHub</a>
+        </div>
+        <p class="ord-body-sm">
+          Ordinality is currently a source-only developer preview (Rust toolchain from <code class="ord-code">rust-toolchain.toml</code>). Build the CLI with Cargo, then either call <code class="ord-code">target/release/ord</code> directly or install the collision-safe <code class="ord-code">ordinality</code> alias:
+        </p>
+        <pre class="ord-pre">git clone https://github.com/Ordinality-Labs/ordinality.git
+cd ordinality
+rustup toolchain install
+cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
+# Optional collision-aware alias on Linux (Windows: pwsh scripts/install-ord.ps1 -AliasOnly):
+scripts/install-ord.sh --alias-only &amp;&amp; ordinality version --json</pre>
+      </section>
+
+      <!-- Three Capability Cards -->
+      <section class="ord-grid-3" aria-label="Core CLI capabilities">
+        <article class="ord-card ord-card--accent">
+          <div class="ord-stack-md">
+            <div class="ord-row-between ord-mono" style="font-size:11px;">
+              <span class="ord-badge-chip ord-text-cobalt">LOCAL CLI</span>
+              <span class="ord-text-secondary">FREE · APACHE 2.0</span>
             </div>
-            <ul class="space-y-2.5 text-body-sm text-[#0F172A] pt-1">
-              <li class="flex items-start gap-2"><span class="material-symbols-outlined text-secondary text-body-lg mt-0.5">check_circle</span><span>Core workflow: <code class="font-label">ord init</code>, <code class="font-label">ord status</code>, <code class="font-label">ord save</code></span></li>
-              <li class="flex items-start gap-2"><span class="material-symbols-outlined text-secondary text-body-lg mt-0.5">check_circle</span><span>Run AI tools with <code class="font-label">ord undo --run</code></span></li>
-              <li class="flex items-start gap-2"><span class="material-symbols-outlined text-secondary text-body-lg mt-0.5">check_circle</span><span>Inspect history with <code class="font-label">ord log</code> &amp; <code class="font-label">ord who</code></span></li>
-              <li class="flex items-start gap-2"><span class="material-symbols-outlined text-secondary text-body-lg mt-0.5">check_circle</span><span>Automatic local post-quantum signing</span></li>
+            <h2 class="ord-h3">Ordinality CLI (ord)</h2>
+            <div class="ord-card-divider">
+              <div class="ord-h2">Local-First</div>
+              <p class="ord-mono ord-text-muted" style="font-size:11px;margin:4px 0 0;">No account or daemon required</p>
+            </div>
+            <ul class="ord-list">
+              <li>
+                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
+                <span>Core workflow: <code class="ord-code">ord init</code>, <code class="ord-code">ord status</code>, <code class="ord-code">ord save</code></span>
+              </li>
+              <li>
+                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
+                <span>Run AI tools with <code class="ord-code">ord agent</code> and roll back one agent run's file changes with <code class="ord-code">ord undo --run &lt;prefix&gt;</code></span>
+              </li>
+              <li>
+                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
+                <span>Inspect history with <code class="ord-code">ord log</code> &amp; <code class="ord-code">ord who</code></span>
+              </li>
+              <li>
+                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
+                <span>Automatic local post-quantum signing</span>
+              </li>
             </ul>
           </div>
-          <a class="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded bg-[#2151DA] text-[#FFFFFF] font-label text-label-md hover:bg-primary-hover transition-colors duration-fast" href="HowItWorks.html">See How It Works →</a>
+          <a class="ord-btn ord-btn-primary ord-btn-block" href="HowItWorks.html">See How It Works</a>
         </article>
 
-        <article class="bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg p-6 flex flex-col justify-between space-y-6">
-          <div class="space-y-4">
-            <div class="flex justify-between font-label text-label-sm"><span class="px-2 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A]">GIT BRIDGE</span><span class="text-[#2151DA]">INCLUDED · LOCAL</span></div>
-            <h2 class="font-headline text-headline-sm text-[#0F172A]">Colocated .git Sync</h2>
-            <div class="pt-2 border-t border-[#E2E8F0]">
-              <div class="font-headline text-headline-md text-[#0F172A]">Drop-In Bridge</div>
-              <p class="font-label text-label-sm text-ink-muted mt-0.5">Works alongside existing .git folders</p>
+        <article class="ord-card">
+          <div class="ord-stack-md">
+            <div class="ord-row-between ord-mono" style="font-size:11px;">
+              <span class="ord-badge-chip">GIT BRIDGE</span>
+              <span class="ord-text-cobalt">INCLUDED · LOCAL</span>
             </div>
-            <ul class="space-y-2.5 text-body-sm text-[#0F172A] pt-1">
-              <li class="flex items-start gap-2"><span class="material-symbols-outlined text-[#2151DA] text-body-lg mt-0.5">check_circle</span><span>Initialize alongside Git with <code class="font-label">ord init --git</code></span></li>
-              <li class="flex items-start gap-2"><span class="material-symbols-outlined text-[#2151DA] text-body-lg mt-0.5">check_circle</span><span>Sync refs and commits via <code class="font-label">ord git sync</code></span></li>
-              <li class="flex items-start gap-2"><span class="material-symbols-outlined text-[#2151DA] text-body-lg mt-0.5">check_circle</span><span>Keep using Git remotes and tooling normally</span></li>
-              <li class="flex items-start gap-2"><span class="material-symbols-outlined text-[#2151DA] text-body-lg mt-0.5">check_circle</span><span>Signed bridge records tie Git commits to runs</span></li>
+            <h2 class="ord-h3">Colocated .git Sync</h2>
+            <div class="ord-card-divider">
+              <div class="ord-h2">Drop-In Bridge</div>
+              <p class="ord-mono ord-text-muted" style="font-size:11px;margin:4px 0 0;">Works alongside existing .git folders</p>
+            </div>
+            <ul class="ord-list">
+              <li>
+                <svg class="ord-icon ord-text-cobalt" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
+                <span>Initialize alongside Git with <code class="ord-code">ord init</code> or <code class="ord-code">ord git colocate</code></span>
+              </li>
+              <li>
+                <svg class="ord-icon ord-text-cobalt" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
+                <span>Sync refs and commits via <code class="ord-code">ord git sync</code></span>
+              </li>
+              <li>
+                <svg class="ord-icon ord-text-cobalt" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
+                <span>Keep using Git remotes and tooling normally</span>
+              </li>
+              <li>
+                <svg class="ord-icon ord-text-cobalt" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
+                <span>Signed bridge records tie Git commits to runs</span>
+              </li>
             </ul>
           </div>
-          <span class="w-full inline-flex items-center justify-center px-4 py-2.5 rounded border border-[#E2E8F0] bg-[#F8FAFC] font-label text-label-md text-ink-secondary">Included in ord CLI</span>
+          <a class="ord-btn ord-btn-block" href="index.html">Inspect Git Bridge Prototype</a>
         </article>
 
-        <article class="bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg p-6 flex flex-col justify-between space-y-6">
-          <div class="space-y-4">
-            <div class="flex justify-between font-label text-label-sm"><span class="px-2 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A]">PROOFS</span><span class="text-tertiary">OFFLINE · PREVIEW</span></div>
-            <h2 class="font-headline text-headline-sm text-[#0F172A]">Portable Proof Bundles</h2>
-            <div class="pt-2 border-t border-[#E2E8F0]">
-              <div class="font-headline text-headline-md text-[#0F172A]">Draft Format</div>
-              <p class="font-label text-label-sm text-ink-muted mt-0.5">Early developer preview · Offline checks</p>
+        <article class="ord-card">
+          <div class="ord-stack-md">
+            <div class="ord-row-between ord-mono" style="font-size:11px;">
+              <span class="ord-badge-chip">PROOFS</span>
+              <span class="ord-text-secondary">OFFLINE · PREVIEW</span>
             </div>
-            <ul class="space-y-2.5 text-body-sm text-[#0F172A] pt-1">
-              <li class="flex items-start gap-2"><span class="material-symbols-outlined text-tertiary text-body-lg mt-0.5">check_circle</span><span>Create bundles with <code class="font-label">ord proof create</code></span></li>
-              <li class="flex items-start gap-2"><span class="material-symbols-outlined text-tertiary text-body-lg mt-0.5">check_circle</span><span>Verify offline with <code class="font-label">ord proof verify</code></span></li>
-              <li class="flex items-start gap-2"><span class="material-symbols-outlined text-tertiary text-body-lg mt-0.5">check_circle</span><span>Inspect claims with <code class="font-label">ord proof show</code></span></li>
-              <li class="flex items-start gap-2"><span class="material-symbols-outlined text-tertiary text-body-lg mt-0.5">info</span><span>Draft file formats are not yet frozen</span></li>
+            <h2 class="ord-h3">Portable Proof Bundles</h2>
+            <div class="ord-card-divider">
+              <div class="ord-h2">Draft Format</div>
+              <p class="ord-mono ord-text-muted" style="font-size:11px;margin:4px 0 0;">Early developer preview · Offline checks</p>
+            </div>
+            <ul class="ord-list">
+              <li>
+                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
+                <span>Create bundles with <code class="ord-code">ord proof create -m "checkpoint" --output bundle.ocp</code></span>
+              </li>
+              <li>
+                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
+                <span>Verify offline with <code class="ord-code">ord proof verify bundle.ocp</code></span>
+              </li>
+              <li>
+                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
+                <span>Inspect claims with <code class="ord-code">ord proof show</code></span>
+              </li>
+              <li>
+                <svg class="ord-icon ord-text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 7v4M8 5.2v.1"></path></svg>
+                <span>Draft file formats are not yet frozen</span>
+              </li>
             </ul>
           </div>
-          <span class="w-full inline-flex items-center justify-center px-4 py-2.5 rounded border border-[#E2E8F0] bg-[#F8FAFC] font-label text-label-md text-ink-secondary">Zero Network Calls</span>
+          <span class="ord-btn-static">Zero Network Calls</span>
         </article>
       </section>
 
-      <section class="pt-10 border-t border-[#E2E8F0] space-y-4">
-        <h2 class="font-headline text-headline-md text-[#0F172A]">Frequently Asked Questions</h2>
-        <div class="space-y-3">
-          <div class="accordion-item bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg">
-            <button class="accordion-trigger w-full px-6 py-4 flex items-center justify-between text-left" type="button">
-              <span class="font-headline text-headline-sm text-[#0F172A]">Does Ordinality require a server or cloud account?</span>
-              <span class="material-symbols-outlined accordion-icon text-ink-secondary">expand_less</span>
+      <!-- FAQ -->
+      <section class="ord-section-divider ord-stack-md">
+        <h2 class="ord-h2">Frequently Asked Questions</h2>
+        <div class="ord-stack-sm">
+          <div class="accordion-item ord-accordion-item">
+            <button class="accordion-trigger ord-accordion-trigger" type="button" aria-expanded="true">
+              <span>Does Ordinality require a server or cloud account?</span>
+              <svg class="ord-icon accordion-icon ord-text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M4 10l4-4 4 4"></path>
+              </svg>
             </button>
-            <div class="accordion-content px-6 pb-4 font-body text-body-sm text-ink-secondary">
+            <div class="accordion-content ord-accordion-content">
               No. Ordinality is a local-first early developer preview licensed under Apache 2.0, with no server, background daemon, or account required.
             </div>
           </div>
-          <div class="accordion-item bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg">
-            <button class="accordion-trigger w-full px-6 py-4 flex items-center justify-between text-left" type="button">
-              <span class="font-headline text-headline-sm text-[#0F172A]">Do I need special hardware or manual key files?</span>
-              <span class="material-symbols-outlined accordion-icon text-ink-secondary">expand_more</span>
+          <div class="accordion-item ord-accordion-item">
+            <button class="accordion-trigger ord-accordion-trigger" type="button" aria-expanded="false">
+              <span>Do I need special hardware or manual key files?</span>
+              <svg class="ord-icon accordion-icon ord-text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M4 6l4 4 4-4"></path>
+              </svg>
             </button>
-            <div class="accordion-content hidden px-6 pb-4 font-body text-body-sm text-ink-secondary">
-              No—everything runs locally on a standard laptop with automatic local key setup. Hardware-backed keys are not required.
+            <div class="accordion-content hidden ord-accordion-content">
+              No—everything runs locally on a standard laptop with automatic local key setup. Dedicated security hardware or manual key files are not required.
             </div>
           </div>
         </div>
@@ -233,22 +302,25 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
     </div>
   </main>
 
-  <footer class="border-t border-[#E2E8F0] bg-[#FFFFFF]">
-    <div class="w-full max-w-[1280px] mx-auto px-6 md:px-8 py-8 flex flex-col md:flex-row items-center justify-between gap-6">
-      <div class="flex items-center gap-3">
-        <span class="font-headline text-headline-sm text-[#0F172A] inline-flex items-baseline">
+  <footer class="ord-footer">
+    <div class="ord-container ord-footer-inner">
+      <div class="ord-row-wrap">
+        <span class="ord-brand-wordmark" style="font-size:18px;">
           <svg aria-hidden="true" width="15" height="18" viewBox="0 0 56 68" fill="none" style="transform:translateY(2px);margin-right:-0.5px;">
-            <path class="fill-primary" fill-rule="evenodd" clip-rule="evenodd" d="M28 7C16 7 6.5 19 6.5 34C6.5 49 16 61 28 61C40 61 49.5 49 49.5 34C49.5 19 40 7 28 7ZM28 13C19.8 13 13.5 22.4 13.5 34C13.5 45.6 19.8 55 28 55C36.2 55 42.5 45.6 42.5 34C42.5 22.4 36.2 13 28 13Z"></path>
+            <path fill="#2151DA" fill-rule="evenodd" clip-rule="evenodd" d="M28 7C16 7 6.5 19 6.5 34C6.5 49 16 61 28 61C40 61 49.5 49 49.5 34C49.5 19 40 7 28 7ZM28 13C19.8 13 13.5 22.4 13.5 34C13.5 45.6 19.8 55 28 55C36.2 55 42.5 45.6 42.5 34C42.5 22.4 36.2 13 28 13Z"></path>
             <line stroke="#2151DA" x1="6.5" y1="59" x2="49.5" y2="9" stroke-width="5.5" stroke-linecap="round"></line>
           </svg>
           <span>rdinality</span>
         </span>
-        <span class="font-body text-body-sm text-ink-secondary">Apache 2.0 Open Source · Early Developer Preview.</span>
+        <span class="ord-body-sm">Apache 2.0 Open Source · Early Developer Preview · Static Walkthrough.</span>
       </div>
-      <nav aria-label="Footer Navigation" class="flex gap-6 font-label text-label-sm text-ink-secondary">
-        <a href="Home.html" class="hover:text-[#0F172A]">Home</a>
-        <a href="HowItWorks.html" class="hover:text-[#0F172A]">How It Works</a>
-        <a href="TryIt.html" class="hover:text-[#0F172A]">Try It</a>
+      <nav aria-label="Footer Navigation" class="ord-footer-nav">
+        <a href="Home.html">Home</a>
+        <a href="HowItWorks.html">How It Works</a>
+        <a href="index.html">Core Suite</a>
+        <a href="action-log-workbench/index.html">Action Log</a>
+        <a href="TryIt.html">Try It</a>
+        <a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>
       </nav>
     </div>
   </footer>
@@ -264,66 +336,124 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
         menuBtn.setAttribute('aria-expanded', h ? 'true' : 'false');
       });
     }
+
+    var checkIconSvg = '<svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>';
     var qsData = {
-      cli: '<div><span class="text-[#2151DA]">$</span> ord init</div><div><span class="text-[#2151DA]">$</span> ord agent -- claude "add tests"</div><div class="p-2.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] text-secondary mt-2">✓ Auto-snapshots &amp; local signing active</div>',
-      git: '<div><span class="text-[#2151DA]">$</span> ord init --git</div><div><span class="text-[#2151DA]">$</span> ord git sync &amp;&amp; ord status</div><div class="p-2.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] text-secondary mt-2">✓ Existing .git folder untouched and synced</div>',
-      proof: '<div><span class="text-[#2151DA]">$</span> ord save -m "checkpoint"</div><div><span class="text-[#2151DA]">$</span> ord proof verify bundle.ocp</div><div class="p-2.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] text-ink-secondary mt-2">✓ Offline verification complete (0 network calls)</div>'
+      install: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>git clone https://github.com/Ordinality-Labs/ordinality.git &amp;&amp; cd ordinality</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>./target/release/ord version --json</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Source-only early preview: invoke ./target/release/ord or run scripts/install-ord.sh --alias-only</span></div>',
+      cli: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord init</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord agent --name coder -- sh -c \'printf "hello\\n" &gt; NOTES.md &amp;&amp; ord save -m "add notes"\'</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord agent list &amp;&amp; ord undo --run &lt;run-prefix&gt; --dry-run</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Auto-snapshots, delegated agent tracking &amp; local signing active</span></div>',
+      git: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord init</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord git sync &amp;&amp; ord status</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Existing .git folder untouched and synced with .ord</span></div>',
+      proof: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord save -m "checkpoint"</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord proof create -m "checkpoint" --output bundle.ocp</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord proof verify bundle.ocp</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Offline verification complete (0 network calls)</span></div>'
     };
     var qsRaw = {
-      cli: 'ord init\nord agent -- claude "add tests"',
-      git: 'ord init --git\nord git sync && ord status',
-      proof: 'ord save -m "checkpoint"\nord proof verify bundle.ocp'
+      install: 'git clone https://github.com/Ordinality-Labs/ordinality.git && cd ordinality\ncargo build --locked --release -p pqvcs-cli -p pqvcs-sign\n./target/release/ord version --json',
+      cli: 'ord init\nord agent --name coder -- sh -c \'printf "hello\\n" > NOTES.md && ord save -m "add notes"\'\nord agent list && ord undo --run <run-prefix> --dry-run',
+      git: 'ord init\nord git sync && ord status',
+      proof: 'ord save -m "checkpoint"\nord proof create -m "checkpoint" --output bundle.ocp\nord proof verify bundle.ocp'
     };
-    var activeQs = 'cli';
+
+    var activeQs = 'install';
     document.querySelectorAll('.qs-tab').forEach(function (t) {
       t.addEventListener('click', function () {
         activeQs = t.getAttribute('data-qs');
         document.querySelectorAll('.qs-tab').forEach(function (b) {
-          b.className = 'qs-tab px-3 py-1.5 rounded bg-[#FFFFFF] border border-control-border hover:border-control-border-hover text-ink-secondary hover:text-[#0F172A] font-label text-label-sm transition-colors duration-fast';
+          b.classList.remove('is-active');
+          b.setAttribute('aria-pressed', 'false');
         });
-        t.className = 'qs-tab px-3 py-1.5 rounded bg-[#2151DA] text-[#FFFFFF] font-label text-label-sm transition-colors duration-fast';
+        t.classList.add('is-active');
+        t.setAttribute('aria-pressed', 'true');
         document.getElementById('qs-box').innerHTML = qsData[activeQs];
       });
     });
+
     var copyBtn = document.getElementById('qs-copy-btn');
+    var copyFeedback = document.getElementById('qs-copy-feedback');
     var copyResetTimer = null;
+
+    function fallbackCopyText(text) {
+      if (typeof document.execCommand !== 'function') {
+        return false;
+      }
+      var textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.top = '-9999px';
+      textarea.style.left = '-9999px';
+      document.body.appendChild(textarea);
+      textarea.select();
+      var copied = false;
+      try {
+        copied = document.execCommand('copy');
+      } catch (_err) {
+        copied = false;
+      } finally {
+        document.body.removeChild(textarea);
+      }
+      return Boolean(copied);
+    }
+
     if (copyBtn) {
       copyBtn.addEventListener('click', function () {
-        var onCopySuccess = function () {
+        var textToCopy = qsRaw[activeQs] || '';
+        var setButtonLabel = function (text, resetMs) {
           var label = copyBtn.querySelector('span:last-child');
-          if (label) {
-            label.textContent = 'Copied';
-            if (copyResetTimer !== null) {
-              clearTimeout(copyResetTimer);
-            }
-            copyResetTimer = setTimeout(function () {
-              label.textContent = 'Copy';
-              copyResetTimer = null;
-            }, 1500);
+          if (!label) return;
+          label.textContent = text;
+          if (copyResetTimer !== null) {
+            clearTimeout(copyResetTimer);
+          }
+          copyResetTimer = setTimeout(function () {
+            label.textContent = 'Copy';
+            copyResetTimer = null;
+          }, resetMs);
+        };
+        var onCopySuccess = function () {
+          setButtonLabel('Copied', 1500);
+          if (copyFeedback) {
+            copyFeedback.classList.add('hidden');
+            copyFeedback.classList.remove('is-error');
+            copyFeedback.textContent = '';
           }
           if (window.OrdLiveAnnouncer) {
             window.OrdLiveAnnouncer.announceStatus('Commands copied to clipboard');
           }
         };
         var onCopyError = function () {
+          setButtonLabel('Copy failed', 2000);
+          if (copyFeedback) {
+            copyFeedback.textContent = 'Clipboard unavailable in this browser context. Select and copy the commands above manually.';
+            copyFeedback.classList.remove('hidden');
+            copyFeedback.classList.add('is-error');
+          }
           if (window.OrdLiveAnnouncer) {
             window.OrdLiveAnnouncer.announceAlert('Unable to copy commands to clipboard.');
           }
         };
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function' && qsRaw[activeQs]) {
-          Promise.resolve(navigator.clipboard.writeText(qsRaw[activeQs])).then(onCopySuccess, onCopyError);
-        } else {
+
+        if (!textToCopy) {
+          onCopyError();
+          return;
+        }
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          Promise.resolve(navigator.clipboard.writeText(textToCopy)).then(onCopySuccess, onCopyError);
+        } else if (fallbackCopyText(textToCopy)) {
           onCopySuccess();
+        } else {
+          onCopyError();
         }
       });
     }
+
     document.querySelectorAll('.accordion-trigger').forEach(function (tr) {
       tr.addEventListener('click', function () {
         var c = tr.parentElement.querySelector('.accordion-content');
-        var i = tr.querySelector('.accordion-icon');
+        var iconPath = tr.querySelector('.accordion-icon path');
         var h = c.classList.contains('hidden');
         c.classList.toggle('hidden', !h);
-        if (i) i.textContent = h ? 'expand_less' : 'expand_more';
+        tr.setAttribute('aria-expanded', h ? 'true' : 'false');
+        if (iconPath) {
+          iconPath.setAttribute('d', h ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4');
+        }
       });
     });
   </script>
