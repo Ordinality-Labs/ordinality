@@ -137,6 +137,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "SCOPE_DOCS_STATIC": "true",
             "SCOPE_ACTIONS": "false",
             "SCOPE_SIGN_ACTION": "false",
+            "SCOPE_SENTRY_SIDECAR": "false",
             "SCOPE_PULUMI": "false",
             "SCOPE_FAULT": "false",
             "SCOPE_NO_DEFAULT": "false",
@@ -153,6 +154,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "LINUX_E5_RESULT": "skipped",
             "LINUX_SIGN_ACTION_RESULT": "skipped",
             "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+            "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
         }
 
         cases = (
