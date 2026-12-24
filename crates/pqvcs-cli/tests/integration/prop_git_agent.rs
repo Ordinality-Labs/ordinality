@@ -81,7 +81,7 @@ enum Edit {
 struct CommitPlan {
     edits: Vec<Edit>,
     needs_add: bool,
-    sor_after: bool,
+    ord_after: bool,
 }
 
 #[derive(Debug)]
@@ -181,11 +181,11 @@ impl Scenario {
                     }
                 }
             }
-            let sor_after = phase == 0 && case % 8 == 1;
+            let ord_after = phase == 0 && case % 8 == 1;
             commits.push(CommitPlan {
                 edits,
                 needs_add,
-                sor_after,
+                ord_after,
             });
             record_states.push(state.clone());
         }
@@ -235,7 +235,7 @@ enum PlanStep {
     Write { path: String, bytes: Vec<u8> },
     Remove { path: String },
     Commit { message: String, needs_add: bool },
-    SorStatus,
+    OrdStatus,
     SubprocessStatus,
 }
 
@@ -257,8 +257,8 @@ fn plan_steps(case: u64, scenario: &Scenario) -> Vec<PlanStep> {
             message: format!("case {case} commit {phase}"),
             needs_add: commit.needs_add,
         });
-        if commit.sor_after {
-            out.push(PlanStep::SorStatus);
+        if commit.ord_after {
+            out.push(PlanStep::OrdStatus);
         }
     }
     out
@@ -285,7 +285,7 @@ fn write_plan(path: &Path, steps: &[PlanStep]) {
                 text.push_str(&hex::encode(message.as_bytes()));
                 text.push('\n');
             }
-            PlanStep::SorStatus => text.push_str("S\n"),
+            PlanStep::OrdStatus => text.push_str("S\n"),
             PlanStep::SubprocessStatus => text.push_str("B\n"),
         }
     }
@@ -448,7 +448,7 @@ fn agent_command(ord: &OrdHarness, plan: &Path) -> Command {
 }
 
 fn disk_files(root: &Path) -> FileState {
-    read_disk_files(root, DiskSkip::RootSorAndGit)
+    read_disk_files(root, DiskSkip::RootOrdAndGit)
 }
 
 fn edit_work(ord: &OrdHarness, before: &FileState, after: &FileState) {

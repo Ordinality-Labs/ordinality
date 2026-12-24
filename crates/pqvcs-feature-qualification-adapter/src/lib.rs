@@ -477,12 +477,12 @@ pub fn parse_execution_results(input: &str) -> Result<Vec<OwnedOutcome>, Adapter
 
 mod commands;
 
-#[cfg(test)]
-use commands::run_command;
 use commands::{
     feature_args, lane_run_env, package_args, push_archive_source_args, run_command_with_options,
     target_args,
 };
+#[cfg(test)]
+use commands::{lane_run_env_with_override, run_command};
 
 const PHASE_RUN_ORDER: &[RunKind] = &[
     RunKind::DefaultWorkspace,

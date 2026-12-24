@@ -153,7 +153,8 @@ pub fn setup_ci_with_mode(args: &SetupCiArgs, mode: OutputMode) -> Result<(), To
             if exists {
                 outln!(
                     "The old key in {name} is gone for good. Tell your users to pin the new Key_ID \
-                     instead of the old one."
+                     instead of the old one, or use `pqvcs-sign key rotate` / `pqvcs-sign key revoke` \
+                     before replacing a key to publish a signed revocation manifest."
                 );
             }
             print_readme_line(&pair, false)?;
