@@ -86,6 +86,35 @@ fn preferences_atomic_write_and_size_limit() {
 }
 
 #[test]
+fn read_preferences_if_exists_handles_empty_exact_limit_and_limit_plus_one() {
+    let dir = TestDir::new("bounds");
+
+    let empty_path = dir.0.join("empty");
+    fs::write(&empty_path, b"").unwrap();
+    assert_eq!(
+        read_preferences_if_exists(&empty_path).unwrap(),
+        Preferences::new()
+    );
+
+    let max_len = usize::try_from(MAX_PREFS_LEN).unwrap();
+    let exact_path = dir.0.join("exact");
+    let mut exact = String::from("merge.tool = meld\n# ");
+    exact.push_str(&"a".repeat(max_len - exact.len() - 1));
+    exact.push('\n');
+    assert_eq!(exact.len(), max_len);
+    fs::write(&exact_path, &exact).unwrap();
+    let loaded = read_preferences_if_exists(&exact_path).unwrap();
+    assert_eq!(loaded.get(&PrefKey::MergeTool), Some("meld"));
+
+    let over_path = dir.0.join("over");
+    let mut over = exact;
+    over.push('\n');
+    assert_eq!(over.len(), max_len + 1);
+    fs::write(&over_path, &over).unwrap();
+    assert!(read_preferences_if_exists(&over_path).is_err());
+}
+
+#[test]
 fn layered_precedence_local_overrides_global_and_default() {
     let mut global = Preferences::new();
     global.set(PrefKey::MergeTool, "meld".to_owned()).unwrap();
@@ -350,4 +379,27 @@ fn agent_guardrail_validation_rejects_invalid_keys_and_values() {
     // Oversized agent name (> 64 bytes) rejected.
     let long_name = format!("agent.default_name = {}\n", "a".repeat(65));
     assert!(Preferences::parse(long_name.as_bytes()).is_err());
+}
+
+#[test]
+fn builtin_commands_block_alias_shadowing_and_expansion_for_key_redo_provenance_gc() {
+    let mut aliases = BTreeMap::new();
+    for name in ["key", "redo", "provenance", "gc"] {
+        assert!(
+            is_builtin_command(name),
+            "expected {name:?} to be recognized as a built-in command"
+        );
+        let err = validate_command_alias_name(name)
+            .expect_err(&format!("expected alias.{name} to be rejected"));
+        assert!(
+            err.to_string().contains("cannot shadow a built-in command"),
+            "unexpected error for alias.{name}: {err}"
+        );
+        aliases.insert(name.to_owned(), "status".to_owned());
+        assert_eq!(
+            expand_command_alias(name, &aliases).unwrap(),
+            None,
+            "expected expand_command_alias({name:?}) to return Ok(None)"
+        );
+    }
 }

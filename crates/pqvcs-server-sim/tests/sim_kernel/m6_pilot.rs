@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Instant;
 
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use crate::common::test_keys::{load_key_pair, TEST_ONLY_DEFAULT_PUBLISHER_KEY};
 use pqvcs_server_hosted::hosted_archive::{
     decode_export_package, preview_proof_set, ArchiveObjectInput, ArchiveObjectKind,
     HostedArchiveService, ProofSetInput,
@@ -433,7 +433,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     let alpha = scope_from_proof(&pilot.produced.proof_bytes, 1);
     let mut beta = alpha.clone();
     beta.team_id = [2; 16];
-    let publisher_key = KeyPair::generate(Profile::Default).expect("publisher key");
+    let publisher_key = load_key_pair(TEST_ONLY_DEFAULT_PUBLISHER_KEY);
     let trusted_publisher = *publisher_key.key_id().as_bytes();
     let mut scopes = enroll_alpha_beta(&alpha, &beta, trusted_publisher);
     let alpha_admin = HostedCaller::enrolled(alpha.team_id, ADMIN_A);
@@ -812,8 +812,53 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     );
     make_read_only(replay.path());
     let before = snapshot(replay.path());
-    let self_contained = disconnected_verify_in(replay.path(), false);
-    let with_objects = disconnected_verify_in(replay.path(), true);
+    let replay_path = replay.path();
+    let (self_contained, with_objects, missing_proof, missing_object, altered_object) =
+        std::thread::scope(|scope| {
+            let self_contained_handle = scope.spawn(|| disconnected_verify_in(replay_path, false));
+            let with_objects_handle = scope.spawn(|| disconnected_verify_in(replay_path, true));
+            let missing_proof_handle = scope.spawn(|| {
+                negative_replay_variant(
+                    replay_path,
+                    "pilot-replay-missing-proof",
+                    |directory| fs::remove_file(directory.join("change.ocp")).unwrap(),
+                    false,
+                )
+            });
+            let missing_object_handle = scope.spawn(|| {
+                negative_replay_variant(
+                    replay_path,
+                    "pilot-replay-missing-object",
+                    remove_first_object_root_file,
+                    true,
+                )
+            });
+            let altered_object_handle = scope.spawn(|| {
+                negative_replay_variant(
+                    replay_path,
+                    "pilot-replay-altered-object",
+                    alter_first_object_root_file,
+                    true,
+                )
+            });
+            (
+                self_contained_handle
+                    .join()
+                    .expect("self-contained replay thread"),
+                with_objects_handle
+                    .join()
+                    .expect("object-root replay thread"),
+                missing_proof_handle
+                    .join()
+                    .expect("missing-proof replay thread"),
+                missing_object_handle
+                    .join()
+                    .expect("missing-object replay thread"),
+                altered_object_handle
+                    .join()
+                    .expect("altered-object replay thread"),
+            )
+        });
     for label in [&self_contained.isolation, &with_objects.isolation] {
         assert!(!label.is_empty());
         assert_ne!(label, "process-environment-only-no-network-namespace");
@@ -834,25 +879,6 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     );
     let after = snapshot(replay.path());
     assert_eq!(after, before, "offline verification wrote bytes");
-
-    let missing_proof = negative_replay_variant(
-        replay.path(),
-        "pilot-replay-missing-proof",
-        |directory| fs::remove_file(directory.join("change.ocp")).unwrap(),
-        false,
-    );
-    let missing_object = negative_replay_variant(
-        replay.path(),
-        "pilot-replay-missing-object",
-        remove_first_object_root_file,
-        true,
-    );
-    let altered_object = negative_replay_variant(
-        replay.path(),
-        "pilot-replay-altered-object",
-        alter_first_object_root_file,
-        true,
-    );
 
     let audit_events = reviewed_report
         .audit
