@@ -32,6 +32,7 @@ pub(crate) struct RenderOptions {
     pub use_color: bool,
 }
 
+#[cfg(test)]
 impl RenderOptions {
     /// Plain deterministic ASCII with no ANSI escape sequences.
     pub(crate) const fn ascii_plain() -> Self {
@@ -138,6 +139,7 @@ fn push_colored_char(out: &mut String, ch: char, color: &str, use_color: bool) {
 
 /// Renders `nodes` (in topological order, children before parents) with a plain
 /// ASCII DAG graph prefix and no ANSI escape sequences.
+#[cfg(test)]
 pub(crate) fn render(nodes: &[GraphNode]) -> String {
     render_with_options(nodes, RenderOptions::ascii_plain())
 }
