@@ -59,7 +59,6 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "docs/guides/integration-and-conflicts.md",
             "docs/prototypes/index.html",
             "docs/prototypes/prototype_audit.py",
-            "docs/prototypes/action-log-workbench/prototype_audit.py",
             "sidecars/sentry-telemetry/README.md",
         ):
             with self.subTest(docs_path=docs_path):
@@ -109,10 +108,6 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
         )
         self.assertIn("python3 scripts/check-cli-docs-coverage.py", docs_static_block)
         self.assertIn("python3 docs/prototypes/prototype_audit.py", docs_static_block)
-        self.assertIn(
-            "python3 docs/prototypes/action-log-workbench/prototype_audit.py",
-            docs_static_block,
-        )
 
         linux_gate_block = extract_job_block(workflow_text, "linux")
         self.assertIn("linux_docs_static", linux_gate_block)
@@ -142,16 +137,19 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "SCOPE_DOCS_STATIC": "true",
             "SCOPE_ACTIONS": "false",
             "SCOPE_SIGN_ACTION": "false",
+            "SCOPE_PULUMI": "false",
             "SCOPE_FAULT": "false",
             "SCOPE_NO_DEFAULT": "false",
             "SCOPE_E5": "false",
             "LINUX_SECONDARY_LANES": "[]",
             "LINUX_AUTOMATION_RESULT": "success",
             "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+            "LINUX_PULUMI_RESULT": "skipped",
             "LINUX_BUILD_RESULT": "skipped",
             "LINUX_STATIC_RESULT": "skipped",
             "LINUX_SECONDARY_RESULT": "skipped",
             "LINUX_SHARD_RESULT": "skipped",
+            "LINUX_REFUSALS_RESULT": "skipped",
             "LINUX_E5_RESULT": "skipped",
             "LINUX_SIGN_ACTION_RESULT": "skipped",
             "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
@@ -170,6 +168,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_REFUSALS_RESULT": "success",
                 },
                 0,
                 "verify=false",
@@ -251,7 +250,6 @@ class DocsStaticPrePushHookTest(unittest.TestCase):
         for rel, marker, fail_key in (
             ("scripts/check-cli-docs-coverage.py", "cli_docs", "cli_docs"),
             ("docs/prototypes/prototype_audit.py", "prototype_audit", "prototype_audit"),
-            ("docs/prototypes/action-log-workbench/prototype_audit.py", "workbench_audit", "workbench_audit"),
         ):
             test_githooks.write_text(
                 harness.repo / rel,
@@ -282,14 +280,13 @@ class DocsStaticPrePushHookTest(unittest.TestCase):
         self.assertFalse(check_log.exists(), "docs-only push must not invoke Rust check script")
         self.assertEqual(
             docs_log.read_text(encoding="utf-8").splitlines(),
-            ["test_doc_honesty", "cli_docs", "prototype_audit", "workbench_audit"],
+            ["test_doc_honesty", "cli_docs", "prototype_audit"],
         )
 
         for fail_key, expected_step in (
             ("doc_honesty", "documentation honesty check"),
             ("cli_docs", "CLI user-guide documentation coverage"),
             ("prototype_audit", "prototype suite audit"),
-            ("workbench_audit", "action-log workbench prototype audit"),
         ):
             with self.subTest(fail_step=fail_key):
                 fail_env = env.copy()

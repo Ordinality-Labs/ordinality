@@ -329,9 +329,9 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 6,
+            ".github/workflows/check.yml": 7,
             ".github/workflows/repro.yml": 1,
-            ".github/workflows/nightly.yml": 1,
+            ".github/workflows/nightly.yml": 2,
             ".github/workflows/bencher.yml": 1,
             "actions/compare-repro-records/action.yml": 1,
         },
@@ -340,6 +340,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     check_text = texts_by_rel[".github/workflows/check.yml"]
     save_producers = {"linux_static", "macos"}
     readonly_consumers = {
+        "linux_conformance_static",
         "linux_build",
         "linux_secondary",
         "linux_sign_action",
@@ -488,18 +489,18 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             assert match is not None
             return match.group(1)
 
-        for job_name in ("linux_secondary", "windows_secondary", "windows_static"):
-            with self.subTest(nextest_cache_job=job_name):
-                body = job_body(job_name)
-                cache_pos = body.find("- name: Cache cargo-nextest")
-                check_pos = body.find("- name: Check preinstalled cargo-nextest")
-                self.assertGreater(cache_pos, -1)
-                self.assertGreater(check_pos, cache_pos)
-                self.assertIn("path: ~/.cargo/bin/cargo-nextest*", body)
-                self.assertIn(
-                    "key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152",
-                    body,
-                )
+        assert_secondary_jobs_restore_cargo_nextest_cache(self)
+
+        windows_static = job_body("windows_static")
+        cache_pos = windows_static.find("- name: Cache cargo-nextest")
+        check_pos = windows_static.find("- name: Check preinstalled cargo-nextest")
+        self.assertGreater(cache_pos, -1)
+        self.assertGreater(check_pos, cache_pos)
+        self.assertIn("path: ~/.cargo/bin/cargo-nextest*", windows_static)
+        self.assertIn(
+            "key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152",
+            windows_static,
+        )
 
         windows_build = job_body("windows_build")
         self.assertIn(
@@ -702,6 +703,34 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIsNotNone(cache_block)
         assert cache_block is not None
         self.assertIn('default: "false"', cache_block.group(0))
+
+
+def assert_secondary_jobs_restore_cargo_nextest_cache(
+    test_case: unittest.TestCase,
+) -> None:
+    check_path = ROOT / ".github" / "workflows" / "check.yml"
+    workflow_text = check_path.read_text(encoding="utf-8")
+    expected_restore_step = (
+        "      - name: Restore cargo-nextest cache\n"
+        "        if: runner.environment == 'github-hosted'\n"
+        f"        uses: actions/cache/restore@{EXPECTED_ACTIONS_CACHE_SHA} # {EXPECTED_ACTIONS_CACHE_VERSION}\n"
+        "        with:\n"
+        "          path: ~/.cargo/bin/cargo-nextest*\n"
+        "          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152\n"
+        "      - name: Check preinstalled cargo-nextest\n"
+    )
+    for job_name in ("linux_secondary", "windows_secondary"):
+        with test_case.subTest(nextest_restore_job=job_name):
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            test_case.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            body = match.group(1)
+            test_case.assertIn(expected_restore_step, body)
+            test_case.assertNotIn("- name: Cache cargo-nextest", body)
 
 
 if __name__ == "__main__":

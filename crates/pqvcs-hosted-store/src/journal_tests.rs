@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+#[cfg(feature = "postgres")]
 use super::journal::LOAD_JOURNAL_FROM_SQL;
 use super::{
     HostedStateStore, JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
@@ -91,6 +92,7 @@ fn hosted_state_store_default_load_journal_from_filters_min_sequence() {
     assert_eq!(seqs, vec![3, 4]);
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn load_journal_from_sql_uses_primary_key_range_predicate() {
     assert_eq!(
