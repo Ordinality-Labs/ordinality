@@ -1,11 +1,13 @@
 //! One module per command (design.md, "CLI: commands"). Each command's
 //! arguments are defined next to it, so `main.rs` only dispatches.
 
+pub mod abandon;
 pub mod agent;
 pub mod apply;
 pub mod bisect;
 pub(crate) mod bugreport;
 pub(crate) mod config;
+pub mod describe;
 pub mod diff;
 pub(crate) mod difftool;
 pub(crate) mod dry_run;
@@ -39,10 +41,13 @@ pub(crate) mod range_diff;
 pub mod rebase;
 pub mod redo;
 pub mod rehearse;
+pub(crate) mod reshape;
 pub mod resolve;
 pub mod restore;
 pub mod save;
 pub mod show;
+pub mod split;
+pub mod squash;
 pub mod status;
 pub mod tag;
 pub(crate) use crate::tree_path;

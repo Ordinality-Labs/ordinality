@@ -12,6 +12,7 @@ use std::ffi::{OsStr, OsString};
 use clap::{Args, Command as ClapCommand, FromArgMatches, Parser, Subcommand};
 
 use super::{Cli, Command, GlobalArgs};
+use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
 use crate::commands::apply::ApplyArgs;
 use crate::commands::bisect::{
@@ -22,6 +23,7 @@ use crate::commands::bugreport::BugreportArgs;
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
+use crate::commands::describe::DescribeArgs;
 use crate::commands::diff::DiffArgs;
 use crate::commands::duplicate::DuplicateArgs;
 use crate::commands::evolog::EvologArgs;
@@ -54,6 +56,8 @@ use crate::commands::resolve::ResolveArgs;
 use crate::commands::restore::RestoreArgs;
 use crate::commands::save::SaveArgs;
 use crate::commands::show::ShowArgs;
+use crate::commands::split::SplitArgs;
+use crate::commands::squash::SquashArgs;
 use crate::commands::status::StatusArgs;
 use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::undo::UndoArgs;
@@ -69,6 +73,10 @@ pub(super) enum TopCommand {
     Show,
     RangeDiff,
     Save,
+    Describe,
+    Squash,
+    Split,
+    Abandon,
     Rebase,
     Merge,
     Duplicate,
@@ -108,6 +116,10 @@ impl TopCommand {
             "show" => Some(Self::Show),
             "range-diff" => Some(Self::RangeDiff),
             "save" => Some(Self::Save),
+            "describe" => Some(Self::Describe),
+            "squash" => Some(Self::Squash),
+            "split" => Some(Self::Split),
+            "abandon" => Some(Self::Abandon),
             "rebase" => Some(Self::Rebase),
             "merge" => Some(Self::Merge),
             "duplicate" => Some(Self::Duplicate),
@@ -148,6 +160,10 @@ impl TopCommand {
             Self::Show => "show",
             Self::RangeDiff => "range-diff",
             Self::Save => "save",
+            Self::Describe => "describe",
+            Self::Squash => "squash",
+            Self::Split => "split",
+            Self::Abandon => "abandon",
             Self::Rebase => "rebase",
             Self::Merge => "merge",
             Self::Duplicate => "duplicate",
@@ -214,6 +230,18 @@ impl TopCommand {
                 .long_about(None),
             Self::Save => cmd
                 .about("Describe the current change and start a new one")
+                .long_about(None),
+            Self::Describe => cmd
+                .about("Update the description of a revision")
+                .long_about(None),
+            Self::Squash => cmd
+                .about("Fold changes from one revision into another")
+                .long_about(None),
+            Self::Split => cmd
+                .about("Partition a revision into two sequential revisions by path")
+                .long_about(None),
+            Self::Abandon => cmd
+                .about("Remove revisions from the active history and reparent their children")
                 .long_about(None),
             Self::Rebase => cmd
                 .about("Rebase revisions onto a new destination, preserving conflicts")
@@ -716,6 +744,10 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Show => ShowArgs::augment_args(base),
             TopCommand::RangeDiff => RangeDiffArgs::augment_args(base),
             TopCommand::Save => SaveArgs::augment_args(base),
+            TopCommand::Describe => DescribeArgs::augment_args(base),
+            TopCommand::Squash => SquashArgs::augment_args(base),
+            TopCommand::Split => SplitArgs::augment_args(base),
+            TopCommand::Abandon => AbandonArgs::augment_args(base),
             TopCommand::Rebase => RebaseArgs::augment_args(base),
             TopCommand::Merge => MergeArgs::augment_args(base),
             TopCommand::Duplicate => DuplicateArgs::augment_args(base),
@@ -800,6 +832,10 @@ fn extract_top_command(
         TopCommand::Show => Command::Show(ShowArgs::from_arg_matches(sub_matches)?),
         TopCommand::RangeDiff => Command::RangeDiff(RangeDiffArgs::from_arg_matches(sub_matches)?),
         TopCommand::Save => Command::Save(SaveArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Describe => Command::Describe(DescribeArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Squash => Command::Squash(SquashArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Split => Command::Split(SplitArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Abandon => Command::Abandon(AbandonArgs::from_arg_matches(sub_matches)?),
         TopCommand::Rebase => Command::Rebase(RebaseArgs::from_arg_matches(sub_matches)?),
         TopCommand::Merge => Command::Merge(MergeArgs::from_arg_matches(sub_matches)?),
         TopCommand::Duplicate => Command::Duplicate(DuplicateArgs::from_arg_matches(sub_matches)?),
