@@ -233,16 +233,29 @@ To build and install from local source with the collision-aware installer, pass
 On Linux / macOS:
 
 ```console
-scripts/install-ord.sh --from-source --alias-only
+scripts/install-ord.sh --bin target/release/ord --alias-only
+# or build and install in one step with: scripts/install-ord.sh --from-source --alias-only
 ordinality version --json
 ```
 
 On native Windows (PowerShell 7):
 
 ```powershell
-pwsh scripts/install-ord.ps1 -FromSource -AliasOnly
+pwsh scripts/install-ord.ps1 -Bin target\release\ord.exe -AliasOnly
+# or build and install in one step with: pwsh scripts/install-ord.ps1 -FromSource -AliasOnly
 ordinality version --json
 ```
+
+Pass `--with-sign` (Linux / macOS) or `-WithSign` (Windows) to also install
+`pqvcs-sign` alongside `ordinality` (or override its source path with
+`--sign-bin PATH` / `-SignBin PATH`). `scripts/install-ord.ps1` installs into
+`%LOCALAPPDATA%\Ordinality\bin` by default (override with `-Prefix DIR`),
+supports `-Bin PATH`, `-FromSource`, `-Version TAG`, `-WithSign`, `-SignBin PATH`,
+and `-Upgrade`, verifies binary identity through `ord version --json` (and
+`pqvcs-sign --version --json`), warns if the install directory is not on `PATH`,
+and refuses to overwrite or shadow an unrelated `ord` on `PATH`. If the install
+directory is not yet on your `PATH`, add it or invoke the installed binary by its
+full path.
 
 Run the complete local validation suite on Linux with:
 
