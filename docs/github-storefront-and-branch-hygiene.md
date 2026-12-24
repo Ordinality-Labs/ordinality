@@ -3,14 +3,18 @@
 This runbook documents maintainer-only GitHub repository administration tasks
 for `Ordinality-Labs/ordinality`:
 
-1. Applying curated GitHub discovery topics and enabling GitHub Discussions.
+1. Applying the agent-first repository description, curated GitHub discovery
+   topics, homepage cleanup, GitHub Discussions, and `delete_branch_on_merge`.
 2. Auditing and pruning stale remote branches after an explicit dry-run review.
+3. Verifying `repro.yml` badge health on `main` and running the read-only
+   storefront drift audit.
 
-> **Permission boundary and safety guardrail:** Updating repository topics,
+> **Permission boundary and safety guardrail:** Updating repository metadata,
 > enabling Discussions, and deleting remote branches require repository admin
 > permissions outside a standard pull request. **Never** run remote branch
-> deletion automatically in CI. Always complete a dry-run inventory and obtain
-> explicit maintainer sign-off before deleting any remote ref.
+> deletion or repository-setting mutations automatically in CI. Always complete
+> a dry-run inventory and obtain explicit maintainer sign-off before deleting
+> any remote ref.
 
 > **Preview honesty:** Ordinality is a local-first early developer preview with
 > no server, daemon, or multi-user landing service. Do not add topics or
@@ -25,7 +29,17 @@ for `Ordinality-Labs/ordinality`:
 
 ---
 
-## 1. GitHub repository topics and Discussions
+## 1. GitHub About metadata, topics, homepage, and Discussions
+
+### Agent-first repository description
+
+Keep the GitHub About description aligned with `README.md` (parallel coding
+agents, colocated Git control, offline proof receipts, and one-command
+rollback) while staying preview-honest:
+
+```text
+Local-first version control beside Git for parallel coding agents with signed operation history, offline proof receipts, and one-command rollback (early preview).
+```
 
 ### Curated discovery topics
 
@@ -33,16 +47,24 @@ Use only accurate, preview-honest topics:
 
 - `rust`
 - `version-control`
+- `coding-agents`
+- `ai-agents`
 - `post-quantum`
 - `ml-dsa`
 - `git-bridge`
 - `cryptography`
 - `local-first`
 
+### Homepage URL
+
+Clear any dead or 404 homepage URL (such as the deprecated
+`https://ordinality-projectview.vercel.app` link) by setting `homepage` to an
+empty string `""` until a live, verified HTTP 200 landing page exists.
+
 ### Apply settings
 
 ```bash
-# Replace repository topics with the curated list above.
+# Replace repository topics with the curated preview-honest list above.
 gh api --method PUT repos/Ordinality-Labs/ordinality/topics \
   -H "Accept: application/vnd.github+json" \
   --input - <<'EOF'
@@ -50,6 +72,8 @@ gh api --method PUT repos/Ordinality-Labs/ordinality/topics \
   "names": [
     "rust",
     "version-control",
+    "coding-agents",
+    "ai-agents",
     "post-quantum",
     "ml-dsa",
     "git-bridge",
@@ -59,27 +83,36 @@ gh api --method PUT repos/Ordinality-Labs/ordinality/topics \
 }
 EOF
 
-# Enable GitHub Discussions (referenced by .github/ISSUE_TEMPLATE/config.yml).
+# Update the agent-first description, clear the broken 404 homepage URL,
+# enable GitHub Discussions (referenced by .github/ISSUE_TEMPLATE/config.yml
+# and CONTRIBUTING.md), and enable automatic head branch deletion on merge.
 gh api --method PATCH repos/Ordinality-Labs/ordinality \
   -H "Accept: application/vnd.github+json" \
-  -F has_discussions=true
-
-# Optional: automatically delete head branches after pull requests merge to
-# prevent future branch accumulation.
-gh api --method PATCH repos/Ordinality-Labs/ordinality \
-  -H "Accept: application/vnd.github+json" \
+  -f description="Local-first version control beside Git for parallel coding agents with signed operation history, offline proof receipts, and one-command rollback (early preview)." \
+  -f homepage="" \
+  -F has_discussions=true \
   -F delete_branch_on_merge=true
 ```
 
-### Verify settings
+### Verify settings and community health
 
 ```bash
 gh api repos/Ordinality-Labs/ordinality \
-  --jq '{default_branch, has_discussions, delete_branch_on_merge, topics}'
+  --jq '{default_branch, description, homepage, has_discussions, delete_branch_on_merge, topics}'
+
+gh api repos/Ordinality-Labs/ordinality/community/profile \
+  --jq '{health_percentage, code_of_conduct: .files.code_of_conduct.name}'
 ```
 
-Expected output confirms `"default_branch": "main"`, `"has_discussions": true`,
-and the seven curated topics above.
+Expected output confirms:
+
+- `"default_branch": "main"`
+- agent-first preview-honest `"description"`
+- `"homepage": ""` (or a verified HTTP 200 URL)
+- `"has_discussions": true`
+- `"delete_branch_on_merge": true`
+- all curated preview-honest topics above
+- `"health_percentage": 100` with `CODE_OF_CONDUCT.md` detected on `main`
 
 ---
 
@@ -87,12 +120,13 @@ and the seven curated topics above.
 
 ### Background inventory
 
-At the storefront audit snapshot, `origin` accumulated 343+ remote branches,
-primarily historical task and automation refs (`stitch/*`, `m4-task-*`, `m8/*`,
-`SCRUM-*`, `m4/*`, `devin/*`, `cursor/*`, `dependabot/*`). Because many pull
-requests were squash-merged into `main`, `git branch -r --merged origin/main`
-alone does not identify every merged branch; this runbook cross-checks live
-GitHub pull request state before classifying candidates.
+At the storefront audit snapshot, `origin` accumulated 670 remote branches
+(growing from 343+ in an earlier snapshot), primarily historical task and
+automation refs (`stitch/*`, `m4-task-*`, `m8/*`, `SCRUM-*`, `m4/*`, `devin/*`,
+`cursor/*`, `dependabot/*`). Because many pull requests were squash-merged into
+`main`, `git branch -r --merged origin/main` alone does not identify every
+merged branch; this runbook cross-checks live GitHub pull request state before
+classifying candidates.
 
 ### Mandatory exclusions (never delete)
 
@@ -224,4 +258,60 @@ git branch -r | grep -v 'origin/HEAD' | wc -l
 
 # Clean up temporary audit files.
 rm -rf "$AUDIT_DIR"
+```
+
+---
+
+## 3. Verifying `repro.yml` badge health on `main`
+
+`README.md` embeds the `repro.yml` badge for `branch=main`. If the latest
+completed `repro.yml` run on `main` concluded as `cancelled` (for example,
+historical run `51397033708`) or `failure`, the landing-page badge degrades.
+
+`.github/workflows/repro.yml` keeps `cancel-in-progress` disabled for `push`
+and `workflow_dispatch` events on `main` (and scopes non-PR concurrency groups
+by `github.run_id`) so main-branch runs are never superseded by newer pushes.
+
+### Check latest completed `main` run
+
+```bash
+gh api "repos/Ordinality-Labs/ordinality/actions/workflows/repro.yml/runs?branch=main&status=completed&per_page=1" \
+  --jq '.workflow_runs[0] | {id, status, conclusion, head_sha, html_url}'
+```
+
+### Trigger a fresh `repro.yml` run on `main`
+
+If the latest completed run is `cancelled` or stale, dispatch a fresh run on
+`main` and confirm it concludes as `success`:
+
+```bash
+gh workflow run repro.yml --repo Ordinality-Labs/ordinality --ref main
+gh run list --repo Ordinality-Labs/ordinality --workflow repro.yml --branch main --limit 3
+```
+
+---
+
+## 4. Automated read-only storefront drift audit
+
+To prevent future storefront regressions without granting CI any write scopes,
+`scripts/automation/storefront_audit.py` and
+`.github/workflows/storefront-drift.yml` run a strictly read-only daily check
+(`contents: read`, `GET`/`HEAD` requests only) covering:
+
+- Curated preview-honest topics and agent-first repository description
+- Homepage URL reachability (empty or HTTP 2xx; flags 404/broken links)
+- `has_discussions: true` and `delete_branch_on_merge: true`
+- Community profile health (`health_percentage: 100` with `CODE_OF_CONDUCT.md`)
+- Latest completed `main` workflow conclusions for `check.yml`, `codeql.yml`,
+  and `repro.yml`
+- Remote branch count against the configurable threshold (default `50`),
+  uploading a read-only dry-run branch candidate summary artifact when the
+  threshold is exceeded
+
+Run the audit locally (read-only):
+
+```bash
+python3 scripts/automation/storefront_audit.py \
+  --max-branches 50 \
+  --branch-report-dir /tmp/storefront-branch-report
 ```
