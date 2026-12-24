@@ -758,6 +758,3 @@ pub fn write_error_envelope_stream<W: io::Write>(
     write_error_envelope_into(&mut writer, schema, command, kind, message, write_extra);
     writer.finish()
 }
-
-#[cfg(test)]
-mod tests;

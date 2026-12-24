@@ -2037,4 +2037,72 @@ pub fn verify_note_time(input: &NoteTimeInput<'_>) -> Result<VerifiedNoteTime, N
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    use pqvcs_wire_test_support::rec_codec as e;
+
+    fn sha384(bytes: &[u8]) -> Vec<u8> {
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, bytes)
+            .as_ref()
+            .to_vec()
+    }
+
+    struct NativeSha384;
+
+    impl NativeDigest for NativeSha384 {
+        fn digest(&self, algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
+            (algorithm == b"sha384").then(|| sha384(bytes))
+        }
+    }
+
+    #[test]
+    fn consistency_math_accepts_one_to_two_extension_and_rejects_wrong_root() {
+        let leaf0 = b"leaf-zero";
+        let leaf1 = b"leaf-one";
+        let leaf_hash = |leaf: &[u8]| sha384(&[&[0u8], leaf].concat());
+        let h0 = leaf_hash(leaf0);
+        let h1 = leaf_hash(leaf1);
+        let mut node_input = vec![1u8];
+        node_input.extend_from_slice(&h0);
+        node_input.extend_from_slice(&h1);
+        let new_root = sha384(&node_input);
+        let native = NativeSha384;
+        verify_consistency_math(
+            &native,
+            HashAlg::Sha384,
+            1,
+            2,
+            &h0,
+            &new_root,
+            std::slice::from_ref(&h1),
+        )
+        .unwrap();
+        let mut wrong_root = new_root.clone();
+        wrong_root[0] ^= 1;
+        assert!(matches!(
+            verify_consistency_math(&native, HashAlg::Sha384, 1, 2, &h0, &wrong_root, &[h1]),
+            Err(NoteTimeError::ScopeMismatch {
+                field: "consistencyRoot",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn nested_ticket_decode_offsets_are_rebased_to_the_item() {
+        let bytes = [
+            e::b(b""),
+            e::b(b"ticket"),
+            e::b(b"stop"),
+            e::list(&[]),
+            e::b(b"path"),
+        ]
+        .concat();
+        let span = pqvcs_server_foundation::rec_codec::Span {
+            bytes: &bytes,
+            start: 0,
+        };
+        let error = decode_ticket_item(span).unwrap_err();
+        assert_eq!(error.offset, 4);
+    }
+}

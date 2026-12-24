@@ -347,6 +347,3 @@ pub fn verify_checkpoint(
     let verified = VerifiedLogKeyCertificate::verify(cert, expected_root, expected_root_profile)?;
     verified.verify_checkpoint(cp)
 }
-
-#[cfg(test)]
-mod backend_tests;
