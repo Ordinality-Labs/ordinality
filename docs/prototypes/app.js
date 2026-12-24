@@ -106,6 +106,21 @@
       .replace(/"/g, '&quot;');
   }
 
+  function preserveFocus(container, renderFn, options) {
+    if (window.OrdFocusManager && typeof window.OrdFocusManager.preserveFocus === 'function') {
+      return window.OrdFocusManager.preserveFocus(container, renderFn, options);
+    }
+    renderFn();
+    return null;
+  }
+
+  function moveFocusSafely(candidates, options) {
+    if (window.OrdFocusManager && typeof window.OrdFocusManager.moveFocusSafely === 'function') {
+      return window.OrdFocusManager.moveFocusSafely(candidates, options);
+    }
+    return null;
+  }
+
   function appendCliLog(cmd, out) {
     state.cliLog.unshift({ cmd: cmd, out: out });
     renderCliDrawer();
@@ -158,48 +173,50 @@
     }).length;
     document.getElementById('conflict-queue-count').textContent = String(unresolvedCount);
 
-    list.innerHTML = state.data.conflicts
-      .map(function (file) {
-        var resolved = file.hunks.filter(function (h) {
-          return h.status === 'resolved';
-        }).length;
-        var total = file.hunks.length;
-        var isSelected = file.id === state.selectedConflictId;
-        var hunkLabel = total === 1 ? '1 hunk' : total + ' hunks';
-        var metaClass = isSelected ? 'queue-hunks-active' : 'queue-hunks-muted';
-        var rightLabel = file.saved ? 'saved' : resolved + '/' + total;
-        return (
-          '<li>' +
-          '<button type="button" class="queue-item-btn' +
-          (isSelected ? ' is-selected' : '') +
-          '" data-conflict-id="' +
-          escapeHtml(file.id) +
-          '">' +
-          '<div class="queue-path">' +
-          escapeHtml(file.path) +
-          '</div>' +
-          '<div class="queue-meta">' +
-          '<span class="' +
-          metaClass +
-          '">' +
-          escapeHtml(hunkLabel) +
-          '</span>' +
-          '<span class="mono text-muted">' +
-          escapeHtml(rightLabel) +
-          '</span>' +
-          '</div>' +
-          '</button>' +
-          '</li>'
-        );
-      })
-      .join('');
+    preserveFocus(list, function () {
+      list.innerHTML = state.data.conflicts
+        .map(function (file) {
+          var resolved = file.hunks.filter(function (h) {
+            return h.status === 'resolved';
+          }).length;
+          var total = file.hunks.length;
+          var isSelected = file.id === state.selectedConflictId;
+          var hunkLabel = total === 1 ? '1 hunk' : total + ' hunks';
+          var metaClass = isSelected ? 'queue-hunks-active' : 'queue-hunks-muted';
+          var rightLabel = file.saved ? 'saved' : resolved + '/' + total;
+          return (
+            '<li>' +
+            '<button type="button" class="queue-item-btn' +
+            (isSelected ? ' is-selected' : '') +
+            '" data-conflict-id="' +
+            escapeHtml(file.id) +
+            '">' +
+            '<div class="queue-path">' +
+            escapeHtml(file.path) +
+            '</div>' +
+            '<div class="queue-meta">' +
+            '<span class="' +
+            metaClass +
+            '">' +
+            escapeHtml(hunkLabel) +
+            '</span>' +
+            '<span class="mono text-muted">' +
+            escapeHtml(rightLabel) +
+            '</span>' +
+            '</div>' +
+            '</button>' +
+            '</li>'
+          );
+        })
+        .join('');
 
-    list.querySelectorAll('.queue-item-btn').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        state.selectedConflictId = btn.getAttribute('data-conflict-id');
-        state.selectedHunkIndex = 0;
-        document.getElementById('resolver-save-feedback').textContent = '';
-        renderConflictResolver();
+      list.querySelectorAll('.queue-item-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.selectedConflictId = btn.getAttribute('data-conflict-id');
+          state.selectedHunkIndex = 0;
+          document.getElementById('resolver-save-feedback').textContent = '';
+          renderConflictResolver();
+        });
       });
     });
 
@@ -301,68 +318,70 @@
       .join('');
 
     var hunksContainer = document.getElementById('resolved-hunks-container');
-    hunksContainer.innerHTML = file.hunks
-      .map(function (h, idx) {
-        var isResolved = h.status === 'resolved';
-        var cardCls = isResolved ? 'hunk-card is-resolved' : 'hunk-card is-pending';
-        var choiceTitle = 'Pending Selection';
-        if (h.choice === 'ours') {
-          choiceTitle = h.oursLabel;
-        } else if (h.choice === 'theirs') {
-          choiceTitle = h.theirsLabel;
-        } else if (h.choice === 'both') {
-          choiceTitle = 'Combined (Ours + Theirs)';
-        } else if (h.choice === 'manual') {
-          choiceTitle = 'Manual Edit';
-        }
-        return (
-          '<div class="' +
-          cardCls +
-          '" data-hunk-card-index="' +
-          idx +
-          '">' +
-          '<div class="hunk-card-head">' +
-          '<span>Hunk ' +
-          h.index +
-          ' — ' +
-          escapeHtml(choiceTitle) +
-          '</span>' +
-          '<span class="mono">' +
-          escapeHtml(h.previewRange) +
-          '</span>' +
-          '</div>' +
-          '<pre class="hunk-card-editor" contenteditable="true" data-hunk-editor="' +
-          idx +
-          '">' +
-          escapeHtml(h.resolvedText) +
-          '</pre>' +
-          '</div>'
-        );
-      })
-      .join('');
-
-    hunksContainer.querySelectorAll('.hunk-card').forEach(function (card) {
-      card.addEventListener('click', function () {
-        var idx = Number(card.getAttribute('data-hunk-card-index'));
-        if (idx !== state.selectedHunkIndex) {
-          state.selectedHunkIndex = idx;
-          renderConflictResolver();
-        }
-      });
-    });
-
-    hunksContainer.querySelectorAll('[data-hunk-editor]').forEach(function (editor) {
-      editor.addEventListener('input', function () {
-        var idx = Number(editor.getAttribute('data-hunk-editor'));
-        var targetHunk = file.hunks[idx];
-        targetHunk.resolvedText = editor.textContent || '';
-        if (targetHunk.resolvedText.indexOf('<<<<<<<') === -1) {
-          targetHunk.status = 'resolved';
-          if (!targetHunk.choice) {
-            targetHunk.choice = 'manual';
+    preserveFocus(hunksContainer, function () {
+      hunksContainer.innerHTML = file.hunks
+        .map(function (h, idx) {
+          var isResolved = h.status === 'resolved';
+          var cardCls = isResolved ? 'hunk-card is-resolved' : 'hunk-card is-pending';
+          var choiceTitle = 'Pending Selection';
+          if (h.choice === 'ours') {
+            choiceTitle = h.oursLabel;
+          } else if (h.choice === 'theirs') {
+            choiceTitle = h.theirsLabel;
+          } else if (h.choice === 'both') {
+            choiceTitle = 'Combined (Ours + Theirs)';
+          } else if (h.choice === 'manual') {
+            choiceTitle = 'Manual Edit';
           }
-          renderConflictQueue();
-        }
+          return (
+            '<div class="' +
+            cardCls +
+            '" data-hunk-card-index="' +
+            idx +
+            '">' +
+            '<div class="hunk-card-head">' +
+            '<span>Hunk ' +
+            h.index +
+            ' — ' +
+            escapeHtml(choiceTitle) +
+            '</span>' +
+            '<span class="mono">' +
+            escapeHtml(h.previewRange) +
+            '</span>' +
+            '</div>' +
+            '<pre class="hunk-card-editor" contenteditable="true" data-hunk-editor="' +
+            idx +
+            '">' +
+            escapeHtml(h.resolvedText) +
+            '</pre>' +
+            '</div>'
+          );
+        })
+        .join('');
+
+      hunksContainer.querySelectorAll('.hunk-card').forEach(function (card) {
+        card.addEventListener('click', function () {
+          var idx = Number(card.getAttribute('data-hunk-card-index'));
+          if (idx !== state.selectedHunkIndex) {
+            state.selectedHunkIndex = idx;
+            renderConflictResolver();
+          }
+        });
+      });
+
+      hunksContainer.querySelectorAll('[data-hunk-editor]').forEach(function (editor) {
+        editor.addEventListener('input', function () {
+          var idx = Number(editor.getAttribute('data-hunk-editor'));
+          var targetHunk = file.hunks[idx];
+          targetHunk.resolvedText = editor.textContent || '';
+          if (targetHunk.resolvedText.indexOf('<<<<<<<') === -1) {
+            targetHunk.status = 'resolved';
+            if (!targetHunk.choice) {
+              targetHunk.choice = 'manual';
+            }
+            renderConflictQueue();
+          }
+        });
       });
     });
 
@@ -484,40 +503,42 @@
       'ord diff \u00b7 ' + selected.changeId;
 
     var tabsEl = document.getElementById('bridge-diff-tabs');
-    tabsEl.innerHTML = selected.files
-      .map(function (f) {
-        var isSelected = activeFile && f.path === activeFile.path;
-        return (
-          '<button type="button" class="bridge-diff-tab" role="tab" aria-selected="' +
-          String(isSelected) +
-          '" data-diff-file-path="' +
-          escapeHtml(f.path) +
-          '">' +
-          '<span class="text-accent">' +
-          escapeHtml(f.status) +
-          '</span>' +
-          '<span>' +
-          escapeHtml(f.path) +
-          '</span>' +
-          '<span class="text-muted">(' +
-          escapeHtml(f.delta) +
-          ')</span>' +
-          '</button>'
-        );
-      })
-      .join('');
+    preserveFocus(tabsEl, function () {
+      tabsEl.innerHTML = selected.files
+        .map(function (f) {
+          var isSelected = activeFile && f.path === activeFile.path;
+          return (
+            '<button type="button" class="bridge-diff-tab" role="tab" aria-selected="' +
+            String(isSelected) +
+            '" data-diff-file-path="' +
+            escapeHtml(f.path) +
+            '">' +
+            '<span class="text-accent">' +
+            escapeHtml(f.status) +
+            '</span>' +
+            '<span>' +
+            escapeHtml(f.path) +
+            '</span>' +
+            '<span class="text-muted">(' +
+            escapeHtml(f.delta) +
+            ')</span>' +
+            '</button>'
+          );
+        })
+        .join('');
 
-    tabsEl.querySelectorAll('[data-diff-file-path]').forEach(function (tab) {
-      tab.addEventListener('click', function () {
-        state.selectedBridgeFilePath = tab.getAttribute('data-diff-file-path');
-        appendCliLog(
-          '$ ord diff',
-          'Showing unified diff for ' +
-            state.selectedBridgeFilePath +
-            ' in ' +
-            selected.changeId
-        );
-        renderGitBridge();
+      tabsEl.querySelectorAll('[data-diff-file-path]').forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          state.selectedBridgeFilePath = tab.getAttribute('data-diff-file-path');
+          appendCliLog(
+            '$ ord diff',
+            'Showing unified diff for ' +
+              state.selectedBridgeFilePath +
+              ' in ' +
+              selected.changeId
+          );
+          renderGitBridge();
+        });
       });
     });
 
@@ -596,13 +617,36 @@
     var refList = document.getElementById('bridge-ref-list');
     document.getElementById('bridge-ref-count').textContent =
       state.data.repo.refMappings.length + ' active';
-    refList.innerHTML = state.data.repo.refMappings
-      .map(function (ref) {
-        var isFiltered = state.selectedBridgeRefFilter === ref.ordRef;
-        var filteredTag = isFiltered
-          ? '<span class="ref-filtered-tag">Filtered</span>'
-          : '';
-        if (ref.kind === 'branch') {
+    preserveFocus(refList, function () {
+      refList.innerHTML = state.data.repo.refMappings
+        .map(function (ref) {
+          var isFiltered = state.selectedBridgeRefFilter === ref.ordRef;
+          var filteredTag = isFiltered
+            ? '<span class="ref-filtered-tag">Filtered</span>'
+            : '';
+          if (ref.kind === 'branch') {
+            return (
+              '<button type="button" class="ref-card' +
+              (isFiltered ? ' is-active' : '') +
+              '" data-ord-ref="' +
+              escapeHtml(ref.ordRef) +
+              '" aria-pressed="' +
+              String(isFiltered) +
+              '">' +
+              '<div class="ref-card-head">' +
+              '<span class="ref-name">' +
+              escapeHtml(ref.ordRef) +
+              '</span>' +
+              filteredTag +
+              '</div>' +
+              '<div class="ref-target">' +
+              '<span class="text-accent">-&gt; ' +
+              escapeHtml(ref.gitRef) +
+              '</span>' +
+              '</div>' +
+              '</button>'
+            );
+          }
           return (
             '<button type="button" class="ref-card' +
             (isFiltered ? ' is-active' : '') +
@@ -618,47 +662,26 @@
             filteredTag +
             '</div>' +
             '<div class="ref-target">' +
-            '<span class="text-accent">-&gt; ' +
+            '<span>' +
+            escapeHtml(ref.detail) +
+            '</span>' +
+            '<span>' +
             escapeHtml(ref.gitRef) +
             '</span>' +
             '</div>' +
             '</button>'
           );
-        }
-        return (
-          '<button type="button" class="ref-card' +
-          (isFiltered ? ' is-active' : '') +
-          '" data-ord-ref="' +
-          escapeHtml(ref.ordRef) +
-          '" aria-pressed="' +
-          String(isFiltered) +
-          '">' +
-          '<div class="ref-card-head">' +
-          '<span class="ref-name">' +
-          escapeHtml(ref.ordRef) +
-          '</span>' +
-          filteredTag +
-          '</div>' +
-          '<div class="ref-target">' +
-          '<span>' +
-          escapeHtml(ref.detail) +
-          '</span>' +
-          '<span>' +
-          escapeHtml(ref.gitRef) +
-          '</span>' +
-          '</div>' +
-          '</button>'
-        );
-      })
-      .join('');
+        })
+        .join('');
 
-    refList.querySelectorAll('.ref-card').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        var ordRef = btn.getAttribute('data-ord-ref');
-        state.selectedBridgeRefFilter =
-          state.selectedBridgeRefFilter === ordRef ? null : ordRef;
-        appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
-        renderGitBridge();
+      refList.querySelectorAll('.ref-card').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var ordRef = btn.getAttribute('data-ord-ref');
+          state.selectedBridgeRefFilter =
+            state.selectedBridgeRefFilter === ordRef ? null : ordRef;
+          appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
+          renderGitBridge();
+        });
       });
     });
 
@@ -697,109 +720,125 @@
     }
 
     var tbody = document.getElementById('bridge-revisions-tbody');
-    tbody.innerHTML = filteredRevisions
-      .map(function (rev) {
-        var isSelected = selected && rev.changeId === selected.changeId;
-        var primaryAction = '';
-        if (rev.status === 'Parked') {
-          primaryAction =
-            '<button type="button" class="btn btn-sm" data-row-action="preview-import" data-change-id="' +
-            escapeHtml(rev.changeId) +
-            '">Preview Import</button>';
-        } else if (rev.status === 'Ahead by 1') {
-          primaryAction =
-            '<button type="button" class="btn btn-sm" data-row-action="re-park" data-change-id="' +
-            escapeHtml(rev.changeId) +
-            '">Re-park</button>';
-        }
-        return (
-          '<tr class="' +
-          (isSelected ? 'is-selected' : '') +
-          '" data-change-id="' +
-          escapeHtml(rev.changeId) +
-          '">' +
-          '<td class="mono" style="font-size: 12px; font-weight: ' +
-          (isSelected ? '600' : '400') +
-          ';">' +
-          escapeHtml(rev.changeId) +
-          '</td>' +
-          '<td class="mono text-muted" style="font-size: 12px;">' +
-          escapeHtml(rev.gitSha) +
-          '</td>' +
-          '<td><span class="' +
-          statusBadgeClass(rev.status) +
-          '">' +
-          escapeHtml(rev.status) +
-          '</span></td>' +
-          '<td class="text-right"><div class="table-actions">' +
-          primaryAction +
-          '<button type="button" class="btn btn-sm" data-row-action="inspect-diff" data-change-id="' +
-          escapeHtml(rev.changeId) +
-          '">Inspect Diff</button>' +
-          '</div></td>' +
-          '</tr>'
-        );
-      })
-      .join('');
+    preserveFocus(
+      tbody,
+      function () {
+        tbody.innerHTML = filteredRevisions
+          .map(function (rev) {
+            var isSelected = selected && rev.changeId === selected.changeId;
+            var primaryAction = '';
+            if (rev.status === 'Parked') {
+              primaryAction =
+                '<button type="button" class="btn btn-sm" data-row-action="preview-import" data-change-id="' +
+                escapeHtml(rev.changeId) +
+                '">Preview Import</button>';
+            } else if (rev.status === 'Ahead by 1') {
+              primaryAction =
+                '<button type="button" class="btn btn-sm" data-row-action="re-park" data-change-id="' +
+                escapeHtml(rev.changeId) +
+                '">Re-park</button>';
+            }
+            return (
+              '<tr class="' +
+              (isSelected ? 'is-selected' : '') +
+              '" data-change-id="' +
+              escapeHtml(rev.changeId) +
+              '">' +
+              '<td class="mono" style="font-size: 12px; font-weight: ' +
+              (isSelected ? '600' : '400') +
+              ';">' +
+              escapeHtml(rev.changeId) +
+              '</td>' +
+              '<td class="mono text-muted" style="font-size: 12px;">' +
+              escapeHtml(rev.gitSha) +
+              '</td>' +
+              '<td><span class="' +
+              statusBadgeClass(rev.status) +
+              '">' +
+              escapeHtml(rev.status) +
+              '</span></td>' +
+              '<td class="text-right"><div class="table-actions">' +
+              primaryAction +
+              '<button type="button" class="btn btn-sm" data-row-action="inspect-diff" data-change-id="' +
+              escapeHtml(rev.changeId) +
+              '">Inspect Diff</button>' +
+              '</div></td>' +
+              '</tr>'
+            );
+          })
+          .join('');
 
-    tbody.querySelectorAll('tr').forEach(function (row) {
-      row.addEventListener('click', function (e) {
-        if (e.target.closest('button')) return;
-        state.selectedBridgeId = row.getAttribute('data-change-id');
-        renderGitBridge();
-      });
-    });
-
-    tbody.querySelectorAll('[data-row-action]').forEach(function (btn) {
-      btn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        var action = btn.getAttribute('data-row-action');
-        var changeId = btn.getAttribute('data-change-id');
-        var rev = state.data.bridgeRevisions.find(function (r) {
-          return r.changeId === changeId;
+        tbody.querySelectorAll('tr').forEach(function (row) {
+          row.addEventListener('click', function (e) {
+            if (e.target.closest('button')) return;
+            state.selectedBridgeId = row.getAttribute('data-change-id');
+            renderGitBridge();
+          });
         });
-        if (!rev) return;
-        state.selectedBridgeId = changeId;
 
-        if (action === 'preview-import') {
-          appendCliLog('$ ord git push --dry-run origin main', rev.dryRunOutput);
-        } else if (action === 're-park') {
-          rev.status = 'Parked';
-          rev.dryRunOutput =
-            '+ parked ' +
-            rev.changeId +
-            ' (' +
-            rev.gitSha +
-            ') in local preview\n~ awaiting explicit ord git sync to align ' +
-            rev.ordRef +
-            ' -> ' +
-            rev.gitRef;
-          appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
-        } else if (action === 'inspect-diff') {
-          if (rev.files && rev.files.length > 0) {
-            state.selectedBridgeFilePath = rev.files[0].path;
+        tbody.querySelectorAll('[data-row-action]').forEach(function (btn) {
+          btn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            var action = btn.getAttribute('data-row-action');
+            var changeId = btn.getAttribute('data-change-id');
+            var rev = state.data.bridgeRevisions.find(function (r) {
+              return r.changeId === changeId;
+            });
+            if (!rev) return;
+            state.selectedBridgeId = changeId;
+
+            if (action === 'preview-import') {
+              appendCliLog('$ ord git push --dry-run origin main', rev.dryRunOutput);
+            } else if (action === 're-park') {
+              rev.status = 'Parked';
+              rev.dryRunOutput =
+                '+ parked ' +
+                rev.changeId +
+                ' (' +
+                rev.gitSha +
+                ') in local preview\n~ awaiting explicit ord git sync to align ' +
+                rev.ordRef +
+                ' -> ' +
+                rev.gitRef;
+              appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
+            } else if (action === 'inspect-diff') {
+              if (rev.files && rev.files.length > 0) {
+                state.selectedBridgeFilePath = rev.files[0].path;
+              }
+              appendCliLog(
+                '$ ord diff',
+                'Inspecting ' +
+                  rev.changeId +
+                  ' (' +
+                  rev.files.length +
+                  (rev.files.length === 1 ? ' file' : ' files') +
+                  ') in Unified Tree Diff'
+              );
+            }
+            renderGitBridge();
+            renderConflictQueue();
+          });
+        });
+      },
+      {
+        resolveFallback: function (container, snapshot) {
+          var changeId = snapshot.attrs['data-change-id'];
+          if (!changeId) {
+            return container.querySelector('button[data-row-action]');
           }
-          appendCliLog(
-            '$ ord diff',
-            'Inspecting ' +
-              rev.changeId +
-              ' (' +
-              rev.files.length +
-              (rev.files.length === 1 ? ' file' : ' files') +
-              ') in Unified Tree Diff'
-          );
-          renderGitBridge();
-          renderConflictQueue();
-          var diffBody = document.getElementById('bridge-diff-body');
-          if (diffBody) {
-            diffBody.focus({ preventScroll: false });
+          var escapedId = String(changeId).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+          var row = container.querySelector('tr[data-change-id="' + escapedId + '"]');
+          if (!row) {
+            return container.querySelector('button[data-row-action]');
           }
-          return;
-        }
-        renderGitBridge();
-        renderConflictQueue();
-      });
-    });
+          return [
+            row.querySelector('button[data-row-action="preview-import"]'),
+            row.querySelector('button[data-row-action="re-park"]'),
+            row.querySelector('button[data-row-action]'),
+          ];
+        },
+      }
+    );
 
     /* Center Unified Tree Diff Panel */
     renderBridgeUnifiedDiff(selected);
@@ -828,45 +867,47 @@
     document.getElementById('affected-files-count').textContent =
       selected.files.length + (selected.files.length === 1 ? ' file' : ' files');
     var affectedFilesEl = document.getElementById('affected-files-list');
-    affectedFilesEl.innerHTML = selected.files
-      .map(function (f) {
-        var isActive = f.path === state.selectedBridgeFilePath;
-        return (
-          '<button type="button" class="affected-file-row affected-file-btn' +
-          (isActive ? ' is-active' : '') +
-          '" data-file-path="' +
-          escapeHtml(f.path) +
-          '" aria-pressed="' +
-          String(isActive) +
-          '">' +
-          '<span class="file-header-left" style="gap: 6px;">' +
-          '<span class="mono text-accent" style="font-size: 11px; font-weight: 600;">' +
-          escapeHtml(f.status) +
-          '</span>' +
-          '<span class="mono" style="font-size: 12px;">' +
-          escapeHtml(f.path) +
-          '</span>' +
-          '</span>' +
-          '<span class="mono text-muted" style="font-size: 11px;">' +
-          escapeHtml(f.delta) +
-          '</span>' +
-          '</button>'
-        );
-      })
-      .join('');
+    preserveFocus(affectedFilesEl, function () {
+      affectedFilesEl.innerHTML = selected.files
+        .map(function (f) {
+          var isActive = f.path === state.selectedBridgeFilePath;
+          return (
+            '<button type="button" class="affected-file-row affected-file-btn' +
+            (isActive ? ' is-active' : '') +
+            '" data-file-path="' +
+            escapeHtml(f.path) +
+            '" aria-pressed="' +
+            String(isActive) +
+            '">' +
+            '<span class="file-header-left" style="gap: 6px;">' +
+            '<span class="mono text-accent" style="font-size: 11px; font-weight: 600;">' +
+            escapeHtml(f.status) +
+            '</span>' +
+            '<span class="mono" style="font-size: 12px;">' +
+            escapeHtml(f.path) +
+            '</span>' +
+            '</span>' +
+            '<span class="mono text-muted" style="font-size: 11px;">' +
+            escapeHtml(f.delta) +
+            '</span>' +
+            '</button>'
+          );
+        })
+        .join('');
 
-    affectedFilesEl.querySelectorAll('.affected-file-btn').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        state.selectedBridgeFilePath = btn.getAttribute('data-file-path');
-        appendCliLog(
-          '$ ord diff',
-          'Opened unified diff for ' +
-            state.selectedBridgeFilePath +
-            ' (' +
-            selected.changeId +
-            ')'
-        );
-        renderGitBridge();
+      affectedFilesEl.querySelectorAll('.affected-file-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.selectedBridgeFilePath = btn.getAttribute('data-file-path');
+          appendCliLog(
+            '$ ord diff',
+            'Opened unified diff for ' +
+              state.selectedBridgeFilePath +
+              ' (' +
+              selected.changeId +
+              ')'
+          );
+          renderGitBridge();
+        });
       });
     });
 
@@ -1455,50 +1496,52 @@
     var isDirty = Boolean(state.proofDirty[selected.bundleId]);
 
     var list = document.getElementById('proof-bundles-list');
-    list.innerHTML = bundles
-      .map(function (b) {
-        var isSelected = b.bundleId === selected.bundleId;
-        var bVer = getBundleVerification(b);
-        var verdictCls =
-          bVer.verdict === 'refused'
-            ? 'queue-verdict-refused'
-            : bVer.verdict === 'incomplete'
-              ? 'queue-verdict-incomplete'
-              : 'queue-verdict-accepted';
-        return (
-          '<li>' +
-          '<button type="button" class="queue-item-btn' +
-          (isSelected ? ' is-selected' : '') +
-          '" data-proof-id="' +
-          escapeHtml(b.bundleId) +
-          '">' +
-          '<div class="queue-path">' +
-          escapeHtml(b.bundleId) +
-          '</div>' +
-          '<div class="queue-meta">' +
-          '<span class="' +
-          (isSelected ? 'queue-hunks-active' : 'queue-hunks-muted') +
-          '">' +
-          escapeHtml(b.warrantScope) +
-          '</span>' +
-          '<span class="mono ' +
-          verdictCls +
-          '">' +
-          escapeHtml(bVer.shortLabel) +
-          '</span>' +
-          '</div>' +
-          '</button>' +
-          '</li>'
-        );
-      })
-      .join('');
+    preserveFocus(list, function () {
+      list.innerHTML = bundles
+        .map(function (b) {
+          var isSelected = b.bundleId === selected.bundleId;
+          var bVer = getBundleVerification(b);
+          var verdictCls =
+            bVer.verdict === 'refused'
+              ? 'queue-verdict-refused'
+              : bVer.verdict === 'incomplete'
+                ? 'queue-verdict-incomplete'
+                : 'queue-verdict-accepted';
+          return (
+            '<li>' +
+            '<button type="button" class="queue-item-btn' +
+            (isSelected ? ' is-selected' : '') +
+            '" data-proof-id="' +
+            escapeHtml(b.bundleId) +
+            '">' +
+            '<div class="queue-path">' +
+            escapeHtml(b.bundleId) +
+            '</div>' +
+            '<div class="queue-meta">' +
+            '<span class="' +
+            (isSelected ? 'queue-hunks-active' : 'queue-hunks-muted') +
+            '">' +
+            escapeHtml(b.warrantScope) +
+            '</span>' +
+            '<span class="mono ' +
+            verdictCls +
+            '">' +
+            escapeHtml(bVer.shortLabel) +
+            '</span>' +
+            '</div>' +
+            '</button>' +
+            '</li>'
+          );
+        })
+        .join('');
 
-    list.querySelectorAll('.queue-item-btn').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        state.selectedProofId = btn.getAttribute('data-proof-id');
-        state.proofHighlightKey = null;
-        document.getElementById('proof-verify-feedback').textContent = '';
-        renderOfflineProofs();
+      list.querySelectorAll('.queue-item-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.selectedProofId = btn.getAttribute('data-proof-id');
+          state.proofHighlightKey = null;
+          document.getElementById('proof-verify-feedback').textContent = '';
+          renderOfflineProofs();
+        });
       });
     });
 
@@ -3260,6 +3303,7 @@
       toggleCliBtn.setAttribute('aria-expanded', String(open));
     });
     document.getElementById('close-cli-btn').addEventListener('click', function () {
+      moveFocusSafely([toggleCliBtn]);
       cliDrawer.classList.remove('is-open');
       toggleCliBtn.setAttribute('aria-expanded', 'false');
     });
@@ -3271,6 +3315,7 @@
       toggleSettingsBtn.setAttribute('aria-expanded', String(open));
     });
     document.getElementById('close-settings-btn').addEventListener('click', function () {
+      moveFocusSafely([toggleSettingsBtn]);
       settingsPopover.classList.remove('is-open');
       toggleSettingsBtn.setAttribute('aria-expanded', 'false');
     });
@@ -3292,6 +3337,7 @@
         var el = document.getElementById(id);
         if (el) el.textContent = '';
       });
+      moveFocusSafely([toggleSettingsBtn]);
       renderAll();
       settingsPopover.classList.remove('is-open');
       toggleSettingsBtn.setAttribute('aria-expanded', 'false');
