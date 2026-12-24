@@ -13,6 +13,7 @@ if _AUTOMATION_DIR not in sys.path:
 
 from githooks_binary_replay_test import BinaryReplayHooksMixin  # noqa: E402
 from githooks_test_support import (  # noqa: E402
+    assert_shared_deps_metadata,
     copy_hook_support_into,
     git,
     link_tool,
@@ -209,8 +210,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("skipping remaining checks", result.stdout)
         log_text = cargo_log.read_text(encoding="utf-8")
-        self.assertIn("run -q --locked -p pqvcs-build-firewall", log_text)
-        self.assertIn("deny --locked --all-features check", log_text)
+        assert_shared_deps_metadata(self, log_text, "ord-pre-commit-metadata-")
         self.assertNotIn("fmt --all -- --check", log_text)
         self.assertNotIn("clippy", log_text)
 
@@ -248,8 +248,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
         self.assertIn("skipping full check suite", result.stdout)
         self.assertFalse(check_log.exists())
         log_text = cargo_log.read_text(encoding="utf-8")
-        self.assertIn("run -q --locked -p pqvcs-build-firewall", log_text)
-        self.assertIn("deny --locked --all-features check", log_text)
+        assert_shared_deps_metadata(self, log_text, "ord-pre-push-metadata-")
 
     def test_pre_push_classifies_the_source_path_of_a_rename_for_an_existing_ref(self):
         old_sha, new_sha = self.commit_staged_rename()
@@ -1870,8 +1869,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
                 pc_res = self.run_hook(".githooks/pre-commit", pre_commit_env)
                 self.assertEqual(pc_res.returncode, 0, pc_res.stdout + pc_res.stderr)
                 pc_log = cargo_log.read_text(encoding="utf-8")
-                self.assertIn("run -q --locked -p pqvcs-build-firewall", pc_log)
-                self.assertIn("deny --locked --all-features check", pc_log)
+                assert_shared_deps_metadata(self, pc_log, "ord-pre-commit-metadata-")
                 self.assertNotIn("fmt --all -- --check", pc_log)
                 self.assertNotIn("clippy", pc_log)
 
@@ -1897,8 +1895,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
                 self.assertIn("skipping full check suite", pp_res.stdout)
                 self.assertFalse(check_log.exists())
                 pp_log = cargo_log.read_text(encoding="utf-8")
-                self.assertIn("run -q --locked -p pqvcs-build-firewall", pp_log)
-                self.assertIn("deny --locked --all-features check", pp_log)
+                assert_shared_deps_metadata(self, pp_log, "ord-pre-push-metadata-")
                 prev_sha = new_sha
 
         # Missing cargo-deny on PATH fails pre-push cleanly on policy-only pushes.

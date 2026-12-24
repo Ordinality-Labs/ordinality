@@ -81,3 +81,27 @@ def copy_hook_support_into(
             repo / "scripts" / "m8-lab" / "test_sample.py",
             "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
         )
+
+
+def assert_shared_deps_metadata(test_case, log_text: str, expected_prefix: str) -> None:
+    lines = [line.strip() for line in log_text.splitlines() if line.strip()]
+    metadata_lines = [line for line in lines if line.startswith("metadata ")]
+    test_case.assertEqual(len(metadata_lines), 1, f"expected 1 cargo metadata call, got: {lines}")
+    test_case.assertIn("--locked --format-version 1 --all-features", metadata_lines[0])
+
+    fw_lines = [line for line in lines if "run -q --locked -p pqvcs-build-firewall" in line]
+    test_case.assertEqual(len(fw_lines), 1, f"expected 1 firewall call, got: {lines}")
+    fw_tokens = fw_lines[0].split()
+    test_case.assertIn("--metadata-path", fw_tokens, fw_lines[0])
+    fw_meta = fw_tokens[fw_tokens.index("--metadata-path") + 1]
+
+    deny_lines = [line for line in lines if line.startswith("deny ")]
+    test_case.assertEqual(len(deny_lines), 1, f"expected 1 cargo deny call, got: {lines}")
+    test_case.assertIn("--locked --all-features check", deny_lines[0])
+    deny_tokens = deny_lines[0].split()
+    test_case.assertIn("--metadata-path", deny_tokens, deny_lines[0])
+    deny_meta = deny_tokens[deny_tokens.index("--metadata-path") + 1]
+
+    test_case.assertEqual(fw_meta, deny_meta, f"firewall and deny must share metadata path: {lines}")
+    test_case.assertIn(expected_prefix, Path(fw_meta).name)
+    test_case.assertFalse(Path(fw_meta).exists(), f"temporary metadata file was not cleaned up: {fw_meta}")
