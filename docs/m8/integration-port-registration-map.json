@@ -39,8 +39,8 @@
     "path": "Cargo.toml",
     "role": "shared-manifest",
     "required": true,
-    "bytes": 7630,
-    "sha384": "sha384:79ab4ada70cab412e0242eeedb798f9b62689023422865beaf01446dd0d1fc87403d4662751f9d440bed874d4054fa14",
+    "bytes": 7709,
+    "sha384": "sha384:75193502fbac25003da8a2760b77b1ce7188db3967f102f6ddf6d60b68c4436ebb0fcd02852891ec888274135a2b9b9e",
     "notes": "workspace dependency pins, feature requests and workspace membership"
    },
    {
@@ -48,8 +48,8 @@
     "path": "Cargo.lock",
     "role": "lockfile",
     "required": true,
-    "bytes": 46246,
-    "sha384": "sha384:2751918c74889fde213781985f7c222ba2cd7b079f06cdf3bdc458edd3f75796fc96bcbc2b8bef6bd981e1409256349e",
+    "bytes": 46256,
+    "sha384": "sha384:41954510818b85e2243eaafbd95dc652317cf10f264969ed5cac344e0c622e829ffc204640dd2120454ae5e41e28c1bf",
     "notes": "locked dependency resolution; any mutation requires integrator review"
    },
    {
@@ -174,8 +174,8 @@
     "path": "crates/pqvcs-evidence-gate-adapter/Cargo.toml",
     "role": "workspace-member-manifest",
     "required": true,
-    "bytes": 557,
-    "sha384": "sha384:6133f3950681ab23aaeb69f9b05269a6f89d541aca071dcea69643a3e801a9953dc493178589e6f5eac5ef89934abac1",
+    "bytes": 580,
+    "sha384": "sha384:3b2f8964e2d640d5cc3b7ae3e74c8806303aa4f04b99b45ce533953db0d8bfd012bb45fe344339afd5091dd7eaf79a71",
     "notes": "integrator-owned manifest for pqvcs-evidence-gate-adapter"
    },
    {
@@ -403,16 +403,16 @@
    "registryPackageCount": 172,
    "pin": {
     "path": "Cargo.lock",
-    "bytes": 46246,
-    "sha384": "sha384:2751918c74889fde213781985f7c222ba2cd7b079f06cdf3bdc458edd3f75796fc96bcbc2b8bef6bd981e1409256349e"
+    "bytes": 46256,
+    "sha384": "sha384:41954510818b85e2243eaafbd95dc652317cf10f264969ed5cac344e0c622e829ffc204640dd2120454ae5e41e28c1bf"
    }
   },
   "workspaceManifest": {
    "path": "Cargo.toml",
    "pin": {
     "path": "Cargo.toml",
-    "bytes": 7630,
-    "sha384": "sha384:79ab4ada70cab412e0242eeedb798f9b62689023422865beaf01446dd0d1fc87403d4662751f9d440bed874d4054fa14"
+    "bytes": 7709,
+    "sha384": "sha384:75193502fbac25003da8a2760b77b1ce7188db3967f102f6ddf6d60b68c4436ebb0fcd02852891ec888274135a2b9b9e"
    }
   },
   "denyPolicy": {
