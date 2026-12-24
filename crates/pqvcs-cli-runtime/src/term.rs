@@ -628,7 +628,10 @@ fn default_pager_command() -> Option<(String, Vec<String>)> {
 #[cfg(windows)]
 fn default_pager_command() -> Option<(String, Vec<String>)> {
     let path_less = crate::executable::find_on_path(OsStr::new(DEFAULT_PAGER_PROGRAM));
-    let git_exe = crate::executable::find_on_path(OsStr::new("git"));
+    let git_exe = crate::env::var_os("ORD_GIT")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| crate::executable::find_on_path(OsStr::new("git")));
     resolve_windows_default_pager(path_less, git_exe.as_deref())
 }
 

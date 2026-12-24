@@ -24,10 +24,10 @@ from validate_artifact_schemas import (  # noqa: E402
 )
 
 INVENTORY_SCHEMA = HERE / "schemas" / "rehearsal-inventory-v1.schema.json"
-TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "rehearse" / "types.rs"
+TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "rehearse" / "types.rs"
 REHEARSAL_SCHEMA = HERE / "schemas" / "rehearsal-v1.schema.json"
-PAIRS_TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "rehearse" / "pairs_types.rs"
-PATHS_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "rehearse" / "paths.rs"
+PAIRS_TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "rehearse" / "pairs_types.rs"
+PATHS_RS = REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "rehearse" / "paths.rs"
 
 
 def inventory(candidates: list[dict], total: int | None = None) -> dict:

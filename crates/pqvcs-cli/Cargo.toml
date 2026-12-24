@@ -135,3 +135,6 @@ rustix = { workspace = true, features = ["fs", "process"] }
 pqvcs-dev-feature-unify.workspace = true
 proptest.workspace = true
 aws-lc-rs.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys.workspace = true
