@@ -19,9 +19,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::real_os_fault_runner::{
-    evaluate_real_os_fault_run_parts, RealOsCanonicalVersion, RealOsCrashOracleReport,
-    RealOsFaultError, RealOsFaultRunParts, RealOsFenceEvidence, RealOsReadOnlyEvidence,
-    RealOsRecoveredObject, RealOsRecoveryView, RealOsWriteStage, MAX_REAL_OS_CANONICAL_VERSIONS,
+    RealOsCanonicalOracle, RealOsCanonicalVersion, RealOsCrashOracleReport, RealOsFaultError,
+    RealOsFaultObservation, RealOsFenceEvidence, RealOsReadOnlyEvidence, RealOsRecoveredObject,
+    RealOsRecoveryView, RealOsWriteStage, MAX_REAL_OS_CANONICAL_VERSIONS,
 };
 use pqvcs_server_error::define_positioned_error;
 
@@ -715,8 +715,9 @@ fn validate_artifact_consistency(
     Ok(())
 }
 
-fn validate_row(
-    canonical_versions: &[RealOsCanonicalVersion],
+fn validate_row<'a>(
+    canonical_versions: &'a [RealOsCanonicalVersion],
+    canonical_oracle: &mut Option<RealOsCanonicalOracle<'a>>,
     row: &RealCrashRunEvidence,
     position: usize,
 ) -> Result<RealCrashRowReport, RealCrashMatrixError> {
@@ -736,16 +737,24 @@ fn validate_row(
     }
     validate_lane_facts(row.facts, position)?;
     validate_artifact_consistency(row, position)?;
-    let oracle = evaluate_real_os_fault_run_parts(&RealOsFaultRunParts {
-        versions: canonical_versions,
-        target_version: row.target_version,
-        stage: row.stage,
-        view: RealOsRecoveryView::DurableCrash,
-        recovered: row.recovered.as_ref(),
-        read_only: row.read_only,
-        fence: row.fence,
-    })
-    .map_err(|source| RealCrashMatrixError::oracle_failure(position, source))?;
+    let oracle_state = match canonical_oracle {
+        Some(existing) => existing,
+        None => {
+            let initialized = RealOsCanonicalOracle::new(canonical_versions)
+                .map_err(|source| RealCrashMatrixError::oracle_failure(position, source))?;
+            canonical_oracle.insert(initialized)
+        }
+    };
+    let oracle = oracle_state
+        .evaluate(&RealOsFaultObservation {
+            target_version: row.target_version,
+            stage: row.stage,
+            view: RealOsRecoveryView::DurableCrash,
+            recovered: row.recovered.as_ref(),
+            read_only: row.read_only,
+            fence: row.fence,
+        })
+        .map_err(|source| RealCrashMatrixError::oracle_failure(position, source))?;
     Ok(RealCrashRowReport {
         lane: row.facts.lane(),
         filesystem: row.facts.filesystem(),
@@ -857,6 +866,7 @@ pub fn verify_real_crash_matrix(
     let requirements = required_real_crash_rows();
     let mut seen = BTreeSet::new();
     let mut validated = BTreeMap::new();
+    let mut canonical_oracle = None;
     for (position, row) in input.rows.iter().enumerate() {
         let key = evidence_key(row);
         if !seen.insert(key) {
@@ -866,7 +876,12 @@ pub fn verify_real_crash_matrix(
                 position,
             ));
         }
-        let report = validate_row(&input.canonical_versions, row, position)?;
+        let report = validate_row(
+            &input.canonical_versions,
+            &mut canonical_oracle,
+            row,
+            position,
+        )?;
         validated.insert(key, report);
     }
     for (ordinal, requirement) in requirements.iter().copied().enumerate() {
@@ -980,6 +995,82 @@ mod tests {
         assert_eq!(
             DurabilityProfileEnablement::NotGrantedByCrashEvidence.id(),
             "not-granted-by-crash-evidence"
+        );
+    }
+
+    #[test]
+    fn lazy_oracle_preserves_error_precedence_with_malformed_canonical_versions() {
+        use crate::real_os_fault_runner::{RealOsArtifactObservation, RealOsFaultErrorKind};
+        use pqvcs_server_error::error::StorageFailure;
+        use pqvcs_server_foundation::storage::{FenceToken, StorageObjectMetadata};
+
+        let malformed_versions = (0..3u64)
+            .map(|i| RealOsCanonicalVersion {
+                bytes: vec![0xff],
+                metadata: StorageObjectMetadata {
+                    generation: i,
+                    fence: FenceToken::new(i),
+                },
+            })
+            .collect::<Vec<_>>();
+        let valid_sim_facts = || {
+            RealCrashLaneFacts::Simulation(SimulationCrashFacts {
+                deterministic_seed: 1,
+                independent_repetitions: 2,
+                explicit_volatile_durable_views: true,
+                before_after_positions_enumerated: true,
+                drop_unsynced_model_checked: true,
+                torn_prefix_model_checked: true,
+                fixture_digest: [1; 48],
+            })
+        };
+        let empty_scan = RealOsArtifactObservation::default();
+        let valid_row = || RealCrashRunEvidence {
+            facts: valid_sim_facts(),
+            write_class: RealCrashWriteClass::InitialCreate,
+            stage: RealOsWriteStage::BeforeLock,
+            target_version: 0,
+            recovered: None,
+            read_only: RealOsReadOnlyEvidence {
+                before: empty_scan,
+                after: empty_scan,
+                mutation_probe_failure: Some(StorageFailure::PermissionDenied),
+            },
+            fence: None,
+        };
+        let make_input = |rows| RealCrashMatrixInput {
+            schema_version: REAL_CRASH_MATRIX_EVIDENCE_SCHEMA.to_string(),
+            canonical_versions: malformed_versions.clone(),
+            rows,
+        };
+
+        let err = verify_real_crash_matrix(&make_input(Vec::new())).expect_err("empty rows");
+        assert_eq!(err.kind, RealCrashMatrixErrorKind::MissingRow);
+        assert_eq!(err.position, 0);
+
+        let mut bad_target = valid_row();
+        bad_target.target_version = 1;
+        let err = verify_real_crash_matrix(&make_input(vec![bad_target])).expect_err("target");
+        assert_eq!(err.kind, RealCrashMatrixErrorKind::TargetMismatch);
+
+        let mut bad_facts = valid_row();
+        if let RealCrashLaneFacts::Simulation(f) = &mut bad_facts.facts {
+            f.torn_prefix_model_checked = false;
+        }
+        let err = verify_real_crash_matrix(&make_input(vec![bad_facts])).expect_err("facts");
+        assert_eq!(err.kind, RealCrashMatrixErrorKind::AdapterEvidenceMissing);
+
+        let mut bad_scan = valid_row();
+        bad_scan.read_only.after.logical_objects = 1;
+        let err = verify_real_crash_matrix(&make_input(vec![bad_scan])).expect_err("artifact");
+        assert_eq!(err.kind, RealCrashMatrixErrorKind::MalformedInput);
+
+        let err = verify_real_crash_matrix(&make_input(vec![valid_row()])).expect_err("oracle");
+        assert_eq!(err.kind, RealCrashMatrixErrorKind::CrashOracleFailure);
+        assert_eq!(err.position, 0);
+        assert_eq!(
+            err.oracle.expect("inner oracle error").kind,
+            RealOsFaultErrorKind::MalformedInput
         );
     }
 }
