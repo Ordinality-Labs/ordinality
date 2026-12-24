@@ -25,20 +25,28 @@ use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
 
-/// Arguments of `ord undo`, shared with `ord undo --run`.
+/// Arguments of `ord undo`, shared with `ord undo --run` and `ord undo --op <OP> --selective`.
 #[derive(Debug, Args)]
 pub struct UndoArgs {
     /// Undo this Operation (an Op_ID prefix) instead of the latest one.
     #[arg(long, conflicts_with = "run")]
     pub op: Option<String>,
+    /// Undo only the target operation's file changes via 3-way merge, keeping newer operations.
+    #[arg(
+        long,
+        requires = "op",
+        conflicts_with = "run",
+        group = "confirmable_undo"
+    )]
+    pub selective: bool,
     /// Undo one agent run's file changes (a Run_ID prefix).
-    #[arg(long)]
+    #[arg(long, group = "confirmable_undo")]
     pub run: Option<String>,
-    /// Apply an undo by agent run without asking.
-    #[arg(long, requires = "run")]
+    /// Apply an undo by agent run or selective undo without asking.
+    #[arg(short = 'y', long, requires = "confirmable_undo")]
     pub yes: bool,
     /// Allow undo during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what undo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
@@ -112,6 +120,9 @@ pub(crate) enum UndoTargetKind<'a> {
 
 /// Undoes the latest Operation, or the one `--op` names.
 pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.selective {
+        return super::undo_selective::undo_selective(args, ctx);
+    }
     if args.dry_run {
         return undo_dry_run(args, ctx);
     }
@@ -266,7 +277,7 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let from = working_copy_tree(state.overlay, &from_view)?;
         let to = working_copy_tree(state.overlay, &to_view)?;
         let out = render_dry_run_preview(state.overlay, &header, &from, &to)?;
-        super::log::print(&out)
+        crate::term::print_human(&out, ctx.presentation())
     })
 }
 

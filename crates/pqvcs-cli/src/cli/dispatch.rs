@@ -12,11 +12,14 @@ use std::ffi::{OsStr, OsString};
 use clap::{Args, Command as ClapCommand, FromArgMatches, Parser, Subcommand};
 
 use super::{Cli, Command, GlobalArgs};
+use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
 use crate::commands::apply::ApplyArgs;
+use crate::commands::bugreport::BugreportArgs;
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
+use crate::commands::describe::DescribeArgs;
 use crate::commands::diff::DiffArgs;
 use crate::commands::duplicate::DuplicateArgs;
 use crate::commands::evolog::EvologArgs;
@@ -35,12 +38,13 @@ use crate::commands::key::{
 };
 use crate::commands::log::LogArgs;
 use crate::commands::merge::MergeArgs;
-use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpShowArgs};
+use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
 use crate::commands::proof_create::{ProofCreateArgs, ProofWarrantArgs};
 use crate::commands::proof_protect::ProofProtectArgs;
 use crate::commands::proof_show::{ProofCommand, ShowArgs as ProofShowArgs};
 use crate::commands::proof_verify::ProofVerifyArgs;
 use crate::commands::provenance::ProvenanceArgs;
+use crate::commands::range_diff::RangeDiffArgs;
 use crate::commands::rebase::RebaseArgs;
 use crate::commands::redo::RedoArgs;
 use crate::commands::rehearse::{InventoryArgs, PairsArgs, PrArgs, RehearseCommand};
@@ -48,6 +52,8 @@ use crate::commands::resolve::ResolveArgs;
 use crate::commands::restore::RestoreArgs;
 use crate::commands::save::SaveArgs;
 use crate::commands::show::ShowArgs;
+use crate::commands::split::SplitArgs;
+use crate::commands::squash::SquashArgs;
 use crate::commands::status::StatusArgs;
 use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::undo::UndoArgs;
@@ -61,7 +67,12 @@ pub(super) enum TopCommand {
     Status,
     Diff,
     Show,
+    RangeDiff,
     Save,
+    Describe,
+    Squash,
+    Split,
+    Abandon,
     Rebase,
     Merge,
     Duplicate,
@@ -88,6 +99,7 @@ pub(super) enum TopCommand {
     Tag,
     Key,
     Rehearse,
+    Bugreport,
 }
 
 impl TopCommand {
@@ -97,7 +109,12 @@ impl TopCommand {
             "status" => Some(Self::Status),
             "diff" => Some(Self::Diff),
             "show" => Some(Self::Show),
+            "range-diff" => Some(Self::RangeDiff),
             "save" => Some(Self::Save),
+            "describe" => Some(Self::Describe),
+            "squash" => Some(Self::Squash),
+            "split" => Some(Self::Split),
+            "abandon" => Some(Self::Abandon),
             "rebase" => Some(Self::Rebase),
             "merge" => Some(Self::Merge),
             "duplicate" => Some(Self::Duplicate),
@@ -124,6 +141,7 @@ impl TopCommand {
             "tag" => Some(Self::Tag),
             "key" => Some(Self::Key),
             "rehearse" => Some(Self::Rehearse),
+            "bugreport" => Some(Self::Bugreport),
             _ => None,
         }
     }
@@ -134,7 +152,12 @@ impl TopCommand {
             Self::Status => "status",
             Self::Diff => "diff",
             Self::Show => "show",
+            Self::RangeDiff => "range-diff",
             Self::Save => "save",
+            Self::Describe => "describe",
+            Self::Squash => "squash",
+            Self::Split => "split",
+            Self::Abandon => "abandon",
             Self::Rebase => "rebase",
             Self::Merge => "merge",
             Self::Duplicate => "duplicate",
@@ -161,6 +184,7 @@ impl TopCommand {
             Self::Tag => "tag",
             Self::Key => "key",
             Self::Rehearse => "rehearse",
+            Self::Bugreport => "bugreport",
         }
     }
 
@@ -193,8 +217,23 @@ impl TopCommand {
             Self::Show => cmd
                 .about("Show revision metadata, signer provenance, and diff output")
                 .long_about(None),
+            Self::RangeDiff => cmd
+                .about("Compare two revision ranges or a revision against its predecessor using Change_IDs")
+                .long_about(None),
             Self::Save => cmd
                 .about("Describe the current change and start a new one")
+                .long_about(None),
+            Self::Describe => cmd
+                .about("Update the description of a revision")
+                .long_about(None),
+            Self::Squash => cmd
+                .about("Fold changes from one revision into another")
+                .long_about(None),
+            Self::Split => cmd
+                .about("Partition a revision into two sequential revisions by path")
+                .long_about(None),
+            Self::Abandon => cmd
+                .about("Remove revisions from the active history and reparent their children")
                 .long_about(None),
             Self::Rebase => cmd
                 .about("Rebase revisions onto a new destination, preserving conflicts")
@@ -272,6 +311,9 @@ impl TopCommand {
             Self::Rehearse => cmd
                 .about("Rehearse integrating several candidates without changing anything")
                 .long_about(None),
+            Self::Bugreport => cmd
+                .about("Generate a sanitized diagnostic bundle for bug reports (read-only)")
+                .long_about(None),
         }
     }
 }
@@ -281,6 +323,7 @@ pub(super) enum NestedChild {
     OpLog,
     OpShow,
     OpDiff,
+    OpRestore,
     ConfigList,
     ConfigGet,
     ConfigSet,
@@ -329,6 +372,7 @@ impl NestedChild {
             (TopCommand::Op, "log") => Some(Self::OpLog),
             (TopCommand::Op, "show") => Some(Self::OpShow),
             (TopCommand::Op, "diff") => Some(Self::OpDiff),
+            (TopCommand::Op, "restore") => Some(Self::OpRestore),
             (TopCommand::Config, "list") => Some(Self::ConfigList),
             (TopCommand::Config, "get") => Some(Self::ConfigGet),
             (TopCommand::Config, "set") => Some(Self::ConfigSet),
@@ -378,6 +422,7 @@ impl NestedChild {
             Self::OpLog => OpLogArgs::augment_args(ClapCommand::new("log")),
             Self::OpShow => OpShowArgs::augment_args(ClapCommand::new("show")),
             Self::OpDiff => OpDiffArgs::augment_args(ClapCommand::new("diff")),
+            Self::OpRestore => OpRestoreArgs::augment_args(ClapCommand::new("restore")),
             Self::ConfigList => ConfigListArgs::augment_args(ClapCommand::new("list")),
             Self::ConfigGet => ConfigGetArgs::augment_args(ClapCommand::new("get")),
             Self::ConfigSet => ConfigSetArgs::augment_args(ClapCommand::new("set")),
@@ -430,6 +475,9 @@ impl NestedChild {
             Self::OpLog => Command::Op(OpCommand::Log(OpLogArgs::from_arg_matches(matches)?)),
             Self::OpShow => Command::Op(OpCommand::Show(OpShowArgs::from_arg_matches(matches)?)),
             Self::OpDiff => Command::Op(OpCommand::Diff(OpDiffArgs::from_arg_matches(matches)?)),
+            Self::OpRestore => Command::Op(OpCommand::Restore(OpRestoreArgs::from_arg_matches(
+                matches,
+            )?)),
             Self::ConfigList => Command::Config(ConfigCommand::List(
                 ConfigListArgs::from_arg_matches(matches)?,
             )),
@@ -559,7 +607,7 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
         if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
             return None;
         }
-        if text == "--no-pager" {
+        if matches!(text, "--no-pager" | "-q" | "--quiet") {
             idx = idx.saturating_add(1);
             continue;
         }
@@ -641,7 +689,12 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Status => StatusArgs::augment_args(base),
             TopCommand::Diff => DiffArgs::augment_args(base),
             TopCommand::Show => ShowArgs::augment_args(base),
+            TopCommand::RangeDiff => RangeDiffArgs::augment_args(base),
             TopCommand::Save => SaveArgs::augment_args(base),
+            TopCommand::Describe => DescribeArgs::augment_args(base),
+            TopCommand::Squash => SquashArgs::augment_args(base),
+            TopCommand::Split => SplitArgs::augment_args(base),
+            TopCommand::Abandon => AbandonArgs::augment_args(base),
             TopCommand::Rebase => RebaseArgs::augment_args(base),
             TopCommand::Merge => MergeArgs::augment_args(base),
             TopCommand::Duplicate => DuplicateArgs::augment_args(base),
@@ -686,6 +739,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Rehearse => RehearseCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
+            TopCommand::Bugreport => BugreportArgs::augment_args(base),
         }
     };
     top.apply_about(cmd)
@@ -720,7 +774,12 @@ fn extract_top_command(
         TopCommand::Status => Command::Status(StatusArgs::from_arg_matches(sub_matches)?),
         TopCommand::Diff => Command::Diff(DiffArgs::from_arg_matches(sub_matches)?),
         TopCommand::Show => Command::Show(ShowArgs::from_arg_matches(sub_matches)?),
+        TopCommand::RangeDiff => Command::RangeDiff(RangeDiffArgs::from_arg_matches(sub_matches)?),
         TopCommand::Save => Command::Save(SaveArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Describe => Command::Describe(DescribeArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Squash => Command::Squash(SquashArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Split => Command::Split(SplitArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Abandon => Command::Abandon(AbandonArgs::from_arg_matches(sub_matches)?),
         TopCommand::Rebase => Command::Rebase(RebaseArgs::from_arg_matches(sub_matches)?),
         TopCommand::Merge => Command::Merge(MergeArgs::from_arg_matches(sub_matches)?),
         TopCommand::Duplicate => Command::Duplicate(DuplicateArgs::from_arg_matches(sub_matches)?),
@@ -751,6 +810,7 @@ fn extract_top_command(
         TopCommand::Tag => Command::Tag(TagCommand::from_arg_matches(sub_matches)?),
         TopCommand::Key => Command::Key(KeyCommand::from_arg_matches(sub_matches)?),
         TopCommand::Rehearse => Command::Rehearse(RehearseCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Bugreport => Command::Bugreport(BugreportArgs::from_arg_matches(sub_matches)?),
     };
     Ok(Some(command))
 }

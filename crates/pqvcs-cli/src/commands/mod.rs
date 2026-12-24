@@ -1,9 +1,12 @@
 //! One module per command (design.md, "CLI: commands"). Each command's
 //! arguments are defined next to it, so `main.rs` only dispatches.
 
+pub mod abandon;
 pub mod agent;
 pub mod apply;
-pub mod config;
+pub(crate) mod bugreport;
+pub(crate) mod config;
+pub mod describe;
 pub mod diff;
 pub(crate) mod difftool;
 pub(crate) mod dry_run;
@@ -33,20 +36,26 @@ pub mod proof_show;
 pub mod proof_verify;
 pub(crate) mod proof_verify_decode;
 pub mod provenance;
+pub(crate) mod range_diff;
 pub mod rebase;
 pub mod redo;
 pub mod rehearse;
+pub(crate) mod reshape;
 pub mod resolve;
 pub mod restore;
 pub mod save;
 pub mod show;
+pub mod split;
+pub mod squash;
 pub mod status;
 pub mod tag;
 pub(crate) use crate::tree_path;
 pub mod undo;
 pub mod undo_run;
+pub(crate) mod undo_selective;
 pub mod verify;
 pub(crate) mod verify_output;
+pub(crate) mod verify_repair;
 pub mod version;
 pub mod who;
 
@@ -96,6 +105,7 @@ pub struct RunContext {
     external_dir: PathBuf,
     child_dir: Option<PathBuf>,
     presentation: Presentation,
+    key_store_dir: Option<PathBuf>,
 }
 
 impl RunContext {
@@ -150,6 +160,7 @@ impl RunContext {
                 external_dir: effective.clone(),
                 child_dir: Some(effective),
                 presentation: Presentation::plain(),
+                key_store_dir: None,
             });
         }
         if let Some(repo_path) = repository {
@@ -168,6 +179,7 @@ impl RunContext {
                 external_dir: caller_abs,
                 child_dir: None,
                 presentation: Presentation::plain(),
+                key_store_dir: None,
             });
         }
         Ok(Self {
@@ -175,6 +187,7 @@ impl RunContext {
             external_dir: caller_abs,
             child_dir: None,
             presentation: Presentation::plain(),
+            key_store_dir: None,
         })
     }
 
@@ -218,6 +231,28 @@ impl RunContext {
     /// Resolved terminal presentation settings (color, pager, and timestamp format).
     pub const fn presentation(&self) -> Presentation {
         self.presentation
+    }
+
+    /// Attaches an explicit device key-store directory, bypassing
+    /// [`KeyStore::device_default`] environment lookup.
+    pub fn with_key_store_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.key_store_dir = Some(dir.into());
+        self
+    }
+
+    /// Explicit key-store directory override, if configured.
+    pub fn key_store_dir(&self) -> Option<&Path> {
+        self.key_store_dir.as_deref()
+    }
+
+    /// Resolves the [`KeyStore`] for this run context, using the explicit
+    /// directory override when set and falling back to
+    /// [`KeyStore::device_default`] otherwise.
+    pub fn key_store(&self) -> Result<KeyStore, CliError> {
+        match &self.key_store_dir {
+            Some(dir) => Ok(KeyStore::file(dir.clone())),
+            None => Ok(KeyStore::device_default()?),
+        }
     }
 }
 

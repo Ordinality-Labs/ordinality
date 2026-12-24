@@ -47,7 +47,7 @@ type FlatTree = BTreeMap<Vec<u8>, Entry>;
 
 /// What the undo will do to one path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Action {
+pub(super) enum Action {
     /// Put the before-run entry back over the after-run entry.
     Revert,
     /// Remove a path the run added.
@@ -77,9 +77,9 @@ impl Action {
 
 /// One preview line and the entries needed to apply it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Plan {
-    path: Vec<u8>,
-    action: Action,
+pub(super) struct Plan {
+    pub(super) path: Vec<u8>,
+    pub(super) action: Action,
     before: Option<Entry>,
     after: Option<Entry>,
     current: Option<Entry>,
@@ -91,20 +91,20 @@ struct Plan {
 /// Everything computed before confirmation. Nothing in it owns a repository
 /// lock or borrows the operation index.
 #[derive(Debug)]
-struct Prepared {
-    start: IndexedOp,
-    run_hex: String,
-    plans: Vec<Plan>,
-    current_view: View,
-    current_change: Change,
+pub(super) struct Prepared {
+    pub(super) start: IndexedOp,
+    pub(super) run_hex: String,
+    pub(super) plans: Vec<Plan>,
+    pub(super) current_view: View,
+    pub(super) current_change: Change,
 }
 
 /// The stored target Revision, ready for the checkout marker and Operation.
 #[derive(Debug)]
-struct Target {
-    tree: ObjectId,
-    revision: ObjectId,
-    view: View,
+pub(super) struct Target {
+    pub(super) tree: ObjectId,
+    pub(super) revision: ObjectId,
+    pub(super) view: View,
     has_non_text_conflict: bool,
 }
 
@@ -281,25 +281,56 @@ fn prepare(
         }
     };
     let current_change = load_change_from_store(store, &current_view.working_copy)?;
+    let plans = plan_changed_paths(
+        store,
+        &mut tree_cache,
+        &changed,
+        &before_tree,
+        &after_tree,
+        &current_change.tree,
+    )?;
+    let run_hex = start
+        .run
+        .as_deref()
+        .map(hex::encode)
+        .unwrap_or_else(|| prefix.to_owned());
+    Ok(Prepared {
+        start,
+        run_hex,
+        plans,
+        current_view,
+        current_change,
+    })
+}
 
+/// Plans per-path undo actions by inverting `before_tree -> after_tree` onto
+/// `current_tree` via 3-way merge and collision collapsing.
+pub(super) fn plan_changed_paths<'a>(
+    store: &dyn ObjectStore,
+    tree_cache: &mut TreeCache<'_>,
+    changed: impl IntoIterator<Item = &'a Vec<u8>>,
+    before_tree: &ObjectId,
+    after_tree: &ObjectId,
+    current_tree: &ObjectId,
+) -> Result<Vec<Plan>, CliError> {
     let mut plans = Vec::new();
-    for path in &changed {
-        let before_entry = tree_cache.flat_entry_at(&before_tree, path)?;
-        let after_entry = tree_cache.flat_entry_at(&after_tree, path)?;
+    for path in changed {
+        let before_entry = tree_cache.flat_entry_at(before_tree, path)?;
+        let after_entry = tree_cache.flat_entry_at(after_tree, path)?;
         if before_entry == after_entry {
             continue;
         }
-        let mut current_entry = tree_cache.flat_entry_at(&current_change.tree, path)?;
+        let mut current_entry = tree_cache.flat_entry_at(current_tree, path)?;
         // Flattening omits a non-empty directory, so a path absent before the
-        // run and a directory there now both read as no entry. Only a genuine
+        // target and a directory there now both read as no entry. Only a genuine
         // match is already reverted; a later directory is a shape change that
         // the collision planner must see.
         if current_entry.is_none()
             && before_entry.is_none()
-            && tree_cache.has_descendant(&current_change.tree, path)?
-            && !tree_cache.has_descendant(&before_tree, path)?
+            && tree_cache.has_descendant(current_tree, path)?
+            && !tree_cache.has_descendant(before_tree, path)?
         {
-            current_entry = tree_cache.entry_at(&current_change.tree, path)?;
+            current_entry = tree_cache.entry_at(current_tree, path)?;
         }
         if current_entry == before_entry {
             continue;
@@ -343,13 +374,7 @@ fn prepare(
         .filter(|plan| plan.action == Action::Refuse)
         .cloned()
         .collect();
-    let mut plans = collapse_collisions(
-        &mut tree_cache,
-        plans,
-        &before_tree,
-        &after_tree,
-        &current_change.tree,
-    )?;
+    let mut plans = collapse_collisions(tree_cache, plans, before_tree, after_tree, current_tree)?;
     for plan in &mut plans {
         if plan
             .current
@@ -365,22 +390,14 @@ fn prepare(
         }
     }
     plans.sort_by(|left, right| left.path.cmp(&right.path));
-    let run_hex = start
-        .run
-        .as_deref()
-        .map(hex::encode)
-        .unwrap_or_else(|| prefix.to_owned());
-    Ok(Prepared {
-        start,
-        run_hex,
-        plans,
-        current_view,
-        current_change,
-    })
+    Ok(plans)
 }
 
 /// The root Tree Object_ID of a View.
-fn view_root_tree(store: &dyn ObjectStore, view_id: &ObjectId) -> Result<ObjectId, CliError> {
+pub(super) fn view_root_tree(
+    store: &dyn ObjectStore,
+    view_id: &ObjectId,
+) -> Result<ObjectId, CliError> {
     let view = load_view(store, view_id)?;
     let change = load_change_from_store(store, &view.working_copy)?;
     Ok(change.tree)
@@ -610,7 +627,7 @@ fn load_flat(store: &dyn ObjectStore, tree: &ObjectId) -> Result<FlatTree, CliEr
 
 /// The preview: one line per path and totals, with every path escaped
 /// (Requirement 18.3).
-fn render_preview(plans: &[Plan]) -> String {
+pub(super) fn render_preview(plans: &[Plan]) -> String {
     let mut out = String::new();
     for plan in plans {
         if plan.action == Action::Refuse {
@@ -657,7 +674,7 @@ fn render_preview(plans: &[Plan]) -> String {
 /// The confirmation rule (Requirement 14.2). On a terminal the answer must be
 /// `y` or `yes`; anything else is a safe decline. Off a terminal only `--yes`
 /// authorizes the change.
-fn confirm(yes: bool) -> Result<bool, CliError> {
+pub(super) fn confirm(yes: bool) -> Result<bool, CliError> {
     let terminal = io::stdin().is_terminal();
     let stdin = io::stdin();
     let mut input = stdin.lock();
@@ -708,7 +725,7 @@ fn confirm_in(
 /// Builds the result Tree and the new Working_Copy Revision. This runs only
 /// after confirmation; before that the preview writes no objects and never
 /// flattens `current_change.tree`.
-fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
+pub(super) fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
     repo.with_store_batch(|batch| {
         let mut target_flat = load_flat(batch, &prepared.current_change.tree)?;
         let mut has_non_text_conflict = false;
@@ -803,7 +820,21 @@ fn conflict_side(entry: Option<&Entry>) -> Result<ConflictSide, CliError> {
 
 /// What happened, including Checkout's recovery and follow-up information.
 fn render_done(prepared: &Prepared, target: &Target, report: &checkout::CheckoutReport) -> String {
-    let mut out = format!("undid agent run {}\n", prepared.run_hex);
+    render_done_with_header(
+        &format!("undid agent run {}\n", prepared.run_hex),
+        prepared,
+        target,
+        report,
+    )
+}
+
+pub(super) fn render_done_with_header(
+    header: &str,
+    prepared: &Prepared,
+    target: &Target,
+    report: &checkout::CheckoutReport,
+) -> String {
+    let mut out = header.to_owned();
     if prepared
         .plans
         .iter()
@@ -839,14 +870,8 @@ fn render_done(prepared: &Prepared, target: &Target, report: &checkout::Checkout
     out
 }
 
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
+pub(super) fn write_stdout(text: &str) -> Result<(), CliError> {
+    crate::term::print_direct(text)
 }
 
 #[cfg(test)]

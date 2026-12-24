@@ -138,6 +138,8 @@ and Git colocation.
 
 | Command | Description |
 | --- | --- |
+| `ord show` | Inspect one revision's metadata, optional file stats, and unified patch (defaults to `@`). |
+| `ord range-diff` | Compare two revision ranges or a revision against its predecessor using `Change_ID`s. |
 | `ord log` | List revisions or signed operations. |
 | `ord evolog` | Trace how a change evolved across rewrites (`save`, `restore`, `rebase`). |
 | `ord op` | Inspect signed operations and compare repository views between operations (`log`, `show`, `diff`). |
@@ -164,14 +166,13 @@ and Git colocation.
 - Neither the default composite profile nor the strict ML-DSA-87 profile is
   represented as CNSA 2.0 compliant, and no FIPS-validated build or
   cryptographic certification is offered.
-- Native source builds are validated in CI on Linux (`x86_64`) and Windows
-  (`x86_64`). macOS is not a supported or CI-validated platform in continuous
-  CI (`check.yml` runs the `macos-15` job only on manual dispatch). Tagged
-  releases publish prebuilt `ord` and `pqvcs-sign` archives for Linux
+- Native source builds are validated in CI on Linux (`x86_64`), Windows
+  (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`).
+  Tagged releases publish prebuilt `ord` and `pqvcs-sign` archives for Linux
   (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS
   (`aarch64-apple-darwin`), plus a `SHA256SUMS` manifest and GitHub build
   provenance attestations. Intel macOS (`x86_64-apple-darwin`) and Apple
-  Developer notarization are out of scope for the initial release milestone;
+  Developer notarization are not supported in the initial release milestone;
   crates.io publication (`publish = false`) and GitHub Marketplace listings
   remain out of scope.
 
@@ -240,8 +241,8 @@ gh attestation verify ord-<tag>-<target>.tar.gz --repo Ordinality-Labs/ordinalit
 ## Evaluate in a container
 
 If you prefer an isolated Linux environment without installing anything locally
-(or if you are on Intel macOS), build and run the Linux evaluation container
-from the repository root:
+(or if you are on Intel macOS, which is not supported natively), build and run
+the Linux evaluation container from the repository root:
 
 ```console
 docker build -t ordinality-eval .
@@ -273,8 +274,8 @@ Prerequisites:
 - Git 2.34 or newer for Git colocation.
 - Python 3 (`python3` or `python`) for the Linux quickstart JSON parsing,
   local validation scripts, and tracked Git hooks.
-- On Linux (and Unix), Bash for source builds, `scripts/install-ord.sh`, and
-  `scripts/check.sh`.
+- On Linux and Apple Silicon macOS, Bash (and Xcode Command Line Tools on
+  macOS) for source builds, `scripts/install-ord.sh`, and `scripts/check.sh`.
 - On native Windows, Visual Studio 2022 Build Tools with the **Desktop
   development with C++** workload, including the MSVC x64 compiler and linker,
   plus PowerShell 7 (`pwsh`) for `scripts/install-ord.ps1` and
@@ -336,8 +337,10 @@ Enable the repository's tracked Git hooks once per clone (`.githooks/pre-commit`
 and `.githooks/pre-push`). Both hooks always run `scripts/privacy-guard.py`
 and path-scope Rust, dependency, workflow, and automation checks via
 `scripts/ci-scope.sh`—running formatting, build-firewall, Clippy, `cargo-deny`,
-action-pin, and automation checks on commit, and the matching checks plus the
-full validation suite on push when Rust paths change:
+action-pin, and automation checks on commit, and the matching checks plus
+targeted worker checks (`scripts/check.sh --worker` or
+`pwsh scripts/check.ps1 -Worker` with `PROPTEST_CASES=16`) on push when Rust
+paths change (set `ORD_FULL_PREPUSH=1` to run the full validation suite):
 
 ```console
 scripts/install-hooks.sh        # Linux

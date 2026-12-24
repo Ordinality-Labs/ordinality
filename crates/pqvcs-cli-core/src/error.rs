@@ -65,13 +65,16 @@ pub enum CliError {
     /// `--no-verify` was passed during an `ord agent` session.
     #[error("refusing --no-verify during an agent run: repository hooks are mandatory for agents")]
     AgentNoVerify,
-    /// A pre-save hook could not be validated, started, or exited non-zero.
+    /// A lifecycle hook could not be validated, started, timed out, or exited non-zero.
     #[error(
-        "pre-save hook '{}' failed: {}",
+        "{} hook '{}' failed: {}",
+        crate::display::escape(.stage.as_bytes()),
         crate::display::escape(.hook.as_bytes()),
         crate::display::escape(.reason.as_bytes())
     )]
     HookFailed {
+        /// The lifecycle hook stage (e.g. `pre-save`, `commit-msg`, `post-save`, `pre-push`).
+        stage: String,
         /// The hook identifier or path, before display escaping.
         hook: String,
         /// Why the hook failed, before display escaping.
@@ -206,7 +209,9 @@ pub enum CliError {
     #[error("refusing to apply without confirmation: pass --yes")]
     NeedsYes,
     /// `ord verify` found a problem.
-    #[error("verification failed at operation {position}: {reason}")]
+    #[error(
+        "verification failed at operation {position}: {reason}\nhint: keep .ord intact; run 'ord verify --repair --dry-run' to check if the operation log prefix can be salvaged, or run 'ord bugreport' to collect sanitized diagnostics"
+    )]
     Verify {
         /// The Operation's position in the Operation_Log.
         position: u64,
@@ -517,5 +522,24 @@ mod tests {
         assert!(shown.contains("--from @-"), "{shown}");
         assert!(shown.contains("omit '--from'"), "{shown}");
         assert_eq!(err.stable_kind(), "restore_from_working_copy");
+    }
+
+    #[test]
+    fn verify_error_includes_actionable_recovery_hint() {
+        let err = CliError::Verify {
+            position: 3,
+            reason: "the operation log frame is damaged or holds no operation".to_owned(),
+        };
+        let shown = err.to_string();
+        assert!(
+            shown.starts_with(
+                "verification failed at operation 3: the operation log frame is damaged or holds no operation"
+            ),
+            "{shown}"
+        );
+        assert!(shown.contains("keep .ord intact"), "{shown}");
+        assert!(shown.contains("ord verify --repair --dry-run"), "{shown}");
+        assert!(shown.contains("ord bugreport"), "{shown}");
+        assert_eq!(err.stable_kind(), "verification_failed");
     }
 }

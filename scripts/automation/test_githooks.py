@@ -12,6 +12,7 @@ if _AUTOMATION_DIR not in sys.path:
     sys.path.insert(0, _AUTOMATION_DIR)
 
 from githooks_binary_replay_test import BinaryReplayHooksMixin  # noqa: E402
+from githooks_parallel_test import ParallelPreCommitHooksMixin  # noqa: E402
 from githooks_test_support import (  # noqa: E402
     assert_shared_deps_metadata,
     cleanup_template_cache as _cleanup_template_cache,
@@ -43,7 +44,7 @@ def _get_template_fixture():
     shutil.which("git") and shutil.which("sh") and shutil.which("bash"),
     "hook regression tests need git, sh, and bash",
 )
-class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
+class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest.TestCase):
     _copy_hook_support_into = staticmethod(copy_hook_support_into)
 
     @classmethod
@@ -825,6 +826,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
             ("test_required_checks.py", "RequiredChecksStub"),
             ("test_workflow_concurrency.py", "WorkflowConcurrencyStub"),
             ("test_ci_scope.py", "CiScopeStub"),
+            ("test_gha_sccache_and_scoped_caches.py", "GhaSccacheStub"),
             ("test_repro_paths.py", "ReproPathsStub"),
         )
         for filename, cls_name in ok_stubs:
@@ -884,7 +886,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
 
         # Multi-ref push accumulates paths across pushed refs and runs all owning modules.
         scope_sha = commit_branch("scope-branch", "scripts/ci-scope-graph.py", "GRAPH = True\n", "update ci-scope-graph")
-        assert_targeted(f"{wf_ref}refs/heads/scope-branch {scope_sha} refs/heads/scope-branch {stubs_sha}\n", 4)
+        assert_targeted(f"{wf_ref}refs/heads/scope-branch {scope_sha} refs/heads/scope-branch {stubs_sha}\n", 5)
 
         # Unmapped automation file, ORD_FULL_PREPUSH=1, and empty stdin fail open to the full suite.
         unknown_sha = commit_branch("unknown-branch", "scripts/automation/unknown_helper.py", "VALUE = 1\n", "add unknown automation helper")
