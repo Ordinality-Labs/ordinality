@@ -1924,10 +1924,10 @@ fn rewrite_macos_os_prefix(path: &Path) -> PathBuf {
         ("/tmp", "/private/tmp"),
         ("/etc", "/private/etc"),
     ] {
-        if let Ok(rest) = path.strip_prefix(alias) {
-            if !rest.as_os_str().is_empty() {
-                return Path::new(real).join(rest);
-            }
+        if let Ok(rest) = path.strip_prefix(alias)
+            && !rest.as_os_str().is_empty()
+        {
+            return Path::new(real).join(rest);
         }
     }
     path.to_path_buf()
