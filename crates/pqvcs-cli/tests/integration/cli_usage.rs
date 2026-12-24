@@ -363,7 +363,7 @@ fn help_describes_network_commands_and_current_flag_contracts() {
     let proof_verify_help = ord.run(["proof", "verify", "--help"]);
     assert_eq!(proof_verify_help.status.code(), Some(0));
     let proof_verify_text = String::from_utf8_lossy(&proof_verify_help.stdout);
-    for needle in ["`.ocp`", "pqvcs/proof-verify-result/v1"] {
+    for needle in ["`.ocp`", "ordinality.cli.v1"] {
         assert!(
             proof_verify_text.contains(needle),
             "expected {needle:?} in `ord proof verify --help`:\n{proof_verify_text}"

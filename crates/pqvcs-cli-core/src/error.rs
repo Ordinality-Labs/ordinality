@@ -277,16 +277,28 @@ pub enum CliError {
     /// A proof creation refusal that carries its process exit status.
     #[error("proof creation failed")]
     ProofCreate {
+        /// Formatted refusal output (human text or `ordinality.cli.v1` JSON error envelope).
+        output: String,
         /// Proof-create exit status.
         exit_code: u8,
+        /// Whether to write `output` to standard error (true in JSON mode).
+        to_stderr: bool,
     },
-    /// A proof verifier verdict that carries its stable JSON projection.
+    /// A proof verifier verdict that carries its formatted projection.
     #[error("proof verification failed")]
     ProofVerify {
         /// Stable verifier output to print.
         output: String,
-        /// Verifier contract exit status.
+        /// Verifier contract exit status (1 refused, 3 incomplete).
         exit_code: u8,
+        /// Whether to write `output` to standard error (true in JSON mode).
+        to_stderr: bool,
+    },
+    /// Global `--json` was passed to a command that does not support JSON output.
+    #[error("command '{command}' does not support --json output")]
+    JsonUnsupported {
+        /// Canonical command name that rejected `--json`.
+        command: &'static str,
     },
 }
 
@@ -351,9 +363,10 @@ impl CliError {
             Self::NotColocatable(_) => "not_colocatable",
             Self::NotColocated => "not_colocated",
             Self::HostedEnrollment(_) => "hosted_enrollment_failed",
-            Self::Io { .. } => "io_error",
+            Self::Io { .. } => "io",
             Self::ProofCreate { .. } => "proof_creation_failed",
             Self::ProofVerify { .. } => "proof_verification_failed",
+            Self::JsonUnsupported { .. } => "json_unsupported",
         }
     }
 }

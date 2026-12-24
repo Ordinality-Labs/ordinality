@@ -118,9 +118,6 @@ pub struct Summary {
 /// Arguments of `ord verify`.
 #[derive(Debug, Args)]
 pub struct VerifyArgs {
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
     /// Fail with exit code 1 if any verified device signer or agent delegator is not locally trusted.
     #[arg(long = "trusted-only")]
     pub trusted_only: bool,
@@ -129,20 +126,23 @@ pub struct VerifyArgs {
 /// Checks the repository around the resolved context directory under the read
 /// lock, without a Snapshot, and prints the summary (Requirement 16).
 pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let is_json = ctx.is_json();
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let show_progress = !args.json && io::stderr().is_terminal();
+    let show_progress = !is_json && io::stderr().is_terminal();
     let summary = verify_repo_with_progress(&repo, &mut |step| {
         if show_progress {
             eprintln!("ord: {step}");
         }
     })?;
-    if let Some(warning) = tail_warning(&summary.report) {
-        eprintln!("ord: warning: {warning}");
+    if !is_json {
+        if let Some(warning) = tail_warning(&summary.report) {
+            eprintln!("ord: warning: {warning}");
+        }
     }
     if args.trusted_only {
         enforce_trusted_only(&summary)?;
     }
-    if args.json {
+    if is_json {
         print_stdout(&json::success("verify", summary_json(&summary)))?;
     } else {
         print_stdout(&render_styled(&summary, ctx.presentation().style()))?;

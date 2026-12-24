@@ -52,9 +52,10 @@ fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory()
         String::from_utf8_lossy(&recorded.stderr)
     );
     let recorded_result = String::from_utf8(recorded.stdout).unwrap();
+    assert!(recorded_result.contains("\"schema\":\"ordinality.cli.v1\""));
+    assert!(recorded_result.contains("\"ok\":true"));
     assert!(recorded_result.contains("\"accepted\":true"));
     assert!(recorded_result.contains("\"code\":\"OK\""));
-    assert!(recorded_result.contains("pqvcs/proof-verify-result/v1"));
 
     let verifier_dir = producer.path().join("verifier-only");
     fs::create_dir(&verifier_dir).unwrap();
@@ -145,7 +146,8 @@ fn verify_proof_output(ord: &crate::common::OrdHarness, proof: &str) {
 fn assert_human_create_json(output: &[u8], git_present: bool) {
     let text = String::from_utf8(output.to_vec()).unwrap();
     for required in [
-        "\"schema\":\"pqvcs/proof-create-result/v1\"",
+        "\"schema\":\"ordinality.cli.v1\"",
+        "\"ok\":true",
         "\"accepted\":true",
         "\"code\":\"OK\"",
         "\"warrant_id\":null",
@@ -628,7 +630,7 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
         .current_dir(dir.path())
         .output()
         .unwrap();
-    assert_eq!(inc_human.status.code(), Some(2));
+    assert_eq!(inc_human.status.code(), Some(3));
     let inc_stdout = String::from_utf8(inc_human.stdout).unwrap();
     assert!(
         !inc_stdout.trim_start().starts_with('{'),
@@ -638,7 +640,7 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
     assert!(inc_stdout.contains("missing object:"), "{inc_stdout}");
     assert!(inc_stdout.contains("next action:"), "{inc_stdout}");
 
-    // JSON mode still emits the stable incomplete schema.
+    // JSON mode emits the unified ordinality.cli.v1 incomplete error envelope on stderr.
     let inc_json = std::process::Command::new(binary())
         .args(["proof", "verify"])
         .arg(&positive)
@@ -648,11 +650,24 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
         .current_dir(dir.path())
         .output()
         .unwrap();
-    assert_eq!(inc_json.status.code(), Some(2));
-    let inc_json_stdout = String::from_utf8(inc_json.stdout).unwrap();
+    assert_eq!(inc_json.status.code(), Some(3));
     assert!(
-        inc_json_stdout.contains("\"schema\":\"pqvcs/proof-incomplete/v1\""),
-        "{inc_json_stdout}"
+        inc_json.stdout.is_empty(),
+        "expected empty stdout for incomplete JSON verdict, got: {}",
+        String::from_utf8_lossy(&inc_json.stdout)
+    );
+    let inc_json_stderr = String::from_utf8(inc_json.stderr).unwrap();
+    assert!(
+        inc_json_stderr.contains("\"schema\":\"ordinality.cli.v1\""),
+        "{inc_json_stderr}"
+    );
+    assert!(
+        inc_json_stderr.contains("\"ok\":false"),
+        "{inc_json_stderr}"
+    );
+    assert!(
+        inc_json_stderr.contains("\"kind\":\"proof_incomplete\""),
+        "{inc_json_stderr}"
     );
 }
 
@@ -717,7 +732,7 @@ fn proof_verify_repo_resolves_objects_read_only_and_checks_repository_id() {
     );
     assert_eq!(snapshot(&other.work()), other_before);
 
-    // JSON mode also emits ERR_PCC_REPOSITORY_MISMATCH under pqvcs/proof-refusal/v1.
+    // JSON mode also emits ERR_PCC_REPOSITORY_MISMATCH under ordinality.cli.v1 on stderr.
     let mismatch_json = ord
         .command_in(&outside, ["proof", "verify"])
         .arg(&copied)
@@ -727,14 +742,27 @@ fn proof_verify_repo_resolves_objects_read_only_and_checks_repository_id() {
         .output()
         .unwrap();
     assert_eq!(mismatch_json.status.code(), Some(1));
-    let mismatch_json_stdout = String::from_utf8(mismatch_json.stdout).unwrap();
     assert!(
-        mismatch_json_stdout.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
-        "{mismatch_json_stdout}"
+        mismatch_json.stdout.is_empty(),
+        "expected empty stdout for refused JSON verdict, got: {}",
+        String::from_utf8_lossy(&mismatch_json.stdout)
+    );
+    let mismatch_json_stderr = String::from_utf8(mismatch_json.stderr).unwrap();
+    assert!(
+        mismatch_json_stderr.contains("\"schema\":\"ordinality.cli.v1\""),
+        "{mismatch_json_stderr}"
     );
     assert!(
-        mismatch_json_stdout.contains("\"code\":\"ERR_PCC_REPOSITORY_MISMATCH\""),
-        "{mismatch_json_stdout}"
+        mismatch_json_stderr.contains("\"ok\":false"),
+        "{mismatch_json_stderr}"
+    );
+    assert!(
+        mismatch_json_stderr.contains("\"kind\":\"proof_refused\""),
+        "{mismatch_json_stderr}"
+    );
+    assert!(
+        mismatch_json_stderr.contains("\"code\":\"ERR_PCC_REPOSITORY_MISMATCH\""),
+        "{mismatch_json_stderr}"
     );
     assert_eq!(snapshot(&other.work()), other_before);
 }
@@ -761,7 +789,7 @@ fn proof_show_rejects_fifo_and_symlink_without_hanging_and_accepts_regular_file(
         "ord proof show failed on regular file: {}",
         String::from_utf8_lossy(&ok.stderr)
     );
-    assert!(String::from_utf8_lossy(&ok.stdout).contains("\"diagnosticOnly\":true"));
+    assert!(String::from_utf8_lossy(&ok.stdout).contains("\"diagnostic_only\":true"));
 
     let run_show_with_timeout = |path: &Path| {
         let mut child = Command::new(binary())
@@ -976,15 +1004,16 @@ fn object_root_rejects_symlinks_to_valid_objects() {
         let output = verify_with_object_roots(&fixture.proof_path, &[root]);
         assert_eq!(
             output.status.code(),
-            Some(2),
+            Some(3),
             "{label} should report incomplete: stdout={} stderr={}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(output.stdout.is_empty(), "{label} expected empty stdout");
+        let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(
-            stdout.contains("\"code\":\"ERR_PCC_MISSING_OBJECT\""),
-            "{label}: {stdout}"
+            stderr.contains("\"code\":\"ERR_PCC_MISSING_OBJECT\""),
+            "{label}: {stderr}"
         );
     }
 }
@@ -1005,9 +1034,10 @@ fn object_root_corrupted_digest_does_not_block_valid_second_root() {
     }
 
     let only_bad = verify_with_object_roots(&fixture.proof_path, &[&bad_root]);
-    assert_eq!(only_bad.status.code(), Some(2));
+    assert_eq!(only_bad.status.code(), Some(3));
+    assert!(only_bad.stdout.is_empty());
     assert!(
-        String::from_utf8_lossy(&only_bad.stdout).contains("\"code\":\"ERR_PCC_MISSING_OBJECT\"")
+        String::from_utf8_lossy(&only_bad.stderr).contains("\"code\":\"ERR_PCC_MISSING_OBJECT\"")
     );
 
     let both = verify_with_object_roots(&fixture.proof_path, &[&bad_root, &good_root]);
@@ -1041,15 +1071,21 @@ fn object_root_rejects_oversized_required_file() {
     let output = verify_with_object_roots(&fixture.proof_path, &[&root]);
     assert_eq!(
         output.status.code(),
-        Some(74),
-        "oversized required file should fail with I/O error (EX_IOERR=74): stdout={} stderr={}",
+        Some(1),
+        "oversized required file in --json mode should fail with exit 1 and ordinality.cli.v1 io error: stdout={} stderr={}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("exceeds per-file limit"),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr.contains("\"schema\":\"ordinality.cli.v1\""),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("\"kind\":\"io\""), "stderr: {stderr}");
+    assert!(
+        stderr.contains("exceeds per-file limit"),
+        "stderr: {stderr}"
     );
 }
 

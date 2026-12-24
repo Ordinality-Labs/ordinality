@@ -33,9 +33,6 @@ pub enum ProofCommand {
 pub struct ShowArgs {
     /// Canonical `.ocp` proof bundle to inspect.
     pub path: PathBuf,
-    /// Emit the stable JSON diagnostic projection (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Runs a proof command.
@@ -77,7 +74,7 @@ fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         CliError::ProofShowInvalid(format!("{} at {}", error.code_str(), error.field))
     })?;
     let projection = projection_json(&envelope);
-    if args.json {
+    if ctx.is_json() {
         super::log::print(&json::success("proof show", projection))
     } else {
         super::log::print(&render(&envelope))
@@ -150,24 +147,24 @@ fn projection_json(envelope: &ProofEnvelope) -> Json {
         .map(|bytes| Json::text(String::from_utf8_lossy(bytes).into_owned()))
         .unwrap_or(Json::Null);
     Json::Object(vec![
-        ("diagnosticOnly", Json::Bool(true)),
+        ("diagnostic_only", Json::Bool(true)),
         ("schema", text_field(header, 1)),
         (
             "ids",
             Json::Object(vec![
-                ("bundleId", hex_field(header, 2)),
+                ("bundle_id", hex_field(header, 2)),
                 (
-                    "proofDigest",
+                    "proof_digest",
                     Json::text(hex::encode(envelope.transport_digest)),
                 ),
-                ("repositoryId", hex_field(repository, 2)),
-                ("changeId", hex_field(proposal, 1)),
-                ("proposalDigest", hex_field(proposal, 9)),
-                ("warrantId", hex_field(warrant, 3)),
+                ("repository_id", hex_field(repository, 2)),
+                ("change_id", hex_field(proposal, 1)),
+                ("proposal_digest", hex_field(proposal, 9)),
+                ("warrant_id", hex_field(warrant, 3)),
             ]),
         ),
         (
-            "evidenceStatuses",
+            "evidence_statuses",
             Json::Object(vec![
                 ("repository", Json::text("present_unverified")),
                 ("proposal", Json::text("present_unverified")),
@@ -179,9 +176,9 @@ fn projection_json(envelope: &ProofEnvelope) -> Json {
                 ("publication", Json::text("present_unverified")),
             ]),
         ),
-        ("producerStatusClaim", status),
+        ("producer_status_claim", status),
         (
-            "warrantScope",
+            "warrant_scope",
             Json::Object(vec![
                 ("present", bool_field(warrant, 1)),
                 ("paths", list_text_field(warrant, 13)),
@@ -191,18 +188,18 @@ fn projection_json(envelope: &ProofEnvelope) -> Json {
             "publication",
             Json::Object(vec![
                 ("kind", text_field(publication, 1)),
-                ("targetRef", text_field(publication, 2)),
-                ("beforeGitHead", hex_field(publication, 3)),
-                ("afterGitCommit", hex_field(publication, 4)),
-                ("gitTree", hex_field(publication, 5)),
-                ("ordinalHead", hex_field(publication, 6)),
-                ("mappingRecord", hex_field(publication, 7)),
+                ("target_ref", text_field(publication, 2)),
+                ("before_git_head", hex_field(publication, 3)),
+                ("after_git_commit", hex_field(publication, 4)),
+                ("git_tree", hex_field(publication, 5)),
+                ("ordinal_head", hex_field(publication, 6)),
+                ("mapping_record", hex_field(publication, 7)),
                 ("receipt", hex_field(publication, 8)),
                 ("reread", bool_field(publication, 9)),
-                ("producerStatus", text_field(publication, 10)),
+                ("producer_status", text_field(publication, 10)),
             ]),
         ),
-        ("firstRefusal", first_refusal),
+        ("first_refusal", first_refusal),
     ])
 }
 
@@ -455,14 +452,14 @@ mod tests {
     #[test]
     fn proof_show_json_shape_never_exposes_acceptance_as_verified() {
         let json = projection_json(&sample()).render();
-        assert!(json.starts_with("{\"diagnosticOnly\":true,"));
+        assert!(json.starts_with("{\"diagnostic_only\":true,"));
         for key in [
             "ids",
-            "evidenceStatuses",
-            "producerStatusClaim",
-            "warrantScope",
+            "evidence_statuses",
+            "producer_status_claim",
+            "warrant_scope",
             "publication",
-            "firstRefusal",
+            "first_refusal",
         ] {
             assert!(json.contains(&format!("\"{key}\":")));
         }
@@ -489,6 +486,6 @@ mod tests {
         });
         assert!(projection_json(&envelope)
             .render()
-            .ends_with("\"firstRefusal\":null}"));
+            .ends_with("\"first_refusal\":null}"));
     }
 }

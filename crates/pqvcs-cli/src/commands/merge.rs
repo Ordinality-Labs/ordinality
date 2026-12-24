@@ -27,6 +27,7 @@ use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -101,7 +102,7 @@ fn merge_with_terminal(
     if args.dry_run {
         return merge_dry_run(args, ctx);
     }
-    let message = if args.message.is_none() && is_terminal {
+    let message = if args.message.is_none() && is_terminal && !ctx.is_json() {
         let prompt = {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
             refuse_git_in_progress(&repo, args.force)?;
@@ -139,7 +140,12 @@ fn merge_with_terminal(
     let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
 
     let (report, _) = super::prepare(&repo, &mut idx, &signer, key_store, &[])?;
-    print_snapshot_warnings(&report);
+    let warnings: Vec<String> = if ctx.is_json() {
+        report.warnings.iter().map(ToString::to_string).collect()
+    } else {
+        print_snapshot_warnings(&report);
+        Vec::new()
+    };
     let snapshot_op = report.op.clone();
 
     apply_merge_locked(
@@ -149,9 +155,12 @@ fn merge_with_terminal(
         args,
         message.as_deref(),
         snapshot_op.as_ref(),
+        ctx.is_json(),
+        warnings,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_merge_locked(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -159,6 +168,8 @@ fn apply_merge_locked(
     args: &MergeArgs,
     message: Option<&str>,
     snapshot_op: Option<&ObjectId>,
+    as_json: bool,
+    warnings: Vec<String>,
 ) -> Result<(), CliError> {
     let plan = (|| -> Result<MergeOutcomePlan, CliError> {
         let view = load_current_view(repo.store(), idx)?;
@@ -175,7 +186,12 @@ fn apply_merge_locked(
         conflicted_revs,
     } = plan
     else {
-        return write_stdout("already up to date\n").map_err(|e| after_snapshot(snapshot_op, e));
+        let out = if as_json {
+            merge_json(None, false, true, None, &[], &[], warnings)
+        } else {
+            "already up to date\n".to_owned()
+        };
+        return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op, e));
     };
 
     let needs_checkout = old_wc_tree != new_wc_tree;
@@ -207,13 +223,26 @@ fn apply_merge_locked(
         })?;
     }
 
-    let mut out = summary;
-    if !conflicted_revs.is_empty() {
-        out.push_str(&format_conflict_summary(
+    let out = if as_json {
+        merge_json(
+            Some(&op),
+            false,
+            false,
+            Some(&next_view.working_copy),
+            &created,
             &conflicted_revs,
-            &next_view.working_copy,
-        ));
-    }
+            warnings,
+        )
+    } else {
+        let mut out = summary;
+        if !conflicted_revs.is_empty() {
+            out.push_str(&format_conflict_summary(
+                &conflicted_revs,
+                &next_view.working_copy,
+            ));
+        }
+        out
+    };
 
     write_stdout(&out)
         .and_then(|()| super::finish(repo, idx, signer))
@@ -241,19 +270,87 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         let MergeOutcomePlan::Apply {
             old_wc_tree,
             new_wc_tree,
+            next_view,
+            created,
             summary,
             conflicted_revs,
-            ..
         } = plan
         else {
+            if ctx.is_json() {
+                return write_stdout(&merge_json(None, true, true, None, &[], &[], Vec::new()));
+            }
             return write_stdout("already up to date\n");
         };
+        if ctx.is_json() {
+            return write_stdout(&merge_json(
+                None,
+                true,
+                false,
+                Some(&next_view.working_copy),
+                &created,
+                &conflicted_revs,
+                Vec::new(),
+            ));
+        }
 
         let mut out = summary;
         out.push_str(&format_dry_run_conflicts(&conflicted_revs));
         out.push_str(&render_wc_diff(state.overlay, &old_wc_tree, &new_wc_tree)?);
         write_stdout(&out)
     })
+}
+
+fn merge_json(
+    op_id: Option<&ObjectId>,
+    dry_run: bool,
+    up_to_date: bool,
+    working_copy: Option<&ObjectId>,
+    created: &[ObjectId],
+    conflicted: &[(ObjectId, Vec<Vec<u8>>)],
+    warnings: Vec<String>,
+) -> String {
+    let created_json = created
+        .iter()
+        .map(|id| Json::text(id.render()))
+        .collect::<Vec<_>>();
+    let conflicted_json = conflicted
+        .iter()
+        .map(|(rev, paths)| {
+            Json::Object(vec![
+                ("revision", Json::text(rev.render())),
+                ("conflict_count", Json::Number(paths.len() as u64)),
+                (
+                    "paths",
+                    Json::Array(paths.iter().map(|p| Json::text(escape(p))).collect()),
+                ),
+            ])
+        })
+        .collect::<Vec<_>>();
+    let warnings_json = warnings.into_iter().map(Json::text).collect::<Vec<_>>();
+    let mut fields = vec![
+        (
+            "op_id",
+            match op_id {
+                Some(id) => Json::text(id.render()),
+                None => Json::Null,
+            },
+        ),
+        ("dry_run", Json::Bool(dry_run)),
+        ("up_to_date", Json::Bool(up_to_date)),
+        (
+            "working_copy",
+            match working_copy {
+                Some(id) => Json::text(id.render()),
+                None => Json::Null,
+            },
+        ),
+        ("created", Json::Array(created_json)),
+        ("conflicted", Json::Array(conflicted_json)),
+    ];
+    if !warnings_json.is_empty() {
+        fields.push(("warnings", Json::Array(warnings_json)));
+    }
+    json::success("merge", Json::Object(fields))
 }
 
 /// Checks whether a merge will create a real multi-parent merge commit and, if

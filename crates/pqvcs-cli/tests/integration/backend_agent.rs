@@ -432,9 +432,16 @@ fn proof_scope_child(work: &Path) {
         !negative.status.success(),
         "out-of-scope proof create unexpectedly succeeded"
     );
-    let refusal = String::from_utf8(negative.stdout).unwrap();
+    assert!(
+        negative.stdout.is_empty(),
+        "expected empty stdout for JSON refusal, got: {}",
+        String::from_utf8_lossy(&negative.stdout)
+    );
+    let refusal = String::from_utf8(negative.stderr).unwrap();
     for needle in [
-        "\"schema\":\"pqvcs/proof-refusal/v1\"",
+        "\"schema\":\"ordinality.cli.v1\"",
+        "\"ok\":false",
+        "\"kind\":\"proof_refused\"",
         "\"accepted\":false",
         "\"code\":\"ERR_ACW_SCOPE\"",
         "\"field\":\"warrant.paths\"",

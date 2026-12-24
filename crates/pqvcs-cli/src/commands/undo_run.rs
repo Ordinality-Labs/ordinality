@@ -34,6 +34,7 @@ use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{corrupt, load_change_from_store, load_view};
+use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -126,7 +127,12 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     // run lookup first: recovery, dead-run closure and the automatic Snapshot
     // are every writing command's first repository changes.
     let (report, _) = crate::commands::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    let warnings: Vec<String> = if ctx.is_json() {
+        report.warnings.iter().map(ToString::to_string).collect()
+    } else {
+        print_snapshot_warnings(&report);
+        Vec::new()
+    };
     let snapshot_op = report.op.clone();
 
     let prepared = prepare(
@@ -140,12 +146,18 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
-        let text = format!("nothing to undo for run {}\n", prepared.run_hex);
+        let text = if ctx.is_json() {
+            undo_run_json(None, &prepared, None, false, false, warnings)
+        } else {
+            format!("nothing to undo for run {}\n", prepared.run_hex)
+        };
         return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
-    let preview = render_preview(&prepared.plans);
-    if let Err(e) = write_stdout(&preview) {
-        return Err(after_snapshot(snapshot_op.as_ref(), e));
+    if !ctx.is_json() {
+        let preview = render_preview(&prepared.plans);
+        if let Err(e) = write_stdout(&preview) {
+            return Err(after_snapshot(snapshot_op.as_ref(), e));
+        }
     }
     if let Some(plan) = prepared
         .plans
@@ -159,7 +171,14 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             },
         ));
     }
-    let confirmed = confirm(args.yes).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let confirmed = if ctx.is_json() {
+        if !args.yes {
+            return Err(after_snapshot(snapshot_op.as_ref(), CliError::NeedsYes));
+        }
+        true
+    } else {
+        confirm(args.yes).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
+    };
     if !confirmed {
         return Ok(());
     }
@@ -193,7 +212,11 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         source: Box::new(source),
     })?;
 
-    let text = render_done(&prepared, &target, &checkout_report);
+    let text = if ctx.is_json() {
+        undo_run_json(Some(&op), &prepared, Some(&target), false, true, warnings)
+    } else {
+        render_done(&prepared, &target, &checkout_report)
+    };
     write_stdout(&text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -220,8 +243,31 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             case_insensitive,
         )?;
         if prepared.plans.is_empty() {
-            let text = format!("nothing to undo for run {}\n", prepared.run_hex);
+            let text = if ctx.is_json() {
+                undo_run_json(None, &prepared, None, true, false, Vec::new())
+            } else {
+                format!("nothing to undo for run {}\n", prepared.run_hex)
+            };
             return write_stdout(&text);
+        }
+        if ctx.is_json() {
+            if let Some(plan) = prepared
+                .plans
+                .iter()
+                .find(|plan| plan.action == Action::Refuse)
+            {
+                return Err(CliError::UndoRunExistingConflict {
+                    path: escape(&plan.path),
+                });
+            }
+            return write_stdout(&undo_run_json(
+                None,
+                &prepared,
+                None,
+                true,
+                false,
+                Vec::new(),
+            ));
         }
         let preview = render_preview(&prepared.plans);
         write_stdout(&preview)?;
@@ -236,6 +282,50 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         Ok(())
     })
+}
+
+fn undo_run_json(
+    op: Option<&ObjectId>,
+    prepared: &Prepared,
+    target: Option<&Target>,
+    dry_run: bool,
+    applied: bool,
+    warnings: Vec<String>,
+) -> String {
+    let actions = prepared
+        .plans
+        .iter()
+        .map(|plan| {
+            Json::Object(vec![
+                ("path", Json::text(escape(&plan.path))),
+                ("action", Json::text(plan.action.name())),
+            ])
+        })
+        .collect();
+    let has_conflicts = prepared
+        .plans
+        .iter()
+        .any(|plan| plan.action == Action::Conflict);
+    json::success(
+        "undo",
+        Json::Object(vec![
+            ("mode", Json::text("run")),
+            ("op_id", Json::opt_text(op.map(ObjectId::render))),
+            ("run_id", Json::text(prepared.run_hex.clone())),
+            ("dry_run", Json::Bool(dry_run)),
+            ("applied", Json::Bool(applied)),
+            (
+                "revision",
+                Json::opt_text(target.map(|t| t.revision.render())),
+            ),
+            ("has_conflicts", Json::Bool(has_conflicts)),
+            ("actions", Json::Array(actions)),
+            (
+                "warnings",
+                Json::Array(warnings.into_iter().map(Json::text).collect()),
+            ),
+        ]),
+    )
 }
 
 /// Resolves the run, computes its before and after Trees, and plans every

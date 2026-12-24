@@ -50,6 +50,17 @@ pub fn error(command: &str, error: &CliError) -> String {
     )
 }
 
+/// One runtime-error envelope with structured extra fields on `error`,
+/// terminated by a newline.
+pub fn error_with_fields(
+    command: &str,
+    kind: &str,
+    message: impl Into<String>,
+    extra_fields: Vec<(&'static str, Json)>,
+) -> String {
+    pqvcs_kernel::json::error_envelope(SCHEMA, command, kind, message, extra_fields)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

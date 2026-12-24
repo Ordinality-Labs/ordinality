@@ -13,13 +13,24 @@ use pqvcs_wire::change_proof::{
 
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::Json;
+use crate::json::{self, Json};
 
 pub(crate) const CREATE_SCHEMA: &str = "pqvcs/proof-create-result/v1";
 const VERIFY_CONTRACT: &str = "pqvcs/read-only-verifier-contract/v1";
 const VERIFY_RESULT_SCHEMA: &str = "pqvcs/proof-verify-result/v1";
 const REFUSAL_SCHEMA: &str = "pqvcs/proof-refusal/v1";
 const INCOMPLETE_SCHEMA: &str = "pqvcs/proof-incomplete/v1";
+
+/// Returns whether the compatibility switch `ORD_LEGACY_PROOF_JSON=1` is active.
+///
+/// When enabled, `ord proof create` and `ord proof verify` emit the legacy
+/// `pqvcs/proof-*-v1` JSON objects directly to stdout instead of wrapping them
+/// in `ordinality.cli.v1`.
+pub(crate) fn legacy_proof_json() -> bool {
+    crate::env::var_os("ORD_LEGACY_PROOF_JSON")
+        .and_then(|v| v.into_string().ok())
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
 
 fn budget_json() -> Json {
     Json::Object(vec![
@@ -119,12 +130,12 @@ pub(crate) fn format_create_refusal(
             .as_ref()
             .map(|path| String::from_utf8_lossy(path).into_owned());
         let next_action = create_refusal_next_action(refusal, path_text.as_deref());
-        return Json::Object(vec![
-            ("schema", Json::text(REFUSAL_SCHEMA)),
+        let extra = vec![
             ("accepted", Json::Bool(false)),
+            ("status", Json::text("refused")),
             ("code", Json::text(refusal.code_str())),
             ("field", Json::text(refusal.field)),
-            ("path", path_text.map_or(Json::Null, Json::text)),
+            ("path", path_text.clone().map_or(Json::Null, Json::text)),
             ("rule", Json::text("canonical-path-coverage")),
             (
                 "expected_scope",
@@ -149,9 +160,17 @@ pub(crate) fn format_create_refusal(
                     "not_checked",
                 ]),
             ),
-        ])
-        .render()
-            + "\n";
+        ];
+        if legacy_proof_json() {
+            let mut legacy = vec![("schema", Json::text(REFUSAL_SCHEMA))];
+            legacy.extend(extra);
+            return Json::Object(legacy).render() + "\n";
+        }
+        let mut message = format!("proof refused: {} at {}", refusal.code_str(), refusal.field);
+        if let Some(path) = &path_text {
+            let _ = write!(message, " (path: {path})");
+        }
+        return json::error_with_fields("proof create", "proof_refused", &message, extra);
     }
 
     let escaped_path = refusal.path.as_deref().map(escape);
@@ -175,10 +194,13 @@ pub(crate) fn format_create_refusal(
     out
 }
 
-/// Prints a formatted `ord proof create` refusal and returns exit code 1.
-pub(crate) fn create_refused(output: String) -> CliError {
-    print!("{output}");
-    CliError::ProofCreate { exit_code: 1 }
+/// Wraps a formatted `ord proof create` refusal in [`CliError::ProofCreate`].
+pub(crate) fn create_refused(output: String, json: bool) -> CliError {
+    CliError::ProofCreate {
+        output,
+        exit_code: 1,
+        to_stderr: json && !legacy_proof_json(),
+    }
 }
 
 /// Formats an accepted `ord proof verify` result in either JSON or plain human text.
@@ -191,8 +213,7 @@ pub(crate) fn format_verify_accepted(
     if !json {
         return "proof accepted\n".to_owned();
     }
-    Json::Object(vec![
-        ("schema", Json::text(VERIFY_RESULT_SCHEMA)),
+    let fields = vec![
         ("contract", Json::text(VERIFY_CONTRACT)),
         ("accepted", Json::Bool(true)),
         ("status", Json::text("accepted")),
@@ -215,9 +236,13 @@ pub(crate) fn format_verify_accepted(
             evaluation_time.map_or(Json::Null, Json::Number),
         ),
         ("input", input_json(version)),
-    ])
-    .render()
-        + "\n"
+    ];
+    if legacy_proof_json() {
+        let mut legacy = vec![("schema", Json::text(VERIFY_RESULT_SCHEMA))];
+        legacy.extend(fields);
+        return Json::Object(legacy).render() + "\n";
+    }
+    json::success("proof verify", Json::Object(fields))
 }
 
 /// Formats an `ord proof verify` refusal (including parse failures) in either JSON or plain human text.
@@ -254,8 +279,7 @@ pub(crate) fn format_verify_refusal(
         if let Some(status) = statuses.get_mut(category) {
             *status = "refused";
         }
-        return Json::Object(vec![
-            ("schema", Json::text(REFUSAL_SCHEMA)),
+        let extra = vec![
             ("contract", Json::text(VERIFY_CONTRACT)),
             ("accepted", Json::Bool(false)),
             ("status", Json::text("refused")),
@@ -283,9 +307,17 @@ pub(crate) fn format_verify_refusal(
                     .offset
                     .map_or(Json::Null, |offset| Json::Number(offset as u64)),
             ),
-        ])
-        .render()
-            + "\n";
+        ];
+        if legacy_proof_json() {
+            let mut legacy = vec![("schema", Json::text(REFUSAL_SCHEMA))];
+            legacy.extend(extra);
+            return Json::Object(legacy).render() + "\n";
+        }
+        let mut message = format!("proof refused: {} at {}", refusal.code_str(), refusal.field);
+        if let Some(path) = &refusal.path {
+            let _ = write!(message, " (path: {})", String::from_utf8_lossy(path));
+        }
+        return json::error_with_fields("proof verify", "proof_refused", &message, extra);
     }
 
     let mut out = String::new();
@@ -311,8 +343,7 @@ pub(crate) fn format_verify_incomplete(
     json: bool,
 ) -> String {
     if json {
-        return Json::Object(vec![
-            ("schema", Json::text(INCOMPLETE_SCHEMA)),
+        let extra = vec![
             ("contract", Json::text(VERIFY_CONTRACT)),
             ("accepted", Json::Bool(false)),
             ("status", Json::text("incomplete")),
@@ -329,9 +360,18 @@ pub(crate) fn format_verify_incomplete(
             ),
             ("input", input_json(version)),
             ("offset", Json::Null),
-        ])
-        .render()
-            + "\n";
+        ];
+        if legacy_proof_json() {
+            let mut legacy = vec![("schema", Json::text(INCOMPLETE_SCHEMA))];
+            legacy.extend(extra);
+            return Json::Object(legacy).render() + "\n";
+        }
+        return json::error_with_fields(
+            "proof verify",
+            "proof_incomplete",
+            "proof incomplete: supply the missing evidence",
+            extra,
+        );
     }
 
     let mut out = String::from("proof incomplete: supply the missing evidence\n");
@@ -353,8 +393,12 @@ pub(crate) fn format_verify_incomplete(
 }
 
 /// Wraps a formatted verifier failure in [`CliError::ProofVerify`].
-pub(crate) fn verify_error(output: String, exit_code: u8) -> CliError {
-    CliError::ProofVerify { output, exit_code }
+pub(crate) fn verify_error(output: String, exit_code: u8, json: bool) -> CliError {
+    CliError::ProofVerify {
+        output,
+        exit_code,
+        to_stderr: json && !legacy_proof_json(),
+    }
 }
 
 #[cfg(test)]
@@ -370,7 +414,10 @@ mod tests {
 
         let json = format_create_refusal(&refusal, &scope, true);
         assert!(json.starts_with('{'));
-        assert!(json.contains("\"schema\":\"pqvcs/proof-refusal/v1\""));
+        assert!(json.contains("\"schema\":\"ordinality.cli.v1\""));
+        assert!(json.contains("\"command\":\"proof create\""));
+        assert!(json.contains("\"ok\":false"));
+        assert!(json.contains("\"kind\":\"proof_refused\""));
         assert!(json.contains("\"code\":\"ERR_ACW_SCOPE\""));
 
         let human = format_create_refusal(&refusal, &scope, false);
@@ -386,7 +433,8 @@ mod tests {
     fn verify_refusal_and_incomplete_format_human_and_json_modes() {
         let refusal = PccRefusal::new(RefusalCode::PccCapsuleMismatch, "envelope.bytes");
         let json = format_verify_refusal(&refusal, None, ProofVersion::V1, true);
-        assert!(json.contains("pqvcs/proof-refusal/v1"));
+        assert!(json.contains("\"schema\":\"ordinality.cli.v1\""));
+        assert!(json.contains("\"kind\":\"proof_refused\""));
         assert!(json.contains("pqvcs/change-proof/v1"));
         let json_v2 = format_verify_refusal(&refusal, None, ProofVersion::V2, true);
         assert!(json_v2.contains("pqvcs/change-proof/v2"));
@@ -404,7 +452,8 @@ mod tests {
         });
         let incomplete = IncompleteProof { missing };
         let inc_json = format_verify_incomplete(&incomplete, None, ProofVersion::V1, true);
-        assert!(inc_json.contains("pqvcs/proof-incomplete/v1"));
+        assert!(inc_json.contains("\"schema\":\"ordinality.cli.v1\""));
+        assert!(inc_json.contains("\"kind\":\"proof_incomplete\""));
         let inc_human = format_verify_incomplete(&incomplete, None, ProofVersion::V1, false);
         assert!(!inc_human.trim_start().starts_with('{'), "{inc_human}");
         assert!(inc_human.contains("proof incomplete"), "{inc_human}");

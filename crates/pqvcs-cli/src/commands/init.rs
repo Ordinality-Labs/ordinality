@@ -21,6 +21,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::write_warning;
+use crate::json::{self, Json};
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
@@ -80,7 +81,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
     let staging = make_staging_dir(&root)?;
-    let op = match build_repository(&staging, &key_store, hash, profile) {
+    let op = match build_repository(&staging, &key_store, hash, profile, ctx.is_json()) {
         Ok(op) => op,
         Err(error) => {
             let _ = fs::remove_dir_all(&staging);
@@ -104,7 +105,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
-        finish_snapshot(&root, &key_store, !args.no_git, preflight)
+        finish_snapshot(&root, &key_store, !args.no_git, preflight, ctx.is_json())
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -142,11 +143,17 @@ fn build_repository(
     key_store: &KeyStore,
     hash: HashAlgorithm,
     profile: Profile,
+    as_json: bool,
 ) -> Result<ObjectId, CliError> {
     let repo = Repo::init(staging_root, hash, profile)?;
     let mut idx = super::open_index_write(&repo)?;
-    let mut stderr = io::stderr();
-    let signer = device_signer(&repo, key_store, &mut stderr)?;
+    let signer = if as_json {
+        let mut sink = io::sink();
+        device_signer(&repo, key_store, &mut sink)?
+    } else {
+        let mut stderr = io::stderr();
+        device_signer(&repo, key_store, &mut stderr)?
+    };
 
     let tree = Tree::empty().encode()?;
     let tree_id = repo.store().put(&tree)?;
@@ -180,14 +187,22 @@ fn finish_snapshot(
     key_store: &KeyStore,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
+    as_json: bool,
 ) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let mut stderr = io::stderr();
-    let signer = device_signer(&repo, key_store, &mut stderr)?;
+    let signer = if as_json {
+        let mut sink = io::sink();
+        device_signer(&repo, key_store, &mut sink)?
+    } else {
+        let mut stderr = io::stderr();
+        device_signer(&repo, key_store, &mut stderr)?
+    };
     let mut bridge = super::BridgeContext::default();
+    let mut warnings = Vec::new();
     if colocate {
-        if let Some((git, config)) = colocate_after_init(&repo, preflight)? {
+        if let Some((git, config)) = colocate_after_init(&repo, preflight, as_json, &mut warnings)?
+        {
             bridge.set_git(git);
             bridge.set_config(config);
         }
@@ -200,11 +215,16 @@ fn finish_snapshot(
     }
     let report = scan::snapshot_with_context(&repo, &mut idx, &signer, &[], &mut bridge)?;
     for warning in &report.warnings {
-        write_warning(&warning.to_string());
+        if as_json {
+            warnings.push(warning.to_string());
+        } else {
+            write_warning(&warning.to_string());
+        }
     }
+    let colocated = crate::git::colocate::is_colocated(&repo);
     let git_status = if !colocate {
         "off (skipped with --no-git)"
-    } else if crate::git::colocate::is_colocated(&repo) {
+    } else if colocated {
         "active"
     } else {
         "off (git unavailable)"
@@ -213,20 +233,45 @@ fn finish_snapshot(
         Profile::Default => "default",
         Profile::Strict => "strict",
     };
-    let key_prefix: String = hex::encode(signer.key().key_id().as_bytes())
-        .chars()
-        .take(KEY_PREFIX_CHARS)
-        .collect();
+    let hash_name = match repo.config().hash {
+        HashAlgorithm::Sha384 => "sha384",
+        HashAlgorithm::Sha512 => "sha512",
+    };
+    let key_hex = hex::encode(signer.key().key_id().as_bytes());
+    let key_prefix: String = key_hex.chars().take(KEY_PREFIX_CHARS).collect();
     let tracked_files = count_tracked_files(&repo, &idx)?;
-    let root_shown = escape(repo.root().as_os_str().as_encoded_bytes());
-    let text = format!(
-        "initialized ord repository at {root_shown}\n\
-         \x20 git colocation: {git_status}\n\
-         \x20 signing profile: {profile}\n\
-         \x20 device key: {key_prefix}\n\
-         \x20 tracked files: {tracked_files}\n\
-         next: ord status, ord save -m \"<message>\", ord verify\n"
-    );
+    let text = if as_json {
+        json::success(
+            "init",
+            Json::Object(vec![
+                ("root", Json::text(repo.root().display().to_string())),
+                (
+                    "repository",
+                    Json::text(hex::encode(repo.config().repository)),
+                ),
+                ("colocated", Json::Bool(colocated)),
+                ("git_colocation", Json::text(git_status)),
+                ("profile", Json::text(profile)),
+                ("hash", Json::text(hash_name)),
+                ("device_key", Json::text(key_hex)),
+                ("tracked_files", Json::Number(tracked_files as u64)),
+                (
+                    "warnings",
+                    Json::Array(warnings.into_iter().map(Json::text).collect()),
+                ),
+            ]),
+        )
+    } else {
+        let root_shown = escape(repo.root().as_os_str().as_encoded_bytes());
+        format!(
+            "initialized ord repository at {root_shown}\n\
+             \x20 git colocation: {git_status}\n\
+             \x20 signing profile: {profile}\n\
+             \x20 device key: {key_prefix}\n\
+             \x20 tracked files: {tracked_files}\n\
+             next: ord status, ord save -m \"<message>\", ord verify\n"
+        )
+    };
     write_stdout(&text)?;
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
 }
@@ -249,13 +294,20 @@ fn count_tracked_files(repo: &Repo, idx: &OpIndex) -> Result<usize, CliError> {
 fn colocate_after_init(
     repo: &Repo,
     preflight: Option<crate::git::colocate::PreflightGit>,
+    as_json: bool,
+    warnings: &mut Vec<String>,
 ) -> Result<Option<(crate::git::binary::Git, crate::git::config::GitConfig)>, CliError> {
     if preflight.is_none() {
         if let Err(unavailable) = crate::git::binary::Git::find(repo.root()) {
-            write_warning(&format!(
+            let msg = format!(
                 "Git colocation is off: {}; run `ord git colocate` after installing or repairing Git",
                 unavailable.0
-            ));
+            );
+            if as_json {
+                warnings.push(msg);
+            } else {
+                write_warning(&msg);
+            }
             return Ok(None);
         }
     }

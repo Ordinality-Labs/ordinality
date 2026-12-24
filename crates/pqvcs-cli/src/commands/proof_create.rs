@@ -29,7 +29,7 @@ use pqvcs_wire::rec_codec::{put_b, put_id, put_id_list, put_n, put_u64, HashAlg,
 use super::proof_output;
 use super::RunContext;
 use crate::error::CliError;
-use crate::json::Json;
+use crate::json::{self, Json};
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::proof::{self, AuthorityScope, CaptureInput};
@@ -42,9 +42,6 @@ pub struct ProofCreateArgs {
     /// The description of the saved change.
     #[arg(short = 'm', long = "message")]
     pub message: Option<String>,
-    /// Emit the stable JSON result or refusal.
-    #[arg(long)]
-    pub json: bool,
     /// Use an existing signed agent change warrant.
     #[arg(long, value_name = "PATH")]
     pub warrant: Option<PathBuf>,
@@ -62,9 +59,6 @@ pub struct ProofWarrantArgs {
     /// Write the signed `.acw` warrant to this path.
     #[arg(long, value_name = "PATH")]
     pub output: PathBuf,
-    /// Emit JSON output.
-    #[arg(long)]
-    pub json: bool,
 }
 const POLICY_BYTES: &[u8] = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
 
@@ -219,16 +213,17 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
     let output_path = ctx.resolve_external(&args.output);
     let stored_warrant = StoredRecord::from_signed(&signed_warrant).encode()?;
     write_atomic(&output_path, &stored_warrant, false)?;
-    if args.json {
-        let output = Json::Object(vec![
-            ("warrant_id", Json::text(hex::encode(&warrant_id))),
-            (
-                "warrant_path",
-                Json::text(args.output.to_string_lossy().into_owned()),
-            ),
-        ])
-        .render()
-            + "\n";
+    if ctx.is_json() {
+        let output = json::success(
+            "proof warrant",
+            Json::Object(vec![
+                ("warrant_id", Json::text(hex::encode(&warrant_id))),
+                (
+                    "warrant_path",
+                    Json::text(args.output.to_string_lossy().into_owned()),
+                ),
+            ]),
+        );
         print!("{output}");
     } else {
         println!("warrant {}", args.output.display());
@@ -540,8 +535,9 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
                         proof_output::format_create_refusal(
                             &error,
                             &warrant.fields.paths,
-                            args.json,
+                            ctx.is_json(),
                         ),
+                        ctx.is_json(),
                     ));
                 }
                 return Err(CliError::Proof(error.to_string()));
@@ -1010,8 +1006,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             || default_relative_proof_path.clone(),
             |path| path.display().to_string(),
         );
-        let output = Json::Object(vec![
-            ("schema", Json::text(proof_output::CREATE_SCHEMA)),
+        let fields = vec![
             ("accepted", Json::Bool(true)),
             ("code", Json::text("OK")),
             (
@@ -1117,11 +1112,15 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
                     ("publication", evidence("verified", Vec::new())),
                 ]),
             ),
-        ])
-        .render()
-            + "\n";
-        if args.json {
-            Ok(output)
+        ];
+        if ctx.is_json() {
+            if proof_output::legacy_proof_json() {
+                let mut legacy = vec![("schema", Json::text(proof_output::CREATE_SCHEMA))];
+                legacy.extend(fields);
+                Ok(Json::Object(legacy).render() + "\n")
+            } else {
+                Ok(json::success("proof create", Json::Object(fields)))
+            }
         } else {
             Ok(format!("proof {}\n", proof_path.display()))
         }

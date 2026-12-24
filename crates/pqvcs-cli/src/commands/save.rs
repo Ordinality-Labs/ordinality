@@ -26,6 +26,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_view, strip_repo_prefix};
+use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
@@ -78,7 +79,8 @@ fn save_with_terminal(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    let (message, repo) = if args.message.is_none() && is_terminal {
+    let mut warnings = Vec::new();
+    let (message, repo) = if args.message.is_none() && is_terminal && !ctx.is_json() {
         let (editor_spec, template, repo_root, config, colocated, signer_kind) = {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
             let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
@@ -153,7 +155,11 @@ fn save_with_terminal(
             if signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
             }
-            eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
+            if ctx.is_json() {
+                warnings.push("skipping pre-save hooks (--no-verify)".to_owned());
+            } else {
+                eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
+            }
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
             if crate::hooks::has_pre_save_hooks(repo.root(), repo.config(), colocated)? {
@@ -208,7 +214,13 @@ fn save_with_terminal(
     } else {
         None
     };
-    print_snapshot_warnings(&scan.report);
+    if ctx.is_json() {
+        for warning in &scan.report.warnings {
+            warnings.push(warning.to_string());
+        }
+    } else {
+        print_snapshot_warnings(&scan.report);
+    }
 
     let (view, working_copy_rev, current) = match &scan.changed {
         Some((snap_view, snap_rev)) => (
@@ -258,6 +270,8 @@ fn save_with_terminal(
     )?;
     batch.finish()?;
 
+    let described_hex = described.render();
+    let next_hex = next.render();
     let save_created = [described, next];
     let mut pending_ops = Vec::with_capacity(2);
     if let Some((ref snap_view, ref snap_rev)) = scan.changed {
@@ -280,27 +294,59 @@ fn save_with_terminal(
         .cloned()
         .ok_or(KernelError::InvalidParams("save recorded no operation"))?;
 
-    let short_id: String = current
-        .id
-        .render()
-        .chars()
-        .take(CHANGE_PREFIX_CHARS)
-        .collect();
-    let mut text = format!(
-        "saved {short_id} ({} added, {} modified, {} deleted)",
-        diff.added.len(),
-        diff.modified.len(),
-        diff.deleted.len(),
-    );
-    if !description.is_empty() {
-        text.push_str(": ");
-        text.push_str(&escape(&description));
-    }
-    if let Some(path) = proof_path {
-        text.push_str("\nproof ");
-        text.push_str(&path.display().to_string());
-    }
-    text.push('\n');
+    let text = if ctx.is_json() {
+        let added = diff.added.iter().map(|p| Json::text(escape(p))).collect();
+        let modified = diff
+            .modified
+            .iter()
+            .map(|p| Json::text(escape(p)))
+            .collect();
+        let deleted = diff.deleted.iter().map(|p| Json::text(escape(p))).collect();
+        json::success(
+            "save",
+            Json::Object(vec![
+                ("op_id", Json::text(op.render())),
+                ("change_id", Json::text(current.id.render())),
+                ("revision", Json::text(described_hex)),
+                ("next_revision", Json::text(next_hex)),
+                ("description", Json::text(escape(&description))),
+                ("added", Json::Array(added)),
+                ("modified", Json::Array(modified)),
+                ("deleted", Json::Array(deleted)),
+                (
+                    "proof_path",
+                    Json::opt_text(proof_path.as_ref().map(|p| p.display().to_string())),
+                ),
+                (
+                    "warnings",
+                    Json::Array(warnings.into_iter().map(Json::text).collect()),
+                ),
+            ]),
+        )
+    } else {
+        let short_id: String = current
+            .id
+            .render()
+            .chars()
+            .take(CHANGE_PREFIX_CHARS)
+            .collect();
+        let mut text = format!(
+            "saved {short_id} ({} added, {} modified, {} deleted)",
+            diff.added.len(),
+            diff.modified.len(),
+            diff.deleted.len(),
+        );
+        if !description.is_empty() {
+            text.push_str(": ");
+            text.push_str(&escape(&description));
+        }
+        if let Some(path) = proof_path {
+            text.push_str("\nproof ");
+            text.push_str(&path.display().to_string());
+        }
+        text.push('\n');
+        text
+    };
     let persist_wc_state = || -> Result<(), CliError> {
         if scan.changed.is_some() || scan.save_state() {
             scan.state.save(&repo)?;
@@ -740,6 +786,11 @@ pub(crate) fn print_snapshot_warnings(report: &SnapshotReport) {
     for warning in &report.warnings {
         eprintln!("ord: warning: {warning}");
     }
+}
+
+/// Returns a Snapshot's warnings as plain strings for structured JSON output.
+pub(crate) fn snapshot_warning_messages(report: &SnapshotReport) -> Vec<String> {
+    report.warnings.iter().map(ToString::to_string).collect()
 }
 
 /// Writes command output to standard output as one operation.

@@ -18,6 +18,7 @@ use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
+use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -75,7 +76,12 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
     let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    let warnings: Vec<String> = if ctx.is_json() {
+        report.warnings.iter().map(ToString::to_string).collect()
+    } else {
+        print_snapshot_warnings(&report);
+        Vec::new()
+    };
 
     let view_id = idx
         .current_view()
@@ -126,7 +132,18 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
             })
         }
     };
-    let text = render_restore(&plan.resolved_paths, &report);
+    let text = if ctx.is_json() {
+        restore_json(
+            Some(&op),
+            false,
+            from_expr,
+            Some(&restored),
+            &plan.resolved_paths,
+            warnings,
+        )
+    } else {
+        render_restore(&plan.resolved_paths, &report)
+    };
     write_stdout(&text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -151,6 +168,16 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
             from_expr,
             &paths,
         )?;
+        if ctx.is_json() {
+            return write_stdout(&restore_json(
+                None,
+                true,
+                from_expr,
+                None,
+                &plan.resolved_paths,
+                Vec::new(),
+            ));
+        }
         let header = if plan.resolved_paths.is_empty() {
             format!(
                 "would restore all paths from {}",
@@ -176,6 +203,39 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
         )?;
         write_stdout(&out)
     })
+}
+
+fn restore_json(
+    op: Option<&ObjectId>,
+    dry_run: bool,
+    from: &str,
+    revision: Option<&ObjectId>,
+    resolved_paths: &[Vec<u8>],
+    warnings: Vec<String>,
+) -> String {
+    json::success(
+        "restore",
+        Json::Object(vec![
+            ("op_id", Json::opt_text(op.map(ObjectId::render))),
+            ("dry_run", Json::Bool(dry_run)),
+            ("from", Json::text(escape(from.as_bytes()))),
+            ("revision", Json::opt_text(revision.map(ObjectId::render))),
+            ("all_paths", Json::Bool(resolved_paths.is_empty())),
+            (
+                "paths",
+                Json::Array(
+                    resolved_paths
+                        .iter()
+                        .map(|p| Json::text(escape(p)))
+                        .collect(),
+                ),
+            ),
+            (
+                "warnings",
+                Json::Array(warnings.into_iter().map(Json::text).collect()),
+            ),
+        ]),
+    )
 }
 
 fn plan_restore(

@@ -67,15 +67,28 @@ pub struct Presentation {
     pub pager: bool,
     /// How timestamps are formatted in human-readable output.
     pub time: TimeFormat,
+    /// Whether machine-readable JSON output (`--json`) is active.
+    pub json: bool,
 }
 
 impl Presentation {
-    /// Plain, uncolored, unpaged UTC presentation suitable for pipes, JSON, and unit tests.
+    /// Plain, uncolored, unpaged UTC presentation suitable for pipes and unit tests.
     pub const fn plain() -> Self {
         Self {
             color: false,
             pager: false,
             time: TimeFormat::Utc,
+            json: false,
+        }
+    }
+
+    /// Plain, uncolored, unpaged UTC presentation with JSON output enabled.
+    pub const fn json() -> Self {
+        Self {
+            color: false,
+            pager: false,
+            time: TimeFormat::Utc,
+            json: true,
         }
     }
 
@@ -99,7 +112,7 @@ impl Presentation {
         stdout_is_tty: bool,
     ) -> Self {
         if is_json {
-            return Self::plain();
+            return Self::json();
         }
         let color_enabled = resolve_color(color, stdout_is_tty);
         let pager_enabled = stdout_is_tty && !no_pager;
@@ -113,6 +126,7 @@ impl Presentation {
             color: color_enabled,
             pager: pager_enabled,
             time: time_format,
+            json: false,
         }
     }
 
@@ -640,7 +654,7 @@ mod tests {
             true,
             true,
         );
-        assert_eq!(json_pres, Presentation::plain());
+        assert_eq!(json_pres, Presentation::json());
     }
 
     #[test]

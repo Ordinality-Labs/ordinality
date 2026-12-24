@@ -122,22 +122,47 @@ impl ProvenanceReport {
 /// Runs `ord provenance <REVSET>` under a shared read lock without taking a
 /// working-copy snapshot.
 pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let is_json = ctx.is_json() || args.format == ProvenanceFormat::Json;
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let verification = verify::verify_repo(&repo)?;
+    let mut warnings = Vec::new();
     if let Some(warning) = verify::tail_warning(&verification.report) {
-        eprintln!("ord: warning: {warning}");
+        if is_json {
+            warnings.push(warning);
+        } else {
+            eprintln!("ord: warning: {warning}");
+        }
     }
     let idx = super::open_index_read_only(&repo)?;
-    let you = warn_unreadable_key(&repo);
+    let you = if is_json {
+        match pqvcs_keystore::KeyStore::device_default()
+            .and_then(|ks| crate::commands::log::device_key(&repo, &ks))
+        {
+            Ok(Some((id, _))) => Some(id),
+            Ok(None) => None,
+            Err(e) => {
+                warnings.push(format!("could not read local device key: {e}"));
+                None
+            }
+        }
+    } else {
+        warn_unreadable_key(&repo)
+    };
     let mut listing = Listing::open(&repo, &idx, |_| you)?;
     let selected = revset::resolve_set(&repo, &idx, &args.revset, &mut listing)?;
 
     let report = collect_report(&repo, &idx, you, &args.revset, &selected, verification)?;
 
-    let output = match args.format {
-        ProvenanceFormat::Text => render_text(&report),
-        ProvenanceFormat::Markdown => render_markdown(&report),
-        ProvenanceFormat::Json => json::success("provenance", report_json(&report)),
+    let output = if is_json {
+        json::success("provenance", report_json_with_warnings(&report, &warnings))
+    } else {
+        match args.format {
+            ProvenanceFormat::Text => render_text(&report),
+            ProvenanceFormat::Markdown => render_markdown(&report),
+            ProvenanceFormat::Json => {
+                json::success("provenance", report_json_with_warnings(&report, &warnings))
+            }
+        }
     };
     print(&output)
 }
@@ -537,7 +562,12 @@ fn to_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
+#[cfg(test)]
 fn report_json(report: &ProvenanceReport) -> Json {
+    report_json_with_warnings(report, &[])
+}
+
+fn report_json_with_warnings(report: &ProvenanceReport, warnings: &[String]) -> Json {
     let human_signers = report
         .human_signers
         .iter()
@@ -638,6 +668,10 @@ fn report_json(report: &ProvenanceReport) -> Json {
         ),
         ("human_signers", Json::Array(human_signers)),
         ("agent_runs", Json::Array(agent_runs)),
+        (
+            "warnings",
+            Json::Array(warnings.iter().cloned().map(Json::text).collect()),
+        ),
     ])
 }
 

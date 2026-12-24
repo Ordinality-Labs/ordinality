@@ -22,11 +22,14 @@ use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use super::log::{device_algorithm, device_key, print_paged, warn_unreadable_key, Listing};
+use super::log::{
+    device_algorithm, device_key, format_time, print, print_paged, warn_unreadable_key, Listing,
+};
 use super::tree_path::{self, TreeEntry};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::AGENT_RUN_VAR;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -53,6 +56,20 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
     let presentation = ctx.presentation();
+    if ctx.is_json() {
+        let data = match &args.path {
+            None => key_report_json(&repo)?,
+            Some(path) => path_report_json(
+                &repo,
+                ctx.work_dir(),
+                path,
+                args.revision.as_deref(),
+                limit,
+                presentation,
+            )?,
+        };
+        return print(&json::success("who", data));
+    }
     let text = match &args.path {
         None => {
             if crate::git::colocate::is_colocated(&repo) {
@@ -120,6 +137,108 @@ fn key_report(repo: &Repo, style: Style) -> Result<String, CliError> {
         );
     }
     Ok(out)
+}
+
+fn key_report_json(repo: &Repo) -> Result<Json, CliError> {
+    let store = KeyStore::device_default()?;
+    let config = repo.config();
+    let (key_id, alg, label) = match device_key(repo, &store)? {
+        Some((id, alg)) => {
+            let trust = TrustStore::load_merged(Some(repo), Some(&store))?;
+            let label = trust.label(&id).map(str::to_owned);
+            (Some(hex::encode(id.as_bytes())), alg, label)
+        }
+        None => (None, device_algorithm(config.profile), None),
+    };
+    let profile = match config.profile {
+        Profile::Default => "default",
+        Profile::Strict => "strict",
+    };
+    Ok(Json::Object(vec![
+        ("mode", Json::text("device")),
+        ("key_id", Json::opt_text(key_id)),
+        (
+            "label",
+            Json::opt_text(label.as_deref().map(|l| escape(l.as_bytes()))),
+        ),
+        ("profile", Json::text(profile)),
+        ("algorithm", Json::text(escape(alg.id()))),
+        ("key_store", Json::text(store.describe())),
+        ("run_id", Json::opt_text(agent_run())),
+    ]))
+}
+
+fn path_report_json(
+    repo: &Repo,
+    cwd: &Path,
+    path: &Path,
+    revision: Option<&str>,
+    limit: usize,
+    presentation: Presentation,
+) -> Result<Json, CliError> {
+    let names = tree_path::repo_names(repo.root(), cwd, path, repo.config().case_insensitive)?;
+    let idx = super::open_index_read_only(repo)?;
+    let mut listing =
+        Listing::open_with_presentation(repo, &idx, warn_unreadable_key, presentation)?;
+    let shown = names
+        .iter()
+        .map(|n| escape(n))
+        .collect::<Vec<_>>()
+        .join("/");
+    let mut revisions = Vec::new();
+    let start_id = match revision {
+        Some(expr) => Some(revset::resolve(repo, &idx, expr)?),
+        None => listing.view()?.map(|v| v.working_copy),
+    };
+    if limit > 0 {
+        if let Some(mut id) = start_id {
+            let mut change = listing.change(&id)?;
+            let mut here = tree_path::lookup(repo, &change.tree, &names)?;
+            loop {
+                let parent = match change.parents.first() {
+                    Some(parent_id) => {
+                        let parent = listing.change(parent_id)?;
+                        let entry = tree_path::lookup(repo, &parent.tree, &names)?;
+                        Some((parent_id.clone(), parent, entry))
+                    }
+                    None => None,
+                };
+                let before = parent.as_ref().and_then(|(_, _, entry)| entry.clone());
+                if here != before {
+                    let action = match (&here, &before) {
+                        (Some(_), None) => "added",
+                        (None, _) => "deleted",
+                        (Some(_), Some(_)) => "changed",
+                    };
+                    let signer = idx.creator(&id).map(|op| listing.signer(op));
+                    revisions.push(Json::Object(vec![
+                        ("action", Json::text(action)),
+                        ("change_id", Json::text(change.id.render())),
+                        ("revision", Json::text(id.render())),
+                        ("time", Json::text(format_time(change.time))),
+                        ("signer", Json::opt_text(signer)),
+                        ("description", Json::text(escape(&change.description))),
+                    ]));
+                    if revisions.len() >= limit {
+                        break;
+                    }
+                }
+                match parent {
+                    Some((parent_id, parent_change, entry)) => {
+                        id = parent_id;
+                        change = parent_change;
+                        here = entry;
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    Ok(Json::Object(vec![
+        ("mode", Json::text("path")),
+        ("path", Json::text(shown)),
+        ("revisions", Json::Array(revisions)),
+    ]))
 }
 
 /// The Run_ID of the Agent_Run this process runs in: the 32 hex digits of

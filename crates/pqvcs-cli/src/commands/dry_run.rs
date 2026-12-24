@@ -63,12 +63,16 @@ pub(crate) fn run_dry_run<T>(
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     refuse_git_in_progress(&repo, force)?;
     let idx = super::open_index_read_only(&repo)?;
-    warn_dry_run_preflight(&repo, &idx, command)?;
+    if !ctx.is_json() {
+        warn_dry_run_preflight(&repo, &idx, command)?;
+    }
 
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let simulated_view = if idx.current_view().is_some() {
         let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-        print_snapshot_warnings(&scan.report);
+        if !ctx.is_json() {
+            print_snapshot_warnings(&scan.report);
+        }
         scan.changed.map(|(view, _)| view)
     } else {
         None

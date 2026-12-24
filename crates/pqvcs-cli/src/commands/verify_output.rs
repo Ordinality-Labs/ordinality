@@ -123,6 +123,10 @@ pub fn summary_json(summary: &Summary) -> Json {
             }
         })
         .collect();
+    let warnings: Vec<Json> = tail_warning(&summary.report)
+        .into_iter()
+        .map(Json::text)
+        .collect();
     Json::Object(vec![
         ("operations", Json::Number(summary.operations)),
         ("signers", Json::Array(signers)),
@@ -141,6 +145,7 @@ pub fn summary_json(summary: &Summary) -> Json {
                 ),
             ]),
         ),
+        ("warnings", Json::Array(warnings)),
     ])
 }
 

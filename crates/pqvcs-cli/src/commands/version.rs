@@ -12,18 +12,19 @@ pub const CLAP_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (Ordinality)
 pub const VERSION_BANNER: &str = concat!("ord ", env!("CARGO_PKG_VERSION"), " (Ordinality)");
 
 /// Arguments of `ord version`.
-#[derive(Debug, Args)]
-pub struct VersionArgs {
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
-}
+#[derive(Debug, Default, Args)]
+pub struct VersionArgs {}
 
 /// Prints the CLI identity. Positive identification matters because `ord` is
 /// also the name of unrelated software; installers must not guess from the
 /// file name alone.
-pub fn version(args: &VersionArgs) -> Result<(), CliError> {
-    let text = if args.json {
+pub fn version(_args: &VersionArgs) -> Result<(), CliError> {
+    version_with_json(false)
+}
+
+/// Prints the CLI identity in either human-readable text or `ordinality.cli.v1` JSON.
+pub fn version_with_json(json: bool) -> Result<(), CliError> {
+    let text = if json {
         json::success(
             "version",
             Json::Object(vec![

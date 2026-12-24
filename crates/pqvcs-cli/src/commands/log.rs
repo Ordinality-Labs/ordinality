@@ -51,6 +51,7 @@ use crate::diff_search::DiffFilter;
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
+use crate::json::{self, Json};
 use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::prefs::{LayeredPreferences, LogPlaceholder, LogTemplate, PrefKey, TemplateSegment};
@@ -202,9 +203,15 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
         .transpose()?;
     let idx = super::open_index_read_only(&repo)?;
-    crate::git::import::warn_if_git_stale(&repo, &idx);
-    let mut listing =
-        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
+    if !ctx.is_json() {
+        crate::git::import::warn_if_git_stale(&repo, &idx);
+    }
+    let find_you = if ctx.is_json() {
+        silent_device_key
+    } else {
+        warn_unreadable_key
+    };
+    let mut listing = Listing::open_with_presentation(&repo, &idx, find_you, ctx.presentation())?;
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -262,7 +269,11 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         };
         listing.revisions(&query)?
     };
-    print_paged(&text, ctx)
+    if ctx.is_json() {
+        print(&text)
+    } else {
+        print_paged(&text, ctx)
+    }
 }
 
 struct RevisionQuery<'a> {
@@ -369,6 +380,14 @@ pub(crate) fn warn_unreadable_key(repo: &Repo) -> Option<KeyId> {
             None
         }
     }
+}
+
+fn silent_device_key(repo: &Repo) -> Option<KeyId> {
+    KeyStore::device_default()
+        .and_then(|store| device_key(repo, &store))
+        .ok()
+        .flatten()
+        .map(|(id, _)| id)
 }
 
 /// Writes `text` directly to standard output. A closed pipe (`ord log | head`)
@@ -547,14 +566,28 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// Revisions matching `query` in deterministic topological DAG order,
     /// rendered with an ASCII DAG graph by default or flat lines with
     /// `--no-graph`.
+    fn empty_revisions_output(&self, format: LogFormat) -> String {
+        if self.presentation.json {
+            json::success(
+                "log",
+                Json::Object(vec![
+                    ("mode", Json::text("revisions")),
+                    ("revisions", Json::Array(Vec::new())),
+                ]),
+            )
+        } else {
+            empty_format_output(format)
+        }
+    }
+
     fn revisions(&mut self, query: &RevisionQuery<'_>) -> Result<String, CliError> {
         let view = self.view()?;
         if query.revision.is_none() && query.limit < usize::MAX {
             if query.limit == 0 {
-                return Ok(empty_format_output(query.format));
+                return Ok(self.empty_revisions_output(query.format));
             }
             let Some(view) = view else {
-                return Ok(empty_format_output(query.format));
+                return Ok(self.empty_revisions_output(query.format));
             };
             return self.revisions_bounded(&view, query);
         }
@@ -576,12 +609,12 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 Some(view) => {
                     revset::ancestors_of_cached(store, [view.working_copy.clone()], &mut changes)?
                 }
-                None => return Ok(empty_format_output(query.format)),
+                None => return Ok(self.empty_revisions_output(query.format)),
             }
         };
 
         if query.limit == 0 || selected.is_empty() {
-            return Ok(empty_format_output(query.format));
+            return Ok(self.empty_revisions_output(query.format));
         }
 
         for id in &selected {
@@ -652,7 +685,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         if selected.is_empty() {
-            return Ok(empty_format_output(query.format));
+            return Ok(self.empty_revisions_output(query.format));
         }
 
         // Compute effective parent edges within `selected` (nearest selected
@@ -814,7 +847,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         if matched.is_empty() {
-            return Ok(empty_format_output(query.format));
+            return Ok(self.empty_revisions_output(query.format));
         }
 
         let selected: HashSet<ObjectId> = matched.into_iter().collect();
@@ -908,10 +941,76 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
-        if !query.no_graph {
+        if !query.no_graph || self.presentation.json {
             for (name, rev) in self.ensure_git_metadata()?.mapping.remote_branches() {
                 remote_map.entry(rev).or_default().push(escape(&name));
             }
+        }
+
+        if self.presentation.json {
+            let mut rows = Vec::with_capacity(ordered.len());
+            for id in ordered {
+                let Some(change) = changes.get(id) else {
+                    continue;
+                };
+                let (time, signer, _tag) = self.revision_origin(id, change);
+                let is_wc = working_copy == Some(id);
+                let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
+                let git_commit = self
+                    .ensure_git_metadata()?
+                    .mapping
+                    .git_for_revision(id)
+                    .map(|g| hex::encode(g.bytes()));
+                let parents = change
+                    .parents
+                    .iter()
+                    .map(|p| Json::text(p.render()))
+                    .collect();
+                let branches = branch_map
+                    .get(id)
+                    .map_or_else(Vec::new, |v| v.iter().cloned().map(Json::text).collect());
+                let remotes = remote_map
+                    .get(id)
+                    .map_or_else(Vec::new, |v| v.iter().cloned().map(Json::text).collect());
+                let tags = tag_map
+                    .get(id)
+                    .map_or_else(Vec::new, |v| v.iter().cloned().map(Json::text).collect());
+                let mut fields = vec![
+                    ("change_id", Json::text(change.id.render())),
+                    ("revision", Json::text(id.render())),
+                    ("parents", Json::Array(parents)),
+                    ("time_ms", Json::Number(time)),
+                    ("time", Json::text(format_utc_time(time))),
+                    ("signer", Json::text(signer)),
+                    ("description", Json::text(escape(&change.description))),
+                    ("working_copy", Json::Bool(is_wc)),
+                    ("conflicted", Json::Bool(has_conflict)),
+                    ("branches", Json::Array(branches)),
+                    ("remote_branches", Json::Array(remotes)),
+                    ("tags", Json::Array(tags)),
+                    (
+                        "git_commit",
+                        match git_commit {
+                            Some(commit) => Json::text(commit),
+                            None => Json::Null,
+                        },
+                    ),
+                ];
+                if let Some(details) = details_map.get(id) {
+                    fields.push((
+                        "details",
+                        Json::Array(details.iter().cloned().map(Json::text).collect()),
+                    ));
+                }
+                rows.push(Json::Object(fields));
+            }
+            return Ok(json::success(
+                "log",
+                Json::Object(vec![
+                    ("mode", Json::text("revisions")),
+                    ("revisions", Json::Array(rows)),
+                ]),
+            ));
         }
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
@@ -1122,10 +1221,44 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     .map_or_else(String::new, |summary| format!("  {summary}"))
             };
             let op_hex = hex::encode(op.op_id.digest());
-            matched.push((op_hex, time, op_type_label, signer, detail, op.undone));
+            let op_render = op.op_id.render();
+            matched.push((
+                op_hex,
+                op_render,
+                time,
+                op_type_label,
+                signer,
+                detail,
+                op.undone,
+            ));
         }
         if query.reverse {
             matched.reverse();
+        }
+        if self.presentation.json {
+            let items = matched
+                .into_iter()
+                .map(
+                    |(_op_hex, op_render, time, op_type_label, signer, detail, is_undone)| {
+                        Json::Object(vec![
+                            ("op_id", Json::text(op_render)),
+                            ("time_ms", Json::Number(time)),
+                            ("time", Json::text(format_utc_time(time))),
+                            ("op_type", Json::text(op_type_label)),
+                            ("signer", Json::text(signer)),
+                            ("undone", Json::Bool(is_undone)),
+                            ("detail", Json::text(detail.trim().to_owned())),
+                        ])
+                    },
+                )
+                .collect();
+            return Ok(json::success(
+                "log",
+                Json::Object(vec![
+                    ("mode", Json::text("ops")),
+                    ("operations", Json::Array(items)),
+                ]),
+            ));
         }
         let op_unique =
             shortest_unique_prefixes(matched.iter().map(|m| m.0.as_str()), MIN_UNIQUE_PREFIX);
@@ -1133,7 +1266,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         let time_mode = self.presentation.time;
         let now_ms = self.now_ms;
         let mut out = String::new();
-        for (op_hex, time, op_type_label, signer, detail, is_undone) in &matched {
+        for (op_hex, _op_render, time, op_type_label, signer, detail, is_undone) in &matched {
             let undone = if *is_undone {
                 style.dim("  (undone)")
             } else {

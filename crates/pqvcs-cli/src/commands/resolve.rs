@@ -22,6 +22,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::prefs::{LayeredPreferences, PrefKey};
@@ -215,6 +216,11 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
     }
     if let Some(raw_tool) = args.tool.as_deref() {
+        if ctx.is_json() {
+            return Err(CliError::Resolve(
+                "external merge tools (--tool) are not supported in --json mode; use --list, --show, --extract, --take, or --mark-resolved".to_owned(),
+            ));
+        }
         let (explicit_tool, effective_paths) =
             disambiguate_tool_arg(raw_tool, args.all, &args.paths);
         return apply_tool_workflow(
@@ -227,6 +233,12 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
     }
     if args.all {
+        if ctx.is_json() {
+            return Err(CliError::Resolve(
+                "choose one of --list, --show, --extract, --take, or --mark-resolved in --json mode"
+                    .to_owned(),
+            ));
+        }
         let repo_dir = Repo::discover_dir(ctx.repo_dir())?;
         let prefs = LayeredPreferences::load(repo_dir.as_deref())?;
         let configured_cmd = prefs
@@ -245,7 +257,7 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             "choose one of --list, --show, --extract, --take, --mark-resolved, or --tool (or configure merge.tool / merge.tool_cmd)".to_owned(),
         ));
     }
-    if rev_expr.is_some() {
+    if rev_expr.is_some() || ctx.is_json() {
         let out = render_conflict_list(ctx, rev_expr, &args.paths)?;
         return write_stdout(&out);
     }
@@ -367,6 +379,16 @@ fn render_conflict_list(
     let target = load_target_revision(&repo, &idx, rev_expr)?;
     let conflicts = conflict_entries(&target.flat);
     if conflicts.is_empty() {
+        if ctx.is_json() {
+            return Ok(json::success(
+                "resolve",
+                Json::Object(vec![
+                    ("mode", Json::text("list")),
+                    ("revision", Json::text(target.rev_id.render())),
+                    ("conflicts", Json::Array(Vec::new())),
+                ]),
+            ));
+        }
         return Ok("no conflicts\n".to_owned());
     }
     let target_paths = if raw_paths.is_empty() {
@@ -389,6 +411,84 @@ fn render_conflict_list(
     } else {
         None
     };
+    if ctx.is_json() {
+        let mut items = Vec::with_capacity(target_paths.len());
+        for path in target_paths {
+            let Some(entry) = conflicts.get(&path) else {
+                continue;
+            };
+            let conflict = load_conflict(&repo, &entry.target)?;
+            let summary = conflict::summarize_multi(repo.store(), &conflict)?;
+            let modified = match &wc_state {
+                Some(state) => is_conflict_modified_on_disk(&repo, state, &path, &conflict)?,
+                None => false,
+            };
+            let mut sides = Vec::new();
+            if summary.is_multi_sided() {
+                for (idx, side) in summary.adds.iter().enumerate() {
+                    sides.push(Json::Object(vec![
+                        (
+                            "label",
+                            Json::text(format!("side {}", idx.saturating_add(1))),
+                        ),
+                        ("detail", Json::text(side.render_detailed())),
+                    ]));
+                }
+                for (idx, base) in summary.bases.iter().enumerate() {
+                    sides.push(Json::Object(vec![
+                        (
+                            "label",
+                            Json::text(format!("base {}", idx.saturating_add(1))),
+                        ),
+                        ("detail", Json::text(base.render_detailed())),
+                    ]));
+                }
+            } else {
+                let (cur_label, base_label, oth_label) = conflict::side_labels(summary.origin);
+                sides.push(Json::Object(vec![
+                    ("label", Json::text(cur_label)),
+                    ("detail", Json::text(summary.current.render_detailed())),
+                ]));
+                sides.push(Json::Object(vec![
+                    ("label", Json::text(base_label)),
+                    ("detail", Json::text(summary.after.render_detailed())),
+                ]));
+                sides.push(Json::Object(vec![
+                    ("label", Json::text(oth_label)),
+                    ("detail", Json::text(summary.before.render_detailed())),
+                ]));
+            }
+            items.push(Json::Object(vec![
+                ("path", Json::text(escape(&path))),
+                ("kind", Json::text(summary.kind.as_str())),
+                (
+                    "origin",
+                    match conflict::origin_label(summary.origin) {
+                        Some(origin) => Json::text(origin),
+                        None => Json::Null,
+                    },
+                ),
+                (
+                    "hunk_count",
+                    match summary.hunk_count {
+                        Some(hunks) => Json::Number(hunks as u64),
+                        None => Json::Null,
+                    },
+                ),
+                ("modified_on_disk", Json::Bool(modified)),
+                ("multi_sided", Json::Bool(summary.is_multi_sided())),
+                ("sides", Json::Array(sides)),
+            ]));
+        }
+        return Ok(json::success(
+            "resolve",
+            Json::Object(vec![
+                ("mode", Json::text("list")),
+                ("revision", Json::text(target.rev_id.render())),
+                ("conflicts", Json::Array(items)),
+            ]),
+        ));
+    }
     let mut out = String::new();
     for path in target_paths {
         let Some(entry) = conflicts.get(&path) else {
@@ -542,6 +642,21 @@ fn extract_side(
         }
     }
 
+    if ctx.is_json() {
+        return write_stdout(&json::success(
+            "resolve",
+            Json::Object(vec![
+                ("mode", Json::text("extract")),
+                ("revision", Json::text(target.rev_id.render())),
+                ("path", Json::text(escape(&resolved))),
+                ("side", Json::text(side_label)),
+                (
+                    "destination",
+                    Json::text(escape(dest.as_os_str().as_encoded_bytes())),
+                ),
+            ]),
+        ));
+    }
     let text = format!(
         "extracted {side_label} side of {} to {}\n",
         escape(&resolved),
@@ -648,7 +763,12 @@ fn apply_resolution(
         &[]
     };
     let report = scan::snapshot_preserving_conflicts(&repo, &mut idx, &signer, preserve_paths)?;
-    print_snapshot_warnings(&report);
+    let warnings = if ctx.is_json() {
+        super::save::snapshot_warning_messages(&report)
+    } else {
+        print_snapshot_warnings(&report);
+        Vec::new()
+    };
     let snapshot_op = report.op.clone();
 
     let result = (|| -> Result<PreparedResolution, CliError> {
@@ -754,7 +874,40 @@ fn apply_resolution(
         None
     };
 
-    let text = render_resolved(&resolved_details, checkout_report.as_ref());
+    let text = if ctx.is_json() {
+        let mode_label = match mode {
+            ResolutionMode::Take(_) => "take",
+            ResolutionMode::MarkResolved { .. } => "mark_resolved",
+        };
+        let resolved_json = resolved_details
+            .iter()
+            .map(|(path, detail)| {
+                Json::Object(vec![
+                    ("path", Json::text(escape(path))),
+                    ("detail", Json::text(detail.clone())),
+                ])
+            })
+            .collect();
+        let mut fields = vec![
+            ("mode", Json::text(mode_label)),
+            ("op_id", Json::text(op.render())),
+            ("revision", Json::text(rewrite.resolved_id.render())),
+            (
+                "working_copy",
+                Json::text(rewrite.next_view.working_copy.render()),
+            ),
+            ("resolved", Json::Array(resolved_json)),
+        ];
+        if !warnings.is_empty() {
+            fields.push((
+                "warnings",
+                Json::Array(warnings.into_iter().map(Json::text).collect()),
+            ));
+        }
+        json::success("resolve", Json::Object(fields))
+    } else {
+        render_resolved(&resolved_details, checkout_report.as_ref())
+    };
     write_stdout(&text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {

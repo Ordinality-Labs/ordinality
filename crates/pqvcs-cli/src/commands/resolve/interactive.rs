@@ -477,6 +477,16 @@ pub(super) fn show_conflicts(
     let case_insensitive = repo.config().case_insensitive;
     let target_paths = if all {
         if conflicts.is_empty() {
+            if ctx.is_json() {
+                return write_stdout(&json::success(
+                    "resolve",
+                    Json::Object(vec![
+                        ("mode", Json::text("show")),
+                        ("revision", Json::text(target.rev_id.render())),
+                        ("conflicts", Json::Array(Vec::new())),
+                    ]),
+                ));
+            }
             return write_stdout("no conflicts\n");
         }
         conflicts.keys().cloned().collect::<Vec<_>>()
@@ -492,6 +502,46 @@ pub(super) fn show_conflicts(
         }
         out
     };
+
+    if ctx.is_json() {
+        let mut items = Vec::with_capacity(target_paths.len());
+        for path in &target_paths {
+            let entry = conflicts
+                .get(path)
+                .ok_or_else(|| not_conflicted_error(path, &conflicts))?;
+            let conflict = load_conflict(&repo, &entry.target)?;
+            let summary = conflict::summarize_multi(repo.store(), &conflict)?;
+            let preview =
+                conflict::render_preview_multi(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)?;
+            items.push(Json::Object(vec![
+                ("path", Json::text(escape(path))),
+                ("kind", Json::text(summary.kind.as_str())),
+                (
+                    "origin",
+                    match conflict::origin_label(summary.origin) {
+                        Some(origin) => Json::text(origin),
+                        None => Json::Null,
+                    },
+                ),
+                (
+                    "hunk_count",
+                    match summary.hunk_count {
+                        Some(hunks) => Json::Number(hunks as u64),
+                        None => Json::Null,
+                    },
+                ),
+                ("preview", Json::text(preview)),
+            ]));
+        }
+        return write_stdout(&json::success(
+            "resolve",
+            Json::Object(vec![
+                ("mode", Json::text("show")),
+                ("revision", Json::text(target.rev_id.render())),
+                ("conflicts", Json::Array(items)),
+            ]),
+        ));
+    }
 
     let mut out = String::new();
     for (idx, path) in target_paths.iter().enumerate() {

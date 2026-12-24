@@ -117,9 +117,6 @@ pub struct AgentListArgs {
     /// Show only runs that exited with a non-zero exit code.
     #[arg(long)]
     pub failed: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord agent show`.
@@ -134,9 +131,6 @@ pub struct AgentShowArgs {
     /// Include unified patch diffs for changed files.
     #[arg(long)]
     pub patch: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments of `ord agent diff`.
@@ -148,9 +142,6 @@ pub struct AgentDiffArgs {
     /// Show per-file change kinds and line counts instead of unified hunks.
     #[arg(long)]
     pub stat: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
     /// Limit diff output to these file or directory paths.
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -912,7 +903,7 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
         runs.push(summary);
     }
 
-    if args.json {
+    if ctx.is_json() {
         let items = runs
             .iter()
             .map(|summary| Json::Object(run_summary_fields(summary)))
@@ -1060,7 +1051,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         .and_then(|(run, named)| super::log::read_delegation_record(&repo, run, named))
         .map(|record| delegation_scope_patterns(&record, &repo.config().repository));
 
-    if args.json {
+    if ctx.is_json() {
         let mut members = run_summary_fields(&summary);
         append_scope_json(&mut members, scope_patterns.as_ref());
         let paths = changes

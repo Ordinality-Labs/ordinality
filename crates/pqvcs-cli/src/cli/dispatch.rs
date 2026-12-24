@@ -536,7 +536,7 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
         if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
             return None;
         }
-        if text == "--no-pager" {
+        if text == "--no-pager" || text == "--json" {
             idx = idx.saturating_add(1);
             continue;
         }

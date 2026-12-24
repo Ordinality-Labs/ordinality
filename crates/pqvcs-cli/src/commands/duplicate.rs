@@ -21,7 +21,9 @@ use super::integrate::{
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
+use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -57,6 +59,7 @@ struct DuplicatePlan {
     new_wc_tree: ObjectId,
     next_view: View,
     created: Vec<ObjectId>,
+    duplicated_entries: Vec<(ObjectId, ChangeId, ObjectId)>,
     summary_lines: Vec<String>,
     conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
 }
@@ -74,7 +77,12 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
 
     let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    let warnings: Vec<String> = if ctx.is_json() {
+        report.warnings.iter().map(ToString::to_string).collect()
+    } else {
+        print_snapshot_warnings(&report);
+        Vec::new()
+    };
     let snapshot_op = report.op.clone();
 
     let plan = (|| -> Result<DuplicatePlan, CliError> {
@@ -117,17 +125,22 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
         })?;
     }
 
-    let mut out = String::new();
-    for line in &plan.summary_lines {
-        out.push_str(line);
-        out.push('\n');
-    }
-    if !plan.conflicted_revs.is_empty() {
-        out.push_str(&format_conflict_summary(
-            &plan.conflicted_revs,
-            &plan.next_view.working_copy,
-        ));
-    }
+    let out = if ctx.is_json() {
+        duplicate_json(Some(&op), false, &plan, warnings)
+    } else {
+        let mut out = String::new();
+        for line in &plan.summary_lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+        if !plan.conflicted_revs.is_empty() {
+            out.push_str(&format_conflict_summary(
+                &plan.conflicted_revs,
+                &plan.next_view.working_copy,
+            ));
+        }
+        out
+    };
 
     write_stdout(&out)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
@@ -145,6 +158,10 @@ fn duplicate_dry_run(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliEr
         let view = state.effective_view()?;
         let plan = compute_duplicate(state.repo, state.overlay, state.idx, &view, args, true)?;
 
+        if ctx.is_json() {
+            return write_stdout(&duplicate_json(None, true, &plan, Vec::new()));
+        }
+
         let mut out = String::new();
         for line in &plan.summary_lines {
             out.push_str(line);
@@ -158,6 +175,55 @@ fn duplicate_dry_run(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliEr
         )?);
         write_stdout(&out)
     })
+}
+
+fn duplicate_json(
+    op: Option<&ObjectId>,
+    dry_run: bool,
+    plan: &DuplicatePlan,
+    warnings: Vec<String>,
+) -> String {
+    let duplicated = plan
+        .duplicated_entries
+        .iter()
+        .map(|(source, change_id, revision)| {
+            Json::Object(vec![
+                ("source", Json::text(source.render())),
+                ("change_id", Json::text(change_id.render())),
+                ("revision", Json::text(revision.render())),
+            ])
+        })
+        .collect();
+    let conflicts = plan
+        .conflicted_revs
+        .iter()
+        .map(|(rev, paths)| {
+            Json::Object(vec![
+                ("revision", Json::text(rev.render())),
+                (
+                    "paths",
+                    Json::Array(paths.iter().map(|p| Json::text(escape(p))).collect()),
+                ),
+            ])
+        })
+        .collect();
+    json::success(
+        "duplicate",
+        Json::Object(vec![
+            ("op_id", Json::opt_text(op.map(ObjectId::render))),
+            ("dry_run", Json::Bool(dry_run)),
+            (
+                "working_copy",
+                Json::text(plan.next_view.working_copy.render()),
+            ),
+            ("duplicated", Json::Array(duplicated)),
+            ("conflicts", Json::Array(conflicts)),
+            (
+                "warnings",
+                Json::Array(warnings.into_iter().map(Json::text).collect()),
+            ),
+        ]),
+    )
 }
 
 fn compute_duplicate(
@@ -228,6 +294,7 @@ fn compute_duplicate(
     let now = SystemClock.now();
     let mut duplicated: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
+    let mut duplicated_entries: Vec<(ObjectId, ChangeId, ObjectId)> = Vec::new();
     let mut summary_lines: Vec<String> = Vec::new();
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
     let mut last_tree = old_wc_change.tree.clone();
@@ -295,6 +362,7 @@ fn compute_duplicate(
             rev_prefix(&new_id)
         ));
         duplicated.insert(rev_id.clone(), new_id.clone());
+        duplicated_entries.push((rev_id.clone(), new_change_id, new_id.clone()));
         created.push(new_id.clone());
         if !conflicts.is_empty() {
             conflicted_revs.push((new_id, conflicts));
@@ -317,6 +385,7 @@ fn compute_duplicate(
         new_wc_tree: last_tree,
         next_view,
         created,
+        duplicated_entries,
         summary_lines,
         conflicted_revs,
     })

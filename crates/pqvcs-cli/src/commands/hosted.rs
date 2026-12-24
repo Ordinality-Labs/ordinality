@@ -105,9 +105,6 @@ pub struct PreviewArgs {
     /// Optional path to write the canonical `EnrollmentPreview` artifact.
     #[arg(long)]
     pub out: Option<PathBuf>,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Arguments for `ord hosted enroll`.
@@ -149,11 +146,7 @@ pub struct UnenrollArgs {
 
 /// Arguments for `ord hosted status`.
 #[derive(Debug, Args)]
-pub struct StatusArgs {
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
-}
+pub struct StatusArgs {}
 
 /// Arguments for `ord hosted trust-publisher`.
 #[derive(Debug, Args)]
@@ -170,9 +163,6 @@ pub struct PolicyImportArgs {
     /// Verify signature, chain, and rule delta preview without staging or activating.
     #[arg(long)]
     pub dry_run: bool,
-    /// Write the stable JSON envelope instead of human-readable text.
-    #[arg(long)]
-    pub json: bool,
 }
 
 /// Complete enrollment input. Repository identity is read from `.ord/config`;
@@ -341,7 +331,7 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
         HostedCommand::Preview(args) => preview(&repo, args, ctx),
         HostedCommand::Enroll(args) => enroll(&repo, args, ctx),
         HostedCommand::Unenroll(args) => unenroll(&repo, args),
-        HostedCommand::Status(args) => status(&repo, args),
+        HostedCommand::Status(args) => status(&repo, args, ctx),
         HostedCommand::TrustPublisher(args) => trust_publisher(&repo, args, ctx),
         HostedCommand::PolicyImport(args) => policy_import(&repo, args, ctx),
         HostedCommand::DisableSync => set_sync(&repo, false),
@@ -361,7 +351,7 @@ fn preview(repo: &Repo, args: &PreviewArgs, ctx: &RunContext) -> Result<(), CliE
             .map_err(|error| hosted_error(&format!("cannot encode preview: {error}")))?;
         write_atomic(&out_path, &bytes)?;
     }
-    if args.json {
+    if ctx.is_json() {
         print!(
             "{}",
             json::success("hosted preview", preview_json(&preview, digest))
@@ -455,17 +445,17 @@ fn unenroll(repo: &Repo, args: &UnenrollArgs) -> Result<(), CliError> {
     Ok(())
 }
 
-fn status(repo: &Repo, args: &StatusArgs) -> Result<(), CliError> {
+fn status(repo: &Repo, _args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
     match read_pin_optional(repo)? {
         Some(pin) => {
-            if args.json {
+            if ctx.is_json() {
                 print!("{}", json::success("hosted status", status_json(&pin)));
             } else {
                 print!("{}", status_text(&pin));
             }
         }
         None => {
-            if args.json {
+            if ctx.is_json() {
                 print!(
                     "{}",
                     json::success("hosted status", status_unenrolled_json())
@@ -628,7 +618,7 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
         rule_delta,
     );
     if args.dry_run {
-        if args.json {
+        if ctx.is_json() {
             print!(
                 "{}",
                 json::success(
@@ -667,7 +657,7 @@ fn policy_import(repo: &Repo, args: &PolicyImportArgs, ctx: &RunContext) -> Resu
             (true, policy)
         }
     };
-    if args.json {
+    if ctx.is_json() {
         print!(
             "{}",
             json::success(
@@ -1253,7 +1243,6 @@ mod tests {
             &PolicyImportArgs {
                 release: release_path,
                 dry_run: false,
-                json: false,
             },
             &RunContext::current().unwrap(),
         );

@@ -19,6 +19,7 @@ use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
 use crate::commands::{prepare, prepare_for_recovery, RunContext};
 use crate::error::CliError;
 use crate::helpers::load_view;
+use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::op_resolve::resolve_op;
 use crate::ops::{record, OpIndex};
@@ -142,13 +143,18 @@ pub(crate) fn apply_undo_operation(
         }
         UndoTargetKind::Redo => prepare(&repo, &mut idx, &signer, &key_store, &[])?,
     };
+    let mut warnings = Vec::new();
     for warning in &report.warnings {
-        eprintln!("ord: warning: {warning}");
+        if ctx.is_json() {
+            warnings.push(warning.to_string());
+        } else {
+            eprintln!("ord: warning: {warning}");
+        }
     }
 
     // `prepare` may have appended a Snapshot; a failure before the undo/redo
     // itself is appended must still name it (Requirement 18.4).
-    let (target, view, from, to) = (|| -> Result<_, CliError> {
+    let (target, current_wc, view, from, to) = (|| -> Result<_, CliError> {
         let (target, nothing_err) = match kind {
             UndoTargetKind::OpPrefix(prefix) => {
                 (resolve_op(&idx, prefix)?, CliError::NothingToUndo)
@@ -169,7 +175,7 @@ pub(crate) fn apply_undo_operation(
         let from = working_copy_tree(repo.store(), &current_view)?;
         let to = working_copy_tree(repo.store(), &view)?;
         checkout::begin(&repo, &from, &to)?;
-        Ok((target, view, from, to))
+        Ok((target, current_view.working_copy, view, from, to))
     })()
     .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
@@ -184,6 +190,34 @@ pub(crate) fn apply_undo_operation(
     )?;
     checkout::checkout(&repo, &mut idx, &signer, &from, &to)
         .and_then(|_| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| {
+            if ctx.is_json() {
+                let cmd_name = match kind {
+                    UndoTargetKind::Redo => "redo",
+                    UndoTargetKind::LatestUndo | UndoTargetKind::OpPrefix(_) => "undo",
+                };
+                super::log::print(&json::success(
+                    cmd_name,
+                    Json::Object(vec![
+                        ("op_id", Json::text(op.render())),
+                        ("dry_run", Json::Bool(false)),
+                        ("target_op_id", Json::text(target.op_id.render())),
+                        (
+                            "target_op_type",
+                            Json::text(super::log::type_name(target.op_type)),
+                        ),
+                        ("working_copy_before", Json::text(current_wc.render())),
+                        ("working_copy_after", Json::text(view.working_copy.render())),
+                        (
+                            "warnings",
+                            Json::Array(warnings.into_iter().map(Json::text).collect()),
+                        ),
+                    ]),
+                ))
+            } else {
+                Ok(())
+            }
+        })
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
@@ -195,70 +229,91 @@ pub(crate) fn apply_undo_operation(
 /// or the working copy.
 fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord undo", |state| {
-        let (header, from_view, to_view) = match (&args.op, state.simulated_view.clone()) {
-            (None, Some(sim_view)) => {
-                let recorded_current = state
-                    .idx
-                    .current_view()
-                    .cloned()
-                    .ok_or(CliError::NothingToUndo)?;
-                let to_view = load_view(state.overlay, &recorded_current)?;
-                (
-                    "would undo unsaved working-copy changes (snapshot)".to_owned(),
-                    sim_view,
-                    to_view,
-                )
-            }
-            (Some(prefix), sim_view) => {
-                let target = resolve_op(state.idx, prefix)?;
-                let before = target.input_view.clone().ok_or(CliError::NothingToUndo)?;
-                let to_view = load_view(state.overlay, &before)?;
-                let from_view = match sim_view {
-                    Some(view) => view,
-                    None => {
-                        let current = state
-                            .idx
-                            .current_view()
-                            .cloned()
-                            .ok_or(CliError::NothingToUndo)?;
-                        load_view(state.overlay, &current)?
-                    }
-                };
-                (
-                    format!(
-                        "would undo {} ({})",
-                        id_prefix(&target.op_id),
-                        super::log::type_name(target.op_type),
+        let (header, target_op_id, target_op_type, from_view, to_view) =
+            match (&args.op, state.simulated_view.clone()) {
+                (None, Some(sim_view)) => {
+                    let recorded_current = state
+                        .idx
+                        .current_view()
+                        .cloned()
+                        .ok_or(CliError::NothingToUndo)?;
+                    let to_view = load_view(state.overlay, &recorded_current)?;
+                    (
+                        "would undo unsaved working-copy changes (snapshot)".to_owned(),
+                        None,
+                        "snapshot".to_owned(),
+                        sim_view,
+                        to_view,
+                    )
+                }
+                (Some(prefix), sim_view) => {
+                    let target = resolve_op(state.idx, prefix)?;
+                    let before = target.input_view.clone().ok_or(CliError::NothingToUndo)?;
+                    let to_view = load_view(state.overlay, &before)?;
+                    let from_view = match sim_view {
+                        Some(view) => view,
+                        None => {
+                            let current = state
+                                .idx
+                                .current_view()
+                                .cloned()
+                                .ok_or(CliError::NothingToUndo)?;
+                            load_view(state.overlay, &current)?
+                        }
+                    };
+                    let op_type_name = super::log::type_name(target.op_type);
+                    (
+                        format!("would undo {} ({op_type_name})", id_prefix(&target.op_id)),
+                        Some(target.op_id.render()),
+                        op_type_name,
+                        from_view,
+                        to_view,
+                    )
+                }
+                (None, None) => {
+                    let target = state
+                        .idx
+                        .undo_target()
+                        .cloned()
+                        .ok_or(CliError::NothingToUndo)?;
+                    let before = target.input_view.clone().ok_or(CliError::NothingToUndo)?;
+                    let to_view = load_view(state.overlay, &before)?;
+                    let current = state
+                        .idx
+                        .current_view()
+                        .cloned()
+                        .ok_or(CliError::NothingToUndo)?;
+                    let from_view = load_view(state.overlay, &current)?;
+                    let op_type_name = super::log::type_name(target.op_type);
+                    (
+                        format!("would undo {} ({op_type_name})", id_prefix(&target.op_id)),
+                        Some(target.op_id.render()),
+                        op_type_name,
+                        from_view,
+                        to_view,
+                    )
+                }
+            };
+
+        if ctx.is_json() {
+            return super::log::print(&json::success(
+                "undo",
+                Json::Object(vec![
+                    ("op_id", Json::Null),
+                    ("dry_run", Json::Bool(true)),
+                    ("target_op_id", Json::opt_text(target_op_id)),
+                    ("target_op_type", Json::text(target_op_type)),
+                    (
+                        "working_copy_before",
+                        Json::text(from_view.working_copy.render()),
                     ),
-                    from_view,
-                    to_view,
-                )
-            }
-            (None, None) => {
-                let target = state
-                    .idx
-                    .undo_target()
-                    .cloned()
-                    .ok_or(CliError::NothingToUndo)?;
-                let before = target.input_view.clone().ok_or(CliError::NothingToUndo)?;
-                let to_view = load_view(state.overlay, &before)?;
-                let current = state
-                    .idx
-                    .current_view()
-                    .cloned()
-                    .ok_or(CliError::NothingToUndo)?;
-                let from_view = load_view(state.overlay, &current)?;
-                (
-                    format!(
-                        "would undo {} ({})",
-                        id_prefix(&target.op_id),
-                        super::log::type_name(target.op_type),
+                    (
+                        "working_copy_after",
+                        Json::text(to_view.working_copy.render()),
                     ),
-                    from_view,
-                    to_view,
-                )
-            }
-        };
+                ]),
+            ));
+        }
 
         let from = working_copy_tree(state.overlay, &from_view)?;
         let to = working_copy_tree(state.overlay, &to_view)?;

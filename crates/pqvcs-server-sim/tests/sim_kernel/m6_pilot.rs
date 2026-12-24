@@ -99,7 +99,7 @@ def main():
         return positive.returncode
     try:
         positive_json = json.loads(positive.stdout.decode("utf-8"))
-        warrant = positive_json["warrant_path"]
+        warrant = positive_json["data"]["warrant_path"]
     except (json.JSONDecodeError, UnicodeDecodeError, KeyError, TypeError):
         return 70
 
@@ -314,17 +314,22 @@ fn produce_agent_pilot_proof() -> PilotProduction {
         serde_json::from_slice(&create_stdout).expect("positive create JSON");
     assert_eq!(
         positive_create.get("schema").and_then(Value::as_str),
-        Some("pqvcs/proof-create-result/v1")
+        Some("ordinality.cli.v1")
     );
     assert_eq!(
-        positive_create.get("accepted").and_then(Value::as_bool),
+        positive_create.get("ok").and_then(Value::as_bool),
+        Some(true)
+    );
+    let positive_data = positive_create.get("data").expect("positive create data");
+    assert_eq!(
+        positive_data.get("accepted").and_then(Value::as_bool),
         Some(true)
     );
     assert_eq!(
-        positive_create.get("code").and_then(Value::as_str),
+        positive_data.get("code").and_then(Value::as_str),
         Some("OK")
     );
-    assert!(positive_create
+    assert!(positive_data
         .get("warrant_path")
         .and_then(Value::as_str)
         .is_some_and(|path| path.starts_with(".ord/proofs/warrants/")));
@@ -332,28 +337,34 @@ fn produce_agent_pilot_proof() -> PilotProduction {
     let refusal: Value = serde_json::from_slice(&refusal_bytes).expect("refusal JSON");
     assert_eq!(
         refusal.get("schema").and_then(Value::as_str),
-        Some("pqvcs/proof-refusal/v1")
+        Some("ordinality.cli.v1")
+    );
+    assert_eq!(refusal.get("ok").and_then(Value::as_bool), Some(false));
+    let refusal_error = refusal.get("error").expect("refusal error");
+    assert_eq!(
+        refusal_error.get("kind").and_then(Value::as_str),
+        Some("proof_refused")
     );
     assert_eq!(
-        refusal.get("accepted").and_then(Value::as_bool),
+        refusal_error.get("accepted").and_then(Value::as_bool),
         Some(false)
     );
     assert_eq!(
-        refusal.get("code").and_then(Value::as_str),
+        refusal_error.get("code").and_then(Value::as_str),
         Some("ERR_ACW_SCOPE")
     );
     assert_eq!(
-        refusal.get("field").and_then(Value::as_str),
+        refusal_error.get("field").and_then(Value::as_str),
         Some("warrant.paths")
     );
     assert_eq!(
-        refusal.get("path").and_then(Value::as_str),
+        refusal_error.get("path").and_then(Value::as_str),
         Some(OUT_OF_SCOPE_PATH)
     );
-    assert!(refusal.get("proof_path").is_none());
-    assert!(refusal.get("proof_digest").is_none());
+    assert!(refusal_error.get("proof_path").is_none());
+    assert!(refusal_error.get("proof_digest").is_none());
 
-    let proof_relative = json_string(&positive_create, "proof_path");
+    let proof_relative = json_string(positive_data, "proof_path");
     let proof_path = repo.join(&proof_relative);
     let proof_bytes = fs::read(&proof_path).expect("read positive proof");
     let verify_dir = dir.path().join("verify-fresh");
@@ -590,11 +601,13 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     assert_eq!(
         pilot
             .positive_create
-            .get("proof_digest")
+            .get("data")
+            .and_then(|data| data.get("proof_digest"))
             .and_then(Value::as_str),
         Some(proof_digest_text.as_str())
     );
 
+    let refusal_error = pilot.refusal.get("error").expect("refusal error");
     let report = RefusalReportSubmission::new(
         b"pilot-report-a-scope".to_vec(),
         pilot.refusal_bytes.clone(),
@@ -603,11 +616,11 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
         alpha.target.clone(),
         review_policy(&pilot.produced.proof_bytes),
         FailureProjection::new(
-            json_string(&pilot.refusal, "code").into_bytes(),
-            json_string(&pilot.refusal, "field").into_bytes(),
-            first_string(&pilot.refusal, "expected_scope").into_bytes(),
-            json_string(&pilot.refusal, "path").into_bytes(),
-            json_string(&pilot.refusal, "next_action").into_bytes(),
+            json_string(refusal_error, "code").into_bytes(),
+            json_string(refusal_error, "field").into_bytes(),
+            first_string(refusal_error, "expected_scope").into_bytes(),
+            json_string(refusal_error, "path").into_bytes(),
+            json_string(refusal_error, "next_action").into_bytes(),
             b"real ord proof create refusal inside the synthetic agent run".to_vec(),
         )
         .expect("failure projection"),
@@ -919,11 +932,11 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
             },
         },
         "refused_path": {
-            "code": json_string(&pilot.refusal, "code"),
-            "field": json_string(&pilot.refusal, "field"),
-            "path": json_string(&pilot.refusal, "path"),
-            "expected_scope": json_field(&pilot.refusal, "expected_scope").clone(),
-            "next_action": json_string(&pilot.refusal, "next_action"),
+            "code": json_string(refusal_error, "code"),
+            "field": json_string(refusal_error, "field"),
+            "path": json_string(refusal_error, "path"),
+            "expected_scope": json_field(refusal_error, "expected_scope").clone(),
+            "next_action": json_string(refusal_error, "next_action"),
             "report_sha384": hex(&sha384(&pilot.refusal_bytes)),
             "report_subject_id": hex(&report_subject),
             "report_proof_digest": reviewed_report.summary.proof_digest.map(|digest| hex(&digest)),

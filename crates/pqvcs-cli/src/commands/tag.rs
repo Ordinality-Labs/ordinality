@@ -39,12 +39,8 @@ pub enum TagCommand {
 }
 
 /// Arguments of `ord tag list`.
-#[derive(Debug, Args)]
-pub struct TagListArgs {
-    /// Emit machine-readable JSON (`ordinality.cli.v1`).
-    #[arg(long)]
-    pub json: bool,
-}
+#[derive(Debug, Default, Args)]
+pub struct TagListArgs {}
 
 /// Arguments of `ord tag set`.
 #[derive(Debug, Args)]
@@ -104,7 +100,7 @@ fn validate_tag_name(name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn list(_args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let view = match idx.current_view() {
@@ -112,7 +108,7 @@ fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
         None => None,
     };
 
-    if args.json {
+    if ctx.is_json() {
         let mut items = Vec::new();
         if let Some(view) = &view {
             for (name, rev) in view.tags() {

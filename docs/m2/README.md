@@ -197,14 +197,11 @@ When one of these commands invoked with `--json` starts and then fails, standard
 {"schema":"ordinality.cli.v1","command":"verify","ok":false,"error":{"kind":"no_repository","message":"..."}}
 ```
 
-`error.kind` is stable machine-readable data. `message` is a human diagnostic, not a stable field to parse. Warnings may still appear on standard error in human form before the success envelope when the operation itself succeeded.
+`error.kind` is stable machine-readable data. `message` is a human diagnostic, not a stable field to parse. When `--json` is active, warnings are included inside `data.warnings` rather than printed to standard error, and commands that do not support JSON output (such as raw-byte `ord file show` or pass-through `ord agent -- <cmd>`) fail with `error.kind = "json_unsupported"` on standard error (exit `1`).
 
-### Dedicated `pqvcs/proof-*` proof schemas
+### Proof commands and `ORD_LEGACY_PROOF_JSON`
 
-`ord proof create --json` and `ord proof verify --json` use dedicated proof-domain JSON schemas written to standard output (including on refusal or incomplete-proof verdicts):
-
-- `ord proof create --json`: emits `pqvcs/proof-create-result/v1` on success (exit `0`) or `pqvcs/proof-refusal/v1` on pre-mutation refusal (exit `1`).
-- `ord proof verify --json`: emits `pqvcs/proof-verify-result/v1` on accepted proofs (exit `0`), `pqvcs/proof-refusal/v1` on refused or malformed proofs (exit `1`), or `pqvcs/proof-incomplete/v1` when required dependency objects or capsule sections are missing (exit `2`).
+`ord proof create --json`, `ord proof warrant --json`, `ord proof show --json`, and `ord proof verify --json` all emit the unified `ordinality.cli.v1` envelope (success on standard output, refusals and incomplete verdicts as structured error envelopes on standard error). To maintain backward compatibility during migration, setting `ORD_LEGACY_PROOF_JSON=1` restores the legacy `pqvcs/proof-create-result/v1`, `pqvcs/proof-verify-result/v1`, `pqvcs/proof-refusal/v1`, and `pqvcs/proof-incomplete/v1` stdout payloads.
 
 See the [Proof bundles and offline hosted controls guide](../guides/proofs-and-hosted.md) for details.
 
@@ -213,9 +210,10 @@ See the [Proof bundles and offline hosted controls guide](../guides/proofs-and-h
 Exit statuses across the CLI are:
 
 - `0`: success (including accepted proofs in `ord proof create` and `ord proof verify`);
-- `1`: the command ran and failed, including verification failure, repository errors, and structured refusals from `ord proof create` or `ord proof verify`;
-- `2`: command-line usage error (reported by the argument parser before the command runs), or an `IncompleteProof` verdict from `ord proof verify` (missing dependency objects or capsule sections);
-- `74` (`EX_IOERR`): I/O error while reading inputs in `ord proof verify`.
+- `1`: the command ran and failed, including verification failure, repository errors, structured refusals from `ord proof create` or `ord proof verify`, `json_unsupported` errors, and I/O errors in `--json` mode;
+- `2`: command-line usage error (reported by the argument parser before the command runs);
+- `3`: `IncompleteProof` verdict from `ord proof verify` (missing dependency objects or capsule sections);
+- `74` (`EX_IOERR`): I/O error while reading inputs in `ord proof verify` in human (non-`--json`) mode.
 
 `ord agent -- <command>...` is an exception after a child command has successfully launched: it exits with the child command's status (or `1` if the child died from a signal) so callers can distinguish child failures. Before the child launches, and for `ord agent list` / `ord agent show`, `ord agent` uses the standard `0`/`1`/`2` rules.
 

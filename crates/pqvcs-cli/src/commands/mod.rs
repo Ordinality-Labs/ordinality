@@ -211,9 +211,27 @@ impl RunContext {
         self
     }
 
-    /// Resolved terminal presentation settings (color, pager, and timestamp format).
+    /// Enables or disables machine-readable JSON output on this run context.
+    pub const fn with_json(mut self, json: bool) -> Self {
+        self.presentation = if json {
+            Presentation::json()
+        } else {
+            Presentation {
+                json: false,
+                ..self.presentation
+            }
+        };
+        self
+    }
+
+    /// Resolved terminal presentation settings (color, pager, timestamp format, and JSON mode).
     pub const fn presentation(&self) -> Presentation {
         self.presentation
+    }
+
+    /// Whether machine-readable JSON output (`--json`) is active.
+    pub const fn is_json(&self) -> bool {
+        self.presentation.json
     }
 }
 

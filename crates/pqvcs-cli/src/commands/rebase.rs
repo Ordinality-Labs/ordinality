@@ -21,7 +21,9 @@ use super::integrate::{
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
+use crate::display::escape;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -86,7 +88,12 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
 
     let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    let warnings: Vec<String> = if ctx.is_json() {
+        report.warnings.iter().map(ToString::to_string).collect()
+    } else {
+        print_snapshot_warnings(&report);
+        Vec::new()
+    };
     let snapshot_op = report.op.clone();
 
     let Some(plan) = (|| -> Result<Option<RebasePlan>, CliError> {
@@ -95,8 +102,12 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
     else {
-        return write_stdout("nothing to rebase\n")
-            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+        let out = if ctx.is_json() {
+            rebase_json(None, false, None, 0, &[], &[], warnings)
+        } else {
+            "nothing to rebase\n".to_owned()
+        };
+        return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     };
 
     let needs_checkout = plan.old_wc_tree != plan.new_wc_tree;
@@ -133,21 +144,34 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         })?;
     }
 
-    let mut out = format!(
-        "rebased {} {}\n",
-        plan.rebased_count,
-        if plan.rebased_count == 1 {
-            "revision"
-        } else {
-            "revisions"
-        }
-    );
-    if !plan.conflicted_revs.is_empty() {
-        out.push_str(&format_conflict_summary(
+    let out = if ctx.is_json() {
+        rebase_json(
+            Some(&op),
+            false,
+            Some(&plan.next_view.working_copy),
+            plan.rebased_count,
+            &plan.created,
             &plan.conflicted_revs,
-            &plan.next_view.working_copy,
-        ));
-    }
+            warnings,
+        )
+    } else {
+        let mut out = format!(
+            "rebased {} {}\n",
+            plan.rebased_count,
+            if plan.rebased_count == 1 {
+                "revision"
+            } else {
+                "revisions"
+            }
+        );
+        if !plan.conflicted_revs.is_empty() {
+            out.push_str(&format_conflict_summary(
+                &plan.conflicted_revs,
+                &plan.next_view.working_copy,
+            ));
+        }
+        out
+    };
 
     write_stdout(&out)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
@@ -164,8 +188,23 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord rebase", |state| {
         let view = state.effective_view()?;
         let Some(plan) = compute_rebase(state.repo, state.overlay, state.idx, &view, args)? else {
+            if ctx.is_json() {
+                return write_stdout(&rebase_json(None, true, None, 0, &[], &[], Vec::new()));
+            }
             return write_stdout("nothing to rebase\n");
         };
+
+        if ctx.is_json() {
+            return write_stdout(&rebase_json(
+                None,
+                true,
+                Some(&plan.next_view.working_copy),
+                plan.rebased_count,
+                &plan.created,
+                &plan.conflicted_revs,
+                Vec::new(),
+            ));
+        }
 
         let mut out = format!(
             "would rebase {} {}\n",
@@ -184,6 +223,50 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         )?);
         write_stdout(&out)
     })
+}
+
+fn rebase_json(
+    op: Option<&ObjectId>,
+    dry_run: bool,
+    working_copy: Option<&ObjectId>,
+    rebased_count: usize,
+    created: &[ObjectId],
+    conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)],
+    warnings: Vec<String>,
+) -> String {
+    let conflicts = conflicted_revs
+        .iter()
+        .map(|(rev, paths)| {
+            Json::Object(vec![
+                ("revision", Json::text(rev.render())),
+                (
+                    "paths",
+                    Json::Array(paths.iter().map(|p| Json::text(escape(p))).collect()),
+                ),
+            ])
+        })
+        .collect();
+    json::success(
+        "rebase",
+        Json::Object(vec![
+            ("op_id", Json::opt_text(op.map(ObjectId::render))),
+            ("dry_run", Json::Bool(dry_run)),
+            (
+                "working_copy",
+                Json::opt_text(working_copy.map(ObjectId::render)),
+            ),
+            ("rebased_count", Json::Number(rebased_count as u64)),
+            (
+                "created",
+                Json::Array(created.iter().map(|id| Json::text(id.render())).collect()),
+            ),
+            ("conflicts", Json::Array(conflicts)),
+            (
+                "warnings",
+                Json::Array(warnings.into_iter().map(Json::text).collect()),
+            ),
+        ]),
+    )
 }
 
 fn compute_rebase(
