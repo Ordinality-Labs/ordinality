@@ -16,8 +16,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-use crate::common::git::{git_ok, ord_ok, RepoTemplate};
-use crate::common::{self, OrdHarness};
 use pqvcs_cli::commands::save::record_save_commit;
 use pqvcs_cli::commands::verify::verify_repo;
 use pqvcs_cli::git::{colocate, mapping, sync};
@@ -26,6 +24,8 @@ use pqvcs_cli::ops::{self, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_cli::wc::scan;
+use pqvcs_cli_test_support::git::{git_ok, ord_ok, RepoTemplate};
+use pqvcs_cli_test_support::{self as common, OrdHarness};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};

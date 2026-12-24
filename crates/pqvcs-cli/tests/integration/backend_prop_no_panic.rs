@@ -33,7 +33,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use crate::common::{OrdHarness, Rng};
+use pqvcs_cli_test_support::{OrdHarness, Rng};
 
 const HASH: HashAlgorithm = HashAlgorithm::Sha384;
 const PROFILE: Profile = Profile::Default;
@@ -601,7 +601,7 @@ fn no_decoder_panic(seed: u64, decoder: &'static str, input: &[u8], f: impl FnOn
     if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
         panic!(
             "seed {seed}: decoder {decoder} panicked: {}; input hex {}",
-            crate::common::panic_text(payload.as_ref()),
+            pqvcs_cli_test_support::panic_text(payload.as_ref()),
             hex::encode(input)
         );
     }
@@ -690,17 +690,17 @@ fn run_no_panic_shard(shard: usize) {
     // Contiguous balanced ranges keep every `seed % 8` mutation mode present
     // in every shard while partitioning all 100 deterministic cases with zero
     // overlap, respecting `ORD_TEST_WORKERS` and `NEXTEST` concurrency.
-    let range = crate::common::shard_range_with_offset(
+    let range = pqvcs_cli_test_support::shard_range_with_offset(
         cases(),
         shard,
         NO_PANIC_SHARDS,
-        crate::common::shard_offset("backend_prop_no_panic"),
+        pqvcs_cli_test_support::shard_offset("backend_prop_no_panic"),
     );
     if range.is_empty() {
         return;
     }
     let seeds: Vec<u64> = range.collect();
-    let worker_count = crate::common::workers().min(seeds.len()).max(1);
+    let worker_count = pqvcs_cli_test_support::workers().min(seeds.len()).max(1);
     std::thread::scope(|scope| {
         let mut workers = Vec::new();
         for worker in 0..worker_count {
@@ -762,5 +762,5 @@ fn arbitrary_bytes_do_not_panic_in_m2_decoders_or_commands_shard_7() {
 
 /// 100 cases, or fewer under `PROPTEST_CASES` (see `common::cases`).
 fn cases() -> u32 {
-    crate::common::cases(100)
+    pqvcs_cli_test_support::cases(100)
 }

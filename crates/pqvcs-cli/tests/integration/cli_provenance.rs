@@ -14,8 +14,8 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
-use crate::common::git::colocated_repo;
-use crate::common::{
+use pqvcs_cli_test_support::git::colocated_repo;
+use pqvcs_cli_test_support::{
     agent_signer as build_agent_signer, current_view, key_store, stderr, stdout, OrdHarness,
 };
 

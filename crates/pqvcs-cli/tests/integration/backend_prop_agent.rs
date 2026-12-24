@@ -26,7 +26,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::verify::Verifier;
 use proptest::prelude::*;
 
-use crate::common::Rng;
+use pqvcs_cli_test_support::Rng;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fault {
@@ -791,7 +791,7 @@ fn agent_config() -> ProptestConfig {
     // Signature-touching properties use 100 cases (design.md, "Testing
     // Strategy"). `source_file` preserves proptest's failing-seed replay
     // record even though the runner is explicit so keys can be reused.
-    let mut config = ProptestConfig::with_cases(crate::common::cases(100));
+    let mut config = ProptestConfig::with_cases(pqvcs_cli_test_support::cases(100));
     config.source_file = Some(file!());
     config
 }

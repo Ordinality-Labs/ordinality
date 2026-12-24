@@ -123,7 +123,7 @@ fn ignore_case() -> impl Strategy<Value = (Vec<RefFile>, Vec<(Vec<u8>, bool)>)> 
 }
 
 fn ignore_config() -> ProptestConfig {
-    ProptestConfig::with_cases(crate::common::cases(128))
+    ProptestConfig::with_cases(pqvcs_cli_test_support::cases(128))
 }
 
 // Feature: m2-local-daily-driver, Property 8: Ignore matching matches the reference matcher

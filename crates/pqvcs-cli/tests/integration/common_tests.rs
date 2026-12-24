@@ -10,8 +10,8 @@ mod test_dir_tests {
     use std::path::Path;
 
     #[cfg(target_os = "linux")]
-    use crate::common::disk_tmp_requested;
-    use crate::common::{
+    use pqvcs_cli_test_support::disk_tmp_requested;
+    use pqvcs_cli_test_support::{
         disk_tmp_disabled, shard_indices, shard_indices_with_offset, shard_offset, shard_range,
         shard_range_with_offset, workers_from, OrdHarness, TestDir, SHARDED_PROPERTY_SCHEDULE,
     };
@@ -130,7 +130,7 @@ mod test_dir_tests {
 
     #[test]
     fn git_test_dir_routes_executable_to_disk_and_default_to_temp_root() {
-        use crate::common::lib_fixture::{shared_device_signer, GitTestDir};
+        use pqvcs_cli_test_support::lib_fixture::{shared_device_signer, GitTestDir};
 
         let exe = GitTestDir::new_executable("git-exe-check");
         let exe_path = exe.path().to_path_buf();
@@ -401,7 +401,7 @@ mod helper_tests {
     use std::panic::catch_unwind;
     use std::process::{ExitStatus, Output};
 
-    use crate::common::{
+    use pqvcs_cli_test_support::{
         assert_checked_action, checked, checked_action, checked_args, join, panic_text, Rng,
     };
 

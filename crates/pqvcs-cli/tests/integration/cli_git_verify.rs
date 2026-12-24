@@ -13,9 +13,11 @@ mod tests {
     use pqvcs_kernel::store::ObjectStore;
 
     use crate::cli_git_colocate::{ok, ord_command};
-    use crate::common::git::{git_text as git_ok, init_git, init_git_on_branch, RepoTemplate};
-    use crate::common::{shared_keys, stderr, stdout, OrdHarness};
     use crate::git_common::git;
+    use pqvcs_cli_test_support::git::{
+        git_text as git_ok, init_git, init_git_on_branch, RepoTemplate,
+    };
+    use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness};
 
     static MIXED_GIT_HISTORY: OnceLock<RepoTemplate> = OnceLock::new();
 

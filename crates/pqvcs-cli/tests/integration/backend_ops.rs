@@ -12,7 +12,7 @@ use pqvcs_kernel::history::View;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, SignedRecord};
 use pqvcs_kernel::KernelError;
 
-use crate::common::lib_fixture::*;
+use pqvcs_cli_test_support::lib_fixture::*;
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::record::{DelegationRecord, DelegationScope};

@@ -7,8 +7,8 @@ use std::process::Output;
 
 use pqvcs_kernel::record::op_type;
 
-use crate::common::git::{git, init_git, isolate_git};
-use crate::common::{
+use pqvcs_cli_test_support::git::{git, init_git, isolate_git};
+use pqvcs_cli_test_support::{
     binary, init_repo_with_snapshot as init_repo, ok_output as ok, op_types, stderr, stdout,
     write_work as write, OrdHarness, TestDir,
 };
@@ -539,7 +539,7 @@ fn git_push_executes_pre_push_hook_when_enabled_and_enforces_no_verify_guard() {
     let ord = OrdHarness::new("hook-git-pre-push");
     let remote = ord.dir().join("remote.git");
     fs::create_dir_all(&remote).unwrap();
-    let mut init_bare = std::process::Command::new(crate::common::git::git_executable());
+    let mut init_bare = std::process::Command::new(pqvcs_cli_test_support::git::git_executable());
     init_bare
         .current_dir(&remote)
         .args(["init", "--bare", "--quiet"]);

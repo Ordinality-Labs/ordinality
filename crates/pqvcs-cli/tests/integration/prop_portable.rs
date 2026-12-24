@@ -108,7 +108,7 @@ fn name() -> impl Strategy<Value = Vec<u8>> {
 }
 
 fn portable_config() -> ProptestConfig {
-    ProptestConfig::with_cases(crate::common::cases(256))
+    ProptestConfig::with_cases(pqvcs_cli_test_support::cases(256))
 }
 
 proptest! {

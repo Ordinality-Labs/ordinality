@@ -10,8 +10,8 @@ use pqvcs_kernel::history::{Change, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_keystore::KeyStore;
 
-use crate::common::fixture::Hist;
-use crate::common::{
+use pqvcs_cli_test_support::fixture::Hist;
+use pqvcs_cli_test_support::{
     init_repo_with_snapshot as init_repo, inspect, load as get, ok_output as ok, read_work as read,
     set_case_insensitive, stdout, write_work as write, OrdHarness,
 };

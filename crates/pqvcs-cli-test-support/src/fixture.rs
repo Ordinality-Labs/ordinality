@@ -751,7 +751,7 @@ fn flatten_view_tree<S, C>(
 }
 
 /// Decodes one [`ConflictSide`] into a file or directory side value.
-pub fn read_side<S, C>(
+fn read_side<S, C>(
     repo: &Repo,
     side: &ConflictSide,
     make_file: fn(Vec<u8>) -> S,

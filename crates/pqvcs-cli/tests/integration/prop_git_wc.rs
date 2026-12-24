@@ -32,9 +32,9 @@ use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
-use crate::common::fixture::copy_dir_linking_objects;
-use crate::common::{checked, load, TestDir};
 use crate::git_common::git_executable;
+use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
+use pqvcs_cli_test_support::{checked, load, TestDir};
 
 const CASES: u32 = 100;
 const KEEP_U: &[u8] = b"keep-u.txt";
@@ -694,11 +694,11 @@ fn wc_config(shard: usize, cases: u32) -> ProptestConfig {
 
 fn git_working_copy_states_are_never_recorded_as_changes_shard(shard: usize) {
     let cases = u32::try_from(
-        crate::common::shard_indices_with_offset(
-            crate::common::cases(CASES),
+        pqvcs_cli_test_support::shard_indices_with_offset(
+            pqvcs_cli_test_support::cases(CASES),
             shard,
             WC_SHARD_SEEDS.len(),
-            crate::common::shard_offset("prop_git_wc"),
+            pqvcs_cli_test_support::shard_offset("prop_git_wc"),
         )
         .len(),
     )

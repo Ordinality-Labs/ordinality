@@ -7,9 +7,9 @@ use std::process::Output;
 use std::sync::OnceLock;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
-use crate::common::git::{git_stdin, git_text, init_git, RepoTemplate};
-use crate::common::{shared_keys, stdout, OrdHarness, TestDir};
 use crate::m9_support::{digest_diff, tree_digest};
+use pqvcs_cli_test_support::git::{git_stdin, git_text, init_git, RepoTemplate};
+use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness, TestDir};
 
 const OID_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 

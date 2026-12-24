@@ -31,7 +31,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use crate::common::{binary, git as git_test, OrdHarness};
+use pqvcs_cli_test_support::{binary, git as git_test, OrdHarness};
 
 #[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) {
@@ -1764,7 +1764,7 @@ fn proof_warrant_torn_tail_child(work: &Path) {
     };
     let before_entries = dir_entries();
 
-    let out_dir = crate::common::TestDir::new("proof-warrant-torn-tail-out");
+    let out_dir = pqvcs_cli_test_support::TestDir::new("proof-warrant-torn-tail-out");
     let warrant_path = out_dir.path().join("torn-tail.acw");
     let issue = Command::new(binary())
         .args(["proof", "warrant", "--run", &run_hex, "--output"])

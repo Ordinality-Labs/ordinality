@@ -17,9 +17,9 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
-use crate::common::fixture::Hist;
-use crate::common::git::colocated_repo;
-use crate::common::{
+use pqvcs_cli_test_support::fixture::Hist;
+use pqvcs_cli_test_support::git::colocated_repo;
+use pqvcs_cli_test_support::{
     current_view, inspect_read_only, load_change as load_change_from_repo, read_work, text,
     write_work, OrdHarness,
 };
@@ -1413,10 +1413,10 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
     );
     set_branch_and_wc(&ord, b"side", side_id, None);
 
-    let helper_dir = crate::common::TestDir::new("merge-editor-script");
+    let helper_dir = pqvcs_cli_test_support::TestDir::new("merge-editor-script");
     let template_dump = helper_dir.path().join("template.txt");
     let script = helper_dir.path().join("fake-merge-editor.sh");
-    let ord_bin = crate::common::binary();
+    let ord_bin = pqvcs_cli_test_support::binary();
     fs::write(
         &script,
         format!(
@@ -1489,7 +1489,7 @@ fn merge_tty_abort_and_missing_editor_leave_oplog_unchanged() {
 
     let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
     let key_store = KeyStore::file(ord.key_dir());
-    let helper_dir = crate::common::TestDir::new("merge-abort-helpers");
+    let helper_dir = pqvcs_cli_test_support::TestDir::new("merge-abort-helpers");
     let merge_args = MergeArgs {
         revisions: vec!["side".to_owned()],
         message: None,

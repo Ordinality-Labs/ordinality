@@ -18,8 +18,8 @@ use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, SignedRecord, StoredRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::{frames, write_frames, Hist, Item};
-use crate::common::{OrdHarness, TestDir};
+use pqvcs_cli_test_support::fixture::{frames, write_frames, Hist, Item};
+use pqvcs_cli_test_support::{OrdHarness, TestDir};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 

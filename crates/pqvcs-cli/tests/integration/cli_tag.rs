@@ -16,11 +16,11 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use crate::common::git::{
+use pqvcs_cli_test_support::git::{
     append_git_config, colocated_repo, git_ok, git_text as git_stdout, ok, ord_command,
     RepoTemplate,
 };
-use crate::common::{shared_keys, stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
     ord_command(ord, args).output().unwrap()

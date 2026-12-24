@@ -21,9 +21,9 @@ use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree,
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use proptest::prelude::*;
 
-use crate::common::git::{git_ok, git_stdin, ok, GitProbe};
-use crate::common::{self, checked, load, OrdHarness, Rng};
 use crate::git_common::{cat_file_batch_all, init_git, RepoTemplate};
+use pqvcs_cli_test_support::git::{git_ok, git_stdin, ok, GitProbe};
+use pqvcs_cli_test_support::{self as common, checked, load, OrdHarness, Rng};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const BASE_CONTENT: &[u8] = b"base\n";
@@ -1230,7 +1230,7 @@ fn import_then_export_changes_nothing_in_git_shard(shard: usize) {
     let mut base = None;
     let template = RepoTemplate::new("git-import-template", |ord| {
         init_git(ord, "false");
-        ok(crate::common::git::ord_command(ord, &["init"]));
+        ok(pqvcs_cli_test_support::git::ord_command(ord, &["init"]));
         write_worktree(ord, "base.txt", BASE_CONTENT);
         git_ok(ord, &["add", "--", "base.txt"]);
         git_ok(ord, &["commit", "-q", "-m", "base"]);

@@ -7,9 +7,9 @@ use std::path::PathBuf;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_kernel::record::op_type;
 
-use crate::common::fixture::Hist;
-pub(super) use crate::common::git::{git_ok, git_sync_ids, ok, ord_command, GitProbe};
-use crate::common::OrdHarness;
+use pqvcs_cli_test_support::fixture::Hist;
+pub(super) use pqvcs_cli_test_support::git::{git_ok, git_sync_ids, ok, ord_command, GitProbe};
+use pqvcs_cli_test_support::OrdHarness;
 
 mod tests {
     use std::collections::BTreeMap;
@@ -22,8 +22,8 @@ mod tests {
     use pqvcs_kernel::store::ObjectStore;
 
     use super::*;
-    use crate::common::git::{colocated_repo, colocated_with_save_repo};
     use crate::git_common::init_git;
+    use pqvcs_cli_test_support::git::{colocated_repo, colocated_with_save_repo};
 
     fn tree(path: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
         fn visit(root: &Path, path: &Path, entries: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
@@ -910,7 +910,7 @@ mod tests {
         let _ = fs::remove_file(&cache_path);
         assert!(!cache_path.exists());
 
-        let helper_dir = crate::common::TestDir::new("colocate-git-editor-helper");
+        let helper_dir = pqvcs_cli_test_support::TestDir::new("colocate-git-editor-helper");
         let abort_editor = helper_dir.path().join("git-abort-editor.sh");
         fs::write(&abort_editor, "#!/bin/sh\nexit 1\n").unwrap();
         fs::set_permissions(&abort_editor, fs::Permissions::from_mode(0o755)).unwrap();

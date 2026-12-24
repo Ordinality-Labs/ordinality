@@ -20,9 +20,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use proptest::prelude::*;
 
-use crate::common::git::git_stdin;
-use crate::common::{self, assert_checked_action, OrdHarness};
 use crate::git_common::{append_git_config, init_git, isolate_git, RepoTemplate};
+use pqvcs_cli_test_support::git::git_stdin;
+use pqvcs_cli_test_support::{self as common, assert_checked_action, OrdHarness};
 
 const CASES: u32 = 100;
 

@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use pqvcs_cli::git::sync::fault::process::{parse, Action};
 use pqvcs_cli::git::sync::fault::Point;
 
-use crate::common::git::{git, git_ok, git_text, init_git, ok, ord_command, RepoTemplate};
-use crate::common::{shared_keys, OrdHarness};
+use pqvcs_cli_test_support::git::{git, git_ok, git_text, init_git, ok, ord_command, RepoTemplate};
+use pqvcs_cli_test_support::{shared_keys, OrdHarness};
 
 const FAULT_EXIT: i32 = 86;
 const MARKER: &str = ".ord/git/export-pending";

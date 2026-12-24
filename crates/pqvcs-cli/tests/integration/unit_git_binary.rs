@@ -1,9 +1,9 @@
 //! Public-API `git::binary` unit tests relocated from `src/git/binary.rs`.
 
-use crate::common::lib_fixture::{
+use pqvcs_cli::git::binary::*;
+use pqvcs_cli_test_support::lib_fixture::{
     fake_git, isolate_git_env, real_git, EnvGuard, GitTestDir as TestDir,
 };
-use pqvcs_cli::git::binary::*;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};

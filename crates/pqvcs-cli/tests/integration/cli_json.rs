@@ -1,6 +1,6 @@
 //! FD-17's stable JSON envelope and exit-code contract examples.
 
-use crate::common::{stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 #[test]
 fn version_identifies_ordinality_in_text_and_json() {

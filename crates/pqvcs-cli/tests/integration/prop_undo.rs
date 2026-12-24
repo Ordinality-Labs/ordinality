@@ -25,12 +25,12 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::{disk_files as read_disk_files, DiskSkip};
-use crate::common::{
-    self, agent_signer_with_key, inspect_read_only, join, key_store, load_change, load_view,
-    with_write_repo, write_work, OrdHarness, Rng,
-};
 use crate::reference::undo_model::{FileState, OpKind, UndoModel};
+use pqvcs_cli_test_support::fixture::{disk_files as read_disk_files, DiskSkip};
+use pqvcs_cli_test_support::{
+    self as common, agent_signer_with_key, inspect_read_only, join, key_store, load_change,
+    load_view, with_write_repo, write_work, OrdHarness, Rng,
+};
 
 const PATHS: &[&str] = &[
     "a.txt",

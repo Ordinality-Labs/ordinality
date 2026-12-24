@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::common::{stderr, stdout, OrdHarness, TestDir};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
 
 #[test]
 fn config_path_and_local_get_behave_consistently_inside_and_outside_repos() {

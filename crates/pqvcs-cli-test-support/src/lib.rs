@@ -795,7 +795,7 @@ where
 /// `ORD_TEST_SEEDS` (comma-separated) replays chosen seeds instead, such as
 /// the one a failure reported. Each shard of a property passes a different
 /// fixed seed, so the shards are reproducible and cover distinct case streams.
-pub fn fixed_seeds(count: u32, rng_seed: u64) -> Vec<u64> {
+fn fixed_seeds(count: u32, rng_seed: u64) -> Vec<u64> {
     use proptest::arbitrary::any;
     use proptest::strategy::Strategy;
     use proptest::test_runner::{Config, RngSeed, TestRunner};
@@ -827,7 +827,7 @@ pub fn fixed_seeds(count: u32, rng_seed: u64) -> Vec<u64> {
 }
 
 /// The one case `strategy` generates from `seed`.
-pub fn case_from_seed<S: proptest::strategy::Strategy>(strategy: &S, seed: u64) -> S::Value {
+fn case_from_seed<S: proptest::strategy::Strategy>(strategy: &S, seed: u64) -> S::Value {
     use proptest::test_runner::{Config, RngSeed, TestRunner};
 
     let mut config = Config::with_cases(1);
