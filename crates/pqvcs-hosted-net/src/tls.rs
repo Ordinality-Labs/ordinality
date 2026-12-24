@@ -28,10 +28,11 @@ use zeroize::Zeroizing;
 
 use crate::{
     client_framed_exchange_retryable, default_queue_capacity, default_worker_count,
-    serve_accept_loop, serve_framed_session, CancellationToken, ChallengeTable, ClientPoolConfig,
-    ConnectionPool, Deadline, ExchangeFailure, HostedRequest, HostedResponse, HostedTransport,
-    KeepAliveConfig, NonceTable, OperatorTransport, PeerCredential, PeerRole, PooledEntry,
-    ServiceConfig, ServiceHandler, TransportError, IO_POLL_INTERVAL,
+    descriptor_from_bytes, serve_accept_loop, serve_framed_session, CancellationToken,
+    ChallengeTable, ClientPoolConfig, ConnectionPool, Deadline, ExchangeFailure, HelloVersion,
+    HostedRequest, HostedResponse, HostedTransport, KeepAliveConfig, NonceTable, OperatorTransport,
+    PeerCredential, PeerRole, PooledEntry, ServiceConfig, ServiceHandler, TransportError,
+    IO_POLL_INTERVAL,
 };
 
 /// Exact ALPN token required on every hosted TLS session.
@@ -812,6 +813,7 @@ pub struct TlsClient {
     framed_service_identity: String,
     observations: EndpointLog,
     pool: Arc<Mutex<ConnectionPool<PooledTlsStream>>>,
+    hello_version: HelloVersion,
 }
 
 impl TlsClient {
@@ -839,11 +841,17 @@ impl TlsClient {
             credential,
             observations: EndpointLog::new(),
             pool: Arc::new(Mutex::new(ConnectionPool::new(ClientPoolConfig::default()))),
+            hello_version: HelloVersion::default(),
         })
     }
     /// Overrides the client-side idle connection pool bounds.
     pub fn with_pool_config(mut self, config: ClientPoolConfig) -> Self {
         self.pool = Arc::new(Mutex::new(ConnectionPool::new(config)));
+        self
+    }
+    /// Overrides the wire protocol version used for the initial `HELLO` frame.
+    pub fn with_hello_version(mut self, version: HelloVersion) -> Self {
+        self.hello_version = version;
         self
     }
     /// Clones this client while sharing its underlying connection pool and
@@ -957,7 +965,8 @@ impl TlsClient {
         if cancel.is_cancelled() {
             return Err(TransportError::Cancelled);
         }
-        request.encode()?;
+        let request_bytes = request.encode()?;
+        let request_descriptor = descriptor_from_bytes(&request_bytes);
 
         if let Some(mut pooled) = self.checkout_trusted() {
             record.protocol = TLS13_PROTOCOL.into();
@@ -971,7 +980,10 @@ impl TlsClient {
                 &mut pooled.conn.stream,
                 &self.credential,
                 &self.framed_service_identity,
-                request.clone(),
+                &request,
+                &request_bytes,
+                request_descriptor,
+                self.hello_version,
                 deadline,
                 cancel,
             ) {
@@ -1033,7 +1045,10 @@ impl TlsClient {
             &mut fresh.conn.stream,
             &self.credential,
             &self.framed_service_identity,
-            request,
+            &request,
+            &request_bytes,
+            request_descriptor,
+            self.hello_version,
             deadline,
             cancel,
         ) {
@@ -2559,5 +2574,66 @@ mod tests {
         assert_eq!(records.len(), 3);
         assert!(records.iter().all(|r| r.failure_phase.is_none()));
         drop((c1, c2, c3));
+    }
+
+    #[test]
+    fn m8_tls_hello_v1_and_v2_interoperate_with_large_payloads() {
+        let world = world();
+        let trust = world.trust();
+        let framed = ServiceConfig {
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            challenge_lifetime: Duration::from_millis(30_000),
+            service_identity: SERVICE.into(),
+            peers: vec![client_credential()],
+        };
+        let listener = Arc::new(
+            TlsServiceListener::bind(
+                TlsServiceConfig {
+                    bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+                    service_material: world.service_material.clone(),
+                    trust: trust.clone(),
+                    framed,
+                },
+                echo_handler(),
+            )
+            .unwrap(),
+        );
+        let addr = listener.local_addr().unwrap();
+        let cancel = CancellationToken::new();
+        let server_cancel = cancel.clone();
+        let server_listener = Arc::clone(&listener);
+        let server = std::thread::spawn(move || server_listener.serve_until(&server_cancel));
+
+        let v1_client =
+            client_for(&world, trust.clone(), addr).with_hello_version(HelloVersion::V1);
+        let v2_client = client_for(&world, trust, addr).with_hello_version(HelloVersion::V2);
+
+        for size in [64usize, 128 * 1024, 512 * 1024] {
+            let mut req1 = request();
+            req1.payload = vec![0x31; size];
+            let resp1 = v1_client
+                .exchange(
+                    req1,
+                    Deadline::after(Duration::from_secs(5)),
+                    &CancellationToken::new(),
+                )
+                .expect("TLS v1 client must succeed");
+            assert_eq!(resp1.outcome, "host-accepted");
+
+            let mut req2 = request();
+            req2.payload = vec![0x32; size];
+            let resp2 = v2_client
+                .exchange(
+                    req2,
+                    Deadline::after(Duration::from_secs(5)),
+                    &CancellationToken::new(),
+                )
+                .expect("TLS v2 client must succeed");
+            assert_eq!(resp2.outcome, "host-accepted");
+        }
+
+        drop((v1_client, v2_client));
+        cancel.cancel();
+        assert!(server.join().unwrap().is_ok());
     }
 }
