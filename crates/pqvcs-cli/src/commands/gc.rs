@@ -43,7 +43,7 @@ const MAX_RETAINED_LOOSE_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Debug, Args)]
 pub struct GcArgs {
     /// Scan reachability and crash artifacts under a read lock without modifying storage.
-    #[arg(long)]
+    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Verify every reachable leaf chunk payload (hash and canonical framing) instead of
     /// checking pack index and loose object existence.
@@ -111,9 +111,9 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(lock_mode)?;
     let summary = gc_repo(&repo, args, SystemClock.now())?;
     if args.json {
-        print!("{}", json::success("gc", summary_json(&summary)));
+        crate::term::print_direct(&json::success("gc", summary_json(&summary)))?;
     } else {
-        print!("{}", render(&summary));
+        crate::term::print_human(&render(&summary), ctx.presentation())?;
     }
     Ok(())
 }
@@ -567,7 +567,8 @@ fn extract_children(inspected: InspectedObject) -> (Vec<ObjectId>, Vec<ObjectId>
     }
 }
 
-/// Lists orphaned `wc-state.tmp-*` and `config.tmp-*` staging files directly inside `.ord/`.
+/// Lists orphaned `wc-state.tmp-*`, `wc-state.journal.tmp-*`, and `config.tmp-*`
+/// staging files directly inside `.ord/`.
 fn list_repo_dir_temp_files(repo_dir: &Path) -> Result<Vec<(PathBuf, u64)>, CliError> {
     let mut out = Vec::new();
     let entries = fs::read_dir(repo_dir).map_err(|source| CliError::Io {
@@ -583,7 +584,9 @@ fn list_repo_dir_temp_files(repo_dir: &Path) -> Result<Vec<(PathBuf, u64)>, CliE
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if (name_str.starts_with("wc-state.tmp-") || name_str.starts_with("config.tmp-"))
+        if (name_str.starts_with("wc-state.tmp-")
+            || name_str.starts_with("wc-state.journal.tmp-")
+            || name_str.starts_with("config.tmp-"))
             && entry
                 .file_type()
                 .map_err(|source| CliError::Io {

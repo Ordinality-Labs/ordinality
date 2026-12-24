@@ -239,11 +239,11 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
     let mut closed: Vec<ClosedRunRecord> = Vec::with_capacity(targets.len());
     for target in targets {
         if args.snapshot {
-            let scan = wc::scan::scan_revision(&repo, &idx, &[])?;
+            let mut scan = wc::scan::scan_revision(&repo, &idx, &[])?;
             for warning in &scan.report.warnings {
                 eprintln!("ord: warning: {warning}");
             }
-            let (view, created) = match scan.changed {
+            let (view, created) = match scan.changed.take() {
                 Some((view, rev)) => (view, vec![rev]),
                 None => (current_view(&repo, &idx)?, Vec::new()),
             };
@@ -256,7 +256,11 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
                 &created,
                 Some(&target.start),
             )?;
-            scan.state.save(&repo)?;
+            if scan.state_delta().is_some() {
+                scan.persist_state(&repo)?;
+            } else if scan.save_state() {
+                scan.state.save(&repo)?;
+            }
             closed.push(ClosedRunRecord {
                 run_id: target.run_id,
                 op_id,

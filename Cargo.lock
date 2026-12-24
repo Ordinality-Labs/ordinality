@@ -780,7 +780,6 @@ dependencies = [
  "pqvcs-keystore",
  "pqvcs-wire",
  "proptest",
- "rand",
  "rustix",
  "thiserror",
  "windows-sys 0.101.0",
@@ -797,7 +796,6 @@ dependencies = [
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-wire",
- "rand",
  "rustix",
  "thiserror",
  "unicode-normalization",
@@ -810,7 +808,6 @@ dependencies = [
 name = "pqvcs-cli-git"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.4.3",
  "hex",
  "pqvcs-cli-core",
  "pqvcs-dev-feature-unify",
@@ -823,12 +820,10 @@ dependencies = [
 name = "pqvcs-cli-wc"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.4.3",
  "hex",
  "pqvcs-cli-core",
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
- "rand",
  "rustix",
 ]
 
@@ -949,7 +944,6 @@ dependencies = [
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "proptest",
- "rand",
  "rustix",
  "thiserror",
  "zeroize",
@@ -978,7 +972,6 @@ dependencies = [
  "pqvcs-server-qualification",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
- "serde_json",
 ]
 
 [[package]]
@@ -989,7 +982,6 @@ dependencies = [
  "pqvcs-server-foundation",
  "pqvcs-server-identity",
  "pqvcs-wire",
- "pqvcs-wire-test-support",
 ]
 
 [[package]]
@@ -1002,7 +994,6 @@ version = "0.1.0"
 dependencies = [
  "pqvcs-server-error",
  "pqvcs-wire",
- "pqvcs-wire-test-support",
 ]
 
 [[package]]
@@ -1017,7 +1008,6 @@ dependencies = [
  "pqvcs-server-qualification",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
- "serde_json",
  "zeroize",
 ]
 
@@ -1033,7 +1023,6 @@ dependencies = [
  "pqvcs-server-proofs",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
- "serde_json",
 ]
 
 [[package]]
@@ -1045,7 +1034,6 @@ dependencies = [
  "pqvcs-server-foundation",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
- "serde_json",
  "zeroize",
 ]
 
@@ -1059,7 +1047,6 @@ dependencies = [
  "pqvcs-server-foundation",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
- "serde_json",
 ]
 
 [[package]]
@@ -1119,7 +1106,6 @@ dependencies = [
  "pqvcs-keystore",
  "pqvcs-sign",
  "proptest",
- "rand",
  "thiserror",
  "zeroize",
 ]

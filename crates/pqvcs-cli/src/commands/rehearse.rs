@@ -4,8 +4,6 @@
 //! The command name is a proposal pending decision D5.
 
 use std::fmt::Write as _;
-use std::io::{self, Write};
-use std::path::PathBuf;
 
 use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand};
@@ -110,11 +108,11 @@ pub fn rehearse(command: &RehearseCommand, ctx: &RunContext) -> Result<(), CliEr
     match command {
         RehearseCommand::Inventory(args) => inventory(args, ctx),
         RehearseCommand::Pairs(args) => pairs(args, ctx),
-        RehearseCommand::Pr(args) => pr(args),
+        RehearseCommand::Pr(args) => pr(args, ctx),
     }
 }
 
-fn pr(args: &PrArgs) -> Result<(), CliError> {
+fn pr(args: &PrArgs, ctx: &RunContext) -> Result<(), CliError> {
     let view = github::view(&args.github, args.number)?;
     let diff = if args.no_diff {
         None
@@ -122,7 +120,7 @@ fn pr(args: &PrArgs) -> Result<(), CliError> {
         Some(github::diff(&args.github, args.number)?)
     };
 
-    let body = if args.json {
+    if args.json {
         let data = Json::Object(vec![
             ("repo", Json::text(&args.github)),
             ("number", Json::Number(view.number)),
@@ -136,7 +134,7 @@ fn pr(args: &PrArgs) -> Result<(), CliError> {
             ("body", Json::text(&view.body)),
             ("diff", diff.as_deref().map_or(Json::Null, Json::text)),
         ]);
-        json::success("rehearse pr", data)
+        crate::term::print_direct(&json::success("rehearse pr", data))
     } else {
         let mut out = String::new();
         let _ = writeln!(out, "PR #{}: {}", view.number, view.title);
@@ -165,16 +163,8 @@ fn pr(args: &PrArgs) -> Result<(), CliError> {
                 }
             }
         }
-        out
-    };
-
-    let mut out = io::stdout().lock();
-    out.write_all(body.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<stdout>"),
-            source,
-        })
+        crate::term::print_human(&out, ctx.presentation())
+    }
 }
 
 fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -185,18 +175,11 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
         limit: args.limit.clamp(1, MAX_LIMIT),
     };
     let listing = inventory::collect(&repo, &request)?;
-    let body = if args.json {
-        render::json(&listing)
+    if args.json {
+        crate::term::print_direct(&render::json(&listing))
     } else {
-        render::text(&listing)
-    };
-    let mut out = io::stdout().lock();
-    out.write_all(body.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<stdout>"),
-            source,
-        })
+        crate::term::print_human(&render::text(&listing), ctx.presentation())
+    }
 }
 
 fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -211,16 +194,9 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
         cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
     };
     let result = pairs::rehearse(&repo, &request)?;
-    let body = if args.json {
-        pairs_render::json(&result)
+    if args.json {
+        crate::term::print_direct(&pairs_render::json(&result))
     } else {
-        pairs_render::text(&result)
-    };
-    let mut out = io::stdout().lock();
-    out.write_all(body.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<stdout>"),
-            source,
-        })
+        crate::term::print_human(&pairs_render::text(&result), ctx.presentation())
+    }
 }
