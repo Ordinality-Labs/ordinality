@@ -24,6 +24,8 @@ from docs.prototypes.prototype_audit import (
     audit_prototype_html_a11y,
     audit_token_contrast,
     audit_walkthrough_pages,
+    collect_css_files,
+    collect_html_files,
     contrast_ratio,
     is_core_view_covered,
     load_ord_cli_schema,
@@ -54,10 +56,11 @@ class PrototypeAuditTest(unittest.TestCase):
     def test_core_workflow_prototype_suite_passes_audit(self) -> None:
         report = audit()
         self.assertTrue(report["passed"], report)
-        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 10)
-        self.assertEqual(report["core_view_prototype_coverage"]["total"], 10)
+        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 11)
+        self.assertEqual(report["core_view_prototype_coverage"]["total"], 11)
         self.assertEqual(report["core_view_prototype_coverage"]["percent"], 100.0)
         for expected_view in (
+            "working-copy",
             "rehearsal-matrix",
             "agent-guardrails",
             "op-diff-evolog",
@@ -415,7 +418,7 @@ class PrototypeAuditTest(unittest.TestCase):
                 '<div data-prototype-disclosure="static-preview">Static prototype using simulated fixtures</div>'
                 '<a href="Home.html">Home</a>'
                 '<a href="HowItWorks.html">How It Works</a>'
-                '<a href="index.html">Core Suite</a>'
+                '<a href="index.html">Unified Shell</a>'
                 '<a href="index.html#action-log">Action Log</a>'
                 '<a href="TryIt.html">Try It</a>'
                 '<a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>'
@@ -436,6 +439,35 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertGreaterEqual(report["external_cdn_count"], 1)
             self.assertGreaterEqual(report["nav_error_count"], 1)
             self.assertGreaterEqual(report["disclosure_error_count"], 1)
+
+    def test_recursive_discovery_and_external_asset_or_keyframes_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            nested = tmp / "nested"
+            nested.mkdir()
+            bad_html = nested / "leak.html"
+            bad_html.write_text(
+                '<link rel="stylesheet" href="https://example.com/theme.css">'
+                '<script src="http://example.com/app.js"></script>'
+                '<style>@keyframes fadeSlide { from { opacity: 0; } to { opacity: 1; } }</style>',
+                encoding="utf-8",
+            )
+            nested_css = nested / "extra.css"
+            nested_css.write_text("body { box-shadow: 0 2px 4px #000; }\n", encoding="utf-8")
+
+            discovered_html = collect_html_files([tmp])
+            discovered_css = collect_css_files([tmp])
+            self.assertEqual(discovered_html, [bad_html])
+            self.assertEqual(discovered_css, [nested_css])
+
+            results, total_clutter, _, _ = run_audit([tmp])
+            self.assertEqual(len(results), 1)
+            self.assertGreaterEqual(total_clutter, 3)
+            self.assertEqual(results[0].clutter_counts["external_link_asset"], 1)
+            self.assertEqual(results[0].clutter_counts["external_script_tag"], 1)
+            self.assertEqual(results[0].clutter_counts["css_keyframes"], 1)
+            with self.assertRaises(AssertionError):
+                main([str(tmp)])
 
     def test_core_suite_structural_a11y_checks_pass_on_shipped_files(self) -> None:
         html_text = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")

@@ -136,6 +136,7 @@ exit 0
         self.assertEqual(gh_out.get("enabled"), "true")
         self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "sccache")
         self.assertEqual(gh_env.get("CC"), "sccache cc")
+        self.assertEqual(gh_env.get("AWS_LC_SYS_CC"), "sccache cc")
 
     @unittest.skipUnless(shutil.which("jq"), "requires jq")
     def test_pretty_printed_json_with_jq_enables_sccache(self) -> None:
@@ -144,20 +145,25 @@ exit 0
         self.assertEqual(gh_out.get("enabled"), "true")
         self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "sccache")
         self.assertEqual(gh_env.get("CC"), "sccache cc")
+        self.assertEqual(gh_env.get("AWS_LC_SYS_CC"), "sccache cc")
 
     def test_pretty_printed_json_python3_fallback_when_jq_absent(self) -> None:
         gh_env, gh_out, _ = self.run_probe('{\n  "effective_cache_mode" :  "Local"\n}\n', include_jq=False, include_python3=True)
         self.assertEqual(gh_out.get("enabled"), "true")
         self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "sccache")
         self.assertEqual(gh_env.get("CC"), "sccache cc")
+        self.assertEqual(gh_env.get("AWS_LC_SYS_CC"), "sccache cc")
 
     def test_live_sccache_cc_wrapping_modes(self) -> None:
         cases = (
-            ("remote_backend", '{"effective_cache_mode":"Redis"}\n', True, None, "sccache cc"),
-            ("missing_cc", '{"effective_cache_mode":"Local"}\n', False, None, None),
-            ("custom_cc", '{"effective_cache_mode":"Local"}\n', True, {"CC": "clang"}, None),
+            ("remote_backend", '{"effective_cache_mode":"Redis"}\n', True, None, "sccache cc", "sccache cc"),
+            ("missing_cc", '{"effective_cache_mode":"Local"}\n', False, None, None, None),
+            ("custom_cc", '{"effective_cache_mode":"Local"}\n', True, {"CC": "clang"}, None, "sccache clang"),
+            ("prewrapped_cc", '{"effective_cache_mode":"Local"}\n', True, {"CC": "sccache gcc"}, None, "sccache gcc"),
+            ("explicit_aws_lc_cc", '{"effective_cache_mode":"Local"}\n', True, {"AWS_LC_SYS_CC": "clang"}, "sccache cc", None),
+            ("empty_aws_lc_cc_optout", '{"effective_cache_mode":"Local"}\n', True, {"AWS_LC_SYS_CC": ""}, "sccache cc", None),
         )
-        for label, payload, cc_present, extra_env, expected_cc in cases:
+        for label, payload, cc_present, extra_env, expected_cc, expected_aws_lc_cc in cases:
             with self.subTest(case=label):
                 gh_env, gh_out, _ = self.run_probe(
                     payload, include_jq=False, include_python3=True, cc_present=cc_present, extra_env=extra_env
@@ -165,6 +171,7 @@ exit 0
                 self.assertEqual(gh_out.get("enabled"), "true")
                 self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "sccache")
                 self.assertEqual(gh_env.get("CC"), expected_cc)
+                self.assertEqual(gh_env.get("AWS_LC_SYS_CC"), expected_aws_lc_cc)
 
     def test_null_or_empty_mode_disables_and_clears_wrappers(self) -> None:
         for payload in ('{"effective_cache_mode":null}\n', '{"effective_cache_mode":""}\n', '{"effective_cache_mode":123}\n', '{}\n', '[]\n', 'not-json\n', ''):
@@ -177,6 +184,7 @@ exit 0
                     self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "")
                     self.assertEqual(gh_env.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
                     self.assertNotIn("CC", gh_env)
+                    self.assertNotIn("AWS_LC_SYS_CC", gh_env)
 
     def test_missing_sccache_disables_and_clears_wrappers(self) -> None:
         gh_env, gh_out, _ = self.run_probe(None, sccache_present=False)
@@ -184,27 +192,37 @@ exit 0
         self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "")
         self.assertEqual(gh_env.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
         self.assertNotIn("CC", gh_env)
+        self.assertNotIn("AWS_LC_SYS_CC", gh_env)
 
     def test_fallback_clears_sccache_cc_and_preserves_custom_cc(self) -> None:
         for cc_val in ("sccache cc", "/usr/local/bin/sccache cc", "sccache", "/opt/bin/sccache", "  sccache gcc"):
             for sccache_present, payload in ((True, '{"effective_cache_mode":null}\n'), (False, None)):
                 with self.subTest(clear_cc=cc_val, sccache_present=sccache_present):
                     gh_env, gh_out, _ = self.run_probe(
-                        payload, include_jq=False, include_python3=True, sccache_present=sccache_present, extra_env={"CC": cc_val}
+                        payload,
+                        include_jq=False,
+                        include_python3=True,
+                        sccache_present=sccache_present,
+                        extra_env={"CC": cc_val, "AWS_LC_SYS_CC": cc_val},
                     )
                     self.assertEqual(gh_out.get("enabled"), "false")
                     self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "")
                     self.assertEqual(gh_env.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
                     self.assertEqual(gh_env.get("CC"), "")
+                    self.assertEqual(gh_env.get("AWS_LC_SYS_CC"), "")
         for cc_val in ("clang", "/usr/bin/clang", "ccache gcc", "clang -I/tmp/sccache"):
             with self.subTest(preserve_cc=cc_val):
                 gh_env, gh_out, _ = self.run_probe(
-                    '{"effective_cache_mode":null}\n', include_jq=False, include_python3=True, extra_env={"CC": cc_val}
+                    '{"effective_cache_mode":null}\n',
+                    include_jq=False,
+                    include_python3=True,
+                    extra_env={"CC": cc_val, "AWS_LC_SYS_CC": cc_val},
                 )
                 self.assertEqual(gh_out.get("enabled"), "false")
                 self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "")
                 self.assertEqual(gh_env.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
                 self.assertNotIn("CC", gh_env)
+                self.assertNotIn("AWS_LC_SYS_CC", gh_env)
 
 
 @unittest.skipUnless(shutil.which("bash"), "warm-cache.sh tests need bash")

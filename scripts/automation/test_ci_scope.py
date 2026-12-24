@@ -102,6 +102,7 @@ def expected_check_outputs(
     fault: bool | None = None,
     no_default: bool | None = None,
     e5: bool | None = None,
+    doctest: bool | None = None,
 ) -> dict[str, str]:
     linux_rust = rust if linux_rust is None else linux_rust
     windows_rust = rust if windows_rust is None else windows_rust
@@ -110,10 +111,12 @@ def expected_check_outputs(
         fault = False if fault is None else fault
         no_default = False if no_default is None else no_default
         e5 = False if e5 is None else e5
+        doctest = False if doctest is None else doctest
     else:
         fault = True if fault is None else fault
         no_default = True if no_default is None else no_default
         e5 = True if e5 is None else e5
+        doctest = True if doctest is None else doctest
     linux_lanes = [
         lane
         for lane, enabled in (
@@ -140,6 +143,7 @@ def expected_check_outputs(
         "fault": "true" if fault else "false",
         "no_default": "true" if no_default else "false",
         "e5": "true" if e5 else "false",
+        "doctest": "true" if doctest else "false",
         "linux_secondary_lanes": json.dumps(linux_lanes, separators=(",", ":")),
         "windows_secondary_lanes": json.dumps(windows_lanes, separators=(",", ":")),
     }
@@ -251,19 +255,19 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
 
     def classify_graph_in_process(self, paths: list[str]) -> dict[str, str]:
         lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(self._workspace_graph, paths)
-        return {k: ("true" if lanes[k] else "false") for k in ("fault", "no_default", "e5")}
+        return {k: ("true" if lanes[k] else "false") for k in ("fault", "no_default", "e5", "doctest")}
 
     def evaluate_check_pr_in_process(self, rel_paths: list[str]) -> dict[str, str]:
         s = self.run_classify_stdin("\n".join(rel_paths) + "\n", mode="check", include_metadata=True)
         deps_on = s["deps"] == "true"
         gha_rust = s["rust"] == "true" or deps_on
-        lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(self._workspace_graph, rel_paths) if gha_rust else {"fault": False, "no_default": False, "e5": False}
+        lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(self._workspace_graph, rel_paths) if gha_rust else {"fault": False, "no_default": False, "e5": False, "doctest": False}
         return expected_check_outputs(
             gha_rust, s["actions"] == "true",
             linux_rust=True if deps_on else s["linux_rust"] == "true",
             windows_rust=True if deps_on else s["windows_rust"] == "true",
             cache_pruning=s["cache_pruning"] == "true", sign_action=s["sign_action"] == "true",
-            fault=lanes["fault"], no_default=lanes["no_default"], e5=lanes["e5"],
+            fault=lanes["fault"], no_default=lanes["no_default"], e5=lanes["e5"], doctest=lanes["doctest"],
         )
 
     def run_gate_script_cases(
@@ -358,6 +362,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 "fault",
                 "no_default",
                 "e5",
+                "doctest",
                 "linux_secondary_lanes",
                 "windows_secondary_lanes",
             }
@@ -690,7 +695,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 )
                 self.assertEqual(
                     self.classify_graph_in_process([binary_replay_path]),
-                    {"fault": "false", "no_default": "false", "e5": "true"},
+                    {"fault": "false", "no_default": "false", "e5": "true", "doctest": "false"},
                 )
 
                 git(repo, "checkout", "-B", f"binary-replay-{idx}", base)
@@ -1603,7 +1608,9 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (
                 [".github/workflows/check.yml"],
                 [
+                    "test_aws_lc_prefix",
                     "test_ci_scope",
+                    "test_ci_scope_push_doctest",
                     "test_configure_windows_lld_link",
                     "test_docs_static_scope",
                     "test_gha_sccache_and_scoped_caches",
@@ -1616,6 +1623,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (
                 [".github/workflows/repro.yml"],
                 [
+                    "test_aws_lc_prefix",
                     "test_repro_paths",
                     "test_required_checks",
                     "test_storefront_audit",
@@ -1634,21 +1642,12 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             ),
             ([".github/workflows/nightly.yml"], ["test_workflow_cache_keys"]),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
-            (
-                ["scripts/ci-scope.sh"],
-                [
-                    "test_ci_scope",
-                    "test_docs_static_scope",
-                    "test_githooks",
-                    "test_naming_guard",
-                    "test_windows_secondary_sharding",
-                ],
-            ),
+            (["scripts/ci-scope.sh"], ["test_ci_scope", "test_ci_scope_push_doctest", "test_docs_static_scope", "test_githooks", "test_naming_guard", "test_windows_secondary_sharding"]),
             ([".githooks/pre-commit"], ["test_githooks", "test_githooks_zero_diff"]),
             (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_githooks"]),
             (
                 ["scripts/check.sh"],
-                ["test_check_debuginfo", "test_check_static_workers", "test_generate_firewall_graph", "test_gha_sccache_and_scoped_caches", "test_githooks", "test_sparse_registry_config"],
+                ["test_check_debuginfo", "test_check_static_workers", "test_ci_scope_push_doctest", "test_generate_firewall_graph", "test_gha_sccache_and_scoped_caches", "test_githooks", "test_sparse_registry_config"],
             ),
             (
                 ["scripts/check.ps1"],
@@ -2933,8 +2932,8 @@ elif "files" in payload:
         named = [line.strip() for line in invocations if "-ActiveUnitsFile" in line]
         self.assertEqual(
             len(named),
-            4,
-            f"expected four Windows check.ps1 invocations across three compile jobs to pass -ActiveUnitsFile (including E5 in windows_static), got: {invocations}",
+            5,
+            f"expected five Windows check.ps1 invocations across three compile jobs to pass -ActiveUnitsFile (including doctests and E5 in windows_static), got: {invocations}",
         )
         for line in named:
             self.assertIn(
@@ -3330,7 +3329,7 @@ elif "files" in payload:
             ("rust_ready_pr_fails_when_automation_fails", rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
         ]
 
-        self.run_gate_script_cases(gate_script, cases, base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV}, use_github_output=True, subtest_key="case")
+        self.run_gate_script_cases(gate_script, cases, base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV, "SCOPE_DOCTEST": "false"}, use_github_output=True, subtest_key="case")
 
     def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
@@ -3634,22 +3633,22 @@ elif "files" in payload:
 
     def test_check_mode_pr_secondary_lane_closures_against_real_workspace(self) -> None:
         cases = (
-            ("sim_tests_only", ["crates/pqvcs-server-sim/tests/pr545.rs"], False, False, False),
-            ("bench_crate_only", ["crates/pqvcs-bench/src/lib.rs"], False, False, False),
-            ("hosted_service_no_doctest", ["crates/pqvcs-hosted-service/src/lib.rs"], False, False, False),
-            ("hosted_store_no_doctest", ["crates/pqvcs-hosted-store/src/lib.rs"], False, False, False),
-            ("sim_lib_no_doctest_dep", ["crates/pqvcs-server-sim/src/lib.rs"], False, False, False),
-            ("concealment_doctest", ["crates/pqvcs-server-concealment/src/lib.rs"], False, False, True),
-            ("server_ops_e5", ["crates/pqvcs-server-ops/src/lib.rs"], False, False, True),
-            ("wire_test_support_dev_dep_of_e5_root", ["crates/pqvcs-wire-test-support/src/lib.rs"], False, False, True),
-            ("sign_no_default_only", ["crates/pqvcs-sign/src/lib.rs"], False, True, False),
-            ("cli_fault_and_no_default", ["crates/pqvcs-cli/src/main.rs"], True, True, False),
-            ("kernel_fault_and_no_default_decoupled_from_e5", ["crates/pqvcs-kernel/src/lib.rs"], True, True, False),
-            ("wire_all_closures", ["crates/pqvcs-wire/src/lib.rs"], True, True, True),
-            ("sim_tests_plus_readme", ["crates/pqvcs-server-sim/tests/pr545.rs", "README.md"], False, False, False),
-            ("sim_tests_plus_ci_scope_fails_closed", ["crates/pqvcs-server-sim/tests/pr545.rs", "scripts/ci-scope.sh"], True, True, True),
+            ("sim_tests_only", ["crates/pqvcs-server-sim/tests/pr545.rs"], False, False, False, False),
+            ("bench_crate_only", ["crates/pqvcs-bench/src/lib.rs"], False, False, False, False),
+            ("hosted_service_no_doctest", ["crates/pqvcs-hosted-service/src/lib.rs"], False, False, False, False),
+            ("hosted_store_no_doctest", ["crates/pqvcs-hosted-store/src/lib.rs"], False, False, False, False),
+            ("sim_lib_no_doctest_dep", ["crates/pqvcs-server-sim/src/lib.rs"], False, False, False, False),
+            ("concealment_doctest", ["crates/pqvcs-server-concealment/src/lib.rs"], False, False, True, True),
+            ("server_ops_e5", ["crates/pqvcs-server-ops/src/lib.rs"], False, False, True, False),
+            ("wire_test_support_dev_dep_of_e5_root", ["crates/pqvcs-wire-test-support/src/lib.rs"], False, False, True, False),
+            ("sign_no_default_only", ["crates/pqvcs-sign/src/lib.rs"], False, True, False, False),
+            ("cli_fault_and_no_default", ["crates/pqvcs-cli/src/main.rs"], True, True, False, False),
+            ("kernel_fault_and_no_default_decoupled_from_e5", ["crates/pqvcs-kernel/src/lib.rs"], True, True, False, False),
+            ("wire_all_closures", ["crates/pqvcs-wire/src/lib.rs"], True, True, True, True),
+            ("sim_tests_plus_readme", ["crates/pqvcs-server-sim/tests/pr545.rs", "README.md"], False, False, False, False),
+            ("sim_tests_plus_ci_scope_fails_closed", ["crates/pqvcs-server-sim/tests/pr545.rs", "scripts/ci-scope.sh"], True, True, True, True),
         )
-        for label, rel_paths, exp_fault, exp_no_default, exp_e5 in cases:
+        for label, rel_paths, exp_fault, exp_no_default, exp_e5, exp_doctest in cases:
             expected = expected_check_outputs(
                 True,
                 False,
@@ -3657,6 +3656,7 @@ elif "files" in payload:
                 fault=exp_fault,
                 no_default=exp_no_default,
                 e5=exp_e5,
+                doctest=exp_doctest,
             )
             with self.subTest(case=label):
                 self.assertEqual(self.evaluate_check_pr_in_process(rel_paths), expected)
@@ -3672,7 +3672,7 @@ elif "files" in payload:
                     )
                     self.assertEqual(out, expected)
 
-    def test_check_mode_pr_doctest_enabled_crate_and_dev_dep_trigger_e5(self) -> None:
+    def test_check_mode_pr_doctest_enabled_crate_and_dev_dep_trigger_doctest_without_e5(self) -> None:
         repo, _ = self.init_workspace_repo()
         hosted_manifest = repo / "crates" / "pqvcs-hosted-service" / "Cargo.toml"
         hosted_manifest.write_text(
@@ -3690,7 +3690,7 @@ elif "files" in payload:
                 lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(
                     mutated_graph, [rel_path]
                 )
-                self.assertEqual(lanes, {"fault": False, "no_default": False, "e5": True})
+                self.assertEqual(lanes, {"fault": False, "no_default": False, "e5": False, "doctest": True})
 
         # Verify end-to-end GHA check mode on the mutated workspace repo.
         git(repo, "add", "crates/pqvcs-hosted-service/Cargo.toml")
@@ -3719,7 +3719,8 @@ elif "files" in payload:
                 sign_action=False,
                 fault=False,
                 no_default=False,
-                e5=True,
+                e5=False,
+                doctest=True,
             ),
         )
 
@@ -3780,7 +3781,7 @@ elif "files" in payload:
             )
             self.assertEqual(
                 parse_kv(graph_ok.stdout),
-                {"fault": "false", "no_default": "false", "e5": "false"},
+                {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
             )
 
         with self.subTest(case="graph_cli_invalid_repo_root"):
@@ -3809,12 +3810,12 @@ elif "files" in payload:
         )
         self.assertEqual(out, expected_check_outputs(True, False, fault=True, no_default=True, e5=True))
 
-    def test_check_mode_non_pr_events_always_enable_all_secondary_lanes(self) -> None:
+    def test_check_mode_push_scoping_and_fail_closed_events(self) -> None:
         repo = self._workspace_template_repo
         base = self._workspace_base_sha
         head = self._workspace_pr_shas["sim_tests_only"]
 
-        # Push to main with an isolated crate change still runs all secondary lanes.
+        # Linear push to main with an isolated crate change scopes secondary lanes via ci-scope-graph.py.
         bin_dir, config_path, _ = self.install_gh_json_stub()
         config_path.write_text(
             json.dumps(
@@ -3851,23 +3852,19 @@ elif "files" in payload:
             },
             mode="check",
         )
-        self.assertEqual(push_out, expected_check_outputs(True, False, fault=True, no_default=True, e5=True))
+        self.assertEqual(push_out, expected_check_outputs(True, False, fault=False, no_default=False, e5=False, doctest=False))
 
-        # workflow_dispatch and schedule always fail closed with all secondary lanes enabled.
+        # workflow_dispatch and schedule always fail closed with all secondary lanes and doctests enabled.
         for event in ("workflow_dispatch", "schedule"):
             with self.subTest(event=event):
                 out = self.run_gha_mode(
                     repo,
-                    {
-                        "EVENT_NAME": event,
-                        "BASE_SHA": head,
-                        "HEAD_SHA": head,
-                    },
+                    {"EVENT_NAME": event, "BASE_SHA": head, "HEAD_SHA": head},
                     mode="check",
                 )
                 self.assertEqual(
                     out,
-                    expected_check_outputs(True, True, cache_pruning=True, fault=True, no_default=True, e5=True),
+                    expected_check_outputs(True, True, cache_pruning=True, fault=True, no_default=True, e5=True, doctest=True),
                 )
 
     def test_check_workflow_secondary_lane_gating_and_gate_contracts(self) -> None:
@@ -3878,6 +3875,7 @@ elif "files" in payload:
             "fault: ${{ steps.scope.outputs.fault }}",
             "no_default: ${{ steps.scope.outputs.no_default }}",
             "e5: ${{ steps.scope.outputs.e5 }}",
+            "doctest: ${{ steps.scope.outputs.doctest }}",
             "linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}",
             "windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}",
             "windows_secondary_build_lanes: ${{ steps.scope.outputs.windows_secondary_build_lanes }}",
@@ -4019,6 +4017,7 @@ elif "files" in payload:
                     "SCOPE_FAULT": "",
                     "SCOPE_NO_DEFAULT": "",
                     "SCOPE_E5": "",
+                    "SCOPE_DOCTEST": "",
                     "LINUX_SECONDARY_LANES": "",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
@@ -4193,7 +4192,7 @@ elif "files" in payload:
 
         self.run_gate_script_cases(
             linux_gate_script, list(linux_cases),
-            base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV},
+            base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV, "SCOPE_DOCTEST": "false"},
             use_github_output=True, subtest_key="linux_gate_case",
         )
 
@@ -4488,6 +4487,7 @@ elif "files" in payload:
                     "SCOPE_FAULT": "",
                     "SCOPE_NO_DEFAULT": "",
                     "SCOPE_E5": "",
+                    "SCOPE_DOCTEST": "",
                     "WINDOWS_SECONDARY_LANES": "",
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_STATIC_RESULT": "success",
@@ -4555,12 +4555,7 @@ elif "files" in payload:
         self.run_gate_script_cases(
             windows_gate_script,
             [(label, env_overrides, expected_rc, None) for label, env_overrides, expected_rc in windows_cases],
-            base_env={
-                "WINDOWS_SECONDARY_BUILD_RESULT": "skipped",
-                "WINDOWS_SECONDARY_SHARD_RESULT": "skipped",
-                "SCOPE_SENTRY_SIDECAR": "false",
-                "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
-            },
+            base_env={"SCOPE_DOCTEST": "false", "WINDOWS_SECONDARY_BUILD_RESULT": "skipped", "WINDOWS_SECONDARY_SHARD_RESULT": "skipped", "SCOPE_SENTRY_SIDECAR": "false", "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped"},
             use_github_output=False,
             subtest_key="windows_gate_case",
         )
@@ -4684,7 +4679,7 @@ elif "files" in payload:
         # when paired with a crate-local change that needs no secondary lanes.
         for path in (*non_rust_paths, *static_script_paths):
             with self.subTest(graph_allowlist_path=path):
-                self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]), {"fault": "false", "no_default": "false", "e5": "false"})
+                self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]), {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"})
 
         # Preserve existing Rust and dependency coverage for artifacts/* and sidecars/sentry-telemetry/Cargo.{toml,lock}.
         artifact_out = self.run_classify_stdin("artifacts/m5-handoff/m5-handoff-packet.schema.json\n", mode="check", include_metadata=True)
@@ -4727,9 +4722,9 @@ elif "files" in payload:
             in_replay = graph._matches_any(path, graph.E5_BINARY_REPLAY_PATTERNS)
             if is_non_rust:
                 if in_fail_closed:
-                    if self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]) != {"fault": "true", "no_default": "true", "e5": "true"}:
+                    if self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]) != {"fault": "true", "no_default": "true", "e5": "true", "doctest": "true"}:
                         fail_closed_leaks.append(path)
-                elif not in_allowlist or self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]) != {"fault": "false", "no_default": "false", "e5": "false"}:
+                elif not in_allowlist or self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]) != {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"}:
                     missing_from_allowlist.append(path)
             elif in_allowlist and not in_fail_closed and not in_replay:
                 unexpected_allowlisted.append(path)
@@ -4749,12 +4744,12 @@ elif "files" in payload:
             with self.subTest(synced_script=synced_script):
                 self.assertEqual(
                     self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", synced_script]),
-                    {"fault": "false", "no_default": "false", "e5": "false"},
+                    {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
                 )
 
         self.assertEqual(
             self.classify_graph_in_process(["crates/pqvcs-server-ops/src/lib.rs", "scripts/naming-guard-baseline.json"]),
-            {"fault": "false", "no_default": "false", "e5": "true"},
+            {"fault": "false", "no_default": "false", "e5": "true", "doctest": "false"},
         )
 
     def test_macos_rust_scope_and_workflow_contract(self) -> None:
@@ -4900,15 +4895,10 @@ elif "files" in payload:
 
         steps = re.split(r"(?=^    - name: )", action_text, flags=re.MULTILINE)
         steps_by_name = {block.splitlines()[0].split("- name: ", 1)[1].strip(): block for block in steps[1:]}
-        self.assertEqual(
-            list(steps_by_name.keys()),
-            [
-                "Resolve pinned Rust toolchain cache path",
-                "Restore pinned Rust toolchain cache",
-                "Install pinned Rust toolchain",
-                "Save pinned Rust toolchain cache",
-            ],
-        )
+        self.assertEqual(list(steps_by_name.keys()), [
+            "Resolve pinned Rust toolchain cache path", "Restore pinned Rust toolchain cache",
+            "Install pinned Rust toolchain", "Save pinned Rust toolchain cache",
+        ])
 
         resolve_step = steps_by_name["Resolve pinned Rust toolchain cache path"]
         self.assertNotIn("runner.os", resolve_step)
@@ -4975,7 +4965,7 @@ elif "files" in payload:
                 )
                 self.assertEqual(
                     parse_kv(graph_proc.stdout),
-                    {"fault": "false", "no_default": "false", "e5": "false"},
+                    {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
                 )
 
 
