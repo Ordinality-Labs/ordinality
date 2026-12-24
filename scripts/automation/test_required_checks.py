@@ -309,6 +309,7 @@ class RequiredChecksContractTest(unittest.TestCase):
             "linux_secondary",
             "windows_build",
             "windows_static",
+            "windows_secondary_build",
             "windows_secondary",
         }
         self.assertTrue(

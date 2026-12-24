@@ -1387,12 +1387,20 @@ class CiScopeTest(unittest.TestCase):
             ([".github/codeql/codeql-config.yml"], ["test_ci_scope"]),
             (
                 [".github/workflows/check.yml"],
-                ["test_ci_scope", "test_required_checks", "test_workflow_concurrency"],
+                [
+                    "test_ci_scope",
+                    "test_required_checks",
+                    "test_windows_secondary_sharding",
+                    "test_workflow_concurrency",
+                ],
             ),
             ([".github/workflows/repro.yml"], ["test_workflow_concurrency"]),
             ([".github/workflows/bencher.yml"], ["test_workflow_concurrency"]),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
-            (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks"]),
+            (
+                ["scripts/ci-scope.sh"],
+                ["test_ci_scope", "test_githooks", "test_windows_secondary_sharding"],
+            ),
             ([".githooks/pre-commit"], ["test_githooks"]),
             (["scripts/cargo-env.sh"], ["test_githooks"]),
             (
@@ -1409,6 +1417,7 @@ class CiScopeTest(unittest.TestCase):
                     "test_check_ps1",
                     "test_check_static_workers",
                     "test_sparse_registry_config",
+                    "test_windows_secondary_sharding",
                 ],
             ),
             (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_githooks"]),
@@ -1430,7 +1439,10 @@ class CiScopeTest(unittest.TestCase):
             (["actions/setup-rust-toolchain/action.yml"], ["test_ci_scope"]),
             (["AGENTS.md"], ["test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
-            (["Cargo.toml"], ["test_ci_scope", "test_stitch_snapshot"]),
+            (
+                ["Cargo.toml"],
+                ["test_ci_scope", "test_stitch_snapshot", "test_windows_secondary_sharding"],
+            ),
             (["README.md", "AGENTS.md"], ["test_stitch_snapshot"]),
             (
                 ["README.md", ".github/workflows/privacy-guard.yml"],
@@ -2674,8 +2686,8 @@ elif "files" in payload:
         named = [line.strip() for line in invocations if "-ActiveUnitsFile" in line]
         self.assertEqual(
             len(named),
-            3,
-            f"expected three Windows compile jobs to pass -ActiveUnitsFile, got: {invocations}",
+            4,
+            f"expected four Windows compile jobs to pass -ActiveUnitsFile, got: {invocations}",
         )
         for line in named:
             self.assertIn(
@@ -2687,6 +2699,7 @@ elif "files" in payload:
         compile_jobs = (
             "windows_build",
             "windows_static",
+            "windows_secondary_build",
             "windows_secondary",
         )
         for job_name in compile_jobs:
@@ -2830,6 +2843,8 @@ elif "files" in payload:
 
         for job_name in (
             "windows_build",
+            "windows_secondary_build",
+            "windows_secondary_shard",
             "windows_secondary",
             "windows_shard",
         ):
@@ -2961,7 +2976,7 @@ elif "files" in payload:
 
         windows_body = job_body("windows")
         self.assertIn(
-            "needs: [scope, windows_build, windows_static, windows_secondary, windows_shard]",
+            "needs: [scope, windows_build, windows_static, windows_secondary_build, windows_secondary_shard, windows_secondary, windows_shard]",
             windows_body,
         )
 
@@ -3488,7 +3503,7 @@ elif "files" in payload:
             "scope must expose cache_pruning output",
         )
 
-        # All six compile jobs must run Prepare & Prune on PRs with cache_pruning == 'true'
+        # All seven compile jobs must run Prepare & Prune on PRs with cache_pruning == 'true'
         # in --dry-run mode, while keeping Save target cache strictly main-push-only.
         compile_jobs = (
             "linux_build",
@@ -3496,6 +3511,7 @@ elif "files" in payload:
             "linux_secondary",
             "windows_build",
             "windows_static",
+            "windows_secondary_build",
             "windows_secondary",
         )
         for job_name in compile_jobs:
@@ -3860,6 +3876,8 @@ elif "files" in payload:
             "e5: ${{ steps.scope.outputs.e5 }}",
             "linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}",
             "windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}",
+            "windows_secondary_build_lanes: ${{ steps.scope.outputs.windows_secondary_build_lanes }}",
+            "windows_secondary_shards: ${{ steps.scope.outputs.windows_secondary_shards }}",
         ):
             self.assertIn(expected, scope_body)
 
@@ -3893,13 +3911,19 @@ elif "files" in payload:
             upload_archive_match.group(1),
         )
 
+        windows_secondary_build = job_body("windows_secondary_build")
+        self.assertIn(
+            "lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_build_lanes || '[]') }}",
+            windows_secondary_build,
+        )
+        windows_secondary_shard = job_body("windows_secondary_shard")
+        self.assertIn(
+            "entry: ${{ fromJSON(needs.scope.outputs.windows_secondary_shards || '[]') }}",
+            windows_secondary_shard,
+        )
         windows_secondary = job_body("windows_secondary")
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
-            windows_secondary,
-        )
-        self.assertIn(
-            "lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_lanes || '[]') }}",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'",
             windows_secondary,
         )
         for removed_job in ("windows_fault_build", "windows_fault"):
@@ -4285,7 +4309,7 @@ elif "files" in payload:
                 1,
             ),
             (
-                "fault_only_enabled_and_windows_secondary_succeeded_passes",
+                "fault_only_enabled_and_build_and_shard_succeeded_passes",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
@@ -4296,13 +4320,15 @@ elif "files" in payload:
                     "WINDOWS_SECONDARY_LANES": '["FaultTests"]',
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_STATIC_RESULT": "success",
-                    "WINDOWS_SECONDARY_RESULT": "success",
+                    "WINDOWS_SECONDARY_BUILD_RESULT": "success",
+                    "WINDOWS_SECONDARY_SHARD_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 0,
             ),
             (
-                "fault_only_enabled_but_windows_secondary_skipped_fails",
+                "fault_only_enabled_but_build_skipped_fails",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
@@ -4570,6 +4596,8 @@ elif "files" in payload:
         for label, env_overrides, expected_rc in windows_cases:
             with self.subTest(windows_gate_case=label):
                 env = os.environ.copy()
+                env.setdefault("WINDOWS_SECONDARY_BUILD_RESULT", "skipped")
+                env.setdefault("WINDOWS_SECONDARY_SHARD_RESULT", "skipped")
                 env.update(env_overrides)
                 proc = subprocess.run(
                     [BASH, "-e", "-c", windows_gate_script],
@@ -4891,6 +4919,7 @@ elif "files" in payload:
             "linux_secondary",
             "windows_build",
             "windows_static",
+            "windows_secondary_build",
             "windows_secondary",
             "macos",
         )

@@ -1,0 +1,455 @@
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+CHECK_PS1 = ROOT / "scripts" / "check.ps1"
+CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
+SCOPE_SCRIPT = ROOT / "scripts" / "ci-scope.sh"
+BASH = shutil.which("bash") or "bash"
+
+
+def _write_stub_binary(bin_dir: Path, name: str, python_body: str) -> None:
+    impl_path = bin_dir / f"{name}_stub.py"
+    impl_path.write_text(python_body, encoding="utf-8")
+    if os.name == "nt":
+        wrapper = bin_dir / f"{name}.cmd"
+        wrapper.write_text(
+            f'@echo off\r\n"{sys.executable}" "{impl_path}" %*\r\n',
+            encoding="utf-8",
+        )
+    else:
+        wrapper = bin_dir / name
+        wrapper.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{impl_path}" "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+
+
+def _git(repo: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+def _parse_kv(text: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if "=" in line:
+            key, value = line.split("=", 1)
+            parsed[key] = value
+    return parsed
+
+
+def _job_body(workflow_text: str, job_name: str) -> str:
+    match = re.search(
+        rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+        workflow_text,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    assert match is not None, f"missing job {job_name} in check.yml"
+    return match.group(1)
+
+
+class CheckPs1SecondaryShardingTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tmp_root = Path(self.tmp.name)
+
+    def _run_check_ps1(
+        self,
+        bin_dir: Path,
+        log_path: Path,
+        ps1_args: list[str],
+    ) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+        env["STUB_CARGO_LOG"] = str(log_path)
+        env["RUSTC_WRAPPER"] = ""
+        env.pop("CI", None)
+        return subprocess.run(
+            ["pwsh", "-NoProfile", "-File", str(CHECK_PS1), *ps1_args],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_check_ps1_declares_secondary_lane_archive_build_and_sharding_contracts(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertIn(
+            '$isArchiveCapableLane = ($CiLane -eq "FaultTests" -or $CiLane -eq "NoDefaultTests")',
+            text,
+        )
+        self.assertIn('} elseif ($CiLane -eq "NoDefaultTests") {', text)
+        self.assertIn(
+            'Step "cargo nextest archive (no default features)" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs @interim --lib --test integration --test backend_integration }',
+            text,
+        )
+        self.assertIn(
+            '$noDefaultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")',
+            text,
+        )
+        self.assertIn(
+            "cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)'",
+            text,
+        )
+        self.assertIn(
+            '$faultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")',
+            text,
+        )
+        self.assertIn('$env:ORD_TEST_WORKERS = "1"', text)
+
+    @unittest.skipUnless(
+        shutil.which("pwsh"),
+        "pwsh is required to execute scripts/check.ps1",
+    )
+    def test_ci_build_no_default_lane_binds_active_units_file_as_named_parameter(self) -> None:
+        bin_dir = self.tmp_root / "bin"
+        bin_dir.mkdir()
+        log_path = self.tmp_root / "cargo-invocations.jsonl"
+        cargo_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            log_file = Path(os.environ["STUB_CARGO_LOG"])
+            with log_file.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(args) + "\\n")
+
+            if len(args) >= 2 and args[0] == "nextest" and args[1] == "archive":
+                idx = args.index("--archive-file")
+                archive = Path(args[idx + 1])
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                archive.write_bytes(b"stub-nextest-archive")
+                raise SystemExit(0)
+
+            if args and args[0] == "test" and "--message-format=json" in args:
+                print(json.dumps({"reason": "build-finished", "success": True}))
+                raise SystemExit(0)
+
+            raise SystemExit(0)
+            """
+        )
+        _write_stub_binary(bin_dir, "cargo", cargo_stub)
+        _write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n")
+
+        archive_path = self.tmp_root / "no-default-archive.tar.zst"
+        active_units_path = self.tmp_root / "no-default-active-units.jsonl"
+        proc = self._run_check_ps1(
+            bin_dir,
+            log_path,
+            [
+                "-CiBuild",
+                "-CiLane",
+                "NoDefaultTests",
+                "-ArchiveFile",
+                str(archive_path),
+                "-ActiveUnitsFile",
+                str(active_units_path),
+            ],
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(archive_path.is_file())
+        self.assertTrue(active_units_path.is_file())
+
+        invocations = [
+            json.loads(line)
+            for line in log_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(len(invocations), 2, invocations)
+        self.assertEqual(invocations[0][:2], ["nextest", "archive"])
+        self.assertIn("--no-default-features", invocations[0])
+        self.assertIn("--message-format=json", invocations[1])
+        self.assertIn("--no-default-features", invocations[1])
+
+    @unittest.skipUnless(
+        shutil.which("pwsh"),
+        "pwsh is required to execute scripts/check.ps1",
+    )
+    def test_ci_lane_no_default_archive_shard_runs_partition_via_cargo_nextest(self) -> None:
+        bin_dir = self.tmp_root / "no_default_shard_bin"
+        bin_dir.mkdir()
+        log_path = self.tmp_root / "no-default-shard-invocations.jsonl"
+        nextest_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            log_file = Path(os.environ["STUB_CARGO_LOG"])
+            with log_file.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(sys.argv[1:]) + "\\n")
+            raise SystemExit(0)
+            """
+        )
+        _write_stub_binary(bin_dir, "cargo-nextest", nextest_stub)
+        archive_path = self.tmp_root / "no-default-shard.tar.zst"
+        archive_path.write_bytes(b"stub-nextest-archive")
+
+        proc = self._run_check_ps1(
+            bin_dir,
+            log_path,
+            [
+                "-CiLane",
+                "NoDefaultTests",
+                "-CiShard",
+                "2",
+                "-CiShardCount",
+                "2",
+                "-ArchiveFile",
+                str(archive_path),
+            ],
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        invocations = [
+            json.loads(line)
+            for line in log_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(len(invocations), 1, invocations)
+        self.assertEqual(invocations[0][:2], ["nextest", "run"])
+        self.assertIn("--archive-file", invocations[0])
+        self.assertIn("--partition", invocations[0])
+        self.assertIn("count:2/2", invocations[0])
+        self.assertIn("test(backend_)", invocations[0])
+
+
+@unittest.skipUnless(
+    shutil.which("git") and shutil.which("bash"),
+    "ci-scope.sh tests need git and bash",
+)
+class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tmp_root = Path(self.tmp.name)
+
+    def _init_workspace_repo(self) -> tuple[Path, str]:
+        repo = self.tmp_root / "repo"
+        repo.mkdir()
+        _git(repo, "init")
+        _git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        _git(repo, "config", "user.name", "Scope Test")
+        _git(repo, "config", "user.email", "scope-test@example.invalid")
+        _git(repo, "config", "commit.gpgsign", "false")
+        shutil.copy2(ROOT / "Cargo.toml", repo / "Cargo.toml")
+        for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
+            rel_dir = manifest.parent.relative_to(ROOT)
+            dest_dir = repo / rel_dir
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(manifest, dest_dir / "Cargo.toml")
+            if (manifest.parent / "src" / "lib.rs").is_file():
+                src_dir = dest_dir / "src"
+                src_dir.mkdir(parents=True, exist_ok=True)
+                (src_dir / "lib.rs").write_text("// stub\n", encoding="utf-8")
+        _git(repo, "add", "Cargo.toml", "crates")
+        _git(repo, "commit", "-m", "workspace manifests")
+        return repo, _git(repo, "rev-parse", "HEAD")
+
+    def test_ci_scope_emits_windows_secondary_build_lanes_and_shards(self) -> None:
+        repo, base = self._init_workspace_repo()
+        cases = (
+            ("none_enabled", "crates/pqvcs-server-sim/tests/pr545.rs", [], []),
+            ("e5_only", "crates/pqvcs-server-ops/src/lib.rs", [], []),
+            (
+                "no_default_only",
+                "crates/pqvcs-sign/src/lib.rs",
+                ["NoDefaultTests"],
+                [
+                    {"lane": "NoDefaultTests", "shard": 1, "shard_count": 2},
+                    {"lane": "NoDefaultTests", "shard": 2, "shard_count": 2},
+                ],
+            ),
+            (
+                "fault_and_no_default",
+                "crates/pqvcs-cli/src/main.rs",
+                ["NoDefaultTests", "FaultTests"],
+                [
+                    {"lane": "NoDefaultTests", "shard": 1, "shard_count": 2},
+                    {"lane": "NoDefaultTests", "shard": 2, "shard_count": 2},
+                    {"lane": "FaultTests", "shard": 1, "shard_count": 4},
+                    {"lane": "FaultTests", "shard": 2, "shard_count": 4},
+                    {"lane": "FaultTests", "shard": 3, "shard_count": 4},
+                    {"lane": "FaultTests", "shard": 4, "shard_count": 4},
+                ],
+            ),
+        )
+        for idx, (label, rel_path, expected_build_lanes, expected_shards) in enumerate(cases):
+            with self.subTest(case=label):
+                _git(repo, "checkout", "-B", f"win-sec-shards-{idx}", base)
+                target = repo / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(f"// change {label}\n", encoding="utf-8")
+                _git(repo, "add", rel_path)
+                _git(repo, "commit", "-m", label)
+                head = _git(repo, "rev-parse", "HEAD")
+
+                output_file = self.tmp_root / f"gh-out-{idx}.txt"
+                output_file.write_text("", encoding="utf-8")
+                env = os.environ.copy()
+                env.update(
+                    {
+                        "GITHUB_OUTPUT": str(output_file),
+                        "EVENT_NAME": "pull_request",
+                        "BASE_SHA": base,
+                        "HEAD_SHA": head,
+                    }
+                )
+                proc = subprocess.run(
+                    [BASH, SCOPE_SCRIPT.as_posix(), "--mode", "check"],
+                    cwd=repo,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                out = _parse_kv(output_file.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    json.loads(out["windows_secondary_build_lanes"]),
+                    expected_build_lanes,
+                )
+                self.assertEqual(
+                    json.loads(out["windows_secondary_shards"]),
+                    expected_shards,
+                )
+
+    def test_windows_secondary_workflow_topology_and_gate_cases(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        build_body = _job_body(workflow_text, "windows_secondary_build")
+        self.assertIn("retention-days: 1", build_body)
+        self.assertIn("compression-level: 0", build_body)
+        self.assertIn(
+            'run: ./scripts/check.ps1 -CiBuild -CiLane ${{ matrix.lane }} -ArchiveFile "$env:RUNNER_TEMP\\windows-${{ matrix.lane }}-archive.tar.zst" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
+            build_body,
+        )
+
+        shard_body = _job_body(workflow_text, "windows_secondary_shard")
+        self.assertIn("needs: [scope, windows_secondary_build]", shard_body)
+        self.assertIn(
+            'run: ./scripts/check.ps1 -CiLane ${{ matrix.entry.lane }} -CiShard ${{ matrix.entry.shard }} -CiShardCount ${{ matrix.entry.shard_count }} -ArchiveFile "$env:RUNNER_TEMP\\windows-${{ matrix.entry.lane }}-archive.tar.zst"',
+            shard_body,
+        )
+        self.assertNotIn("Swatinem/rust-cache", shard_body)
+        self.assertNotIn("./actions/setup-rust-toolchain", shard_body)
+
+        prune_body = _job_body(workflow_text, "prune_target_caches")
+        self.assertIn("windows_secondary_build", prune_body)
+
+        gate_body = _job_body(workflow_text, "windows")
+        gate_match = re.search(
+            r"^      - name: Require Windows checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
+            gate_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(gate_match)
+        assert gate_match is not None
+        gate_script = "\n".join(
+            line[10:] if line.startswith(" " * 10) else line
+            for line in gate_match.group(1).splitlines()
+        )
+
+        base_env = {
+            "SCOPE_RESULT": "success",
+            "SCOPE_SKIP": "false",
+            "SCOPE_WINDOWS_RUST": "true",
+            "SCOPE_FAULT": "false",
+            "SCOPE_NO_DEFAULT": "false",
+            "SCOPE_E5": "false",
+            "WINDOWS_SECONDARY_LANES": "[]",
+            "WINDOWS_BUILD_RESULT": "success",
+            "WINDOWS_STATIC_RESULT": "success",
+            "WINDOWS_SECONDARY_BUILD_RESULT": "skipped",
+            "WINDOWS_SECONDARY_SHARD_RESULT": "skipped",
+            "WINDOWS_SECONDARY_RESULT": "skipped",
+            "WINDOWS_SHARD_RESULT": "success",
+        }
+        cases = (
+            (
+                "no_default_only_succeeded_passes",
+                {
+                    "SCOPE_NO_DEFAULT": "true",
+                    "WINDOWS_SECONDARY_BUILD_RESULT": "success",
+                    "WINDOWS_SECONDARY_SHARD_RESULT": "success",
+                },
+                0,
+            ),
+            (
+                "no_default_only_shard_failed_fails",
+                {
+                    "SCOPE_NO_DEFAULT": "true",
+                    "WINDOWS_SECONDARY_BUILD_RESULT": "success",
+                    "WINDOWS_SECONDARY_SHARD_RESULT": "failure",
+                },
+                1,
+            ),
+            (
+                "fault_and_e5_all_succeeded_passes",
+                {
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_E5": "true",
+                    "WINDOWS_SECONDARY_BUILD_RESULT": "success",
+                    "WINDOWS_SECONDARY_SHARD_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "success",
+                },
+                0,
+            ),
+            (
+                "disabled_but_secondary_build_failed_fails",
+                {
+                    "WINDOWS_SECONDARY_BUILD_RESULT": "failure",
+                },
+                1,
+            ),
+            (
+                "draft_pr_skips_all_secondary_jobs_passes",
+                {
+                    "SCOPE_SKIP": "true",
+                    "WINDOWS_BUILD_RESULT": "skipped",
+                    "WINDOWS_STATIC_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "skipped",
+                },
+                0,
+            ),
+        )
+        for label, overrides, expected_rc in cases:
+            with self.subTest(gate_case=label):
+                env = os.environ.copy()
+                env.update(base_env)
+                env.update(overrides)
+                proc = subprocess.run(
+                    [BASH, "-e", "-c", gate_script],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    expected_rc,
+                    f"{label}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

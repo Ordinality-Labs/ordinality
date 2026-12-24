@@ -12,24 +12,25 @@
 #   -Worker       local static checks plus targeted nextest runs with
 #                 PROPTEST_CASES=16, not full CI (counterpart of check.sh --worker).
 #   -CiBuild      build the workspace nextest archive at -ArchiveFile for
-#                 Windows CI shards (or the FaultTests archive when combined
-#                 with -CiLane FaultTests).
+#                 Windows CI shards (or the FaultTests / NoDefaultTests archive
+#                 when combined with -CiLane FaultTests or NoDefaultTests).
 #   -CiStatic     run the Windows CI static checks (fmt, build firewall, all
 #                 three Clippy passes, standalone format conformance,
 #                 hosted-client unit tests, and cargo-deny).
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
-#                 NoDefaultTests, or E5). FaultTests may also be combined with
-#                 -CiBuild and -ArchiveFile to build a shared fault archive, or
-#                 with -CiShard, -CiShardCount, and optional -ArchiveFile to run
-#                 a balanced partition.
+#                 NoDefaultTests, or E5). FaultTests and NoDefaultTests may also
+#                 be combined with -CiBuild and -ArchiveFile to build a shared
+#                 lane archive, or with -CiShard, -CiShardCount, and optional
+#                 -ArchiveFile to run a partitioned shard.
 #   -CiShard      run this Windows CI shard's balanced partition of the main
 #                 nextest suite (plus EvidenceGate on shard 1 when configured),
-#                 or of FaultTests when combined with -CiLane FaultTests.
+#                 or of FaultTests / NoDefaultTests when combined with -CiLane.
 #                 The default 0 runs everything locally.
 #   -CiShardCount total number of Windows CI shards (default 4, minimum 1).
 #   -ArchiveFile  path to the nextest .tar.zst archive to write (with -CiBuild)
 #                 or execute via --archive-file and --workspace-remap (with
-#                 -CiShard, optionally combined with -CiLane FaultTests).
+#                 -CiShard, optionally combined with -CiLane FaultTests or
+#                 NoDefaultTests).
 #   -FirewallGraphJson optional path to the precomputed Cargo.lock-bound
 #                 firewall graph JSON to write (with -CiBuild) or pass via
 #                 PQVCS_FIREWALL_PRECOMPUTED_GRAPH (with -CiShard).
@@ -55,18 +56,19 @@ param(
     [string[]]$WorkerArgs = @()
 )
 
-$isFaultBuild = ($CiBuild -and $CiLane -eq "FaultTests")
-$isShardedFaultLane = ($CiLane -eq "FaultTests" -and $CiShard -ne 0)
+$isArchiveCapableLane = ($CiLane -eq "FaultTests" -or $CiLane -eq "NoDefaultTests")
+$isLaneArchiveBuild = ($CiBuild -and $isArchiveCapableLane)
+$isShardedLane = ($isArchiveCapableLane -and $CiShard -ne 0)
 if ($CiBuild -and $CiShard -ne 0) {
     throw "-CiBuild cannot be combined with -CiShard."
 }
 $ciModeCount = 0
 if ($CiBuild) { $ciModeCount++ }
 if ($CiStatic) { $ciModeCount++ }
-if ($CiLane -ne "" -and -not $isFaultBuild) { $ciModeCount++ }
-if ($CiShard -ne 0 -and -not $isShardedFaultLane) { $ciModeCount++ }
+if ($CiLane -ne "" -and -not $isLaneArchiveBuild) { $ciModeCount++ }
+if ($CiShard -ne 0 -and -not $isShardedLane) { $ciModeCount++ }
 if ($ciModeCount -gt 1) {
-    throw "-CiBuild, -CiStatic, -CiLane, and -CiShard cannot be combined (except -CiLane FaultTests with -CiBuild or -CiShard)."
+    throw "-CiBuild, -CiStatic, -CiLane, and -CiShard cannot be combined (except -CiLane FaultTests or NoDefaultTests with -CiBuild or -CiShard)."
 }
 if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
     throw "-CiShard ($CiShard) cannot exceed -CiShardCount ($CiShardCount)."
@@ -82,9 +84,9 @@ if ($Worker -and ($WorkerArgs.Count -eq 0 -or -not (Get-Command cargo-nextest -E
     exit 2
 }
 if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
-    throw "-ArchiveFile requires -CiBuild (optionally with -CiLane FaultTests) or -CiShard <1-N> (optionally with -CiLane FaultTests and -CiShardCount <N>)."
+    throw "-ArchiveFile requires -CiBuild (optionally with -CiLane FaultTests or NoDefaultTests) or -CiShard <1-N> (optionally with -CiLane FaultTests or NoDefaultTests and -CiShardCount <N>)."
 }
-if ($ArchiveFile -ne "" -and $CiLane -ne "" -and $CiLane -ne "FaultTests") {
+if ($ArchiveFile -ne "" -and $CiLane -ne "" -and -not $isArchiveCapableLane) {
     throw "-ArchiveFile cannot be combined with -CiLane $CiLane."
 }
 if ($CiBuild -and $ArchiveFile -eq "") {
@@ -1964,6 +1966,11 @@ if not fail_closed:
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
                 Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration }
             }
+        } elseif ($CiLane -eq "NoDefaultTests") {
+            Step "cargo nextest archive (no default features)" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs @interim --lib --test integration --test backend_integration }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test backend_integration }
+            }
         } else {
             $e5ExcludeArgs = @(
                 "--exclude", "pqvcs-server-admission",
@@ -2014,9 +2021,21 @@ if not fail_closed:
             Invoke-BinaryConformanceSuites
         }
         if (Test-StepEnabled "NoDefaultTests") {
-            Step-TestRun "cargo nextest run (no default features, backend_ tests)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @interim --lib --test integration --test backend_integration -E 'test(backend_)' }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test backend_integration }
+            $noDefaultPartitionArgs = @()
+            if ($CiShard -ne 0) {
+                $noDefaultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
+            }
+            if ($ArchiveFile -ne "") {
+                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
+                    throw "Nextest archive not found: $ArchiveFile"
+                }
+                $workspaceRoot = (Get-Location).Path
+                Step-TestRun "cargo nextest run (archive, no default features, backend_ tests)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)' }
+            } else {
+                Step-TestRun "cargo nextest run (no default features, backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interim --lib --test integration --test backend_integration -E 'test(backend_)' }
+                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                    Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test backend_integration }
+                }
             }
         }
         if (Test-StepEnabled "FaultTests") {
