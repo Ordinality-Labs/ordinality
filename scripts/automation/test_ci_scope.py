@@ -4869,7 +4869,6 @@ elif "files" in payload:
                 self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
                 assert job_match is not None
                 job_body = job_match.group(1)
-
                 if job_name == "linux_shard":
                     self.assertIn(
                         "      - name: Setup pinned Rust toolchain\n"
