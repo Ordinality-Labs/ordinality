@@ -97,7 +97,7 @@ replace Git, your forge, or your artifact-signing pipeline.
 
 ## Command reference
 
-The `ord` CLI ships 24 local commands covering everyday version control,
+The `ord` CLI ships 39 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, offline hosted controls,
 and Git colocation.
 
@@ -107,30 +107,43 @@ and Git colocation.
 | --- | --- |
 | `ord init` | Create an Ordinality repository in the current or target directory (colocated with Git by default, or standalone with `--no-git`). |
 | `ord status` | Show what changed in the working copy. |
+| `ord diff` | Show line-level changes in the working copy or between revisions. |
 | `ord save` | Describe the current change and start a new one. |
 | `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
 | `ord restore` | Take files back from another revision. |
+| `ord shelve` | Park and reapply uncommitted working-copy edits as named local shelves (`push`, `list`, `show`, `apply`, `pop`, `drop`). |
+| `ord apply` | Apply unified diff patches to the working copy. |
 | `ord undo` | Take back the last operation—or an entire agent run via `ord undo --run <prefix>`—files included. |
-| `ord config` | Inspect or update repository configuration. |
+| `ord redo` | Redo the last undone step, files included. |
+| `ord config` | Inspect or update repository configuration (`list`, `get`, `set`, `unset`, `path`). |
+| `ord gc` | Pack loose objects into compressed packfiles and clean up stale files. |
+| `ord doctor` | Inspect stranded local work, interrupted operations, and stale locks (read-only). |
 | `ord version` | Identify this Ordinality binary (supports `--json`). |
+| `ord bugreport` | Generate a sanitized diagnostic bundle for bug reports (read-only). |
 
 ### History editing and conflict resolution
 
 | Command | Description |
 | --- | --- |
+| `ord describe` | Update the description of a revision. |
+| `ord squash` | Fold changes from one revision into another. |
+| `ord split` | Partition a revision into two sequential revisions by path. |
+| `ord abandon` | Remove revisions from the active history and reparent their children. |
 | `ord rebase` | Rebase revisions onto a new destination, preserving conflicts. |
 | `ord merge` | Merge two or more revisions into a multi-parent change. |
 | `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
 | `ord resolve` | Inspect and resolve working-copy conflicts. |
+| `ord rehearse` | Rehearse integrating several candidates without changing anything (`inventory`, `pairs`, `plan`, `package`, `pr`). |
 
 ### Agent control, proofs, and verification
 
 | Command | Description |
 | --- | --- |
-| `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect recorded runs (`list`, `show`). |
+| `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect and manage recorded runs (`list`, `show`, `diff`, `policy`, `close`). |
 | `ord proof` | Create, warrant, inspect, or offline-verify portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
 | `ord hosted` | Manage strictly local, offline hosted-enrollment state, publisher trust, and policy/sync controls (never contacts a server). |
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
+| `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
 | `ord who` | Show this computer's device key, or who changed a path. |
 | `ord key` | Export, list, label, and manage local trust for signer keys (`export`, `list`, `label`, `trust`, `untrust`). |
 
@@ -143,9 +156,9 @@ and Git colocation.
 | `ord log` | List revisions or signed operations. |
 | `ord evolog` | Trace how a change evolved across rewrites (`save`, `restore`, `rebase`). |
 | `ord op` | Inspect signed operations and compare repository views between operations (`log`, `show`, `diff`). |
-| `ord file` | Inspect files at any revision without modifying the working copy (`list`, `search`, `annotate`). |
+| `ord file` | Inspect files at any revision without modifying the working copy (`annotate`, `show`, `list`, `search`). |
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
-| `ord git` | Set up or sync a colocated Git repository (`colocate`, `sync`, `mapping`, and drift handling). |
+| `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `fetch`, `push`, `lfs`, `submodule`, `mapping`, and drift handling). |
 
 ## Important limitations
 
@@ -546,7 +559,8 @@ directories, or jump directly to a guide below:
 - [Local history formats](docs/m2/format.md)
 - [Git bridge formats](docs/m3/format.md)
 - [Signing artifact and key formats](docs/onramp/format.md)
-- [GitHub Action source and usage](actions/sign/README.md)
+- [GitHub Action: `pqvcs-sign`](actions/sign/README.md)
+- [GitHub Action: `verify-proof`](actions/verify-proof/README.md)
 - [Isolated Sentry telemetry sidecar](sidecars/sentry-telemetry/README.md)
 
 The golden test vectors under `crates/pqvcs-kernel/vectors/` are part of the
@@ -555,13 +569,43 @@ published test keys only; never use them for real signatures.
 
 ## Repository layout
 
-- `crates/pqvcs-kernel`: trust kernel and golden format vectors
-- `crates/pqvcs-keystore`: software key-file storage rules
-- `crates/pqvcs-cli`: the `ord` local CLI and Git bridge
-- `crates/pqvcs-sign`: the signing CLI
-- `crates/pqvcs-bench`: benchmark harness
+The Cargo workspace contains 34 crates under `crates/`:
+
+- **Core, keystore, signing, and benchmarks:** `crates/pqvcs-kernel` (trust
+  kernel and golden format vectors), `crates/pqvcs-keystore` (software key-file
+  storage rules), `crates/pqvcs-sign` (the signing CLI), and
+  `crates/pqvcs-bench` (benchmark harness)
+- **Local `ord` CLI and Git bridge:** `crates/pqvcs-cli` (`ord` binary and
+  command orchestration), `crates/pqvcs-cli-core` (shared repo, revset, ops,
+  and working-copy models), `crates/pqvcs-cli-wc` (working-copy checkout,
+  scanner, and 3-way merge), and `crates/pqvcs-cli-git` (colocated Git bridge
+  and hooks)
+- **Wire codecs and synthetic hosted-transport crates:** `crates/pqvcs-wire`
+  (sans-I/O wire, policy, and proof-bundle codecs),
+  `crates/pqvcs-hosted-client` (standalone mTLS client transport),
+  `crates/pqvcs-hosted-net` (mTLS 1.3 transport layer),
+  `crates/pqvcs-hosted-store` (fenced PostgreSQL store and custody adapters),
+  `crates/pqvcs-hosted-service`, `crates/pqvcs-m8-production-service`, and
+  `crates/pqvcs-m8-production-adapter` (synthetic, local-only qualification
+  service and adapter binaries)
+- **Sans-I/O server domain and simulation crates:**
+  `crates/pqvcs-server-foundation`, `crates/pqvcs-server-error`,
+  `crates/pqvcs-server-admission`, `crates/pqvcs-server-concealment`,
+  `crates/pqvcs-server-governance`, `crates/pqvcs-server-hosted`,
+  `crates/pqvcs-server-identity`, `crates/pqvcs-server-ops`,
+  `crates/pqvcs-server-proofs`, `crates/pqvcs-server-qualification`, and
+  `crates/pqvcs-server-sim`
+- **Build firewall, qualification, and test-adapter crates:**
+  `crates/pqvcs-build-firewall`, `crates/pqvcs-dev-feature-unify`,
+  `crates/pqvcs-wire-test-support`, `crates/pqvcs-test-git-shim`,
+  `crates/pqvcs-nextest-adapter-common`, `crates/pqvcs-e5-test-adapter`,
+  `crates/pqvcs-feature-qualification-adapter`, and
+  `crates/pqvcs-evidence-gate-adapter`
 - `docs`: public user and format documentation
-- `actions/sign`: source-available composite GitHub Action
+- `actions/sign`: source-available composite GitHub Action for signing release
+  assets with `pqvcs-sign`
+- `actions/verify-proof`: source-available composite GitHub Action for offline
+  `.ocp` proof bundle verification with `ord proof verify`
 - `scripts`: build, validation, installation, and notice-maintenance scripts
 
 ## License and security reports
