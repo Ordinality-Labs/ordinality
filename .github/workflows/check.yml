@@ -633,6 +633,7 @@ jobs:
             ${{ steps.prepare.outputs.fixture-dir }}/**/*.txt
           key: ${{ steps.prepare.outputs.key }}
           upload: none
+          build-from-source: "true"
       - name: Verify action outputs and signatures
         shell: bash
         env:
@@ -740,12 +741,14 @@ jobs:
         uses: ./actions/verify-proof
         with:
           files: ${{ steps.prepare.outputs.fixture-dir }}/valid.ocp
+          build-from-source: "true"
       - name: Run actions/verify-proof (refused path)
         id: verify_refuse
         continue-on-error: true
         uses: ./actions/verify-proof
         with:
           files: ${{ steps.prepare.outputs.fixture-dir }}/refused.ocp
+          build-from-source: "true"
       - name: Verify accepted and refused action outcomes
         shell: bash
         env:

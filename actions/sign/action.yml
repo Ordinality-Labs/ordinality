@@ -1,21 +1,25 @@
 # Sign release files and CI artifacts with pqvcs-sign (signing on-ramp,
-# Requirement 12). Builds the tool from this repository's own source, signs
-# every matching file, verifies every signature against the key's own Key_ID,
-# and attaches the .pqsig files to the release when asked to.
+# Requirement 12). By default, downloads the matching prebuilt `pqvcs-sign`
+# GitHub Release binary, verifies its SHA-256 digest against `SHA256SUMS` and
+# its GitHub build provenance attestation, signs every matching file, verifies
+# every signature against the key's own Key_ID, and attaches the .pqsig files
+# to the release when asked to. Set `build-from-source: "true"` to compile from
+# this repository's source (for forks or unreleased commits).
 #
 # Security rules this file keeps (design.md, "GitHub Action"):
 # - every input reaches the scripts through env:, never through an
 #   expression inside run: text (GitHub's guidance against script injection);
 # - the key is in the environment of the validation step and of run.sh only, never
-#   of the build; run.sh passes it only to `pqvcs-sign sign` and unsets it before
-#   reading `key_id` from the JSON output;
+#   of download, checksum/attestation verification, cache, or source build steps;
+#   run.sh passes it only to `pqvcs-sign sign` and unsets it before reading
+#   `key_id` from the JSON output;
 # - every action is pinned to a full commit SHA;
-# - no actions/cache by default: a poisoned or stale cache entry (Cargo sources
-#   are compiled into the very binary that receives the signing key) is worse
-#   than the minutes a clean download costs, so every build starts from
-#   crates.io and the lockfile unless the caller explicitly opts in with
-#   `cache: "true"`. Even when caching is enabled, `INPUT_KEY` and
-#   `PQVCS_SIGNING_KEY` remain unset during cache restore, build, and cache save.
+# - no actions/cache by default: prebuilt release downloads verify SHA-256 and
+#   build provenance without touching runner caches, and `build-from-source:
+#   "true"` still defaults `cache: "false"` so a poisoned or stale cache entry
+#   cannot run with the signing key unless the caller explicitly opts in. Even
+#   when caching is enabled, `INPUT_KEY` and `PQVCS_SIGNING_KEY` remain unset
+#   during cache restore, build, and cache save.
 name: pqvcs-sign
 description: Sign files with post-quantum signatures (ML-DSA-87 + ECDSA P-384, or ML-DSA-87) and attach the .pqsig files to a release.
 
@@ -47,8 +51,17 @@ inputs:
   token:
     description: The token gh uses to attach files to the release.
     default: ${{ github.token }}
+  version:
+    description: "Ordinality release tag to download (e.g. v0.1.0 or latest). Empty uses this action's semver tag ref when present, else latest."
+    default: ""
+  build-from-source:
+    description: "true compiles pqvcs-sign from this repository's source instead of downloading a prebuilt GitHub Release binary (useful for forks or unreleased commits)."
+    default: "false"
+  verify-attestation:
+    description: "true verifies the downloaded release archive's GitHub build provenance attestation via gh attestation verify."
+    default: "true"
   cache:
-    description: "Opt-in Cargo registry and `pqvcs-sign` target caching via SHA-pinned `actions/cache`. Defaults to false for clean uncached builds."
+    description: "Opt-in Cargo registry and `pqvcs-sign` target caching via SHA-pinned `actions/cache` (only used with `build-from-source: true`). Defaults to false for clean uncached builds."
     default: "false"
 
 outputs:
@@ -77,12 +90,44 @@ runs:
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
         INPUT_CACHE: ${{ inputs.cache }}
+        INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+        INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
         RELEASE_TAG: ${{ github.event.release.tag_name }}
       run: '"$GITHUB_ACTION_PATH/run.sh" --validate-only'
 
+    - name: Download and verify prebuilt pqvcs-sign
+      id: download
+      if: inputs.build-from-source != 'true'
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
+        ACTION_REF: ${{ github.action_ref }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        version="$INPUT_VERSION"
+        if [[ -z "$version" ]]; then
+          if [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.+-]+)?$ ]]; then
+            version="$ACTION_REF"
+          else
+            version="latest"
+          fi
+        fi
+        dest="$RUNNER_TEMP/pqvcs-sign-prebuilt"
+        bin="$(
+          env -u PQVCS_SIGNING_KEY -u INPUT_KEY \
+            "$GITHUB_ACTION_PATH/../../scripts/fetch-release-binary.sh" \
+            --tool pqvcs-sign \
+            --dest "$dest" \
+            --version "$version" \
+            --verify-attestation "$INPUT_VERIFY_ATTESTATION"
+        )"
+        echo "bin=$bin" >> "$GITHUB_OUTPUT"
+
     - name: Resolve cache keys (opt-in)
       id: cache_keys
-      if: inputs.cache == 'true'
+      if: inputs.build-from-source == 'true' && inputs.cache == 'true'
       shell: bash
       run: |
         set -euo pipefail
@@ -105,7 +150,7 @@ runs:
 
     - name: Restore pqvcs-sign build cache (opt-in)
       id: build_cache
-      if: inputs.cache == 'true'
+      if: inputs.build-from-source == 'true' && inputs.cache == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -117,8 +162,9 @@ runs:
         restore-keys: |
           pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-
 
-    - name: Build pqvcs-sign
+    - name: Build pqvcs-sign (from source)
       id: build
+      if: inputs.build-from-source == 'true'
       shell: bash
       env:
         BUILD_CACHE_HIT: ${{ steps.build_cache.outputs.cache-hit }}
@@ -141,7 +187,7 @@ runs:
         echo "bin=$bin" >> "$GITHUB_OUTPUT"
 
     - name: Save pqvcs-sign build cache (opt-in)
-      if: inputs.cache == 'true' && steps.build_cache.outputs.cache-hit != 'true'
+      if: inputs.build-from-source == 'true' && inputs.cache == 'true' && steps.build_cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
@@ -165,7 +211,9 @@ runs:
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
         INPUT_CACHE: ${{ inputs.cache }}
+        INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+        INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
         RELEASE_TAG: ${{ github.event.release.tag_name }}
         GH_TOKEN: ${{ inputs.token }}
-        PQVCS_SIGN_BIN: ${{ steps.build.outputs.bin }}
+        PQVCS_SIGN_BIN: ${{ steps.download.outputs.bin || steps.build.outputs.bin }}
       run: '"$GITHUB_ACTION_PATH/run.sh"'

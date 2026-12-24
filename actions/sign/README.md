@@ -1,8 +1,8 @@
 # pqvcs-sign GitHub Action
 
-Signs release files and CI artifacts with post-quantum signatures, verifies every signature, and attaches the `.pqsig` files to the release. It builds `pqvcs-sign` from this repository's own source (`cargo build --release --locked`) and never downloads a binary. See the [user guide](../../docs/onramp/README.md) for what a signature proves and what it doesn't.
+Signs release files and CI artifacts with post-quantum signatures, verifies every signature, and attaches the `.pqsig` files to the release. By default, it downloads the matching prebuilt `pqvcs-sign` GitHub Release binary, verifies its SHA-256 digest against `SHA256SUMS` and its GitHub build provenance attestation (`gh attestation verify`), and runs signing without invoking `cargo build` or `actions/cache`. Set `build-from-source: "true"` to compile from this repository's source (`cargo build --release --locked`) on forks or unreleased commits. See the [user guide](../../docs/onramp/README.md) for what a signature proves and what it doesn't.
 
-**Availability.** Workflows in other repositories can reference `uses: Ordinality-Labs/ordinality/actions/sign@<full commit SHA>` because this repository is public. A copy-pasteable starter workflow is in [`examples/ci/sign-release.yml`](../../examples/ci/sign-release.yml). This is a source-only early developer preview with no published release binaries, no release tags, and no GitHub Marketplace listings.
+**Availability.** Workflows in other repositories can reference `uses: Ordinality-Labs/ordinality/actions/sign@<full commit SHA>` because this repository is public. A copy-pasteable starter workflow is in [`examples/ci/sign-release.yml`](../../examples/ci/sign-release.yml). There are no GitHub Marketplace listings.
 
 ## Setup
 
@@ -58,8 +58,11 @@ If your repository has immutable releases turned on, assets can't be added after
 | `overwrite` | `false` | `true` lets the upload replace existing release assets of the same name (`gh release upload --clobber`). |
 | `dry-run` | `false` | `true` signs and verifies, prints the exact upload command, and runs no `gh` command. |
 | `output-dir` | empty | Where to write the `.pqsig` files. Empty means next to each file. |
-| `token` | `${{ github.token }}` | The token `gh` uses to attach the files. |
-| `cache` | `false` | Opt-in Cargo registry and `pqvcs-sign` target caching via SHA-pinned `actions/cache`. Leave `false` (default) for clean uncached release builds; set `true` only on trusted runners where reusing cached build outputs is acceptable. |
+| `token` | `${{ github.token }}` | The token `gh` uses to attach files and verify build provenance attestations. |
+| `version` | empty | Ordinality release tag to download (for example `v0.1.0` or `latest`). Empty uses this action's semver tag ref when present, else `latest`. |
+| `build-from-source` | `false` | `true` compiles `pqvcs-sign` from this repository's source instead of downloading a prebuilt GitHub Release binary (useful for forks or unreleased commits). |
+| `verify-attestation` | `true` | `true` verifies the downloaded release archive's GitHub build provenance attestation via `gh attestation verify`. |
+| `cache` | `false` | Opt-in Cargo registry and `pqvcs-sign` target caching via SHA-pinned `actions/cache` (only used when `build-from-source: "true"`). Leave `false` (default) for clean uncached builds; set `true` only on trusted runners where reusing cached build outputs is acceptable. |
 
 ## Outputs
 
@@ -71,8 +74,8 @@ If your repository has immutable releases turned on, assets can't be added after
 
 ## What it does
 
-1. Validates all inputs (`key`, `hash`, `upload`, `overwrite`, `dry-run`, `cache`, any required release `tag`, and `files` glob patterns) before building, failing at once if any check fails.
-2. By default (`cache: "false"`), builds `pqvcs-sign` from `crates.io` and the lockfile without `actions/cache` for either Cargo sources or build outputs, so a poisoned or stale cache entry can't run with your key. The key is not in the build's environment, and a clean uncached build takes a few minutes of runner time on every run. If you explicitly opt in with `cache: "true"`, the action restores and saves the Cargo registry and `pqvcs-sign` target directory via SHA-pinned `actions/cache` before the signing step receives `INPUT_KEY`, keeping `INPUT_KEY` and `PQVCS_SIGNING_KEY` unset during cache restore, build, and cache save. Only enable `cache: "true"` if your workflow's threat model trusts GitHub Actions cache entries for the signing binary; keep the default `cache: "false"` for clean uncached release builds.
+1. Validates all inputs (`key`, `hash`, `upload`, `overwrite`, `dry-run`, `cache`, `build-from-source`, `verify-attestation`, any required release `tag`, and `files` glob patterns) before downloading or building, failing at once if any check fails.
+2. By default (`build-from-source: "false"`), downloads the matching `pqvcs-sign` archive and `SHA256SUMS` from GitHub Releases, verifies the archive's SHA-256 digest and GitHub build provenance attestation, and extracts `pqvcs-sign` without invoking `cargo build` or `actions/cache`. `INPUT_KEY` and `PQVCS_SIGNING_KEY` are never present in the download or verification environment. If you opt in with `build-from-source: "true"`, it builds `pqvcs-sign` from `crates.io` and the lockfile (still with `cache: "false"` by default, and keeping `INPUT_KEY` and `PQVCS_SIGNING_KEY` unset during cache restore, build, and cache save).
 3. Signs every file with these claims from the run: the repository URL, the commit, the tag, and the run URL. They are claims by the signer; GitHub doesn't vouch for them.
 4. Verifies every signature against the key's own Key_ID.
 5. Attaches the signatures, if `upload` says so, with `gh release upload --repo <repo> [--clobber] -- <tag> <files>`.

@@ -49,12 +49,16 @@ upload="${INPUT_UPLOAD:-auto}"
 overwrite="${INPUT_OVERWRITE:-false}"
 dry_run="${INPUT_DRY_RUN:-false}"
 cache_mode="${INPUT_CACHE:-false}"
+build_from_source="${INPUT_BUILD_FROM_SOURCE:-false}"
+verify_attestation="${INPUT_VERIFY_ATTESTATION:-true}"
 out_dir="${INPUT_OUTPUT_DIR-}"
 case "$hash" in sha384 | sha512) ;; *) fail "hash must be sha384 or sha512, not '$hash'" ;; esac
 case "$upload" in auto | release | none) ;; *) fail "upload must be auto, release or none, not '$upload'" ;; esac
 case "$overwrite" in true | false) ;; *) fail "overwrite must be true or false, not '$overwrite'" ;; esac
 case "$dry_run" in true | false) ;; *) fail "dry-run must be true or false, not '$dry_run'" ;; esac
 case "$cache_mode" in true | false) ;; *) fail "cache must be true or false, not '$cache_mode'" ;; esac
+case "$build_from_source" in true | false) ;; *) fail "build-from-source must be true or false, not '$build_from_source'" ;; esac
+case "$verify_attestation" in true | false) ;; *) fail "verify-attestation must be true or false, not '$verify_attestation'" ;; esac
 
 # Every gh call: no signing key in its environment.
 run_gh() {
