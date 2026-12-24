@@ -17,7 +17,7 @@ use pqvcs_keystore::KeyStore;
 
 use super::integrate::load_change;
 use super::log::{prefix, print};
-use super::{BridgeContext, RunContext};
+use super::{open_index_read_only, BridgeContext, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::attributes::Attributes;
@@ -32,6 +32,7 @@ use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
 use crate::wc::conflict;
+use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::portable::portability_warnings;
 use crate::wc::scan::{self, Warning};
 use crate::wc::state::{Entry, PathState, WcState};
@@ -43,10 +44,16 @@ pub struct StatusArgs {
     /// Write the JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
+    /// Inspect the working copy read-only without taking a snapshot or acquiring a write lock.
+    #[arg(long)]
+    pub no_snapshot: bool,
 }
 
 /// Snapshots the working copy and shows what changed.
 pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.no_snapshot {
+        return status_read_only(args, ctx);
+    }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (mut idx, open_report) = OpIndex::open(&repo)?;
     let mut warnings = Vec::new();
@@ -115,6 +122,45 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
         });
     }
     Ok(())
+}
+
+/// Inspects the working copy under a shared read lock without recording a
+/// snapshot operation, initializing a signing key, or writing to `.ord/` or
+/// `.git/`.
+fn status_read_only(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let idx = open_index_read_only(&repo)?;
+    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let scan = scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+    let mut warnings = Vec::new();
+    for warning in &scan.report.warnings {
+        if !matches!(warning, Warning::Portability { .. }) {
+            let message = warning.to_string();
+            if args.json {
+                warnings.push(message);
+            } else {
+                write_warning(&message);
+            }
+        }
+    }
+    let mut bridge = BridgeContext::default();
+    bridge.set_wc_state(scan.state);
+    let view_override = scan.changed.map(|(view, _)| view);
+    let status_report = collect_status_with_store_and_view(
+        &repo,
+        &overlay,
+        &idx,
+        view_override,
+        &scan.report,
+        &mut bridge,
+        warnings,
+    )?;
+    let text = if args.json {
+        status_json::render_status_json(&status_report)
+    } else {
+        status_render::render_status_text(&status_report, ctx.presentation().style())
+    };
+    print(&text)
 }
 
 struct ConflictItem {
@@ -213,10 +259,27 @@ fn collect_status_with_store(
     bridge: &mut BridgeContext,
     warnings: Vec<String>,
 ) -> Result<StatusReport, CliError> {
-    let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
-        "status needs the init operation first",
-    ))?;
-    let view = load_view(store, view_id)?;
+    collect_status_with_store_and_view(repo, store, idx, None, report, bridge, warnings)
+}
+
+fn collect_status_with_store_and_view(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view_override: Option<View>,
+    report: &scan::SnapshotReport,
+    bridge: &mut BridgeContext,
+    warnings: Vec<String>,
+) -> Result<StatusReport, CliError> {
+    let view = match view_override {
+        Some(view) => view,
+        None => {
+            let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
+                "status needs the init operation first",
+            ))?;
+            load_view(store, view_id)?
+        }
+    };
     let change = load_change(store, &view.working_copy)?;
     let (parent_revision, parent_tree_id) = match change.parents.first() {
         Some(parent) => {
@@ -247,7 +310,7 @@ fn collect_status_with_store(
         Some(parent_id) if parent_id == &change.tree => Vec::new(),
         Some(parent_id) => {
             let diff = cache.diff_trees(parent_id, &change.tree)?;
-            changed_paths_from_diff(repo, &mut cache, diff, lazy_attrs.as_mut())?
+            changed_paths_from_diff(&mut cache, diff, lazy_attrs.as_mut())?
         }
         None => current_entries
             .keys()
@@ -421,7 +484,8 @@ fn status_attributes(
     tree: &ObjectId,
     config: &GitConfig,
 ) -> Result<Option<Attributes>, CliError> {
-    match Attributes::from_tree_cached(repo, cache, tree, config) {
+    let store = cache.store();
+    match Attributes::from_tree_cached_in(repo, cache, store, tree, config) {
         Ok(attrs) => Ok(Some(attrs)),
         Err(CliError::Io { .. }) => Ok(None),
         Err(other) => Err(other),
@@ -493,16 +557,23 @@ fn observe_git(
                 return Ok(Some(GitObservation::Unavailable(unavailable.0)));
             }
         },
-        (None, None) => match config::find_and_read(repo) {
-            Ok(FoundGitConfig::Ready(git, config)) => (git, *config),
-            Ok(FoundGitConfig::Unavailable(unavailable)) => {
-                return Ok(Some(GitObservation::Unavailable(unavailable.0)));
+        (None, None) => {
+            let found = if repo.lock_mode() == LockMode::Read {
+                config::find_and_read_read_only(repo)
+            } else {
+                config::find_and_read(repo)
+            };
+            match found {
+                Ok(FoundGitConfig::Ready(git, config)) => (git, *config),
+                Ok(FoundGitConfig::Unavailable(unavailable)) => {
+                    return Ok(Some(GitObservation::Unavailable(unavailable.0)));
+                }
+                Err(CliError::GitOwnershipRefused(message)) => {
+                    return Ok(Some(GitObservation::OwnershipRefused(message)));
+                }
+                Err(error) => return Err(error),
             }
-            Err(CliError::GitOwnershipRefused(message)) => {
-                return Ok(Some(GitObservation::OwnershipRefused(message)));
-            }
-            Err(error) => return Err(error),
-        },
+        }
     };
     let state = match bridge.git_state() {
         Some(state) => state.clone(),
@@ -915,7 +986,6 @@ impl PathChange {
 }
 
 fn classify_path_change(
-    repo: &Repo,
     cache: &mut TreeCache<'_>,
     path: &[u8],
     before: Option<&Entry>,
@@ -930,14 +1000,13 @@ fn classify_path_change(
             to: new.kind,
         }),
         (Some(old), Some(new)) if old.target != new.target => Some(PathChangeKind::Modified {
-            line_endings: line_endings(repo, cache, path, old, new, git)?,
+            line_endings: line_endings(cache, path, old, new, git)?,
         }),
         _ => None,
     })
 }
 
 fn changed_paths_from_diff(
-    repo: &Repo,
     cache: &mut TreeCache<'_>,
     diff: BTreeMap<Vec<u8>, TreeDiffEntry>,
     mut git: Option<&mut LazyStatusAttributes<'_>>,
@@ -953,7 +1022,6 @@ fn changed_paths_from_diff(
             _ => None,
         };
         if let Some(kind) = classify_path_change(
-            repo,
             cache,
             &path,
             before.as_ref(),
@@ -978,7 +1046,6 @@ fn changed_paths(
     let mut out = Vec::new();
     for path in paths {
         if let Some(kind) = classify_path_change(
-            repo,
             &mut cache,
             &path,
             parent.get(&path),
@@ -992,7 +1059,6 @@ fn changed_paths(
 }
 
 fn line_endings(
-    repo: &Repo,
     cache: &mut TreeCache<'_>,
     path: &[u8],
     old: &Entry,
@@ -1003,10 +1069,11 @@ fn line_endings(
     if !file_kind(old.kind) || !file_kind(new.kind) {
         return Ok(LineEndings::No);
     }
-    let Ok(before) = open_file(repo.store(), &old.target) else {
+    let store = cache.store();
+    let Ok(before) = open_file(store, &old.target) else {
         return Ok(LineEndings::No);
     };
-    let Ok(after) = open_file(repo.store(), &new.target) else {
+    let Ok(after) = open_file(store, &new.target) else {
         return Ok(LineEndings::No);
     };
     if !crlf::lengths_compatible(before.total_length(), after.total_length()) {
@@ -1017,10 +1084,9 @@ fn line_endings(
     }
     if let Some(lazy) = git {
         if let Some((attrs, config)) = lazy.get(cache)? {
-            let (Ok(before), Ok(after)) = (
-                read_file(repo.store(), &old.target),
-                read_file(repo.store(), &new.target),
-            ) else {
+            let (Ok(before), Ok(after)) =
+                (read_file(store, &old.target), read_file(store, &new.target))
+            else {
                 return Ok(LineEndings::No);
             };
             if clean_removes_difference(attrs, config, path, &before, &after) == Some(true) {
