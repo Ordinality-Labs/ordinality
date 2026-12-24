@@ -24,6 +24,7 @@ use crate::reference::drift_model::{
 };
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::git::{git_ok, ord_command, ord_ok};
+use pqvcs_cli_test_support::run_property_shard;
 use pqvcs_cli_test_support::{current_view as load_view, trimmed_text as text, OrdHarness};
 
 const CASES: u32 = 100;
@@ -865,12 +866,9 @@ fn drift_never_loses_a_commit_shard(shard: usize) {
         return;
     }
     let template = template();
-    pqvcs_cli_test_support::run_property_shard(
-        count,
-        DRIFT_SHARD_SEEDS[shard],
-        case_input,
-        |case| run_case(&template, case),
-    )
+    run_property_shard(count, DRIFT_SHARD_SEEDS[shard], case_input, |case| {
+        run_case(&template, case)
+    })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }
 
