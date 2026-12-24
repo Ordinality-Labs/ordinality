@@ -125,7 +125,7 @@ jobs:
           set -euo pipefail
           python3 docs/m4/gen_wire_table.py --check
           python3 docs/m7/gen_wire_table.py --check
-          for suite_dir in docs/m4 docs/m5 docs/m6 docs/m7; do
+          for suite_dir in docs/m4 docs/m5 docs/m6 docs/m7 docs/m9; do
             python3 -m unittest discover -s "$suite_dir" -p 'test_*.py'
           done
           mapfile -t m8_static_suites < <(LC_ALL=C find docs/m8 -maxdepth 1 -type f -name 'test_*.py' ! -name 'test_qualification_cases.py' | LC_ALL=C sort)
