@@ -9,5 +9,5 @@ pub mod proof_verify_decode;
 
 pub(crate) use pqvcs_cli_engine::commands::log_helpers as log;
 pub(crate) use pqvcs_cli_engine::commands::{
-    finish, open_index_read_only, open_index_write, save, RunContext,
+    finish_with_context, open_index_read_only, open_index_write, save, BridgeContext, RunContext,
 };
