@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 58939,
-      "sha384": "sha384:426770bd03f6de6b1a63b8f04b55f0d1480a9ddc0c138b193ae61ddccfe8f4d2c2f1151fea14aec6684bef074921c3ca",
+      "bytes": 61401,
+      "sha384": "sha384:840a6a23db5effea0df8b4bf49886422c2841582df16a8da30e2df032e64f8ad403415f480143438b20df72b52226a58",
       "notes": "M2 local daily-driver formats"
     },
     {
@@ -508,7 +508,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 4512,
-      "sha384": "sha384:e8bd7de7de33ad706db83ef70717af029517ba0f5a88ed3324bccd2a92ce0b9b6acbe44ae2d94fcf7c954c2eb6d37a88",
+      "sha384": "sha384:dbe446dc7dc245a62a8c5650da5f78e72fc39c5e38b3b98d31928894aa7eeed6033b56ac7dd730c6d369e8e1dc43a21b",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -1049,8 +1049,8 @@
       "path": "docs/m5/test_demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 38698,
-      "sha384": "sha384:3cb091efeb82d7e128f983788c18da48a24e50a1b775eb5897d1f4c9b29b78f5ebcd4578d5901f5835a98683625f4df5",
+      "bytes": 38857,
+      "sha384": "sha384:bdb490497f23cf8a8a595dfbbff73d48fc59bab8d0d22654b596f3eaa94c93fed59ecc257185d72196d921af33c2ff9f",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1220,8 +1220,8 @@
       "path": "crates/pqvcs-wire/src/roster_transition/tests.rs",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 27635,
-      "sha384": "sha384:d004e7e75b8bf29118c94aa521e7eef19fdfbc15a8401bd0e96e8cd3e9dbef1d847600c417b7b8afbb9c2fe668c1f964",
+      "bytes": 27537,
+      "sha384": "sha384:8d2d4eb01ea3c884b7c50dfc4fb69e9eee938fb7b4ff2e57184392bedc613c87f7ad00199e2695db9315de0d84c24d52",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     }
   ],

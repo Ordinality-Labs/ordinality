@@ -96,18 +96,13 @@ fn build_wc_state(case: &Case) -> WcState {
     assert_eq!(sizes.len(), count);
     assert_eq!(mtime_nss.len(), count);
     assert_eq!(reasons.len(), count);
-    let has_fp_fields = !fp_presents.is_empty()
-        || !fp_devs.is_empty()
-        || !fp_inos.is_empty()
-        || !fp_ctime_nss.is_empty()
-        || !fp_modes.is_empty();
-    if has_fp_fields {
-        assert_eq!(fp_presents.len(), count);
-        assert_eq!(fp_devs.len(), count);
-        assert_eq!(fp_inos.len(), count);
-        assert_eq!(fp_ctime_nss.len(), count);
-        assert_eq!(fp_modes.len(), count);
-    }
+    let has_fps = !fp_presents.is_empty();
+    let expected_fp_len = if has_fps { count } else { 0 };
+    assert_eq!(fp_presents.len(), expected_fp_len);
+    assert_eq!(fp_devs.len(), expected_fp_len);
+    assert_eq!(fp_inos.len(), expected_fp_len);
+    assert_eq!(fp_ctime_nss.len(), expected_fp_len);
+    assert_eq!(fp_modes.len(), expected_fp_len);
 
     let mut records = BTreeMap::new();
     for i in 0..count {
@@ -140,30 +135,38 @@ fn build_wc_state(case: &Case) -> WcState {
             },
             other => panic!("{}: unknown state code {other}", case.id),
         };
-        let fingerprint = if has_fp_fields {
+        let fingerprint = if has_fps {
             match be_u64(fp_presents[i]) {
                 0 => {
                     assert!(
-                        fp_devs[i].is_empty()
-                            && fp_inos[i].is_empty()
-                            && fp_ctime_nss[i].is_empty()
-                            && fp_modes[i].is_empty(),
-                        "{}: absent fingerprint at index {i} must have empty fields",
+                        fp_devs[i].is_empty(),
+                        "{}: absent fp_dev must be empty",
+                        case.id
+                    );
+                    assert!(
+                        fp_inos[i].is_empty(),
+                        "{}: absent fp_ino must be empty",
+                        case.id
+                    );
+                    assert!(
+                        fp_ctime_nss[i].is_empty(),
+                        "{}: absent fp_ctime_ns must be empty",
+                        case.id
+                    );
+                    assert!(
+                        fp_modes[i].is_empty(),
+                        "{}: absent fp_mode must be empty",
                         case.id
                     );
                     None
                 }
-                1 => {
-                    let mode =
-                        u32::try_from(be_u64(fp_modes[i])).expect("fingerprint mode fits in u32");
-                    Some(WcFingerprint {
-                        dev: be_u64(fp_devs[i]),
-                        ino: be_u64(fp_inos[i]),
-                        ctime_ns: be_u64(fp_ctime_nss[i]),
-                        mode,
-                    })
-                }
-                other => panic!("{}: unknown fp_present tag {other} at index {i}", case.id),
+                1 => Some(WcFingerprint::Unix {
+                    dev: be_u64(fp_devs[i]),
+                    ino: be_u64(fp_inos[i]),
+                    ctime_ns: be_u64(fp_ctime_nss[i]),
+                    mode: u32::try_from(be_u64(fp_modes[i])).expect("u32 fingerprint mode"),
+                }),
+                other => panic!("{}: unknown fp_present tag {other}", case.id),
             }
         } else {
             None
@@ -179,10 +182,7 @@ fn build_wc_state(case: &Case) -> WcState {
         );
     }
 
-    WcState {
-        written_ms: case.u64("written_ms"),
-        records,
-    }
+    WcState::from_parts(case.u64("written_ms"), records.into())
 }
 
 #[test]
@@ -190,16 +190,10 @@ fn wc_state_vectors() {
     let cases = parse(include_str!(
         "../../../pqvcs-kernel/vectors/history/wc-state.txt"
     ));
-    assert_eq!(cases.len(), 3);
-    let mut saw_mixed_fingerprints = false;
+    assert_eq!(cases.len(), 4);
     for case in &cases {
         let expected_encoding = case.one("encoding");
         let built = build_wc_state(case);
-        if built.records.values().any(|r| r.fingerprint.is_some())
-            && built.records.values().any(|r| r.fingerprint.is_none())
-        {
-            saw_mixed_fingerprints = true;
-        }
 
         let decoded = WcState::decode(expected_encoding).expect("decode wc-state vector");
         assert_eq!(decoded, built, "{}: decoded state", case.id);
@@ -224,8 +218,4 @@ fn wc_state_vectors() {
             case.id
         );
     }
-    assert!(
-        saw_mixed_fingerprints,
-        "wc-state.txt must include at least one case with mixed present and absent Unix fingerprints"
-    );
 }

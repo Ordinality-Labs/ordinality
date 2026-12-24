@@ -240,15 +240,8 @@ fn id_bytes(digest: &[u8]) -> Vec<u8> {
     out
 }
 
-fn typed_id(digest: Vec<u8>) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest,
-    }
-}
-
 fn payload_id(payload: &[u8]) -> TypedId {
-    typed_id(fake_hash(HashAlg::Sha384, payload))
+    TypedId::sha384(fake_hash(HashAlg::Sha384, payload))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -806,12 +799,12 @@ fn fixture_with_cut(
         prior_target: TrustedNativeHead {
             payload: prior_target_id,
             size: prior_target_size as u64,
-            root: typed_id(prior_target_root),
+            root: TypedId::sha384(prior_target_root),
         },
         prior_journal: TrustedNativeHead {
             payload: prior_journal_id,
             size: PRIOR_JOURNAL_SIZE as u64,
-            root: typed_id(prior_journal_root),
+            root: TypedId::sha384(prior_journal_root),
         },
         prior_target_position,
         prior_target_payload,
@@ -1095,7 +1088,7 @@ fn stale_prior_head_regressing_cover_is_refused_at18() {
     fixture.prior_target = TrustedNativeHead {
         payload: stale_id,
         size: (TARGET_SIZE + 1) as u64,
-        root: typed_id(root.to_vec()),
+        root: TypedId::sha384(root.to_vec()),
     };
     let capsule = capsule_bytes(1, SEQ, INDEX, &heads, &fixture.proofs);
     let err = verify_capsule(&fixture, &capsule, &[], &[]).expect_err("stale prior");
@@ -1568,7 +1561,7 @@ fn historical_head_payload_must_match_need_exactly() {
         kind: CheckpointKind::Repo,
         repo: Some(REPO),
         publication_position: fixture.prior_target_position,
-        payload: typed_id(vec![0xee; 48]),
+        payload: TypedId::sha384(vec![0xee; 48]),
     };
     let err = verify_capsule(&fixture, &capsule, &[need], &[]).expect_err("payload mismatch");
     assert_eq!(err.kind, RolePathErrorKind::ScopeMismatch);
