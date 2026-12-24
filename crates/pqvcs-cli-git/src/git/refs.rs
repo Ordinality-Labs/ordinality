@@ -1,10 +1,10 @@
 //! Managed Git refs and compare-and-swap transactions.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::git::{
     is_remote_tracking_ref_name, GitId, GitSyncRecord, HeadState, ObjectFormat,
@@ -18,20 +18,18 @@ use pqvcs_cli_core::wc::portable::fold_key;
 use pqvcs_cli_core::CliError;
 
 mod barriers;
-mod presence;
 mod txn;
 
 #[cfg(test)]
 pub(crate) use barriers::file_sync_log;
 pub(crate) use barriers::flush_barriers;
 use barriers::{flush_transaction_dirs_scoped, BarrierSnapshot};
-use presence::{files_ref_present, loose_ref_path};
 pub(crate) use txn::can_unify_transaction;
 #[cfg(test)]
 use txn::moved_error;
 use txn::{
-    head_link_matches, plan_unified_head, ref_error, transaction_input,
-    transaction_input_with_head, update_head, HeadTxnOp,
+    head_link_matches, is_mixed_case_head, plan_unified_head, run_update_ref_stdin,
+    transaction_input, transaction_input_with_head, update_head, HeadTxnOp,
 };
 
 /// Git 2.46 added `symref-update` and `symref-verify` to `update-ref --stdin`.
@@ -1247,6 +1245,81 @@ fn valid_update_name(name: &[u8]) -> bool {
     is_writable_ref_name(name) && valid_ref_name(name)
 }
 
+fn loose_ref_path(git_dir: &Path, name: &[u8]) -> Result<PathBuf, CliError> {
+    let mut path = git_dir.to_path_buf();
+    for component in name.split(|&b| b == b'/') {
+        let Some(component) = os_name(component) else {
+            return Err(CliError::GitData("Git ref name is not representable"));
+        };
+        path.push(component);
+    }
+    Ok(path)
+}
+
+// Verifies that every `/`-separated component of `name` exists on disk under
+// `git_dir` with exact byte spelling, so case-insensitive filesystems do not
+// treat a differently-cased loose ref as an exact match.
+fn exact_loose_ref_spelling(git_dir: &Path, name: &[u8]) -> Result<bool, CliError> {
+    let mut dir = git_dir.to_path_buf();
+    for component in name.split(|&b| b == b'/') {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(false);
+            }
+            Err(e) => return Err(CliError::io(dir.as_path(), e)),
+        };
+        let mut found = false;
+        for entry in entries {
+            let entry = entry.map_err(|e| CliError::io(dir.as_path(), e))?;
+            if os_bytes(&entry.file_name()).as_deref() == Some(component) {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Ok(false);
+        }
+        let Some(os) = os_name(component) else {
+            return Err(CliError::GitData("Git ref name is not representable"));
+        };
+        dir.push(os);
+    }
+    Ok(true)
+}
+
+// A symbolic ref whose target is missing still has its loose file, though
+// `for-each-ref` leaves it out. On case-insensitive filesystems, verify exact
+// on-disk component spelling so a case-colliding loose ref does not trigger
+// false `RefError::Moved` retry loops.
+fn files_ref_present(git_dir: &Path, name: &[u8], ignorecase: bool) -> Result<bool, CliError> {
+    let path = loose_ref_path(git_dir, name)?;
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => Ok(false),
+        Ok(_) => {
+            if ignorecase {
+                exact_loose_ref_spelling(git_dir, name)
+            } else {
+                Ok(true)
+            }
+        }
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(CliError::io(path.as_path(), e)),
+    }
+}
+
 // Reftable needs Git 2.45 or later, so `--no-recurse` (Git 2.39) is always
 // there. A direct ref is left to `update-ref`'s own existence check.
 fn reftable_symbolic_ref_present(git: &Git, name: &[u8]) -> Result<bool, CliError> {
@@ -1321,22 +1394,7 @@ pub fn transaction(
     let snapshot = BarrierSnapshot::capture(cfg, git.git_dir(), updates);
     let reason = format!("ord: {message}");
 
-    let mixed_case_head = if files_ignorecase(cfg) {
-        if let Some(update) = head {
-            if matches!(update.old, HeadState::Attached(_) | HeadState::Unborn(_)) {
-                let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-                !head_link_matches(&link, &update.old, false)
-            } else {
-                false
-            }
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-
-    if !mixed_case_head && can_unify_transaction(git, updates, head) {
+    if !is_mixed_case_head(cfg, git, head)? && can_unify_transaction(git, updates, head) {
         let head_op = head.and_then(|h| plan_unified_head(updates, h));
         if let Some(update) = head {
             if let HeadState::Attached(name) | HeadState::Unborn(name) = &update.new {
@@ -1371,16 +1429,7 @@ pub fn transaction(
             head_op.is_some() && !matches!(head_op, Some(HeadTxnOp::AlreadySymbolicVerifyPre));
         if !updates.is_empty() || emits_head_cmd {
             let input = transaction_input_with_head(updates, head_op.as_ref());
-            let update_ref = OsStr::new("update-ref");
-            let stdin = OsStr::new("--stdin");
-            let nul = OsStr::new("-z");
-            let message_arg = OsStr::new("-m");
-            let reason_os = OsString::from(reason);
-            let result = git.run(
-                &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
-                &input,
-            );
-            result.map_err(ref_error)?;
+            run_update_ref_stdin(git, &input, &reason)?;
         }
         if !updates.is_empty() {
             super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
@@ -1409,16 +1458,7 @@ pub fn transaction(
     }
     if !updates.is_empty() {
         let input = transaction_input(updates);
-        let update_ref = OsStr::new("update-ref");
-        let stdin = OsStr::new("--stdin");
-        let nul = OsStr::new("-z");
-        let message_arg = OsStr::new("-m");
-        let reason_os = OsString::from(reason.clone());
-        let result = git.run(
-            &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
-            &input,
-        );
-        result.map_err(ref_error)?;
+        run_update_ref_stdin(git, &input, &reason)?;
         super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
             .map_err(RefError::Cli)?;
     }
