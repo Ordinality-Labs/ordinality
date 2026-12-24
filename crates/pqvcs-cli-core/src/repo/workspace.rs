@@ -133,7 +133,7 @@ impl Repo {
             mode,
             workspace,
             lock_wait: wait,
-            _lock: lock,
+            _lock: Some(lock),
         })
     }
 

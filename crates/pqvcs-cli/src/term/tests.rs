@@ -417,3 +417,91 @@ fn resolve_pager_command_discovers_git_for_windows_less_when_unset() {
         std::fs::canonicalize(&less_exe).unwrap()
     );
 }
+
+#[test]
+fn intraline_emphasis_styles_respect_enabled_flag() {
+    let colored = Style::colored();
+    assert_eq!(colored.added_emphasis("new"), "\x1b[1;7;32mnew\x1b[0m");
+    assert_eq!(colored.deleted_emphasis("old"), "\x1b[1;7;31mold\x1b[0m");
+    assert_eq!(colored.added_emphasis(""), "");
+    assert_eq!(colored.deleted_emphasis(""), "");
+
+    let plain = Style::plain();
+    let added = plain.added_emphasis("new");
+    let deleted = plain.deleted_emphasis("old");
+    assert_eq!(added, "new");
+    assert_eq!(deleted, "old");
+    assert!(!added.as_bytes().contains(&0x1b));
+    assert!(!deleted.as_bytes().contains(&0x1b));
+}
+
+#[test]
+fn resolve_skips_tty_probe_when_json_or_settings_are_fixed() {
+    use std::cell::Cell;
+
+    let mut env = EnvGuard::new();
+    env.remove("NO_COLOR");
+    env.remove("TERM");
+    env.remove("CLICOLOR_FORCE");
+
+    let probe = |color, no_pager, time, is_json, tty_val| {
+        let calls = Cell::new(0usize);
+        let pres = Presentation::resolve_with_tty_probe_and_vt(
+            color,
+            no_pager,
+            time,
+            is_json,
+            || {
+                calls.set(calls.get() + 1);
+                tty_val
+            },
+            || VtEnableResult::Enabled,
+        );
+        (pres, calls.get())
+    };
+
+    // JSON mode never probes TTY, even when flags would otherwise ask for it.
+    let (pres, calls) = probe(ColorChoice::Auto, false, None, true, true);
+    assert_eq!(pres, Presentation::plain());
+    assert_eq!(calls, 0);
+
+    // Explicit flags disabling color, pager, and fixing time never probe TTY.
+    let (pres, calls) = probe(ColorChoice::Never, true, Some(TimeChoice::Utc), false, true);
+    assert_eq!(pres, Presentation::plain());
+    assert_eq!(calls, 0);
+
+    // Explicit --color=always with fixed pager/time probes TTY once so Win32 VT
+    // mode can be enabled when stdout is an interactive console.
+    let (pres, calls) = probe(
+        ColorChoice::Always,
+        true,
+        Some(TimeChoice::Relative),
+        false,
+        false,
+    );
+    assert!(pres.color);
+    assert!(!pres.pager);
+    assert_eq!(pres.time, TimeFormat::Relative);
+    assert_eq!(calls, 1);
+
+    // NO_COLOR with --no-pager and explicit --time also skips TTY probe.
+    env.set("NO_COLOR", "1");
+    let (pres, calls) = probe(ColorChoice::Auto, true, Some(TimeChoice::Utc), false, true);
+    assert_eq!(pres, Presentation::plain());
+    assert_eq!(calls, 0);
+
+    // TERM=dumb with --no-pager and explicit --time also skips TTY probe.
+    env.remove("NO_COLOR");
+    env.set("TERM", "dumb");
+    let (pres, calls) = probe(ColorChoice::Auto, true, Some(TimeChoice::Utc), false, true);
+    assert_eq!(pres, Presentation::plain());
+    assert_eq!(calls, 0);
+
+    // When TTY is needed by multiple settings, probe runs at most once.
+    env.remove("TERM");
+    let (pres, calls) = probe(ColorChoice::Auto, false, None, false, true);
+    assert!(pres.color);
+    assert!(pres.pager);
+    assert_eq!(pres.time, TimeFormat::Relative);
+    assert_eq!(calls, 1);
+}

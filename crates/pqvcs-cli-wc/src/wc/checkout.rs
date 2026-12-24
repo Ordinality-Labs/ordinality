@@ -58,6 +58,8 @@ use crate::wc::portable::{is_hfs_repository_alias, NameFolding, Problem};
 use crate::wc::state::fingerprint_of_metadata;
 #[cfg(any(unix, windows))]
 use crate::wc::state::WcFingerprint;
+#[cfg(test)]
+use crate::wc::state::WcRecords;
 use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 #[cfg(test)]
 use crate::wc::tree::{build_tree, flatten};
@@ -75,7 +77,7 @@ pub use pqvcs_cli_core::wc::RESCUE_DESCRIPTION;
 
 /// The waits between tries of a rename or removal that fails with access
 /// denied or a sharing violation (Requirement 9.5).
-pub const BACKOFF_MS: [u64; 5] = pqvcs_kernel::atomic_rename::BUSY_BACKOFF_MS;
+pub(crate) const BACKOFF_MS: [u64; 5] = pqvcs_kernel::atomic_rename::BUSY_BACKOFF_MS;
 
 /// Waits between checkout retry attempts in production; unit tests and
 /// fault-injection builds skip the wall-clock delay while keeping the retry
@@ -231,7 +233,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     if let Err(e) = written {
         // Best effort: the temporary file is ours and useless now.
         let _ = fs::remove_file(&temp);
-        return Err(io_err(&target, e));
+        return Err(CliError::io(target.as_path(), e));
     }
     flush_dir(dir)
 }
@@ -260,10 +262,10 @@ fn read_marker(repo: &Repo) -> Result<Option<Marker>, CliError> {
     let bytes = match fs::read(&path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io_err(&path, e)),
+        Err(e) => return Err(CliError::io(path.as_path(), e)),
     };
     parse_marker(&bytes).map(Some).ok_or_else(|| {
-        io_err(
+        CliError::io(
             &path,
             io::Error::new(io::ErrorKind::InvalidData, "corrupt checkout-pending"),
         )
@@ -336,7 +338,7 @@ fn remove_marker(repo: &Repo) -> Result<(), CliError> {
     match fs::remove_file(&path) {
         Ok(()) => flush_dir(repo.wc_state_dir()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(io_err(&path, e)),
+        Err(e) => Err(CliError::io(path.as_path(), e)),
     }
 }
 
@@ -657,7 +659,7 @@ fn descendant_bounds(path: &[u8]) -> (Vec<u8>, Vec<u8>) {
 }
 
 #[cfg(test)]
-fn drop_records(records: &mut BTreeMap<Vec<u8>, WcRecord>, path: &[u8]) {
+fn drop_records(records: &mut WcRecords, path: &[u8]) {
     if legacy_drop::enabled() {
         legacy_drop::drop_records(records, path);
         return;
@@ -665,16 +667,13 @@ fn drop_records(records: &mut BTreeMap<Vec<u8>, WcRecord>, path: &[u8]) {
     note_key_probe();
     records.remove(path);
     let (start, end) = descendant_bounds(path);
-    let below: Vec<Vec<u8>> = records
-        .range((Included(start), Excluded(end)))
-        .map(|(k, _)| {
-            note_key_scan();
-            k.clone()
-        })
-        .collect();
-    for k in below {
+    let range = records.range_indices((Included(start.as_slice()), Excluded(end.as_slice())));
+    for _ in range.clone() {
+        note_key_scan();
         note_key_probe();
-        records.remove(&k);
+    }
+    if !range.is_empty() {
+        records.drain_indices(range);
     }
     for a in ancestors(path) {
         note_key_probe();
@@ -683,11 +682,7 @@ fn drop_records(records: &mut BTreeMap<Vec<u8>, WcRecord>, path: &[u8]) {
 }
 
 #[cfg(test)]
-fn drop_records_keeping(
-    records: &mut BTreeMap<Vec<u8>, WcRecord>,
-    path: &[u8],
-    keep: impl Fn(&WcRecord) -> bool,
-) {
+fn drop_records_keeping(records: &mut WcRecords, path: &[u8], keep: impl Fn(&WcRecord) -> bool) {
     if legacy_drop::enabled() {
         legacy_drop::drop_records_keeping(records, path, keep);
         return;
@@ -695,16 +690,15 @@ fn drop_records_keeping(
     note_key_probe();
     records.remove(path);
     let (start, end) = descendant_bounds(path);
-    let below: Vec<Vec<u8>> = records
-        .range((Included(start), Excluded(end)))
-        .inspect(|_| note_key_scan())
-        .filter(|(_, r)| !keep(r))
-        .map(|(k, _)| k.clone())
-        .collect();
-    for k in below {
-        note_key_probe();
-        records.remove(&k);
-    }
+    let range = records.range_indices((Included(start.as_slice()), Excluded(end.as_slice())));
+    records.retain_in_indices(range, |_, r| {
+        note_key_scan();
+        let kept = keep(r);
+        if !kept {
+            note_key_probe();
+        }
+        kept
+    });
     for a in ancestors(path) {
         note_key_probe();
         if records.get(a).is_some_and(|r| !keep(r)) {
@@ -790,9 +784,8 @@ mod drop_probe {
 #[cfg(test)]
 mod legacy_drop {
     use std::cell::Cell;
-    use std::collections::BTreeMap;
 
-    use crate::wc::state::WcRecord;
+    use crate::wc::state::{WcRecord, WcRecords};
 
     use super::{ancestors, is_below};
 
@@ -808,7 +801,7 @@ mod legacy_drop {
         ENABLED.with(Cell::get)
     }
 
-    pub(super) fn drop_records(records: &mut BTreeMap<Vec<u8>, WcRecord>, path: &[u8]) {
+    pub(super) fn drop_records(records: &mut WcRecords, path: &[u8]) {
         let below: Vec<Vec<u8>> = records
             .keys()
             .filter(|k| {
@@ -828,7 +821,7 @@ mod legacy_drop {
     }
 
     pub(super) fn drop_records_keeping(
-        records: &mut BTreeMap<Vec<u8>, WcRecord>,
+        records: &mut WcRecords,
         path: &[u8],
         keep: impl Fn(&WcRecord) -> bool,
     ) {
@@ -887,12 +880,21 @@ fn dirs_of<'a>(paths: impl Iterator<Item = &'a Vec<u8>>) -> BTreeSet<Vec<u8>> {
     dirs
 }
 
-/// One component as an OS name: raw bytes on Unix; elsewhere UTF-8 that
+/// One component as an OS name: raw bytes on non-macOS Unix; valid UTF-8 on
+/// macOS (APFS rejects non-UTF-8 with `EILSEQ`); elsewhere UTF-8 that
 /// Windows can hold as written (Requirement 10.2), else `None`.
 #[cfg(unix)]
-fn os_name(c: &[u8]) -> Option<&OsStr> {
+fn os_name_for_unix(c: &[u8], is_macos: bool) -> Option<&OsStr> {
     use std::os::unix::ffi::OsStrExt;
-    (!is_hfs_repository_alias(c)).then(|| OsStr::from_bytes(c))
+    if is_hfs_repository_alias(c) || (is_macos && std::str::from_utf8(c).is_err()) {
+        return None;
+    }
+    Some(OsStr::from_bytes(c))
+}
+
+#[cfg(unix)]
+fn os_name(c: &[u8]) -> Option<&OsStr> {
+    os_name_for_unix(c, cfg!(target_os = "macos"))
 }
 
 #[cfg(not(unix))]
@@ -1370,7 +1372,7 @@ impl<'a> Ctx<'a> {
                 {
                     return Ok(());
                 }
-                Err(e) => return Err(io_err(&cur, e)),
+                Err(e) => return Err(CliError::io(cur.as_path(), e)),
             }
         }
         self.dirty_dirs.insert(cur);
@@ -1405,7 +1407,7 @@ impl<'a> Ctx<'a> {
                 {
                     break;
                 }
-                Err(e) => return Err(io_err(&cur, e)),
+                Err(e) => return Err(CliError::io(cur.as_path(), e)),
             }
         }
         Ok(())
@@ -1430,7 +1432,7 @@ impl<'a> Ctx<'a> {
                 match fs::read_dir(&abs) {
                     Ok(rd) => {
                         for e in rd {
-                            let e = e.map_err(|e| io_err(&abs, e))?;
+                            let e = e.map_err(|e| CliError::io(abs.as_path(), e))?;
                             if let Some(n) = os_bytes(&e.file_name()) {
                                 let names: &mut Vec<Vec<u8>> =
                                     names.entry(self.folding.key(&n)).or_default();
@@ -1439,7 +1441,7 @@ impl<'a> Ctx<'a> {
                         }
                     }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(io_err(&abs, e)),
+                    Err(e) => return Err(CliError::io(abs.as_path(), e)),
                 }
             }
             self.listings.insert(parent.to_vec(), names);
@@ -1494,7 +1496,7 @@ impl<'a> Ctx<'a> {
         let Some(other_abs) = abs_path(self.root(), &other) else {
             return Ok(None);
         };
-        let same = same_entry(abs, &other_abs).map_err(|e| io_err(abs, e))?;
+        let same = same_entry(abs, &other_abs).map_err(|e| CliError::io(abs, e))?;
         Ok(same.then_some(other))
     }
 
@@ -1606,7 +1608,7 @@ impl<'a> Ctx<'a> {
         match fs::symlink_metadata(parent_abs.join(os)) {
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(io_err(&parent_abs, e)),
+            Err(e) => return Err(CliError::io(parent_abs.as_path(), e)),
         }
         let folding = self.folding;
         let found = self
@@ -1927,16 +1929,15 @@ impl<'a> Ctx<'a> {
     /// Applies the recorded delta overlay onto `old` in place and returns the
     /// checkout report together with the resulting [`WcState`].
     fn into_report_and_state(mut self) -> (CheckoutReport, WcState) {
+        let mut upserts = Vec::new();
+        let mut deletes = Vec::new();
         for (path, change) in self.next_delta {
             match change {
-                Some(record) => {
-                    self.old.records.insert(path, record);
-                }
-                None => {
-                    self.old.records.remove(&path);
-                }
+                Some(record) => upserts.push((path, record)),
+                None => deletes.push(path),
             }
         }
+        self.old.records.apply_delta(&upserts, &deletes);
         (self.report, self.old)
     }
 
@@ -1990,7 +1991,7 @@ impl<'a> Ctx<'a> {
         let old_below: Vec<Vec<u8>> = self
             .old
             .records
-            .range((Included(start), Excluded(end)))
+            .range((Included(start.as_slice()), Excluded(end.as_slice())))
             .inspect(|_| note_key_scan())
             .filter(|(k, r)| !self.next_delta.contains_key(*k) && !keep(r))
             .map(|(k, _)| k.clone())
@@ -2354,7 +2355,7 @@ impl<'a> Ctx<'a> {
                         {
                             continue 'dirs;
                         }
-                        Err(e) if strict => return Err(io_err(&cur, e)),
+                        Err(e) if strict => return Err(CliError::io(cur.as_path(), e)),
                         Err(_) => continue 'dirs,
                     }
                 }
@@ -2369,13 +2370,13 @@ impl<'a> Ctx<'a> {
                 {
                     continue;
                 }
-                Err(e) if strict => return Err(io_err(&cur, e)),
+                Err(e) if strict => return Err(CliError::io(cur.as_path(), e)),
                 Err(_) => continue,
             };
             for entry in rd {
                 let entry = match entry {
                     Ok(entry) => entry,
-                    Err(e) if strict => return Err(io_err(&cur, e)),
+                    Err(e) if strict => return Err(CliError::io(cur.as_path(), e)),
                     Err(_) => continue 'dirs,
                 };
                 let name = entry.file_name();
@@ -2425,11 +2426,11 @@ impl<'a> Ctx<'a> {
                     Err(err) if is_busy(&err) => {
                         Ok(Err(PreparedWrite::Pending(state::reason::IN_USE)))
                     }
-                    Err(err) => Err(io_err(abs, err)),
+                    Err(err) => Err(CliError::io(abs, err)),
                 }
             }
             Err(err) if is_busy(&err) => Ok(Err(PreparedWrite::Pending(state::reason::IN_USE))),
-            Err(err) => Err(io_err(abs, err)),
+            Err(err) => Err(CliError::io(abs, err)),
         }
     }
 
@@ -2459,11 +2460,11 @@ impl<'a> Ctx<'a> {
                     Err(err) if is_busy(&err) => {
                         Ok(Err(PreparedWrite::Pending(state::reason::IN_USE)))
                     }
-                    Err(err) => Err(io_err(abs, err)),
+                    Err(err) => Err(CliError::io(abs, err)),
                 }
             }
             Err(err) if is_busy(&err) => Ok(Err(PreparedWrite::Pending(state::reason::IN_USE))),
-            Err(err) => Err(io_err(abs, err)),
+            Err(err) => Err(CliError::io(abs, err)),
         }
     }
 
@@ -2490,11 +2491,11 @@ impl<'a> Ctx<'a> {
                     Err(err) if is_busy(&err) => {
                         Ok(Err(PreparedWrite::Pending(state::reason::IN_USE)))
                     }
-                    Err(err) => Err(io_err(abs, err)),
+                    Err(err) => Err(CliError::io(abs, err)),
                 }
             }
             Err(err) if is_busy(&err) => Ok(Err(PreparedWrite::Pending(state::reason::IN_USE))),
-            Err(err) => Err(io_err(abs, err)),
+            Err(err) => Err(CliError::io(abs, err)),
         }
     }
 
@@ -2894,7 +2895,7 @@ impl<'a> Ctx<'a> {
                 }
                 Err(err) => {
                     staged_guard.cleanup();
-                    return Err(io_err(&abs, err));
+                    return Err(CliError::io(abs.as_path(), err));
                 }
             }
         }
@@ -2915,7 +2916,7 @@ impl<'a> Ctx<'a> {
                 drop(file);
                 if let Err(err) = res {
                     staged.cleanup();
-                    return Err(io_err(abs, err));
+                    return Err(CliError::io(abs.as_path(), err));
                 }
             }
         }
@@ -3397,13 +3398,6 @@ fn run(
     Ok((report, next))
 }
 
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
 mod dir_cache;
 mod fs_ops;
 mod parents;
@@ -3412,6 +3406,8 @@ mod prepass;
 mod sync;
 
 use self::dir_cache::*;
+#[cfg(test)]
+use self::plan::name_problem_for_platform;
 use self::plan::{plan_and_diff_trees, Plan};
 
 #[cfg(test)]

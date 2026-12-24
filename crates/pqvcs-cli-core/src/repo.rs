@@ -23,19 +23,22 @@ use pqvcs_kernel::store::{FsStore, FsStoreBatch};
 
 use crate::error::CliError;
 use crate::temp_name;
-use crate::wc::portable::{NameFolding, Normalization};
+use crate::wc::portable::Normalization;
 use crate::workspace::{WorkspaceHandle, WORKSPACE_LINK_FILE};
+
+mod config;
+
+use self::config::FORMAT;
+pub use self::config::{
+    bad, is_valid_tool_selector, parse_bool_setting, parse_hook_command, parse_size, Config,
+    DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
+    MERGETOOL_PRESET_NAMES,
+};
 
 /// The repository directory's name (`Repo_Dir`).
 const REPO_DIR: &str = ".ord";
 /// Prefix of the temporary directory `init` builds in.
 const INIT_PREFIX: &str = ".ord-init-";
-/// The only `format` value this build knows.
-const FORMAT: u64 = 1;
-/// `max_new_file_size` when `ord init` writes the config (Requirement 6.2).
-pub const DEFAULT_MAX_NEW_FILE_SIZE: u64 = 1_048_576;
-/// `git_provenance_trailers` when `ord init` writes the config (opt-in, off by default).
-pub const DEFAULT_GIT_PROVENANCE_TRAILERS: bool = false;
 /// A config longer than this is refused unread: the real one is under 200 bytes.
 const MAX_CONFIG_LEN: u64 = 4096;
 /// Pre-sized buffer capacity for reading `config` (`MAX_CONFIG_LEN + 1`).
@@ -52,283 +55,8 @@ const LOCK_POLL: Duration = Duration::from_millis(5);
 /// Test-only: the lock wait in milliseconds, in place of 30 seconds.
 pub const LOCK_WAIT_ENV: &str = "ORD_TEST_LOCK_WAIT_MS";
 
-/// How a command holds the repository lock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LockMode {
-    /// Exclusive: the command writes the repository.
-    Write,
-    /// Shared: `log`, `who` and `verify`.
-    Read,
-}
-
-/// Supported built-in merge tool preset names.
-pub const MERGETOOL_PRESET_NAMES: &[&str] =
-    &["vimdiff", "meld", "kdiff3", "code", "smerge", "opendiff"];
-
-/// Returns `true` when `name` is a supported preset name or `custom`/`env`.
-pub fn is_valid_tool_selector(name: &str) -> bool {
-    MERGETOOL_PRESET_NAMES.contains(&name) || matches!(name, "custom" | "env")
-}
-
-/// The parsed `.ord/config` (Requirement 6.2).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Config {
-    /// The repository format; only 1 exists.
-    pub format: u64,
-    /// The repository ID: 16 random bytes.
-    pub repository: [u8; 16],
-    /// The hash algorithm of every Object_ID.
-    pub hash: HashAlgorithm,
-    /// The signature profile.
-    pub profile: Profile,
-    /// Whether the disk treats names case-insensitively (the case probe).
-    pub case_insensitive: bool,
-    /// How the disk treats canonically equivalent Unicode names. Configs
-    /// written before the key existed lack it; that reads as `none`.
-    pub normalization: Normalization,
-    /// The size above which new untracked files are skipped; 0 means no limit.
-    pub max_new_file_size: u64,
-    /// Whether newly exported Git commits append advisory `Ord-Signer` and
-    /// `Ord-Agent-Run` trailers. Configs written before the key existed lack
-    /// it; that reads as `false`.
-    pub git_provenance_trailers: bool,
-    /// Optional default merge tool preset (`vimdiff`, `meld`, `kdiff3`, `code`,
-    /// `smerge`, `opendiff`, `custom`, or `env`).
-    pub mergetool: Option<String>,
-    /// Optional shell command executed before `ord save` snapshots and records.
-    pub pre_save_hook: Option<String>,
-    /// Whether native `.ord/hooks/pre-save` executables are allowed to run
-    /// before `ord save` (opt-in, default `false`).
-    pub allow_tracked_pre_save_hook: bool,
-    /// Whether colocated repositories also execute their Git `pre-commit` hook
-    /// before `ord save` (opt-in, default `false`).
-    pub git_pre_commit_hook: bool,
-    /// Opt-in bridge for colocated Git `pre-commit`, `prepare-commit-msg`,
-    /// `commit-msg`, and `pre-push` hooks (default `false`).
-    pub git_hooks: bool,
-    /// Opt-in Git `pre-push` hook during `ord git push` (default `false`).
-    pub git_pre_push_hook: bool,
-}
-
-impl Config {
-    /// Whether colocated Git `pre-commit` hook bridging is enabled.
-    pub fn git_pre_commit_enabled(&self) -> bool {
-        self.git_hooks || self.git_pre_commit_hook
-    }
-    /// Whether colocated Git `prepare-commit-msg` hook bridging is enabled.
-    pub fn git_prepare_commit_msg_enabled(&self) -> bool {
-        self.git_hooks
-    }
-    /// Whether colocated Git `commit-msg` hook bridging is enabled.
-    pub fn git_commit_msg_enabled(&self) -> bool {
-        self.git_hooks
-    }
-    /// Whether colocated Git `pre-push` hook bridging is enabled.
-    pub fn git_pre_push_enabled(&self) -> bool {
-        self.git_hooks || self.git_pre_push_hook
-    }
-    /// Whether any colocated Git save-time hook is enabled.
-    pub fn has_any_git_save_hook_enabled(&self) -> bool {
-        self.git_hooks || self.git_pre_commit_hook
-    }
-    /// The config text: the keys of Requirement 6.2 in order, LF endings,
-    /// followed by any non-default optional hook settings.
-    pub fn render(&self) -> String {
-        let profile = match self.profile {
-            Profile::Default => "default",
-            Profile::Strict => "strict",
-        };
-        let mut rendered = format!(
-            "format = {}\nrepository = {}\nhash = {}\nprofile = {}\ncase_insensitive = {}\nnormalization = {}\nmax_new_file_size = {}\ngit_provenance_trailers = {}\n",
-            self.format,
-            hex::encode(self.repository),
-            self.hash.name(),
-            profile,
-            self.case_insensitive,
-            self.normalization.as_str(),
-            self.max_new_file_size,
-            self.git_provenance_trailers,
-        );
-        if let Some(mergetool) = &self.mergetool {
-            rendered.push_str("mergetool = ");
-            rendered.push_str(mergetool);
-            rendered.push('\n');
-        }
-        if let Some(command) = &self.pre_save_hook {
-            rendered.push_str("pre_save_hook = ");
-            rendered.push_str(command);
-            rendered.push('\n');
-        }
-        let mut push_flag = |on, text| {
-            if on {
-                rendered.push_str(text);
-            }
-        };
-        push_flag(
-            self.allow_tracked_pre_save_hook,
-            "allow_tracked_pre_save_hook = true\n",
-        );
-        push_flag(self.git_pre_commit_hook, "git_pre_commit_hook = true\n");
-        push_flag(self.git_hooks, "git_hooks = true\n");
-        push_flag(self.git_pre_push_hook, "git_pre_push_hook = true\n");
-        rendered
-    }
-
-    /// How names compare on the Working_Copy's disk.
-    pub fn name_folding(&self) -> NameFolding {
-        NameFolding {
-            case: self.case_insensitive,
-            normalization: self.normalization,
-        }
-    }
-
-    /// Parses config text. Every key must appear exactly once as
-    /// `key = value`, except `normalization`, which may be absent
-    /// (`none`); unknown keys, repeated keys, unknown values and a missing
-    /// final LF are errors that name the key and value (Requirements 6.2, 6.7).
-    /// Never panics on any input.
-    pub fn parse(bytes: &[u8]) -> Result<Self, CliError> {
-        let Ok(text) = std::str::from_utf8(bytes) else {
-            return Err(bad("config", "not UTF-8"));
-        };
-        let Some(body) = text.strip_suffix('\n') else {
-            return Err(bad("config", "no final newline"));
-        };
-        let mut format = None;
-        let mut repository = None;
-        let mut hash = None;
-        let mut profile = None;
-        let mut case_insensitive = None;
-        let mut normalization = None;
-        let mut max_new_file_size = None;
-        let mut git_provenance_trailers = None;
-        let mut mergetool = None;
-        let mut pre_save_hook = None;
-        let mut allow_tracked_pre_save_hook = None;
-        let mut git_pre_commit_hook = None;
-        let mut git_hooks = None;
-        let mut git_pre_push_hook = None;
-        for line in body.split('\n') {
-            let Some((key, value)) = line.split_once(" = ") else {
-                return Err(bad(line, ""));
-            };
-            let invalid = || bad(key, value);
-            let set_bool = |slot: &mut Option<bool>| -> Result<bool, CliError> {
-                Ok(slot
-                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
-                    .is_some())
-            };
-            let repeated = match key {
-                "format" => format
-                    .replace((value == "1").then_some(FORMAT).ok_or_else(invalid)?)
-                    .is_some(),
-                "repository" => repository
-                    .replace(parse_id(value).ok_or_else(invalid)?)
-                    .is_some(),
-                "hash" => hash
-                    .replace(HashAlgorithm::from_name(value.as_bytes()).ok_or_else(invalid)?)
-                    .is_some(),
-                "profile" => profile
-                    .replace(match value {
-                        "default" => Profile::Default,
-                        "strict" => Profile::Strict,
-                        _ => return Err(invalid()),
-                    })
-                    .is_some(),
-                "case_insensitive" => set_bool(&mut case_insensitive)?,
-                "normalization" => normalization
-                    .replace(match value {
-                        "none" => Normalization::None,
-                        "canonical" => Normalization::Canonical,
-                        "hfs" => Normalization::Hfs,
-                        _ => return Err(invalid()),
-                    })
-                    .is_some(),
-                "max_new_file_size" => max_new_file_size
-                    .replace(parse_size(value).ok_or_else(invalid)?)
-                    .is_some(),
-                "git_provenance_trailers" => set_bool(&mut git_provenance_trailers)?,
-                "mergetool" => mergetool
-                    .replace(
-                        is_valid_tool_selector(value)
-                            .then(|| value.to_owned())
-                            .ok_or_else(invalid)?,
-                    )
-                    .is_some(),
-                "pre_save_hook" => pre_save_hook
-                    .replace(parse_hook_command(value).ok_or_else(invalid)?)
-                    .is_some(),
-                "allow_tracked_pre_save_hook" => set_bool(&mut allow_tracked_pre_save_hook)?,
-                "git_pre_commit_hook" => set_bool(&mut git_pre_commit_hook)?,
-                "git_hooks" => set_bool(&mut git_hooks)?,
-                "git_pre_push_hook" => set_bool(&mut git_pre_push_hook)?,
-                _ => return Err(invalid()),
-            };
-            if repeated {
-                return Err(bad(key, value));
-            }
-        }
-        let missing = |key: &str| bad(key, "missing");
-        Ok(Self {
-            format: format.ok_or_else(|| missing("format"))?,
-            repository: repository.ok_or_else(|| missing("repository"))?,
-            hash: hash.ok_or_else(|| missing("hash"))?,
-            profile: profile.ok_or_else(|| missing("profile"))?,
-            case_insensitive: case_insensitive.ok_or_else(|| missing("case_insensitive"))?,
-            normalization: normalization.unwrap_or_default(),
-            max_new_file_size: max_new_file_size.ok_or_else(|| missing("max_new_file_size"))?,
-            git_provenance_trailers: git_provenance_trailers
-                .unwrap_or(DEFAULT_GIT_PROVENANCE_TRAILERS),
-            mergetool,
-            pre_save_hook,
-            allow_tracked_pre_save_hook: allow_tracked_pre_save_hook.unwrap_or(false),
-            git_pre_commit_hook: git_pre_commit_hook.unwrap_or(false),
-            git_hooks: git_hooks.unwrap_or(false),
-            git_pre_push_hook: git_pre_push_hook.unwrap_or(false),
-        })
-    }
-}
-
-/// A [`CliError::Config`] with `key` and `value` cut to a printable length and
-/// escaped, since both come from a file that may be hostile.
-pub fn bad(key: &str, value: &str) -> CliError {
-    let tidy = |s: &str| s.chars().take(64).flat_map(char::escape_debug).collect();
-    CliError::Config {
-        key: tidy(key),
-        value: tidy(value),
-    }
-}
-
-/// 32 lowercase hex digits as 16 bytes.
-fn parse_id(s: &str) -> Option<[u8; 16]> {
-    let lower = s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    let mut id = [0u8; 16];
-    (lower && hex::decode_to_slice(s, &mut id).is_ok()).then_some(id)
-}
-
-/// A decimal byte count of digits only that fits a `u64`.
-pub fn parse_size(s: &str) -> Option<u64> {
-    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| s.parse().ok())
-        .flatten()
-}
-
-/// Strict lowercase boolean (`"true"` or `"false"`).
-pub fn parse_bool_setting(s: &str) -> Option<bool> {
-    match s {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
-}
-
-/// A single-line non-empty pre-save hook command without line breaks or NUL bytes.
-pub fn parse_hook_command(s: &str) -> Option<String> {
-    if s.trim().is_empty() || s.bytes().any(|b| matches!(b, b'\n' | b'\r' | 0)) {
-        return None;
-    }
-    Some(s.to_owned())
-}
+mod nonblocking;
+pub use nonblocking::{LockMode, LockProbeStatus};
 
 /// An opened repository: its root, config, object store and lock.
 #[derive(Debug)]
@@ -340,10 +68,11 @@ pub struct Repo {
     mode: LockMode,
     workspace: Option<WorkspaceHandle>,
     lock_wait: Duration,
-    /// Holds the lock until the `Repo` is dropped, or the process dies.
+    /// Holds the lock until the `Repo` is dropped, or the process dies
+    /// (`None` only for non-blocking read probes).
     /// For the primary workspace this is `<shared>/.ord/lock`; for a linked
     /// workspace this is `<shared>/.ord/workspaces/<id-hex>/lock`.
-    _lock: File,
+    _lock: Option<File>,
 }
 
 impl Repo {
@@ -384,7 +113,7 @@ impl Repo {
                     if exists(&target)? {
                         Err(CliError::RepositoryExists(target.clone()))
                     } else {
-                        Err(io_err(&target, source))
+                        Err(CliError::io(target.as_path(), source))
                     }
                 }
             }
@@ -486,19 +215,19 @@ impl Repo {
                             continue;
                         }
                         check_owner(&dir, &dir_subject)?;
-                        return Err(io_err(&config_path, e));
+                        return Err(CliError::io(config_path.as_path(), e));
                     }
                     Err(e) => {
                         check_owner(&dir, &dir_subject)?;
-                        return Err(io_err(&config_path, e));
+                        return Err(CliError::io(config_path.as_path(), e));
                     }
                 };
             check_owner(&dir, &dir_subject)?;
             check_file_owner(&config_path, &config_file, &config_meta, &mut check_owner)?;
 
             let lock_path = dir.join("lock");
-            let (lock_file, lock_meta) =
-                open_file_nofollow(&lock_path, lock_access).map_err(|e| io_err(&lock_path, e))?;
+            let (lock_file, lock_meta) = open_file_nofollow(&lock_path, lock_access)
+                .map_err(|e| CliError::io(lock_path.as_path(), e))?;
             check_file_owner(&lock_path, &lock_file, &lock_meta, &mut check_owner)?;
 
             check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
@@ -522,14 +251,14 @@ impl Repo {
     fn open_dir(root: &Path, dir: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
         let config_path = dir.join("config");
         let (config_file, _) = open_file_nofollow(&config_path, FileAccess::Read)
-            .map_err(|e| io_err(&config_path, e))?;
+            .map_err(|e| CliError::io(config_path.as_path(), e))?;
         let lock_path = dir.join("lock");
         let lock_access = match mode {
             LockMode::Write => FileAccess::ReadWrite,
             LockMode::Read => FileAccess::Read,
         };
-        let (lock_file, _) =
-            open_file_nofollow(&lock_path, lock_access).map_err(|e| io_err(&lock_path, e))?;
+        let (lock_file, _) = open_file_nofollow(&lock_path, lock_access)
+            .map_err(|e| CliError::io(lock_path.as_path(), e))?;
         Self::finish_open(
             root,
             dir,
@@ -629,14 +358,14 @@ impl Repo {
         if let Err(source) = file.write_all(bytes).and_then(|()| file.sync_all()) {
             drop(file);
             let _ = fs::remove_file(&temp);
-            return Err(io_err(&temp, source));
+            return Err(CliError::io(temp.as_path(), source));
         }
         drop(file);
 
         let target = self.dir.join("config");
         if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target) {
             let _ = fs::remove_file(&temp);
-            return Err(io_err(&target, source));
+            return Err(CliError::io(target.as_path(), source));
         }
         flush_dir(&self.dir)?;
         self.config = config;
@@ -647,7 +376,7 @@ impl Repo {
 /// Creates a unique sibling temporary file in `.ord` for atomic config writes.
 fn make_config_temp(repo_dir: &Path) -> Result<(PathBuf, File), CliError> {
     temp_name::create_temp_file(repo_dir, |suffix| format!("config.tmp-{suffix}"))
-        .map_err(|(path, source)| io_err(&path, source))
+        .map_err(|(path, source)| CliError::io(path, source))
 }
 
 struct OpenedRepoFiles {
@@ -687,7 +416,7 @@ fn normalize_cwd(cwd: &Path) -> Result<Cow<'_, Path>, CliError> {
     }
     std::path::absolute(cwd)
         .map(Cow::Owned)
-        .map_err(|e| io_err(cwd, e))
+        .map_err(|e| CliError::io(cwd, e))
 }
 
 fn not_regular_file_error() -> io::Error {
@@ -698,7 +427,7 @@ fn not_regular_file_error() -> io::Error {
 }
 
 fn not_repo_dir_error(path: &Path) -> CliError {
-    io_err(
+    CliError::io(
         path,
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -709,7 +438,7 @@ fn not_repo_dir_error(path: &Path) -> CliError {
 
 #[cfg(any(unix, windows))]
 fn owner_denied(path: &Path) -> CliError {
-    io_err(
+    CliError::io(
         path,
         io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -798,7 +527,7 @@ fn check_entry_owner(
         // Log readers and writers already distinguish a missing oplog; leave
         // that decision to them.
         Err(e) if allow_missing && e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(io_err(path, e)),
+        Err(e) => Err(CliError::io(path, e)),
     }
 }
 
@@ -914,7 +643,7 @@ fn is_real_dir(metadata: &fs::Metadata) -> bool {
 /// Checks the ownership trust rule for the metadata a repository open relies on.
 #[cfg(unix)]
 pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
-    let metadata = fs::symlink_metadata(dir).map_err(|e| io_err(dir, e))?;
+    let metadata = fs::symlink_metadata(dir).map_err(|e| CliError::io(dir, e))?;
     if !metadata.is_dir() {
         return Err(not_repo_dir_error(dir));
     }
@@ -924,11 +653,11 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
         let path = dir.join(name);
         match fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() => require_owner(&path, &m, uid)?,
-            Ok(_) => return Err(io_err(&path, not_regular_file_error())),
+            Ok(_) => return Err(CliError::io(path.as_path(), not_regular_file_error())),
             // Log readers and writers already distinguish a missing oplog; leave
             // that decision to them.
             Err(e) if name == "oplog" && e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(path.as_path(), e)),
         }
     }
     Ok(())
@@ -937,7 +666,7 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
 /// Checks the ownership trust rule for the metadata a repository open relies on.
 #[cfg(windows)]
 pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
-    let (dir_handle, dir_meta) = open_dir_handle(dir).map_err(|e| io_err(dir, e))?;
+    let (dir_handle, dir_meta) = open_dir_handle(dir).map_err(|e| CliError::io(dir, e))?;
     if !is_real_dir(&dir_meta) {
         return Err(not_repo_dir_error(dir));
     }
@@ -950,7 +679,7 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
             // Log readers and writers already distinguish a missing oplog; leave
             // that decision to them.
             Err(e) if name == "oplog" && e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(path.as_path(), e)),
         }
     }
     Ok(())
@@ -959,7 +688,7 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
 /// Checks the ownership trust rule for the metadata a repository open relies on.
 #[cfg(not(any(unix, windows)))]
 pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
-    let metadata = fs::symlink_metadata(dir).map_err(|e| io_err(dir, e))?;
+    let metadata = fs::symlink_metadata(dir).map_err(|e| CliError::io(dir, e))?;
     if !metadata.is_dir() {
         return Err(not_repo_dir_error(dir));
     }
@@ -967,9 +696,9 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
         let path = dir.join(name);
         match fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() => {}
-            Ok(_) => return Err(io_err(&path, not_regular_file_error())),
+            Ok(_) => return Err(CliError::io(path.as_path(), not_regular_file_error())),
             Err(e) if name == "oplog" && e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(path.as_path(), e)),
         }
     }
     Ok(())
@@ -989,7 +718,7 @@ fn for_each_init_metadata(
 
 #[cfg(windows)]
 fn set_init_metadata_owner(temp: &Path) -> Result<(), CliError> {
-    let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(temp, e))?;
+    let user = crate::windows_owner::current_process_sid().map_err(|e| CliError::io(temp, e))?;
     for_each_init_metadata(temp, |path| set_owner(path, user))
 }
 
@@ -1098,8 +827,8 @@ fn current_token_is_admin_member() -> io::Result<bool> {
 fn read_owner(path: &Path) -> Result<Option<crate::windows_owner::Sid>, CliError> {
     use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 
-    let handle = security_handle(path, READ_CONTROL).map_err(|e| io_err(path, e))?;
-    crate::windows_owner::file_owner_sid(&handle).map_err(|e| io_err(path, e))
+    let handle = security_handle(path, READ_CONTROL).map_err(|e| CliError::io(path, e))?;
+    crate::windows_owner::file_owner_sid(&handle).map_err(|e| CliError::io(path, e))
 }
 
 #[cfg(windows)]
@@ -1154,11 +883,11 @@ impl WindowsOwnerChecker {
 
     fn check_handle(&mut self, path: &Path, file: &File) -> Result<(), CliError> {
         let Some(owner) =
-            crate::windows_owner::file_owner_sid(file).map_err(|e| io_err(path, e))?
+            crate::windows_owner::file_owner_sid(file).map_err(|e| CliError::io(path, e))?
         else {
             return Err(owner_denied(path));
         };
-        let user = self.user.resolve().map_err(|e| io_err(path, e))?;
+        let user = self.user.resolve().map_err(|e| CliError::io(path, e))?;
         let trusted = self
             .admin_cache
             .is_trusted(
@@ -1167,7 +896,7 @@ impl WindowsOwnerChecker {
                 builtin_administrators_sid,
                 crate::windows_owner::current_token_is_member_of,
             )
-            .map_err(|e| io_err(path, e))?;
+            .map_err(|e| CliError::io(path, e))?;
         if !trusted {
             return Err(owner_denied(path));
         }
@@ -1182,8 +911,8 @@ fn set_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliErr
     if owner_sid_is(path, user)? {
         return Ok(());
     }
-    let handle = security_handle(path, WRITE_OWNER).map_err(|e| io_err(path, e))?;
-    crate::windows_owner::set_file_owner_sid(&handle, user).map_err(|e| io_err(path, e))
+    let handle = security_handle(path, WRITE_OWNER).map_err(|e| CliError::io(path, e))?;
+    crate::windows_owner::set_file_owner_sid(&handle, user).map_err(|e| CliError::io(path, e))
 }
 
 /// Performs the OS directory `sync_all` without recording in `dir_flush_log`.
@@ -1191,7 +920,7 @@ fn set_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliErr
 pub fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
     File::open(dir)
         .and_then(|d| d.sync_all())
-        .map_err(|e| io_err(dir, e))
+        .map_err(|e| CliError::io(dir, e))
 }
 
 /// See the Unix version: Windows has no portable directory fsync.
@@ -1224,15 +953,15 @@ pub mod dir_flush_log;
 pub fn case_probe(dir: &Path) -> Result<bool, CliError> {
     let (path, file, letters) =
         temp_name::create_temp_file_alpha(dir, |letters| format!("case-probe-{letters}"))
-            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+            .map_err(|(err_path, source)| CliError::io(err_path, source))?;
     drop(file);
     let upper = dir.join(format!("case-probe-{letters}").to_uppercase());
     let found = match fs::symlink_metadata(&upper) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(&upper, e)),
+        Err(e) => Err(CliError::io(upper.as_path(), e)),
     };
-    fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
+    fs::remove_file(&path).map_err(|e| CliError::io(path.as_path(), e))?;
     found
 }
 
@@ -1245,30 +974,30 @@ pub fn case_probe(dir: &Path) -> Result<bool, CliError> {
 pub fn normalization_probe(dir: &Path) -> Result<Normalization, CliError> {
     let (path, file, letters) =
         temp_name::create_temp_file_alpha(dir, |letters| format!("norm-probe-{letters}-\u{e9}"))
-            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+            .map_err(|(err_path, source)| CliError::io(err_path, source))?;
     drop(file);
     let decomposed = dir.join(format!("norm-probe-{letters}-e\u{301}"));
     let latin = match fs::symlink_metadata(&decomposed) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(&decomposed, e)),
+        Err(e) => Err(CliError::io(decomposed.as_path(), e)),
     };
-    fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
+    fs::remove_file(&path).map_err(|e| CliError::io(path.as_path(), e))?;
     if !latin? {
         return Ok(Normalization::None);
     }
 
     let (path, file, letters) =
         temp_name::create_temp_file_alpha(dir, |letters| format!("norm-probe-{letters}-\u{f900}"))
-            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+            .map_err(|(err_path, source)| CliError::io(err_path, source))?;
     drop(file);
     let unified = dir.join(format!("norm-probe-{letters}-\u{8c48}"));
     let cjk = match fs::symlink_metadata(&unified) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(&unified, e)),
+        Err(e) => Err(CliError::io(unified.as_path(), e)),
     };
-    fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
+    fs::remove_file(&path).map_err(|e| CliError::io(path.as_path(), e))?;
     Ok(if cjk? {
         Normalization::Canonical
     } else {
@@ -1295,7 +1024,7 @@ fn claim(target: &Path) -> Result<(), CliError> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             Err(CliError::RepositoryExists(target.to_path_buf()))
         }
-        Err(e) => Err(io_err(target, e)),
+        Err(e) => Err(CliError::io(target, e)),
     }
 }
 
@@ -1308,7 +1037,7 @@ fn unclaim(target: &Path) {
 /// Creates a new `.ord-init-<suffix>` directory in `root`, never reusing one.
 fn make_init_dir(root: &Path) -> Result<PathBuf, CliError> {
     temp_name::create_temp_dir(root, |suffix| format!("{INIT_PREFIX}{suffix}"))
-        .map_err(|(path, source)| io_err(&path, source))
+        .map_err(|(path, source)| CliError::io(path, source))
 }
 
 /// Builds and flushes the empty layout inside `temp`.
@@ -1324,10 +1053,15 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
         git_provenance_trailers: DEFAULT_GIT_PROVENANCE_TRAILERS,
         mergetool: None,
         pre_save_hook: None,
+        commit_msg_hook: None,
+        post_save_hook: None,
+        pre_push_hook: None,
         allow_tracked_pre_save_hook: false,
+        allow_tracked_hooks: false,
         git_pre_commit_hook: false,
         git_hooks: false,
         git_pre_push_hook: false,
+        hook_timeout_seconds: DEFAULT_HOOK_TIMEOUT_SECONDS,
     };
     create_flushed(&temp.join("config"), config.render().as_bytes())?;
     // An empty file is an empty Operation_Log.
@@ -1335,17 +1069,17 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
     create_flushed(&temp.join("lock"), b"")?;
     for name in ["objects", "signers", "runs"] {
         let path = temp.join(name);
-        fs::create_dir(&path).map_err(|e| io_err(&path, e))?;
+        fs::create_dir(&path).map_err(|e| CliError::io(path.as_path(), e))?;
     }
     flush_dir(temp)
 }
 
 /// Creates `path` (it must not exist), writes `bytes` and flushes the file.
 fn create_flushed(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    let mut file = File::create_new(path).map_err(|e| io_err(path, e))?;
+    let mut file = File::create_new(path).map_err(|e| CliError::io(path, e))?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
-        .map_err(|e| io_err(path, e))
+        .map_err(|e| CliError::io(path, e))
 }
 
 /// Reads and parses an already-opened config file, refusing one over
@@ -1354,7 +1088,7 @@ fn read_config_from_file(path: &Path, file: File) -> Result<Config, CliError> {
     let mut bytes = Vec::with_capacity(CONFIG_READ_CAP);
     file.take(MAX_CONFIG_LEN.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|e| io_err(path, e))?;
+        .map_err(|e| CliError::io(path, e))?;
     if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_CONFIG_LEN) {
         return Err(bad("config", "too long"));
     }
@@ -1363,7 +1097,8 @@ fn read_config_from_file(path: &Path, file: File) -> Result<Config, CliError> {
 
 #[cfg(test)]
 fn read_config(path: &Path) -> Result<Config, CliError> {
-    let (file, _) = open_file_nofollow(path, FileAccess::Read).map_err(|e| io_err(path, e))?;
+    let (file, _) =
+        open_file_nofollow(path, FileAccess::Read).map_err(|e| CliError::io(path, e))?;
     read_config_from_file(path, file)
 }
 
@@ -1423,7 +1158,7 @@ fn lock_open_file(
                 }
                 std::thread::sleep(LOCK_POLL.min(wait.saturating_sub(started.elapsed())));
             }
-            Err(TryLockError::Error(e)) => return Err(io_err(path, e)),
+            Err(TryLockError::Error(e)) => return Err(CliError::io(path, e)),
         }
     }
 }
@@ -1440,7 +1175,7 @@ fn exists(path: &Path) -> Result<bool, CliError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(path, e)),
+        Err(e) => Err(CliError::io(path, e)),
     }
 }
 
@@ -1457,7 +1192,6 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
     }
 }
 
-mod workspace;
-
 #[cfg(test)]
 mod tests;
+mod workspace;

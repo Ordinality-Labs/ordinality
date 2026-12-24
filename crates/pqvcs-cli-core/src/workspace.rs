@@ -54,12 +54,7 @@ pub struct WorkspaceId(pub [u8; 16]);
 impl WorkspaceId {
     /// Generates a new random 16-byte workspace identifier.
     pub fn random() -> Result<Self, CliError> {
-        let mut bytes = [0u8; 16];
-        getrandom::fill(&mut bytes).map_err(|e| CliError::Io {
-            path: PathBuf::from("<random>"),
-            source: io::Error::other(e.to_string()),
-        })?;
-        Ok(Self(bytes))
+        Ok(Self(pqvcs_kernel::history::ChangeId::random()?.0))
     }
 
     /// Encodes this identifier as 32 lowercase hexadecimal digits.

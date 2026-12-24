@@ -33,7 +33,6 @@ cargo deny --locked --all-features check
 python3 scripts/privacy-guard.py
 python3 scripts/check-action-pins.py
 python3 scripts/naming-guard.py --strict-baseline
-python3 scripts/check-legacy-names.py
 python3 scripts/check-no-path-attrs.py
 python3 scripts/check-wildcard-reexports.py
 python3 scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100
