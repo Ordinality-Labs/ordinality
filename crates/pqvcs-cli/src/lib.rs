@@ -57,7 +57,7 @@ pub(crate) use pqvcs_cli_core::tree_path;
 pub use pqvcs_cli_git::git;
 pub(crate) use pqvcs_cli_git::{bridge_context, hooks};
 
-pub use cli::run_binary;
+pub use cli::{run_binary, run_in_process, InProcessOutput};
 pub use pqvcs_cli_core::{CliDiagnostic, CliError};
 
 #[cfg(all(test, unix))]

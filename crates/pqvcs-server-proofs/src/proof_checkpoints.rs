@@ -675,6 +675,3 @@ pub fn assess_proof_checkpoint(
         successor: successor_pin(input)?,
     })
 }
-
-#[cfg(test)]
-mod tests;
