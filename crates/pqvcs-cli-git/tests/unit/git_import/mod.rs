@@ -11,7 +11,9 @@ use pqvcs_cli_git::git::import::fast_files::{fast_files_state_with_mapping, Fast
 use pqvcs_cli_git::git::import::import_tree::{flatten_tree, flatten_tree_cached};
 use pqvcs_cli_git::git::import::move_checkout::{checkout_tree_for_move, CheckoutMove};
 use pqvcs_cli_git::git::import::probe::ProbeCache;
-use pqvcs_cli_git::git::import::probe::{attribute_probe_tree, take_attribute_probe_tree_reads};
+use pqvcs_cli_git::git::import::probe::{
+    attribute_probe_tree, take_attribute_probe_tree_reads, take_conversion_dir_enters,
+};
 use pqvcs_cli_git::git::import::tree_budget::{
     take_tree_budget_reads, validate_git_tree_budget, TreeBudgetCache,
 };

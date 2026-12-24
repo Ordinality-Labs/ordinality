@@ -553,3 +553,4 @@ mod part_2;
 mod part_3;
 mod part_4;
 mod recovery_baseline_tests;
+mod rescue_reuse_tests;

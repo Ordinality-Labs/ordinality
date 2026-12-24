@@ -71,7 +71,7 @@ fn json_runtime_errors_are_enveloped_on_stderr_with_exit_one() {
     assert_eq!(out.stdout, b"");
     assert_eq!(
         stderr(&out),
-        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"verify\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in an ord repository (no .ord directory here or above)\"}}\n"
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"verify\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in an ord repository (no .ord directory here or above)\",\"hint\":\"run 'ord init' to create a repository here, or pass '-C <dir>' to target an existing repository\"}}\n"
     );
 }
 
@@ -163,7 +163,15 @@ fn status_json_outside_repository_emits_error_envelope_on_stderr() {
     assert_eq!(out.stdout, b"");
     assert_eq!(
         stderr(&out),
-        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in an ord repository (no .ord directory here or above)\"}}\n"
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in an ord repository (no .ord directory here or above)\",\"hint\":\"run 'ord init' to create a repository here, or pass '-C <dir>' to target an existing repository\"}}\n"
+    );
+
+    let human = ord.run(["status"]);
+    assert_eq!(human.status.code(), Some(1));
+    assert_eq!(human.stdout, b"");
+    assert_eq!(
+        stderr(&human),
+        "ord: not in an ord repository (no .ord directory here or above)\nhint: run 'ord init' to create a repository here, or pass '-C <dir>' to target an existing repository\n"
     );
 }
 

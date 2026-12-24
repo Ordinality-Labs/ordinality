@@ -38,6 +38,7 @@ fn sample_config() -> Config {
         git_hooks: false,
         git_pre_push_hook: false,
         hook_timeout_seconds: DEFAULT_HOOK_TIMEOUT_SECONDS,
+        lock_timeout_ms: None,
         auto_pack_loose_objects: pqvcs_cli_core::repo::DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
         auto_pack_loose_bytes: pqvcs_cli_core::repo::DEFAULT_AUTO_PACK_LOOSE_BYTES,
     }

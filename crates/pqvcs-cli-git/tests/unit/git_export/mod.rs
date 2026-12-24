@@ -149,7 +149,10 @@ impl Scratch {
         }
         let sync = GitSyncRecord::new(
             FORMAT,
-            report.head.clone().unwrap(),
+            report
+                .head
+                .clone()
+                .unwrap_or_else(|| report.observed.head.clone()),
             refs,
             report
                 .commits
@@ -294,3 +297,4 @@ mod case_fold_tests;
 mod part_1;
 mod part_2;
 mod part_3;
+mod reuse_tests;

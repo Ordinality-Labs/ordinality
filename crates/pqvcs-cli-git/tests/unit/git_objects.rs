@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pqvcs_cli_core::CliError;
-use pqvcs_cli_git::git::objects::loose::{run_bounded_parallel, sync_data_hook};
+use pqvcs_cli_git::git::objects::loose::run_bounded_parallel;
 #[cfg(target_os = "linux")]
-use pqvcs_cli_git::git::objects::loose::{syncfs_hook, LINUX_SYNCFS_THRESHOLD};
+use pqvcs_cli_git::git::objects::loose::{sync_data_hook, syncfs_hook, LINUX_SYNCFS_THRESHOLD};
 use pqvcs_cli_git::git::objects::zlib::{
     adler32_update, write_stored_zlib_unbuffered, write_stored_zlib_with_buf, ADLER_MODULUS,
     ADLER_NMAX, ZLIB_BUFFER_CAP,
