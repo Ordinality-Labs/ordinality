@@ -7,6 +7,66 @@
  * Preserves 1280px desktop multi-column geometry and flat zero-clutter styling.
  */
 
+/* ── Shared Accessibility Utilities (WCAG 2.2 SC 2.4.1 / SC 1.3.1) ─────── */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 1000;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 8px 14px;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  white-space: nowrap;
+  background-color: var(--ink, #0F172A);
+  color: var(--panel, #FFFFFF);
+  border: 1px solid var(--panel, #FFFFFF);
+  border-radius: var(--radius-md, 4px);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  text-decoration: none;
+  outline: 2px solid var(--cobalt, #2151DA);
+  outline-offset: 2px;
+}
+
+main[tabindex="-1"]:focus,
+main[tabindex="-1"]:focus-visible {
+  outline-offset: -2px;
+}
+
 /* ── Shared Layout Primitives ─────────────────────────────────────────── */
 
 .wb-2d-scroll,

@@ -143,6 +143,7 @@
     emptyStream: document.getElementById('empty-stream'),
     resetFiltersBtn: document.getElementById('reset-filters-btn'),
     topbarVerifyBtn: document.getElementById('topbar-verify-btn'),
+    topbarVerifyLabel: document.getElementById('topbar-verify-label'),
     previewUndoBtn: document.getElementById('preview-undo-btn'),
     dryRunPanel: document.getElementById('dry-run-panel'),
     dryRunStatus: document.getElementById('dry-run-status'),
@@ -156,6 +157,7 @@
     tabs: Array.from(document.querySelectorAll('.inspector-tab')),
     tabPanels: Array.from(document.querySelectorAll('.tab-panel')),
     tabBtnDiffs: document.getElementById('tab-btn-diffs'),
+    tabBtnProof: document.getElementById('tab-btn-proof'),
     diffFileSwitcher: document.getElementById('diff-file-switcher'),
     diffFilename: document.getElementById('diff-filename'),
     diffStats: document.getElementById('diff-stats'),
@@ -253,6 +255,9 @@
     el.inspectorTitle.textContent = `${action.title}${titleSuffix}`;
     el.inspectorSubtitle.textContent = action.subtitle;
     el.tabBtnDiffs.textContent = `File Diffs (${action.files.length})`;
+    if (el.topbarVerifyLabel) {
+      el.topbarVerifyLabel.textContent = `Offline Verified · #${action.id}`;
+    }
 
     // File switcher
     el.diffFileSwitcher.innerHTML = '';
@@ -378,6 +383,9 @@
   el.topbarVerifyBtn.addEventListener('click', () => {
     state.tab = 'proof';
     renderInspector();
+    if (el.tabBtnProof) {
+      el.tabBtnProof.focus();
+    }
   });
 
   el.previewUndoBtn.addEventListener('click', () => {

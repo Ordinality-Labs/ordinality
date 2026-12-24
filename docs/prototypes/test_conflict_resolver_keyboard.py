@@ -122,7 +122,37 @@ def run_verification(screenshots_dir: Path | None) -> None:
             )
             assert not overflow, "index.html has horizontal overflow at 1280x800"
 
-            # Verify Tab reaches topbar controls with visible 2px #2151DA outline
+            # Verify Tab #1 focuses .skip-link with visible 2px #2151DA outline
+            page.keyboard.press("Tab")
+            skip_focus = page.evaluate(
+                """() => {
+                    const el = document.activeElement;
+                    if (!el) return null;
+                    const style = window.getComputedStyle(el);
+                    const rect = el.getBoundingClientRect();
+                    return {
+                        isSkipLink: el.classList.contains('skip-link'),
+                        href: el.getAttribute('href'),
+                        width: rect.width,
+                        height: rect.height,
+                        outlineStyle: style.outlineStyle,
+                        outlineWidth: style.outlineWidth,
+                        outlineColor: style.outlineColor,
+                    };
+                }"""
+            )
+            assert skip_focus is not None and skip_focus["isSkipLink"], (
+                f"Expected Tab #1 to focus .skip-link, got {skip_focus}"
+            )
+            assert skip_focus["href"] == "#main-content", f"Expected #main-content href, got {skip_focus}"
+            assert skip_focus["width"] > 40 and skip_focus["height"] > 20, (
+                f"Expected .skip-link to be visible on focus, got {skip_focus}"
+            )
+            assert skip_focus["outlineStyle"] == "solid" and skip_focus["outlineWidth"] == "2px", (
+                f"Expected 2px solid focus ring on .skip-link, got {skip_focus}"
+            )
+
+            # Verify subsequent Tabs reach topbar controls with visible 2px #2151DA outline
             topbar_count = page.locator(".topbar a, .topbar button").count()
             assert topbar_count >= 2, f"Expected topbar controls in index.html, found {topbar_count}"
             for i in range(topbar_count):

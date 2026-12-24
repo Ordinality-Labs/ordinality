@@ -276,12 +276,17 @@ select:focus-visible,
   color: var(--ink);
 }
 
+.tree-agent-header {
+  display: block;
+}
+
 .tree-agent-name {
   font-weight: 600;
   color: var(--cobalt);
 }
 
 .tree-agent-meta {
+  display: block;
   margin-top: 4px;
   font-size: 10px;
   line-height: 1.3;
