@@ -11,7 +11,6 @@ use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::branch::{find_branch_conflict, validate_branch_name};
 use super::dry_run::{render_dry_run_preview, run_dry_run};
@@ -24,7 +23,6 @@ use crate::error::CliError;
 use crate::head::{self, LocalHead};
 use crate::helpers::load_view;
 use crate::json::{self, Json};
-use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -78,10 +76,10 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
 
     let (plan, before_head, next_wc_id, next_view) = (|| -> Result<_, CliError> {
         let view_id = idx
@@ -136,7 +134,7 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
         head::write_transition(&repo, &op, before_head, &plan.next_head)?;
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
         let output = render_switch_output(&plan, &op, &checkout_report, ctx.is_json());
-        write_stdout(&output)
+        write_stdout(ctx, &output)
     })();
 
     post.map_err(|source| CliError::RecordedThenFailed {
@@ -176,7 +174,7 @@ fn switch_dry_run(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
                     ("paths", Json::Array(changes)),
                 ]),
             );
-            return write_stdout(&body);
+            return write_stdout(ctx, &body);
         }
 
         let header = format_dry_run_header(&plan);
@@ -187,7 +185,7 @@ fn switch_dry_run(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
             &plan.target_change.tree,
             ctx.presentation().style(),
         )?;
-        write_stdout(&out)
+        write_stdout(ctx, &out)
     })
 }
 

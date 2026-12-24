@@ -77,7 +77,7 @@ fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     })?;
     let projection = projection_json(&envelope);
     if ctx.is_json() {
-        super::log::print(&json::success("proof show", projection))
+        super::log::print(&json::success("proof show", projection), ctx)
     } else {
         let rendered = render_styled(&envelope, ctx.presentation().style());
         super::log::print_paged(&rendered, ctx)

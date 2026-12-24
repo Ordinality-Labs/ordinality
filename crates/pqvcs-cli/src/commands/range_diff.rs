@@ -28,7 +28,6 @@ use crate::json;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
-use crate::term::{print_direct, print_paged};
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::{EmptyDirs, TreeCache};
@@ -172,7 +171,7 @@ pub(crate) fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), C
     let simulated_view = if should_scan_wc(args) {
         let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
         if !ctx.is_json() {
-            print_snapshot_warnings(&scan.report);
+            print_snapshot_warnings(ctx, &scan.report);
         }
         scan.changed.map(|(view, _)| view)
     } else {
@@ -186,7 +185,7 @@ pub(crate) fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), C
         &repo,
         &overlay,
         &idx,
-        warn_unreadable_key,
+        |r| warn_unreadable_key(r, ctx),
         ctx.presentation(),
     )?;
 
@@ -258,7 +257,7 @@ pub(crate) fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), C
     );
 
     if ctx.is_json() {
-        return print_direct(&json::success(
+        return ctx.print_stdout(&json::success(
             "range-diff",
             render::range_diff_json(&left_revs, &right_revs, &entries, args.stat),
         ));
@@ -273,7 +272,7 @@ pub(crate) fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), C
         include_patch,
         style,
     );
-    print_paged(&out, ctx.presentation())
+    ctx.print_paged(&out)
 }
 
 fn should_scan_wc(args: &RangeDiffArgs) -> bool {

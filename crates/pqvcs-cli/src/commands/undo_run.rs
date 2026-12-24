@@ -68,7 +68,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     // run lookup first: recovery, dead-run closure and the automatic Snapshot
     // are every writing command's first repository changes.
     let (report, mut bridge) = crate::commands::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     let prepared = prepare(
@@ -94,15 +94,15 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
                 target: None,
                 checkout_report: None,
             });
-            return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+            return write_stdout(ctx, &out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
         }
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
-        return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+        return write_stdout(ctx, &text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
     let style = ctx.presentation().style();
     if !ctx.is_json() {
         let preview = render_preview(&prepared.plans, style);
-        if let Err(e) = write_stdout(&preview) {
+        if let Err(e) = write_stdout(ctx, &preview) {
             return Err(after_snapshot(snapshot_op.as_ref(), e));
         }
     }
@@ -122,11 +122,11 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     if !ctx.is_json() && (args.stat || args.patch) {
         let extra = render_preview_diffs(&mut diff_cache, args.stat, args.patch, style)
             .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-        if let Err(e) = write_stdout(&extra) {
+        if let Err(e) = write_stdout(ctx, &extra) {
             return Err(after_snapshot(snapshot_op.as_ref(), e));
         }
     }
-    let confirmed = confirm(args.yes, &mut diff_cache, style)
+    let confirmed = confirm(ctx, args.yes, &mut diff_cache, style)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if !confirmed {
         return Ok(());
@@ -182,7 +182,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             checkout_report: Some(&checkout_report),
         });
         return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
-            .and_then(|()| write_stdout(&out))
+            .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
                 source: Box::new(source),
@@ -190,7 +190,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let text = render_done(&prepared, &target, &checkout_report, style);
-    write_stdout(&text)
+    write_stdout(ctx, &text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -223,7 +223,7 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         {
             if !ctx.is_json() {
                 let preview = render_preview(&prepared.plans, style);
-                write_stdout(&preview)?;
+                write_stdout(ctx, &preview)?;
             }
             return Err(CliError::UndoRunExistingConflict {
                 path: escape(&plan.path),
@@ -241,18 +241,18 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
                 target: None,
                 checkout_report: None,
             });
-            return write_stdout(&out);
+            return write_stdout(ctx, &out);
         }
         if prepared.plans.is_empty() {
             let text = format!("nothing to undo for run {}\n", prepared.run_hex);
-            return write_stdout(&text);
+            return write_stdout(ctx, &text);
         }
         let preview = render_preview(&prepared.plans, style);
-        write_stdout(&preview)?;
+        write_stdout(ctx, &preview)?;
         if args.stat || args.patch {
             let mut diff_cache = PlanDiffCache::new(state.overlay, &prepared.plans);
             let extra = render_preview_diffs(&mut diff_cache, args.stat, args.patch, style)?;
-            write_stdout(&extra)?;
+            write_stdout(ctx, &extra)?;
         }
         Ok(())
     })

@@ -16,7 +16,6 @@ use pqvcs_kernel::history::View;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::diff::{
     diff_path_entries, render_patches_styled, render_stat_entries_styled,
@@ -147,8 +146,12 @@ struct BranchDelta {
 fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
-    let mut listing =
-        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
+    let mut listing = Listing::open_with_presentation(
+        &repo,
+        &idx,
+        |r| warn_unreadable_key(r, ctx),
+        ctx.presentation(),
+    )?;
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -166,7 +169,7 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
                 })
             })
         })?;
-        return print(&body);
+        return print(&body, ctx);
     }
 
     let text = listing.operations(&OpsQuery {
@@ -183,8 +186,12 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
-    let mut listing =
-        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
+    let mut listing = Listing::open_with_presentation(
+        &repo,
+        &idx,
+        |r| warn_unreadable_key(r, ctx),
+        ctx.presentation(),
+    )?;
 
     let target = resolve_op_or_latest(&idx, &args.op)?;
     let before_view = match &target.input_view {
@@ -247,7 +254,7 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 Ok(())
             })
         })?;
-        return print(&body);
+        return print(&body, ctx);
     }
 
     let time = listing.time(&target);
@@ -354,8 +361,12 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
-    let mut listing =
-        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
+    let mut listing = Listing::open_with_presentation(
+        &repo,
+        &idx,
+        |r| warn_unreadable_key(r, ctx),
+        ctx.presentation(),
+    )?;
 
     let from_op = resolve_op_or_latest(&idx, &args.from)?;
     let to_spec = args.to.as_deref().unwrap_or("@");
@@ -408,7 +419,7 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
                 Ok(())
             })
         })?;
-        return print(&body);
+        return print(&body, ctx);
     }
 
     let from_time = listing.time(&from_op);
@@ -462,12 +473,13 @@ fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let (report, _) = prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
     for warning in &report.warnings {
-        eprintln!("ord: warning: {warning}");
+        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
     }
 
     let (target, view, from, to) = (|| -> Result<_, CliError> {
@@ -503,12 +515,15 @@ fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     checkout::checkout(&repo, &mut idx, &signer, &from, &to)
         .and_then(|_| super::finish(&repo, &mut idx, &signer))
         .and_then(|()| {
-            print(&format!(
-                "restored operation {} ({}) as {}\n",
-                id_prefix(&target.op_id),
-                type_name(target.op_type),
-                id_prefix(&op),
-            ))
+            print(
+                &format!(
+                    "restored operation {} ({}) as {}\n",
+                    id_prefix(&target.op_id),
+                    type_name(target.op_type),
+                    id_prefix(&op),
+                ),
+                ctx,
+            )
         })
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -539,7 +554,7 @@ fn op_restore_dry_run(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliE
             ctx.presentation().style(),
         )?);
         write_branch_deltas(&mut out, &branches, Style::plain());
-        print(&out)
+        print(&out, ctx)
     })
 }
 

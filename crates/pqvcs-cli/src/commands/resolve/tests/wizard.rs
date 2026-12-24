@@ -56,7 +56,7 @@ fn wizard_tty_handles_multi_sided_conflict_reprompts_without_snapshot_and_prints
     };
 
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = KeyStore::device_default().unwrap();
+    let key_store = crate::keys::device_key_store().unwrap();
     let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
     let cid = repo.store().put(&mc.encode().unwrap()).unwrap();
     let mut flat = BTreeMap::new();
@@ -191,7 +191,7 @@ fn wizard_tty_accepts_base_add_and_numeric_side_inputs() {
         ],
     };
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = KeyStore::device_default().unwrap();
+    let key_store = crate::keys::device_key_store().unwrap();
     let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
     let mut flat = BTreeMap::new();
     for (name, tag) in [(b"a.txt".as_slice(), "a"), (b"b.txt", "b"), (b"c.txt", "c")] {
@@ -276,7 +276,7 @@ fn styled_preview_header_and_wizard_preserve_strip_ansi_parity() {
 
     // Also test full interactive wizard output parity (colored vs plain).
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = KeyStore::device_default().unwrap();
+    let key_store = crate::keys::device_key_store().unwrap();
     let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
     let cid = repo.store().put(&c.encode().unwrap()).unwrap();
     let mut flat = BTreeMap::new();

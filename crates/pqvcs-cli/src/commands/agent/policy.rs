@@ -348,7 +348,7 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
             ("deny_path_sources", Json::Array(deny_sources_json)),
             ("profiles", Json::Array(profiles_json)),
         ]);
-        return crate::commands::log::print(&json::success("agent policy", data));
+        return crate::commands::log::print(&json::success("agent policy", data), ctx);
     }
 
     let style = ctx.presentation().style();
@@ -407,5 +407,5 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
             .join(", ");
         let _ = writeln!(out, "{}       {deny_text}", style.header("deny:"));
     }
-    crate::commands::log::print(&out)
+    crate::commands::log::print(&out, ctx)
 }

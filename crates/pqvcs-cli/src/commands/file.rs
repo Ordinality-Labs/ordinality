@@ -143,8 +143,12 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     )?;
     let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
-    let mut listing =
-        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
+    let mut listing = Listing::open_with_presentation(
+        &repo,
+        &idx,
+        |r| warn_unreadable_key(r, ctx),
+        ctx.presentation(),
+    )?;
     let out = annotate_with_listing(
         &repo,
         &idx,
@@ -155,7 +159,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         ctx.is_json(),
     )?;
     if ctx.is_json() {
-        print(&out)
+        print(&out, ctx)
     } else {
         print_paged(&out, ctx)
     }
@@ -390,7 +394,7 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let mut reader = open_file(repo.store(), &target_id)?;
-    let mut out = io::stdout().lock();
+    let mut out = ctx.stdout_writer();
     while let Some(chunk) = reader.next_chunk()? {
         match out.write_all(chunk) {
             Ok(()) => {}
@@ -398,6 +402,7 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             Err(e) => return Err(CliError::io(PathBuf::from("stdout"), e)),
         }
     }
+    let _ = out.flush();
     Ok(())
 }
 
@@ -448,7 +453,7 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 });
             });
         });
-        return print(&out);
+        return print(&out, ctx);
     }
 
     let mut out = String::new();
@@ -459,7 +464,7 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
             let _ = writeln!(out, "{}", escape(path));
         }
     }
-    print(&out)
+    print(&out, ctx)
 }
 
 /// Searches tracked text files in a revision tree for a pattern.
@@ -529,11 +534,11 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         for path in &skipped_conflicted {
             let escaped = escape(path);
             let quoted = shell_quote(&escaped);
-            eprintln!(
+            ctx.write_stderr_line(&format!(
                 "ord: warning: skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
-            );
+            ));
         }
-        return print(&out);
+        return ctx.print_stdout(&out);
     }
 
     let style = ctx.presentation().style();
@@ -565,9 +570,9 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     for path in &skipped_conflicted {
         let escaped = escape(path);
         let quoted = shell_quote(&escaped);
-        eprintln!(
+        ctx.write_stderr_line(&format!(
             "ord: warning: skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
-        );
+        ));
     }
     print_paged(&out, ctx)
 }

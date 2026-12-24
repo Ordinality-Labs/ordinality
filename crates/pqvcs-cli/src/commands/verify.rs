@@ -27,7 +27,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::{self, IsTerminal};
+use std::io;
 
 use clap::Args;
 
@@ -45,10 +45,8 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::verify::{BorrowedLocalOp, Verifier};
 use pqvcs_kernel::{DelegationError, KernelError};
-use pqvcs_keystore::KeyStore;
 
 use super::agent::uncovered_paths;
-use super::log::print as print_stdout;
 pub use super::verify_output::{
     render, render_styled, summary_json, tail_warning, ObjectKindCounts,
 };
@@ -143,23 +141,22 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let is_json = ctx.is_json();
     let repo = ctx.open_repo(LockMode::Read)?;
-    let show_progress = !is_json && io::stderr().is_terminal();
+    let show_progress = !is_json && ctx.stderr_is_terminal();
     let summary = verify_repo_with_progress(&repo, args.local_trust_only, &mut |step| {
         if show_progress {
-            eprintln!("ord: {step}");
+            ctx.write_stderr_line(&format!("ord: {step}"));
         }
     })?;
-    if let Some(w) = tail_warning(&summary.report).filter(|_| !is_json) {
-        eprintln!("ord: warning: {w}");
+    if let Some(warning) = tail_warning(&summary.report).filter(|_| !is_json) {
+        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
     }
     if args.trusted_only {
         enforce_trusted_only(&summary)?;
     }
     if is_json {
-        print_stdout(&json::success("verify", summary_json(&summary)))?;
+        ctx.print_stdout(&json::success("verify", summary_json(&summary)))?;
     } else {
-        let p = ctx.presentation();
-        crate::term::print_human(&render_styled(&summary, p.style()), p)?;
+        ctx.print_human(&render_styled(&summary, ctx.presentation().style()))?;
     }
     Ok(())
 }
@@ -244,7 +241,7 @@ fn build_summary(
     let global_store = if local_trust_only {
         None
     } else {
-        Some(KeyStore::device_default()?)
+        Some(crate::keys::device_key_store()?)
     };
     let trust = TrustStore::load_merged(Some(repo), global_store.as_ref())?;
     for signer in &mut signers {

@@ -12,7 +12,6 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
 use super::integrate::{
     dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
@@ -54,7 +53,7 @@ pub fn split(args: &SplitArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return split_dry_run(args, ctx);
     }
-    let key_store = KeyStore::device_default()?;
+    let key_store = crate::keys::device_key_store()?;
     run_reshape(ctx, &key_store, args.force, |repo, store, idx, view| {
         let repo_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
         compute_split(repo, store, idx, view, args, &repo_paths, false)

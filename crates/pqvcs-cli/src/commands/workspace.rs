@@ -3,12 +3,10 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use clap::{Args, Subcommand};
-use pqvcs_cli_core::keys::current_signer;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -16,7 +14,6 @@ use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::RunContext;
@@ -107,10 +104,12 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let mut notice = ctx.stderr_writer();
+    let signer =
+        crate::keys::current_signer_with_notice(&repo, &key_store, SystemClock.now(), &mut notice)?;
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
         .current_view()
@@ -262,7 +261,7 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
             ws_root.display()
         )
     };
-    write_stdout(&output)
+    ctx.write_stdout(&output)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),
@@ -275,7 +274,7 @@ fn list(_args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let idx = super::open_index_read_only(&repo)?;
     let Some(view_id) = idx.current_view() else {
         if ctx.is_json() {
-            return write_stdout(&json::success(
+            return ctx.write_stdout(&json::success(
                 "workspace list",
                 Json::Object(vec![("workspaces", Json::Array(Vec::new()))]),
             ));
@@ -310,7 +309,7 @@ fn list(_args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 ("description", Json::text(escape(&change.description))),
             ]));
         }
-        return write_stdout(&json::success(
+        return ctx.write_stdout(&json::success(
             "workspace list",
             Json::Object(vec![("workspaces", Json::Array(items))]),
         ));
@@ -330,7 +329,7 @@ fn list(_args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
         };
         let _ = writeln!(out, "{marker} {name}: {change_short} {rev_short} {desc}");
     }
-    write_stdout(&out)
+    ctx.write_stdout(&out)
 }
 
 fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -341,11 +340,13 @@ fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> 
     }
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let mut notice = ctx.stderr_writer();
+    let signer =
+        crate::keys::current_signer_with_notice(&repo, &key_store, SystemClock.now(), &mut notice)?;
     let (report, mut bridge) =
         super::prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
         .current_view()
@@ -382,7 +383,7 @@ fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> 
     } else {
         format!("forgot workspace {}\n", args.name)
     };
-    write_stdout(&output)
+    ctx.write_stdout(&output)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),
@@ -393,8 +394,10 @@ fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> 
 fn update_stale(_args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let mut notice = ctx.stderr_writer();
+    let signer =
+        crate::keys::current_signer_with_notice(&repo, &key_store, SystemClock.now(), &mut notice)?;
 
     let view_id = idx
         .current_view()
@@ -445,7 +448,7 @@ fn update_stale(_args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<()
             repo.workspace_name()
         )
     };
-    write_stdout(&output)
+    ctx.write_stdout(&output)
 }
 
 fn resolve_git_commit_for_worktree(
@@ -530,18 +533,8 @@ fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
 }
 
-fn print_snapshot_warnings(report: &SnapshotReport) {
+fn print_snapshot_warnings(ctx: &RunContext, report: &SnapshotReport) {
     for warning in &report.warnings {
-        eprintln!("ord: warning: {warning}");
+        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
     }
-}
-
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<stdout>"),
-            source,
-        })
 }

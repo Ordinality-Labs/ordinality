@@ -30,9 +30,7 @@ use crate::error::CliError;
 use crate::json::{self, Json};
 use crate::repo::LockMode;
 use crate::revset;
-use crate::term::{
-    format_timestamp, print_direct, print_paged, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX,
-};
+use crate::term::{format_timestamp, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 
@@ -93,7 +91,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let simulated_view = if rev_expr.contains('@') && idx.current_view().is_some() {
         let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
         if !ctx.is_json() {
-            print_snapshot_warnings(&scan.report);
+            print_snapshot_warnings(ctx, &scan.report);
         }
         scan.changed.map(|(view, _)| view)
     } else {
@@ -123,7 +121,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         &repo,
         &overlay,
         &idx,
-        warn_unreadable_key,
+        |r| warn_unreadable_key(r, ctx),
         ctx.presentation(),
     )?;
     let (time, signer, raw_tag) = listing.revision_origin(&to_id, &to_change);
@@ -175,7 +173,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             .collect();
         let branches_json: Vec<Json> = branches.iter().cloned().map(Json::text).collect();
         let tags_json: Vec<Json> = tags.iter().cloned().map(Json::text).collect();
-        return print_direct(&json::success(
+        return ctx.print_stdout(&json::success(
             "show",
             Json::Object(vec![
                 ("change_id", Json::text(change_id_full)),
@@ -309,5 +307,5 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         render_patches_styled_with_options(&mut out, &diffs, style, args.word_diff);
     }
 
-    print_paged(&out, ctx.presentation())
+    ctx.print_paged(&out)
 }

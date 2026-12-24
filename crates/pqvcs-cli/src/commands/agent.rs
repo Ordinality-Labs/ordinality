@@ -217,7 +217,7 @@ fn run_agent(
         .map_err(|e| CliError::io(Path::new(program), e))?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
-    let mut stderr = io::stderr();
+    let mut stderr = ctx.stderr_writer();
     let device = device_signer(&repo, &key_store, &mut stderr)?;
     let Signer::Device(device_key) = &device else {
         return Err(KernelError::InvalidParams("device_signer returned an agent").into());
@@ -795,10 +795,8 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
             .iter()
             .map(|summary| Json::Object(run_summary_fields(summary)))
             .collect();
-        return super::log::print(&json::success(
-            "agent list",
-            Json::Object(vec![("runs", Json::Array(items))]),
-        ));
+        let data = Json::Object(vec![("runs", Json::Array(items))]);
+        return super::log::print(&json::success("agent list", data), ctx);
     }
 
     let presentation = ctx.presentation();
@@ -997,7 +995,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             members.push(("files", diff_files_json(diffs, args.patch)));
             members.push(("summary", diff_summary_json(diffs)));
         }
-        return super::log::print(&json::success("agent show", Json::Object(members)));
+        return super::log::print(&json::success("agent show", Json::Object(members)), ctx);
     }
 
     let presentation = ctx.presentation();

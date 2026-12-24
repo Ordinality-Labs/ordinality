@@ -473,7 +473,7 @@ fn write_output(path: Option<&Path>, ctx: &RunContext, content: &str) -> Result<
             })?;
             Ok(())
         }
-        None => print_stdout(content),
+        None => print_stdout(content, ctx),
     }
 }
 

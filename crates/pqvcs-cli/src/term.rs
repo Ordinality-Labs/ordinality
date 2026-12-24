@@ -285,8 +285,7 @@ impl Presentation {
     /// Emits a diagnostic line to standard error when [`Verbosity::Verbose`] is active.
     pub fn verbose(self, text: &str) {
         if self.is_verbose() {
-            let mut err = io::stderr().lock();
-            let _ = writeln!(err, "ord: verbose: {text}");
+            pqvcs_cli_core::stderr::write_line(&format!("ord: verbose: {text}"));
         }
     }
 }
@@ -674,16 +673,6 @@ pub(crate) fn print_direct(text: &str) -> Result<(), CliError> {
         }),
         _ => Ok(()),
     }
-}
-
-/// Writes human-readable `text` directly to standard output unless
-/// `presentation.is_quiet()` is enabled. A closed pipe (`BrokenPipe`) ends the
-/// output quietly.
-pub(crate) fn print_human(text: &str, presentation: Presentation) -> Result<(), CliError> {
-    if presentation.is_quiet() {
-        return Ok(());
-    }
-    print_direct(text)
 }
 
 /// Writes `text` through a pager when `presentation.pager` is true and a pager

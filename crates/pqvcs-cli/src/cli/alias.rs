@@ -1,7 +1,7 @@
-//! Leading global-flag pre-scanner and command alias expansion for `ord`.
+//! Leading global-flag scanning and CLI command alias expansion.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::commands::RunContext;
 use crate::prefs::{self, LayeredPreferences};
@@ -94,7 +94,10 @@ pub(super) fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan>
     None
 }
 
-pub(super) fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
+pub(super) fn expand_cli_aliases_from(
+    caller_cwd: Option<&Path>,
+    raw_args: Vec<OsString>,
+) -> Result<Vec<OsString>, CliError> {
     let Some(scan) = scan_leading_for_alias(&raw_args) else {
         return Ok(raw_args);
     };
@@ -110,7 +113,13 @@ pub(super) fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString
         // Let clap report the conflict between -C and -R.
         return Ok(raw_args);
     } else {
-        match RunContext::resolve(&scan.change_dir, scan.repository.as_deref()) {
+        let resolved = match caller_cwd {
+            Some(cwd) => {
+                RunContext::resolve_from(cwd, &scan.change_dir, scan.repository.as_deref())
+            }
+            None => RunContext::resolve(&scan.change_dir, scan.repository.as_deref()),
+        };
+        match resolved {
             Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
             Err(_) => None,
         }

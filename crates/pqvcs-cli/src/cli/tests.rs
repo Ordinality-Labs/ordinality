@@ -6,7 +6,7 @@ use super::dispatch::{
     build_scoped_command, parse_cli_from, scan_stage_one, NestedChild, TopCommand,
 };
 use super::{
-    expand_cli_aliases, help_topic_text, match_fast_path, parse_lock_timeout,
+    expand_cli_aliases_from, help_topic_text, match_fast_path, parse_lock_timeout,
     scan_leading_for_alias, Cli, FastPath,
 };
 
@@ -442,6 +442,46 @@ fn non_fast_path_commands_build_scoped_tree_not_full_tree() {
 }
 
 #[test]
+fn run_in_process_captures_plain_json_and_error_output() {
+    let dir = std::env::temp_dir().join(format!("ord-cli-inproc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Plain fast-path command.
+    let plain = super::run_in_process(&dir, ["version"]);
+    assert_eq!(plain.exit_code, 0);
+    assert_eq!(
+        String::from_utf8_lossy(&plain.stdout),
+        format!("{}\n", crate::commands::version::VERSION_BANNER)
+    );
+    assert!(plain.stderr.is_empty());
+
+    // JSON fast-path command.
+    let json_out = super::run_in_process(&dir, ["version", "--json"]);
+    assert_eq!(json_out.exit_code, 0);
+    let json_text = String::from_utf8_lossy(&json_out.stdout);
+    assert!(json_text.contains("\"command\":\"version\""));
+    assert!(json_text.contains("\"ok\":true"));
+    assert!(json_out.stderr.is_empty());
+
+    // Error in JSON mode goes to stderr with JSON error envelope and exit code 1.
+    let err_json = super::run_in_process(&dir, ["status", "--json"]);
+    assert_eq!(err_json.exit_code, 1);
+    assert!(err_json.stdout.is_empty());
+    let err_text = String::from_utf8_lossy(&err_json.stderr);
+    assert!(err_text.contains("\"command\":\"status\""));
+    assert!(err_text.contains("\"ok\":false"));
+
+    // Usage error returns exit code 2 on stderr.
+    let usage = super::run_in_process(&dir, ["--not-a-real-flag"]);
+    assert_eq!(usage.exit_code, 2);
+    assert!(usage.stdout.is_empty());
+    assert!(!usage.stderr.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn parse_lock_timeout_supports_ms_s_m_and_plain_milliseconds() {
     use std::time::Duration;
 
@@ -496,14 +536,10 @@ fn expand_cli_aliases_skips_lock_timeout_flag() {
     drop(repo);
 
     let tmp_str = tmp.to_str().unwrap();
-    let expanded = expand_cli_aliases(os_args(&[
-        "ord",
-        "-C",
-        tmp_str,
-        "--lock-timeout",
-        "500ms",
-        "st",
-    ]))
+    let expanded = expand_cli_aliases_from(
+        None,
+        os_args(&["ord", "-C", tmp_str, "--lock-timeout", "500ms", "st"]),
+    )
     .unwrap();
     assert_eq!(
         expanded,
@@ -518,8 +554,11 @@ fn expand_cli_aliases_skips_lock_timeout_flag() {
         ])
     );
 
-    let expanded_eq =
-        expand_cli_aliases(os_args(&["ord", "--lock-timeout=2s", "-C", tmp_str, "st"])).unwrap();
+    let expanded_eq = expand_cli_aliases_from(
+        None,
+        os_args(&["ord", "--lock-timeout=2s", "-C", tmp_str, "st"]),
+    )
+    .unwrap();
     assert_eq!(
         expanded_eq,
         os_args(&[

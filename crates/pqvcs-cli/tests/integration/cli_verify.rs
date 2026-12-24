@@ -70,7 +70,7 @@ fn a_fresh_repository_verifies_and_ord_verify_lists_the_device_key() {
     );
     h.close();
 
-    let out = ord.run(["verify"]);
+    let out = ord.run_in_process(["verify"]);
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(0), "{stdout}");
     assert_eq!(stdout, render(&s));
@@ -156,7 +156,7 @@ fn a_removed_object_fails_at_the_first_operation_that_reaches_it() {
     assert_eq!(reason, format!("missing object {}", id.render()));
     h.close();
 
-    let out = ord.run(["verify"]);
+    let out = ord.run_in_process(["verify"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -268,7 +268,7 @@ fn a_changed_signer_file_fails_at_the_signers_first_operation() {
     fs::write(&path, &good).unwrap();
     h.verify().unwrap();
     h.close();
-    let out = ord.run(["verify"]);
+    let out = ord.run_in_process(["verify"]);
     assert_eq!(out.status.code(), Some(0));
 }
 
@@ -314,7 +314,7 @@ fn swapped_operations_fail_at_the_earlier_position() {
     assert_eq!(position, 1);
     assert!(reason.contains("previous-operation hash"), "{reason}");
 
-    let out = ord.run(["verify"]);
+    let out = ord.run_in_process(["verify"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -772,7 +772,7 @@ fn ord_verify_takes_only_the_read_lock_and_writes_nothing() {
     let before = listing(&h.ord());
     // Two readers at once: a held read lock doesn't stop `ord verify`.
     let held = Repo::open(&h.root, LockMode::Read).unwrap();
-    let out = ord.run(["verify"]);
+    let out = ord.run_in_process(["verify"]);
     assert_eq!(out.status.code(), Some(0));
     drop(held);
     assert_eq!(listing(&h.ord()), before);
