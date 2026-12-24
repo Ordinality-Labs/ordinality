@@ -485,6 +485,7 @@ fn run_case(case: &Case, signer: Signer, tamper_key: &PublicKey) -> Signer {
             let mut bytes = std::fs::read(&path).unwrap();
             let i = p.object_byte.index(bytes.len());
             bytes[i] ^= 1 << p.object_bit;
+            // Unlink before writing so we never mutate the hardlinked original in `root`.
             std::fs::remove_file(&path).unwrap();
             std::fs::write(&path, bytes).unwrap();
         }
@@ -495,7 +496,10 @@ fn run_case(case: &Case, signer: Signer, tamper_key: &PublicKey) -> Signer {
             id.render()
         );
         let original = FsStore::new(root.join(".ord"), hash);
-        std::fs::copy(original.object_path(&id), &path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        if std::fs::hard_link(original.object_path(&id), &path).is_err() {
+            std::fs::copy(original.object_path(&id), &path).unwrap();
+        }
     }
 
     // 6. Another valid signature on the same payload still passes (E1).

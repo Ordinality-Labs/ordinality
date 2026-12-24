@@ -7,8 +7,6 @@
 //! which the requirement counts as part of the run.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::PathBuf;
 
 use pqvcs_kernel::chunk::{read_file, read_file_prefix, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -23,7 +21,7 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
-use super::save::id_prefix;
+use super::save::{id_prefix, write_stdout};
 use crate::commands::agent::{
     changed_by_run_with_cache, filter_changed_paths, resolve_run, run_end,
 };
@@ -37,6 +35,7 @@ use crate::helpers::{corrupt, load_change_from_store, load_view};
 use crate::keys::LazySigner;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
+use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::merge::{self, MergeOutcome};
 use crate::wc::state::Entry;
@@ -47,7 +46,7 @@ type FlatTree = BTreeMap<Vec<u8>, Entry>;
 
 /// What the undo will do to one path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Action {
+pub(super) enum Action {
     /// Put the before-run entry back over the after-run entry.
     Revert,
     /// Remove a path the run added.
@@ -73,13 +72,24 @@ impl Action {
             Self::Refuse => "refusing",
         }
     }
+
+    fn styled_name(self, style: Style) -> String {
+        let name = self.name();
+        match self {
+            Self::Revert => style.modified(name),
+            Self::Remove => style.deleted(name),
+            Self::Restore => style.added(name),
+            Self::Merge => style.branch_badge(name),
+            Self::Conflict | Self::Refuse => style.conflict(name),
+        }
+    }
 }
 
 /// One preview line and the entries needed to apply it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Plan {
-    path: Vec<u8>,
-    action: Action,
+pub(super) struct Plan {
+    pub(super) path: Vec<u8>,
+    pub(super) action: Action,
     before: Option<Entry>,
     after: Option<Entry>,
     current: Option<Entry>,
@@ -91,20 +101,20 @@ struct Plan {
 /// Everything computed before confirmation. Nothing in it owns a repository
 /// lock or borrows the operation index.
 #[derive(Debug)]
-struct Prepared {
-    start: IndexedOp,
-    run_hex: String,
-    plans: Vec<Plan>,
-    current_view: View,
-    current_change: Change,
+pub(super) struct Prepared {
+    pub(super) start: IndexedOp,
+    pub(super) run_hex: String,
+    pub(super) plans: Vec<Plan>,
+    pub(super) current_view: View,
+    pub(super) current_change: Change,
 }
 
 /// The stored target Revision, ready for the checkout marker and Operation.
 #[derive(Debug)]
-struct Target {
-    tree: ObjectId,
-    revision: ObjectId,
-    view: View,
+pub(super) struct Target {
+    pub(super) tree: ObjectId,
+    pub(super) revision: ObjectId,
+    pub(super) view: View,
     has_non_text_conflict: bool,
 }
 
@@ -143,7 +153,8 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
         return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
-    let preview = render_preview(&prepared.plans);
+    let style = ctx.presentation().style();
+    let preview = render_preview(&prepared.plans, style);
     if let Err(e) = write_stdout(&preview) {
         return Err(after_snapshot(snapshot_op.as_ref(), e));
     }
@@ -159,7 +170,16 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             },
         ));
     }
-    let confirmed = confirm(args.yes).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let mut diff_cache = PlanDiffCache::new(repo.store(), &prepared.plans);
+    if args.stat || args.patch {
+        let extra = render_preview_diffs(&mut diff_cache, args.stat, args.patch, style)
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+        if let Err(e) = write_stdout(&extra) {
+            return Err(after_snapshot(snapshot_op.as_ref(), e));
+        }
+    }
+    let confirmed = confirm(args.yes, &mut diff_cache, style)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if !confirmed {
         return Ok(());
     }
@@ -195,7 +215,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     })?;
     bridge.set_wc_state(wc_state);
 
-    let text = render_done(&prepared, &target, &checkout_report);
+    let text = render_done(&prepared, &target, &checkout_report, style);
     write_stdout(&text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -225,7 +245,8 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             let text = format!("nothing to undo for run {}\n", prepared.run_hex);
             return write_stdout(&text);
         }
-        let preview = render_preview(&prepared.plans);
+        let style = ctx.presentation().style();
+        let preview = render_preview(&prepared.plans, style);
         write_stdout(&preview)?;
         if let Some(plan) = prepared
             .plans
@@ -235,6 +256,11 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             return Err(CliError::UndoRunExistingConflict {
                 path: escape(&plan.path),
             });
+        }
+        if args.stat || args.patch {
+            let mut diff_cache = PlanDiffCache::new(state.overlay, &prepared.plans);
+            let extra = render_preview_diffs(&mut diff_cache, args.stat, args.patch, style)?;
+            write_stdout(&extra)?;
         }
         Ok(())
     })
@@ -281,25 +307,56 @@ fn prepare(
         }
     };
     let current_change = load_change_from_store(store, &current_view.working_copy)?;
+    let plans = plan_changed_paths(
+        store,
+        &mut tree_cache,
+        &changed,
+        &before_tree,
+        &after_tree,
+        &current_change.tree,
+    )?;
+    let run_hex = start
+        .run
+        .as_deref()
+        .map(hex::encode)
+        .unwrap_or_else(|| prefix.to_owned());
+    Ok(Prepared {
+        start,
+        run_hex,
+        plans,
+        current_view,
+        current_change,
+    })
+}
 
+/// Plans per-path undo actions by inverting `before_tree -> after_tree` onto
+/// `current_tree` via 3-way merge and collision collapsing.
+pub(super) fn plan_changed_paths<'a>(
+    store: &dyn ObjectStore,
+    tree_cache: &mut TreeCache<'_>,
+    changed: impl IntoIterator<Item = &'a Vec<u8>>,
+    before_tree: &ObjectId,
+    after_tree: &ObjectId,
+    current_tree: &ObjectId,
+) -> Result<Vec<Plan>, CliError> {
     let mut plans = Vec::new();
-    for path in &changed {
-        let before_entry = tree_cache.flat_entry_at(&before_tree, path)?;
-        let after_entry = tree_cache.flat_entry_at(&after_tree, path)?;
+    for path in changed {
+        let before_entry = tree_cache.flat_entry_at(before_tree, path)?;
+        let after_entry = tree_cache.flat_entry_at(after_tree, path)?;
         if before_entry == after_entry {
             continue;
         }
-        let mut current_entry = tree_cache.flat_entry_at(&current_change.tree, path)?;
+        let mut current_entry = tree_cache.flat_entry_at(current_tree, path)?;
         // Flattening omits a non-empty directory, so a path absent before the
-        // run and a directory there now both read as no entry. Only a genuine
+        // target and a directory there now both read as no entry. Only a genuine
         // match is already reverted; a later directory is a shape change that
         // the collision planner must see.
         if current_entry.is_none()
             && before_entry.is_none()
-            && tree_cache.has_descendant(&current_change.tree, path)?
-            && !tree_cache.has_descendant(&before_tree, path)?
+            && tree_cache.has_descendant(current_tree, path)?
+            && !tree_cache.has_descendant(before_tree, path)?
         {
-            current_entry = tree_cache.entry_at(&current_change.tree, path)?;
+            current_entry = tree_cache.entry_at(current_tree, path)?;
         }
         if current_entry == before_entry {
             continue;
@@ -343,13 +400,7 @@ fn prepare(
         .filter(|plan| plan.action == Action::Refuse)
         .cloned()
         .collect();
-    let mut plans = collapse_collisions(
-        &mut tree_cache,
-        plans,
-        &before_tree,
-        &after_tree,
-        &current_change.tree,
-    )?;
+    let mut plans = collapse_collisions(tree_cache, plans, before_tree, after_tree, current_tree)?;
     for plan in &mut plans {
         if plan
             .current
@@ -365,22 +416,14 @@ fn prepare(
         }
     }
     plans.sort_by(|left, right| left.path.cmp(&right.path));
-    let run_hex = start
-        .run
-        .as_deref()
-        .map(hex::encode)
-        .unwrap_or_else(|| prefix.to_owned());
-    Ok(Prepared {
-        start,
-        run_hex,
-        plans,
-        current_view,
-        current_change,
-    })
+    Ok(plans)
 }
 
 /// The root Tree Object_ID of a View.
-fn view_root_tree(store: &dyn ObjectStore, view_id: &ObjectId) -> Result<ObjectId, CliError> {
+pub(super) fn view_root_tree(
+    store: &dyn ObjectStore,
+    view_id: &ObjectId,
+) -> Result<ObjectId, CliError> {
     let view = load_view(store, view_id)?;
     let change = load_change_from_store(store, &view.working_copy)?;
     Ok(change.tree)
@@ -608,107 +651,17 @@ fn load_flat(store: &dyn ObjectStore, tree: &ObjectId) -> Result<FlatTree, CliEr
     Ok(flat)
 }
 
-/// The preview: one line per path and totals, with every path escaped
-/// (Requirement 18.3).
-fn render_preview(plans: &[Plan]) -> String {
-    let mut out = String::new();
-    for plan in plans {
-        if plan.action == Action::Refuse {
-            out.push_str("refusing ");
-            out.push_str(&escape(&plan.path));
-            out.push_str(
-                ": current entry is already a conflict; resolve it, then run 'ord save'\n",
-            );
-            continue;
-        }
-        out.push_str(plan.action.name());
-        out.push(' ');
-        out.push_str(&escape(&plan.path));
-        out.push('\n');
-    }
-    if plans.iter().any(|plan| plan.action == Action::Refuse) {
-        out.push_str("undo refused; no changes will be applied\n");
-        return out;
-    }
-    let count = |action| plans.iter().filter(|plan| plan.action == action).count();
-    let total = plans.len();
-    let merge_count = count(Action::Merge);
-    let path_word = if total == 1 { "path" } else { "paths" };
-    if merge_count == 0 {
-        out.push_str(&format!(
-            "{total} {path_word} to undo: {} revert, {} remove, {} restore, {} conflict\n",
-            count(Action::Revert),
-            count(Action::Remove),
-            count(Action::Restore),
-            count(Action::Conflict),
-        ));
-    } else {
-        out.push_str(&format!(
-            "{total} {path_word} to undo: {} revert, {} remove, {} restore, {merge_count} merge, {} conflict\n",
-            count(Action::Revert),
-            count(Action::Remove),
-            count(Action::Restore),
-            count(Action::Conflict),
-        ));
-    }
-    out
-}
+mod preview;
 
-/// The confirmation rule (Requirement 14.2). On a terminal the answer must be
-/// `y` or `yes`; anything else is a safe decline. Off a terminal only `--yes`
-/// authorizes the change.
-fn confirm(yes: bool) -> Result<bool, CliError> {
-    let terminal = io::stdin().is_terminal();
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    let stdout = io::stdout();
-    let mut output = stdout.lock();
-    confirm_in(&mut input, &mut output, terminal, yes)
-}
-
-fn confirm_in(
-    input: &mut dyn BufRead,
-    output: &mut dyn Write,
-    terminal: bool,
-    yes: bool,
-) -> Result<bool, CliError> {
-    if yes {
-        return Ok(true);
-    }
-    if !terminal {
-        return Err(CliError::NeedsYes);
-    }
-    output
-        .write_all(b"Undo these changes? [y/N] ")
-        .and_then(|()| output.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })?;
-    let mut answer = String::new();
-    input
-        .read_line(&mut answer)
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard input>"),
-            source,
-        })?;
-    let accepted = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
-    if !accepted {
-        output
-            .write_all(b"not undoing; no changes applied\n")
-            .and_then(|()| output.flush())
-            .map_err(|source| CliError::Io {
-                path: PathBuf::from("<standard output>"),
-                source,
-            })?;
-    }
-    Ok(accepted)
-}
+use preview::render_preview_diffs;
+#[cfg(test)]
+use preview::{build_plan_diffs, confirm_in};
+pub(super) use preview::{confirm, render_preview, PlanDiffCache};
 
 /// Builds the result Tree and the new Working_Copy Revision. This runs only
 /// after confirmation; before that the preview writes no objects and never
 /// flattens `current_change.tree`.
-fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
+pub(super) fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
     repo.with_store_batch(|batch| {
         let mut target_flat = load_flat(batch, &prepared.current_change.tree)?;
         let mut has_non_text_conflict = false;
@@ -802,21 +755,44 @@ fn conflict_side(entry: Option<&Entry>) -> Result<ConflictSide, CliError> {
 }
 
 /// What happened, including Checkout's recovery and follow-up information.
-fn render_done(prepared: &Prepared, target: &Target, report: &checkout::CheckoutReport) -> String {
-    let mut out = format!("undid agent run {}\n", prepared.run_hex);
+fn render_done(
+    prepared: &Prepared,
+    target: &Target,
+    report: &checkout::CheckoutReport,
+    style: Style,
+) -> String {
+    render_done_with_header(
+        &format!("undid agent run {}\n", prepared.run_hex),
+        prepared,
+        target,
+        report,
+        style,
+    )
+}
+
+pub(super) fn render_done_with_header(
+    header: &str,
+    prepared: &Prepared,
+    target: &Target,
+    report: &checkout::CheckoutReport,
+    style: Style,
+) -> String {
+    let mut out = header.to_owned();
     if prepared
         .plans
         .iter()
         .any(|plan| plan.action == Action::Conflict)
     {
         if target.has_non_text_conflict {
-            out.push_str(
-                "conflicts recorded; inspect with 'ord resolve --list' and resolve with 'ord resolve --take <side> <path>' or 'ord resolve --mark-resolved <path>', then run 'ord save'\n",
-            );
+            let label = style.conflict("conflicts recorded");
+            out.push_str(&format!(
+                "{label}; run 'ord resolve' interactively, inspect with 'ord resolve --show' or 'ord resolve --list', or resolve with 'ord resolve --take <side> <path>' or 'ord resolve --mark-resolved <path>', then run 'ord save'\n"
+            ));
         } else {
-            out.push_str(
-                "conflict files written; edit them and run 'ord resolve --mark-resolved <path>' (or 'ord save'), or choose a side with 'ord resolve --take <side> <path>'\n",
-            );
+            let label = style.conflict("conflict files written");
+            out.push_str(&format!(
+                "{label}; run 'ord resolve' interactively or inspect with 'ord resolve --show' / 'ord resolve --list', edit them and run 'ord resolve --mark-resolved <path>' (or 'ord save'), or choose a side with 'ord resolve --take <side> <path>'\n"
+            ));
         }
     }
     for rescue in &report.rescues {
@@ -837,16 +813,6 @@ fn render_done(prepared: &Prepared, target: &Target, report: &checkout::Checkout
         out.push('\n');
     }
     out
-}
-
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
 }
 
 #[cfg(test)]

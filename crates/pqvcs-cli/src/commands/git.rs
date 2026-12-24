@@ -19,7 +19,7 @@ use crate::display::escape;
 use crate::git::binary::Git;
 use crate::git::import::ImportSummary;
 use crate::git::sync::{ExportSummary, RefChangeKind};
-use crate::git::{lfs, submodule};
+use crate::git::{lfs, submodule, GitUnavailablePolicy};
 use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
@@ -33,7 +33,7 @@ pub enum GitCommand {
     /// Set up colocation with Git.
     Colocate,
     /// Import from and export to colocated Git.
-    Sync,
+    Sync(SyncArgs),
     /// Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality.
     Fetch(FetchArgs),
     /// Export local changes, push to a Git remote, and sync updated remote-tracking refs.
@@ -44,6 +44,14 @@ pub enum GitCommand {
     Submodule(SubmoduleArgs),
     /// List every Git commit the Repository records, with its Revision.
     Mapping(MappingArgs),
+}
+
+/// Arguments of `ord git sync`.
+#[derive(Debug, Default, Args)]
+pub struct SyncArgs {
+    /// Exit 0 with a degraded status message when Git is unavailable or refuses repository ownership.
+    #[arg(long = "allow-unavailable")]
+    pub allow_unavailable: bool,
 }
 
 /// Arguments of `ord git fetch`.
@@ -68,7 +76,7 @@ pub struct PushArgs {
     #[arg(long, conflicts_with = "refspecs")]
     pub stack: bool,
     /// Force-update remote refs safely using `--force-with-lease`.
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Set upstream tracking for pushed branches.
     #[arg(short = 'u', long)]
@@ -154,7 +162,7 @@ pub struct MappingArgs {
 pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         GitCommand::Colocate => colocate(ctx),
-        GitCommand::Sync => sync(ctx),
+        GitCommand::Sync(args) => sync(args, ctx),
         GitCommand::Fetch(args) => fetch(args, ctx),
         GitCommand::Push(args) => push(args, ctx),
         GitCommand::Lfs(args) => git_lfs(args, ctx),
@@ -167,7 +175,7 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
 fn open_write(ctx: &RunContext) -> Result<(Repo, OpIndex, KeyStore), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
+    let key_store = ctx.key_store()?;
     Ok((repo, idx, key_store))
 }
 
@@ -178,8 +186,8 @@ fn open_write(ctx: &RunContext) -> Result<(Repo, OpIndex, KeyStore), CliError> {
 fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
-    crate::git::import::warn_if_git_stale(&repo, &idx);
-    let mapping = crate::git::mapping::load(&repo, &idx)?;
+    let mapping = crate::git::mapping::load_read_only(&repo, &idx)?;
+    pqvcs_cli_git::git::import::warn_if_git_stale_with_mapping(&repo, &idx, &mapping);
     let mut entries: Vec<(String, String)> = mapping
         .commits()
         .map(|(git, revision)| (hex::encode(git.bytes()), revision.render()))
@@ -229,17 +237,28 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
     super::save::write_stdout(&out)
 }
 
-fn sync(ctx: &RunContext) -> Result<(), CliError> {
+fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (repo, mut idx, key_store) = open_write(ctx)?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
+    let policy = if args.allow_unavailable {
+        GitUnavailablePolicy::WarnAndContinue
+    } else {
+        GitUnavailablePolicy::Fail
+    };
     let (report, import_summary, mut bridge) =
-        super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
+        super::prepare_sync(&repo, &mut idx, &signer, &key_store, policy)?;
     super::save::print_snapshot_warnings(&report);
-    let export_summary =
-        super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+    let export_summary = if args.allow_unavailable && import_summary.unavailable {
+        ExportSummary {
+            unavailable: true,
+            ..ExportSummary::default()
+        }
+    } else {
+        super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge), policy)?
+    };
     let output = format_sync_summary(&import_summary, &export_summary);
     super::save::write_stdout(&output)
 }
@@ -401,11 +420,21 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         return Err(CliError::NotColocated);
     }
     let push_hooks_enabled = repo.config().git_pre_push_enabled();
-    let (report, _pre_import, mut bridge) =
-        super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
+    let (report, _pre_import, mut bridge) = super::prepare_sync(
+        &repo,
+        &mut idx,
+        &signer,
+        &key_store,
+        GitUnavailablePolicy::Fail,
+    )?;
     super::save::print_snapshot_warnings(&report);
-    let export_summary =
-        super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+    let export_summary = super::finish_sync_with_context(
+        &repo,
+        &mut idx,
+        &signer,
+        Some(&mut bridge),
+        GitUnavailablePolicy::Fail,
+    )?;
 
     let PushPlan {
         git,
@@ -432,15 +461,31 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     for spec in &push_specs {
         git_args.push(OsStr::new(spec.as_str()));
     }
+    let signer_kind = if signer.is_agent() {
+        crate::hooks::SignerKind::Agent
+    } else {
+        crate::hooks::SignerKind::Device
+    };
+    let repo_root = repo.root().to_path_buf();
+    let repo_config = repo.config().clone();
     let run_push_hooks = push_hooks_enabled && !args.no_verify;
     if run_push_hooks {
-        crate::hooks::validate_git_hook(repo.root(), "pre-push")?;
+        crate::hooks::validate_git_hook(&repo_root, "pre-push")?;
     }
-    // Release the repository write lock during remote network I/O so concurrent
-    // `ord` commands do not block until `LOCK_WAIT`.
+    // Release the repository write lock before running `pre-push` hooks and
+    // remote network I/O so concurrent `ord` commands do not block until
+    // `LOCK_WAIT`.
     drop(signer);
     drop(idx);
     drop(repo);
+    if !args.no_verify {
+        crate::hooks::run_pre_push(&repo_root, &repo_config, signer_kind)?;
+        if !push_hooks_enabled && crate::hooks::has_git_hook(&repo_root, "pre-push") {
+            eprintln!(
+                "ord: warning: skipping Git pre-push hook (run `ord config set git_pre_push_hook true` to enable)"
+            );
+        }
+    }
     if run_push_hooks {
         git.run_interactive_with_hooks(&git_args)?;
     } else {
@@ -516,11 +561,21 @@ fn run_delegated_git_subcommand(
     if mutating {
         let (repo, mut idx, key_store) = open_write(ctx)?;
         let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
-        let (report, import_summary, mut bridge) =
-            super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
+        let (report, import_summary, mut bridge) = super::prepare_sync(
+            &repo,
+            &mut idx,
+            &signer,
+            &key_store,
+            GitUnavailablePolicy::Fail,
+        )?;
         super::save::print_snapshot_warnings(&report);
-        let export_summary =
-            super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+        let export_summary = super::finish_sync_with_context(
+            &repo,
+            &mut idx,
+            &signer,
+            Some(&mut bridge),
+            GitUnavailablePolicy::Fail,
+        )?;
         let summary = format_sync_summary(&import_summary, &export_summary);
         if summary != "Git sync: nothing changed.\n" {
             super::save::write_stdout(&summary)?;
@@ -853,8 +908,10 @@ fn commit_noun(count: usize) -> &'static str {
 fn format_sync_summary(import: &ImportSummary, export: &ExportSummary) -> String {
     let mut combined_import = import.clone();
     combined_import.extend(export.reimported.clone());
+    let degraded = combined_import.unavailable || export.unavailable;
 
-    if combined_import.is_empty()
+    if !degraded
+        && combined_import.is_empty()
         && export.commits == 0
         && export.updates.is_empty()
         && export.head.is_none()
@@ -914,6 +971,19 @@ fn format_sync_summary(import: &ImportSummary, export: &ExportSummary) -> String
         let _ = writeln!(out, "Warnings ({}):", export.warnings.len());
         for warning in &export.warnings {
             let _ = writeln!(out, "  {warning}");
+        }
+    }
+    if degraded {
+        if out.is_empty() {
+            let _ = writeln!(
+                out,
+                "Git sync: degraded (Git unavailable; no Git refs were synced)."
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "Git sync: degraded (Git became unavailable before sync completed)."
+            );
         }
     }
     out

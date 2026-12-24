@@ -1,0 +1,252 @@
+//! `ord abandon [REV...] [--force] [-n|--dry-run]` — remove selected revisions
+//! from the active `View` DAG, reparenting their children onto the abandoned
+//! revisions' parents with conflict preservation and updating affected local
+//! branches and working copy.
+
+use std::collections::{HashMap, HashSet};
+
+use clap::Args;
+use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_keystore::KeyStore;
+
+use super::integrate::{
+    dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
+    parents_tree, reachable_children, resolve_revisions, topo_sort,
+};
+use super::rebase::replay_revision;
+use super::reshape::{run_reshape, run_reshape_dry_run, ReshapePlan};
+use super::RunContext;
+use crate::error::CliError;
+use crate::ops::OpIndex;
+use crate::repo::Repo;
+use crate::wc::tree::TreeCache;
+
+/// Arguments of `ord abandon`.
+#[derive(Debug, Args)]
+pub struct AbandonArgs {
+    /// Revision(s) to abandon (default `@`).
+    #[arg(value_name = "REV")]
+    pub revisions: Vec<String>,
+    /// Allow abandon during an active Git operation (overrides the Git-operation guard).
+    #[arg(long)]
+    pub force: bool,
+    /// Show what abandon would change without modifying the repository or working copy.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
+}
+
+/// Removes selected revisions from the active `View` DAG, reparents their
+/// children onto their surviving parents, updates affected branches, and
+/// checks out the updated working copy if `@` changed.
+pub fn abandon(args: &AbandonArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.dry_run {
+        return abandon_dry_run(args, ctx);
+    }
+    let key_store = KeyStore::device_default()?;
+    run_reshape(ctx, &key_store, args.force, |repo, store, idx, view| {
+        compute_abandon(repo, store, idx, view, args, false)
+    })
+}
+
+fn abandon_dry_run(args: &AbandonArgs, ctx: &RunContext) -> Result<(), CliError> {
+    run_reshape_dry_run(ctx, args.force, "ord abandon", |repo, store, idx, view| {
+        compute_abandon(repo, store, idx, view, args, true)
+    })
+}
+
+fn compute_abandon(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: &View,
+    args: &AbandonArgs,
+    dry_run: bool,
+) -> Result<ReshapePlan, CliError> {
+    let hash_alg = repo.config().hash;
+    let old_wc_change = load_change(store, &view.working_copy)?;
+
+    let exprs: Vec<String> = if args.revisions.is_empty() {
+        vec!["@".to_owned()]
+    } else {
+        args.revisions.clone()
+    };
+    let targets = dedup_preserving_order(resolve_revisions(repo, store, idx, view, &exprs)?);
+    if targets.is_empty() {
+        return Err(CliError::Integrate(
+            "abandon requires at least one revision".to_owned(),
+        ));
+    }
+    let abandoned: HashSet<ObjectId> = targets.iter().cloned().collect();
+    let abandoned_order = topo_sort(store, &abandoned)?;
+
+    // Compute transitive surviving parents for each abandoned revision in
+    // topological order (parents before children).
+    let mut surviving_parents: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+    for ab_id in &abandoned_order {
+        let ab_change = load_change(store, ab_id)?;
+        let mut parents = Vec::new();
+        for p in &ab_change.parents {
+            if let Some(sp) = surviving_parents.get(p) {
+                parents.extend(sp.iter().cloned());
+            } else {
+                parents.push(p.clone());
+            }
+        }
+        surviving_parents.insert(ab_id.clone(), dedup_preserving_order(parents));
+    }
+
+    let children = reachable_children(store, view)?;
+    let all_descendants = descendants_of(abandoned.iter().cloned(), &children);
+    let to_replay: HashSet<ObjectId> = all_descendants.difference(&abandoned).cloned().collect();
+    let replay_order = topo_sort(store, &to_replay)?;
+
+    let mut cache = TreeCache::new(store);
+    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
+    for rev_id in &replay_order {
+        let change = load_change(store, rev_id)?;
+        ensure_no_existing_conflicts(
+            &mut cache,
+            &mut clean_trees,
+            rev_id,
+            &change,
+            &view.working_copy,
+            "abandon",
+        )?;
+    }
+
+    let now = SystemClock.now();
+    let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
+    let mut created: Vec<ObjectId> = Vec::new();
+    let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
+
+    for rev_id in &replay_order {
+        let change = load_change(store, rev_id)?;
+        let mut new_parents = Vec::new();
+        for p in &change.parents {
+            if let Some(sp) = surviving_parents.get(p) {
+                for surviving in sp {
+                    new_parents.push(
+                        rewritten
+                            .get(surviving)
+                            .cloned()
+                            .unwrap_or_else(|| surviving.clone()),
+                    );
+                }
+            } else {
+                new_parents.push(rewritten.get(p).cloned().unwrap_or_else(|| p.clone()));
+            }
+        }
+        let new_parents = dedup_preserving_order(new_parents);
+        let (new_id, conflicts) =
+            replay_revision(&mut cache, hash_alg, rev_id, &change, new_parents, now)?;
+        rewritten.insert(rev_id.clone(), new_id.clone());
+        created.push(new_id.clone());
+        if !conflicts.is_empty() {
+            conflicted_revs.push((new_id, conflicts));
+        }
+    }
+
+    let next_wc = if abandoned.contains(&view.working_copy) {
+        let wc_parents = dedup_preserving_order(
+            surviving_parents
+                .get(&view.working_copy)
+                .into_iter()
+                .flatten()
+                .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
+                .collect(),
+        );
+        let parent_res = parents_tree(&mut cache, hash_alg, &wc_parents, ConflictOrigin::Rebase)?;
+        let new_wc = Change {
+            id: ChangeId::random()?,
+            parents: wc_parents,
+            predecessors: vec![view.working_copy.clone()],
+            tree: parent_res.tree,
+            description: Vec::new(),
+            time: now,
+        };
+        let new_wc_id = store.put(&new_wc.encode()?)?;
+        created.push(new_wc_id.clone());
+        if !parent_res.conflicts.is_empty() {
+            conflicted_revs.push((new_wc_id.clone(), parent_res.conflicts));
+        }
+        new_wc_id
+    } else if let Some(mapped) = rewritten.get(&view.working_copy) {
+        mapped.clone()
+    } else if created.is_empty() {
+        // `op_type::REBASE` requires at least one created revision in `outputs`.
+        // When abandoning leaf revision(s) with no descendants and `@` is
+        // untouched, emit a predecessor-linked `@` revision with the same tree.
+        let kept_wc = Change {
+            id: old_wc_change.id,
+            parents: old_wc_change.parents.clone(),
+            predecessors: vec![view.working_copy.clone()],
+            tree: old_wc_change.tree.clone(),
+            description: old_wc_change.description.clone(),
+            time: now,
+        };
+        let kept_wc_id = store.put(&kept_wc.encode()?)?;
+        created.push(kept_wc_id.clone());
+        kept_wc_id
+    } else {
+        view.working_copy.clone()
+    };
+
+    let mut next_branches: Vec<(Vec<u8>, ObjectId)> = Vec::with_capacity(view.branches().len());
+    for (name, tip) in view.branches() {
+        if let Some(sp) = surviving_parents.get(tip) {
+            if let Some(first_surviving) = sp.first() {
+                let updated = rewritten
+                    .get(first_surviving)
+                    .cloned()
+                    .unwrap_or_else(|| first_surviving.clone());
+                next_branches.push((name.clone(), updated));
+            }
+        } else {
+            let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
+            next_branches.push((name.clone(), updated));
+        }
+    }
+
+    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
+    let new_wc_change = load_change(store, &next_wc)?;
+
+    let verb = if dry_run {
+        "would abandon"
+    } else {
+        "abandoned"
+    };
+    let mut summary = format!(
+        "{verb} {} {}",
+        abandoned.len(),
+        if abandoned.len() == 1 {
+            "revision"
+        } else {
+            "revisions"
+        }
+    );
+    if !replay_order.is_empty() {
+        summary.push_str(&format!(
+            "\n{} {} {}",
+            if dry_run { "would replay" } else { "replayed" },
+            replay_order.len(),
+            if replay_order.len() == 1 {
+                "descendant"
+            } else {
+                "descendants"
+            }
+        ));
+    }
+
+    Ok(ReshapePlan {
+        old_wc_tree: old_wc_change.tree,
+        new_wc_tree: new_wc_change.tree,
+        next_view,
+        created,
+        summary,
+        conflicted_revs,
+    })
+}
