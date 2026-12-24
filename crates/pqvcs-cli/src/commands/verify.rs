@@ -46,13 +46,12 @@ use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::verify::{BorrowedLocalOp, Verifier};
 use pqvcs_kernel::{DelegationError, KernelError};
 
-use super::agent::uncovered_paths;
-use super::verify_output::write_summary_json;
 pub use super::verify_output::{
     render, render_styled, summary_json, tail_warning, ObjectKindCounts,
 };
 use super::verify_repair::RepairDiagnosis;
 use super::RunContext;
+use super::{agent::uncovered_paths, verify_output::write_summary_json};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::colocate;

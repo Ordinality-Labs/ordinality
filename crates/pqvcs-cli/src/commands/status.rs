@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::io::Write;
-use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_cli_core::wc::portable::portability_warnings;
@@ -51,7 +50,9 @@ pub struct StatusArgs {
 
 /// Snapshots the working copy and shows what changed.
 pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
-    status_with_output(args, ctx, |report| print_status(report, args.json, ctx))
+    status_with_output(args, ctx, |report| {
+        status_render::print_status(report, args.json, ctx)
+    })
 }
 
 /// Snapshots the working copy and writes the rendered status output to `out`
@@ -62,16 +63,7 @@ pub fn status_to_writer(
     out: &mut impl Write,
 ) -> Result<(), CliError> {
     status_with_output(args, ctx, |report| {
-        if args.json {
-            status_json::write_status_json(out, report)
-        } else {
-            let text = status_render::render_status_text(report, ctx.presentation().style());
-            out.write_all(text.as_bytes())
-                .map_err(|source| CliError::Io {
-                    path: PathBuf::from("<status output>"),
-                    source,
-                })
-        }
+        status_render::write_status(report, args.json, ctx, out)
     })
 }
 
@@ -184,14 +176,6 @@ fn emit_scan_warnings(
     }
 }
 
-fn print_status(report: &StatusReport, json: bool, ctx: &RunContext) -> Result<(), CliError> {
-    if json {
-        status_json::print_status_json(ctx, report)
-    } else {
-        let text = status_render::render_status_text(report, ctx.presentation().style());
-        ctx.print_human(&text)
-    }
-}
 struct ConflictItem {
     path: Vec<u8>,
     kind: &'static str,
