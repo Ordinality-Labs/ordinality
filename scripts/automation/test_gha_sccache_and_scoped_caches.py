@@ -273,12 +273,16 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 2)
         self.assertEqual(text.count("steps.lane_cache_key.outputs.source_hash"), 2)
 
+        self.assertEqual(text.count("Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue"), 3)
+        self.assertNotIn("& sccache --version", text)
+
         check_sh = CHECK_SH.read_text(encoding="utf-8")
         self.assertNotIn("prune_nextest_archive.py", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace --lib --tests',
+            'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
+        self.assertNotIn("cargo nextest archive --archive-file \"$archive_file\" --zstd-level 6 --locked --workspace --lib --tests", check_sh)
 
     def test_lane_cache_hash_is_scoped_to_transitive_crate_closure(self) -> None:
         def run_hash(repo_dir: Path, lane: str) -> str:

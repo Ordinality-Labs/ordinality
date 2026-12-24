@@ -1198,7 +1198,8 @@ jobs:
               break
             }
           }
-          $ver = (& { $PSNativeCommandUseErrorActionPreference = $false; & sccache --version 2>$null } | Out-String).Trim()
+          $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
+          $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
           if ($ver -like "sccache 0.21.0*") {
             "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
@@ -1396,7 +1397,8 @@ jobs:
               break
             }
           }
-          $ver = (& { $PSNativeCommandUseErrorActionPreference = $false; & sccache --version 2>$null } | Out-String).Trim()
+          $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
+          $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
           if ($ver -like "sccache 0.21.0*") {
             "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
@@ -1588,7 +1590,8 @@ jobs:
               break
             }
           }
-          $ver = (& { $PSNativeCommandUseErrorActionPreference = $false; & sccache --version 2>$null } | Out-String).Trim()
+          $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
+          $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
           if ($ver -like "sccache 0.21.0*") {
             "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
