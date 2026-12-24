@@ -21,9 +21,9 @@ use crate::change_proof::{
     W_NOT_BEFORE, W_PATHS, W_POLICY_DIGEST, W_POLICY_EPOCH, W_PRESENT, W_PREVIOUS_REVISION,
     W_PREVIOUS_TREE, W_PROPOSAL_DIGEST, W_REPOSITORY_ID, W_RUN_ID, W_USE_KEY,
 };
-use crate::config::Profile;
-use crate::rec_codec::{HashAlg, Reader, RecordError, RecordErrorKind, SignedHeader, TypedId};
-use crate::wire::{ALG_COMPOSITE_INTERIM, ALG_COMPOSITE_RFC, ALG_STRICT};
+use pqvcs_wire::config::Profile;
+use pqvcs_wire::rec_codec::{HashAlg, Reader, RecordError, RecordErrorKind, SignedHeader, TypedId};
+use pqvcs_wire::wire::{ALG_COMPOSITE_INTERIM, ALG_COMPOSITE_RFC, ALG_STRICT};
 
 const ML_DSA87_PUBLIC_KEY_LEN: usize = 2_592;
 const ECDSA_P384_PUBLIC_KEY_LEN: usize = 97;

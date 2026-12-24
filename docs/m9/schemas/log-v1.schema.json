@@ -1,0 +1,188 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/docs/m9/schemas/log-v1.schema.json",
+  "title": "Ordinality log output (v1)",
+  "description": "Output of `ord log --json` (revision mode and `--ops` operation mode) in the `ordinality.cli.v1` envelope.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "command", "ok", "data"],
+  "properties": {
+    "schema": { "const": "ordinality.cli.v1" },
+    "command": { "const": "log" },
+    "ok": { "const": true },
+    "data": {
+      "oneOf": [
+        { "$ref": "#/$defs/revisions_data" },
+        { "$ref": "#/$defs/operations_data" }
+      ]
+    }
+  },
+  "$defs": {
+    "revisions_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "mode", "revisions"],
+      "properties": {
+        "schema": { "const": "pqvcs/log/v1" },
+        "mode": { "const": "revisions" },
+        "revisions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/revision" }
+        }
+      }
+    },
+    "operations_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "mode", "operations"],
+      "properties": {
+        "schema": { "const": "pqvcs/log/v1" },
+        "mode": { "const": "operations" },
+        "operations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/operation" }
+        }
+      }
+    },
+    "revision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "change_id",
+        "revision",
+        "parents",
+        "effective_parents",
+        "time",
+        "timestamp",
+        "signer",
+        "signer_key_id",
+        "agent_run",
+        "tag",
+        "description",
+        "working_copy",
+        "has_conflict",
+        "branches",
+        "remotes",
+        "tags",
+        "files",
+        "stat"
+      ],
+      "properties": {
+        "change_id": { "type": "string", "minLength": 1 },
+        "revision": { "type": "string", "minLength": 1 },
+        "parents": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "effective_parents": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "time": { "type": "integer", "minimum": 0 },
+        "timestamp": { "type": "string", "minLength": 1 },
+        "signer": { "type": "string" },
+        "signer_key_id": { "type": ["string", "null"] },
+        "agent_run": { "type": ["string", "null"] },
+        "tag": { "type": ["string", "null"] },
+        "description": { "type": "string" },
+        "working_copy": { "type": "boolean" },
+        "has_conflict": { "type": "boolean" },
+        "branches": { "type": "array", "items": { "type": "string" } },
+        "remotes": { "type": "array", "items": { "type": "string" } },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "files": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "array",
+              "items": { "$ref": "#/$defs/file_entry" }
+            }
+          ]
+        },
+        "stat": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/stat_totals" }
+          ]
+        }
+      }
+    },
+    "file_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "status", "code", "binary", "insertions", "deletions"],
+      "properties": {
+        "path": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["added", "modified", "deleted", "conflicted"]
+        },
+        "code": {
+          "type": "string",
+          "enum": ["A", "M", "D", "C"]
+        },
+        "binary": { "type": ["boolean", "null"] },
+        "insertions": { "type": ["integer", "null"], "minimum": 0 },
+        "deletions": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "stat_totals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["files_changed", "insertions", "deletions"],
+      "properties": {
+        "files_changed": { "type": "integer", "minimum": 0 },
+        "insertions": { "type": "integer", "minimum": 0 },
+        "deletions": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op_id",
+        "position",
+        "time",
+        "timestamp",
+        "op_type",
+        "signer",
+        "signer_key_id",
+        "agent_run",
+        "workload",
+        "input_view",
+        "output_view",
+        "second_input",
+        "created",
+        "undone",
+        "git_sync"
+      ],
+      "properties": {
+        "op_id": { "type": "string", "minLength": 1 },
+        "position": { "type": "integer", "minimum": 0 },
+        "time": { "type": "integer", "minimum": 0 },
+        "timestamp": { "type": "string", "minLength": 1 },
+        "op_type": { "type": "string", "minLength": 1 },
+        "signer": { "type": "string" },
+        "signer_key_id": { "type": "string", "minLength": 1 },
+        "agent_run": { "type": ["string", "null"] },
+        "workload": { "type": ["string", "null"] },
+        "input_view": { "type": ["string", "null"] },
+        "output_view": { "type": "string", "minLength": 1 },
+        "second_input": { "type": ["string", "null"] },
+        "created": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "undone": { "type": "boolean" },
+        "git_sync": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["commits", "refs_since_previous_sync"],
+              "properties": {
+                "commits": { "type": "integer", "minimum": 0 },
+                "refs_since_previous_sync": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -69,7 +69,7 @@ pub struct ProvenanceArgs {
         conflicts_with = "json"
     )]
     pub format: ProvenanceFormat,
-    /// Write the stable JSON envelope instead of human-readable text.
+    /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
     #[arg(long, conflicts_with = "format")]
     pub json: bool,
 }
