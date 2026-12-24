@@ -834,3 +834,33 @@ fn proof_warrant_honors_c_and_r_from_external_directory() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn read_only_config_commands_skip_oplog_while_log_rejects_symlinked_oplog() {
+    use std::os::unix::fs::symlink;
+
+    let ord = OrdHarness::shared("config-skips-oplog");
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    let oplog = ord.work().join(".ord/oplog");
+    let target = ord.work().join("real-oplog");
+    fs::rename(&oplog, &target).unwrap();
+    symlink(&target, &oplog).unwrap();
+
+    let get = ord.run(["config", "get", "format", "--json"]);
+    assert_eq!(get.status.code(), Some(0), "{}", stderr(&get));
+    assert!(stdout(&get).contains("\"value\":1"), "{}", stdout(&get));
+
+    let list = ord.run(["config", "list", "--json"]);
+    assert_eq!(list.status.code(), Some(0), "{}", stderr(&list));
+    assert!(stdout(&list).contains("\"format\":1"), "{}", stdout(&list));
+
+    let log = ord.run(["log"]);
+    assert_ne!(
+        log.status.code(),
+        Some(0),
+        "ord log must reject a symlinked .ord/oplog"
+    );
+}

@@ -123,10 +123,14 @@ impl RunContext {
             )
             .into());
         }
-        let caller_abs = std::path::absolute(caller_cwd).map_err(|source| CliError::Io {
-            path: caller_cwd.to_path_buf(),
-            source,
-        })?;
+        let caller_abs = if crate::repo::is_clean_absolute_path(caller_cwd) {
+            caller_cwd.to_path_buf()
+        } else {
+            std::path::absolute(caller_cwd).map_err(|source| CliError::Io {
+                path: caller_cwd.to_path_buf(),
+                source,
+            })?
+        };
         if !directories.is_empty() {
             let mut effective = caller_abs;
             for dir in directories {

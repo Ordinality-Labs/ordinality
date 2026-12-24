@@ -14,6 +14,7 @@ use std::fs::OpenOptions;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use pqvcs_kernel::crypto::keys::Profile;
@@ -305,6 +306,18 @@ pub struct Repo {
     mode: LockMode,
     /// Holds the lock until the `Repo` is dropped, or the process dies.
     _lock: File,
+    /// Whether `.ord/oplog` has already passed reparse-point and owner checks.
+    oplog_owner_checked: AtomicBool,
+}
+
+/// Whether opening a repository verifies `.ord/oplog` ownership eagerly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OplogCheck {
+    /// Verify `.ord/oplog` reparse-point safety and ownership during open.
+    Verify,
+    /// Defer `.ord/oplog` verification until a log reader or writer calls
+    /// [`Repo::verify_oplog_owner`].
+    Defer,
 }
 
 impl Repo {
@@ -369,7 +382,7 @@ impl Repo {
         #[cfg(windows)]
         let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(cwd, e))?;
         #[cfg(windows)]
-        let mut checker = WindowsOwnerChecker::new(user);
+        let checker = WindowsOwnerChecker::new(user);
         #[cfg(windows)]
         let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
         #[cfg(not(any(unix, windows)))]
@@ -405,7 +418,6 @@ impl Repo {
             check_owner(&dir, &dir_subject)?;
             check_owner(&config_path, &config_subject)?;
             check_entry_owner(&dir.join("lock"), false, &mut check_owner)?;
-            check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
             return Ok(Some(dir));
         }
         Ok(None)
@@ -420,7 +432,27 @@ impl Repo {
         Self::open_with(cwd, mode, wait)
     }
 
+    /// Same as [`Repo::open`], but defers `.ord/oplog` ownership and
+    /// reparse-point verification until [`Repo::verify_oplog_owner`] is called
+    /// (for example by `OpIndex::open` or `OpIndex::open_read_only`).
+    ///
+    /// Intended for commands that only inspect or update configuration and
+    /// preferences and never touch `.ord/oplog`.
+    pub fn open_without_oplog_check(cwd: &Path, mode: LockMode) -> Result<Self, CliError> {
+        let wait = lock_wait(std::env::var(LOCK_WAIT_ENV).ok().as_deref());
+        Self::open_with_oplog_check(cwd, mode, wait, OplogCheck::Defer)
+    }
+
     fn open_with(cwd: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
+        Self::open_with_oplog_check(cwd, mode, wait, OplogCheck::Verify)
+    }
+
+    fn open_with_oplog_check(
+        cwd: &Path,
+        mode: LockMode,
+        wait: Duration,
+        oplog_check: OplogCheck,
+    ) -> Result<Self, CliError> {
         #[cfg(unix)]
         let uid = rustix::process::geteuid().as_raw();
         #[cfg(unix)]
@@ -428,18 +460,29 @@ impl Repo {
         #[cfg(windows)]
         let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(cwd, e))?;
         #[cfg(windows)]
-        let mut checker = WindowsOwnerChecker::new(user);
+        let checker = WindowsOwnerChecker::new(user);
         #[cfg(windows)]
         let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
         #[cfg(not(any(unix, windows)))]
         let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
-        Self::open_checked(cwd, mode, wait, check_owner)
+        Self::open_checked_with(cwd, mode, wait, oplog_check, check_owner)
     }
 
+    #[cfg(test)]
     fn open_checked(
         cwd: &Path,
         mode: LockMode,
         wait: Duration,
+        check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+    ) -> Result<Self, CliError> {
+        Self::open_checked_with(cwd, mode, wait, OplogCheck::Verify, check_owner)
+    }
+
+    fn open_checked_with(
+        cwd: &Path,
+        mode: LockMode,
+        wait: Duration,
+        oplog_check: OplogCheck,
         mut check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
     ) -> Result<Self, CliError> {
         let cwd = normalize_cwd(cwd)?;
@@ -479,7 +522,9 @@ impl Repo {
                 open_file_nofollow(&lock_path, lock_access).map_err(|e| io_err(&lock_path, e))?;
             check_file_owner(&lock_path, &lock_file, &lock_meta, &mut check_owner)?;
 
-            check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
+            if oplog_check == OplogCheck::Verify {
+                check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
+            }
 
             return Self::finish_open(
                 root,
@@ -492,6 +537,7 @@ impl Repo {
                 },
                 mode,
                 wait,
+                oplog_check == OplogCheck::Verify,
             );
         }
         Err(CliError::NoRepository)
@@ -519,6 +565,7 @@ impl Repo {
             },
             mode,
             wait,
+            true,
         )
     }
 
@@ -528,6 +575,7 @@ impl Repo {
         files: OpenedRepoFiles,
         mode: LockMode,
         wait: Duration,
+        oplog_owner_checked: bool,
     ) -> Result<Self, CliError> {
         // Config first, so a repository that must not run is refused without
         // waiting for its lock.
@@ -540,7 +588,40 @@ impl Repo {
             config,
             mode,
             _lock: lock,
+            oplog_owner_checked: AtomicBool::new(oplog_owner_checked),
         })
+    }
+
+    /// Verifies reparse-point safety and ownership of `.ord/oplog` if it was
+    /// deferred when this repository handle was opened (for example via
+    /// [`Repo::open_without_oplog_check`]).
+    pub fn verify_oplog_owner(&self) -> Result<(), CliError> {
+        if self.oplog_owner_checked.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let oplog_path = self.dir.join("oplog");
+        #[cfg(unix)]
+        {
+            let uid = rustix::process::geteuid().as_raw();
+            let mut check_owner =
+                |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
+            check_oplog_owner(&oplog_path, &mut check_owner)?;
+        }
+        #[cfg(windows)]
+        {
+            let user =
+                crate::windows_owner::current_process_sid().map_err(|e| io_err(&self.dir, e))?;
+            let checker = WindowsOwnerChecker::new(user);
+            let mut check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
+            check_oplog_owner(&oplog_path, &mut check_owner)?;
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let mut check_owner = |_: &Path, _: &fs::Metadata| Ok(());
+            check_oplog_owner(&oplog_path, &mut check_owner)?;
+        }
+        self.oplog_owner_checked.store(true, Ordering::Release);
+        Ok(())
     }
 
     /// The directory that holds `.ord`: the Working_Copy root.
@@ -657,19 +738,24 @@ type OwnerCheckSubject = fs::Metadata;
 #[cfg(windows)]
 type OwnerCheckSubject = File;
 
-/// Normalizes `cwd` to an absolute path, skipping `std::path::absolute` when
-/// `cwd` is already absolute and contains no `.` or `..` path segments.
-fn normalize_cwd(cwd: &Path) -> Result<Cow<'_, Path>, CliError> {
-    if cwd.is_absolute()
-        && !cwd
+/// Returns `true` when `path` is already absolute and contains no `.` or `..`
+/// path segments, so `std::path::absolute` can be skipped safely.
+pub fn is_clean_absolute_path(path: &Path) -> bool {
+    path.is_absolute()
+        && !path
             .components()
             .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
-        && !cwd
+        && !path
             .as_os_str()
             .as_encoded_bytes()
             .split(|&b| b == b'/' || (cfg!(windows) && b == b'\\'))
             .any(|segment| segment == b".")
-    {
+}
+
+/// Normalizes `cwd` to an absolute path, skipping `std::path::absolute` when
+/// `cwd` is already absolute and contains no `.` or `..` path segments.
+fn normalize_cwd(cwd: &Path) -> Result<Cow<'_, Path>, CliError> {
+    if is_clean_absolute_path(cwd) {
         return Ok(Cow::Borrowed(cwd));
     }
     std::path::absolute(cwd)
@@ -712,9 +798,23 @@ fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
 }
 
 #[cfg(windows)]
+fn probe_repo_dir_with<T>(
+    dir: &Path,
+    precheck: impl FnOnce(&Path) -> crate::windows_owner::DirPrecheck,
+    open: impl FnOnce(&Path) -> Option<T>,
+) -> Option<T> {
+    if precheck(dir) == crate::windows_owner::DirPrecheck::NotRealDir {
+        return None;
+    }
+    open(dir)
+}
+
+#[cfg(windows)]
 fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
-    let (handle, metadata) = open_dir_handle(dir).ok()?;
-    is_real_dir(&metadata).then_some(handle)
+    probe_repo_dir_with(dir, crate::windows_owner::precheck_repo_dir, |path| {
+        let (handle, metadata) = open_dir_handle(path).ok()?;
+        is_real_dir(&metadata).then_some(handle)
+    })
 }
 
 #[cfg(not(windows))]
@@ -905,7 +1005,7 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
         return Err(not_repo_dir_error(dir));
     }
     let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(dir, e))?;
-    let mut checker = WindowsOwnerChecker::new(user);
+    let checker = WindowsOwnerChecker::new(user);
     checker.check_handle(dir, &dir_handle)?;
     for name in ["config", "lock", "oplog"] {
         let path = dir.join(name);
@@ -954,7 +1054,7 @@ fn for_each_init_metadata(
 #[cfg(windows)]
 fn set_init_metadata_owner(temp: &Path) -> Result<(), CliError> {
     let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(temp, e))?;
-    for_each_init_metadata(temp, |path| set_owner(path, &user))
+    for_each_init_metadata(temp, |path| set_owner(path, user))
 }
 
 #[cfg(not(windows))]
@@ -1002,13 +1102,13 @@ fn owner_is_trusted(
     Ok(false)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 struct LazyAdminCache<S> {
     administrators: Option<S>,
     is_admin_member: Option<bool>,
 }
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 impl<S: PartialEq> LazyAdminCache<S> {
     fn new() -> Self {
         Self {
@@ -1049,11 +1149,11 @@ impl<S: PartialEq> LazyAdminCache<S> {
 }
 
 #[cfg(windows)]
-fn builtin_administrators_sid() -> io::Result<crate::windows_owner::Sid> {
+fn builtin_administrators_sid() -> io::Result<&'static crate::windows_owner::Sid> {
     crate::windows_owner::builtin_administrators_sid()
 }
 
-#[cfg(all(windows, test))]
+#[cfg(windows)]
 fn current_token_is_admin_member() -> io::Result<bool> {
     crate::windows_owner::current_token_is_admin_member()
 }
@@ -1076,35 +1176,33 @@ fn owner_sid_is(path: &Path, user: &crate::windows_owner::Sid) -> Result<bool, C
 /// BUILTIN\Administrators only when CheckTokenMembership says the current
 /// process token is a member of that group. There are no broader exceptions.
 #[cfg(windows)]
-struct WindowsOwnerChecker {
-    user: crate::windows_owner::Sid,
-    admin_cache: LazyAdminCache<crate::windows_owner::Sid>,
+struct WindowsOwnerChecker<'a> {
+    user: &'a crate::windows_owner::Sid,
 }
 
 #[cfg(windows)]
-impl WindowsOwnerChecker {
-    fn new(user: crate::windows_owner::Sid) -> Self {
-        Self {
-            user,
-            admin_cache: LazyAdminCache::new(),
-        }
+impl<'a> WindowsOwnerChecker<'a> {
+    fn new(user: &'a crate::windows_owner::Sid) -> Self {
+        Self { user }
     }
 
-    fn check_handle(&mut self, path: &Path, file: &File) -> Result<(), CliError> {
+    fn check_handle(&self, path: &Path, file: &File) -> Result<(), CliError> {
         let Some(owner) =
             crate::windows_owner::file_owner_sid(file).map_err(|e| io_err(path, e))?
         else {
             return Err(owner_denied(path));
         };
-        let trusted = self
-            .admin_cache
-            .is_trusted(
-                &owner,
-                &self.user,
-                builtin_administrators_sid,
-                crate::windows_owner::current_token_is_member_of,
+        let trusted = if owner == *self.user {
+            true
+        } else {
+            let administrators = builtin_administrators_sid().map_err(|e| io_err(path, e))?;
+            owner_is_trusted(
+                false,
+                owner == *administrators,
+                current_token_is_admin_member,
             )
-            .map_err(|e| io_err(path, e))?;
+            .map_err(|e| io_err(path, e))?
+        };
         if !trusted {
             return Err(owner_denied(path));
         }

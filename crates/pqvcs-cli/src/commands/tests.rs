@@ -50,6 +50,25 @@ fn run_context_chains_c_flags_and_preserves_r_external_dir() {
     assert!(RunContext::resolve_from(&root, &[], Some(Path::new("file.txt"))).is_err());
     assert!(RunContext::resolve_from(&root, &[PathBuf::from("a")], Some(Path::new("a"))).is_err());
 
+    // Dot segments and relative caller_cwd still normalize via std::path::absolute.
+    let with_cur_dir = root.join("a").join(".").join("b");
+    let normalized_cur = RunContext::resolve_from(&with_cur_dir, &[], None).unwrap();
+    assert_eq!(normalized_cur.repo_dir(), b);
+    assert_eq!(normalized_cur.external_dir(), b);
+
+    let with_dots = root.join("a").join(".").join("b").join("..");
+    let expected_dots = std::path::absolute(&with_dots).unwrap();
+    let normalized = RunContext::resolve_from(&with_dots, &[], None).unwrap();
+    assert_eq!(normalized.repo_dir(), expected_dots);
+    assert_eq!(normalized.external_dir(), expected_dots);
+
+    let relative_ctx = RunContext::resolve_from(Path::new("."), &[], None).unwrap();
+    assert!(relative_ctx.repo_dir().is_absolute());
+    assert_eq!(
+        relative_ctx.repo_dir(),
+        std::path::absolute(Path::new(".")).unwrap()
+    );
+
     let _ = fs::remove_dir_all(&root);
 }
 

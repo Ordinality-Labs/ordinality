@@ -205,7 +205,7 @@ fn discovery_refuses_a_parent_repository_owned_by_another_user() {
     let inner = dir.0.join("inner");
     fs::create_dir(&inner).unwrap();
     let wrong_user = wrong_user_sid();
-    let mut checker = WindowsOwnerChecker::new(wrong_user);
+    let checker = WindowsOwnerChecker::new(&wrong_user);
     let result = Repo::open_checked(&inner, LockMode::Write, Duration::ZERO, |path, file| {
         checker.check_handle(path, file)
     });
@@ -724,4 +724,84 @@ fn open_rejects_symlinked_config_lock_and_oplog() {
             );
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn open_without_oplog_check_skips_oplog_until_op_index_verifies_it() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TestDir::new();
+    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let ord = dir.0.join(".ord");
+    let oplog = ord.join("oplog");
+    let target = dir.0.join("real-oplog");
+    fs::rename(&oplog, &target).unwrap();
+    symlink(&target, &oplog).unwrap();
+
+    // Config-only open and directory discovery succeed without checking oplog.
+    assert_eq!(Repo::discover_dir(&dir.0).unwrap(), Some(ord));
+    let read_repo = Repo::open_without_oplog_check(&dir.0, LockMode::Read).unwrap();
+    let err = crate::ops::OpIndex::open_read_only(&read_repo).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            CliError::Io { path, source }
+                if path == &oplog && source.kind() == io::ErrorKind::InvalidData
+        ),
+        "expected InvalidData from OpIndex::open_read_only, got {err:?}"
+    );
+    drop(read_repo);
+
+    let write_repo = Repo::open_without_oplog_check(&dir.0, LockMode::Write).unwrap();
+    let err = crate::ops::OpIndex::open(&write_repo).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            CliError::Io { path, source }
+                if path == &oplog && source.kind() == io::ErrorKind::InvalidData
+        ),
+        "expected InvalidData from OpIndex::open, got {err:?}"
+    );
+}
+
+#[test]
+fn is_clean_absolute_path_distinguishes_clean_from_normalized_or_relative() {
+    let dir = TestDir::new();
+    assert!(is_clean_absolute_path(&dir.0));
+    assert!(!is_clean_absolute_path(Path::new("relative/path")));
+    assert!(!is_clean_absolute_path(&dir.0.join(".")));
+    assert!(!is_clean_absolute_path(
+        &dir.0.join("a").join("..").join("b")
+    ));
+    assert!(!is_clean_absolute_path(&dir.0.join(".").join("child")));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_probe_repo_dir_skips_open_handle_when_precheck_rejects() {
+    use std::cell::Cell;
+
+    let open_calls = Cell::new(0usize);
+    let skipped = probe_repo_dir_with(
+        Path::new("C:\\missing\\.ord"),
+        |_| crate::windows_owner::DirPrecheck::NotRealDir,
+        |_| {
+            open_calls.set(open_calls.get() + 1);
+            Some(())
+        },
+    );
+    assert!(skipped.is_none());
+    assert_eq!(open_calls.get(), 0);
+
+    let opened = probe_repo_dir_with(
+        Path::new("C:\\real\\.ord"),
+        |_| crate::windows_owner::DirPrecheck::OpenHandle,
+        |_| {
+            open_calls.set(open_calls.get() + 1);
+            Some(())
+        },
+    );
+    assert!(opened.is_some());
+    assert_eq!(open_calls.get(), 1);
 }

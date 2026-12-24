@@ -331,7 +331,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
         ConfigScope::Local => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = Repo::open_without_oplog_check(ctx.repo_dir(), LockMode::Read)?;
             let cfg = repo.config();
             let local_prefs = read_preferences_if_exists(&local_preferences_path(repo.dir()))?;
             if args.json {
@@ -391,7 +391,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
         ConfigScope::Auto => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = Repo::open_without_oplog_check(ctx.repo_dir(), LockMode::Read)?;
             let cfg = repo.config();
             let layered = LayeredPreferences::load(Some(repo.dir()))?;
             let pref_entries = layered.effective_entries();
@@ -468,7 +468,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "repository storage config keys are not available in --global scope",
             ));
         }
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let repo = Repo::open_without_oplog_check(ctx.repo_dir(), LockMode::Read)?;
         let cfg = repo.config();
         if args.json {
             let data = if scope == ConfigScope::Local {
@@ -503,7 +503,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
             (value, PrefScope::Global)
         }
         ConfigScope::Local => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = Repo::open_without_oplog_check(ctx.repo_dir(), LockMode::Read)?;
             let prefs = read_preferences_if_exists(&local_preferences_path(repo.dir()))?;
             let value = prefs
                 .get(&pref_key)
@@ -627,7 +627,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         };
 
-        let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let mut repo = Repo::open_without_oplog_check(ctx.repo_dir(), LockMode::Write)?;
         let mut updated = repo.config().clone();
         match update {
             ParsedUpdate::MaxNewFileSize(size) => updated.max_new_file_size = size,
@@ -668,7 +668,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             (PrefScope::Global, args.value.clone())
         }
         ConfigScope::Local | ConfigScope::Auto => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            let repo = Repo::open_without_oplog_check(ctx.repo_dir(), LockMode::Write)?;
             let path = local_preferences_path(repo.dir());
             let mut prefs = read_preferences_if_exists(&path)?;
             let layered = LayeredPreferences::load(Some(repo.dir()))?;
@@ -712,7 +712,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         }
 
-        let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let mut repo = Repo::open_without_oplog_check(ctx.repo_dir(), LockMode::Write)?;
         let mut updated = repo.config().clone();
         match key {
             ConfigKey::MaxNewFileSize => updated.max_new_file_size = DEFAULT_MAX_NEW_FILE_SIZE,
@@ -751,7 +751,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             PrefScope::Global
         }
         ConfigScope::Local | ConfigScope::Auto => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            let repo = Repo::open_without_oplog_check(ctx.repo_dir(), LockMode::Write)?;
             let path = local_preferences_path(repo.dir());
             let mut prefs = read_preferences_if_exists(&path)?;
             if prefs.unset(&pref_key).is_some() {
@@ -780,11 +780,11 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (target_path, active_scope) = match scope {
         ConfigScope::Global => (global_preferences_path()?, PrefScope::Global),
         ConfigScope::Local => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = Repo::open_without_oplog_check(ctx.repo_dir(), LockMode::Read)?;
             (local_preferences_path(repo.dir()), PrefScope::Local)
         }
         ConfigScope::Auto => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = Repo::open_without_oplog_check(ctx.repo_dir(), LockMode::Read)?;
             (repo.dir().join("config"), PrefScope::Repo)
         }
     };

@@ -194,6 +194,7 @@ impl OpIndex {
             )
             .into());
         }
+        repo.verify_oplog_owner()?;
         let (log, report, operations) = OpLogFile::open_with_operations(repo.dir().join("oplog"))?;
         Ok((Self::replay(repo, log, operations)?, report))
     }
@@ -203,6 +204,7 @@ impl OpIndex {
     /// torn tail is left in place and reported, a missing log is
     /// [`CliError::Io`], and [`record`] on the result fails without writing.
     pub fn open_read_only(repo: &Repo) -> Result<(Self, ReadReport), CliError> {
+        repo.verify_oplog_owner()?;
         let path = repo.dir().join("oplog");
         let (log, report, operations) =
             OpLogFile::open_read_only_with_operations(&path).map_err(|e| match e {

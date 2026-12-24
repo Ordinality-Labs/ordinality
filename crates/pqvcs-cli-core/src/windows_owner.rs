@@ -11,12 +11,16 @@ use std::ffi::c_void;
 use std::fs::File;
 use std::io;
 use std::mem::{size_of, size_of_val};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
+use std::path::Path;
 use std::ptr::{self, NonNull};
+use std::sync::OnceLock;
 
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, HLOCAL,
+    CloseHandle, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND,
+    ERROR_SUCCESS, HANDLE, HLOCAL,
 };
 use windows_sys::Win32::Security::Authorization::{
     GetSecurityInfo, SetSecurityInfo, SE_FILE_OBJECT,
@@ -27,7 +31,93 @@ use windows_sys::Win32::Security::{
     WinBuiltinAdministratorsSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     SECURITY_MAX_SID_SIZE, TOKEN_DUPLICATE, TOKEN_QUERY, TOKEN_USER,
 };
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    INVALID_FILE_ATTRIBUTES,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+static CURRENT_PROCESS_SID: OnceLock<Sid> = OnceLock::new();
+static BUILTIN_ADMINISTRATORS_SID: OnceLock<Sid> = OnceLock::new();
+static CURRENT_TOKEN_IS_ADMIN_MEMBER: OnceLock<bool> = OnceLock::new();
+
+/// Fast-path pre-check hint returned by [`precheck_repo_dir`].
+///
+/// This is strictly an optimization hint and never a security boundary:
+/// callers must still open the directory handle with
+/// `FILE_FLAG_OPEN_REPARSE_POINT` and re-verify `is_real_dir` and ownership
+/// on that handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DirPrecheck {
+    /// Path is missing, not a directory, or a reparse point.
+    NotRealDir,
+    /// Path appears to be a non-reparse directory, or `GetFileAttributesW`
+    /// could not decide (for example a long-path or access error) so the
+    /// caller should fall back to opening the handle.
+    OpenHandle,
+}
+
+fn classify_dir_attributes(attrs: u32, last_error: Option<i32>) -> DirPrecheck {
+    if attrs == INVALID_FILE_ATTRIBUTES {
+        return match last_error {
+            Some(code)
+                if code == ERROR_FILE_NOT_FOUND as i32 || code == ERROR_PATH_NOT_FOUND as i32 =>
+            {
+                DirPrecheck::NotRealDir
+            }
+            _ => DirPrecheck::OpenHandle,
+        };
+    }
+    if (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return DirPrecheck::NotRealDir;
+    }
+    DirPrecheck::OpenHandle
+}
+
+/// Fast `GetFileAttributesW` pre-check for ancestor `.ord` discovery.
+///
+/// Returns [`DirPrecheck::NotRealDir`] when `path` does not exist, is not a
+/// directory, or is a reparse point. Returns [`DirPrecheck::OpenHandle`] when
+/// `path` looks like a real directory or when `GetFileAttributesW` fails with
+/// another error (or the path exceeds `MAX_PATH` / contains an interior NUL),
+/// so callers fall back to `open_dir_handle`.
+pub(crate) fn precheck_repo_dir(path: &Path) -> DirPrecheck {
+    let mut wide = [0u16; 260];
+    let mut slots = wide.iter_mut();
+    for unit in path.as_os_str().encode_wide() {
+        if unit == 0 {
+            return DirPrecheck::OpenHandle;
+        }
+        let Some(slot) = slots.next() else {
+            return DirPrecheck::OpenHandle;
+        };
+        *slot = unit;
+    }
+    // Leave at least one trailing zero slot as the UTF-16 NUL terminator.
+    if slots.next().is_none() {
+        return DirPrecheck::OpenHandle;
+    }
+    // SAFETY: `wide` is NUL-terminated (initialized to 0 with at least one
+    // untouched trailing slot) and contains no interior NULs.
+    let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    let last_error = (attrs == INVALID_FILE_ATTRIBUTES)
+        .then(|| io::Error::last_os_error().raw_os_error())
+        .flatten();
+    classify_dir_attributes(attrs, last_error)
+}
+
+/// Returns the cached value in `cell` or initializes it with `init`, caching
+/// only `Ok` results so transient failures are never stored permanently.
+fn get_or_try_init_ok<T>(
+    cell: &OnceLock<T>,
+    init: impl FnOnce() -> io::Result<T>,
+) -> io::Result<&T> {
+    if let Some(value) = cell.get() {
+        return Ok(value);
+    }
+    let value = init()?;
+    Ok(cell.get_or_init(|| value))
+}
 
 /// Owned Win32 kernel handle, released via `CloseHandle` on drop.
 struct OwnedHandle(HANDLE);
@@ -195,8 +285,13 @@ fn token_user_sid_from_buf(buf: &[u64]) -> io::Result<Sid> {
     Sid::copy_from_raw(user.User.Sid)
 }
 
-/// Returns the user SID of the current process access token.
-pub(crate) fn current_process_sid() -> io::Result<Sid> {
+/// Returns the cached user SID of the current process access token.
+pub(crate) fn current_process_sid() -> io::Result<&'static Sid> {
+    get_or_try_init_ok(&CURRENT_PROCESS_SID, query_current_process_sid)
+}
+
+/// Queries the user SID of the current process access token from Windows.
+fn query_current_process_sid() -> io::Result<Sid> {
     let token = OwnedHandle::open_current_process_token(TOKEN_QUERY)?;
     // `TOKEN_USER` plus a max-size SID fits well inside 128 bytes, so trying
     // an 8-byte-aligned stack buffer first completes in one Win32 call on the
@@ -266,8 +361,16 @@ pub(crate) fn current_process_sid() -> io::Result<Sid> {
     }
 }
 
-/// Returns the well-known `BUILTIN\Administrators` SID.
-pub(crate) fn builtin_administrators_sid() -> io::Result<Sid> {
+/// Returns the cached well-known `BUILTIN\Administrators` SID.
+pub(crate) fn builtin_administrators_sid() -> io::Result<&'static Sid> {
+    get_or_try_init_ok(
+        &BUILTIN_ADMINISTRATORS_SID,
+        query_builtin_administrators_sid,
+    )
+}
+
+/// Constructs the well-known `BUILTIN\Administrators` SID from Windows.
+fn query_builtin_administrators_sid() -> io::Result<Sid> {
     let mut len = SECURITY_MAX_SID_SIZE;
     let max_words = usize::try_from(len)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "SID buffer length overflow"))?
@@ -313,12 +416,14 @@ pub(crate) fn current_token_is_member_of(sid: &Sid) -> io::Result<bool> {
     Ok(is_member != 0)
 }
 
-/// Checks whether the current process token is an enabled member of
-/// `BUILTIN\Administrators`.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Returns the cached result of whether the current process token is an
+/// enabled member of `BUILTIN\Administrators`.
 pub(crate) fn current_token_is_admin_member() -> io::Result<bool> {
-    let administrators = builtin_administrators_sid()?;
-    current_token_is_member_of(&administrators)
+    get_or_try_init_ok(&CURRENT_TOKEN_IS_ADMIN_MEMBER, || {
+        let administrators = builtin_administrators_sid()?;
+        current_token_is_member_of(administrators)
+    })
+    .copied()
 }
 
 /// Reads the owner SID from an open file or directory handle opened with
@@ -402,4 +507,92 @@ pub(crate) fn parse_sid(text: &str) -> io::Result<Sid> {
     }
     let raw_sid = LocalBuf::new(raw_sid, "ConvertStringSidToSidW")?;
     Sid::copy_from_raw(raw_sid.as_ptr())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn get_or_try_init_ok_caches_only_successes() {
+        let cell = OnceLock::new();
+        let calls = Cell::new(0usize);
+
+        let err = get_or_try_init_ok(&cell, || {
+            calls.set(calls.get() + 1);
+            Err(io::Error::other("transient"))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+        assert_eq!(calls.get(), 1);
+        assert!(cell.get().is_none());
+
+        let first = *get_or_try_init_ok(&cell, || {
+            calls.set(calls.get() + 1);
+            Ok(42u32)
+        })
+        .unwrap();
+        let second = *get_or_try_init_ok(&cell, || {
+            calls.set(calls.get() + 1);
+            Ok(99u32)
+        })
+        .unwrap();
+        assert_eq!(first, 42);
+        assert_eq!(second, 42);
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn classify_dir_attributes_filters_missing_non_dir_and_reparse_points() {
+        assert_eq!(
+            classify_dir_attributes(INVALID_FILE_ATTRIBUTES, Some(ERROR_FILE_NOT_FOUND as i32)),
+            DirPrecheck::NotRealDir
+        );
+        assert_eq!(
+            classify_dir_attributes(INVALID_FILE_ATTRIBUTES, Some(ERROR_PATH_NOT_FOUND as i32)),
+            DirPrecheck::NotRealDir
+        );
+        // Other errors (e.g. path-length or access errors) fall back to open_dir_handle.
+        assert_eq!(
+            classify_dir_attributes(INVALID_FILE_ATTRIBUTES, Some(206)),
+            DirPrecheck::OpenHandle
+        );
+        assert_eq!(
+            classify_dir_attributes(INVALID_FILE_ATTRIBUTES, None),
+            DirPrecheck::OpenHandle
+        );
+        // Regular file (not a directory).
+        assert_eq!(classify_dir_attributes(0, None), DirPrecheck::NotRealDir);
+        // Directory reparse point (junction or directory symlink).
+        assert_eq!(
+            classify_dir_attributes(
+                FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT,
+                None
+            ),
+            DirPrecheck::NotRealDir
+        );
+        // Plain real directory.
+        assert_eq!(
+            classify_dir_attributes(FILE_ATTRIBUTE_DIRECTORY, None),
+            DirPrecheck::OpenHandle
+        );
+    }
+
+    #[test]
+    fn cached_sid_and_admin_lookups_are_stable_across_calls() {
+        let user1 = current_process_sid().unwrap();
+        let user2 = current_process_sid().unwrap();
+        assert!(ptr::eq(user1, user2));
+        assert_eq!(user1, user2);
+
+        let admin1 = builtin_administrators_sid().unwrap();
+        let admin2 = builtin_administrators_sid().unwrap();
+        assert!(ptr::eq(admin1, admin2));
+        assert_eq!(admin1, admin2);
+
+        let member1 = current_token_is_admin_member().unwrap();
+        let member2 = current_token_is_admin_member().unwrap();
+        assert_eq!(member1, member2);
+    }
 }
