@@ -224,7 +224,9 @@ pub enum CliError {
     #[error("refusing to apply without confirmation: pass --yes")]
     NeedsYes,
     /// `ord verify` found a problem.
-    #[error("verification failed at operation {position}: {reason}")]
+    #[error(
+        "verification failed at operation {position}: {reason}\nhint: keep .ord intact; run 'ord verify --repair --dry-run' to check if the operation log prefix can be salvaged, or run 'ord bugreport' to collect sanitized diagnostics"
+    )]
     Verify {
         /// The Operation's position in the Operation_Log.
         position: u64,
@@ -601,5 +603,24 @@ mod tests {
         assert!(shown.contains("since unix 1735030000"), "{shown}");
         assert!(!shown.contains(['\x1b', '\n']));
         assert_eq!(rich.stable_kind(), "locked");
+    }
+
+    #[test]
+    fn verify_error_includes_actionable_recovery_hint() {
+        let err = CliError::Verify {
+            position: 3,
+            reason: "the operation log frame is damaged or holds no operation".to_owned(),
+        };
+        let shown = err.to_string();
+        assert!(
+            shown.starts_with(
+                "verification failed at operation 3: the operation log frame is damaged or holds no operation"
+            ),
+            "{shown}"
+        );
+        assert!(shown.contains("keep .ord intact"), "{shown}");
+        assert!(shown.contains("ord verify --repair --dry-run"), "{shown}");
+        assert!(shown.contains("ord bugreport"), "{shown}");
+        assert_eq!(err.stable_kind(), "verification_failed");
     }
 }
