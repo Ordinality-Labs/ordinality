@@ -29,7 +29,7 @@ use crate::commands::file::{
 };
 use crate::commands::gc::GcArgs;
 use crate::commands::git::{
-    FetchArgs, GitCommand, LfsArgs, MappingArgs, PushArgs, SubmoduleArgs, SyncArgs,
+    ColocateArgs, FetchArgs, GitCommand, LfsArgs, MappingArgs, PushArgs, SubmoduleArgs, SyncArgs,
 };
 use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
@@ -506,7 +506,7 @@ impl NestedChild {
             }
             Self::HostedDisableSync => ClapCommand::new("disable-sync"),
             Self::HostedEnableSync => ClapCommand::new("enable-sync"),
-            Self::GitColocate => ClapCommand::new("colocate"),
+            Self::GitColocate => ColocateArgs::augment_args(ClapCommand::new("colocate")),
             Self::GitSync => SyncArgs::augment_args(ClapCommand::new("sync")),
             Self::GitFetch => FetchArgs::augment_args(ClapCommand::new("fetch")),
             Self::GitPush => PushArgs::augment_args(ClapCommand::new("push")),
@@ -603,7 +603,9 @@ impl NestedChild {
             ))),
             Self::HostedDisableSync => Command::Hosted(Box::new(HostedCommand::DisableSync)),
             Self::HostedEnableSync => Command::Hosted(Box::new(HostedCommand::EnableSync)),
-            Self::GitColocate => Command::Git(GitCommand::Colocate),
+            Self::GitColocate => Command::Git(GitCommand::Colocate(
+                ColocateArgs::from_arg_matches(matches)?,
+            )),
             Self::GitSync => Command::Git(GitCommand::Sync(SyncArgs::from_arg_matches(matches)?)),
             Self::GitFetch => {
                 Command::Git(GitCommand::Fetch(FetchArgs::from_arg_matches(matches)?))

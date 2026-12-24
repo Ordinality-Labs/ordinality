@@ -36,7 +36,7 @@ use crate::wc::tree::TreeCache;
 mod scope;
 pub use scope::{
     collect_operation_changed_paths, delegation_scope_patterns, enforce_agent_scope,
-    uncovered_paths,
+    enforce_agent_scope_unrecorded, take_reported_scope_violation, uncovered_paths,
 };
 
 /// One Operation as the index keeps it.

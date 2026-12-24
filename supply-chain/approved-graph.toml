@@ -887,14 +887,28 @@ name = "pqvcs-server-sim"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["test-utils"]
+features = []
+
+[[package]]
+name = "pqvcs-server-sim-test-support"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
 
 [[package]]
 name = "pqvcs-sign"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "mldsa-context", "test-utils"]
+features = ["default", "mldsa-context"]
+
+[[package]]
+name = "pqvcs-sign-test-support"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
 
 [[package]]
 name = "pqvcs-test-git-shim"
@@ -905,6 +919,13 @@ features = []
 
 [[package]]
 name = "pqvcs-wire"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-wire-proofs"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"

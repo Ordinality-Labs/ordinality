@@ -77,11 +77,13 @@ class GenerateFirewallGraphTest(unittest.TestCase):
         peak_active = 0
         completion_order: list[str] = []
 
-        # Reverse delays so interim/pqvcs-wire finishes first and metadata finishes last.
+        # Reverse delays so interim/pqvcs-wire-proofs finishes first and metadata finishes last.
         delays: dict[str, float] = {
-            "interim:pqvcs-wire": 0.00,
+            "interim:pqvcs-wire-proofs": 0.00,
+            "interim:pqvcs-wire": 0.01,
             "interim:rand@0.10.4": 0.02,
             "interim:syn@3.0.10": 0.04,
+            "workspace:pqvcs-wire-proofs": 0.05,
             "workspace:pqvcs-wire": 0.06,
             "workspace:rand@0.10.4": 0.08,
             "workspace:syn@3.0.10": 0.10,
