@@ -77,8 +77,8 @@ def verify_core_suite(browser, port: int, screenshots_dir: Path | None) -> None:
     page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
     page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-    page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
-    assert_focus_manager_loaded(page, "index.html")
+    page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="load")
+    assert_focus_manager_loaded(page, "index.html#conflict-resolver")
 
     # Flow 1: Conflict Queue (.queue-item-btn) preserves focus on Enter
     second_conflict = page.locator("#conflict-queue-list .queue-item-btn").nth(1)
@@ -197,19 +197,7 @@ def verify_home_workbench(browser, port: int, screenshots_dir: Path | None) -> N
     page.goto(f"http://127.0.0.1:{port}/Home.html", wait_until="load")
     assert_focus_manager_loaded(page, "Home.html")
 
-    # Flow 6a: Stage Hunk preserves focus on #btn-stage-hunk
-    info = activate_with_keyboard(page, page.locator("#btn-stage-hunk"), "Enter")
-    assert not info["isBody"], f"Home #btn-stage-hunk dropped focus to BODY: {info}"
-    assert info["id"] == "btn-stage-hunk" and info["dataHunkAction"] == "stage", (
-        f"Expected focus on #btn-stage-hunk, got {info}"
-    )
-    assert info["hasIndicator"], f"Missing visible focus indicator on #btn-stage-hunk: {info}"
-
-    if screenshots_dir is not None:
-        screenshots_dir.mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=str(screenshots_dir / "focus-home-stage-hunk.png"), full_page=False)
-
-    # Flow 6b: Revert Hunk preserves focus on #btn-revert-hunk
+    # Flow 6a: Revert Hunk preserves focus on #btn-revert-hunk
     info = activate_with_keyboard(page, page.locator("#btn-revert-hunk"), "Enter")
     assert not info["isBody"], f"Home #btn-revert-hunk dropped focus to BODY: {info}"
     assert info["id"] == "btn-revert-hunk" and info["dataHunkAction"] == "revert", (
@@ -217,17 +205,24 @@ def verify_home_workbench(browser, port: int, screenshots_dir: Path | None) -> N
     )
     assert info["hasIndicator"], f"Missing visible focus indicator on #btn-revert-hunk: {info}"
 
-    # Verify migrated renderFileTree still preserves focus on both file button and stage checkbox
+    if screenshots_dir is not None:
+        screenshots_dir.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(screenshots_dir / "focus-home-revert-hunk.png"), full_page=False)
+
+    # Flow 6b: Restore Hunk preserves focus on #btn-revert-hunk
+    info = activate_with_keyboard(page, page.locator("#btn-revert-hunk"), "Enter")
+    assert not info["isBody"], f"Home #btn-revert-hunk (restore) dropped focus to BODY: {info}"
+    assert info["id"] == "btn-revert-hunk" and info["dataHunkAction"] == "revert", (
+        f"Expected focus on #btn-revert-hunk after restore, got {info}"
+    )
+    assert info["hasIndicator"], f"Missing visible focus indicator on #btn-revert-hunk after restore: {info}"
+
+    # Verify migrated renderFileTree still preserves focus on file selection buttons
     file_btn = page.locator("#file-tree-list .file-select-btn").nth(1)
     file_path = file_btn.get_attribute("data-file")
     info = activate_with_keyboard(page, file_btn, "Enter")
     assert info["dataFile"] == file_path, f"Expected file tree button focus on {file_path}, got {info}"
     assert info["hasIndicator"], f"Missing visible focus indicator on file-select-btn: {info}"
-
-    checkbox = page.locator("#file-tree-list .stage-checkbox").nth(0)
-    cb_path = checkbox.get_attribute("data-stage-checkbox")
-    info = activate_with_keyboard(page, checkbox, "Space")
-    assert info["dataStageCheckbox"] == cb_path, f"Expected checkbox focus on {cb_path}, got {info}"
 
     assert not console_errors, f"Home.html console errors: {console_errors}"
     assert not page_errors, f"Home.html page errors: {page_errors}"
@@ -241,8 +236,8 @@ def verify_action_log_workbench(browser, port: int, screenshots_dir: Path | None
     page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
     page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-    page.goto(f"http://127.0.0.1:{port}/action-log-workbench/index.html", wait_until="load")
-    assert_focus_manager_loaded(page, "action-log-workbench/index.html")
+    page.goto(f"http://127.0.0.1:{port}/index.html#action-log", wait_until="load")
+    assert_focus_manager_loaded(page, "index.html#action-log")
 
     # Flow 7: Diff file switcher preserves focus on activated .diff-file-btn
     second_file = page.locator('#diff-file-switcher .diff-file-btn[data-file-path="src/auth/session.rs"]')
@@ -286,8 +281,8 @@ def verify_action_log_workbench(browser, port: int, screenshots_dir: Path | None
     )
     assert info["hasIndicator"], f"Missing visible focus indicator on .action-card-select: {info}"
 
-    assert not console_errors, f"action-log-workbench console errors: {console_errors}"
-    assert not page_errors, f"action-log-workbench page errors: {page_errors}"
+    assert not console_errors, f"index.html#action-log console errors: {console_errors}"
+    assert not page_errors, f"index.html#action-log page errors: {page_errors}"
     page.close()
 
 

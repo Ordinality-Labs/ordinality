@@ -2,20 +2,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
-use pqvcs_wire::change_proof::{
+use pqvcs_wire_proofs::change_proof::{
     evaluate_at_with_objects_and_witness, missing_dependencies, sha384, IncompleteProof,
     MissingDependency, PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode,
     PCC_MAX_BYTES, W_PATHS,
 };
-use pqvcs_wire::offline_bundle::{
+use pqvcs_wire_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, OfflineBundleError, SliceBundleBytes,
 };
-use pqvcs_wire::protected_proof::{
+use pqvcs_wire_proofs::protected_proof::{
     AwsLcWitnessVerifiers, WitnessTrustAnchors, MAX_TRUST_ANCHORS_BYTES,
 };
 
@@ -192,13 +191,32 @@ fn read_object_root_file(
     }
     let remaining = max_total_bytes.saturating_sub(total_bytes);
     let max_read = max_file_bytes.min(remaining);
-    let mut bytes = Vec::new();
-    file.take(max_read.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|source| CliError::Io {
+    let bytes = match regular_file::read_bounded_from_file(file, Some(file_len), max_read).map_err(
+        |source| CliError::Io {
             path: path.to_path_buf(),
             source,
-        })?;
+        },
+    )? {
+        Some(bytes) => bytes,
+        None if max_file_bytes <= remaining => {
+            return Err(CliError::Io {
+                path: path.to_path_buf(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("object root file exceeds per-file limit of {max_file_bytes} bytes"),
+                ),
+            });
+        }
+        None => {
+            return Err(CliError::Io {
+                path: path.to_path_buf(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("object root total bytes exceed budget of {max_total_bytes} bytes"),
+                ),
+            });
+        }
+    };
     let actual_len = u64::try_from(bytes.len()).map_err(|_| CliError::Io {
         path: path.to_path_buf(),
         source: std::io::Error::new(
@@ -504,6 +522,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
     for root in &object_roots {
         validate_read_only(root)?;
     }
+    let style = ctx.presentation().style();
     let bundle_path = ctx.resolve_external(&args.path);
     if let Ok(metadata) = fs::metadata(&bundle_path) {
         if metadata.is_file() && metadata.len() > PCC_MAX_BYTES as u64 {
@@ -517,6 +536,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 args.evaluation_time,
                 ProofVersion::V1,
                 args.json,
+                style,
             ));
         }
     }
@@ -534,6 +554,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 args.evaluation_time,
                 detected_version,
                 args.json,
+                style,
             )
         })?;
     let version = bundle.envelope.version;
@@ -551,13 +572,14 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                         "repository.repositoryId",
                     );
                     return Err(proof_output::verify_error(
-                        proof_output::format_verify_refusal(
+                        proof_output::format_verify_refusal_styled(
                             &refusal,
                             None,
                             None,
                             args.evaluation_time,
                             version,
                             args.json,
+                            style,
                         ),
                         1,
                     ));
@@ -637,14 +659,19 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             } else {
                 proof_output::WitnessQuorumState::NotRequired
             };
-            let output = proof_output::format_verify_accepted(
+            let output = proof_output::format_verify_accepted_styled(
                 &proof.digests,
                 witness_quorum,
                 args.evaluation_time,
                 version,
                 args.json,
+                style,
             );
-            print!("{output}");
+            if args.json {
+                crate::term::print_direct(&output)?;
+            } else {
+                crate::term::print_human(&output, ctx.presentation())?;
+            }
             Ok(())
         }
         ProofVerdict::Refused(refusal) => {
@@ -657,23 +684,25 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 })
                 .flatten();
             Err(proof_output::verify_error(
-                proof_output::format_verify_refusal(
+                proof_output::format_verify_refusal_styled(
                     &refusal,
                     expected_scope,
                     None,
                     args.evaluation_time,
                     version,
                     args.json,
+                    style,
                 ),
                 1,
             ))
         }
         ProofVerdict::Incomplete(incomplete) => Err(proof_output::verify_error(
-            proof_output::format_verify_incomplete(
+            proof_output::format_verify_incomplete_styled(
                 &incomplete,
                 args.evaluation_time,
                 version,
                 args.json,
+                style,
             ),
             2,
         )),

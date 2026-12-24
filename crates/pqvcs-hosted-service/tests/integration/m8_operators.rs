@@ -38,6 +38,7 @@ use pqvcs_wire::roster_transition::{
     PolicyCommitFacts, PriorAuthorityFacts, RosterEpochScope, RosterPolicyPin, RosterScopePins,
     RosterTransition, RosterTransitionVerifier, VerifiedRosterEpoch,
 };
+use pqvcs_wire::sha384 as sha384_array;
 use pqvcs_wire::signer_roster::{Operator, Roster};
 
 use std::collections::BTreeSet;
@@ -84,20 +85,8 @@ fn k(fill: u8) -> Vec<u8> {
 fn id(fill: u8) -> Vec<u8> {
     [b(b"sha384"), b(&[fill; 48])].concat()
 }
-fn typed(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
 fn sha384(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
-}
-fn sha384_array(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
 }
 fn sha256(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA256, bytes).as_ref().to_vec()
@@ -1460,9 +1449,9 @@ fn m8_operators_rotation_preserves_obligations_and_requires_fresh_live_checks() 
         account: [0xa0; 16],
         lineage: [0xbb; 16],
         serial: 3,
-        stop_payload: typed(0x51),
-        issue_j_head: typed(0x52),
-        policy: typed(0x53),
+        stop_payload: TypedId::sha384_filled(0x51),
+        issue_j_head: TypedId::sha384_filled(0x52),
+        policy: TypedId::sha384_filled(0x53),
         first_observation: TimeIntervalMs::new(950, 960).expect("observation"),
         coverage_deadline_ms: 2_000,
     };

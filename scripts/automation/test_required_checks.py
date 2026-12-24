@@ -399,17 +399,13 @@ class RequiredChecksContractTest(unittest.TestCase):
                 f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must hash both pruner scripts: {restore_entries[0]}",
             )
 
+            job_text = "\n".join(job_block)
             for key_value in primary_keys:
                 with self.subTest(job_id=job_id):
                     self.assertNotIn(
                         "'crates/**/*.rs'",
                         key_value,
                         f"{CHECK_WORKFLOW.name} job {job_id!r} must not hash 'crates/**/*.rs' in its primary key: {key_value}",
-                    )
-                    self.assertIn(
-                        manifest_hash,
-                        key_value,
-                        f"{CHECK_WORKFLOW.name} job {job_id!r} must hash Cargo manifests in its primary key: {key_value}",
                     )
                     self.assertIn(
                         bucket_expr,
@@ -421,6 +417,25 @@ class RequiredChecksContractTest(unittest.TestCase):
                         key_value,
                         f"{CHECK_WORKFLOW.name} job {job_id!r} must hash both pruner scripts in its primary key: {key_value}",
                     )
+                    if job_id in {"linux_secondary", "windows_secondary_build"}:
+                        self.assertIn(
+                            "steps.lane_cache_key.outputs.source_hash",
+                            key_value,
+                            f"{CHECK_WORKFLOW.name} job {job_id!r} must scope its primary "
+                            f"rust-target-* cache key to steps.lane_cache_key.outputs.source_hash: {key_value}",
+                        )
+                        self.assertIn(
+                            "scripts/ci-scope-graph.py --repo-root . --lane-cache-hash",
+                            job_text,
+                            f"{CHECK_WORKFLOW.name} job {job_id!r} must compute lane_cache_key "
+                            f"via scripts/ci-scope-graph.py --lane-cache-hash",
+                        )
+                    else:
+                        self.assertIn(
+                            manifest_hash,
+                            key_value,
+                            f"{CHECK_WORKFLOW.name} job {job_id!r} must hash Cargo manifests in its primary key: {key_value}",
+                        )
 
         expected_jobs = {
             "linux_build",
@@ -428,7 +443,7 @@ class RequiredChecksContractTest(unittest.TestCase):
             "linux_secondary",
             "windows_build",
             "windows_static",
-            "windows_secondary",
+            "windows_secondary_build",
             "macos",
         }
         self.assertTrue(

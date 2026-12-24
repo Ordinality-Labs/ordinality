@@ -14,13 +14,13 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::atomic::AtomicU64;
+use std::time::{Duration, SystemTime};
 
+use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
-use pqvcs_kernel::hash::HashAlgorithm;
 
 use super::binary::Git;
 use super::config::{GitConfig, RefStorage};
@@ -35,11 +35,24 @@ pub const INDEX_LOCK_BACKOFF_MS: [u64; 5] = [50, 100, 200, 400, 800];
 /// Counter for unique temporary index files inside `.git/`.
 static TEMP_INDEX_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Raw bytes of `.git/index` at capture time, or `None` when `.git/index` did
-/// not exist. Used as the compare-and-swap precondition under `.git/index.lock`
-/// so an index reset never overwrites staging written after capture.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IndexSnapshot(Option<Vec<u8>>);
+/// Raw bytes and modification timestamp of `.git/index` at capture time, or
+/// `None` when `.git/index` did not exist. Equality compares only the raw
+/// index bytes so compare-and-swap validation under `.git/index.lock` remains
+/// strictly content-based while preserving the prior mtime for racy-git
+/// detection during `git read-tree --reset`.
+#[derive(Debug, Clone)]
+pub struct IndexSnapshot {
+    bytes: Option<Vec<u8>>,
+    mtime: Option<SystemTime>,
+}
+
+impl PartialEq for IndexSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes
+    }
+}
+
+impl Eq for IndexSnapshot {}
 
 /// The staged tree and raw `.git/index` snapshot captured together.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,30 +63,50 @@ pub struct CapturedIndex {
     pub snapshot: IndexSnapshot,
 }
 
-/// Reads the current `.git/index` bytes, or `None` if `.git/index` is absent.
+/// Reads an index file's bytes and modification timestamp from one open handle.
+fn read_index_file(path: &Path) -> Result<(Vec<u8>, Option<SystemTime>), CliError> {
+    let mut file = fs::File::open(path).map_err(|e| CliError::io(path, e))?;
+    let mtime = file.metadata().and_then(|meta| meta.modified()).ok();
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| CliError::io(path, e))?;
+    Ok((bytes, mtime))
+}
+
+/// Reads the current `.git/index` bytes and mtime, or `None` if `.git/index` is absent.
 pub(crate) fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
     let path = git_dir.join("index");
-    match fs::read(&path) {
-        Ok(bytes) => Ok(IndexSnapshot(Some(bytes))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(IndexSnapshot(None)),
-        Err(e) => Err(io_err(&path, e)),
-    }
+    let mut file = match fs::File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(IndexSnapshot {
+                bytes: None,
+                mtime: None,
+            });
+        }
+        Err(e) => return Err(CliError::io(path.as_path(), e)),
+    };
+    let mtime = file.metadata().and_then(|meta| meta.modified()).ok();
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| CliError::io(path.as_path(), e))?;
+    Ok(IndexSnapshot {
+        bytes: Some(bytes),
+        mtime,
+    })
 }
 
 mod lock;
 #[cfg(test)]
 use lock::{is_index_temp_name, INDEX_LOCK_OWNER_MAGIC};
 use lock::{
-    is_lock_contention, lock_path, recover_interrupted_index_update, OwnedIndexLock, TempIndex,
+    is_lock_contention, lock_path, nul_join, recover_interrupted_index_update, trim_newline,
+    OwnedIndexLock, TempIndex,
 };
 
 /// The state file remembering which paths the Bridge marked skip-worktree:
 /// `.ord/git/skip-worktree`, NUL-separated sorted paths.
 pub(crate) const SKIP_WORKTREE_FILE: &str = "skip-worktree";
-
-/// The state file remembering which index bytes the Bridge last installed and
-/// the Git tree those bytes represent: `.ord/git/last-index-state`.
-const LAST_INDEX_STATE_FILE: &str = "last-index-state";
 
 /// Reports the name of the Git operation in progress, if there is one.
 ///
@@ -99,7 +132,7 @@ pub fn in_progress(git_dir: &Path) -> Result<Option<&'static str>, CliError> {
             Ok(meta) if meta.is_dir() == *is_dir => return Ok(Some(operation)),
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(path.as_path(), e)),
         }
     }
     Ok(None)
@@ -356,7 +389,8 @@ pub enum MarkOutcome {
 /// (NUL-separated sorted paths), because the index itself cannot tell a
 /// Bridge mark from a sparse-checkout mark: clearing a sparse mark would
 /// make `git status` show the path as deleted. Paths not in the index are
-/// dropped from both lists first, because `git update-index` fails on them.
+/// omitted from `git update-index` because Git fails on them, while still
+/// being pruned from `.ord/git/skip-worktree` when present in `unmark`.
 pub fn mark_skip_worktree(
     git: &Git,
     repo: &Repo,
@@ -474,8 +508,8 @@ fn capture_staged_with_session(
             return Ok((CaptureRead::Cached(tree), snapshot));
         }
         let temp = TempIndex::new(git.git_dir());
-        if let Some(bytes) = &snapshot.0 {
-            fs::write(&temp.path, bytes).map_err(|e| io_err(&temp.path, e))?;
+        if let Some(bytes) = &snapshot.bytes {
+            fs::write(&temp.path, bytes).map_err(|e| CliError::io(&temp.path, e))?;
         }
         let output = git.run_in(
             git.work_tree(),
@@ -553,8 +587,18 @@ fn reset_with_session(
         ResetTarget::Empty => "--empty".to_owned(),
     };
     let temp = TempIndex::new(git.git_dir());
-    if let Some(bytes) = &expected.0 {
-        fs::write(&temp.path, bytes).map_err(|e| io_err(&temp.path, e))?;
+    let mut restored_temp_mtime = true;
+    if let Some(bytes) = &expected.bytes {
+        let mut file = fs::File::create(&temp.path).map_err(|e| CliError::io(&temp.path, e))?;
+        file.write_all(bytes)
+            .map_err(|e| CliError::io(&temp.path, e))?;
+        if expected
+            .mtime
+            .and_then(|mtime| file.set_modified(mtime).ok())
+            .is_none()
+        {
+            restored_temp_mtime = false;
+        }
     }
     let read_tree_args: Vec<&OsStr> = match target {
         ResetTarget::Commit(_) => vec![
@@ -592,15 +636,25 @@ fn reset_with_session(
             &input,
         )?;
     }
-    let mut replacement = fs::read(&temp.path).map_err(|e| io_err(&temp.path, e))?;
-    match refresh::refresh_zeroed_entries(git, cfg, &mut replacement) {
+    let (mut replacement, temp_mtime) = read_index_file(&temp.path)?;
+    let now = SystemTime::now();
+    let index_write_time = match temp_mtime {
+        Some(mtime) if mtime < now => mtime,
+        _ => now,
+    };
+    let refresh_outcome = if restored_temp_mtime {
+        refresh::refresh_zeroed_entries(git, cfg, &mut replacement, index_write_time)
+    } else {
+        refresh::TargetedRefresh::FallbackToGit
+    };
+    match refresh_outcome {
         refresh::TargetedRefresh::Unchanged => {
             fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .open(&temp.path)
                 .and_then(|file| file.sync_all())
-                .map_err(|e| io_err(&temp.path, e))?;
+                .map_err(|e| CliError::io(&temp.path, e))?;
         }
         refresh::TargetedRefresh::Updated => {
             fs::OpenOptions::new()
@@ -608,7 +662,7 @@ fn reset_with_session(
                 .truncate(true)
                 .open(&temp.path)
                 .and_then(|mut file| file.write_all(&replacement).and_then(|()| file.sync_all()))
-                .map_err(|e| io_err(&temp.path, e))?;
+                .map_err(|e| CliError::io(&temp.path, e))?;
         }
         refresh::TargetedRefresh::FallbackToGit => {
             git.run_in(
@@ -621,13 +675,13 @@ fn reset_with_session(
                 ],
                 b"",
             )?;
-            replacement = fs::read(&temp.path).map_err(|e| io_err(&temp.path, e))?;
+            replacement = fs::read(&temp.path).map_err(|e| CliError::io(&temp.path, e))?;
             fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .open(&temp.path)
                 .and_then(|file| file.sync_all())
-                .map_err(|e| io_err(&temp.path, e))?;
+                .map_err(|e| CliError::io(&temp.path, e))?;
         }
     }
     fault::hit(fault::Point::IndexReplacementStaged)?;
@@ -652,7 +706,7 @@ fn reset_with_session(
     }
 
     let index = git.git_dir().join("index");
-    fs::rename(&temp.path, &index).map_err(|e| io_err(&index, e))?;
+    rename_with_retry(&temp.path, &index).map_err(|e| CliError::io(index.as_path(), e))?;
     fault::hit(fault::Point::IndexRenamed)?;
     lock.remove()?;
     flush_dir(git.git_dir())?;
@@ -747,7 +801,7 @@ fn mark_with_session(
         .filter(|p| indexed.contains(p.as_slice()))
         .cloned()
         .collect();
-    let unmark: Vec<Vec<u8>> = unmark
+    let index_unmark: Vec<Vec<u8>> = unmark
         .iter()
         .filter(|p| indexed.contains(p.as_slice()))
         .cloned()
@@ -755,19 +809,22 @@ fn mark_with_session(
 
     let state_file = state_path(repo);
     let remembered = read_marked(&state_file)?;
-    if mark.is_empty() && unmark.is_empty() {
-        return Ok(MarkOutcome::Applied);
-    }
-    let mut before_update = remembered.clone();
-    for path in &mark {
-        before_update.insert(path.clone());
-    }
-    let mut after_update = remembered;
-    for path in &unmark {
+    let mut after_update = remembered.clone();
+    for path in unmark {
         after_update.remove(path);
     }
     for path in &mark {
         after_update.insert(path.clone());
+    }
+    if mark.is_empty() && index_unmark.is_empty() {
+        if after_update != remembered {
+            write_marked(&state_file, &after_update)?;
+        }
+        return Ok(MarkOutcome::Applied);
+    }
+    let mut before_update = remembered;
+    for path in &mark {
+        before_update.insert(path.clone());
     }
 
     let outcome = retry_loop(git.git_dir(), schedule, || {
@@ -775,8 +832,8 @@ fn mark_with_session(
         // paths tracked until `--no-skip-worktree` succeeds: overstating marks
         // is the safe crash-time state, and every step is idempotent on retry.
         write_marked(&state_file, &before_update)?;
-        if !unmark.is_empty() {
-            let input = nul_join(&unmark);
+        if !index_unmark.is_empty() {
+            let input = nul_join(&index_unmark);
             git.run(
                 &[
                     OsStr::new("update-index"),
@@ -846,161 +903,15 @@ fn retry_loop<T>(
     }
 }
 
-/// Whether a failed Git command failed because of `.git/index.lock`.
-fn last_index_state_path(git: &Git) -> PathBuf {
-    git.work_tree()
-        .join(".ord")
-        .join("git")
-        .join(LAST_INDEX_STATE_FILE)
-}
-
-/// Reads the optional last-index cache. The file is only an optimization: if
-/// it is absent, unreadable or malformed, the caller falls back to Git.
-fn read_last_index_state(path: &Path) -> Option<(Vec<u8>, GitId)> {
-    let text = fs::read_to_string(path).ok()?;
-    let mut digest = None;
-    let mut tree = None;
-    for line in text.lines() {
-        if let Some(value) = line.strip_prefix("state-sha384 = ") {
-            digest = hex::decode(value).ok();
-        } else if let Some(value) = line.strip_prefix("tree = ") {
-            let bytes = hex::decode(value).ok()?;
-            let format = match bytes.len() {
-                20 => ObjectFormat::Sha1,
-                32 => ObjectFormat::Sha256,
-                _ => return None,
-            };
-            tree = GitId::new(format, &bytes).ok();
-        }
-    }
-    Some((digest?, tree?))
-}
-
-/// A digest binding the tree ID to the exact index bytes. Binding both is
-/// essential: a cache file whose tree field alone was edited or corrupted must
-/// never make an unrelated index look clean.
-fn index_state_digest(index: &[u8], tree: &GitId) -> Vec<u8> {
-    let mut data = b"pqvcs/git-index-state/v1 ".to_vec();
-    data.extend_from_slice(&(tree.bytes().len() as u64).to_be_bytes());
-    data.extend_from_slice(tree.bytes());
-    data.extend_from_slice(&(index.len() as u64).to_be_bytes());
-    data.extend_from_slice(index);
-    HashAlgorithm::Sha384.digest(&data)
-}
-
-/// The cached target tree when `snapshot` is byte-for-byte the index the
-/// Bridge installed for `old_head_tree` after its last reset.
-fn cached_index_tree(
-    git: &Git,
-    snapshot: &IndexSnapshot,
-    old_head_tree: Option<&GitId>,
-) -> Option<GitId> {
-    let bytes = snapshot.0.as_ref()?;
-    let (digest, tree) = read_last_index_state(&last_index_state_path(git))?;
-    if Some(&tree) != old_head_tree || digest != index_state_digest(bytes, &tree) {
-        return None;
-    }
-    Some(tree)
-}
-
-/// Writes the last-index cache atomically. The digest is SHA-384 regardless
-/// of Git's object format; it identifies index bytes and their tree together.
-fn write_last_index_state(path: &Path, index: &[u8], tree: &GitId) -> Result<(), CliError> {
-    let parent = path
-        .parent()
-        .ok_or(CliError::GitData("last-index state path"))?;
-    fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
-    let seq = TEMP_INDEX_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = parent.join(format!(
-        "{LAST_INDEX_STATE_FILE}.tmp-{}-{seq}",
-        std::process::id()
-    ));
-    let text = format!(
-        "format = 1
-state-sha384 = {}
-tree = {}
-",
-        hex::encode(index_state_digest(index, tree)),
-        hex::encode(tree.bytes())
-    );
-    // The cache is rebuildable, so it does not pay for file and directory
-    // fsyncs. The rename is still atomic to concurrent readers; after a power
-    // loss the file may be absent or malformed, both of which fall back to Git.
-    let written = fs::write(&temp, text).and_then(|()| fs::rename(&temp, path));
-    if let Err(error) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(io_err(path, error));
-    }
-    Ok(())
-}
-
-fn state_path(repo: &Repo) -> PathBuf {
-    repo.dir().join("git").join(SKIP_WORKTREE_FILE)
-}
-
-/// Reads the remembered skip-worktree set; empty when the file is missing.
-/// NUL-separated paths have no invalid encoding, so any content parses.
-fn read_marked(path: &Path) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(e) => return Err(io_err(path, e)),
-    };
-    Ok(bytes
-        .split(|&b| b == 0)
-        .filter(|p| !p.is_empty())
-        .map(<[u8]>::to_vec)
-        .collect())
-}
-
-/// Writes the remembered skip-worktree set, NUL-separated and sorted,
-/// through a temporary file renamed into place.
-fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<(), CliError> {
-    let parent = path
-        .parent()
-        .ok_or(CliError::GitData("skip-worktree state path"))?;
-    fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
-    let mut bytes = Vec::new();
-    for path in marked {
-        bytes.extend_from_slice(path);
-        bytes.push(0);
-    }
-    let temp = parent.join(format!("{SKIP_WORKTREE_FILE}.tmp-{}", std::process::id()));
-    let written = fs::File::create(&temp)
-        .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| fs::rename(&temp, path));
-    if let Err(e) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(io_err(path, e));
-    }
-    flush_dir(parent)
-}
-
-fn nul_join(paths: &[Vec<u8>]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for path in paths {
-        out.extend_from_slice(path);
-        out.push(0);
-    }
-    out
-}
-
-fn trim_newline(output: &[u8]) -> &[u8] {
-    let end = output
-        .iter()
-        .position(|b| *b == b'\n' || *b == 0)
-        .unwrap_or(output.len());
-    output.get(..end).unwrap_or(output)
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
 mod refresh;
+mod state;
+use state::{
+    cached_index_tree, last_index_state_path, read_marked, state_path, write_last_index_state,
+    write_marked,
+};
+
+#[cfg(all(test, unix))]
+mod racy_tests;
 
 #[cfg(test)]
 mod tests;

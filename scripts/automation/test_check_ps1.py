@@ -109,6 +109,9 @@ class CheckPs1ActiveUnitsTest(CheckPs1FaultWorkersMixin, unittest.TestCase):
             "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs",
             text,
         )
+        self.assertIn('"--exclude", "pqvcs-e5-test-adapter"', text)
+        self.assertIn('"--exclude", "pqvcs-feature-qualification-adapter"', text)
+        self.assertIn("Invoke-AdapterLibTests", text)
         self.assertIn(
             "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration",
             text,
@@ -276,7 +279,7 @@ class CheckPs1ActiveUnitsTest(CheckPs1FaultWorkersMixin, unittest.TestCase):
         self.assertIn("ORD_WORKER_NEEDS_DEPS", text)
         self.assertIn("scripts/ci-scope-graph.py --repo-root .", text)
         self.assertIn("scripts/check_fmt.py", text)
-        self.assertIn("scripts/check-legacy-names.py", text)
+        self.assertIn("scripts/naming-guard.py", text)
         self.assertIn("scripts/check-no-path-attrs.py", text)
         self.assertIn("scripts/check-file-size-ratchet.py", text)
         self.assertIn("scripts/check-wildcard-reexports.py", text)

@@ -10,7 +10,7 @@ use pqvcs_kernel::crypto::{verify_signature, PublicKey, SigAlgorithm, Signature}
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
-use pqvcs_wire::change_proof::{
+use pqvcs_wire_proofs::change_proof::{
     ProofSignatureVerifier, ProofTrustAnchors, SignatureVerificationRefusal, TrustedProofKey,
     PCC_V2_MAX_BYTES,
 };
@@ -45,7 +45,7 @@ pub struct ProofProtectArgs {
     #[arg(long = "repo", value_name = "PATH")]
     pub repo: Option<PathBuf>,
     /// Output path for the protected v2 proof; must not already exist.
-    #[arg(long)]
+    #[arg(short = 'o', long, value_name = "PATH")]
     pub output: PathBuf,
     /// Pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
     #[arg(long = "witness-trust-anchors", value_name = "PATH")]
@@ -313,7 +313,7 @@ pub fn protect(args: &ProofProtectArgs, ctx: &RunContext) -> Result<(), CliError
         path: output_path,
         source,
     })?;
-    println!("protected proof written");
+    crate::term::print_human("protected proof written\n", ctx.presentation())?;
     Ok(())
 }
 

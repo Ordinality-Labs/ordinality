@@ -6,27 +6,37 @@ use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::waiter::{
-    notify_next_leader, CompletedAppend, ExclusiveOutcome, ExclusiveWaiter, FollowerHandle,
-    LeaderGuard, NextLeader, PendingAppend, QueueState, VerifiedAppend, Waiter, WaiterOutcome,
+    notify_next_leader, CompletedAppend, DelegationLoadFlight, ExclusiveOutcome, ExclusiveWaiter,
+    FollowerHandle, LeaderGuard, NextLeader, PendingAppend, QueueState, VerifiedAppend, Waiter,
+    WaiterOutcome,
 };
 use super::{ActionLog, CachedDelegation, KeyResolver, LogState};
 use crate::clock::Clock;
-use crate::crypto::{KeyPair, Profile, Signature};
+use crate::crypto::sign::ParsedVerifyKey;
+use crate::crypto::{KeyPair, Profile, PublicKey, Signature};
 use crate::encoding::Canonical;
 use crate::error::{DelegationError, KernelError};
 use crate::hash::HashAlgorithm;
-use crate::identity::delegation_covers;
+use crate::identity::{delegation_covers, Approval};
 use crate::log::authorize::{
     authorize_decoded_delegation, authorize_decoded_direct_action, check_profile,
     decode_repo_entry, preverify_cached_delegated_action, record_type, verify_stored_delegation,
-    DecodedRepoEntry, DelegationCache, VerifiedDelegation,
+    DecodedRepoEntry, DelegationCache, IdentityChangeToApply, IdentityState, IdentityUndo,
+    PreverifiedIdentityEntry, VerifiedDelegation,
 };
 use crate::log::checkpoint::Checkpoint;
 use crate::log::{LogStorage, ServerEnvelope, StoredEntry};
-use crate::record::SignedRecord;
+use crate::record::{SignedHeader, SignedRecord};
 
 /// Default maximum number of pre-verified entries coalesced into one group-commit batch.
 const DEFAULT_MAX_BATCH_SIZE: usize = 64;
+
+/// Read-mostly mirror of pre-parsed verification keys for identity and approval
+/// records, keyed by `SignedHeader`.
+pub(super) type IdentitySignerMap = HashMap<SignedHeader, Arc<ParsedVerifyKey>>;
+
+/// In-flight single-flight delegation loads keyed by delegation `Entry_ID`.
+pub(super) type DelegationLoadMap = HashMap<Vec<u8>, Arc<DelegationLoadFlight>>;
 
 fn lock_poisoned() -> KernelError {
     KernelError::InvalidParams("concurrent action log lock poisoned")
@@ -90,6 +100,7 @@ enum BatchItemOutcome {
     Accepted {
         envelope: ServerEnvelope,
         envelope_bytes: Vec<u8>,
+        envelope_hash: Vec<u8>,
         entry_id: Vec<u8>,
         verified_delegation: Option<Arc<VerifiedDelegation>>,
     },
@@ -97,28 +108,31 @@ enum BatchItemOutcome {
 
 /// Thread-safe leader-follower group-commit wrapper around [`ActionLog`].
 ///
-/// For [`LogKind::Repo`](super::LogKind::Repo) entries (direct actions,
-/// delegation records, and delegated actions whose delegation is present in
-/// the verified cache), record decoding, profile checking, `entry_id` hashing,
-/// and signature verification run outside the commit lock so multiple threads
-/// verify in parallel across CPU cores. Waiting writers coalesce into one
-/// [`LogStorage::append_batch`] flush led by one caller thread, with no
-/// background OS threads.
+/// For both [`LogKind::Repo`](super::LogKind::Repo) entries (direct actions,
+/// delegation records, and delegated actions — including cold delegation cache
+/// misses coordinated via per-`delegation_id` single-flight loading) and
+/// [`LogKind::Identity`](super::LogKind::Identity) entries whose signer is
+/// carried or present in the read-mostly signer mirror, record decoding,
+/// profile checking, `entry_id` hashing, and signature verification run outside
+/// the commit lock so multiple threads verify in parallel across CPU cores.
+/// Waiting writers coalesce into one [`LogStorage::append_batch`] flush led by
+/// one caller thread, with no background OS threads.
 ///
-/// Delegated actions on a delegation cache miss,
-/// [`LogKind::Identity`](super::LogKind::Identity) entries, and
-/// [`close_batch`](Self::close_batch) serialize cleanly with committed batches
-/// so they always observe an exact durable prefix.
+/// Uncached in-flight delegation misses and unknown-signer identity mirror
+/// misses serialize cleanly with committed batches so they always observe an
+/// exact durable prefix.
 pub struct ConcurrentActionLog<S: LogStorage> {
     log_id: Vec<u8>,
-    is_identity: bool,
-    profile: Profile,
-    alg: HashAlgorithm,
+    pub(super) is_identity: bool,
+    pub(super) profile: Profile,
+    pub(super) alg: HashAlgorithm,
     pub(super) max_batch_size: usize,
     pub(super) state: RwLock<LogState>,
     pub(super) storage: Mutex<S>,
     pub(super) clock: Mutex<Box<dyn Clock>>,
     pub(super) delegation_cache: RwLock<DelegationCache>,
+    pub(super) delegation_loads: Mutex<DelegationLoadMap>,
+    pub(super) identity_signers: RwLock<IdentitySignerMap>,
     pub(super) queue: Mutex<QueueState>,
 }
 
@@ -147,6 +161,12 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         let profile = state.profile;
         let alg = state.alg;
         let delegation_cache = RwLock::new(state.delegations.clone());
+        let identity_signers = RwLock::new(
+            state
+                .identity
+                .as_ref()
+                .map_or_else(HashMap::new, IdentityState::parsed_signers),
+        );
         Self {
             log_id,
             is_identity,
@@ -157,92 +177,10 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             storage: Mutex::new(storage),
             clock: Mutex::new(clock),
             delegation_cache,
+            delegation_loads: Mutex::new(HashMap::new()),
+            identity_signers,
             queue: Mutex::new(QueueState::default()),
         }
-    }
-
-    /// Appends a signed entry and returns its durable [`ServerEnvelope`].
-    ///
-    /// Never returns `Ok` until the entry's batch has been durably persisted
-    /// by [`LogStorage::append_batch`] (or [`LogStorage::append`] on the
-    /// sequential path) and applied to in-memory log state.
-    pub fn append(
-        &self,
-        payload: &[u8],
-        sig: &Signature,
-        keys: &dyn KeyResolver,
-        identity_position: u64,
-    ) -> Result<ServerEnvelope, KernelError> {
-        if self.is_identity {
-            return self.with_exclusive_log(|| {
-                self.append_exclusive(payload, sig, keys, identity_position)
-            });
-        }
-
-        // 1. Single-pass tag, profile, header, and record decode outside the commit lock.
-        let decoded = decode_repo_entry(self.profile, payload)?;
-
-        // 2. Signature verification and authorization outside the commit lock.
-        let (delegated_action, verified_delegation) = match decoded {
-            DecodedRepoEntry::Action { header, record } => match &record.delegation {
-                None => {
-                    authorize_decoded_direct_action(
-                        &header,
-                        &record,
-                        self.profile,
-                        payload,
-                        sig,
-                        keys,
-                        identity_position,
-                    )?;
-                    (None, None)
-                }
-                Some(delegation_id) => {
-                    let cached = self.read_delegation_cache()?.get(delegation_id);
-                    let Some(del) = cached else {
-                        return self.with_exclusive_log(|| {
-                            self.append_exclusive(payload, sig, keys, identity_position)
-                        });
-                    };
-                    preverify_cached_delegated_action(
-                        &header,
-                        &record,
-                        &del,
-                        payload,
-                        sig,
-                        keys,
-                        identity_position,
-                    )?;
-                    (Some((record, del)), None)
-                }
-            },
-            DecodedRepoEntry::Delegation { header, record } => {
-                let verified = Arc::new(authorize_decoded_delegation(
-                    &header,
-                    record,
-                    self.profile,
-                    payload,
-                    sig,
-                    keys,
-                    identity_position,
-                )?);
-                (None, Some(verified))
-            }
-        };
-
-        // 3. Entry_ID hashing and signature hashing outside the commit lock.
-        let entry_id = self.alg.digest(payload);
-        let sig_hash = self.alg.digest(sig.bytes());
-
-        self.submit_verified(VerifiedAppend {
-            payload: payload.to_vec(),
-            signature: sig.clone(),
-            entry_id,
-            sig_hash,
-            identity_position,
-            delegated_action,
-            verified_delegation,
-        })
     }
 
     /// Closes a batch over the current durable prefix, snapshotting from the
@@ -337,7 +275,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         self.max_batch_size
     }
 
-    fn lock_queue(&self) -> Result<MutexGuard<'_, QueueState>, KernelError> {
+    pub(super) fn lock_queue(&self) -> Result<MutexGuard<'_, QueueState>, KernelError> {
         self.queue.lock().map_err(|_| lock_poisoned())
     }
 
@@ -345,11 +283,11 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         self.state.read().map_err(|_| lock_poisoned())
     }
 
-    fn write_state(&self) -> Result<RwLockWriteGuard<'_, LogState>, KernelError> {
+    pub(super) fn write_state(&self) -> Result<RwLockWriteGuard<'_, LogState>, KernelError> {
         self.state.write().map_err(|_| lock_poisoned())
     }
 
-    fn lock_storage(&self) -> Result<MutexGuard<'_, S>, KernelError> {
+    pub(super) fn lock_storage(&self) -> Result<MutexGuard<'_, S>, KernelError> {
         self.storage.lock().map_err(|_| lock_poisoned())
     }
 
@@ -375,8 +313,28 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         self.delegation_cache.read().map_err(|_| lock_poisoned())
     }
 
-    fn write_delegation_cache(&self) -> Result<RwLockWriteGuard<'_, DelegationCache>, KernelError> {
+    pub(super) fn write_delegation_cache(
+        &self,
+    ) -> Result<RwLockWriteGuard<'_, DelegationCache>, KernelError> {
         self.delegation_cache.write().map_err(|_| lock_poisoned())
+    }
+
+    pub(super) fn read_identity_signers(
+        &self,
+    ) -> Result<RwLockReadGuard<'_, IdentitySignerMap>, KernelError> {
+        self.identity_signers.read().map_err(|_| lock_poisoned())
+    }
+
+    pub(super) fn write_identity_signers(
+        &self,
+    ) -> Result<RwLockWriteGuard<'_, IdentitySignerMap>, KernelError> {
+        self.identity_signers.write().map_err(|_| lock_poisoned())
+    }
+
+    pub(super) fn lock_delegation_loads(
+        &self,
+    ) -> Result<MutexGuard<'_, DelegationLoadMap>, KernelError> {
+        self.delegation_loads.lock().map_err(|_| lock_poisoned())
     }
 
     pub(super) fn with_exclusive_log<R>(
@@ -417,7 +375,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
     /// `self.queue`. Releases `state` before calling `storage.append` and
     /// publishes in-memory state updates only after `storage.append` returns
     /// `Ok(())`.
-    fn append_exclusive(
+    pub(super) fn append_exclusive(
         &self,
         payload: &[u8],
         sig: &Signature,
@@ -555,6 +513,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             let mut state = self.write_state()?;
             state.record_accepted(index, entry_id.clone(), &envelope_bytes, change);
             if let Some(ref del) = pending_delegation {
+                state.delegation_indices.push((entry_id.clone(), index));
                 state.delegations.insert(entry_id.clone(), Arc::clone(del));
             }
         }
@@ -564,7 +523,10 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         Ok(envelope)
     }
 
-    fn submit_verified(&self, item: VerifiedAppend) -> Result<ServerEnvelope, KernelError> {
+    pub(super) fn submit_verified(
+        &self,
+        item: VerifiedAppend,
+    ) -> Result<ServerEnvelope, KernelError> {
         let queued = {
             let mut q = self.lock_queue()?;
             if q.poisoned {
@@ -667,6 +629,8 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         let mut to_persist: Vec<StoredEntry> = Vec::with_capacity(batch.len());
         let mut outcomes: Vec<(Option<FollowerHandle>, BatchItemOutcome)> =
             Vec::with_capacity(batch.len());
+        let mut identity_undos: Vec<IdentityUndo> = Vec::new();
+        let mut added_identity_keys: Vec<(SignedHeader, PublicKey)> = Vec::new();
 
         for ((id, item), existing_index) in batch.into_iter().zip(existing_dups) {
             if let Some(existing_index) = existing_index {
@@ -708,24 +672,96 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                     continue;
                 }
             }
-            let envelope = ServerEnvelope {
-                index: next_index,
-                prev_entry_hash: prev_entry_hash.clone(),
-                entry_id: item.entry_id.clone(),
-                sig_hash: item.sig_hash,
-                server_time,
-                identity_position: item.identity_position,
-                merge_record: None,
-            };
-            let envelope_bytes = match envelope.encode() {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(e)));
+
+            let (envelope, envelope_bytes) = if let Some(entry) = item.identity_entry {
+                let mut state = self.write_state()?;
+                let Some(id_state) = state.identity.as_mut() else {
+                    outcomes.push((
+                        id,
+                        BatchItemOutcome::AlreadyCommittedError(KernelError::InvalidParams(
+                            "not an identity log",
+                        )),
+                    ));
                     continue;
+                };
+                let (tentative_change, added_key) = match entry {
+                    PreverifiedIdentityEntry::Identity { record, signer } => {
+                        if let Err(err) = id_state.authorize_identity(
+                            next_index,
+                            &item.entry_id,
+                            &record,
+                            &signer,
+                        ) {
+                            outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(err)));
+                            continue;
+                        }
+                        let added_key = record
+                            .change
+                            .public_key()
+                            .map(|pk| (SignedHeader::for_key(pk), pk.clone()));
+                        (IdentityChangeToApply::Record(record), added_key)
+                    }
+                    PreverifiedIdentityEntry::Approval { record, approver } => {
+                        if let Err(err) =
+                            id_state.authorize_approval(next_index, &record, &approver)
+                        {
+                            outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(err)));
+                            continue;
+                        }
+                        let approved = record.approved.clone();
+                        (
+                            IdentityChangeToApply::Approval(
+                                approved,
+                                Approval { approver, record },
+                            ),
+                            None,
+                        )
+                    }
+                };
+                let envelope = ServerEnvelope {
+                    index: next_index,
+                    prev_entry_hash: prev_entry_hash.clone(),
+                    entry_id: item.entry_id.clone(),
+                    sig_hash: item.sig_hash,
+                    server_time,
+                    identity_position: next_index,
+                    merge_record: None,
+                };
+                let envelope_bytes = match envelope.encode() {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(e)));
+                        continue;
+                    }
+                };
+                let undo = id_state.apply_tentative(next_index, tentative_change);
+                identity_undos.push(undo);
+                if let Some(added) = added_key {
+                    added_identity_keys.push(added);
                 }
+                (envelope, envelope_bytes)
+            } else {
+                let envelope = ServerEnvelope {
+                    index: next_index,
+                    prev_entry_hash: prev_entry_hash.clone(),
+                    entry_id: item.entry_id.clone(),
+                    sig_hash: item.sig_hash,
+                    server_time,
+                    identity_position: item.identity_position,
+                    merge_record: None,
+                };
+                let envelope_bytes = match envelope.encode() {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(e)));
+                        continue;
+                    }
+                };
+                (envelope, envelope_bytes)
             };
 
-            prev_entry_hash = self.alg.digest(&envelope_bytes);
+            let envelope_hash = self.alg.digest(&envelope_bytes);
+            prev_entry_hash = envelope_hash.clone();
             next_index = incremented;
             batch_envelopes.insert(item.entry_id.clone(), envelope.clone());
             to_persist.push(StoredEntry {
@@ -738,6 +774,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                 BatchItemOutcome::Accepted {
                     envelope,
                     envelope_bytes,
+                    envelope_hash,
                     entry_id: item.entry_id,
                     verified_delegation: item.verified_delegation,
                 },
@@ -762,17 +799,22 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                             BatchItemOutcome::Accepted {
                                 envelope,
                                 envelope_bytes,
+                                envelope_hash,
                                 entry_id,
                                 verified_delegation,
                             } => {
                                 if let Some(del) = verified_delegation {
+                                    state
+                                        .delegation_indices
+                                        .push((entry_id.clone(), envelope.index));
                                     state.delegations.insert(entry_id.clone(), Arc::clone(&del));
                                     newly_cached.push((entry_id.clone(), del));
                                 }
-                                state.record_accepted(
+                                state.record_accepted_with_hash(
                                     envelope.index,
                                     entry_id,
                                     &envelope_bytes,
+                                    envelope_hash,
                                     None,
                                 );
                                 Ok(envelope)
@@ -791,8 +833,22 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                         cache.insert(entry_id, del);
                     }
                 }
+                if !added_identity_keys.is_empty() {
+                    let mut signers = self.write_identity_signers()?;
+                    for (header, pk) in added_identity_keys {
+                        signers.insert(header, Arc::new(ParsedVerifyKey::from_public_key(&pk)));
+                    }
+                }
             }
             Err(storage_err) => {
+                if !identity_undos.is_empty() {
+                    let mut state = self.write_state()?;
+                    if let Some(id_state) = state.identity.as_mut() {
+                        for undo in identity_undos.into_iter().rev() {
+                            id_state.rollback(undo);
+                        }
+                    }
+                }
                 for (id, outcome) in outcomes {
                     let res = match outcome {
                         BatchItemOutcome::Accepted { .. }

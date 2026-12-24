@@ -1,5 +1,6 @@
 //! Value types of the pairwise rehearsal (`pqvcs/rehearsal/v1`, stage `pairs`).
 
+use super::plan_types::{ConflictGraph, GroupReport, WavePlan};
 use super::types::{Source, State};
 
 /// What the rehearsal did with one candidate.
@@ -109,6 +110,12 @@ pub(crate) struct Rehearsal {
     pub cap_bytes: u64,
     pub candidates: Vec<CandidateRow>,
     pub pairs: Vec<PairRow>,
+    /// Populated by full-stage `ord rehearse plan`; `None` for `stage: "pairs"`.
+    pub groups: Option<GroupReport>,
+    /// Populated by full-stage `ord rehearse plan`; `None` for `stage: "pairs"`.
+    pub graph: Option<ConflictGraph>,
+    /// Populated by full-stage `ord rehearse plan`; `None` for `stage: "pairs"`.
+    pub waves: Option<WavePlan>,
 }
 
 impl Rehearsal {

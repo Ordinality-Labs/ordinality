@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 mod git_excludes;
+mod pattern;
 
 #[cfg(test)]
 use crate::wc::MAX_GIT_CONFIG_BYTES;
@@ -28,180 +29,7 @@ use git_excludes::user_excludes_file;
 use git_excludes::ExcludesSetting;
 #[cfg(test)]
 use git_excludes::{configured_excludes_file, default_excludes_file, strip_comment, unquote};
-
-/// Inline segment buffer capacity for multi-segment `**` patterns before
-/// spilling to a heap `Vec`.
-const INLINE_SEGS: usize = 32;
-
-/// One matcher for a single byte of a path segment.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Tok {
-    Lit(u8),
-    /// `?`
-    Any,
-    /// `*`
-    Star,
-    /// `[...]`: the inclusive ranges, and whether the class is negated.
-    Class {
-        negated: bool,
-        ranges: Vec<(u8, u8)>,
-    },
-}
-
-/// Matcher for one path segment (contains no `/`).
-#[derive(Debug, Clone)]
-enum SegMatcher {
-    /// `*`
-    Any,
-    /// Plain literal bytes with no wildcards.
-    Literal(Box<[u8]>),
-    /// `prefix*`
-    Prefix(Box<[u8]>),
-    /// `*suffix`
-    Suffix(Box<[u8]>),
-    /// `prefix*suffix`
-    PrefixSuffix {
-        prefix: Box<[u8]>,
-        suffix: Box<[u8]>,
-    },
-    /// General glob containing `?`, `[...]`, or multiple `*`s.
-    Glob(Box<[Tok]>),
-}
-
-impl SegMatcher {
-    fn from_toks(toks: Vec<Tok>) -> Self {
-        if toks.as_slice() == [Tok::Star] {
-            return Self::Any;
-        }
-        let mut star_idx: Option<usize> = None;
-        let mut simple = true;
-        for (i, tok) in toks.iter().enumerate() {
-            match tok {
-                Tok::Lit(_) => {}
-                Tok::Star if star_idx.is_none() => star_idx = Some(i),
-                _ => {
-                    simple = false;
-                    break;
-                }
-            }
-        }
-        if !simple {
-            return Self::Glob(toks.into_boxed_slice());
-        }
-        match star_idx {
-            None => Self::Literal(collect_lits(&toks)),
-            Some(0) => Self::Suffix(collect_lits(toks.get(1..).unwrap_or_default())),
-            Some(i) if i.saturating_add(1) == toks.len() => {
-                Self::Prefix(collect_lits(toks.get(..i).unwrap_or_default()))
-            }
-            Some(i) => Self::PrefixSuffix {
-                prefix: collect_lits(toks.get(..i).unwrap_or_default()),
-                suffix: collect_lits(toks.get(i.saturating_add(1)..).unwrap_or_default()),
-            },
-        }
-    }
-
-    fn matches(&self, seg: &[u8]) -> bool {
-        match self {
-            Self::Any => true,
-            Self::Literal(lit) => seg == lit.as_ref(),
-            Self::Prefix(pre) => seg.starts_with(pre.as_ref()),
-            Self::Suffix(suf) => seg.ends_with(suf.as_ref()),
-            Self::PrefixSuffix { prefix, suffix } => {
-                seg.len() >= prefix.len().saturating_add(suffix.len())
-                    && seg.starts_with(prefix.as_ref())
-                    && seg.ends_with(suffix.as_ref())
-            }
-            Self::Glob(toks) => star_match(toks, seg, |t| *t == Tok::Star, tok_matches),
-        }
-    }
-}
-
-fn collect_lits(toks: &[Tok]) -> Box<[u8]> {
-    toks.iter()
-        .filter_map(|t| match t {
-            Tok::Lit(b) => Some(*b),
-            _ => None,
-        })
-        .collect::<Vec<u8>>()
-        .into_boxed_slice()
-}
-
-/// One matcher for a segment of a path inside a `**` pattern.
-#[derive(Debug, Clone)]
-enum Seg {
-    /// `**` as a whole segment: zero or more segments.
-    AnyDepth,
-    Matcher(SegMatcher),
-}
-
-/// Specialized shape of a parsed `.gitignore` pattern.
-#[derive(Debug, Clone)]
-enum PatternKind {
-    /// Unanchored single segment (or `**/seg`): matches only the final
-    /// segment (basename) of the relative path.
-    Basename(SegMatcher),
-    /// Anchored single segment (e.g. `/build`): matches only a single-segment
-    /// relative path directly under the `.gitignore`'s directory.
-    RootSingle(SegMatcher),
-    /// Anchored multi-segment pattern with no `**` (e.g. `src/gen/*.rs`).
-    Fixed(Vec<SegMatcher>),
-    /// Multi-segment pattern containing `**` (e.g. `a/**/b`, `out/**`).
-    General(Vec<Seg>),
-}
-
-/// One line of a `.gitignore`, parsed.
-#[derive(Debug, Clone)]
-struct Pattern {
-    kind: PatternKind,
-    negated: bool,
-    dir_only: bool,
-}
-
-/// Lazily split path segments for `PatternKind::General`, using a stack array
-/// for normal depths so common paths allocate nothing.
-struct SegsBuf<'a> {
-    inline: [&'a [u8]; INLINE_SEGS],
-    len: usize,
-    heap: Vec<&'a [u8]>,
-    initialized: bool,
-}
-
-impl<'a> SegsBuf<'a> {
-    fn new() -> Self {
-        Self {
-            inline: [b"".as_slice(); INLINE_SEGS],
-            len: 0,
-            heap: Vec::new(),
-            initialized: false,
-        }
-    }
-
-    fn get_or_init(&mut self, rel: &'a [u8]) -> &[&'a [u8]] {
-        if !self.initialized {
-            self.initialized = true;
-            let mut iter = rel.split(|&b| b == b'/');
-            while let Some(part) = iter.next() {
-                if let Some(slot) = self.inline.get_mut(self.len) {
-                    *slot = part;
-                    self.len = self.len.saturating_add(1);
-                } else {
-                    let mut vec = Vec::with_capacity(INLINE_SEGS.saturating_add(8));
-                    vec.extend_from_slice(&self.inline);
-                    vec.push(part);
-                    vec.extend(iter);
-                    self.heap = vec;
-                    break;
-                }
-            }
-        }
-        if !self.heap.is_empty() {
-            self.heap.as_slice()
-        } else {
-            self.inline.get(..self.len).unwrap_or_default()
-        }
-    }
-}
+use pattern::{file_patterns, FoldedBytes, Pattern, PatternKind, SegMatcher, SegsBuf};
 
 /// Which of Git's repository-wide exclude files a pattern came from.
 ///
@@ -275,22 +103,28 @@ impl RuleList {
         self.count == 0
     }
 
-    fn extend(&mut self, patterns: impl IntoIterator<Item = Pattern>) {
+    fn extend(&mut self, patterns: impl IntoIterator<Item = Pattern>, ignore_case: bool) {
         for pattern in patterns {
             let idx = self.count;
             self.count = self.count.saturating_add(1);
             let ignored = !pattern.negated;
             let dir_only = pattern.dir_only;
             match pattern.kind {
-                PatternKind::Basename(SegMatcher::Literal(lit)) => {
+                PatternKind::Basename(SegMatcher::Literal(mut lit)) => {
+                    if ignore_case {
+                        lit.make_ascii_lowercase();
+                    }
                     self.literals
                         .entry(lit)
                         .or_default()
                         .record(idx, ignored, dir_only);
                 }
-                PatternKind::Basename(SegMatcher::Suffix(suf)) if suf.starts_with(b".") => {
+                PatternKind::Basename(SegMatcher::Suffix(mut suf)) if suf.starts_with(b".") => {
                     if suf.get(1..).is_some_and(|rest| rest.contains(&b'.')) {
                         self.has_multi_dot_ext = true;
+                    }
+                    if ignore_case {
+                        suf.make_ascii_lowercase();
                     }
                     self.extensions
                         .entry(suf)
@@ -311,31 +145,42 @@ impl RuleList {
         }
     }
 
-    fn verdict(&self, rel: &[u8], basename: &[u8], has_slash: bool, is_dir: bool) -> Option<bool> {
+    fn verdict(
+        &self,
+        rel: &[u8],
+        basename: &[u8],
+        has_slash: bool,
+        is_dir: bool,
+        ignore_case: bool,
+    ) -> Option<bool> {
         if self.is_empty() {
             return None;
         }
         let mut best: Option<(usize, bool)> = None;
-        if !self.literals.is_empty() {
-            if let Some(slot) = self.literals.get(basename) {
-                update_best(&mut best, slot.get(is_dir));
+        if !self.literals.is_empty() || !self.extensions.is_empty() {
+            let folded = FoldedBytes::new(basename, ignore_case);
+            let key = folded.as_slice();
+            if !self.literals.is_empty() {
+                if let Some(slot) = self.literals.get(key) {
+                    update_best(&mut best, slot.get(is_dir));
+                }
             }
-        }
-        if !self.extensions.is_empty() {
-            if self.has_multi_dot_ext {
-                for (i, &b) in basename.iter().enumerate() {
-                    if b == b'.' {
-                        if let Some(ext) = basename.get(i..) {
-                            if let Some(slot) = self.extensions.get(ext) {
-                                update_best(&mut best, slot.get(is_dir));
+            if !self.extensions.is_empty() {
+                if self.has_multi_dot_ext {
+                    for (i, &b) in key.iter().enumerate() {
+                        if b == b'.' {
+                            if let Some(ext) = key.get(i..) {
+                                if let Some(slot) = self.extensions.get(ext) {
+                                    update_best(&mut best, slot.get(is_dir));
+                                }
                             }
                         }
                     }
-                }
-            } else if let Some(dot) = basename.iter().rposition(|&b| b == b'.') {
-                if let Some(ext) = basename.get(dot..) {
-                    if let Some(slot) = self.extensions.get(ext) {
-                        update_best(&mut best, slot.get(is_dir));
+                } else if let Some(dot) = key.iter().rposition(|&b| b == b'.') {
+                    if let Some(ext) = key.get(dot..) {
+                        if let Some(slot) = self.extensions.get(ext) {
+                            update_best(&mut best, slot.get(is_dir));
+                        }
                     }
                 }
             }
@@ -351,7 +196,7 @@ impl RuleList {
                 }
                 if entry
                     .pattern
-                    .matches(rel, basename, has_slash, &mut segs_buf)
+                    .matches(rel, basename, has_slash, &mut segs_buf, ignore_case)
                 {
                     return Some(!entry.pattern.negated);
                 }
@@ -385,6 +230,7 @@ struct ScopedRules {
 /// repository-wide files from [`IgnoreRules::add_exclude_file`].
 #[derive(Debug, Clone, Default)]
 pub struct IgnoreRules {
+    ignore_case: bool,
     root: RuleList,
     nested: HashMap<Vec<u8>, RuleList>,
     /// Active nested `.gitignore` scopes pushed during a top-down directory
@@ -400,9 +246,18 @@ pub struct IgnoreRules {
 }
 
 impl IgnoreRules {
-    /// No rules: nothing is ignored.
+    /// No rules: nothing is ignored (case-sensitive by default).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// No rules, matching patterns ASCII case-insensitively when `ignore_case`
+    /// is true (matching Git's `core.ignorecase` / `WM_CASEFOLD` semantics).
+    pub fn with_ignore_case(ignore_case: bool) -> Self {
+        Self {
+            ignore_case,
+            ..Self::default()
+        }
     }
 
     /// Whether no patterns have been loaded.
@@ -419,11 +274,12 @@ impl IgnoreRules {
     /// below every `.gitignore`; `core.excludesFile` applies below
     /// `.git/info/exclude`, as gitignore(5) orders them.
     pub fn add_exclude_file(&mut self, source: ExcludeSource, contents: &[u8]) {
+        let ignore_case = self.ignore_case;
         let list = match source {
             ExcludeSource::InfoExclude => &mut self.info_exclude,
             ExcludeSource::ExcludesFile => &mut self.excludes_file,
         };
-        list.extend(file_patterns(contents));
+        list.extend(file_patterns(contents), ignore_case);
     }
 
     /// Adds the contents of the `.gitignore` in `dir` (`b""` for the root,
@@ -432,7 +288,7 @@ impl IgnoreRules {
     pub fn add_file(&mut self, dir: &[u8], contents: &[u8]) {
         let patterns = file_patterns(contents);
         if dir.is_empty() {
-            self.root.extend(patterns);
+            self.root.extend(patterns, self.ignore_case);
             return;
         }
         let mut parsed = patterns.peekable();
@@ -442,12 +298,13 @@ impl IgnoreRules {
         if dir.len() > self.max_nested_dir_len {
             self.max_nested_dir_len = dir.len();
         }
-        if let Some(list) = self.nested.get_mut(dir) {
-            list.extend(parsed);
+        let key = FoldedBytes::new(dir, self.ignore_case);
+        if let Some(list) = self.nested.get_mut(key.as_slice()) {
+            list.extend(parsed, self.ignore_case);
         } else {
             let mut list = RuleList::default();
-            list.extend(parsed);
-            self.nested.insert(dir.to_vec(), list);
+            list.extend(parsed, self.ignore_case);
+            self.nested.insert(key.as_slice().to_vec(), list);
         }
     }
 
@@ -458,7 +315,7 @@ impl IgnoreRules {
     /// exit), or `false` when `contents` held no patterns.
     pub fn push_scope(&mut self, dir: &[u8], contents: &[u8]) -> bool {
         let mut rules = RuleList::default();
-        rules.extend(file_patterns(contents));
+        rules.extend(file_patterns(contents), self.ignore_case);
         if rules.is_empty() {
             return false;
         }
@@ -555,18 +412,26 @@ impl IgnoreRules {
                 continue;
             }
             let rel_has_slash = rel.len() > basename.len();
-            if let Some(answer) = scope.rules.verdict(rel, basename, rel_has_slash, is_dir) {
+            if let Some(answer) =
+                scope
+                    .rules
+                    .verdict(rel, basename, rel_has_slash, is_dir, self.ignore_case)
+            {
                 return answer;
             }
         }
         let has_slash = path.len() > basename.len();
-        if let Some(answer) = self.root.verdict(path, basename, has_slash, is_dir) {
+        if let Some(answer) = self
+            .root
+            .verdict(path, basename, has_slash, is_dir, self.ignore_case)
+        {
             return answer;
         }
         // Git's own files come last: either can hold a negation that a
         // `.gitignore` overrides, but not the other way round.
         for list in [&self.info_exclude, &self.excludes_file] {
-            if let Some(answer) = list.verdict(path, basename, has_slash, is_dir) {
+            if let Some(answer) = list.verdict(path, basename, has_slash, is_dir, self.ignore_case)
+            {
                 return answer;
             }
         }
@@ -595,9 +460,11 @@ impl IgnoreRules {
                         if rel.is_empty() {
                             continue;
                         }
-                        if let Some(list) = self.nested.get(dir) {
+                        let dir_key = FoldedBytes::new(dir, self.ignore_case);
+                        if let Some(list) = self.nested.get(dir_key.as_slice()) {
                             let rel_has_slash = i < last;
-                            if let Some(answer) = list.verdict(rel, basename, rel_has_slash, is_dir)
+                            if let Some(answer) =
+                                list.verdict(rel, basename, rel_has_slash, is_dir, self.ignore_case)
                             {
                                 return answer;
                             }
@@ -606,16 +473,25 @@ impl IgnoreRules {
                 }
             }
         }
-        if let Some(answer) = self
-            .root
-            .verdict(path, basename, last_slash.is_some(), is_dir)
-        {
+        if let Some(answer) = self.root.verdict(
+            path,
+            basename,
+            last_slash.is_some(),
+            is_dir,
+            self.ignore_case,
+        ) {
             return answer;
         }
         // Git's own files come last: either can hold a negation that a
         // `.gitignore` overrides, but not the other way round.
         for list in [&self.info_exclude, &self.excludes_file] {
-            if let Some(answer) = list.verdict(path, basename, last_slash.is_some(), is_dir) {
+            if let Some(answer) = list.verdict(
+                path,
+                basename,
+                last_slash.is_some(),
+                is_dir,
+                self.ignore_case,
+            ) {
                 return answer;
             }
         }
@@ -623,25 +499,15 @@ impl IgnoreRules {
     }
 }
 
-/// The patterns in the bytes of a file in gitignore format, whether a
-/// `.gitignore` or one of Git's exclude files: a leading UTF-8 BOM and CRLF
-/// line endings are handled, and blank lines and comments skipped.
-fn file_patterns(contents: &[u8]) -> impl Iterator<Item = Pattern> + '_ {
-    let contents = contents.strip_prefix(b"\xef\xbb\xbf").unwrap_or(contents);
-    contents
-        .split(|&b| b == b'\n')
-        .filter_map(|line| parse_line(line.strip_suffix(b"\r").unwrap_or(line)))
-}
-
 /// The exclude files Git contributes to the Repository at `root`, lowest
 /// precedence first, or `None` when `root` has no Colocated_Git.
 ///
 /// A Repository is colocated when `<root>/.git` is a directory and colocation
-/// wrote `<sor_dir>/git/config` (Requirement 4.4). Until it did, no Repository
+/// wrote `<ord_dir>/git/config` (Requirement 4.4). Until it did, no Repository
 /// is colocated and a Snapshot reads no Git file at all.
-pub fn git_excludes(root: &Path, sor_dir: &Path) -> Option<Vec<(ExcludeSource, PathBuf)>> {
+pub fn git_excludes(root: &Path, ord_dir: &Path) -> Option<Vec<(ExcludeSource, PathBuf)>> {
     if !crate::helpers::is_real_dir(&root.join(".git"))
-        || !crate::helpers::is_real_file(&sor_dir.join("git").join("config"))
+        || !crate::helpers::is_real_file(&ord_dir.join("git").join("config"))
     {
         return None;
     }
@@ -658,288 +524,6 @@ fn exclude_file_list(root: &Path, excludes_file: Option<PathBuf>) -> Vec<(Exclud
         root.join(".git").join("info").join("exclude"),
     ));
     files
-}
-
-impl Pattern {
-    fn matches<'a>(
-        &self,
-        rel: &'a [u8],
-        basename: &[u8],
-        has_slash: bool,
-        segs_buf: &mut Option<SegsBuf<'a>>,
-    ) -> bool {
-        match &self.kind {
-            PatternKind::Basename(m) => m.matches(basename),
-            PatternKind::RootSingle(m) => !has_slash && m.matches(rel),
-            PatternKind::Fixed(matchers) => {
-                if !has_slash {
-                    return false;
-                }
-                let mut parts = rel.split(|&b| b == b'/');
-                for m in matchers {
-                    let Some(part) = parts.next() else {
-                        return false;
-                    };
-                    if !m.matches(part) {
-                        return false;
-                    }
-                }
-                parts.next().is_none()
-            }
-            PatternKind::General(segs) => {
-                if let Some(Seg::Matcher(first_m)) = segs.first() {
-                    let first_seg = if has_slash {
-                        rel.split(|&b| b == b'/').next().unwrap_or(rel)
-                    } else {
-                        rel
-                    };
-                    if !first_m.matches(first_seg) {
-                        return false;
-                    }
-                }
-                if let Some(Seg::Matcher(last_m)) = segs.last() {
-                    if !last_m.matches(basename) {
-                        return false;
-                    }
-                }
-                let path_segs = segs_buf.get_or_insert_with(SegsBuf::new).get_or_init(rel);
-                star_match(
-                    segs,
-                    path_segs,
-                    |s| matches!(s, Seg::AnyDepth),
-                    |s, seg| match s {
-                        Seg::AnyDepth => false,
-                        Seg::Matcher(m) => m.matches(seg),
-                    },
-                )
-            }
-        }
-    }
-}
-
-fn tok_matches(tok: &Tok, byte: &u8) -> bool {
-    match tok {
-        Tok::Lit(l) => l == byte,
-        Tok::Any => true,
-        Tok::Star => false,
-        Tok::Class { negated, ranges } => {
-            ranges.iter().any(|&(lo, hi)| lo <= *byte && *byte <= hi) != *negated
-        }
-    }
-}
-
-/// Matches all of `text` against `pat`, where a pattern item for which
-/// `is_star` holds matches any number of text items (including none) and
-/// every other item matches exactly one text item for which `eq` holds.
-/// Remembers only the last star, so it runs in O(pattern x text) even on
-/// hostile patterns.
-fn star_match<P, T>(
-    pat: &[P],
-    text: &[T],
-    is_star: impl Fn(&P) -> bool,
-    eq: impl Fn(&P, &T) -> bool,
-) -> bool {
-    let (mut p, mut t) = (0usize, 0usize);
-    // Pattern and text positions to resume from when the next item fails.
-    let mut resume: Option<(usize, usize)> = None;
-    loop {
-        if t >= text.len() {
-            while pat.get(p).is_some_and(&is_star) {
-                p = p.saturating_add(1);
-            }
-            return p >= pat.len();
-        }
-        match (pat.get(p), text.get(t)) {
-            (Some(item), _) if is_star(item) => {
-                p = p.saturating_add(1);
-                resume = Some((p, t));
-            }
-            (Some(item), Some(unit)) if eq(item, unit) => {
-                p = p.saturating_add(1);
-                t = t.saturating_add(1);
-            }
-            _ => match resume {
-                Some((rp, rt)) => {
-                    let next = rt.saturating_add(1);
-                    resume = Some((rp, next));
-                    p = rp;
-                    t = next;
-                }
-                None => return false,
-            },
-        }
-    }
-}
-
-/// Parses one line (no line ending) into a pattern; `None` for a blank line,
-/// a comment, and a pattern that can never match (an unclosed `[` or a
-/// trailing `\`).
-fn parse_line(line: &[u8]) -> Option<Pattern> {
-    let line = trim_trailing_spaces(line);
-    if line.first().is_none_or(|&b| b == b'#') {
-        return None;
-    }
-    let (negated, body) = match line.strip_prefix(b"!") {
-        Some(rest) => (true, rest),
-        None => (false, line),
-    };
-    let (dir_only, body) = match body.strip_suffix(b"/") {
-        Some(rest) => (true, rest),
-        None => (false, body),
-    };
-    let anchored = body.contains(&b'/');
-    let body = body.strip_prefix(b"/").unwrap_or(body);
-    if body.is_empty() {
-        return None;
-    }
-    let mut segs = Vec::new();
-    if !anchored {
-        segs.push(Seg::AnyDepth);
-    }
-    for part in body.split(|&b| b == b'/') {
-        let seg = if part == b"**" {
-            if matches!(segs.last(), Some(Seg::AnyDepth)) {
-                continue;
-            }
-            Seg::AnyDepth
-        } else {
-            Seg::Matcher(SegMatcher::from_toks(parse_glob(part)?))
-        };
-        segs.push(seg);
-    }
-    // A trailing `**` matches what is inside, not the directory itself: at
-    // least one segment, then any number more.
-    if matches!(segs.last(), Some(Seg::AnyDepth)) {
-        segs.pop();
-        segs.push(Seg::Matcher(SegMatcher::Any));
-        segs.push(Seg::AnyDepth);
-    }
-    let kind = classify_segs(segs);
-    Some(Pattern {
-        kind,
-        negated,
-        dir_only,
-    })
-}
-
-fn classify_segs(mut segs: Vec<Seg>) -> PatternKind {
-    if segs.len() == 2 && matches!(segs.first(), Some(Seg::AnyDepth)) {
-        if let Some(Seg::Matcher(m)) = segs.pop() {
-            return PatternKind::Basename(m);
-        }
-    }
-    if segs.len() == 1 {
-        if let Some(Seg::Matcher(m)) = segs.pop() {
-            return PatternKind::RootSingle(m);
-        }
-    }
-    if !segs.iter().any(|s| matches!(s, Seg::AnyDepth)) {
-        let matchers = segs
-            .into_iter()
-            .filter_map(|s| match s {
-                Seg::Matcher(m) => Some(m),
-                Seg::AnyDepth => None,
-            })
-            .collect();
-        return PatternKind::Fixed(matchers);
-    }
-    PatternKind::General(segs)
-}
-
-/// Drops trailing spaces unless a `\` escapes them.
-fn trim_trailing_spaces(line: &[u8]) -> &[u8] {
-    let mut first_trailing_space: Option<usize> = None;
-    let mut i = 0usize;
-    while let Some(&b) = line.get(i) {
-        match b {
-            b' ' => {
-                first_trailing_space.get_or_insert(i);
-            }
-            b'\\' => {
-                i = i.saturating_add(1);
-                if i >= line.len() {
-                    return line;
-                }
-                first_trailing_space = None;
-            }
-            _ => first_trailing_space = None,
-        }
-        i = i.saturating_add(1);
-    }
-    first_trailing_space
-        .and_then(|n| line.get(..n))
-        .unwrap_or(line)
-}
-
-/// Parses the bytes of one path segment into byte matchers.
-fn parse_glob(segment: &[u8]) -> Option<Vec<Tok>> {
-    let mut toks = Vec::new();
-    let mut rest = segment;
-    while let Some((&c, tail)) = rest.split_first() {
-        rest = tail;
-        match c {
-            b'*' => {
-                if toks.last() != Some(&Tok::Star) {
-                    toks.push(Tok::Star);
-                }
-            }
-            b'?' => toks.push(Tok::Any),
-            b'[' => {
-                let (class, after) = parse_class(rest)?;
-                toks.push(class);
-                rest = after;
-            }
-            b'\\' => {
-                let (&escaped, after) = rest.split_first()?;
-                toks.push(Tok::Lit(escaped));
-                rest = after;
-            }
-            _ => toks.push(Tok::Lit(c)),
-        }
-    }
-    Some(toks)
-}
-
-/// Parses a `[...]` class whose `[` is already consumed. A `]` first in the
-/// class is a member; `a-z` is a range; `\` escapes. Returns the class and
-/// the bytes after its `]`, or `None` when it is never closed.
-fn parse_class(mut rest: &[u8]) -> Option<(Tok, &[u8])> {
-    let mut negated = false;
-    if let Some((b'!' | b'^', tail)) = rest.split_first() {
-        negated = true;
-        rest = tail;
-    }
-    let mut ranges = Vec::new();
-    let mut first = true;
-    loop {
-        let (&c, tail) = rest.split_first()?;
-        rest = tail;
-        if c == b']' && !first {
-            return Some((Tok::Class { negated, ranges }, rest));
-        }
-        first = false;
-        let lo = if c == b'\\' {
-            let (&escaped, tail) = rest.split_first()?;
-            rest = tail;
-            escaped
-        } else {
-            c
-        };
-        let mut hi = lo;
-        if let Some((b'-', after_dash)) = rest.split_first() {
-            if let Some((&h, tail)) = after_dash.split_first() {
-                if h == b'\\' {
-                    let (&escaped, tail) = tail.split_first()?;
-                    hi = escaped;
-                    rest = tail;
-                } else if h != b']' {
-                    hi = h;
-                    rest = tail;
-                }
-            }
-        }
-        ranges.push((lo, hi));
-    }
 }
 
 #[cfg(test)]

@@ -1290,13 +1290,6 @@ mod tests {
     use super::*;
     use pqvcs_server_foundation::config::Profile;
 
-    fn id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
     fn cursor(fill: u8) -> RemoteCursor {
         RemoteCursor {
             domain: [0xd0; 16],
@@ -1304,11 +1297,11 @@ mod tests {
             journal_log: [0x10; 16],
             repo_log: [0x11; 16],
             main_size: 2,
-            main: id(fill),
+            main: TypedId::sha384_filled(fill),
             journal_size: 4,
-            journal_root: id(fill.wrapping_add(1)),
+            journal_root: TypedId::sha384_filled(fill.wrapping_add(1)),
             publication_serial: 6,
-            publication_head: id(fill.wrapping_add(2)),
+            publication_head: TypedId::sha384_filled(fill.wrapping_add(2)),
             receipt_bytes: Vec::new(),
         }
     }
@@ -1319,7 +1312,7 @@ mod tests {
         let bytes = cursor.encode().expect("encode");
         assert_eq!(RemoteCursor::decode(&bytes).expect("decode"), cursor);
         let mut changed = cursor.clone();
-        changed.main = id(8);
+        changed.main = TypedId::sha384_filled(8);
         assert_eq!(
             cursor.check_successor(&changed),
             Err(ClientLandSyncError::CursorRollback { field: "main" })
@@ -1332,14 +1325,16 @@ mod tests {
             token: [9; 16],
             canonical_payload: b"payload".to_vec(),
             signed_intent: b"signed".to_vec(),
-            entry: id(1),
+            entry: TypedId::sha384_filled(1),
             base_main_size: 2,
-            base_main: id(2),
+            base_main: TypedId::sha384_filled(2),
         })
         .expect("pending");
         let bytes = pending.encode().expect("encode");
         assert_eq!(LandOutbox::decode(&bytes).expect("decode"), pending);
-        let completed = pending.completed(3, id(1)).expect("complete");
+        let completed = pending
+            .completed(3, TypedId::sha384_filled(1))
+            .expect("complete");
         let bytes = completed.encode().expect("encode completed");
         assert_eq!(
             LandOutbox::decode(&bytes).expect("decode completed"),

@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use super::fs::{create_dirs_durably, create_temp, sync_dir, MAX_OBJECT_LEN};
 use super::verified;
+use crate::atomic_rename::{atomic_publish_file, rename_with_retry, AtomicPublishOptions};
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::log::combine_prefix_crc;
@@ -530,15 +531,6 @@ pub(crate) mod publish_hook {
     }
 }
 
-struct EncodedPackEntry {
-    entry_hdr: [u8; ENTRY_HEADER_LEN],
-    compressed: Option<Vec<u8>>,
-    entry_crc: u32,
-    entry_crc_bytes: [u8; ENTRY_CRC_LEN],
-    uncompressed_len: u32,
-    stored_len: u32,
-}
-
 fn write_pack_chunk(
     writer: &mut impl Write,
     hash: &mut aws_lc_rs::digest::Context,
@@ -555,71 +547,37 @@ fn write_pack_chunk(
     Ok(())
 }
 
-/// Writes `objects` into a new compressed `.pack` and sorted `.idx` under `packs_dir`,
-/// publishing `.pack` then `.idx` atomically with fsync.
+/// Streams objects identified by `ids` into a new compressed `.pack` and sorted
+/// `.idx` under `packs_dir`, publishing `.pack` then `.idx` atomically with fsync.
 ///
-/// Every object in `objects` must use `alg`. Duplicate `ObjectId`s are deduplicated.
-pub(crate) fn write_pack(
+/// Target IDs are validated, sorted by digest, and deduplicated before streaming
+/// so entries are written in deterministic order and only one raw + compressed
+/// object payload is held in memory at a time.
+pub(crate) fn write_pack_stream<F>(
     packs_dir: &Path,
     alg: HashAlgorithm,
-    mut objects: Vec<(ObjectId, Vec<u8>)>,
-) -> Result<PackSummary, KernelError> {
-    if objects.is_empty() {
+    mut ids: Vec<ObjectId>,
+    mut load_object: F,
+) -> Result<PackSummary, KernelError>
+where
+    F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
+{
+    if ids.is_empty() {
         return Err(KernelError::InvalidParams("cannot write an empty packfile"));
     }
-    for (id, bytes) in &objects {
+    for id in &ids {
         if id.alg() != alg {
             return Err(KernelError::InvalidParams(
                 "packfile objects must share one hash algorithm",
             ));
         }
-        if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_OBJECT_LEN) {
-            return Err(
-                io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB").into(),
-            );
-        }
     }
 
-    objects.sort_by(|a, b| a.0.digest().cmp(b.0.digest()));
-    objects.dedup_by(|a, b| a.0 == b.0);
+    ids.sort_by(|a, b| a.digest().cmp(b.digest()));
+    ids.dedup();
 
-    let count_u32 = u32::try_from(objects.len())
+    let count_u32 = u32::try_from(ids.len())
         .map_err(|_| KernelError::InvalidParams("too many objects for one packfile"))?;
-
-    let encoded_entries = super::try_map_parallel(&objects, |(_, raw)| {
-        let uncompressed_len =
-            u32::try_from(raw.len()).map_err(|_| invalid_data("object length exceeds u32"))?;
-        let compressed = lz4_flex::block::compress(raw);
-        let (comp, compressed_opt) = if compressed.len() < raw.len() {
-            (COMP_LZ4, Some(compressed))
-        } else {
-            (COMP_RAW, None)
-        };
-        let payload = compressed_opt.as_deref().unwrap_or(raw.as_slice());
-        let stored_len =
-            u32::try_from(payload.len()).map_err(|_| invalid_data("stored length exceeds u32"))?;
-
-        let mut entry_hdr = [0u8; ENTRY_HEADER_LEN];
-        if let Some(slot) = entry_hdr.get_mut(0) {
-            *slot = comp;
-        }
-        if let Some(slot) = entry_hdr.get_mut(1..5) {
-            slot.copy_from_slice(&uncompressed_len.to_be_bytes());
-        }
-        if let Some(slot) = entry_hdr.get_mut(5..9) {
-            slot.copy_from_slice(&stored_len.to_be_bytes());
-        }
-        let mut entry_crc = crc32c::crc32c(&entry_hdr);
-        entry_crc = crc32c::crc32c_append(entry_crc, payload);
-        Ok(EncodedPackEntry {
-            entry_hdr,
-            compressed: compressed_opt,
-            entry_crc,
-            entry_crc_bytes: entry_crc.to_be_bytes(),
-            uncompressed_len,
-            stored_len,
-        })
-    })?;
 
     create_dirs_durably(packs_dir)?;
     let (pack_temp, pack_file) = create_temp(packs_dir)?;
@@ -646,40 +604,64 @@ pub(crate) fn write_pack(
         let mut pack_writer = io::BufWriter::with_capacity(PACK_WRITE_BUF_CAPACITY, pack_file);
         write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, &pack_header)?;
 
-        let mut index_entries = Vec::with_capacity(objects.len());
+        let mut index_entries = Vec::with_capacity(ids.len());
         let mut total_uncompressed: u64 = 0;
 
-        for ((id, raw), entry) in objects.iter().zip(encoded_entries.iter()) {
-            let entry_offset = offset;
-            total_uncompressed =
-                total_uncompressed.saturating_add(u64::from(entry.uncompressed_len));
-            let payload = entry.compressed.as_deref().unwrap_or(raw.as_slice());
+        for id in &ids {
+            let raw = load_object(id)?;
+            if u64::try_from(raw.len()).map_or(true, |n| n > MAX_OBJECT_LEN) {
+                return Err(
+                    io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB").into(),
+                );
+            }
+            let uncompressed_len =
+                u32::try_from(raw.len()).map_err(|_| invalid_data("object length exceeds u32"))?;
+            let compressed = lz4_flex::block::compress(&raw);
+            let (comp, payload) = if compressed.len() < raw.len() {
+                (COMP_LZ4, compressed.as_slice())
+            } else {
+                (COMP_RAW, raw.as_slice())
+            };
+            let stored_len = u32::try_from(payload.len())
+                .map_err(|_| invalid_data("stored length exceeds u32"))?;
 
-            write_pack_chunk(
-                &mut pack_writer,
-                &mut hash_ctx,
-                &mut offset,
-                &entry.entry_hdr,
-            )?;
+            let mut entry_hdr = [0u8; ENTRY_HEADER_LEN];
+            if let Some(slot) = entry_hdr.get_mut(0) {
+                *slot = comp;
+            }
+            if let Some(slot) = entry_hdr.get_mut(1..5) {
+                slot.copy_from_slice(&uncompressed_len.to_be_bytes());
+            }
+            if let Some(slot) = entry_hdr.get_mut(5..9) {
+                slot.copy_from_slice(&stored_len.to_be_bytes());
+            }
+            let mut entry_crc = crc32c::crc32c(&entry_hdr);
+            entry_crc = crc32c::crc32c_append(entry_crc, payload);
+            let entry_crc_bytes = entry_crc.to_be_bytes();
+
+            let entry_offset = offset;
+            total_uncompressed = total_uncompressed.saturating_add(u64::from(uncompressed_len));
+
+            write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, &entry_hdr)?;
             write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, payload)?;
             write_pack_chunk(
                 &mut pack_writer,
                 &mut hash_ctx,
                 &mut offset,
-                &entry.entry_crc_bytes,
+                &entry_crc_bytes,
             )?;
 
             let entry_body_len = ENTRY_HEADER_LEN
                 .checked_add(payload.len())
                 .ok_or_else(|| invalid_data("pack entry length overflow"))?;
-            pack_crc = combine_prefix_crc(pack_crc, entry.entry_crc, entry_body_len);
-            pack_crc = crc32c::crc32c_append(pack_crc, &entry.entry_crc_bytes);
+            pack_crc = combine_prefix_crc(pack_crc, entry_crc, entry_body_len);
+            pack_crc = crc32c::crc32c_append(pack_crc, &entry_crc_bytes);
 
             index_entries.push(IndexEntry {
                 digest: id.digest().to_vec(),
                 offset: entry_offset,
-                stored_len: entry.stored_len,
-                uncompressed_len: entry.uncompressed_len,
+                stored_len,
+                uncompressed_len,
             });
         }
 
@@ -711,7 +693,7 @@ pub(crate) fn write_pack(
     let pack_path = packs_dir.join(format!("{base_name}.pack"));
     let idx_path = packs_dir.join(format!("{base_name}.idx"));
 
-    if let Err(e) = fs::rename(&pack_temp, &pack_path) {
+    if let Err(e) = rename_with_retry(&pack_temp, &pack_path) {
         let _ = fs::remove_file(&pack_temp);
         return Err(e.into());
     }
@@ -757,19 +739,12 @@ pub(crate) fn write_pack(
     let idx_crc = crc32c::crc32c(&idx_bytes_buf);
     idx_bytes_buf.extend_from_slice(&idx_crc.to_be_bytes());
 
-    let (idx_temp, mut idx_file) = create_temp(packs_dir)?;
-    let idx_write = idx_file
-        .write_all(&idx_bytes_buf)
-        .and_then(|()| idx_file.sync_data())
-        .and_then(|()| {
-            drop(idx_file);
-            fs::rename(&idx_temp, &idx_path)
-        });
-    if let Err(e) = idx_write {
-        let _ = fs::remove_file(&idx_temp);
-        return Err(e.into());
-    }
-    sync_dir(packs_dir)?;
+    atomic_publish_file(
+        &idx_path,
+        &idx_bytes_buf,
+        AtomicPublishOptions::default().with_temp_prefix(".tmp"),
+    )
+    .map_err(io::Error::from)?;
 
     let idx_bytes =
         u64::try_from(idx_bytes_buf.len()).map_err(|_| invalid_data("index length exceeds u64"))?;
@@ -782,6 +757,29 @@ pub(crate) fn write_pack(
         uncompressed_bytes,
         pack_bytes,
         idx_bytes,
+    })
+}
+
+/// Writes `objects` into a new compressed `.pack` and sorted `.idx` under `packs_dir`,
+/// publishing `.pack` then `.idx` atomically with fsync.
+///
+/// Every object in `objects` must use `alg`. Duplicate `ObjectId`s are deduplicated.
+#[cfg(test)]
+pub(crate) fn write_pack(
+    packs_dir: &Path,
+    alg: HashAlgorithm,
+    objects: Vec<(ObjectId, Vec<u8>)>,
+) -> Result<PackSummary, KernelError> {
+    let mut ids = Vec::with_capacity(objects.len());
+    let mut payloads = std::collections::HashMap::with_capacity(objects.len());
+    for (id, bytes) in objects {
+        ids.push(id.clone());
+        payloads.entry(id).or_insert(bytes);
+    }
+    write_pack_stream(packs_dir, alg, ids, |id| {
+        payloads
+            .remove(id)
+            .ok_or_else(|| KernelError::NotFound(id.clone()))
     })
 }
 

@@ -15,7 +15,8 @@
         clippy::arithmetic_side_effects,
         clippy::panic,
         clippy::todo,
-        clippy::unimplemented
+        clippy::unimplemented,
+        clippy::print_stdout
     )
 )]
 #![deny(unsafe_code)]
@@ -35,10 +36,12 @@ pub(crate) mod term;
 pub(crate) mod trust;
 pub mod wc;
 
+pub use pqvcs_cli_core::diag;
 pub use pqvcs_cli_core::display;
 pub(crate) use pqvcs_cli_core::env;
 pub use pqvcs_cli_core::error;
 pub(crate) use pqvcs_cli_core::executable;
+pub use pqvcs_cli_core::head;
 pub(crate) use pqvcs_cli_core::helpers;
 pub use pqvcs_cli_core::keys;
 pub use pqvcs_cli_core::ops;

@@ -5,14 +5,16 @@
 //! the files, parses the flags and prints. Text from a Signature_File is
 //! shown through [`escape`] (Requirement 10.3).
 
+use std::cmp::Reverse;
 use std::ffi::OsString;
-use std::io::{BufReader, Read};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use clap::Args;
 use pqvcs_kernel::artifact::{
-    read_signature_file, verify_artifact, ArtifactDigest, ArtifactVerifier, ArtifactVerifyScratch,
-    Claims, SignatureFile, VerifiedArtifact, VerifyOptions,
+    verify_artifact, ArtifactDigest, ArtifactVerifier, ArtifactVerifyScratch, Claims,
+    SignatureFile, VerifiedArtifact, VerifyOptions,
 };
 use pqvcs_kernel::crypto::{KeyId, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -27,16 +29,16 @@ use crate::oidc::{
     verify_oidc_attestation, OfflineJwks, VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
 };
 use crate::output::{self, BatchOut, OutputMode};
-use crate::regular_file::open_regular_file;
+use crate::regular_file::{
+    open_regular_file, read_regular_file_bounded, read_signature_regular_file,
+};
 use crate::revocation::{load_revocation_manifest, RevocationManifest};
 use crate::sign::{name_bytes, SIGNATURE_SUFFIX};
 
 /// Maximum size of a `--key-file`, in bytes (64 KiB).
 const MAX_KEY_FILE_LEN: usize = 64 * 1024;
-/// Read cap for `--key-file`: one byte over [`MAX_KEY_FILE_LEN`].
-const KEY_FILE_READ_CAP: u64 = 65_537;
 /// Minimum number of files in a batch before spawning scoped worker threads.
-const PARALLEL_BATCH_THRESHOLD: usize = 4;
+const PARALLEL_BATCH_THRESHOLD: usize = 2;
 
 /// Flags for `pqvcs-sign verify`.
 #[derive(Debug, Args)]
@@ -159,38 +161,28 @@ pub(crate) fn load_key_file_public(path: &Path) -> Result<Vec<KeyId>, ToolError>
 
 /// Loads pinned Key_IDs from a regular `--key-file`, capped at 64 KiB.
 fn load_key_file(path: &Path) -> Result<Vec<KeyId>, ToolError> {
-    let mut file = open_regular_file(path).map_err(|err| match err {
-        ToolError::NotRegularFile(p) => ToolError::KeyFile {
-            path: p,
-            reason: "not a regular file".to_owned(),
-        },
-        ToolError::Io { path, source } => ToolError::KeyFile {
-            path,
-            reason: source.to_string(),
-        },
-        other => other,
-    })?;
-    let hinted = file
-        .metadata()
-        .ok()
-        .map(|meta| meta.len())
-        .filter(|&len| len > 0)
-        .map_or(1024, |len| len.saturating_add(32))
-        .min(KEY_FILE_READ_CAP);
-    let initial_cap = usize::try_from(hinted).unwrap_or(1024);
-    let mut bytes = Vec::with_capacity(initial_cap);
-    Read::take(&mut file, KEY_FILE_READ_CAP)
-        .read_to_end(&mut bytes)
-        .map_err(|source| ToolError::KeyFile {
-            path: path.to_path_buf(),
-            reason: source.to_string(),
-        })?;
-    if bytes.len() > MAX_KEY_FILE_LEN {
-        return Err(ToolError::KeyFile {
-            path: path.to_path_buf(),
-            reason: "key file is larger than 64 KiB".to_owned(),
-        });
-    }
+    let bytes = match read_regular_file_bounded(path, MAX_KEY_FILE_LEN as u64) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            return Err(ToolError::KeyFile {
+                path: path.to_path_buf(),
+                reason: "key file is larger than 64 KiB".to_owned(),
+            });
+        }
+        Err(ToolError::NotRegularFile(p)) => {
+            return Err(ToolError::KeyFile {
+                path: p,
+                reason: "not a regular file".to_owned(),
+            });
+        }
+        Err(ToolError::Io { path, source }) => {
+            return Err(ToolError::KeyFile {
+                path,
+                reason: source.to_string(),
+            });
+        }
+        Err(other) => return Err(other),
+    };
     parse_key_file_bytes(path, &bytes)
 }
 
@@ -246,11 +238,7 @@ fn io_error(path: &Path, source: std::io::Error) -> ToolError {
 
 /// Reads a Signature_File, at most 64 KiB and one byte (Requirement 7.4).
 fn read_sig(path: &Path) -> Result<Vec<u8>, ToolError> {
-    let mut file = open_regular_file(path)?;
-    read_signature_file(&mut file).map_err(|e| match e {
-        ArtifactError::Io(source) => io_error(path, source),
-        other => other.into(),
-    })
+    read_signature_regular_file(path)
 }
 
 /// Computes the `.pqsig` path for `input` according to `--sig` and `--sig-dir`.
@@ -447,6 +435,67 @@ fn verify_batch_chunk(
     }
 }
 
+/// Best-effort regular-file size hint for LPT batch scheduling.
+///
+/// Uses [`std::fs::symlink_metadata`] so symlinks are never followed during
+/// scheduling; missing, non-regular, or unreadable paths fall back to `0` so
+/// [`open_regular_file`] remains the authoritative check.
+fn size_hint(path: &Path) -> u64 {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .map_or(0, |meta| meta.len())
+}
+
+/// Returns original item indices ordered by descending size (Longest Processing
+/// Time first), breaking ties by ascending original index.
+pub(crate) fn lpt_order(sizes: impl IntoIterator<Item = u64>) -> Vec<usize> {
+    let mut indexed: Vec<(usize, u64)> = sizes.into_iter().enumerate().collect();
+    indexed.sort_by_key(|&(idx, size)| (Reverse(size), idx));
+    indexed.into_iter().map(|(idx, _)| idx).collect()
+}
+
+fn verify_batch_worker(
+    verifier: &ArtifactVerifier,
+    files: &[PathBuf],
+    order: &[usize],
+    next: &AtomicUsize,
+    ctx: &VerifyContext,
+    args: &VerifyArgs,
+) -> Vec<(usize, FileVerifyOutcome)> {
+    let mut results = Vec::new();
+    let mut scratch = match ArtifactVerifyScratch::new() {
+        Ok(s) => s,
+        Err(e) => {
+            loop {
+                let pos = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&orig_idx) = order.get(pos) else {
+                    break;
+                };
+                results.push((
+                    orig_idx,
+                    Err(ToolError::Verify(ArtifactError::BadSignature(e.clone()))),
+                ));
+            }
+            return results;
+        }
+    };
+    loop {
+        let pos = next.fetch_add(1, Ordering::Relaxed);
+        let Some(&orig_idx) = order.get(pos) else {
+            break;
+        };
+        let Some(input) = files.get(orig_idx) else {
+            continue;
+        };
+        results.push((
+            orig_idx,
+            verify_one_with(input, ctx, args, verifier, &mut scratch),
+        ));
+    }
+    results
+}
+
 /// Verifies `files` using `workers` threads (inline when `workers <= 1`),
 /// returning per-file outcomes in exact input argument order without writing
 /// to stdout or stderr from worker threads.
@@ -466,20 +515,37 @@ fn verify_batch_with_workers(
     if workers <= 1 {
         verify_batch_chunk(&verifier, files, ctx, args, &mut slots);
     } else {
-        let chunk_size = files.len().div_ceil(workers);
-        std::thread::scope(|scope| {
-            let mut in_chunks = files.chunks(chunk_size);
-            let mut out_chunks = slots.chunks_mut(chunk_size);
-            let last_in = in_chunks.next_back();
-            let last_out = out_chunks.next_back();
-            for (in_chunk, out_chunk) in in_chunks.zip(out_chunks) {
-                let verifier = &verifier;
-                scope.spawn(move || verify_batch_chunk(verifier, in_chunk, ctx, args, out_chunk));
+        let order = lpt_order(files.iter().map(|p| size_hint(p)));
+        let next = AtomicUsize::new(0);
+        let worker_results = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers.saturating_sub(1))
+                .map(|_| {
+                    let verifier = &verifier;
+                    let order = &order;
+                    let next = &next;
+                    scope
+                        .spawn(move || verify_batch_worker(verifier, files, order, next, ctx, args))
+                })
+                .collect();
+            let mut all = Vec::with_capacity(workers);
+            all.push(verify_batch_worker(
+                &verifier, files, &order, &next, ctx, args,
+            ));
+            for handle in handles {
+                match handle.join() {
+                    Ok(res) => all.push(res),
+                    Err(payload) => std::panic::resume_unwind(payload),
+                }
             }
-            if let (Some(in_chunk), Some(out_chunk)) = (last_in, last_out) {
-                verify_batch_chunk(&verifier, in_chunk, ctx, args, out_chunk);
-            }
+            all
         });
+        for batch in worker_results {
+            for (orig_idx, outcome) in batch {
+                if let Some(slot) = slots.get_mut(orig_idx) {
+                    *slot = Some(outcome);
+                }
+            }
+        }
     }
     slots
         .into_iter()

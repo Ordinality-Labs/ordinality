@@ -78,6 +78,22 @@ mod tests {
     }
 
     #[test]
+    fn git_binary_meets_minimum_version() {
+        crate::common::git::verify_git_version();
+    }
+
+    #[test]
+    fn colocated_templates_pass_ord_verify() {
+        let empty = colocated_repo("template-verify-empty");
+        assert_colocated(&empty);
+        ok(ord_command(&empty, &["verify"]));
+
+        let saved = colocated_with_save_repo("template-verify-saved");
+        ok(ord_command(&saved, &["verify"]));
+        assert_eq!(fs::read(saved.work().join("note.txt")).unwrap(), b"first\n");
+    }
+
+    #[test]
     fn git_probe_executable_uses_disk_temp_storage() {
         let ord = OrdHarness::shared("colocate-probe-storage");
         let probe = GitProbe::new(&ord);
@@ -446,6 +462,7 @@ mod tests {
     #[test]
     fn verify_works_offline_on_a_colocated_repo_without_running_the_bridge() {
         let ord = colocated_repo("colocate-offline-verify");
+        #[allow(clippy::disallowed_methods)]
         fs::rename(ord.work().join(".git"), ord.dir().join("offline-git")).unwrap();
         let probe = GitProbe::new(&ord);
         let oplog = ord.work().join(".ord/oplog");
@@ -783,6 +800,7 @@ mod tests {
 
         // 2. Replacing .git with a gitfile fails closed.
         let backup = ord.dir().join("git-backup");
+        #[allow(clippy::disallowed_methods)]
         fs::rename(ord.work().join(".git"), &backup).unwrap();
         fs::write(
             ord.work().join(".git"),
@@ -938,6 +956,9 @@ mod tests {
             include: Vec::new(),
             allow_empty: false,
             no_verify: false,
+            verbose: false,
+            json: false,
+            paths: Vec::new(),
         };
 
         {

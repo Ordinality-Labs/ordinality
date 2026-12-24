@@ -5,12 +5,14 @@ use std::fs;
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::wc::checkout;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, Tree, View};
+use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::record::op_type;
 use pqvcs_keystore::KeyStore;
 
-use crate::common::fixture::Hist;
+use crate::common::fixture::{Hist, Item};
 use crate::common::{
     init_repo_with_snapshot as init_repo, inspect, load as get, ok_output as ok, read_work as read,
     set_case_insensitive, stdout, write_work as write, OrdHarness,
@@ -248,15 +250,28 @@ fn a_restore_checkout_failure_after_recording_reports_the_operation() {
     });
 }
 
-#[cfg(unix)]
 #[test]
 fn restore_case_ambiguity_is_refused_without_recording() {
     let ord = OrdHarness::shared("restore-case-ambiguity");
     init_repo(&ord);
-    write(&ord, "Notes.txt", b"upper");
-    write(&ord, "notes.txt", b"lower");
-    save(&ord, "case spellings");
     set_case_insensitive(&ord, true);
+    {
+        let mut hist = Hist::open_ord(&ord);
+        let view = hist.view();
+        let from_tree = hist.get::<Change>(&view.working_copy).tree;
+        hist.snapshot(&[
+            (b"Notes.txt".to_vec(), Item::File(b"upper".to_vec())),
+            (b"notes.txt".to_vec(), Item::File(b"lower".to_vec())),
+        ]);
+        hist.save(b"case spellings");
+        let target_tree = hist.get::<Change>(&hist.view().working_copy).tree;
+        let repo = hist.repo.as_ref().unwrap();
+        let idx = hist.idx.as_mut().unwrap();
+        checkout::begin(repo, &from_tree, &target_tree).unwrap();
+        let report = checkout::checkout(repo, idx, &hist.device, &from_tree, &target_tree).unwrap();
+        assert_eq!(report.unmaterialized, vec![b"notes.txt".to_vec()]);
+        hist.close();
+    }
     let before = inspect(&ord, |_, idx| idx.ops().len());
 
     let out = ord.run(["restore", "NOTES.txt"]);
@@ -269,7 +284,14 @@ fn restore_case_ambiguity_is_refused_without_recording() {
     );
     assert_eq!(inspect(&ord, |_, idx| idx.ops().len()), before);
     assert_eq!(read(&ord, "Notes.txt"), b"upper");
-    assert_eq!(read(&ord, "notes.txt"), b"lower");
+    inspect(&ord, |repo, idx| {
+        let view: View = get(repo, idx.current_view().unwrap());
+        let wc: Change = get(repo, &view.working_copy);
+        let upper_id = root_target(repo, &wc.tree, b"Notes.txt").expect("Notes.txt in tree");
+        let lower_id = root_target(repo, &wc.tree, b"notes.txt").expect("notes.txt in tree");
+        assert_eq!(get::<Blob>(repo, &upper_id).content, b"upper");
+        assert_eq!(get::<Blob>(repo, &lower_id).content, b"lower");
+    });
 }
 
 /// On an NTFS-like volume (case-insensitive, normalization-sensitive), a
@@ -669,4 +691,103 @@ fn restore_from_working_copy_fails_on_deleted_symlink_with_parent_hint() {
         fs::read_link(ord.work().join("link.txt")).unwrap(),
         std::path::PathBuf::from("target.txt")
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_readonly_directory_fails_fast_without_marking_in_use() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+
+    struct RestoreMode(std::path::PathBuf);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let ord = OrdHarness::shared("restore-readonly-dir-fail-fast");
+    init_repo(&ord);
+    write(&ord, "ro/a.txt", b"clean-a\n");
+    write(&ord, "ro/b.txt", b"clean-b\n");
+    save(&ord, "seed");
+
+    write(&ord, "ro/a.txt", b"dirty-a\n");
+    write(&ord, "ro/b.txt", b"dirty-b\n");
+
+    let ro_dir = ord.work().join("ro");
+    let _guard = RestoreMode(ro_dir.clone());
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let started = Instant::now();
+    let out = ord.run(["restore", "ro/a.txt", "ro/b.txt"]);
+    let elapsed = started.elapsed();
+
+    drop(_guard);
+
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "expected I/O permission failure on chmod 0555 dir, got stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        elapsed < Duration::from_millis(1_500),
+        "ord restore stalled for {elapsed:?} on read-only directory (expected fail-fast without 1.55s/path backoff)"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
+    assert!(
+        stderr.contains("permission denied"),
+        "expected permission denied error, got: {stderr}"
+    );
+    assert!(
+        !stderr.contains("in use") && !stderr.contains("pending"),
+        "read-only directory failure must not be classified as pending/in-use: {stderr}"
+    );
+}
+
+#[test]
+fn restore_on_fresh_repo_falls_back_to_empty_tree_while_explicit_parent_still_fails() {
+    let ord = OrdHarness::new("restore-fresh-repo-empty-tree");
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    write(&ord, "secret.txt", b"out-of-scope\n");
+    write(&ord, "keep.txt", b"keep\n");
+
+    let state_before = store_snapshot(&ord);
+
+    // Dry-run previews removing the file from the empty tree without mutating the store.
+    let dry = ok(ord.run(["restore", "--dry-run", "secret.txt"]));
+    let dry_out = stdout(&dry);
+    assert!(
+        dry_out.contains("would restore 1 path from empty tree\n"),
+        "{dry_out}"
+    );
+    assert!(dry_out.contains("remove secret.txt\n"), "{dry_out}");
+    assert_eq!(store_snapshot(&ord), state_before);
+    assert!(ord.work().join("secret.txt").exists());
+
+    // Explicit `--from @-` on a fresh repository must still return UnknownRevision.
+    let explicit_parent = ord.run(["restore", "--from", "@-", "secret.txt"]);
+    assert_eq!(explicit_parent.status.code(), Some(1));
+    let explicit_err = String::from_utf8_lossy(&explicit_parent.stderr);
+    assert!(
+        explicit_err.contains("unknown revision @-"),
+        "expected unknown revision @-, got: {explicit_err}"
+    );
+
+    // Default `ord restore <file>` removes the file on a fresh repository.
+    let one = ok(ord.run(["restore", "secret.txt"]));
+    assert_eq!(stdout(&one), "restored secret.txt\n");
+    assert!(!ord.work().join("secret.txt").exists());
+    assert_eq!(read(&ord, "keep.txt"), b"keep\n");
+
+    // Default `ord restore` removes remaining working-copy files.
+    let all = ok(ord.run(["restore"]));
+    assert_eq!(stdout(&all), "restored all paths\n");
+    assert!(!ord.work().join("keep.txt").exists());
 }

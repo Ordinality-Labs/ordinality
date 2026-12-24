@@ -5,12 +5,16 @@ use crate::common::OrdHarness;
 
 #[test]
 fn usage_errors_exit_2() {
-    let ord = OrdHarness::new("usage");
+    let ord = OrdHarness::shared("usage");
     for args in [
         &[][..],
         &["no-such-command"],
         &["status", "--no-such-flag"],
         &["undo", "--op", "a", "--run", "b"],
+        &["undo", "--op", "a", "--revision", "b"],
+        &["undo", "--run", "a", "--revision", "b"],
+        &["undo", "--parent", "1"],
+        &["undo", "--run", "a", "--parent", "1"],
         &["undo", "--yes"],
         &["agent", "--hours", "x", "--", "true"],
         &["agent", "--name", "a"],
@@ -63,6 +67,7 @@ fn commands_outside_a_repository_exit_1() {
         &["undo"],
         &["undo", "--op", "abcdef"],
         &["undo", "--run", "abcd", "--yes"],
+        &["undo", "--revision", "@-", "--yes"],
         &["log", "-n", "3", "--ops"],
         &["who", "a"],
         &["verify"],
@@ -82,7 +87,7 @@ fn commands_outside_a_repository_exit_1() {
 
 #[test]
 fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
-    let ord = OrdHarness::new("fast-path");
+    let ord = OrdHarness::shared("fast-path");
 
     // Version fast paths work outside any repository.
     let v_text = ord.run(["version"]);
@@ -213,7 +218,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
 
 #[test]
 fn top_level_and_hosted_help_describe_local_first_preview() {
-    let ord = OrdHarness::new("help-copy");
+    let ord = OrdHarness::shared("help-copy");
 
     let top = ord.run(["--help"]);
     assert_eq!(top.status.code(), Some(0));
@@ -251,7 +256,7 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
 
 #[test]
 fn help_copy_matches_preview_scope_and_subcommands() {
-    let ord = OrdHarness::new("help-copy-subcommands");
+    let ord = OrdHarness::shared("help-copy-subcommands");
 
     let top_help = ord.run(["--help"]);
     assert_eq!(top_help.status.code(), Some(0));
@@ -320,7 +325,7 @@ fn help_copy_matches_preview_scope_and_subcommands() {
 
 #[test]
 fn help_describes_network_commands_and_current_flag_contracts() {
-    let ord = OrdHarness::new("help-flag-contracts");
+    let ord = OrdHarness::shared("help-flag-contracts");
 
     let top_help = ord.run(["--help"]);
     assert_eq!(top_help.status.code(), Some(0));

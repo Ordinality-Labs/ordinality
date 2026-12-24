@@ -17,24 +17,39 @@ from prototype_audit import (
     ASSET_FILES,
     StructuralA11yParser,
     audit,
+    audit_cli_commands,
     audit_core_suite_structure,
+    audit_forbidden_crypto,
     audit_home_workbench,
     audit_html_icon_and_wordmark_a11y,
     audit_html_text,
     audit_prototype_html_a11y,
     audit_token_contrast,
     audit_walkthrough_pages,
+    collect_css_files,
+    collect_html_files,
     contrast_ratio,
+    is_core_view_covered,
+    load_ord_cli_schema,
     main,
     run_audit,
+    validate_ord_command,
 )
 
 
 class PrototypeAuditTest(unittest.TestCase):
     def test_shipped_1280px_prototypes_have_zero_clutter_and_zero_legacy_naming(self) -> None:
         results, total_clutter, total_legacy_naming, total_unshipped = run_audit([PROTOTYPES_DIR])
-        names = [res.path.name for res in results]
-        self.assertEqual(names, ["Home.html", "HowItWorks.html", "TryIt.html", "index.html"])
+        rel_paths = [res.path.relative_to(PROTOTYPES_DIR).as_posix() for res in results]
+        self.assertEqual(
+            rel_paths,
+            [
+                "Home.html",
+                "HowItWorks.html",
+                "TryIt.html",
+                "index.html",
+            ],
+        )
         self.assertEqual(total_clutter, 0)
         self.assertEqual(total_legacy_naming, 0)
         self.assertEqual(total_unshipped, 0)
@@ -43,10 +58,11 @@ class PrototypeAuditTest(unittest.TestCase):
     def test_core_workflow_prototype_suite_passes_audit(self) -> None:
         report = audit()
         self.assertTrue(report["passed"], report)
-        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 10)
-        self.assertEqual(report["core_view_prototype_coverage"]["total"], 10)
+        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 11)
+        self.assertEqual(report["core_view_prototype_coverage"]["total"], 11)
         self.assertEqual(report["core_view_prototype_coverage"]["percent"], 100.0)
         for expected_view in (
+            "working-copy",
             "rehearsal-matrix",
             "agent-guardrails",
             "op-diff-evolog",
@@ -59,8 +75,36 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertEqual(report["decorative_clutter_count"], 0)
         self.assertEqual(report["a11y_error_count"], 0)
         self.assertEqual(report["contrast_error_count"], 0)
+        self.assertEqual(report["crypto_violation_count"], 0)
+        self.assertEqual(report["cli_error_count"], 0)
+        self.assertEqual(report["staging_violation_count"], 0)
+        self.assertGreater(report["cli_commands"]["checked_command_count"], 0)
         self.assertIn("tokens.css", ASSET_FILES)
         self.assertEqual(main(["--json"]), 0)
+
+    def test_cli_command_drawer_coverage_requires_interactive_controls(self) -> None:
+        passive_html = '<aside id="cli-drawer"><button id="close-cli-btn">Close</button></aside>'
+        self.assertFalse(
+            is_core_view_covered("cli-command-drawer", 'id="cli-drawer"', passive_html, "")
+        )
+        interactive_html = (
+            '<aside id="cli-drawer">'
+            '<button id="cli-filter-btn">Filter</button>'
+            '<button id="cli-clear-btn">Clear</button>'
+            '<div id="cli-quick-chips"></div>'
+            '<input id="cli-command-input">'
+            '<button id="cli-run-btn">Run</button>'
+            "</aside>"
+        )
+        interactive_js = "var cls = 'cli-replay-btn cli-copy-btn';"
+        self.assertTrue(
+            is_core_view_covered(
+                "cli-command-drawer", 'id="cli-drawer"', interactive_html, interactive_js
+            )
+        )
+        self.assertFalse(
+            is_core_view_covered("cli-command-drawer", 'id="cli-drawer"', interactive_html, "")
+        )
 
     def test_rejects_each_decorative_clutter_class(self) -> None:
         cases = [
@@ -85,6 +129,54 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertEqual(res.legacy_naming, 2)
         self.assertEqual(res.unshipped_counts["forge-server"], 1)
         self.assertEqual(res.unshipped_counts["unverified-compliance"], 1)
+
+    def test_rejects_outdated_crypto_primitives_in_html_and_home_workbench(self) -> None:
+        html_cases = [
+            ("Ed25519", "<dt>Ed25519 Signature Status</dt>"),
+            ("BLAKE3", "<span>BLAKE3 tree hash match</span>"),
+            ("b3:", "<code>b3:9a1c4f02e8d1a7b6</code>"),
+        ]
+        for label, snippet in html_cases:
+            with self.subTest(html_primitive=label):
+                res = audit_html_text(Path("outdated.html"), snippet)
+                self.assertEqual(res.unshipped_counts["outdated-crypto"], 1)
+                self.assertEqual(res.unshipped_total, 1)
+
+        # Ensure hex strings and CSS colors do not trigger false positives for b3:
+        safe_snippet = (
+            '<div style="color: #b3b3b3;">'
+            "<code>sha384:deadb3:1234</code>"
+            "<span>ML-DSA-87 + ECDSA P-384</span>"
+            "</div>"
+        )
+        safe_res = audit_html_text(Path("safe.html"), safe_snippet)
+        self.assertEqual(safe_res.unshipped_counts["outdated-crypto"], 0)
+        self.assertEqual(safe_res.unshipped_total, 0)
+
+        # Verify audit_home_workbench rejects Ed25519, BLAKE3, and b3: in Home workbench files
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "Home.html").write_text(
+                '<select id="repo-selector"></select>'
+                '<input id="command-palette-input">'
+                '<ul id="file-tree-list"></ul>'
+                '<div id="diff-container"></div>'
+                '<button class="ord-verb-btn"></button>'
+                '<div class="dag-node"></div>'
+                '<input id="timeline-scrubber">',
+                encoding="utf-8",
+            )
+            (tmp / "home-fixtures.js").write_text(
+                "const rev = { proofDigest: 'b3:9a1c4f02e8d1a7b6' };\n",
+                encoding="utf-8",
+            )
+            (tmp / "home-workbench.js").write_text(
+                "const msg = 'Proof OK (offline): Ed25519 signature + BLAKE3 tree digest';\n",
+                encoding="utf-8",
+            )
+            report = audit_home_workbench(tmp)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["honesty_violation_count"], 3)
 
     def test_home_workbench_replaces_canned_swaps_with_direct_controls(self) -> None:
         report = audit_home_workbench(PROTOTYPES_DIR)
@@ -126,7 +218,6 @@ class PrototypeAuditTest(unittest.TestCase):
             "HowItWorks.html",
             "TryIt.html",
             "index.html",
-            "action-log-workbench/index.html",
         ):
             html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
             self.assertIn("live-announcer.js", html, f"{name} must include live-announcer.js")
@@ -210,11 +301,114 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertEqual(report["error_count"], 1)
             self.assertIn("--line-num", report["errors"][0])
 
+    def test_rejects_forbidden_secondary_crypto_tokens_recursively(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "index.html").write_text(
+                "<p>Verified with ML-DSA-87 + ECDSA P-384 and SHA-384.</p>\n",
+                encoding="utf-8",
+            )
+            clean_report = audit_forbidden_crypto(tmp)
+            self.assertTrue(clean_report["passed"], clean_report)
+            self.assertEqual(clean_report["violation_count"], 0)
+
+            nested = tmp / "action-log-workbench"
+            nested.mkdir()
+            (nested / "index.html").write_text(
+                "<span>Ed25519 Signature Status</span>\n"
+                "<code>blake3:8f2a9c41</code>\n"
+                "<code>b3:deadbeef</code>\n"
+                "<p>Uses ed25519-dalek and BLAKE3.</p>\n",
+                encoding="utf-8",
+            )
+            bad_report = audit_forbidden_crypto(tmp)
+            self.assertFalse(bad_report["passed"])
+            self.assertGreaterEqual(bad_report["violation_count"], 5)
+            files_hit = {v["file"] for v in bad_report["violations"]}
+            self.assertIn("action-log-workbench/index.html", files_hit)
+
+    def test_rejects_invalid_ord_cli_commands_and_accepts_shipped_commands(self) -> None:
+        global_flags, commands = load_ord_cli_schema()
+        invalid_commands = [
+            "ord resolve --3way",
+            "ord proof verify --offline .ord/proofs/pcc_8f2a9c41.ocp",
+            "ord git sync --dry-run c_8f2a9c41",
+            "ord git sync c_8f2a9c41",
+            "ord git park c_8f2a9c41",
+            "ord diff --bridge c_8f2a9c41",
+            "ord log --bridge",
+            "ord log --limit 20",
+            "ord agent run --warrant",
+            "ord undo --dry-run op_91f4c2",
+            "ord undo --run",
+        ]
+        for cmd in invalid_commands:
+            with self.subTest(invalid_cmd=cmd):
+                err = validate_ord_command(cmd, global_flags, commands)
+                self.assertIsNotNone(err, f"Expected `{cmd}` to be rejected")
+
+        valid_commands = [
+            "ord init --git",
+            "ord status --json",
+            "ord resolve --show",
+            "ord resolve --take ours src/auth/token.rs",
+            "ord resolve --mark-resolved src/auth/token.rs",
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp",
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json",
+            "ord git mapping",
+            "ord git sync",
+            "ord diff -r c_8f2a9c41",
+            "ord log --all",
+            "ord log -n 20",
+            'ord agent --scope "src/auth/*" -- claude "update ttl clock"',
+            "ord undo --dry-run --op op_91f4c2",
+            "ord undo --run 8f2a",
+        ]
+        for cmd in valid_commands:
+            with self.subTest(valid_cmd=cmd):
+                err = validate_ord_command(cmd, global_flags, commands)
+                self.assertIsNone(err, f"Expected `{cmd}` to be accepted, got: {err}")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            nested = tmp / "action-log-workbench"
+            nested.mkdir()
+            (nested / "index.html").write_text(
+                '<code>ord resolve --3way</code>\n'
+                '<button data-ord-cmd="ord git park c_8f2a9c41">Park</button>\n',
+                encoding="utf-8",
+            )
+            cli_report = audit_cli_commands(tmp)
+            self.assertFalse(cli_report["passed"])
+            self.assertEqual(cli_report["error_count"], 2)
+
+    def test_home_workbench_rejects_git_staging_ui_tokens(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "Home.html").write_text(
+                '<select id="repo-selector"></select>'
+                '<input id="command-palette-input" />'
+                '<ul id="file-tree-list"></ul>'
+                '<div id="diff-container"></div>'
+                '<button class="ord-verb-btn"></button>'
+                '<g class="dag-node"></g>'
+                '<input id="timeline-scrubber" />'
+                '<span id="staged-counter">1/3 staged</span>'
+                '<input class="stage-checkbox" type="checkbox" />'
+                '<button>Stage Hunk</button>',
+                encoding="utf-8",
+            )
+            (tmp / "home-fixtures.js").write_text("const staged = true;\n", encoding="utf-8")
+            (tmp / "home-workbench.js").write_text("const label = 'Unstage Hunk';\n", encoding="utf-8")
+            report = audit_home_workbench(tmp)
+            self.assertFalse(report["passed"])
+            self.assertGreaterEqual(report["staging_violation_count"], 5)
+
     def test_walkthrough_pages_pass_offline_nav_and_disclosure_audit(self) -> None:
         report = audit_walkthrough_pages(PROTOTYPES_DIR)
         self.assertTrue(report["passed"], report)
-        self.assertEqual(report["pages_checked"], 5)
-        self.assertEqual(report["pages_expected"], 5)
+        self.assertEqual(report["pages_checked"], 4)
+        self.assertEqual(report["pages_expected"], 4)
         self.assertEqual(report["external_cdn_count"], 0)
         self.assertEqual(report["nav_error_count"], 0)
         self.assertEqual(report["disclosure_error_count"], 0)
@@ -222,23 +416,13 @@ class PrototypeAuditTest(unittest.TestCase):
     def test_walkthrough_audit_rejects_cdn_missing_nav_and_missing_disclosure(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            (tmp / "action-log-workbench").mkdir()
             valid_top = (
                 '<div data-prototype-disclosure="static-preview">Static prototype using simulated fixtures</div>'
                 '<a href="Home.html">Home</a>'
                 '<a href="HowItWorks.html">How It Works</a>'
-                '<a href="index.html">Core Suite</a>'
-                '<a href="action-log-workbench/index.html">Action Log</a>'
+                '<a href="index.html">Unified Shell</a>'
+                '<a href="index.html#action-log">Action Log</a>'
                 '<a href="TryIt.html">Try It</a>'
-                '<a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>'
-            )
-            valid_nested = (
-                '<div data-prototype-disclosure="static-preview">Static prototype using simulated fixtures</div>'
-                '<a href="../Home.html">Home</a>'
-                '<a href="../HowItWorks.html">How It Works</a>'
-                '<a href="../index.html">Core Suite</a>'
-                '<a href="index.html">Action Log</a>'
-                '<a href="../TryIt.html">Try It</a>'
                 '<a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>'
             )
             (tmp / "Home.html").write_text(valid_top, encoding="utf-8")
@@ -251,13 +435,41 @@ class PrototypeAuditTest(unittest.TestCase):
                 encoding="utf-8",
             )
             (tmp / "index.html").write_text(valid_top, encoding="utf-8")
-            (tmp / "action-log-workbench" / "index.html").write_text(valid_nested, encoding="utf-8")
 
             report = audit_walkthrough_pages(tmp)
             self.assertFalse(report["passed"])
             self.assertGreaterEqual(report["external_cdn_count"], 1)
             self.assertGreaterEqual(report["nav_error_count"], 1)
             self.assertGreaterEqual(report["disclosure_error_count"], 1)
+
+    def test_recursive_discovery_and_external_asset_or_keyframes_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            nested = tmp / "nested"
+            nested.mkdir()
+            bad_html = nested / "leak.html"
+            bad_html.write_text(
+                '<link rel="stylesheet" href="https://example.com/theme.css">'
+                '<script src="http://example.com/app.js"></script>'
+                '<style>@keyframes fadeSlide { from { opacity: 0; } to { opacity: 1; } }</style>',
+                encoding="utf-8",
+            )
+            nested_css = nested / "extra.css"
+            nested_css.write_text("body { box-shadow: 0 2px 4px #000; }\n", encoding="utf-8")
+
+            discovered_html = collect_html_files([tmp])
+            discovered_css = collect_css_files([tmp])
+            self.assertEqual(discovered_html, [bad_html])
+            self.assertEqual(discovered_css, [nested_css])
+
+            results, total_clutter, _, _ = run_audit([tmp])
+            self.assertEqual(len(results), 1)
+            self.assertGreaterEqual(total_clutter, 3)
+            self.assertEqual(results[0].clutter_counts["external_link_asset"], 1)
+            self.assertEqual(results[0].clutter_counts["external_script_tag"], 1)
+            self.assertEqual(results[0].clutter_counts["css_keyframes"], 1)
+            with self.assertRaises(AssertionError):
+                main([str(tmp)])
 
     def test_core_suite_structural_a11y_checks_pass_on_shipped_files(self) -> None:
         html_text = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")
