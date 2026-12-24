@@ -37,7 +37,7 @@ pub use pqvcs_cli_core::repo;
 pub use pqvcs_cli_core::test_env;
 #[cfg(any(test, debug_assertions))]
 pub use pqvcs_cli_core::test_tmp;
-pub use pqvcs_cli_core::CliError;
+pub use pqvcs_cli_core::{CliDiagnostic, CliError};
 
 pub use pqvcs_cli_git::git;
 
@@ -49,7 +49,7 @@ pub use pqvcs_cli_engine::proof;
 pub use pqvcs_cli_engine::revset;
 pub use pqvcs_cli_engine::wc;
 
-pub use cli::run_binary;
+pub use cli::{run_binary, run_in_process, InProcessOutput};
 
 /// Registers the `pqvcs-cli-agent` dead-run cleanup callback in `pqvcs-cli-engine`.
 pub(crate) fn ensure_dead_run_closer_registered() {

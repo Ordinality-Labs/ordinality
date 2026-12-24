@@ -266,10 +266,10 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
     let now = SystemClock.now();
-    let signer = LazySigner::new(&repo, &key_store, now)?;
+    let signer = LazySigner::new(&repo, &key_store, now)?.with_notice(ctx.stderr_writer());
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
         .current_view()
@@ -353,7 +353,7 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
 
-    write_stdout(&output)
+    write_stdout(ctx, &output)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -393,7 +393,7 @@ fn push_dry_run(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError>
                     ("shelf", Json::Object(shelf_fields)),
                 ]),
             );
-            return write_stdout(&body);
+            return write_stdout(ctx, &body);
         }
         let header = format!(
             "would shelve {} and restore working copy",
@@ -406,7 +406,7 @@ fn push_dry_run(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError>
             &plan.restore_target_tree,
             ctx.presentation().style(),
         )?;
-        write_stdout(&preview)
+        write_stdout(ctx, &preview)
     })
 }
 
@@ -420,7 +420,7 @@ fn list(args: &ShelveListArgs, ctx: &RunContext) -> Result<(), CliError> {
             "shelve list",
             Json::Object(vec![("shelves", Json::Array(items))]),
         );
-        return write_stdout(&body);
+        return write_stdout(ctx, &body);
     }
 
     let now_ms = SystemClock.now();
@@ -437,7 +437,7 @@ fn list(args: &ShelveListArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         out.push('\n');
     }
-    write_stdout(&out)
+    write_stdout(ctx, &out)
 }
 
 fn show(args: &ShelveShowArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -529,9 +529,9 @@ fn apply_or_pop(
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
     let now = SystemClock.now();
-    let signer = LazySigner::new(&repo, &key_store, now)?;
+    let signer = LazySigner::new(&repo, &key_store, now)?.with_notice(ctx.stderr_writer());
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
         .current_view()
@@ -652,7 +652,7 @@ fn apply_or_pop(
         text
     };
 
-    let finish_res = write_stdout(&output)
+    let finish_res = write_stdout(ctx, &output)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)));
     match (finish_res, recorded_op) {
         (Ok(()), _) => Ok(()),
@@ -707,7 +707,7 @@ fn apply_or_pop_dry_run(
                     ),
                 ]),
             );
-            return write_stdout(&body);
+            return write_stdout(ctx, &body);
         }
 
         let header = if would_drop {
@@ -736,7 +736,7 @@ fn apply_or_pop_dry_run(
                 let _ = writeln!(out, "  {path}");
             }
         }
-        write_stdout(&out)
+        write_stdout(ctx, &out)
     })
 }
 
@@ -758,7 +758,7 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
         } else {
             format!("would drop shelf {}\n", escape(shelf.name.as_bytes()))
         };
-        return write_stdout(&output);
+        return write_stdout(ctx, &output);
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -779,5 +779,5 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         format!("dropped shelf {}\n", escape(args.name.as_bytes()))
     };
-    write_stdout(&output)
+    write_stdout(ctx, &output)
 }

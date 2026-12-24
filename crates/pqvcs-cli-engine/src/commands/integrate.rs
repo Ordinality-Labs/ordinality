@@ -10,7 +10,7 @@ use pqvcs_kernel::history::{Change, ConflictOrigin, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use crate::commands::log_helpers::{warn_unreadable_key, RepoRevsetContext};
+use crate::commands::log_helpers::{device_key, RepoRevsetContext};
 use crate::commands::save::id_prefix;
 use crate::display::escape;
 use crate::error::CliError;
@@ -106,7 +106,13 @@ pub fn resolve_revisions(
         }
         let listing = match &mut ctx {
             Some(listing) => listing,
-            None => ctx.insert(RepoRevsetContext::open(repo, idx, warn_unreadable_key)?),
+            None => ctx.insert(RepoRevsetContext::open(repo, idx, |r| {
+                crate::keys::device_key_store()
+                    .and_then(|store| device_key(r, &store))
+                    .ok()
+                    .flatten()
+                    .map(|(id, _)| id)
+            })?),
         };
         let set = revset::resolve_set_with(repo, store, idx, Some(view), expr, listing)?;
         if set.is_empty() {
@@ -134,7 +140,13 @@ pub fn resolve_single(
     if let Ok(single) = revset::resolve_with(repo, store, idx, Some(view), expr) {
         return Ok(single);
     }
-    let mut ctx = RepoRevsetContext::open(repo, idx, warn_unreadable_key)?;
+    let mut ctx = RepoRevsetContext::open(repo, idx, |r| {
+        crate::keys::device_key_store()
+            .and_then(|store| device_key(r, &store))
+            .ok()
+            .flatten()
+            .map(|(id, _)| id)
+    })?;
     let set = revset::resolve_set_with(repo, store, idx, Some(view), expr, &mut ctx)?;
     let mut iter = set.into_iter();
     match (iter.next(), iter.next()) {

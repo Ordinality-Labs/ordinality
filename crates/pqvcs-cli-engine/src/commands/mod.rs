@@ -47,7 +47,7 @@ pub use crate::ops::{open_index_read_only, open_index_write};
 use crate::repo::Repo;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
-pub use pqvcs_cli_runtime::RunContext;
+pub use pqvcs_cli_runtime::{OutputBuffer, RunContext};
 
 /// Callback hook for closing dead agent runs during pre-snapshot recovery,
 /// injected by the CLI facade from `pqvcs-cli-agent` so `pqvcs-cli-engine`

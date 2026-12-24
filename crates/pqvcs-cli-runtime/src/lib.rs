@@ -24,13 +24,14 @@ pub mod run_context;
 pub mod term;
 pub mod trust;
 
-pub use run_context::RunContext;
+pub use run_context::{OutputBuffer, RunContext};
 
 pub(crate) use pqvcs_cli_core::display;
 pub(crate) use pqvcs_cli_core::env;
 pub(crate) use pqvcs_cli_core::error;
 pub(crate) use pqvcs_cli_core::executable;
 pub(crate) use pqvcs_cli_core::helpers;
+pub(crate) use pqvcs_cli_core::keys;
 pub(crate) use pqvcs_cli_core::ops;
 pub(crate) use pqvcs_cli_core::repo;
 pub(crate) use pqvcs_cli_core::CliError;

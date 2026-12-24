@@ -205,7 +205,7 @@ impl DraftRecoveryGuard {
 impl Drop for DraftRecoveryGuard {
     fn drop(&mut self) {
         if self.keep_on_drop {
-            eprintln!("{}", draft_recovery_hint(&self.path));
+            pqvcs_cli_core::stderr::write_line(&draft_recovery_hint(&self.path));
         }
     }
 }

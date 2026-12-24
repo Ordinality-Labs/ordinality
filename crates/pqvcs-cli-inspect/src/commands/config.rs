@@ -433,9 +433,9 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                         data.field_str("scope", PrefScope::Global.as_str());
                     });
                 });
-                super::log::print(&body)
+                super::log::print(&body, ctx)
             } else {
-                super::log::print(&prefs.render())
+                super::log::print(&prefs.render(), ctx)
             }
         }
         ConfigScope::Local => {
@@ -466,11 +466,11 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                         data.field_str("scope", PrefScope::Local.as_str());
                     });
                 });
-                super::log::print(&body)
+                super::log::print(&body, ctx)
             } else {
                 let mut out = cfg.render();
                 out.push_str(&local_prefs.render());
-                super::log::print(&out)
+                super::log::print(&out, ctx)
             }
         }
         ConfigScope::Auto => {
@@ -496,7 +496,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                         data.field_str("scope", "merged");
                     });
                 });
-                super::log::print(&body)
+                super::log::print(&body, ctx)
             } else {
                 let mut out = cfg.render();
                 for (key, value, _) in pref_entries {
@@ -505,7 +505,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                     out.push_str(&value);
                     out.push('\n');
                 }
-                super::log::print(&out)
+                super::log::print(&out, ctx)
             }
         }
     }
@@ -533,10 +533,10 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
                     }
                 });
             });
-            return super::log::print(&body);
+            return super::log::print(&body, ctx);
         }
         let line = format!("{}\n", key.format_value(cfg));
-        return super::log::print(&line);
+        return super::log::print(&line, ctx);
     }
 
     let pref_key = PrefKey::parse(&args.key)?;
@@ -578,10 +578,10 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 write_pref_entry_object(data, &key_str, &value, active_scope);
             });
         });
-        super::log::print(&body)
+        super::log::print(&body, ctx)
     } else {
         let line = format!("{value}\n");
-        super::log::print(&line)
+        super::log::print(&line, ctx)
     }
 }
 
@@ -760,10 +760,10 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
                     data.field_str("scope", PrefScope::Repo.as_str());
                 });
             });
-            return super::log::print(&body);
+            return super::log::print(&body, ctx);
         }
         let line = format!("{} = {}\n", key.as_str(), key.format_value(repo.config()));
-        return super::log::print(&line);
+        return super::log::print(&line, ctx);
     }
 
     let pref_key = PrefKey::parse(&args.key)?;
@@ -812,10 +812,10 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 write_pref_entry_object(data, &key_str, &saved_value, target_scope);
             });
         });
-        super::log::print(&body)
+        super::log::print(&body, ctx)
     } else {
         let line = format!("{} = {}\n", pref_key.as_key_string(), saved_value);
-        super::log::print(&line)
+        super::log::print(&line, ctx)
     }
 }
 
@@ -876,10 +876,10 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
                     data.field_str("scope", PrefScope::Repo.as_str());
                 });
             });
-            return super::log::print(&body);
+            return super::log::print(&body, ctx);
         }
         let line = format!("{} = {}\n", key.as_str(), key.format_value(repo.config()));
-        return super::log::print(&line);
+        return super::log::print(&line, ctx);
     }
 
     let pref_key = PrefKey::parse(&args.key)?;
@@ -914,10 +914,10 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 data.field_str("scope", target_scope.as_str());
             });
         });
-        super::log::print(&body)
+        super::log::print(&body, ctx)
     } else {
         let line = format!("unset {}\n", pref_key.as_key_string());
-        super::log::print(&line)
+        super::log::print(&line, ctx)
     }
 }
 
@@ -943,9 +943,9 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
                 data.field_str("scope", active_scope.as_str());
             });
         });
-        super::log::print(&body)
+        super::log::print(&body, ctx)
     } else {
         let line = format!("{display}\n");
-        super::log::print(&line)
+        super::log::print(&line, ctx)
     }
 }

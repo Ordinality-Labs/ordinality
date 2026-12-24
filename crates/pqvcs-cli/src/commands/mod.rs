@@ -7,18 +7,20 @@ pub use pqvcs_cli_engine::commands::{
     finish, finish_sync_with_context, finish_with_context, has_colocated_git, open_index_read_only,
     open_index_write, save, undo, undo_revision, BridgeContext, RunContext,
 };
-pub use pqvcs_cli_hosted::hosted;
+pub(crate) use pqvcs_cli_hosted::hosted;
+pub(crate) use pqvcs_cli_inspect::commands::evolog;
 pub use pqvcs_cli_inspect::commands::{
-    bugreport, config, diff, doctor, evolog, file, gc, key, log, op, orphan, provenance,
-    range_diff, show, status, tag, verify, version, who,
+    bugreport, config, diff, doctor, file, gc, key, log, op, orphan, provenance, range_diff, show,
+    status, tag, verify, version, who,
 };
 pub(crate) use pqvcs_cli_mutate::commands::stash;
 pub use pqvcs_cli_mutate::commands::{
     abandon, apply, branch, describe, duplicate, git, init, merge, rebase, redo, resolve, restore,
     shelve, split, squash, switch, workspace,
 };
-pub use pqvcs_cli_proof::commands::{proof_create, proof_protect, proof_show, proof_verify};
+pub(crate) use pqvcs_cli_proof::commands::{proof_create, proof_protect, proof_show, proof_verify};
 pub use pqvcs_cli_rehearse::commands::rehearse;
+pub(crate) use pqvcs_cli_runtime::OutputBuffer;
 
 use pqvcs_keystore::KeyStore;
 

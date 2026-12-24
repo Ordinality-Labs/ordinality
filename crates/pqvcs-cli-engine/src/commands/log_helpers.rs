@@ -23,8 +23,7 @@ use crate::ops::{IndexedOp, OpIndex};
 use crate::repo::Repo;
 use crate::revset::RevsetContext;
 use crate::term::{
-    format_utc_time, print_direct, print_paged as term_print_paged, CHANGE_PREFIX as TERM_CHANGE,
-    HEX_PREFIX as TERM_HEX, RUN_PREFIX as TERM_RUN,
+    format_utc_time, CHANGE_PREFIX as TERM_CHANGE, HEX_PREFIX as TERM_HEX, RUN_PREFIX as TERM_RUN,
 };
 use crate::trust::TrustStore;
 
@@ -103,12 +102,14 @@ pub fn device_key(
 
 /// The Device_Key's Key_ID for labels, or `None` with a warning when the key
 /// can't be read: a log is still worth showing without "you".
-pub fn warn_unreadable_key(repo: &Repo) -> Option<KeyId> {
-    let found = KeyStore::device_default().and_then(|store| device_key(repo, &store));
+pub fn warn_unreadable_key(repo: &Repo, ctx: &RunContext) -> Option<KeyId> {
+    let found = crate::keys::device_key_store().and_then(|store| device_key(repo, &store));
     match found {
         Ok(key) => key.map(|(id, _)| id),
         Err(e) => {
-            eprintln!("ord: warning: can't read the device key, so no signer is shown as you: {e}");
+            ctx.write_stderr_line(&format!(
+                "ord: warning: can't read the device key, so no signer is shown as you: {e}"
+            ));
             None
         }
     }
@@ -116,14 +117,14 @@ pub fn warn_unreadable_key(repo: &Repo) -> Option<KeyId> {
 
 /// Writes `text` directly to standard output. A closed pipe (`ord log | head`)
 /// ends the output quietly.
-pub fn print(text: &str) -> Result<(), CliError> {
-    print_direct(text)
+pub fn print(text: &str, ctx: &RunContext) -> Result<(), CliError> {
+    ctx.print_stdout(text)
 }
 
 /// Writes `text` through a pager when enabled by `ctx.presentation()`, falling
 /// back cleanly to direct standard output.
 pub fn print_paged(text: &str, ctx: &RunContext) -> Result<(), CliError> {
-    term_print_paged(text, ctx.presentation())
+    ctx.print_paged(text)
 }
 
 /// Wraps an `io::Error` with its associated path in [`CliError::Io`].

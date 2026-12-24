@@ -18,9 +18,7 @@ mod tests {
     use std::fs;
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
-        let mut command = ord.command(args);
-        isolate_git(&mut command, ord);
-        command.output().unwrap()
+        crate::common::git::run_ord_in_process(ord, args)
     }
 
     #[test]
