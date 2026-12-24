@@ -15,7 +15,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr::{self, NonNull};
-use std::sync::OnceLock;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
@@ -38,8 +40,19 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 static CURRENT_PROCESS_SID: OnceLock<Sid> = OnceLock::new();
+static CURRENT_PROCESS_SID_INIT: Mutex<()> = Mutex::new(());
 static BUILTIN_ADMINISTRATORS_SID: OnceLock<Sid> = OnceLock::new();
 static CURRENT_TOKEN_IS_ADMIN_MEMBER: OnceLock<bool> = OnceLock::new();
+
+#[cfg(test)]
+static PROCESS_SID_QUERY_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Returns how many times the current process token SID has been queried from
+/// Windows in this process.
+#[cfg(test)]
+pub(crate) fn process_sid_query_count() -> usize {
+    PROCESS_SID_QUERY_COUNT.load(Ordering::Relaxed)
+}
 
 /// Fast-path pre-check hint returned by [`precheck_repo_dir`].
 ///
@@ -286,12 +299,28 @@ fn token_user_sid_from_buf(buf: &[u64]) -> io::Result<Sid> {
 }
 
 /// Returns the cached user SID of the current process access token.
+///
+/// `ord` is a short-lived CLI process that never impersonates another user, so
+/// caching the SID for the process lifetime avoids repeated `OpenProcessToken`
+/// and `GetTokenInformation` syscalls. Transient query errors are not cached.
 pub(crate) fn current_process_sid() -> io::Result<&'static Sid> {
-    get_or_try_init_ok(&CURRENT_PROCESS_SID, query_current_process_sid)
+    if let Some(sid) = CURRENT_PROCESS_SID.get() {
+        return Ok(sid);
+    }
+    let _guard = CURRENT_PROCESS_SID_INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(sid) = CURRENT_PROCESS_SID.get() {
+        return Ok(sid);
+    }
+    let sid = query_current_process_sid()?;
+    Ok(CURRENT_PROCESS_SID.get_or_init(|| sid))
 }
 
 /// Queries the user SID of the current process access token from Windows.
 fn query_current_process_sid() -> io::Result<Sid> {
+    #[cfg(test)]
+    PROCESS_SID_QUERY_COUNT.fetch_add(1, Ordering::Relaxed);
     let token = OwnedHandle::open_current_process_token(TOKEN_QUERY)?;
     // `TOKEN_USER` plus a max-size SID fits well inside 128 bytes, so trying
     // an 8-byte-aligned stack buffer first completes in one Win32 call on the

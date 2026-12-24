@@ -380,9 +380,7 @@ impl Repo {
         #[cfg(unix)]
         let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
         #[cfg(windows)]
-        let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(cwd, e))?;
-        #[cfg(windows)]
-        let checker = WindowsOwnerChecker::new(user);
+        let checker = WindowsOwnerChecker::current_process();
         #[cfg(windows)]
         let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
         #[cfg(not(any(unix, windows)))]
@@ -401,24 +399,41 @@ impl Repo {
                 continue;
             };
             let config_path = dir.join("config");
-            let config_subject = match probe_repo_file(&config_path) {
-                Ok(subject) => subject,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
+            #[cfg(windows)]
+            {
+                if let Err(e) = probe_config_regular_metadata(&config_path) {
+                    if e.kind() == io::ErrorKind::NotFound
+                        && fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none())
+                    {
                         continue;
                     }
                     check_owner(&dir, &dir_subject)?;
                     return Err(io_err(&config_path, e));
                 }
-                Err(e) => {
-                    check_owner(&dir, &dir_subject)?;
-                    return Err(io_err(&config_path, e));
-                }
-            };
-            check_owner(&dir, &dir_subject)?;
-            check_owner(&config_path, &config_subject)?;
-            check_entry_owner(&dir.join("lock"), false, &mut check_owner)?;
-            return Ok(Some(dir));
+                check_owner(&dir, &dir_subject)?;
+                return Ok(Some(dir));
+            }
+            #[cfg(not(windows))]
+            {
+                let config_subject = match probe_repo_file(&config_path) {
+                    Ok(subject) => subject,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
+                            continue;
+                        }
+                        check_owner(&dir, &dir_subject)?;
+                        return Err(io_err(&config_path, e));
+                    }
+                    Err(e) => {
+                        check_owner(&dir, &dir_subject)?;
+                        return Err(io_err(&config_path, e));
+                    }
+                };
+                check_owner(&dir, &dir_subject)?;
+                check_owner(&config_path, &config_subject)?;
+                check_entry_owner(&dir.join("lock"), false, &mut check_owner)?;
+                return Ok(Some(dir));
+            }
         }
         Ok(None)
     }
@@ -458,9 +473,7 @@ impl Repo {
         #[cfg(unix)]
         let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
         #[cfg(windows)]
-        let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(cwd, e))?;
-        #[cfg(windows)]
-        let checker = WindowsOwnerChecker::new(user);
+        let checker = WindowsOwnerChecker::current_process();
         #[cfg(windows)]
         let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
         #[cfg(not(any(unix, windows)))]
@@ -609,9 +622,7 @@ impl Repo {
         }
         #[cfg(windows)]
         {
-            let user =
-                crate::windows_owner::current_process_sid().map_err(|e| io_err(&self.dir, e))?;
-            let checker = WindowsOwnerChecker::new(user);
+            let checker = WindowsOwnerChecker::current_process();
             let mut check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
             check_oplog_owner(&oplog_path, &mut check_owner)?;
         }
@@ -798,7 +809,7 @@ fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
 }
 
 #[cfg(windows)]
-fn probe_repo_dir_with<T>(
+fn probe_repo_dir_with_precheck<T>(
     dir: &Path,
     precheck: impl FnOnce(&Path) -> crate::windows_owner::DirPrecheck,
     open: impl FnOnce(&Path) -> Option<T>,
@@ -811,10 +822,30 @@ fn probe_repo_dir_with<T>(
 
 #[cfg(windows)]
 fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
-    probe_repo_dir_with(dir, crate::windows_owner::precheck_repo_dir, |path| {
-        let (handle, metadata) = open_dir_handle(path).ok()?;
+    probe_repo_dir_with(dir, open_dir_handle)
+}
+
+#[cfg(windows)]
+fn probe_repo_dir_with<T>(
+    dir: &Path,
+    open_dir: impl FnOnce(&Path) -> io::Result<(T, fs::Metadata)>,
+) -> Option<T> {
+    probe_repo_dir_with_precheck(dir, crate::windows_owner::precheck_repo_dir, |path| {
+        let (handle, metadata) = open_dir(path).ok()?;
         is_real_dir(&metadata).then_some(handle)
     })
+}
+
+#[cfg(windows)]
+fn probe_config_regular_metadata(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+        return Err(not_regular_file_error());
+    }
+    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -1004,8 +1035,7 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
     if !is_real_dir(&dir_meta) {
         return Err(not_repo_dir_error(dir));
     }
-    let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(dir, e))?;
-    let checker = WindowsOwnerChecker::new(user);
+    let checker = WindowsOwnerChecker::current_process();
     checker.check_handle(dir, &dir_handle)?;
     for name in ["config", "lock", "oplog"] {
         let path = dir.join(name);
@@ -1171,19 +1201,46 @@ fn owner_sid_is(path: &Path, user: &crate::windows_owner::Sid) -> Result<bool, C
     Ok(read_owner(path)?.is_some_and(|owner| owner == *user))
 }
 
+#[cfg(windows)]
+enum ExpectedUserSid {
+    CurrentProcess,
+    #[cfg(test)]
+    Fixed(crate::windows_owner::Sid),
+}
+
+#[cfg(windows)]
+impl ExpectedUserSid {
+    fn resolve(&self) -> io::Result<&crate::windows_owner::Sid> {
+        match self {
+            Self::CurrentProcess => crate::windows_owner::current_process_sid(),
+            #[cfg(test)]
+            Self::Fixed(sid) => Ok(sid),
+        }
+    }
+}
+
 /// The Windows owner check follows Git's narrow rule: the security
 /// descriptor's owner SID must be the current process token's user SID, or
 /// BUILTIN\Administrators only when CheckTokenMembership says the current
 /// process token is a member of that group. There are no broader exceptions.
 #[cfg(windows)]
-struct WindowsOwnerChecker<'a> {
-    user: &'a crate::windows_owner::Sid,
+struct WindowsOwnerChecker {
+    user: ExpectedUserSid,
 }
 
 #[cfg(windows)]
-impl<'a> WindowsOwnerChecker<'a> {
-    fn new(user: &'a crate::windows_owner::Sid) -> Self {
-        Self { user }
+impl WindowsOwnerChecker {
+    fn current_process() -> Self {
+        Self {
+            user: ExpectedUserSid::CurrentProcess,
+        }
+    }
+
+    #[cfg(test)]
+    fn new(user: crate::windows_owner::Sid) -> Self {
+        Self {
+            user: ExpectedUserSid::Fixed(user),
+        }
     }
 
     fn check_handle(&self, path: &Path, file: &File) -> Result<(), CliError> {
@@ -1192,7 +1249,8 @@ impl<'a> WindowsOwnerChecker<'a> {
         else {
             return Err(owner_denied(path));
         };
-        let trusted = if owner == *self.user {
+        let user = self.user.resolve().map_err(|e| io_err(path, e))?;
+        let trusted = if owner == *user {
             true
         } else {
             let administrators = builtin_administrators_sid().map_err(|e| io_err(path, e))?;
