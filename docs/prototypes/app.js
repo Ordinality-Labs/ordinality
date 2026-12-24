@@ -3255,26 +3255,74 @@
     /* CLI Drawer & Settings Popover */
     var cliDrawer = document.getElementById('cli-drawer');
     var toggleCliBtn = document.getElementById('toggle-cli-btn');
-    toggleCliBtn.addEventListener('click', function () {
-      var open = cliDrawer.classList.toggle('is-open');
-      toggleCliBtn.setAttribute('aria-expanded', String(open));
-    });
-    document.getElementById('close-cli-btn').addEventListener('click', function () {
-      cliDrawer.classList.remove('is-open');
-      toggleCliBtn.setAttribute('aria-expanded', 'false');
-    });
-
+    var closeCliBtn = document.getElementById('close-cli-btn');
     var settingsPopover = document.getElementById('settings-popover');
     var toggleSettingsBtn = document.getElementById('toggle-settings-btn');
+    var closeSettingsBtn = document.getElementById('close-settings-btn');
+    var resetFixturesBtn = document.getElementById('reset-fixtures-btn');
+
+    function setOverlayOpen(overlay, triggerBtn, isOpen, options) {
+      var opts = options || {};
+      var wasFocusInside = overlay.contains(document.activeElement);
+      overlay.classList.toggle('is-open', isOpen);
+      triggerBtn.setAttribute('aria-expanded', String(isOpen));
+      if (opts.rootClass) {
+        document.documentElement.classList.toggle(opts.rootClass, isOpen);
+      }
+      if (isOpen) {
+        if (opts.initialFocusEl) {
+          opts.initialFocusEl.focus();
+        }
+      } else if (wasFocusInside) {
+        triggerBtn.focus();
+      }
+    }
+
+    function openCliDrawer() {
+      setOverlayOpen(cliDrawer, toggleCliBtn, true, {
+        rootClass: 'cli-drawer-open',
+        initialFocusEl: closeCliBtn
+      });
+    }
+
+    function closeCliDrawer() {
+      setOverlayOpen(cliDrawer, toggleCliBtn, false, {
+        rootClass: 'cli-drawer-open'
+      });
+    }
+
+    function openSettingsPopover() {
+      setOverlayOpen(settingsPopover, toggleSettingsBtn, true, {
+        initialFocusEl: resetFixturesBtn
+      });
+    }
+
+    function closeSettingsPopover() {
+      setOverlayOpen(settingsPopover, toggleSettingsBtn, false);
+    }
+
+    toggleCliBtn.addEventListener('click', function () {
+      if (cliDrawer.classList.contains('is-open')) {
+        closeCliDrawer();
+      } else {
+        openCliDrawer();
+      }
+    });
+    closeCliBtn.addEventListener('click', function () {
+      closeCliDrawer();
+    });
+
     toggleSettingsBtn.addEventListener('click', function () {
-      var open = settingsPopover.classList.toggle('is-open');
-      toggleSettingsBtn.setAttribute('aria-expanded', String(open));
+      if (settingsPopover.classList.contains('is-open')) {
+        closeSettingsPopover();
+      } else {
+        openSettingsPopover();
+      }
     });
-    document.getElementById('close-settings-btn').addEventListener('click', function () {
-      settingsPopover.classList.remove('is-open');
-      toggleSettingsBtn.setAttribute('aria-expanded', 'false');
+    closeSettingsBtn.addEventListener('click', function () {
+      closeSettingsPopover();
     });
-    document.getElementById('reset-fixtures-btn').addEventListener('click', function () {
+    resetFixturesBtn.addEventListener('click', function () {
       var currentView = state.activeView;
       state = createInitialState();
       state.activeView = currentView;
@@ -3293,8 +3341,20 @@
         if (el) el.textContent = '';
       });
       renderAll();
-      settingsPopover.classList.remove('is-open');
-      toggleSettingsBtn.setAttribute('aria-expanded', 'false');
+      closeSettingsPopover();
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      if (settingsPopover.classList.contains('is-open')) {
+        e.preventDefault();
+        closeSettingsPopover();
+        return;
+      }
+      if (cliDrawer.classList.contains('is-open')) {
+        e.preventDefault();
+        closeCliDrawer();
+      }
     });
 
     window.addEventListener('hashchange', function () {
