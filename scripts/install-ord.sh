@@ -6,10 +6,10 @@
 # By default, downloads the matching prebuilt GitHub Release archive, verifies
 # its SHA-256 digest against SHA256SUMS, checks `ord version --json`, and
 # installs it as both <prefix>/ord and <prefix>/ordinality. Pass --from-source
-# to compile target/release/ord locally, or --bin PATH to install an existing
-# local binary. `ordinality` is the explicit, collision-free way to invoke
-# Ordinality's CLI. If another ord already wins PATH resolution, the default
-# mode refuses before writing anything; --alias-only installs only
+# to compile target/release-dist/ord locally, or --bin PATH to install an
+# existing local binary. `ordinality` is the explicit, collision-free way to
+# invoke Ordinality's CLI. If another ord already wins PATH resolution, the
+# default mode refuses before writing anything; --alias-only installs only
 # <prefix>/ordinality. Existing files are never overwritten unless --upgrade is
 # given and the existing file positively identifies itself as Ordinality's ord
 # through `ord version --json`.
@@ -236,9 +236,16 @@ download_prebuilt_ord() {
 if [ "$from_source" -eq 1 ]; then
     (
         cd "$root"
-        CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" cargo build --release --locked -p pqvcs-cli --target-dir "$root/target"
+        if [ "$(uname -s)" = "Linux" ] && [ -z "${CARGO_ENCODED_RUSTFLAGS:-}" ] && command -v cc >/dev/null 2>&1; then
+            relr_probe="$(mktemp "${TMPDIR:-/tmp}/ord-relr-probe.XXXXXX")"
+            if printf 'int main(void) { return 0; }\n' | cc -x c - -Wl,-z,pack-relative-relocs -o "$relr_probe" >/dev/null 2>&1 && "$relr_probe" >/dev/null 2>&1; then
+                export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-arg=-Wl,-z,pack-relative-relocs"
+            fi
+            rm -f "$relr_probe"
+        fi
+        CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" cargo build --profile release-dist --locked -p pqvcs-cli --target-dir "$root/target"
     )
-    source_bin="$root/target/release/ord"
+    source_bin="$root/target/release-dist/ord"
     if [ ! -x "$source_bin" ] && [ -x "$source_bin.exe" ]; then
         source_bin="$source_bin.exe"
     fi

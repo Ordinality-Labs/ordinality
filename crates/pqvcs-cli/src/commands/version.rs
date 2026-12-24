@@ -3,7 +3,7 @@
 use clap::Args;
 
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 
 /// Version string passed to `clap`, which prepends the `ord` binary name.
 pub const CLAP_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (Ordinality)");
@@ -25,15 +25,14 @@ pub fn version(_args: &VersionArgs, ctx: &super::RunContext) -> Result<(), CliEr
 /// Prints the CLI identity in either human-readable or `ordinality.cli.v1` JSON format.
 pub(crate) fn version_with_json(json: bool) -> Result<(), CliError> {
     let text = if json {
-        json::success(
-            "version",
-            Json::Object(vec![
-                ("product", Json::text("Ordinality")),
-                ("binary", Json::text("ord")),
-                ("version", Json::text(env!("CARGO_PKG_VERSION"))),
-                ("package", Json::text(env!("CARGO_PKG_NAME"))),
-            ]),
-        )
+        json::success_stream("version", 256, |w| {
+            w.object(|data| {
+                data.field_str("product", "Ordinality");
+                data.field_str("binary", "ord");
+                data.field_str("version", env!("CARGO_PKG_VERSION"));
+                data.field_str("package", env!("CARGO_PKG_NAME"));
+            });
+        })
     } else {
         format!("{VERSION_BANNER}\n")
     };
