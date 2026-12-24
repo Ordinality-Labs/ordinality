@@ -559,6 +559,7 @@ fn do_save(ord: &OrdHarness, state: &mut CaseState, step: StepContext, dirty: bo
             include: Vec::new(),
             allow_empty: true,
             no_verify: false,
+            json: false,
             paths: Vec::new(),
         },
     );
@@ -604,6 +605,7 @@ fn do_undo(ord: &OrdHarness, state: &mut CaseState, step: StepContext) -> bool {
             dry_run: false,
             stat: false,
             patch: false,
+            json: false,
             exclude: Vec::new(),
             paths: Vec::new(),
         },
