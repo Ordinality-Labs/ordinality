@@ -24,6 +24,7 @@ use super::integrate::load_change;
 use super::RunContext;
 use crate::error::CliError;
 use crate::helpers::load_view;
+use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
@@ -44,6 +45,9 @@ use template::{
 
 const CHANGE_PREFIX_CHARS: usize = 8;
 
+/// Stable schema tag for `ord save --json` payloads.
+pub(crate) const SAVE_JSON_SCHEMA: &str = "pqvcs/save/v1";
+
 /// Arguments of `ord save`.
 #[derive(Debug, Args)]
 pub struct SaveArgs {
@@ -62,6 +66,9 @@ pub struct SaveArgs {
     /// Show the unified diff in the interactive save editor buffer.
     #[arg(short = 'v', long = "verbose")]
     pub verbose: bool,
+    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
+    #[arg(long)]
+    pub json: bool,
     /// Save only changes under these paths (default: all working-copy changes).
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -105,6 +112,11 @@ fn save_with_terminal(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
+    if args.json && args.message.is_none() {
+        return Err(CliError::Editor(
+            "ord save --json requires -m/--message (cannot launch interactive editor)".to_owned(),
+        ));
+    }
     let (message, repo, draft_guard, signer_kind, pre_editor_scan) = if args.message.is_none()
         && is_terminal
     {
@@ -445,21 +457,6 @@ fn save_with_terminal(
         .cloned()
         .ok_or(KernelError::InvalidParams("save recorded no operation"))?;
 
-    let short_id: String = current
-        .id
-        .render()
-        .chars()
-        .take(CHANGE_PREFIX_CHARS)
-        .collect();
-    let text = format_save_confirmation(
-        &short_id,
-        diff.added.len(),
-        diff.modified.len(),
-        diff.deleted.len(),
-        &description,
-        proof_path.as_deref(),
-        ctx.presentation().style(),
-    );
     let persist_wc_state = || -> Result<(), CliError> {
         if scan.changed.is_some() || scan.save_state() {
             scan.persist_state(&repo)?;
@@ -469,13 +466,72 @@ fn save_with_terminal(
     };
     let post_save_root = repo.root().to_path_buf();
     let post_save_config = repo.config().clone();
-    persist_wc_state()
-        .and_then(|()| crate::term::print_human(&text, ctx.presentation()))
-        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
+    if args.json {
+        let out = json::success_stream("save", 384, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", SAVE_JSON_SCHEMA);
+                obj.field_str("op_id", &op.render());
+                obj.field_str("change_id", &current.id.render());
+                obj.field_str("revision", &save_created[0].render());
+                obj.field_str("working_copy", &save_created[1].render());
+                obj.field_str("description", &String::from_utf8_lossy(&description));
+                obj.field_object("summary", |sum| {
+                    sum.field_u64("added", diff.added.len() as u64);
+                    sum.field_u64("modified", diff.modified.len() as u64);
+                    sum.field_u64("deleted", diff.deleted.len() as u64);
+                });
+                obj.field_array("added", |arr| {
+                    for p in &diff.added {
+                        arr.str(&String::from_utf8_lossy(p));
+                    }
+                });
+                obj.field_array("modified", |arr| {
+                    for p in &diff.modified {
+                        arr.str(&String::from_utf8_lossy(p));
+                    }
+                });
+                obj.field_array("deleted", |arr| {
+                    for p in &diff.deleted {
+                        arr.str(&String::from_utf8_lossy(p));
+                    }
+                });
+                match &proof_path {
+                    Some(path) => obj.field_str("proof_path", &path.to_string_lossy()),
+                    None => obj.field_null("proof_path"),
+                }
+            });
+        });
+        persist_wc_state()
+            .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
+            .and_then(|()| write_stdout(&out))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })?;
+    } else {
+        let short_id: String = current
+            .id
+            .render()
+            .chars()
+            .take(CHANGE_PREFIX_CHARS)
+            .collect();
+        let text = format_save_confirmation(
+            &short_id,
+            diff.added.len(),
+            diff.modified.len(),
+            diff.deleted.len(),
+            &description,
+            proof_path.as_deref(),
+            ctx.presentation().style(),
+        );
+        persist_wc_state()
+            .and_then(|()| crate::term::print_human(&text, ctx.presentation()))
+            .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })?;
+    }
     if let Err(err) = super::auto_pack::maybe_auto_pack(&repo, preserve_loose.as_ref()) {
         eprintln!("ord: warning: automatic packfile compaction skipped: {err}");
     }
