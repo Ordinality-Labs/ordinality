@@ -146,12 +146,12 @@ fn emit_scan_warnings(report: &scan::SnapshotReport, json: bool, warnings: &mut 
 }
 
 fn print_status(report: &StatusReport, json: bool, ctx: &RunContext) -> Result<(), CliError> {
-    let text = if json {
-        status_json::render_status_json(report)
+    if json {
+        print(&status_json::render_status_json(report))
     } else {
-        status_render::render_status_text(report, ctx.presentation().style())
-    };
-    print(&text)
+        let text = status_render::render_status_text(report, ctx.presentation().style());
+        crate::term::print_human(&text, ctx.presentation())
+    }
 }
 
 struct ConflictItem {
