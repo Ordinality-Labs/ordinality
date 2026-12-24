@@ -219,17 +219,17 @@ fn git_excludes_need_a_colocated_repository() {
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, home.path());
     let root = dir.path();
-    let sor = root.join(".ord");
+    let ord = root.join(".ord");
     fs::create_dir_all(root.join(".git").join("info")).unwrap();
-    fs::create_dir_all(sor.join("git")).unwrap();
+    fs::create_dir_all(ord.join("git")).unwrap();
     // `.git` alone: not colocated yet, so no Git file is read.
-    assert!(git_excludes(root, &sor).is_none());
-    fs::write(sor.join("git").join("config"), b"format = 1\n").unwrap();
+    assert!(git_excludes(root, &ord).is_none());
+    fs::write(ord.join("git").join("config"), b"format = 1\n").unwrap();
     // The excludes file first, `.git/info/exclude` last so it wins.
     let user = home.path().join(".config/git/ignore");
     let info = root.join(".git/info/exclude");
     assert_eq!(
-        git_excludes(root, &sor),
+        git_excludes(root, &ord),
         Some(vec![
             (ExcludeSource::ExcludesFile, user),
             (ExcludeSource::InfoExclude, info),
@@ -238,11 +238,11 @@ fn git_excludes_need_a_colocated_repository() {
     // A `.git` that is a file names another repository, so this one isn't
     // colocated either (Requirement 4.5).
     let other = TestDir::new("excludes-file");
-    let other_sor = other.path().join(".ord");
-    fs::create_dir_all(other_sor.join("git")).unwrap();
+    let other_ord = other.path().join(".ord");
+    fs::create_dir_all(other_ord.join("git")).unwrap();
     fs::write(other.path().join(".git"), b"gitdir: ../elsewhere\n").unwrap();
-    fs::write(other_sor.join("git").join("config"), b"format = 1\n").unwrap();
-    assert!(git_excludes(other.path(), &other_sor).is_none());
+    fs::write(other_ord.join("git").join("config"), b"format = 1\n").unwrap();
+    assert!(git_excludes(other.path(), &other_ord).is_none());
 }
 
 #[test]
@@ -447,23 +447,23 @@ fn git_excludes_rejects_symlinked_dot_git_and_bridge_config() {
     isolate_git_env(&mut env, home.path());
 
     let root = dir.path().join("repo");
-    let sor = root.join(".ord");
+    let ord = root.join(".ord");
     let foreign_git = dir.path().join("foreign-git");
     fs::create_dir_all(foreign_git.join("info")).unwrap();
-    fs::create_dir_all(sor.join("git")).unwrap();
-    fs::write(sor.join("git").join("config"), b"format = 1\n").unwrap();
+    fs::create_dir_all(ord.join("git")).unwrap();
+    fs::write(ord.join("git").join("config"), b"format = 1\n").unwrap();
     symlink(&foreign_git, root.join(".git")).unwrap();
 
-    assert!(git_excludes(&root, &sor).is_none());
+    assert!(git_excludes(&root, &ord).is_none());
 
     // Replace symlinked .git with a real dir, then symlink .ord/git/config.
     fs::remove_file(root.join(".git")).unwrap();
     fs::create_dir_all(root.join(".git").join("info")).unwrap();
     let outside_cfg = dir.path().join("outside-bridge-config");
     fs::write(&outside_cfg, b"format = 1\n").unwrap();
-    fs::remove_file(sor.join("git").join("config")).unwrap();
-    symlink(&outside_cfg, sor.join("git").join("config")).unwrap();
-    assert!(git_excludes(&root, &sor).is_none());
+    fs::remove_file(ord.join("git").join("config")).unwrap();
+    symlink(&outside_cfg, ord.join("git").join("config")).unwrap();
+    assert!(git_excludes(&root, &ord).is_none());
 }
 
 #[test]
@@ -579,16 +579,16 @@ fn walk_scope_cursor_matches_nested_and_git_exclude_precedence() {
 fn git_excludes_with_resolved_skips_config_reads_and_preserves_colocation_gate() {
     let dir = TestDir::new("excludes-resolved");
     let root = dir.path();
-    let sor = root.join(".ord");
+    let ord = root.join(".ord");
     fs::create_dir_all(root.join(".git").join("info")).unwrap();
-    fs::create_dir_all(sor.join("git")).unwrap();
+    fs::create_dir_all(ord.join("git")).unwrap();
 
     // Not colocated yet -> None even with a pre-resolved path.
     let custom = root.join("custom-ignore");
-    assert!(git_excludes_with_resolved(root, &sor, Some(custom.clone())).is_none());
+    assert!(git_excludes_with_resolved(root, &ord, Some(custom.clone())).is_none());
 
     // Mark colocated and write a conflicting `.git/config` that must be ignored.
-    fs::write(sor.join("git").join("config"), b"format = 1\n").unwrap();
+    fs::write(ord.join("git").join("config"), b"format = 1\n").unwrap();
     fs::write(
         root.join(".git").join("config"),
         b"[core]\n\texcludesFile = should-not-be-read\n",
@@ -597,14 +597,14 @@ fn git_excludes_with_resolved_skips_config_reads_and_preserves_colocation_gate()
 
     let info = root.join(".git").join("info").join("exclude");
     assert_eq!(
-        git_excludes_with_resolved(root, &sor, Some(custom.clone())),
+        git_excludes_with_resolved(root, &ord, Some(custom.clone())),
         Some(vec![
             (ExcludeSource::ExcludesFile, custom),
             (ExcludeSource::InfoExclude, info.clone()),
         ])
     );
     assert_eq!(
-        git_excludes_with_resolved(root, &sor, None),
+        git_excludes_with_resolved(root, &ord, None),
         Some(vec![(ExcludeSource::InfoExclude, info)])
     );
 }
