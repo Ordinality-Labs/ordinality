@@ -28,7 +28,9 @@ use crate::commands::file::{
     FileAnnotateArgs, FileCommand, FileListArgs, FileSearchArgs, FileShowArgs,
 };
 use crate::commands::gc::GcArgs;
-use crate::commands::git::{FetchArgs, GitCommand, LfsArgs, MappingArgs, PushArgs, SubmoduleArgs};
+use crate::commands::git::{
+    FetchArgs, GitCommand, LfsArgs, MappingArgs, PushArgs, SubmoduleArgs, SyncArgs,
+};
 use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
     TrustPublisherArgs, UnenrollArgs,
@@ -54,6 +56,10 @@ use crate::commands::rehearse::{
 use crate::commands::resolve::ResolveArgs;
 use crate::commands::restore::RestoreArgs;
 use crate::commands::save::SaveArgs;
+use crate::commands::shelve::{
+    ShelveApplyArgs, ShelveCommand, ShelveDropArgs, ShelveListArgs, ShelvePopArgs, ShelvePushArgs,
+    ShelveShowArgs,
+};
 use crate::commands::show::ShowArgs;
 use crate::commands::split::SplitArgs;
 use crate::commands::squash::SquashArgs;
@@ -81,6 +87,7 @@ pub(super) enum TopCommand {
     Duplicate,
     Resolve,
     Restore,
+    Shelve,
     Apply,
     Undo,
     Redo,
@@ -124,6 +131,7 @@ impl TopCommand {
             "duplicate" => Some(Self::Duplicate),
             "resolve" => Some(Self::Resolve),
             "restore" => Some(Self::Restore),
+            "shelve" => Some(Self::Shelve),
             "apply" => Some(Self::Apply),
             "undo" => Some(Self::Undo),
             "redo" => Some(Self::Redo),
@@ -168,6 +176,7 @@ impl TopCommand {
             Self::Duplicate => "duplicate",
             Self::Resolve => "resolve",
             Self::Restore => "restore",
+            Self::Shelve => "shelve",
             Self::Apply => "apply",
             Self::Undo => "undo",
             Self::Redo => "redo",
@@ -198,6 +207,7 @@ impl TopCommand {
         matches!(
             self,
             Self::Op
+                | Self::Shelve
                 | Self::Config
                 | Self::Proof
                 | Self::Hosted
@@ -255,6 +265,9 @@ impl TopCommand {
                 .long_about(None),
             Self::Restore => cmd
                 .about("Take files back from another revision")
+                .long_about(None),
+            Self::Shelve => cmd
+                .about("Park and reapply uncommitted working-copy edits as named local shelves")
                 .long_about(None),
             Self::Apply => cmd
                 .about("Apply unified diff patches to the working copy")
@@ -375,6 +388,12 @@ pub(super) enum NestedChild {
     RehearsePlan,
     RehearsePackage,
     RehearsePr,
+    ShelvePush,
+    ShelveList,
+    ShelveShow,
+    ShelveApply,
+    ShelvePop,
+    ShelveDrop,
 }
 
 impl NestedChild {
@@ -426,6 +445,12 @@ impl NestedChild {
             (TopCommand::Rehearse, "plan") => Some(Self::RehearsePlan),
             (TopCommand::Rehearse, "package") => Some(Self::RehearsePackage),
             (TopCommand::Rehearse, "pr") => Some(Self::RehearsePr),
+            (TopCommand::Shelve, "push") => Some(Self::ShelvePush),
+            (TopCommand::Shelve, "list") => Some(Self::ShelveList),
+            (TopCommand::Shelve, "show") => Some(Self::ShelveShow),
+            (TopCommand::Shelve, "apply") => Some(Self::ShelveApply),
+            (TopCommand::Shelve, "pop") => Some(Self::ShelvePop),
+            (TopCommand::Shelve, "drop") => Some(Self::ShelveDrop),
             _ => None,
         }
     }
@@ -459,7 +484,7 @@ impl NestedChild {
             Self::HostedDisableSync => ClapCommand::new("disable-sync"),
             Self::HostedEnableSync => ClapCommand::new("enable-sync"),
             Self::GitColocate => ClapCommand::new("colocate"),
-            Self::GitSync => ClapCommand::new("sync"),
+            Self::GitSync => SyncArgs::augment_args(ClapCommand::new("sync")),
             Self::GitFetch => FetchArgs::augment_args(ClapCommand::new("fetch")),
             Self::GitPush => PushArgs::augment_args(ClapCommand::new("push")),
             Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
@@ -482,6 +507,12 @@ impl NestedChild {
             Self::RehearsePlan => PlanArgs::augment_args(ClapCommand::new("plan")),
             Self::RehearsePackage => PackageArgs::augment_args(ClapCommand::new("package")),
             Self::RehearsePr => PrArgs::augment_args(ClapCommand::new("pr")),
+            Self::ShelvePush => ShelvePushArgs::augment_args(ClapCommand::new("push")),
+            Self::ShelveList => ShelveListArgs::augment_args(ClapCommand::new("list")),
+            Self::ShelveShow => ShelveShowArgs::augment_args(ClapCommand::new("show")),
+            Self::ShelveApply => ShelveApplyArgs::augment_args(ClapCommand::new("apply")),
+            Self::ShelvePop => ShelvePopArgs::augment_args(ClapCommand::new("pop")),
+            Self::ShelveDrop => ShelveDropArgs::augment_args(ClapCommand::new("drop")),
         }
     }
 
@@ -544,7 +575,7 @@ impl NestedChild {
             Self::HostedDisableSync => Command::Hosted(Box::new(HostedCommand::DisableSync)),
             Self::HostedEnableSync => Command::Hosted(Box::new(HostedCommand::EnableSync)),
             Self::GitColocate => Command::Git(GitCommand::Colocate),
-            Self::GitSync => Command::Git(GitCommand::Sync),
+            Self::GitSync => Command::Git(GitCommand::Sync(SyncArgs::from_arg_matches(matches)?)),
             Self::GitFetch => {
                 Command::Git(GitCommand::Fetch(FetchArgs::from_arg_matches(matches)?))
             }
@@ -605,6 +636,24 @@ impl NestedChild {
             Self::RehearsePr => {
                 Command::Rehearse(RehearseCommand::Pr(PrArgs::from_arg_matches(matches)?))
             }
+            Self::ShelvePush => Command::Shelve(ShelveCommand::Push(
+                ShelvePushArgs::from_arg_matches(matches)?,
+            )),
+            Self::ShelveList => Command::Shelve(ShelveCommand::List(
+                ShelveListArgs::from_arg_matches(matches)?,
+            )),
+            Self::ShelveShow => Command::Shelve(ShelveCommand::Show(
+                ShelveShowArgs::from_arg_matches(matches)?,
+            )),
+            Self::ShelveApply => Command::Shelve(ShelveCommand::Apply(
+                ShelveApplyArgs::from_arg_matches(matches)?,
+            )),
+            Self::ShelvePop => Command::Shelve(ShelveCommand::Pop(
+                ShelvePopArgs::from_arg_matches(matches)?,
+            )),
+            Self::ShelveDrop => Command::Shelve(ShelveCommand::Drop(
+                ShelveDropArgs::from_arg_matches(matches)?,
+            )),
         })
     }
 }
@@ -721,6 +770,9 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Duplicate => DuplicateArgs::augment_args(base),
             TopCommand::Resolve => ResolveArgs::augment_args(base),
             TopCommand::Restore => RestoreArgs::augment_args(base),
+            TopCommand::Shelve => ShelveCommand::augment_subcommands(
+                base.subcommand_required(true).arg_required_else_help(true),
+            ),
             TopCommand::Apply => ApplyArgs::augment_args(base),
             TopCommand::Undo => UndoArgs::augment_args(base),
             TopCommand::Redo => RedoArgs::augment_args(base),
@@ -807,6 +859,7 @@ fn extract_top_command(
         TopCommand::Duplicate => Command::Duplicate(DuplicateArgs::from_arg_matches(sub_matches)?),
         TopCommand::Resolve => Command::Resolve(ResolveArgs::from_arg_matches(sub_matches)?),
         TopCommand::Restore => Command::Restore(RestoreArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Shelve => Command::Shelve(ShelveCommand::from_arg_matches(sub_matches)?),
         TopCommand::Apply => Command::Apply(ApplyArgs::from_arg_matches(sub_matches)?),
         TopCommand::Undo => Command::Undo(UndoArgs::from_arg_matches(sub_matches)?),
         TopCommand::Redo => Command::Redo(RedoArgs::from_arg_matches(sub_matches)?),
