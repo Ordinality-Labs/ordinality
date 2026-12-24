@@ -1,0 +1,410 @@
+import re
+import unittest
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SCAN_DIRS = (
+    ROOT / ".github" / "workflows",
+    ROOT / ".github" / "actions",
+    ROOT / "actions",
+)
+
+CANONICAL_RUST_CACHE_SHARED_KEY = (
+    "cargo-registry-${{ runner.os }}-${{ runner.arch }}-"
+    "${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}"
+)
+EXPECTED_ACTIONS_CACHE_SHA = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+EXPECTED_ACTIONS_CACHE_VERSION = "v6.1.0"
+
+SECONDARY_READONLY_RUST_CACHE_FILES = (
+    ".github/workflows/bencher.yml",
+    ".github/workflows/nightly.yml",
+    ".github/workflows/repro.yml",
+    ".github/workflows/codeql.yml",
+    "actions/compare-repro-records/action.yml",
+)
+
+
+@dataclass(frozen=True)
+class StepInfo:
+    line_no: int
+    name: str | None
+    uses_raw: str | None
+    with_inputs: dict[str, str]
+    run: str | None
+
+
+def iter_workflow_and_action_files(dirs: tuple[Path, ...] = SCAN_DIRS) -> list[Path]:
+    files: list[Path] = []
+    for base in dirs:
+        if not base.is_dir():
+            continue
+        for pattern in ("*.yml", "*.yaml"):
+            files.extend(p for p in base.rglob(pattern) if p.is_file())
+    return sorted(set(files))
+
+
+def strip_yaml_scalar(raw: str) -> str:
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    if " #" in value:
+        value = value.split(" #", 1)[0].rstrip()
+    return value
+
+
+def extract_indented_block(lines: list[str], start_idx: int, base_indent: int) -> list[str]:
+    block: list[str] = []
+    for line in lines[start_idx + 1 :]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            block.append(line)
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= base_indent:
+            break
+        block.append(line)
+    return block
+
+
+def extract_steps(text: str) -> list[StepInfo]:
+    """Extract step blocks under every `steps:` sequence in a workflow or action YAML."""
+    lines = text.splitlines()
+    steps: list[StepInfo] = []
+
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        steps_match = re.match(r"^(?P<indent> *)steps:\s*(?:#.*)?$", line)
+        if not steps_match:
+            idx += 1
+            continue
+
+        steps_indent = len(steps_match.group("indent"))
+        block_lines = extract_indented_block(lines, idx, steps_indent)
+        block_start_line = idx + 2  # 1-indexed line number of block_lines[0]
+
+        # Determine indentation of `- ` list items directly under this `steps:` key.
+        item_indent: int | None = None
+        for b_line in block_lines:
+            stripped = b_line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            item_indent = len(b_line) - len(b_line.lstrip(" "))
+            break
+
+        if item_indent is None:
+            idx += 1
+            continue
+
+        item_prefix = " " * item_indent + "- "
+        b_idx = 0
+        while b_idx < len(block_lines):
+            b_line = block_lines[b_idx]
+            if not b_line.startswith(item_prefix):
+                b_idx += 1
+                continue
+
+            step_start_line = block_start_line + b_idx
+            step_lines = [b_line]
+            b_idx += 1
+            while b_idx < len(block_lines):
+                nxt = block_lines[b_idx]
+                stripped = nxt.strip()
+                if stripped and not stripped.startswith("#"):
+                    nxt_indent = len(nxt) - len(nxt.lstrip(" "))
+                    if nxt_indent <= item_indent:
+                        break
+                step_lines.append(nxt)
+                b_idx += 1
+
+            steps.append(_parse_step(step_lines, step_start_line, item_indent))
+
+        idx += 1 + len(block_lines)
+
+    return steps
+
+
+def _parse_step(step_lines: list[str], start_line: int, item_indent: int) -> StepInfo:
+    field_indent = item_indent + 2
+    normalized: list[str] = []
+    for i, raw in enumerate(step_lines):
+        if i == 0:
+            # Replace leading `- ` with two spaces so all top-level step keys align.
+            normalized.append(" " * field_indent + raw[field_indent:])
+        else:
+            normalized.append(raw)
+
+    name: str | None = None
+    uses_raw: str | None = None
+    with_inputs: dict[str, str] = {}
+    run_val: str | None = None
+
+    i = 0
+    while i < len(normalized):
+        line = normalized[i]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent != field_indent:
+            i += 1
+            continue
+
+        key_match = re.match(r"^ *(?P<key>[A-Za-z0-9_-]+):(?P<rest>.*)$", line)
+        if not key_match:
+            i += 1
+            continue
+
+        key = key_match.group("key")
+        rest = key_match.group("rest").strip()
+        if key == "name":
+            name = strip_yaml_scalar(rest)
+        elif key == "uses":
+            uses_raw = rest
+        elif key == "run":
+            if rest in ("|", "|-", "|+", ">", ">-", ">+"):
+                run_block = extract_indented_block(normalized, i, field_indent)
+                run_val = "\n".join(line.strip() for line in run_block if line.strip())
+                i += 1 + len(run_block)
+                continue
+            run_val = strip_yaml_scalar(rest)
+        elif key == "with":
+            with_block = extract_indented_block(normalized, i, field_indent)
+            w_idx = 0
+            while w_idx < len(with_block):
+                w_line = with_block[w_idx]
+                w_stripped = w_line.strip()
+                if not w_stripped or w_stripped.startswith("#"):
+                    w_idx += 1
+                    continue
+                w_indent = len(w_line) - len(w_line.lstrip(" "))
+                w_match = re.match(r"^ *(?P<wkey>[A-Za-z0-9_-]+):(?P<wrest>.*)$", w_line)
+                if w_match:
+                    wkey = w_match.group("wkey")
+                    wrest = w_match.group("wrest").strip()
+                    if wrest in ("|", "|-", "|+", ">", ">-", ">+"):
+                        sub_block = extract_indented_block(with_block, w_idx, w_indent)
+                        with_inputs[wkey] = "\n".join(
+                            s.strip() for s in sub_block if s.strip()
+                        )
+                        w_idx += 1 + len(sub_block)
+                        continue
+                    with_inputs[wkey] = strip_yaml_scalar(wrest)
+                w_idx += 1
+            i += 1 + len(with_block)
+            continue
+
+        i += 1
+
+    return StepInfo(
+        line_no=start_line,
+        name=name,
+        uses_raw=uses_raw,
+        with_inputs=with_inputs,
+        run=run_val,
+    )
+
+
+def validate_cache_steps(rel_path: str, text: str) -> list[str]:
+    """Return a list of cache key / pin contract violations for a YAML file."""
+    violations: list[str] = []
+    for step in extract_steps(text):
+        if not step.uses_raw:
+            continue
+        uses_ref = strip_yaml_scalar(step.uses_raw)
+        label = f"{rel_path}:{step.line_no}" + (f" ({step.name})" if step.name else "")
+
+        if uses_ref.startswith("Swatinem/rust-cache"):
+            shared_key = step.with_inputs.get("shared-key")
+            if shared_key != CANONICAL_RUST_CACHE_SHARED_KEY:
+                violations.append(
+                    f"{label}: Swatinem/rust-cache shared-key must be "
+                    f"{CANONICAL_RUST_CACHE_SHARED_KEY!r}, got {shared_key!r}"
+                )
+            env_hash = step.with_inputs.get("add-rust-environment-hash-key")
+            if env_hash != "false":
+                violations.append(
+                    f"{label}: Swatinem/rust-cache must set "
+                    f"add-rust-environment-hash-key: false, got {env_hash!r}"
+                )
+            cache_targets = step.with_inputs.get("cache-targets")
+            if cache_targets != "false":
+                violations.append(
+                    f"{label}: Swatinem/rust-cache must set "
+                    f"cache-targets: false, got {cache_targets!r}"
+                )
+            if "workspaces" in step.with_inputs:
+                violations.append(
+                    f"{label}: Swatinem/rust-cache must not override workspaces "
+                    f"(found {step.with_inputs['workspaces']!r})"
+                )
+            if rel_path in SECONDARY_READONLY_RUST_CACHE_FILES:
+                save_if = step.with_inputs.get("save-if")
+                if save_if != "false":
+                    violations.append(
+                        f"{label}: secondary workflow Swatinem/rust-cache must set "
+                        f"save-if: false, got {save_if!r}"
+                    )
+
+        if re.match(r"^actions/cache(?:/(?:restore|save))?@", uses_ref):
+            pin_sha = uses_ref.split("@", 1)[1]
+            if pin_sha != EXPECTED_ACTIONS_CACHE_SHA:
+                violations.append(
+                    f"{label}: actions/cache must pin {EXPECTED_ACTIONS_CACHE_SHA} "
+                    f"({EXPECTED_ACTIONS_CACHE_VERSION}), got {step.uses_raw!r}"
+                )
+            elif f"# {EXPECTED_ACTIONS_CACHE_VERSION}" not in step.uses_raw:
+                violations.append(
+                    f"{label}: actions/cache pin must include '# {EXPECTED_ACTIONS_CACHE_VERSION}' "
+                    f"comment, got {step.uses_raw!r}"
+                )
+
+    return violations
+
+
+class WorkflowCacheKeysTest(unittest.TestCase):
+    def test_all_workflows_and_actions_use_canonical_rust_cache_and_actions_cache_v6_1_0(
+        self,
+    ) -> None:
+        yaml_files = iter_workflow_and_action_files()
+        self.assertTrue(yaml_files, "expected workflow/action YAML files to scan")
+
+        rust_cache_steps = 0
+        actions_cache_steps = 0
+        all_violations: list[str] = []
+
+        for path in yaml_files:
+            rel_path = path.relative_to(ROOT).as_posix()
+            text = path.read_text(encoding="utf-8")
+            for step in extract_steps(text):
+                if not step.uses_raw:
+                    continue
+                uses_ref = strip_yaml_scalar(step.uses_raw)
+                if uses_ref.startswith("Swatinem/rust-cache"):
+                    rust_cache_steps += 1
+                if re.match(r"^actions/cache(?:/(?:restore|save))?@", uses_ref):
+                    actions_cache_steps += 1
+            all_violations.extend(validate_cache_steps(rel_path, text))
+
+        self.assertGreaterEqual(rust_cache_steps, 12, "expected Swatinem/rust-cache steps across repo")
+        self.assertGreaterEqual(actions_cache_steps, 25, "expected actions/cache steps across repo")
+        self.assertEqual(all_violations, [], "\n".join(all_violations))
+
+    def test_codeql_prunes_rust_target_cache_and_hashes_prune_script(self) -> None:
+        codeql_path = ROOT / ".github" / "workflows" / "codeql.yml"
+        text = codeql_path.read_text(encoding="utf-8")
+        steps = extract_steps(text)
+
+        restore_steps = [
+            s for s in steps if s.name == "Restore CodeQL Rust extraction target cache"
+        ]
+        self.assertEqual(len(restore_steps), 1)
+        target_key = restore_steps[0].with_inputs.get("key", "")
+        self.assertIn("hashFiles('scripts/prune-target-cache.py')", target_key)
+
+        restore_mtimes_idx = next(
+            (
+                i
+                for i, s in enumerate(steps)
+                if s.run
+                and "scripts/prune-target-cache.py" in s.run
+                and "--restore-mtimes" in s.run
+                and "codeql-rust-target" in s.run
+                and "--repo ." in s.run
+            ),
+            None,
+        )
+        prepare_idx = next(
+            (
+                i
+                for i, s in enumerate(steps)
+                if s.run
+                and "scripts/prune-target-cache.py" in s.run
+                and "--prepare" in s.run
+                and "codeql-rust-target" in s.run
+            ),
+            None,
+        )
+        analyze_idx = next(
+            (
+                i
+                for i, s in enumerate(steps)
+                if s.uses_raw
+                and strip_yaml_scalar(s.uses_raw).startswith("github/codeql-action/analyze@")
+                and s.with_inputs.get("category") == "/language:rust"
+            ),
+            None,
+        )
+        prune_idx = next(
+            (
+                i
+                for i, s in enumerate(steps)
+                if s.run
+                and "scripts/prune-target-cache.py" in s.run
+                and "--restore-mtimes" not in s.run
+                and "--prepare" not in s.run
+                and "codeql-rust-target" in s.run
+                and "--repo ." in s.run
+            ),
+            None,
+        )
+        save_idx = next(
+            (
+                i
+                for i, s in enumerate(steps)
+                if s.name == "Save CodeQL Rust extraction target cache"
+            ),
+            None,
+        )
+
+        self.assertIsNotNone(restore_mtimes_idx, "codeql.yml missing --restore-mtimes step")
+        self.assertIsNotNone(prepare_idx, "codeql.yml missing --prepare step")
+        self.assertIsNotNone(analyze_idx, "codeql.yml missing Rust CodeQL analyze step")
+        self.assertIsNotNone(prune_idx, "codeql.yml missing target cache prune step")
+        self.assertIsNotNone(save_idx, "codeql.yml missing Save CodeQL Rust extraction target cache step")
+        assert (
+            restore_mtimes_idx is not None
+            and prepare_idx is not None
+            and analyze_idx is not None
+            and prune_idx is not None
+            and save_idx is not None
+        )
+        self.assertLess(restore_mtimes_idx, analyze_idx)
+        self.assertLess(prepare_idx, analyze_idx)
+        self.assertLess(analyze_idx, prune_idx)
+        self.assertLess(prune_idx, save_idx)
+
+    def test_validator_catches_drifted_rust_cache_and_old_actions_cache_pins(self) -> None:
+        drifted_yaml = (
+            "jobs:\n"
+            "  demo:\n"
+            "    steps:\n"
+            "      - name: Bad rust-cache\n"
+            "        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3\n"
+            "        with:\n"
+            "          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}\n"
+            "          workspaces: |\n"
+            "            .\n"
+            "            sidecars/sentry-telemetry\n"
+            "          save-if: true\n"
+            "      - name: Old actions/cache\n"
+            "        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0\n"
+            "        with:\n"
+            "          path: target\n"
+            "          key: demo\n"
+        )
+        violations = validate_cache_steps(".github/workflows/bencher.yml", drifted_yaml)
+        joined = "\n".join(violations)
+        self.assertIn("shared-key must be", joined)
+        self.assertIn("add-rust-environment-hash-key: false", joined)
+        self.assertIn("cache-targets: false", joined)
+        self.assertIn("must not override workspaces", joined)
+        self.assertIn("save-if: false", joined)
+        self.assertIn(EXPECTED_ACTIONS_CACHE_SHA, joined)
+
+
+if __name__ == "__main__":
+    unittest.main()

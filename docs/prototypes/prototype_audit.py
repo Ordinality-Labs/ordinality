@@ -8,7 +8,7 @@ Checks:
      - Zero legacy naming mentions.
      - Zero unsupported compliance claims.
      - Zero decorative clutter patterns (gradients, box-shadow, backdrop-filter, animations, emojis).
-     - 100% (5/5) core view prototype coverage across `ord` workflows.
+     - 100% (10/10) core view prototype coverage across all `ord` CLI workflow families.
      - Baseline accessibility landmarks and semantic attributes.
 
 Usage:
@@ -23,14 +23,55 @@ import json
 import re
 import sys
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
-ASSET_FILES = ("index.html", "styles.css", "tokens.css", "fixtures.js", "app.js", "live-announcer.js", "README.md")
+ASSET_FILES = (
+    "index.html",
+    "styles.css",
+    "tokens.css",
+    "walkthrough-chrome.css",
+    "fixtures.js",
+    "app.js",
+    "live-announcer.js",
+    "README.md",
+)
 HOME_WORKBENCH_FILES = ("Home.html", "home-fixtures.js", "home-workbench.js")
 LIVE_ANNOUNCER_PAGES = ("Home.html", "HowItWorks.html", "TryIt.html", "index.html")
+WALKTHROUGH_PAGES = (
+    "Home.html",
+    "HowItWorks.html",
+    "TryIt.html",
+    "index.html",
+    "action-log-workbench/index.html",
+)
+GITHUB_REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
+EXTERNAL_CDN_PATTERNS = (
+    (
+        "external_cdn_url",
+        re.compile(
+            r"https?://(?:cdn\.tailwindcss\.com|fonts\.googleapis\.com|fonts\.gstatic\.com|unpkg\.com|cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "external_script_tag",
+        re.compile(r"<script\b[^>]*\bsrc\s*=\s*[\"']https?://", re.IGNORECASE),
+    ),
+    (
+        "external_link_asset",
+        re.compile(
+            r"<link\b[^>]*\bhref\s*=\s*[\"']https?://",
+            re.IGNORECASE,
+        ),
+    ),
+)
+_HREF_ATTR_RE = re.compile(r"""<a\b[^>]*\bhref\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+_DISCLOSURE_MARKER = 'data-prototype-disclosure="static-preview"'
 
 WCAG_AA_MIN_CONTRAST = 4.5
+WCAG_NON_TEXT_MIN_CONTRAST = 3.0
 
 CONTRAST_TOKEN_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--ink", "--panel", WCAG_AA_MIN_CONTRAST),
@@ -60,6 +101,10 @@ CONTRAST_TOKEN_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--accent", "--accent-fixed", WCAG_AA_MIN_CONTRAST),
     ("--warn", "--warn-tint", WCAG_AA_MIN_CONTRAST),
     ("--warn", "--warn-fixed", WCAG_AA_MIN_CONTRAST),
+    ("--accent-border", "--panel", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--accent-border", "--accent-tint", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--accent-border", "--accent-fixed", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--accent-border", "--canvas", WCAG_NON_TEXT_MIN_CONTRAST),
 )
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -139,6 +184,11 @@ CORE_VIEWS = (
     ("conflict-resolver", 'data-view-panel="conflict-resolver"'),
     ("offline-proofs", 'data-view-panel="offline-proofs"'),
     ("git-bridge", 'data-view-panel="git-bridge"'),
+    ("rehearsal-matrix", 'data-view-panel="rehearsal-matrix"'),
+    ("agent-guardrails", 'data-view-panel="agent-guardrails"'),
+    ("op-diff-evolog", 'data-view-panel="op-diff-evolog"'),
+    ("key-trust-blame", 'data-view-panel="key-trust-blame"'),
+    ("hosted-policy-gates", 'data-view-panel="hosted-policy-gates"'),
     ("cli-command-drawer", 'id="cli-drawer"'),
 )
 
@@ -398,6 +448,238 @@ def audit_token_contrast(
     }
 
 
+def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
+    """Audit all five prototype pages for offline zero-CDN assets, cross-page nav, and static-preview disclosure."""
+    missing_files: list[str] = []
+    cdn_hits: list[dict[str, object]] = []
+    nav_errors: list[str] = []
+    disclosure_errors: list[str] = []
+    html_errors: list[str] = []
+
+    top_level_targets = (
+        "Home.html",
+        "HowItWorks.html",
+        "index.html",
+        "action-log-workbench/index.html",
+        "TryIt.html",
+    )
+    nested_targets = (
+        "../Home.html",
+        "../HowItWorks.html",
+        "../index.html",
+        "index.html",
+        "../TryIt.html",
+    )
+
+    for rel_name in WALKTHROUGH_PAGES:
+        path = prototype_dir / rel_name
+        if not path.exists():
+            missing_files.append(rel_name)
+            continue
+
+        text = path.read_text(encoding="utf-8")
+
+        # 1. Zero external CDN URLs or remote script/link assets
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in EXTERNAL_CDN_PATTERNS:
+                if pattern.search(line):
+                    cdn_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+
+        # 2. Relative cross-page navigation to all five prototype views + GitHub repository link
+        hrefs = set(_HREF_ATTR_RE.findall(text))
+        expected_targets = nested_targets if "/" in rel_name else top_level_targets
+        for target in expected_targets:
+            if target not in hrefs:
+                nav_errors.append(f"{rel_name}: missing relative navigation link to '{target}'")
+        if GITHUB_REPO_URL not in hrefs:
+            nav_errors.append(f"{rel_name}: missing GitHub repository link '{GITHUB_REPO_URL}'")
+
+        # 3. Static-preview and simulated-fixture disclosure banner
+        lower_text = text.lower()
+        if _DISCLOSURE_MARKER not in text:
+            disclosure_errors.append(
+                f"{rel_name}: missing static-preview disclosure marker ({_DISCLOSURE_MARKER})"
+            )
+        if "static prototype" not in lower_text or "simulated" not in lower_text:
+            disclosure_errors.append(
+                f"{rel_name}: disclosure must state static prototype with simulated fixtures"
+            )
+
+        # 4. Standard clutter / legacy / unshipped checks across nested pages as well
+        file_audit = audit_html_text(path, text)
+        if file_audit.findings:
+            html_errors.extend(file_audit.findings)
+
+    all_errors = (
+        [f"missing walkthrough page: {name}" for name in missing_files]
+        + [f"{hit['file']}:{hit['line']}: {hit['rule']}" for hit in cdn_hits]
+        + nav_errors
+        + disclosure_errors
+        + html_errors
+    )
+
+    return {
+        "passed": len(all_errors) == 0,
+        "pages_checked": len(WALKTHROUGH_PAGES) - len(missing_files),
+        "pages_expected": len(WALKTHROUGH_PAGES),
+        "missing_files": missing_files,
+        "external_cdn_count": len(cdn_hits),
+        "external_cdn_hits": cdn_hits,
+        "nav_error_count": len(nav_errors),
+        "nav_errors": nav_errors,
+        "disclosure_error_count": len(disclosure_errors),
+        "disclosure_errors": disclosure_errors,
+        "error_count": len(all_errors),
+        "errors": all_errors,
+    }
+
+
+_VOID_HTML_TAGS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
+
+
+class _IconAndWordmarkA11yParser(HTMLParser):
+    """Detect unhidden Material Symbols ligatures and truncated 'rdinality' wordmarks."""
+
+    def __init__(self, rel_name: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.rel_name = rel_name
+        self.errors: list[str] = []
+        self._stack: list[dict[str, object]] = []
+
+    def _check_icon_tag(self, attr_map: dict[str, str], line_no: int) -> None:
+        classes = set(attr_map.get("class", "").split())
+        if "material-symbols-outlined" not in classes:
+            return
+        aria_hidden = attr_map.get("aria-hidden", "").strip().lower() == "true"
+        semantic_img = (
+            attr_map.get("role", "").strip().lower() == "img"
+            and bool(attr_map.get("aria-label", "").strip())
+        )
+        if not aria_hidden and not semantic_img:
+            self.errors.append(
+                f"{self.rel_name}:{line_no}: decorative .material-symbols-outlined "
+                'icon missing aria-hidden="true"'
+            )
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_lower = tag.lower()
+        attr_map = {key.lower(): (value or "") for key, value in attrs}
+        line_no = self.getpos()[0]
+        self._check_icon_tag(attr_map, line_no)
+        if tag_lower not in _VOID_HTML_TAGS:
+            self._stack.append(
+                {
+                    "tag": tag_lower,
+                    "line": line_no,
+                    "attrs": attr_map,
+                    "text_parts": [],
+                    "has_sr_only_ordinality": False,
+                    "rdinality_lines": [],
+                }
+            )
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {key.lower(): (value or "") for key, value in attrs}
+        self._check_icon_tag(attr_map, self.getpos()[0])
+
+    def handle_data(self, data: str) -> None:
+        if self._stack:
+            text_parts = self._stack[-1]["text_parts"]
+            assert isinstance(text_parts, list)
+            text_parts.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_lower = tag.lower()
+        idx: int | None = None
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i]["tag"] == tag_lower:
+                idx = i
+                break
+        if idx is None:
+            return
+        while len(self._stack) > idx:
+            self._finalize_frame(self._stack.pop())
+
+    def finish(self) -> None:
+        while self._stack:
+            self._finalize_frame(self._stack.pop())
+
+    def _finalize_frame(self, frame: dict[str, object]) -> None:
+        text_parts = frame["text_parts"]
+        attrs = frame["attrs"]
+        rdinality_lines = frame["rdinality_lines"]
+        assert isinstance(text_parts, list)
+        assert isinstance(attrs, dict)
+        assert isinstance(rdinality_lines, list)
+
+        text = "".join(text_parts).strip()
+        classes = set(str(attrs.get("class", "")).split())
+        parent = self._stack[-1] if self._stack else None
+
+        if frame["tag"] == "span":
+            if "sr-only" in classes and text == "Ordinality" and parent is not None:
+                parent["has_sr_only_ordinality"] = True
+            if text.lower() == "rdinality":
+                line_no = frame["line"]
+                if str(attrs.get("aria-hidden", "")).strip().lower() != "true":
+                    self.errors.append(
+                        f"{self.rel_name}:{line_no}: visual 'rdinality' span "
+                        'missing aria-hidden="true"'
+                    )
+                if parent is not None:
+                    parent_rd_lines = parent["rdinality_lines"]
+                    assert isinstance(parent_rd_lines, list)
+                    parent_rd_lines.append(line_no)
+                else:
+                    self.errors.append(
+                        f"{self.rel_name}:{line_no}: 'rdinality' wordmark "
+                        'missing <span class="sr-only">Ordinality</span>'
+                    )
+
+        if rdinality_lines and not frame["has_sr_only_ordinality"]:
+            for rd_line in rdinality_lines:
+                self.errors.append(
+                    f"{self.rel_name}:{rd_line}: 'rdinality' wordmark "
+                    'missing <span class="sr-only">Ordinality</span>'
+                )
+
+
+def audit_html_icon_and_wordmark_a11y(rel_name: str, text: str) -> list[str]:
+    """Audit a single HTML document for unhidden icon ligatures and truncated wordmarks."""
+    parser = _IconAndWordmarkA11yParser(rel_name)
+    parser.feed(text)
+    parser.close()
+    parser.finish()
+    return parser.errors
+
+
+def audit_prototype_html_a11y(prototype_dir: Path = PROTOTYPE_DIR) -> list[str]:
+    """Audit all prototype HTML files for icon ligature and brand wordmark accessibility."""
+    errors: list[str] = []
+    for html_path in sorted(prototype_dir.rglob("*.html")):
+        rel_name = html_path.relative_to(prototype_dir).as_posix()
+        text = html_path.read_text(encoding="utf-8")
+        errors.extend(audit_html_icon_and_wordmark_a11y(rel_name, text))
+    return errors
+
+
 def audit() -> dict[str, object]:
     legacy_hits: list[dict[str, object]] = []
     honesty_hits: list[dict[str, object]] = []
@@ -417,7 +699,7 @@ def audit() -> dict[str, object]:
             for rule, pattern in HONESTY_PATTERNS:
                 if pattern.search(line):
                     honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
-            if rel_name in ("index.html", "styles.css", "tokens.css"):
+            if rel_name in ("index.html", "styles.css", "tokens.css", "walkthrough-chrome.css"):
                 for rule, pattern in SUITE_CLUTTER_PATTERNS:
                     if pattern.search(line):
                         clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
@@ -473,8 +755,11 @@ def audit() -> dict[str, object]:
         if "live-announcer.js" not in page_text:
             a11y_errors.append(f"{page_name} must load live-announcer.js")
 
+    a11y_errors.extend(audit_prototype_html_a11y(PROTOTYPE_DIR))
+
     home_report = audit_home_workbench(PROTOTYPE_DIR)
     contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
+    walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
 
     passed = (
         len(legacy_hits) == 0
@@ -484,6 +769,7 @@ def audit() -> dict[str, object]:
         and len(a11y_errors) == 0
         and bool(home_report["passed"])
         and bool(contrast_report["passed"])
+        and bool(walkthrough_report["passed"])
     )
 
     return {
@@ -497,6 +783,7 @@ def audit() -> dict[str, object]:
         },
         "home_workbench": home_report,
         "token_contrast": contrast_report,
+        "walkthrough": walkthrough_report,
         "legacy_naming_count": len(legacy_hits),
         "legacy_naming_hits": legacy_hits,
         "honesty_violation_count": len(honesty_hits),
@@ -507,6 +794,8 @@ def audit() -> dict[str, object]:
         "a11y_errors": a11y_errors,
         "contrast_error_count": contrast_report["error_count"],
         "contrast_errors": contrast_report["errors"],
+        "walkthrough_error_count": walkthrough_report["error_count"],
+        "walkthrough_errors": walkthrough_report["errors"],
     }
 
 
@@ -561,7 +850,8 @@ def main(argv: list[str] | None = None) -> int:
             f"honesty={report['honesty_violation_count']}, "
             f"clutter={report['decorative_clutter_count']}, "
             f"a11y={report['a11y_error_count']}, "
-            f"contrast={report['contrast_error_count']}"
+            f"contrast={report['contrast_error_count']}, "
+            f"walkthrough={report['walkthrough_error_count']}"
         )
         assert report["passed"], f"Core workflow prototype suite audit failed: {json.dumps(report)}"
 

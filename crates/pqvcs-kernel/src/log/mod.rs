@@ -28,6 +28,7 @@ pub use action_log::{ActionLog, ConcurrentActionLog, KeyResolver, LogConfig, Log
 pub use checkpoint::{verify_checkpoint, Checkpoint};
 pub use envelope::ServerEnvelope;
 pub use file::FileLogStorage;
+pub(crate) use frames::combine_prefix_crc;
 pub use frames::{OpenReport, ReadReport};
 pub use memory::MemoryLogStorage;
 pub use oplog::{OpLogFile, OpLogPrefix, MAX_OP_RECORD};
