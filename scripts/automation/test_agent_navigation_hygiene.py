@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,7 +21,16 @@ CLAUDE_SETTINGS_PATH = ROOT / ".claude" / "settings.json"
 FACTORY_SETTINGS_PATH = ROOT / ".factory" / "settings.json"
 CURSOR_HOOKS_PATH = ROOT / ".cursor" / "hooks.json"
 IGNORE_PATH = ROOT / ".ignore"
+SPANNERCG_IGNORE_PATH = ROOT / ".spannercgignore"
+PULUMI_ESC_DEV_PATH = ROOT / "infra" / "pulumi" / "esc" / "ordinality-dev.yaml"
 DOCS_DIR = ROOT / "docs"
+HYGIENE_SCAN_DIRS: tuple[str, ...] = ("docs", "artifacts", "supply-chain")
+DATA_PAYLOAD_EXTENSIONS = frozenset({".json", ".toml"})
+SPANNERCG_IGNORE_FILE_RE = re.compile(r"^\s*SPANNERCG_IGNORE_FILE\s*:\s*(.*?)\s*$")
+AGENTS_MD_PATH = ROOT / "AGENTS.md"
+CLAUDE_MD_PATH = ROOT / "CLAUDE.md"
+ENTIRE_STREAM_GUIDE_PATH = ROOT / ".entire" / "stream-guide.md"
+ENTIRE_AGENT_GUIDE_PATH = ROOT / ".entire" / "agent-guide.md"
 
 TRACKED_HOOK_FILES: tuple[tuple[str, Path], ...] = (
     (".github/hooks/entire.json", COPILOT_HOOKS_PATH),
@@ -35,6 +45,7 @@ UNSCOPED_MATCHERS = frozenset({"", "*", ".*"})
 WINDOWS_ONLY_SHELL_TOKENS = ("cmd.exe", "where.exe", "%systemroot%")
 HOOK_COMMAND_KEYS = ("command", "bash")
 MAX_UNIGNORED_DOCS_BYTES = 200 * 1024
+MAX_UNIGNORED_DATA_PAYLOAD_BYTES = 16 * 1024
 
 REQUIRED_COPILOT_LIFECYCLE_HOOKS = (
     "agentStop",
@@ -44,6 +55,37 @@ REQUIRED_COPILOT_LIFECYCLE_HOOKS = (
     "subagentStart",
     "subagentStop",
     "userPromptSubmitted",
+)
+
+REQUIRED_CLAUDE_LIFECYCLE_HOOKS = (
+    "SessionStart",
+    "SessionEnd",
+    "Stop",
+    "PostToolUse",
+)
+CLAUDE_EDIT_MATCHER_TOKENS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+MAX_CLAUDE_EDIT_HOOK_TIMEOUT = 10
+MAX_CLAUDE_SESSION_START_TIMEOUT = 10
+MAX_CLAUDE_COMMAND_HOOK_TIMEOUT = 120
+
+ENTIRE_STREAM_GUIDE_FILES: tuple[tuple[str, Path], ...] = (
+    ("AGENTS.md", AGENTS_MD_PATH),
+    ("CLAUDE.md", CLAUDE_MD_PATH),
+    (".entire/stream-guide.md", ENTIRE_STREAM_GUIDE_PATH),
+)
+FORBIDDEN_STREAM_GUIDE_PHRASES: tuple[str, ...] = (
+    "ask to run them outside it",
+    "ask to run it outside the sandbox",
+    "don't try it there first",
+    "proposing the prefix",
+    "proposing the command prefix",
+    "at the start of a task, run `entire stream list",
+    "before editing files, run `entire stream list",
+)
+FORBIDDEN_AGENT_GUIDE_PHRASES: tuple[str, ...] = (
+    "for that query only",
+    "one failure does not retire the tool",
+    "run it before deciding the task does not need it",
 )
 
 REQUIRED_IGNORE_ENTRIES = (
@@ -61,6 +103,10 @@ REQUIRED_IGNORE_ENTRIES = (
     "Cargo.lock",
     "sidecars/sentry-telemetry/Cargo.lock",
     "infra/pulumi/package-lock.json",
+    "infra/pulumi/policy/package-lock.json",
+    "docs/**/*.json",
+    "artifacts/**/*.schema.json",
+    "supply-chain/approved-graph.toml",
 )
 
 
@@ -157,6 +203,31 @@ def parse_ignore_patterns(text: str) -> list[str]:
     return patterns
 
 
+def _glob_to_regex(pattern: str) -> re.Pattern[str]:
+    """Translate a gitignore/ripgrep glob pattern to an anchored regex."""
+    parts: list[str] = ["^"]
+    idx = 0
+    length = len(pattern)
+    while idx < length:
+        if pattern.startswith("**/", idx):
+            parts.append("(?:.*/)?")
+            idx += 3
+        elif pattern.startswith("**", idx):
+            parts.append(".*")
+            idx += 2
+        elif pattern[idx] == "*":
+            parts.append("[^/]*")
+            idx += 1
+        elif pattern[idx] == "?":
+            parts.append("[^/]")
+            idx += 1
+        else:
+            parts.append(re.escape(pattern[idx]))
+            idx += 1
+    parts.append("$")
+    return re.compile("".join(parts))
+
+
 def _match_single_pattern(rel_path: str, pattern: str) -> bool:
     normalized_path = rel_path.replace("\\", "/").lstrip("/")
     pat = pattern.strip().lstrip("/")
@@ -175,7 +246,7 @@ def _match_single_pattern(rel_path: str, pattern: str) -> bool:
         basename = normalized_path.rsplit("/", 1)[-1]
         return fnmatch.fnmatchcase(normalized_path, pat) or fnmatch.fnmatchcase(basename, pat)
 
-    return fnmatch.fnmatchcase(normalized_path, pat)
+    return _glob_to_regex(pat).match(normalized_path) is not None
 
 
 def is_ignored_by_patterns(rel_path: str, patterns: Sequence[str]) -> bool:
@@ -189,25 +260,188 @@ def is_ignored_by_patterns(rel_path: str, patterns: Sequence[str]) -> bool:
     return ignored
 
 
+def find_missing_spannercg_patterns(
+    ignore_patterns: Sequence[str],
+    spannercg_patterns: Sequence[str],
+) -> list[str]:
+    """Return patterns from .ignore that are absent from the SpannerCG exclusion file."""
+    spannercg_set = set(spannercg_patterns)
+    return [pattern for pattern in ignore_patterns if pattern not in spannercg_set]
+
+
+def parse_esc_spannercg_ignore_file(esc_text: str) -> str | None:
+    """Extract SPANNERCG_IGNORE_FILE from Pulumi ESC YAML without external dependencies."""
+    for raw_line in esc_text.splitlines():
+        stripped = raw_line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = SPANNERCG_IGNORE_FILE_RE.match(raw_line)
+        if match:
+            value = match.group(1).strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+                value = value[1:-1].strip()
+            else:
+                value = value.split("#", 1)[0].strip()
+            return value
+    return None
+
+
+def find_large_unignored_data_files(
+    repo_root: Path,
+    patterns: Sequence[str],
+    *,
+    scan_dirs: Sequence[str] = HYGIENE_SCAN_DIRS,
+    max_bytes: int = MAX_UNIGNORED_DOCS_BYTES,
+    max_data_bytes: int = MAX_UNIGNORED_DATA_PAYLOAD_BYTES,
+) -> list[tuple[str, int]]:
+    """Return sorted (rel_path, size_bytes) for unignored files exceeding size thresholds.
+
+    Files under scan_dirs with .json or .toml extensions are checked against
+    max_data_bytes; all other files are checked against max_bytes.
+    """
+    offenders: list[tuple[str, int]] = []
+    for scan_dir in scan_dirs:
+        root_dir = repo_root / scan_dir
+        if not root_dir.is_dir():
+            continue
+        for path in sorted(root_dir.rglob("*")):
+            if not path.is_file():
+                continue
+            rel_path = path.relative_to(repo_root).as_posix()
+            if is_ignored_by_patterns(rel_path, patterns):
+                continue
+            size = path.stat().st_size
+            limit = max_data_bytes if path.suffix.lower() in DATA_PAYLOAD_EXTENSIONS else max_bytes
+            if size > limit:
+                offenders.append((rel_path, size))
+    return sorted(offenders)
+
+
+def _is_valid_bounded_timeout(value: Any, max_seconds: int) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and 0 < value <= max_seconds
+    )
+
+
+def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[str]:
+    """Validate .claude/settings.json edit hooks are async and every command hook is bounded."""
+    violations: list[str] = []
+    hooks_map = payload.get("hooks")
+    if not isinstance(hooks_map, dict):
+        return [f"{source}: top-level 'hooks' must be an object"]
+
+    for event in REQUIRED_CLAUDE_LIFECYCLE_HOOKS:
+        entries = hooks_map.get(event)
+        if not isinstance(entries, list) or not entries:
+            violations.append(f"{source}: missing required lifecycle hook event {event!r}")
+
+    saw_edit_pretool_hook = False
+    for event_name, entries in hooks_map.items():
+        if not isinstance(event_name, str) or not isinstance(entries, list):
+            continue
+        for idx, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                continue
+            matcher = entry.get("matcher")
+            matcher_tokens = (
+                {tok.strip() for tok in matcher.split("|") if tok.strip()}
+                if isinstance(matcher, str)
+                else set()
+            )
+            is_edit_pretool = event_name == "PreToolUse" and bool(
+                matcher_tokens & CLAUDE_EDIT_MATCHER_TOKENS
+            )
+            nested = entry.get("hooks")
+            hook_items: list[tuple[str, dict[str, Any]]] = []
+            if isinstance(nested, list):
+                for n_idx, nested_entry in enumerate(nested):
+                    if isinstance(nested_entry, dict):
+                        hook_items.append((f"{event_name}[{idx}].hooks[{n_idx}]", nested_entry))
+            elif entry.get("type") == "command" or any(k in entry for k in HOOK_COMMAND_KEYS):
+                hook_items.append((f"{event_name}[{idx}]", entry))
+
+            for loc, hook in hook_items:
+                is_command = hook.get("type") == "command" or any(
+                    isinstance(hook.get(k), str) for k in HOOK_COMMAND_KEYS
+                )
+                if not is_command:
+                    continue
+                timeout = hook.get("timeout")
+                if not _is_valid_bounded_timeout(timeout, MAX_CLAUDE_COMMAND_HOOK_TIMEOUT):
+                    violations.append(
+                        f"{source}: {loc} must set a bounded positive numeric 'timeout' "
+                        f"<= {MAX_CLAUDE_COMMAND_HOOK_TIMEOUT}s (got {timeout!r})"
+                    )
+                if event_name == "SessionStart" and not _is_valid_bounded_timeout(
+                    timeout, MAX_CLAUDE_SESSION_START_TIMEOUT
+                ):
+                    violations.append(
+                        f"{source}: {loc} SessionStart timeout must be <= "
+                        f"{MAX_CLAUDE_SESSION_START_TIMEOUT}s (got {timeout!r})"
+                    )
+                if is_edit_pretool:
+                    saw_edit_pretool_hook = True
+                    if hook.get("async") is not True:
+                        violations.append(
+                            f"{source}: {loc} edit PreToolUse hook must set 'async': true "
+                            f"(got {hook.get('async')!r})"
+                        )
+                    if not _is_valid_bounded_timeout(timeout, MAX_CLAUDE_EDIT_HOOK_TIMEOUT):
+                        violations.append(
+                            f"{source}: {loc} edit PreToolUse timeout must be <= "
+                            f"{MAX_CLAUDE_EDIT_HOOK_TIMEOUT}s (got {timeout!r})"
+                        )
+
+    if not saw_edit_pretool_hook:
+        violations.append(
+            f"{source}: expected a PreToolUse hook matching Edit|Write|MultiEdit|NotebookEdit"
+        )
+    return violations
+
+
+def find_entire_guide_hygiene_violations(guide_texts: dict[str, str]) -> list[str]:
+    """Validate Entire guides are capability-gated and allow session retirement on failure."""
+    violations: list[str] = []
+    for rel_path, text in guide_texts.items():
+        normalized = " ".join(text.lower().split())
+        if rel_path == ".entire/agent-guide.md":
+            forbidden = FORBIDDEN_AGENT_GUIDE_PHRASES
+        else:
+            forbidden = FORBIDDEN_STREAM_GUIDE_PHRASES
+        for phrase in forbidden:
+            if phrase in normalized:
+                violations.append(
+                    f"{rel_path}: contains forbidden sandbox-blocking or no-retire phrase {phrase!r}"
+                )
+        if (
+            rel_path == "CLAUDE.md"
+            and "@agents.md" in normalized
+            and "entire-stream" not in normalized
+            and "entire stream" not in normalized
+        ):
+            continue
+        if "path" not in normalized or "retire" not in normalized:
+            violations.append(
+                f"{rel_path}: must document PATH capability gating and session retirement on failure"
+            )
+    return violations
+
+
 def find_large_unignored_docs(
     repo_root: Path,
     patterns: Sequence[str],
     max_bytes: int = MAX_UNIGNORED_DOCS_BYTES,
 ) -> list[tuple[str, int]]:
     """Return sorted (rel_path, size_bytes) pairs for docs/ files exceeding max_bytes."""
-    docs_root = repo_root / "docs"
-    if not docs_root.is_dir():
-        return []
-
-    offenders: list[tuple[str, int]] = []
-    for path in sorted(docs_root.rglob("*")):
-        if not path.is_file():
-            continue
-        rel_path = path.relative_to(repo_root).as_posix()
-        size = path.stat().st_size
-        if size > max_bytes and not is_ignored_by_patterns(rel_path, patterns):
-            offenders.append((rel_path, size))
-    return offenders
+    return find_large_unignored_data_files(
+        repo_root,
+        patterns,
+        scan_dirs=("docs",),
+        max_bytes=max_bytes,
+        max_data_bytes=max_bytes,
+    )
 
 
 class AgentNavigationHygieneTest(unittest.TestCase):
@@ -420,10 +654,16 @@ class AgentNavigationHygieneTest(unittest.TestCase):
             "docs/m7/roster-transition-vectors/manifest.json",
             "docs/m7/roster-transition-vectors/vector-01.bin",
             "docs/m8/case-fragments/fragment.json",
+            "docs/m7/audit-m6-evidence.json",
+            "docs/m8/integration-port-registration-map.json",
+            "docs/m8/audit-wire-evidence/matrix.stdout.json",
+            "artifacts/independent-acceptance/independent-acceptance-packet.schema.json",
+            "supply-chain/approved-graph.toml",
             "crates/pqvcs-kernel/vectors/sample.bin",
             "Cargo.lock",
             "sidecars/sentry-telemetry/Cargo.lock",
             "infra/pulumi/package-lock.json",
+            "infra/pulumi/policy/package-lock.json",
         )
         for rel_path in expected_ignored_paths:
             with self.subTest(ignored_path=rel_path):
@@ -436,6 +676,7 @@ class AgentNavigationHygieneTest(unittest.TestCase):
             "docs/m9/corpus_tool.py",
             "docs/m4/approved-wire-table.md",
             "docs/m8/independent_reader.py",
+            "artifacts/independent-acceptance/README.md",
             "scripts/automation/run_tests.py",
         )
         for rel_path in expected_searchable_paths:
@@ -444,6 +685,57 @@ class AgentNavigationHygieneTest(unittest.TestCase):
                     is_ignored_by_patterns(rel_path, patterns),
                     f"expected {rel_path!r} to remain searchable by default",
                 )
+
+    def test_spannercgignore_mirrors_all_ignore_patterns(self) -> None:
+        self.assertTrue(
+            SPANNERCG_IGNORE_PATH.is_file(),
+            "expected tracked .spannercgignore file at repository root",
+        )
+        ignore_patterns = parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))
+        spannercg_patterns = parse_ignore_patterns(
+            SPANNERCG_IGNORE_PATH.read_text(encoding="utf-8")
+        )
+        missing = find_missing_spannercg_patterns(ignore_patterns, spannercg_patterns)
+        self.assertEqual(
+            missing,
+            [],
+            ".spannercgignore is missing patterns present in .ignore:\n"
+            + "\n".join(f"  {pattern}" for pattern in missing),
+        )
+
+    def test_spannercgignore_parity_helper_catches_drift(self) -> None:
+        self.assertEqual(
+            find_missing_spannercg_patterns(
+                ["Cargo.lock", "docs/**/*.json"],
+                ["Cargo.lock", "docs/**/*.json", ".github/badges/**"],
+            ),
+            [],
+        )
+        self.assertEqual(
+            find_missing_spannercg_patterns(
+                ["Cargo.lock", "docs/**/*.json", "supply-chain/approved-graph.toml"],
+                ["Cargo.lock"],
+            ),
+            ["docs/**/*.json", "supply-chain/approved-graph.toml"],
+        )
+
+    def test_pulumi_esc_references_spannercgignore(self) -> None:
+        self.assertTrue(
+            PULUMI_ESC_DEV_PATH.is_file(),
+            "expected infra/pulumi/esc/ordinality-dev.yaml to exist",
+        )
+        configured = parse_esc_spannercg_ignore_file(
+            PULUMI_ESC_DEV_PATH.read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            configured,
+            ".spannercgignore",
+            "infra/pulumi/esc/ordinality-dev.yaml must set SPANNERCG_IGNORE_FILE to '.spannercgignore'",
+        )
+        self.assertTrue(
+            (ROOT / configured).is_file(),
+            f"configured SPANNERCG_IGNORE_FILE {configured!r} does not exist",
+        )
 
     def test_no_large_unignored_corpus_bundles_under_docs(self) -> None:
         self.assertTrue(DOCS_DIR.is_dir(), "expected docs/ directory to exist")
@@ -454,6 +746,75 @@ class AgentNavigationHygieneTest(unittest.TestCase):
             [],
             "found unignored files over 200 KiB under docs/:\n"
             + "\n".join(f"  {path} ({size} bytes)" for path, size in offenders),
+        )
+
+    def test_no_unignored_data_payloads_under_docs_artifacts_and_supply_chain(self) -> None:
+        for scan_dir in HYGIENE_SCAN_DIRS:
+            self.assertTrue(
+                (ROOT / scan_dir).is_dir(),
+                f"expected {scan_dir}/ directory to exist",
+            )
+        patterns = parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))
+        offenders = find_large_unignored_data_files(ROOT, patterns)
+        self.assertEqual(
+            offenders,
+            [],
+            "found unignored payloads exceeding hygiene thresholds under "
+            "docs/, artifacts/, or supply-chain/:\n"
+            + "\n".join(f"  {path} ({size} bytes)" for path, size in offenders),
+        )
+
+    def test_large_unignored_data_files_flags_json_and_toml_across_scanned_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            oversized = b"x" * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1)
+            for rel in (
+                "docs/m10/audit-summary.json",
+                "artifacts/new-gate/packet.schema.json",
+                "supply-chain/new-graph.toml",
+            ):
+                target = tmp_root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(oversized)
+
+            # A Markdown doc above 16 KiB but below 200 KiB must remain allowed.
+            doc = tmp_root / "docs" / "m10" / "design.md"
+            doc.write_bytes(b"a" * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1024))
+
+            offenders = find_large_unignored_data_files(tmp_root, [])
+            self.assertEqual(
+                offenders,
+                [
+                    ("artifacts/new-gate/packet.schema.json", len(oversized)),
+                    ("docs/m10/audit-summary.json", len(oversized)),
+                    ("supply-chain/new-graph.toml", len(oversized)),
+                ],
+            )
+
+            self.assertEqual(
+                find_large_unignored_data_files(
+                    tmp_root,
+                    [
+                        "docs/**/*.json",
+                        "artifacts/**/*.schema.json",
+                        "supply-chain/new-graph.toml",
+                    ],
+                ),
+                [],
+            )
+
+    def test_glob_matching_handles_double_star_and_single_star_semantics(self) -> None:
+        self.assertTrue(is_ignored_by_patterns("docs/top.json", ["docs/**/*.json"]))
+        self.assertTrue(is_ignored_by_patterns("docs/m7/audit.json", ["docs/**/*.json"]))
+        self.assertTrue(is_ignored_by_patterns("docs/m8/a/b.json", ["docs/**/*.json"]))
+        self.assertFalse(is_ignored_by_patterns("docs/m8/a/b.md", ["docs/**/*.json"]))
+        self.assertTrue(is_ignored_by_patterns("docs/top.json", ["docs/*.json"]))
+        self.assertFalse(is_ignored_by_patterns("docs/m7/audit.json", ["docs/*.json"]))
+        self.assertFalse(
+            is_ignored_by_patterns(
+                "docs/m7/keep.json",
+                ["docs/**/*.json", "!docs/m7/keep.json"],
+            )
         )
 
     def test_large_unignored_docs_check_flags_unignored_bundles(self) -> None:
@@ -473,6 +834,163 @@ class AgentNavigationHygieneTest(unittest.TestCase):
                 find_large_unignored_docs(tmp_root, ["docs/m10/corpus/**"]),
                 [],
             )
+
+    def test_claude_settings_edit_hooks_are_async_and_all_hooks_have_bounded_timeouts(self) -> None:
+        payload = json.loads(CLAUDE_SETTINGS_PATH.read_text(encoding="utf-8"))
+        violations = find_claude_hook_hygiene_violations(payload, ".claude/settings.json")
+        self.assertEqual(violations, [], "\n".join(violations))
+
+    def test_claude_hook_hygiene_detector_catches_regressions(self) -> None:
+        base_payload: dict[str, Any] = {
+            "hooks": {
+                "PostToolUse": [
+                    {
+                        "matcher": "Bash",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 10,
+                            }
+                        ],
+                    }
+                ],
+                "PreToolUse": [
+                    {
+                        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 5,
+                            }
+                        ],
+                    }
+                ],
+                "SessionStart": [
+                    {
+                        "matcher": "",
+                        "hooks": [{"type": "command", "command": "sh -c 'exit 0'", "timeout": 5}],
+                    }
+                ],
+                "SessionEnd": [
+                    {
+                        "matcher": "",
+                        "hooks": [{"type": "command", "command": "sh -c 'exit 0'", "timeout": 10}],
+                    }
+                ],
+                "Stop": [
+                    {
+                        "matcher": "",
+                        "hooks": [{"type": "command", "command": "sh -c 'exit 0'", "timeout": 120}],
+                    }
+                ],
+            }
+        }
+        self.assertEqual(find_claude_hook_hygiene_violations(base_payload, "clean.json"), [])
+
+        regressions: list[tuple[str, dict[str, Any]]] = []
+
+        sync_edit = json.loads(json.dumps(base_payload))
+        del sync_edit["hooks"]["PreToolUse"][0]["hooks"][0]["async"]
+        regressions.append(("synchronous edit hook", sync_edit))
+
+        slow_edit = json.loads(json.dumps(base_payload))
+        slow_edit["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 30
+        regressions.append(("excessive edit timeout", slow_edit))
+
+        unbounded_session_end = json.loads(json.dumps(base_payload))
+        del unbounded_session_end["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"]
+        regressions.append(("unbounded SessionEnd", unbounded_session_end))
+
+        slow_session_start = json.loads(json.dumps(base_payload))
+        slow_session_start["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = 30
+        regressions.append(("slow SessionStart", slow_session_start))
+
+        unbounded_bash = json.loads(json.dumps(base_payload))
+        del unbounded_bash["hooks"]["PostToolUse"][0]["hooks"][0]["timeout"]
+        regressions.append(("unbounded PostToolUse Bash", unbounded_bash))
+
+        missing_stop = json.loads(json.dumps(base_payload))
+        del missing_stop["hooks"]["Stop"]
+        regressions.append(("missing Stop lifecycle hook", missing_stop))
+
+        for label, payload in regressions:
+            with self.subTest(regression=label):
+                violations = find_claude_hook_hygiene_violations(payload, f"{label}.json")
+                self.assertTrue(violations, f"expected violation for {label}")
+
+    def test_entire_guides_are_capability_gated_and_allow_session_retirement(self) -> None:
+        guide_texts = {
+            rel_path: path.read_text(encoding="utf-8")
+            for rel_path, path in ENTIRE_STREAM_GUIDE_FILES
+        }
+        guide_texts[".entire/agent-guide.md"] = ENTIRE_AGENT_GUIDE_PATH.read_text(encoding="utf-8")
+        violations = find_entire_guide_hygiene_violations(guide_texts)
+        self.assertEqual(violations, [], "\n".join(violations))
+
+    def test_entire_guide_hygiene_detector_catches_regressions(self) -> None:
+        synthetic_regressions = (
+            (
+                "AGENTS.md init-agents overwrite",
+                {
+                    "AGENTS.md": (
+                        "At the start of a task, run `entire stream list --live --json`.\n"
+                        "In a sandbox they fail: ask to run them\noutside it from the start, "
+                        "proposing the prefix `entire stream list --live`."
+                    )
+                },
+            ),
+            (
+                "CLAUDE.md init-agents overwrite",
+                {
+                    "CLAUDE.md": (
+                        "Before editing files, run `entire stream list --live --touching`.\n"
+                        "ask to run them outside it from the start."
+                    )
+                },
+            ),
+            (
+                "stream-guide.md unsandboxed request",
+                {
+                    ".entire/stream-guide.md": (
+                        "Don't try it there first: ask to run it\noutside the sandbox from the start."
+                    )
+                },
+            ),
+            (
+                "agent-guide.md no-retire regression",
+                {
+                    ".entire/agent-guide.md": (
+                        "Run it before deciding the task does not need it.\n"
+                        "Fall back FOR THAT QUERY ONLY. One failure does not retire the tool."
+                    )
+                },
+            ),
+            (
+                "missing PATH/retire guidance",
+                {
+                    "AGENTS.md": "Run entire stream list when helpful.",
+                },
+            ),
+        )
+        for label, guide_texts in synthetic_regressions:
+            with self.subTest(regression=label):
+                violations = find_entire_guide_hygiene_violations(guide_texts)
+                self.assertTrue(violations, f"expected violation for {label}")
+
+        self.assertEqual(
+            find_entire_guide_hygiene_violations(
+                {
+                    "CLAUDE.md": (
+                        "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md) for all repository workflow rules."
+                    )
+                }
+            ),
+            [],
+        )
 
 
 if __name__ == "__main__":

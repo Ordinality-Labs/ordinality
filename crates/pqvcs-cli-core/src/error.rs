@@ -63,15 +63,26 @@ pub enum CliError {
     #[error("nothing to save")]
     NothingToSave,
     /// `--no-verify` was passed during an `ord agent` session.
-    #[error("refusing --no-verify during an agent run: pre-save hooks are mandatory for agents")]
+    #[error("refusing --no-verify during an agent run: repository hooks are mandatory for agents")]
     AgentNoVerify,
-    /// A pre-save hook could not be validated, started, or exited non-zero.
+    /// `ord gc --force` was passed during an `ord agent` session.
     #[error(
-        "pre-save hook '{}' failed: {}",
+        "refusing 'ord gc --force' inside an agent run; kept all objects, temp files, and sidecars untouched; run 'ord doctor' or re-run 'ord gc --force' outside the agent run"
+    )]
+    AgentGcForce,
+    /// `ord gc` refused to prune because locally-only promised work or active recovery markers exist.
+    #[error("{0}")]
+    GcBlocked(String),
+    /// A lifecycle hook could not be validated, started, timed out, or exited non-zero.
+    #[error(
+        "{} hook '{}' failed: {}",
+        crate::display::escape(.stage.as_bytes()),
         crate::display::escape(.hook.as_bytes()),
         crate::display::escape(.reason.as_bytes())
     )]
     HookFailed {
+        /// The lifecycle hook stage (e.g. `pre-save`, `commit-msg`, `post-save`, `pre-push`).
+        stage: String,
         /// The hook identifier or path, before display escaping.
         hook: String,
         /// Why the hook failed, before display escaping.
@@ -97,8 +108,9 @@ pub enum CliError {
     RestoreFromWorkingCopy,
     /// A file inspection command targeted a conflicted path.
     #[error(
-        "path is conflicted: {}; run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
-        crate::display::escape(.0)
+        "path is conflicted: {}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {}` to inspect conflict sides",
+        crate::display::escape(.0),
+        crate::display::shell_quote(&crate::display::escape(.0))
     )]
     PathConflicted(Vec<u8>),
     /// `ord file annotate` / `ord blame` was given a binary file.
@@ -205,7 +217,9 @@ pub enum CliError {
     #[error("refusing to apply without confirmation: pass --yes")]
     NeedsYes,
     /// `ord verify` found a problem.
-    #[error("verification failed at operation {position}: {reason}")]
+    #[error(
+        "verification failed at operation {position}: {reason}\nhint: keep .ord intact; run 'ord verify --repair --dry-run' to check if the operation log prefix can be salvaged, or run 'ord bugreport' to collect sanitized diagnostics"
+    )]
     Verify {
         /// The Operation's position in the Operation_Log.
         position: u64,
@@ -288,9 +302,24 @@ pub enum CliError {
         /// Verifier contract exit status.
         exit_code: u8,
     },
+    /// A rehearsal run that already printed its report and exits with a
+    /// non-zero contract status (for example, 2 for incomplete or 1 for error).
+    #[error("rehearsal exited with status {exit_code}")]
+    RehearseExit {
+        /// Rehearsal contract exit status.
+        exit_code: u8,
+    },
 }
 
 impl CliError {
+    /// Constructs a [`CliError::Io`] from a path-like value and underlying I/O error.
+    pub fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+        Self::Io {
+            path: path.into(),
+            source,
+        }
+    }
+
     /// The stable machine-readable kind used in JSON error envelopes.
     ///
     /// These values are intentionally broad. They identify the failure
@@ -309,6 +338,8 @@ impl CliError {
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
             Self::NothingToSave => "nothing_to_save",
             Self::AgentNoVerify => "agent_no_verify",
+            Self::AgentGcForce => "agent_gc_force",
+            Self::GcBlocked(_) => "gc_blocked_by_orphans",
             Self::HookFailed { .. } => "hook_failed",
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
@@ -354,6 +385,7 @@ impl CliError {
             Self::Io { .. } => "io_error",
             Self::ProofCreate { .. } => "proof_creation_failed",
             Self::ProofVerify { .. } => "proof_verification_failed",
+            Self::RehearseExit { .. } => "rehearse_exit",
         }
     }
 }
@@ -480,9 +512,24 @@ mod tests {
         let shown = err.to_string();
         assert!(shown.contains("src/app\\x1b[31m\\x0a.rs"), "{shown}");
         assert!(shown.contains("ord resolve --list"), "{shown}");
-        assert!(shown.contains("ord resolve --extract"), "{shown}");
+        assert!(
+            shown.contains("ord resolve --extract <dest> --side <side> 'src/app\\x1b[31m\\x0a.rs'"),
+            "{shown}"
+        );
         assert!(!shown.contains(['\n', '\x1b']));
         assert_eq!(err.stable_kind(), "path_conflicted");
+
+        let spaced = CliError::PathConflicted(b"dir/my file.txt".to_vec()).to_string();
+        assert!(
+            spaced.contains("ord resolve --extract <dest> --side <side> 'dir/my file.txt'"),
+            "{spaced}"
+        );
+
+        let plain = CliError::PathConflicted(b"conflict.txt".to_vec()).to_string();
+        assert!(
+            plain.contains("ord resolve --extract <dest> --side <side> conflict.txt"),
+            "{plain}"
+        );
     }
 
     #[test]
@@ -495,11 +542,68 @@ mod tests {
     }
 
     #[test]
+    fn io_constructor_stores_path_and_source_escapes_display_and_has_stable_kind() {
+        let from_str = CliError::io(
+            "repo\x1b[31m\n",
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+        );
+        match &from_str {
+            CliError::Io { path, source } => {
+                assert_eq!(path, Path::new("repo\x1b[31m\n"));
+                assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+                assert_eq!(source.to_string(), "denied");
+            }
+            other => panic!("expected CliError::Io, got {other:?}"),
+        }
+        let shown = from_str.to_string();
+        assert!(shown.starts_with("repo\\x1b[31m\\x0a: "), "{shown}");
+        assert!(!shown.contains(['\x1b', '\n']));
+        assert_eq!(from_str.stable_kind(), "io_error");
+
+        let from_path = CliError::io(
+            Path::new("dir/file"),
+            std::io::Error::from(std::io::ErrorKind::NotFound),
+        );
+        assert!(
+            matches!(from_path, CliError::Io { ref path, .. } if path == Path::new("dir/file"))
+        );
+        assert_eq!(from_path.stable_kind(), "io_error");
+
+        let from_path_buf = CliError::io(
+            PathBuf::from("owned/path"),
+            std::io::Error::from(std::io::ErrorKind::Other),
+        );
+        assert!(
+            matches!(from_path_buf, CliError::Io { ref path, .. } if path == Path::new("owned/path"))
+        );
+        assert_eq!(from_path_buf.stable_kind(), "io_error");
+    }
+
+    #[test]
     fn restore_from_working_copy_hints_parent_and_has_stable_kind() {
         let err = CliError::RestoreFromWorkingCopy;
         let shown = err.to_string();
         assert!(shown.contains("--from @-"), "{shown}");
         assert!(shown.contains("omit '--from'"), "{shown}");
         assert_eq!(err.stable_kind(), "restore_from_working_copy");
+    }
+
+    #[test]
+    fn verify_error_includes_actionable_recovery_hint() {
+        let err = CliError::Verify {
+            position: 3,
+            reason: "the operation log frame is damaged or holds no operation".to_owned(),
+        };
+        let shown = err.to_string();
+        assert!(
+            shown.starts_with(
+                "verification failed at operation 3: the operation log frame is damaged or holds no operation"
+            ),
+            "{shown}"
+        );
+        assert!(shown.contains("keep .ord intact"), "{shown}");
+        assert!(shown.contains("ord verify --repair --dry-run"), "{shown}");
+        assert!(shown.contains("ord bugreport"), "{shown}");
+        assert_eq!(err.stable_kind(), "verification_failed");
     }
 }

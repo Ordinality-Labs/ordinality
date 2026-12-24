@@ -599,3 +599,123 @@ fn storage_durable_acceptance_conflicting_existing_bytes_fail_before_sync_dir() 
     assert_eq!(storage.event_count("sync", &paths.staged_prefix), 0);
     assert_eq!(storage.event_count("publish", &paths.acceptance_head), 0);
 }
+
+#[derive(Debug)]
+struct WideBatchStorage {
+    inner: MemoryStorage,
+    max_read_bytes: usize,
+    read_calls: BTreeMap<StoragePath, usize>,
+    batch_calls: usize,
+    last_batch_len: usize,
+}
+
+impl WideBatchStorage {
+    fn new(max_read_bytes: usize) -> Self {
+        Self {
+            inner: MemoryStorage::default(),
+            max_read_bytes,
+            read_calls: BTreeMap::new(),
+            batch_calls: 0,
+            last_batch_len: 0,
+        }
+    }
+
+    fn read_calls_for(&self, path: &StoragePath) -> usize {
+        self.read_calls.get(path).copied().unwrap_or(0)
+    }
+}
+
+impl StorageFs for WideBatchStorage {
+    fn max_read_bytes(&self) -> usize {
+        self.max_read_bytes
+    }
+
+    fn read_at(
+        &mut self,
+        path: &StoragePath,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, StorageFailure> {
+        *self.read_calls.entry(path.clone()).or_default() += 1;
+        if buf.len() > self.max_read_bytes {
+            return Err(StorageFailure::BoundsExceeded);
+        }
+        self.inner.read_at(path, offset, buf)
+    }
+
+    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        self.inner.stat(path)
+    }
+
+    fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
+        self.inner.create_exclusive(path, bytes)
+    }
+
+    fn create_exclusive_batch(
+        &mut self,
+        items: &[(&StoragePath, &[u8])],
+    ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
+        self.batch_calls += 1;
+        self.last_batch_len = items.len();
+        let mut outcomes = Vec::with_capacity(items.len());
+        for (path, bytes) in items {
+            match self.inner.create_exclusive(path, bytes) {
+                Ok(()) => outcomes.push(CreateExclusiveOutcome::Created),
+                Err(StorageFailure::AlreadyExists) => {
+                    outcomes.push(CreateExclusiveOutcome::AlreadyExists);
+                }
+                Err(failure) => return Err(failure),
+            }
+        }
+        Ok(outcomes)
+    }
+
+    fn publish(
+        &mut self,
+        path: &StoragePath,
+        bytes: &[u8],
+        mode: PublishMode,
+    ) -> Result<PublishReceipt, StorageFailure> {
+        self.inner.publish(path, bytes, mode)
+    }
+
+    fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
+        self.inner.sync_dir(path)
+    }
+}
+
+#[test]
+fn storage_durable_acceptance_widens_rereads_and_batches_payload_creates() {
+    let paths = paths();
+    let budget = DurableAcceptanceBudget::default();
+    let payload_4m = vec![0xA5u8; 4 * 1024 * 1024];
+    let payload_16m = vec![0x5Au8; 16 * 1024 * 1024];
+    let id_4m = sha384(&payload_4m);
+    let id_16m = sha384(&payload_16m);
+    let path_4m = paths.object_path(&id_4m).unwrap();
+    let path_16m = paths.object_path(&id_16m).unwrap();
+
+    let mut storage = WideBatchStorage::new(DEFAULT_MAX_OBJECT_BYTES);
+    let input = DurableAcceptanceInput {
+        writer: vec![9u8; 48],
+        operation_position: 1,
+        operation_bytes: b"large-batch-op".to_vec(),
+        object_bytes: vec![payload_4m, payload_16m],
+    };
+
+    let captured = capture_durable_acceptance(&mut storage, &paths, &input, &budget).unwrap();
+    assert_eq!(captured.facts.outcome, PccDurabilityOutcome::Durable);
+    assert_eq!(storage.batch_calls, 1);
+    assert_eq!(storage.last_batch_len, 2);
+    assert_eq!(storage.inner.event_count("sync", &paths.objects_prefix), 1);
+    assert!(
+        storage.read_calls_for(&path_4m) <= 2,
+        "4 MiB reread should take at most 2 read_at calls, got {}",
+        storage.read_calls_for(&path_4m)
+    );
+    assert!(
+        storage.read_calls_for(&path_16m) <= 2,
+        "16 MiB reread should take at most 2 read_at calls, got {}",
+        storage.read_calls_for(&path_16m)
+    );
+}
