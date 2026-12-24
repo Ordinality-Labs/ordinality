@@ -685,7 +685,7 @@ fn init_and_colocate_surface_detected_git_hooks() {
 #[cfg(not(windows))]
 #[test]
 fn save_runs_pre_save_commit_msg_and_post_save_in_order_and_warns_on_post_save_failure() {
-    let ord = OrdHarness::new("hook-save-lifecycle");
+    let ord = OrdHarness::shared("hook-save-lifecycle");
     init_repo(&ord);
     ok(ord.run(["config", "set", "allow_tracked_hooks", "true"]));
 
@@ -770,7 +770,7 @@ fn save_runs_pre_save_commit_msg_and_post_save_in_order_and_warns_on_post_save_f
 #[cfg(not(windows))]
 #[test]
 fn git_push_runs_native_and_configured_pre_push_and_warns_when_git_hook_disabled() {
-    let ord = OrdHarness::new("hook-native-pre-push");
+    let ord = colocated_repo("hook-native-pre-push");
     let remote = ord.dir().join("remote.git");
     fs::create_dir_all(&remote).unwrap();
     let mut init_bare = std::process::Command::new(crate::common::git::git_executable());
@@ -780,7 +780,6 @@ fn git_push_runs_native_and_configured_pre_push_and_warns_when_git_hook_disabled
     isolate_git(&mut init_bare, &ord);
     assert!(init_bare.status().unwrap().success());
 
-    init_colocated_repo(&ord);
     assert!(
         git(&ord, ["remote", "add", "origin", remote.to_str().unwrap()])
             .status
@@ -865,7 +864,7 @@ fn git_push_runs_native_and_configured_pre_push_and_warns_when_git_hook_disabled
 #[cfg(not(windows))]
 #[test]
 fn hook_timeout_terminates_slow_hooks_in_save_and_git_push() {
-    let ord = OrdHarness::new("hook-timeout-cli");
+    let ord = OrdHarness::shared("hook-timeout-cli");
     init_repo(&ord);
     ok(ord.run(["config", "set", "hook_timeout_seconds", "1"]));
     ok(ord.run(["config", "set", "pre_save_hook", "sleep 30"]));
