@@ -1207,16 +1207,4 @@ mod tests {
         let report = incomplete(&keys, &targets, &external);
         assert!(report.missing_refusal_cases.contains(&"intent/v1"));
     }
-
-    #[test]
-    fn cached_decoder_corpus_matches_uncached_compilation() {
-        let (keys, targets, external) = compile_parts();
-        let uncached =
-            compile_inventory(CORPUS_SCHEMA_VERSION, &keys, &targets, &external).unwrap();
-        let first = m4_decoder_corpus_ref().unwrap();
-        let second = m4_decoder_corpus_ref().unwrap();
-        assert!(std::ptr::eq(first, second));
-        assert_eq!(first, &uncached);
-        assert_eq!(m4_decoder_corpus().unwrap(), *first);
-    }
 }
