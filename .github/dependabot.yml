@@ -3,6 +3,7 @@ updates:
   - package-ecosystem: "github-actions"
     directories:
       - "/"
+      - "/actions/cargo-registry-cache"
       - "/actions/compare-repro-records"
       - "/actions/setup-rust-toolchain"
       - "/actions/sign"

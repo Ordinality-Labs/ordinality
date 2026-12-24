@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Verify that every top-level `ord` Command variant in `crates/pqvcs-cli/src/cli.rs`
 has a command-reference section in the public user guides, appears in the
-`README.md` command reference tables with an accurate stated command count, and
-that `README.md` links to every public user guide and public GitHub Action README.
+`README.md` `## Command reference` tables with an accurate stated command count,
+and that `README.md` links to every public user guide and public GitHub Action
+README.
 
 Usage:
     python3 scripts/check-cli-docs-coverage.py
@@ -33,23 +34,26 @@ COMMAND_HEADING_RE = re.compile(
     re.MULTILINE,
 )
 
-# Matches Markdown table rows whose first column names a top-level `ord <cmd>` command, e.g.:
-#   | `ord init` | Create an Ordinality repository ... |
+# Matches the `## Command reference` section heading in README.md.
+README_COMMAND_REF_HEADING_RE = re.compile(
+    r"^##\s+Command reference\s*$",
+    re.MULTILINE,
+)
+
+# Matches the next level-2 Markdown heading after `## Command reference`.
+LEVEL2_HEADING_RE = re.compile(r"^##\s+", re.MULTILINE)
+
+# Matches a Markdown table row whose first column contains a backticked `ord <cmd>`
+# (tolerating extra whitespace and optional arguments inside the backticks).
 README_COMMAND_ROW_RE = re.compile(
     r"^\|\s*`ord\s+([a-z][a-z0-9-]*)(?:\s+[^`]*)?`\s*\|",
     re.MULTILINE,
 )
 
-# Matches stated CLI command counts in README.md, e.g.:
-#   "ships 30 local commands"
-#   "ships 30 commands"
-#   "30 top-level `ord` commands"
+# Matches a stated command count in the `## Command reference` intro paragraph
+# (e.g. "The `ord` CLI ships 39 local commands...").
 README_COMMAND_COUNT_RE = re.compile(
-    r"\b(?:"
-    r"ships\s+(\d+)\s+(?:(?:local|top-level|built-in|shipped|`ord`)\s+)*commands"
-    r"|(\d+)\s+(?:local|top-level|built-in|shipped|`ord`)\s+"
-    r"(?:(?:local|top-level|built-in|shipped|`ord`)\s+)*commands"
-    r")\b",
+    r"\b(\d+)\s+(?:local\s+|top-level\s+|built-in\s+|shipped\s+)?commands\b",
     re.IGNORECASE,
 )
 
@@ -216,17 +220,32 @@ def extract_documented_commands(guide_paths: tuple[Path, ...], root: Path = ROOT
     return documented
 
 
-def extract_readme_commands(readme_text: str) -> set[str]:
-    """Extract top-level `ord <cmd>` names from Markdown tables under `## Command reference`."""
-    section_match = re.search(
-        r"^##\s+Command reference\s*$(.*?)(?=^##\s+|\Z)",
-        readme_text,
-        re.MULTILINE | re.DOTALL,
-    )
-    if not section_match:
-        return set()
-    section = section_match.group(1)
-    return {match.group(1) for match in README_COMMAND_ROW_RE.finditer(section)}
+def extract_readme_command_reference(readme_text: str) -> tuple[bool, set[str], int | None]:
+    """Parse `## Command reference` in README.md.
+
+    Returns (section_found, commands_in_tables, stated_count).
+    """
+    heading_match = README_COMMAND_REF_HEADING_RE.search(readme_text)
+    if not heading_match:
+        return False, set(), None
+
+    section_start = heading_match.end()
+    next_heading = LEVEL2_HEADING_RE.search(readme_text, section_start)
+    section = readme_text[section_start : next_heading.start()] if next_heading else readme_text[section_start:]
+
+    # Extract any stated count from the intro paragraph before the first subsection or table.
+    intro_lines: list[str] = []
+    for line in section.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("###") or stripped.startswith("|"):
+            break
+        intro_lines.append(line)
+    intro_text = "\n".join(intro_lines)
+    count_match = README_COMMAND_COUNT_RE.search(intro_text)
+    stated_count = int(count_match.group(1)) if count_match else None
+
+    readme_commands = {match.group(1) for match in README_COMMAND_ROW_RE.finditer(section)}
+    return True, readme_commands, stated_count
 
 
 def discover_action_readmes(root: Path = ROOT) -> tuple[Path, ...]:
@@ -280,28 +299,28 @@ def check_coverage(
                     f"Public user guide `{rel}` is not linked from README.md."
                 )
 
-        readme_commands = extract_readme_commands(readme_text)
-        cli_command_set = set(cli_commands)
-        for cmd in cli_commands:
-            if cmd not in readme_commands:
-                errors.append(
-                    f"Command `ord {cmd}` is missing from the `## Command reference` "
-                    f"tables in README.md."
-                )
-        for extra_cmd in sorted(readme_commands - cli_command_set):
+        section_found, readme_commands, stated_count = extract_readme_command_reference(readme_text)
+        if not section_found:
             errors.append(
-                f"Command `ord {extra_cmd}` in README.md `## Command reference` "
-                f"tables is not defined in `enum Command`."
+                "README.md is missing a `## Command reference` section."
             )
-
-        for count_match in README_COMMAND_COUNT_RE.finditer(readme_text):
-            raw_count = count_match.group(1) or count_match.group(2)
-            assert raw_count is not None
-            stated_count = int(raw_count)
-            if stated_count != len(cli_commands):
+        else:
+            if stated_count is not None and stated_count != len(cli_commands):
                 errors.append(
-                    f"README.md states {stated_count} commands (`{count_match.group(0)}`), "
-                    f"but `enum Command` defines {len(cli_commands)} top-level `ord` commands."
+                    f"README.md `## Command reference` states {stated_count} commands, "
+                    f"but `enum Command` defines {len(cli_commands)}."
+                )
+            cli_command_set = set(cli_commands)
+            for cmd in cli_commands:
+                if cmd not in readme_commands:
+                    errors.append(
+                        f"Top-level `ord {cmd}` command is missing from README.md "
+                        f"`## Command reference` tables."
+                    )
+            for extra_cmd in sorted(readme_commands - cli_command_set):
+                errors.append(
+                    f"Command `ord {extra_cmd}` in README.md `## Command reference` "
+                    f"tables is not defined in `enum Command`."
                 )
 
         resolved_action_readmes = (

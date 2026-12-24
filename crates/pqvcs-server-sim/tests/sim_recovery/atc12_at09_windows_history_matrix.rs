@@ -22,7 +22,7 @@ use pqvcs_server_admission::windows_history_matrix::{
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_sim::real_process_matrix::{
     capture_matrix_case_complete, capture_restart_fault_recovery, capture_restart_fault_writer,
-    matrix_limits, matrix_metadata, matrix_paths,
+    capture_restart_fault_writer_prefix, matrix_limits, matrix_metadata, matrix_paths,
 };
 use pqvcs_server_sim::{RealFs, SimFs, SimStorageOperation};
 
@@ -58,13 +58,13 @@ impl Drop for TestDir {
 }
 
 fn helper_binary() -> PathBuf {
-    if let Some(path) = env::var_os("NEXTEST_BIN_EXE_real_process_matrix_helper") {
+    if let Some(path) = env::var_os("NEXTEST_BIN_EXE_real_os_sim_helper") {
         return PathBuf::from(path);
     }
-    if let Some(path) = env::var_os("CARGO_BIN_EXE_real_process_matrix_helper") {
+    if let Some(path) = env::var_os("CARGO_BIN_EXE_real_os_sim_helper") {
         return PathBuf::from(path);
     }
-    PathBuf::from(env!("CARGO_BIN_EXE_real_process_matrix_helper"))
+    PathBuf::from(env!("CARGO_BIN_EXE_real_os_sim_helper"))
 }
 
 fn run_helper(
@@ -72,9 +72,11 @@ fn run_helper(
     case: WindowsHistoryMatrixCase,
     phase: &str,
     fault: Option<(u64, RealOsWriteStage)>,
+    resume_from_version: Option<u64>,
 ) -> Output {
     let mut command = Command::new(helper_binary());
     command
+        .arg("matrix")
         .arg("--root")
         .arg(root)
         .arg("--case")
@@ -88,7 +90,54 @@ fn run_helper(
             .arg("--fault-stage")
             .arg(stage.as_str());
     }
+    if let Some(resume_version) = resume_from_version {
+        command
+            .arg("--resume-from-version")
+            .arg(resume_version.to_string());
+    }
     command.output().expect("spawn history matrix helper")
+}
+
+fn assert_clean_seed_scan(root: &Path) {
+    let scan = RealFs::scan_readonly(root).expect("scan seeded matrix directory");
+    assert_eq!(scan.logical_objects, 1, "seeded directory has one history");
+    assert_eq!(
+        scan.temporary_files, 0,
+        "seeded directory has no temp files"
+    );
+    assert_eq!(
+        scan.lock_directories, 0,
+        "seeded directory has no lock directories"
+    );
+    assert_eq!(
+        scan.corrupt_objects, 0,
+        "seeded directory has no corrupt objects"
+    );
+    assert_eq!(
+        scan.unexpected_entries, 0,
+        "seeded directory has no unexpected entries"
+    );
+}
+
+fn preseed_restart_fault_prefix(target_root: &Path) {
+    let seed = TestDir::new("restart-seed");
+    let mut storage = RealFs::new(seed.path.clone());
+    let mut recorder = RealProcessRecorder::create(
+        &mut storage,
+        matrix_paths(),
+        matrix_metadata(WindowsHistoryMatrixCase::RestartFault),
+        matrix_limits(WindowsHistoryMatrixCase::RestartFault),
+    )
+    .expect("create restart seed recorder");
+    capture_restart_fault_writer_prefix(&mut recorder, &mut storage)
+        .expect("capture restart seed prefix");
+    assert_clean_seed_scan(&seed.path);
+
+    let seed_file = seed.path.join("matrix").join("history");
+    let dest_dir = target_root.join("matrix");
+    fs::create_dir_all(&dest_dir).expect("create seeded matrix directory");
+    fs::copy(&seed_file, dest_dir.join("history")).expect("copy seeded matrix history");
+    assert_clean_seed_scan(target_root);
 }
 
 use crate::common::storage::read_all;
@@ -113,18 +162,20 @@ fn execute_case(case: WindowsHistoryMatrixCase) -> WindowsHistoryCaseEvidence {
     let temp = TestDir::new(case.as_str());
     let mut processes = 1u64;
     if case == WindowsHistoryMatrixCase::RestartFault {
+        preseed_restart_fault_prefix(&temp.path);
         let writer = run_helper(
             &temp.path,
             case,
             "writer",
             Some((3, RealOsWriteStage::OperationReturned)),
+            Some(2),
         );
         assert_success(&writer, "restart writer");
-        let recovery = run_helper(&temp.path, case, "recovery", None);
+        let recovery = run_helper(&temp.path, case, "recovery", None, None);
         assert_success(&recovery, "restart recovery");
         processes = 2;
     } else {
-        let output = run_helper(&temp.path, case, "complete", None);
+        let output = run_helper(&temp.path, case, "complete", None, None);
         assert_success(&output, "complete case");
     }
 
