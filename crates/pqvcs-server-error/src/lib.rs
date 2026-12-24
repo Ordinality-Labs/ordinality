@@ -20,6 +20,7 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod error;
+mod positioned;
 
 pub use error::{
     BackendError, BackendErrorKind, ConflictKind, DomainError, ErrorClass, RefusalReason,

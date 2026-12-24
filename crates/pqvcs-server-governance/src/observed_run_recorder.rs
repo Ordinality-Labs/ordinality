@@ -34,8 +34,7 @@
 //! later verifier. Consequently the strongest assurance label exposed here is
 //! cooperative `MatchesDeviceBoundary`, never `IndependentlyObserved`.
 
-use std::fmt;
-
+use pqvcs_server_error::define_positioned_error;
 use pqvcs_server_foundation::rec_codec::{Ctx, HashAlg, SignedHeader, TypedId, MAX_LIST_ITEMS};
 use pqvcs_server_identity::agentrun::{AgentRun, TERMINAL_RUN_CLOSED, TERMINAL_RUN_END};
 use pqvcs_server_identity::agentrun_boundary::order_preimage;
@@ -257,15 +256,18 @@ impl RecorderErrorKind {
     }
 }
 
-/// A recorder refusal with a stable field and item position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RecorderError {
-    /// Refusal label.
-    pub kind: RecorderErrorKind,
-    /// Input field or subfield responsible for the refusal.
-    pub field: &'static str,
-    /// Zero-based operation position, or zero for scalar configuration errors.
-    pub position: usize,
+define_positioned_error! {
+    /// A recorder refusal with a stable field and item position.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct RecorderError {
+        /// Refusal label.
+        pub kind: RecorderErrorKind,
+        /// Input field or subfield responsible for the refusal.
+        pub field: &'static str,
+        /// Zero-based operation position, or zero for scalar configuration errors.
+        pub position: usize,
+    }
+    format: "{} in {} at item {}",
 }
 
 impl RecorderError {
@@ -277,20 +279,6 @@ impl RecorderError {
         }
     }
 }
-
-impl fmt::Display for RecorderError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} in {} at item {}",
-            self.kind.code(),
-            self.field,
-            self.position
-        )
-    }
-}
-
-impl std::error::Error for RecorderError {}
 
 /// Independently frozen closed-run expectation.
 ///

@@ -28,6 +28,7 @@ use std::fmt;
 
 use zeroize::Zeroizing;
 
+use pqvcs_server_error::define_positioned_error;
 use pqvcs_server_identity::delegation_v2::MAX_WINDOW_MS;
 
 /// Environment variable containing the lowercase hexadecimal run identifier.
@@ -249,19 +250,22 @@ impl EnvironmentErrorKind {
     }
 }
 
-/// A construction refusal with the decisive field and position.
-///
-/// `position` is the zero-based byte offset for scalar syntax errors. For a
-/// duplicate executable-path entry or pass-through refusal it is the zero-based
-/// entry/request index. It is never derived from secret key material.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EnvironmentError {
-    /// Refusal label.
-    pub kind: EnvironmentErrorKind,
-    /// Input field path using the public type's field names.
-    pub field: &'static str,
-    /// Decisive byte, entry, or request position as documented above.
-    pub position: usize,
+define_positioned_error! {
+    /// A construction refusal with the decisive field and position.
+    ///
+    /// `position` is the zero-based byte offset for scalar syntax errors. For a
+    /// duplicate executable-path entry or pass-through refusal it is the zero-based
+    /// entry/request index. It is never derived from secret key material.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct EnvironmentError {
+        /// Refusal label.
+        pub kind: EnvironmentErrorKind,
+        /// Input field path using the public type's field names.
+        pub field: &'static str,
+        /// Decisive byte, entry, or request position as documented above.
+        pub position: usize,
+    }
+    format: "{} in {} at position {}",
 }
 
 impl EnvironmentError {
@@ -273,20 +277,6 @@ impl EnvironmentError {
         }
     }
 }
-
-impl fmt::Display for EnvironmentError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} in {} at position {}",
-            self.kind.code(),
-            self.field,
-            self.position
-        )
-    }
-}
-
-impl std::error::Error for EnvironmentError {}
 
 /// Locally configured platform launch essentials.
 ///

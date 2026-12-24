@@ -19,13 +19,12 @@
 //! response bytes remain authoritative through the task-6.1 digests.
 
 use std::collections::BTreeMap;
-use std::error::Error;
-use std::fmt;
 
 use crate::real_process_recorder::{
     InvocationOperation, OperationClass, PostRecoveryReadKind, RealProcessEvent,
     RealProcessEventKind, RealProcessHistory, RealProcessRequestId, ResponseOutcomeClass,
 };
+use pqvcs_server_error::define_positioned_error;
 use pqvcs_server_foundation::rec_codec::TypedId;
 use pqvcs_server_governance::request_index::RequestToken;
 use pqvcs_server_hosted::prepare::HeadPosition;
@@ -117,15 +116,28 @@ pub enum HistoryCheckerErrorKind {
     BoundExceeded,
 }
 
-/// Exact checker input refusal with stable field and zero-based event position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HistoryCheckerError {
-    /// Failure family.
-    pub kind: HistoryCheckerErrorKind,
-    /// Responsible field.
-    pub field: &'static str,
-    /// Zero-based event position, or zero for configuration.
-    pub position: usize,
+impl HistoryCheckerErrorKind {
+    /// Stable machine-readable refusal code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::MalformedInput => "history-checker/malformed-input",
+            Self::BoundExceeded => "history-checker/bounds-exceeded",
+        }
+    }
+}
+
+define_positioned_error! {
+    /// Exact checker input refusal with stable field and zero-based event position.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct HistoryCheckerError {
+        /// Failure family.
+        pub kind: HistoryCheckerErrorKind,
+        /// Responsible field.
+        pub field: &'static str,
+        /// Zero-based event position, or zero for configuration.
+        pub position: usize,
+    }
+    format: "{} at {} position {}",
 }
 
 impl HistoryCheckerError {
@@ -136,29 +148,7 @@ impl HistoryCheckerError {
             position,
         }
     }
-
-    /// Stable machine-readable refusal code.
-    pub const fn code(&self) -> &'static str {
-        match self.kind {
-            HistoryCheckerErrorKind::MalformedInput => "history-checker/malformed-input",
-            HistoryCheckerErrorKind::BoundExceeded => "history-checker/bounds-exceeded",
-        }
-    }
 }
-
-impl fmt::Display for HistoryCheckerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} at {} position {}",
-            self.code(),
-            self.field,
-            self.position
-        )
-    }
-}
-
-impl Error for HistoryCheckerError {}
 
 /// Dimension that made the check inconclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

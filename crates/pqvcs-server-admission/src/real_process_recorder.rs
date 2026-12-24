@@ -8,11 +8,11 @@
 //! responses or treats transport uncertainty as durable success.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::error::Error;
 use std::fmt;
 
 use aws_lc_rs::digest::{digest, SHA384, SHA512};
 
+use pqvcs_server_error::define_positioned_error;
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{
     check_record_size, put_b, put_id, put_n, put_u64, Reader, RecordError, RecordErrorKind,
@@ -736,17 +736,44 @@ pub enum RealProcessRecorderErrorKind {
     Storage,
 }
 
-/// Exact recorder failure with stable field and position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RealProcessRecorderError {
-    /// Failure family.
-    pub kind: RealProcessRecorderErrorKind,
-    /// Responsible field or structural location.
-    pub field: &'static str,
-    /// Candidate event position or record byte offset.
-    pub position: usize,
-    /// Underlying storage failure when present.
-    pub storage: Option<StorageFailure>,
+impl RealProcessRecorderErrorKind {
+    /// Stable machine-readable refusal code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::MalformedInput => "real-process-recorder/malformed-input",
+            Self::BoundsExceeded => "real-process-recorder/bounds-exceeded",
+            Self::NonMonotonic => "real-process-recorder/non-monotonic",
+            Self::DuplicateRequestId => "real-process-recorder/duplicate-request-id",
+            Self::UnknownRequestId => "real-process-recorder/unknown-request-id",
+            Self::DuplicateResponse => "real-process-recorder/duplicate-response",
+            Self::ScopeMismatch => "real-process-recorder/scope-mismatch",
+            Self::UnknownRestart => "real-process-recorder/unknown-restart",
+            Self::AlreadySealed => "real-process-recorder/already-sealed",
+            Self::SealConflict => "real-process-recorder/seal-conflict",
+            Self::StorageUncertain => "real-process-recorder/storage-uncertain",
+            Self::CorruptRecord => "real-process-recorder/corrupt-record",
+            Self::ReadbackMismatch => "real-process-recorder/readback-mismatch",
+            Self::AlreadyExists => "real-process-recorder/already-exists",
+            Self::NotFound => "real-process-recorder/not-found",
+            Self::Storage => "real-process-recorder/storage",
+        }
+    }
+}
+
+define_positioned_error! {
+    /// Exact recorder failure with stable field and position.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct RealProcessRecorderError {
+        /// Failure family.
+        pub kind: RealProcessRecorderErrorKind,
+        /// Responsible field or structural location.
+        pub field: &'static str,
+        /// Candidate event position or record byte offset.
+        pub position: usize,
+        /// Underlying storage failure when present.
+        pub storage: Option<StorageFailure>,
+    }
+    format: "{} at {} position {}",
 }
 
 impl RealProcessRecorderError {
@@ -766,52 +793,7 @@ impl RealProcessRecorderError {
             storage: Some(failure),
         }
     }
-    /// Stable machine-readable refusal code.
-    pub const fn code(&self) -> &'static str {
-        match self.kind {
-            RealProcessRecorderErrorKind::MalformedInput => "real-process-recorder/malformed-input",
-            RealProcessRecorderErrorKind::BoundsExceeded => "real-process-recorder/bounds-exceeded",
-            RealProcessRecorderErrorKind::NonMonotonic => "real-process-recorder/non-monotonic",
-            RealProcessRecorderErrorKind::DuplicateRequestId => {
-                "real-process-recorder/duplicate-request-id"
-            }
-            RealProcessRecorderErrorKind::UnknownRequestId => {
-                "real-process-recorder/unknown-request-id"
-            }
-            RealProcessRecorderErrorKind::DuplicateResponse => {
-                "real-process-recorder/duplicate-response"
-            }
-            RealProcessRecorderErrorKind::ScopeMismatch => "real-process-recorder/scope-mismatch",
-            RealProcessRecorderErrorKind::UnknownRestart => "real-process-recorder/unknown-restart",
-            RealProcessRecorderErrorKind::AlreadySealed => "real-process-recorder/already-sealed",
-            RealProcessRecorderErrorKind::SealConflict => "real-process-recorder/seal-conflict",
-            RealProcessRecorderErrorKind::StorageUncertain => {
-                "real-process-recorder/storage-uncertain"
-            }
-            RealProcessRecorderErrorKind::CorruptRecord => "real-process-recorder/corrupt-record",
-            RealProcessRecorderErrorKind::ReadbackMismatch => {
-                "real-process-recorder/readback-mismatch"
-            }
-            RealProcessRecorderErrorKind::AlreadyExists => "real-process-recorder/already-exists",
-            RealProcessRecorderErrorKind::NotFound => "real-process-recorder/not-found",
-            RealProcessRecorderErrorKind::Storage => "real-process-recorder/storage",
-        }
-    }
 }
-
-impl fmt::Display for RealProcessRecorderError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} at {} position {}",
-            self.code(),
-            self.field,
-            self.position
-        )
-    }
-}
-
-impl Error for RealProcessRecorderError {}
 
 /// Checked canonical real-process history decoded from exact recorder bytes.
 ///

@@ -16,6 +16,7 @@
 //! the provider's incremental SHA-256 context.
 
 use aws_lc_rs::digest;
+use pqvcs_server_error::define_positioned_error;
 
 /// HSS level count admitted by this strict verifier.
 pub const HSS_L1_LEVELS: u32 = 1;
@@ -90,15 +91,18 @@ impl HssL1ErrorKind {
     }
 }
 
-/// A deterministic strict HSS L=1 parse or verification failure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HssL1Error {
-    /// Failure classification.
-    pub kind: HssL1ErrorKind,
-    /// Zero-based byte offset decisive for the failure, when meaningful.
-    pub offset: usize,
-    /// Stable field name in the HSS/LMS/LM-OTS XDR structure.
-    pub field: &'static str,
+define_positioned_error! {
+    /// A deterministic strict HSS L=1 parse or verification failure.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct HssL1Error {
+        /// Failure classification.
+        pub kind: HssL1ErrorKind,
+        /// Zero-based byte offset decisive for the failure, when meaningful.
+        pub offset: usize,
+        /// Stable field name in the HSS/LMS/LM-OTS XDR structure.
+        pub field: &'static str,
+    }
+    format: "{} in {} at byte {}",
 }
 
 impl HssL1Error {
@@ -109,26 +113,7 @@ impl HssL1Error {
             field,
         }
     }
-
-    /// Stable machine-readable refusal code.
-    pub const fn code(&self) -> &'static str {
-        self.kind.code()
-    }
 }
-
-impl std::fmt::Display for HssL1Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} in {} at byte {}",
-            self.kind.code(),
-            self.field,
-            self.offset
-        )
-    }
-}
-
-impl std::error::Error for HssL1Error {}
 
 fn exact_len(bytes: &[u8], exact: usize, field: &'static str) -> Result<(), HssL1Error> {
     if bytes.len() < exact {

@@ -27,6 +27,7 @@ use std::fmt;
 
 use crate::native_role_paths::{NativeHeadRole, VerifiedNativeHead, VerifiedNativeRolePaths};
 use crate::note_time::VerifiedNoteTime;
+use pqvcs_server_error::define_positioned_error;
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::{HashAlg, RecordError, RecordErrorKind, TypedId};
 use pqvcs_server_foundation::wire::{Reader, WireError, WireErrorKind, ALG_STRICT};
@@ -81,17 +82,20 @@ impl StrictHeadErrorKind {
     }
 }
 
-/// A strict-head refusal. Byte offsets are item-relative for byte-backed
-/// failures and zero for cross-record semantic bindings; errors never carry
-/// signature or checkpoint payload bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StrictHeadError {
-    /// Refusal label.
-    pub kind: StrictHeadErrorKind,
-    /// Byte offset for byte-backed failures, zero for state errors.
-    pub offset: usize,
-    /// Stable field or predicate name.
-    pub field: &'static str,
+define_positioned_error! {
+    /// A strict-head refusal. Byte offsets are item-relative for byte-backed
+    /// failures and zero for cross-record semantic bindings; errors never carry
+    /// signature or checkpoint payload bytes.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct StrictHeadError {
+        /// Refusal label.
+        pub kind: StrictHeadErrorKind,
+        /// Byte offset for byte-backed failures, zero for state errors.
+        pub offset: usize,
+        /// Stable field or predicate name.
+        pub field: &'static str,
+    }
+    format: "{} in {} at byte {}",
 }
 
 impl StrictHeadError {
@@ -110,26 +114,7 @@ impl StrictHeadError {
             field,
         }
     }
-
-    /// Stable machine-readable refusal code.
-    pub const fn code(&self) -> &'static str {
-        self.kind.code()
-    }
 }
-
-impl fmt::Display for StrictHeadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} in {} at byte {}",
-            self.kind.code(),
-            self.field,
-            self.offset
-        )
-    }
-}
-
-impl std::error::Error for StrictHeadError {}
 
 fn err(kind: StrictHeadErrorKind, field: &'static str) -> StrictHeadError {
     StrictHeadError::new(kind, field)

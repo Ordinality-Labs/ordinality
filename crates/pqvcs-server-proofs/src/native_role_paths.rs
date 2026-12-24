@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::proof_preimage::NativeHasher;
+use pqvcs_server_error::define_positioned_error;
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::{
     put_b, put_id, put_n, put_u64, HashAlg, RecordError, TypedId,
@@ -98,17 +99,20 @@ impl RolePathErrorKind {
     }
 }
 
-/// A role-path refusal. Offsets are relative to the nested item being decoded
-/// when one exists, and zero for cross-record bindings. Errors never carry
-/// proof or checkpoint payload bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RolePathError {
-    /// Refusal label.
-    pub kind: RolePathErrorKind,
-    /// Byte offset for byte-backed failures, zero for state errors.
-    pub offset: usize,
-    /// Stable field or predicate name.
-    pub field: &'static str,
+define_positioned_error! {
+    /// A role-path refusal. Offsets are relative to the nested item being decoded
+    /// when one exists, and zero for cross-record bindings. Errors never carry
+    /// proof or checkpoint payload bytes.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct RolePathError {
+        /// Refusal label.
+        pub kind: RolePathErrorKind,
+        /// Byte offset for byte-backed failures, zero for state errors.
+        pub offset: usize,
+        /// Stable field or predicate name.
+        pub field: &'static str,
+    }
+    format: "{} in {} at byte {}",
 }
 
 impl RolePathError {
@@ -127,26 +131,7 @@ impl RolePathError {
             field,
         }
     }
-
-    /// Stable machine-readable refusal code.
-    pub const fn code(&self) -> &'static str {
-        self.kind.code()
-    }
 }
-
-impl fmt::Display for RolePathError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} in {} at byte {}",
-            self.kind.code(),
-            self.field,
-            self.offset
-        )
-    }
-}
-
-impl std::error::Error for RolePathError {}
 
 fn err(kind: RolePathErrorKind, field: &'static str) -> RolePathError {
     RolePathError::new(kind, field)
