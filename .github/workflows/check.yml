@@ -300,6 +300,13 @@ jobs:
           path: target/debug/pqvcs-feature-qualification-adapter
           retention-days: 1
           if-no-files-found: error
+      - name: Upload Linux E5 test adapter
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-e5-test-adapter
+          path: target/debug/pqvcs-e5-test-adapter
+          retention-days: 1
+          if-no-files-found: error
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         env:
@@ -474,7 +481,7 @@ jobs:
   linux_secondary:
     name: check (linux ${{ matrix.lane }})
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
@@ -607,14 +614,8 @@ jobs:
         with:
           tool: nextest@0.9.152
       - name: Run scripts/check.sh (--ci-lane ${{ matrix.lane }})
-        run: |
-          if [[ "${{ matrix.lane }}" == "E5" ]]; then
-            scripts/check.sh --ci-lane E5
-          else
-            scripts/check.sh --ci-lane "${{ matrix.lane }}" --evidence-dir "${RUNNER_TEMP}/qualification-evidence"
-          fi
+        run: scripts/check.sh --ci-lane "${{ matrix.lane }}" --evidence-dir "${RUNNER_TEMP}/qualification-evidence"
       - name: Upload Linux qualification evidence (${{ matrix.lane }})
-        if: matrix.lane != 'E5'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-qualification-evidence-${{ matrix.lane }}
@@ -707,6 +708,52 @@ jobs:
           path: ${{ runner.temp }}/qualification-evidence
           retention-days: 1
           if-no-files-found: error
+
+  linux_e5:
+    name: check (linux E5)
+    needs: [scope, linux_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.e5 == 'true'
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Restore cargo-nextest cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest*
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
+      - name: Check preinstalled cargo-nextest
+        id: preinstalled
+        run: |
+          if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
+            echo "nextest=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install cargo-nextest
+        if: steps.preinstalled.outputs.nextest != 'true'
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
+        with:
+          tool: nextest@0.9.152
+      - name: Download Linux nextest archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-nextest-archive
+          path: ${{ runner.temp }}
+      - name: Download Linux E5 test adapter
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-e5-test-adapter
+          path: ${{ runner.temp }}/adapter
+      - name: Run scripts/check.sh (--ci-lane E5)
+        env:
+          PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}/adapter/pqvcs-e5-test-adapter
+        run: |
+          chmod +x "$PQVCS_E5_TEST_ADAPTER_BIN"
+          scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"
 
   linux_sign_action:
     name: check (linux sign action)
@@ -1097,7 +1144,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_build, linux_static, linux_secondary, linux_shard, linux_sign_action, linux_verify_proof_action, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_build, linux_static, linux_secondary, linux_shard, linux_e5, linux_sign_action, linux_verify_proof_action, prune_target_caches_dry_run]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -1129,6 +1176,7 @@ jobs:
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
           LINUX_SHARD_RESULT: ${{ needs.linux_shard.result }}
+          LINUX_E5_RESULT: ${{ needs.linux_e5.result }}
           LINUX_SIGN_ACTION_RESULT: ${{ needs.linux_sign_action.result }}
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
@@ -1141,6 +1189,7 @@ jobs:
           echo "linux_static result: $LINUX_STATIC_RESULT"
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
           echo "linux_shard result: $LINUX_SHARD_RESULT"
+          echo "linux_e5 result: $LINUX_E5_RESULT"
           echo "linux_sign_action result: $LINUX_SIGN_ACTION_RESULT"
           echo "linux_verify_proof_action result: $LINUX_VERIFY_PROOF_ACTION_RESULT"
           echo "prune_target_caches_dry_run result: $PRUNE_TARGET_CACHES_DRY_RUN_RESULT"
@@ -1204,6 +1253,7 @@ jobs:
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
+                  ( "$LINUX_E5_RESULT" == "skipped" || "$LINUX_E5_RESULT" == "success" ) &&
                   ( "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ) &&
                   ( "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ) ]]; then
               echo "Linux checks were skipped for draft pull request."
@@ -1250,6 +1300,7 @@ jobs:
                   "$linux_static_ok" == "true" &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
+                  ( "$LINUX_E5_RESULT" == "skipped" || "$LINUX_E5_RESULT" == "success" ) &&
                   "$sign_action_ok" == "true" &&
                   "$verify_proof_action_ok" == "true" ]]; then
               echo "Linux Rust checks were skipped because this run did not require Linux Rust checks."
@@ -1319,7 +1370,7 @@ jobs:
             echo "linux_verify_proof_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROOF_ACTION_RESULT, required=$need_verify_proof_action)."
             failed=1
           fi
-          if [[ "$SCOPE_FAULT" == "true" || "$SCOPE_NO_DEFAULT" == "true" || "$SCOPE_E5" == "true" ]]; then
+          if [[ "$SCOPE_FAULT" == "true" || "$SCOPE_NO_DEFAULT" == "true" ]]; then
             if [[ "$LINUX_SECONDARY_RESULT" != "success" ]]; then
               echo "linux_secondary failed, was cancelled, or was unexpectedly skipped (result=$LINUX_SECONDARY_RESULT)."
               failed=1
@@ -1327,6 +1378,17 @@ jobs:
           else
             if [[ "$LINUX_SECONDARY_RESULT" != "skipped" && "$LINUX_SECONDARY_RESULT" != "success" ]]; then
               echo "linux_secondary failed or was cancelled (result=$LINUX_SECONDARY_RESULT)."
+              failed=1
+            fi
+          fi
+          if [[ "$SCOPE_E5" == "true" ]]; then
+            if [[ "$LINUX_E5_RESULT" != "success" ]]; then
+              echo "linux_e5 failed, was cancelled, or was unexpectedly skipped (result=$LINUX_E5_RESULT)."
+              failed=1
+            fi
+          else
+            if [[ "$LINUX_E5_RESULT" != "skipped" && "$LINUX_E5_RESULT" != "success" ]]; then
+              echo "linux_e5 failed or was cancelled (result=$LINUX_E5_RESULT)."
               failed=1
             fi
           fi
@@ -2130,7 +2192,15 @@ jobs:
         shell: pwsh
         env:
           PQVCS_FIREWALL_PRECOMPUTED_GRAPH: ${{ runner.temp }}\windows-firewall-graph.json
-        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json"
+        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -JunitOutput "$env:RUNNER_TEMP\windows-shard-${{ matrix.shard }}-junit.xml"
+      - name: Upload Windows shard JUnit XML (shard ${{ matrix.shard }})
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-shard-junit-${{ matrix.shard }}
+          path: ${{ runner.temp }}/windows-shard-${{ matrix.shard }}-junit.xml
+          retention-days: 14
+          if-no-files-found: warn
 
   windows:
     name: check (windows)
@@ -2262,8 +2332,7 @@ jobs:
   macos:
     name: check (macos apple silicon)
     needs: [scope]
-    # shortcut: macOS is not a supported platform yet, so this job runs only on manual dispatch, upgrade when macOS support lands
-    if: github.event_name == 'workflow_dispatch' && needs.scope.outputs.skip != 'true'
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'
     runs-on: macos-15
     timeout-minutes: 60
     env:

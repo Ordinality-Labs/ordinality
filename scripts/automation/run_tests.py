@@ -145,7 +145,9 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
     "scripts/stitch_loop_sync.py": ("test_stitch_loop_sync",),
     "scripts/automation/storefront_audit.py": ("test_storefront_audit",),
+    "scripts/automation/ci_scope_worker_plan_test.py": ("test_ci_scope",),
     "scripts/automation/githooks_binary_replay_test.py": ("test_githooks",),
+    "scripts/automation/githooks_parallel_test.py": ("test_githooks",),
     "scripts/automation/githooks_test_support.py": ("test_githooks",),
     "scripts/automation/harness_helpers.py": (
         "test_check_action_pins",

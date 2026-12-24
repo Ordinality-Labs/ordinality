@@ -6,6 +6,12 @@ Reads newline-delimited changed repo-relative paths from stdin and emits:
   no_default=<true|false>
   e5=<true|false>
 
+With --worker-plan, also emits worker scoping entries:
+  FAIL_CLOSED=<0|1>
+  CRATE=<crate>        (when FAIL_CLOSED=0)
+  EXISTING=<path>      (when FAIL_CLOSED=0)
+  WILDCARD=<path>      (when FAIL_CLOSED=0)
+
 Exits non-zero on any manifest or workspace graph error so scripts/ci-scope.sh
 fails closed (enabling all secondary lanes).
 """
@@ -508,6 +514,90 @@ def compute_lane_cache_hash(repo_root: Path, lane: str) -> str:
     return digest.hexdigest()
 
 
+class WorkerPlan(NamedTuple):
+    fail_closed: bool
+    crates: tuple[str, ...]
+    existing_files: tuple[str, ...]
+    wildcard_files: tuple[str, ...]
+
+
+def _normalize_unique_paths(paths: Iterable[str]) -> list[str]:
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in paths:
+        norm = raw.strip().replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if norm and norm not in seen:
+            seen.add(norm)
+            cleaned.append(norm)
+    return cleaned
+
+
+def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
+    resolved_root = repo_root.resolve()
+    cleaned = _normalize_unique_paths(paths)
+    if not cleaned:
+        return WorkerPlan(
+            fail_closed=True,
+            crates=(),
+            existing_files=(),
+            wildcard_files=(),
+        )
+
+    fail_closed = False
+    changed_crates: set[str] = set()
+    existing_files: list[str] = []
+    wildcard_files: list[str] = []
+
+    for path in cleaned:
+        if _matches_any(path, FAIL_CLOSED_PATTERNS):
+            fail_closed = True
+            break
+        if _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
+            pass
+        else:
+            parts = path.split("/")
+            if (
+                len(parts) >= 3
+                and parts[0] == "crates"
+                and (resolved_root / "crates" / parts[1] / "Cargo.toml").is_file()
+            ):
+                changed_crates.add(parts[1])
+            else:
+                fail_closed = True
+                break
+
+        candidate = resolved_root / path
+        if candidate.is_file():
+            existing_files.append(path)
+            parts = path.split("/")
+            if (
+                len(parts) >= 4
+                and parts[0] == "crates"
+                and parts[2] == "src"
+                and parts[-1].endswith(".rs")
+                and parts[-1] != "tests.rs"
+                and "tests" not in parts[3:-1]
+            ):
+                wildcard_files.append(path)
+
+    if fail_closed:
+        return WorkerPlan(
+            fail_closed=True,
+            crates=(),
+            existing_files=(),
+            wildcard_files=(),
+        )
+
+    return WorkerPlan(
+        fail_closed=False,
+        crates=tuple(sorted(changed_crates)),
+        existing_files=tuple(sorted(existing_files)),
+        wildcard_files=tuple(sorted(wildcard_files)),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Classify secondary CI lanes from Cargo workspace dependency closures."
@@ -526,16 +616,31 @@ def main(argv: list[str] | None = None) -> int:
             "NoDefaultTests, FaultTests)."
         ),
     )
+    parser.add_argument(
+        "--worker-plan",
+        action="store_true",
+        help="Also emit worker scoping plan entries (FAIL_CLOSED, CRATE, EXISTING, WILDCARD).",
+    )
     args = parser.parse_args(argv)
 
+    repo_root = Path(args.repo_root)
     if args.lane_cache_hash:
-        print(compute_lane_cache_hash(Path(args.repo_root), args.lane_cache_hash))
+        print(compute_lane_cache_hash(repo_root, args.lane_cache_hash))
         return 0
-
     raw_paths = sys.stdin.read().splitlines()
-    lanes = classify_secondary_lanes(Path(args.repo_root), raw_paths)
+    lanes = classify_secondary_lanes(repo_root, raw_paths)
     for key in ("fault", "no_default", "e5"):
         print(f"{key}={'true' if lanes[key] else 'false'}")
+    if args.worker_plan:
+        plan = compute_worker_plan(repo_root, raw_paths)
+        print(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")
+        if not plan.fail_closed:
+            for crate in plan.crates:
+                print(f"CRATE={crate}")
+            for item in plan.existing_files:
+                print(f"EXISTING={item}")
+            for item in plan.wildcard_files:
+                print(f"WILDCARD={item}")
     return 0
 
 
