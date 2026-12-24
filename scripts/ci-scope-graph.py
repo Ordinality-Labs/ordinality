@@ -40,6 +40,14 @@ NO_DEFAULT_ROOTS = frozenset(
         "pqvcs-keystore",
     }
 )
+# Crates that actually gate on `mldsa-context` and are linted by Pass 3 Clippy.
+NO_DEFAULT_CLIPPY_ROOTS = frozenset(
+    {
+        "pqvcs-kernel",
+        "pqvcs-sign",
+        "pqvcs-keystore",
+    }
+)
 E5_STATIC_ROOTS = frozenset(
     {
         "pqvcs-e5-test-adapter",
@@ -148,6 +156,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/naming-guard-baseline.json",
     "scripts/check-no-path-attrs.py",
     "scripts/check-wildcard-reexports.py",
+    "scripts/check-cli-mldsa-cfg.py",
     "scripts/check-file-size-ratchet.py",
     "scripts/file-size-ratchet-baseline.json",
     "scripts/check-visibility-ratchet.py",
@@ -386,6 +395,7 @@ def load_workspace_closures(
     closures = {
         "fault": compute_closure(FAULT_ROOTS),
         "no_default": compute_closure(NO_DEFAULT_ROOTS),
+        "no_default_clippy": compute_closure(NO_DEFAULT_CLIPPY_ROOTS),
         "e5": compute_closure(E5_STATIC_ROOTS),
         "doctest": compute_closure(doctest_roots),
     }
@@ -402,8 +412,10 @@ def load_workspace_graph(repo_root: Path) -> WorkspaceGraph:
     return WorkspaceGraph(member_dir_to_pkg=member_dir_to_pkg, closures=closures)
 
 
-def classify_secondary_lanes_for_graph(
-    graph: WorkspaceGraph, paths: list[str]
+def _classify_lanes_for_graph(
+    graph: WorkspaceGraph,
+    paths: list[str],
+    lane_keys: tuple[str, ...],
 ) -> dict[str, bool]:
     member_dir_to_pkg = graph.member_dir_to_pkg
     closures = graph.closures
@@ -417,16 +429,17 @@ def classify_secondary_lanes_for_graph(
             cleaned.append(norm)
 
     if not cleaned:
-        return {"fault": True, "no_default": True, "e5": True, "doctest": True}
+        return {key: True for key in lane_keys}
 
-    lanes = {"fault": False, "no_default": False, "e5": False, "doctest": False}
+    lanes = {key: False for key in lane_keys}
 
     for path in cleaned:
         if _matches_any(path, FAIL_CLOSED_PATTERNS):
-            return {"fault": True, "no_default": True, "e5": True, "doctest": True}
+            return {key: True for key in lane_keys}
 
         if _matches_any(path, E5_BINARY_REPLAY_PATTERNS):
-            lanes["e5"] = True
+            if "e5" in lanes:
+                lanes["e5"] = True
             continue
 
         if _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
@@ -437,10 +450,11 @@ def classify_secondary_lanes_for_graph(
             member_dir = f"crates/{parts[1]}"
             pkg = member_dir_to_pkg.get(member_dir)
             if pkg is None:
-                return {"fault": True, "no_default": True, "e5": True, "doctest": True}
+                return {key: True for key in lane_keys}
             rel_path = "/".join(parts[2:])
             is_dep_non_lib = rel_path.startswith(NON_LIB_DEP_PREFIXES)
-            for lane_name, (roots, non_root_deps) in closures.items():
+            for lane_name in lane_keys:
+                roots, non_root_deps = closures[lane_name]
                 if pkg in roots:
                     lanes[lane_name] = True
                 elif pkg in non_root_deps and not is_dep_non_lib:
@@ -449,9 +463,17 @@ def classify_secondary_lanes_for_graph(
 
         # Any unknown or global path outside crates/<member>/** and the non-Rust
         # allowlist fails closed.
-        return {"fault": True, "no_default": True, "e5": True, "doctest": True}
+        return {key: True for key in lane_keys}
 
     return lanes
+
+
+def classify_secondary_lanes_for_graph(
+    graph: WorkspaceGraph, paths: list[str]
+) -> dict[str, bool]:
+    return _classify_lanes_for_graph(
+        graph, paths, ("fault", "no_default", "e5", "doctest")
+    )
 
 
 def classify_secondary_lanes(
@@ -462,6 +484,18 @@ def classify_secondary_lanes(
 ) -> dict[str, bool]:
     resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
     return classify_secondary_lanes_for_graph(resolved_graph, paths)
+
+
+def classify_no_default_clippy(
+    repo_root: Path,
+    paths: list[str],
+    *,
+    graph: WorkspaceGraph | None = None,
+) -> bool:
+    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
+    return _classify_lanes_for_graph(resolved_graph, paths, ("no_default_clippy",))[
+        "no_default_clippy"
+    ]
 
 
 def resolve_lane_name(lane: str) -> str:
@@ -623,7 +657,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--worker-plan",
         action="store_true",
-        help="Also emit worker scoping plan entries (FAIL_CLOSED, CRATE, EXISTING, WILDCARD).",
+        help="Also emit worker scoping plan entries (FAIL_CLOSED, CLIPPY_NO_DEFAULT, CRATE, EXISTING, WILDCARD).",
     )
     args = parser.parse_args(argv)
 
@@ -632,13 +666,18 @@ def main(argv: list[str] | None = None) -> int:
         print(compute_lane_cache_hash(repo_root, args.lane_cache_hash))
         return 0
     raw_paths = sys.stdin.read().splitlines()
-    lanes = classify_secondary_lanes(repo_root, raw_paths)
+    graph = load_workspace_graph(repo_root)
+    lanes = classify_secondary_lanes_for_graph(graph, raw_paths)
     for key in ("fault", "no_default", "e5", "doctest"):
         print(f"{key}={'true' if lanes[key] else 'false'}")
     if args.worker_plan:
         plan = compute_worker_plan(repo_root, raw_paths)
         print(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")
         if not plan.fail_closed:
+            clippy_no_default = classify_no_default_clippy(
+                repo_root, raw_paths, graph=graph
+            )
+            print(f"CLIPPY_NO_DEFAULT={'1' if clippy_no_default else '0'}")
             for crate in plan.crates:
                 print(f"CRATE={crate}")
             for item in plan.existing_files:

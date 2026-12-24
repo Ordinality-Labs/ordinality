@@ -148,7 +148,7 @@
     "role": "workspace-member-manifest",
     "required": true,
     "bytes": 1273,
-    "sha384": "sha384:c39d31eabc5c533f39e4d0fb0310184535f98d854d0c0faaadae7808064f491477bf0dcc8465a05b2a397d7851e320e9",
+    "sha384": "sha384:31370013309e5739a4b9aaff6495b0a9b47670321f15a68510d3beb48c6dab346219f85060395c38015991daf0818c94",
     "notes": "integrator-owned manifest for pqvcs-server-sim"
    },
    {
