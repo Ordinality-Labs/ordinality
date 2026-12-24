@@ -19,6 +19,32 @@ def load_module():
     return module
 
 
+def make_readme(
+    *,
+    commands: tuple[str, ...],
+    count: int | None = None,
+    guide_links: tuple[str, ...] = ("guide.md",),
+) -> str:
+    stated = len(commands) if count is None else count
+    lines = [
+        "# Readme",
+        "",
+        "## Command reference",
+        "",
+        f"The `ord` CLI ships {stated} local commands.",
+        "",
+        "| Command | Description |",
+        "| --- | --- |",
+    ]
+    for cmd in commands:
+        lines.append(f"| `ord {cmd}` | Description for {cmd}. |")
+    lines.append("")
+    for link in guide_links:
+        lines.append(f"- [Guide]({link})")
+    lines.append("")
+    return "\n".join(lines)
+
+
 class CliDocsCoverageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -90,13 +116,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             )
             readme = tmp_root / "README.md"
             readme.write_text(
-                "## Command reference\n\n"
-                "The `ord` CLI ships 2 local commands.\n\n"
-                "| Command | Description |\n"
-                "| --- | --- |\n"
-                "| `ord init` | Init. |\n"
-                "| `ord status` | Status. |\n\n"
-                "## Docs\n\n- [Guide](guide.md)\n",
+                make_readme(commands=("init", "status")),
                 encoding="utf-8",
             )
 
@@ -126,13 +146,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             guide.write_text("# Guide\n\n### `ord init`\n", encoding="utf-8")
             readme = tmp_root / "README.md"
             readme.write_text(
-                "## Command reference\n\n"
-                "The `ord` CLI ships 2 local commands.\n\n"
-                "| Command | Description |\n"
-                "| --- | --- |\n"
-                "| `ord init` | Init. |\n"
-                "| `ord future-feature` | Future. |\n\n"
-                "## Docs\n\n- [Guide](guide.md)\n",
+                make_readme(commands=("init", "future-feature")),
                 encoding="utf-8",
             )
 
@@ -154,11 +168,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             guide.write_text("# Guide\n\n### `ord init`\n", encoding="utf-8")
             readme = tmp_root / "README.md"
             readme.write_text(
-                "## Command reference\n\n"
-                "The `ord` CLI ships 1 local commands.\n\n"
-                "| Command | Description |\n"
-                "| --- | --- |\n"
-                "| `ord init` | Init. |\n",
+                make_readme(commands=("init",), guide_links=()),
                 encoding="utf-8",
             )
 
@@ -187,12 +197,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             )
             readme = tmp_root / "README.md"
             readme.write_text(
-                "## Command reference\n\n"
-                "The `ord` CLI ships 1 local commands.\n\n"
-                "| Command | Description |\n"
-                "| --- | --- |\n"
-                "| `ord init` | Init. |\n\n"
-                "## Docs\n\n- [Guide](guide.md)\n",
+                make_readme(commands=("init",), count=1),
                 encoding="utf-8",
             )
 
@@ -205,6 +210,65 @@ class CliDocsCoverageTests(unittest.TestCase):
             self.assertEqual(len(errors), 2)
             self.assertTrue(any("states 1 local commands" in e for e in errors))
             self.assertTrue(any("ord diff" in e and "missing" in e for e in errors))
+
+    def test_fails_when_readme_command_row_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text(
+                "enum Command {\n    Init(InitArgs),\n    Status,\n}\n",
+                encoding="utf-8",
+            )
+            guide = tmp_root / "guide.md"
+            guide.write_text(
+                "# Guide\n\n### `ord init`\n\n### `ord status`\n",
+                encoding="utf-8",
+            )
+            readme = tmp_root / "README.md"
+            readme.write_text(
+                make_readme(commands=("init",), count=2),
+                encoding="utf-8",
+            )
+
+            _, _, errors = self.mod.check_coverage(
+                main_rs=main_rs,
+                guides=(guide,),
+                readme=readme,
+                root=tmp_root,
+            )
+            self.assertEqual(len(errors), 1)
+            self.assertIn("ord status", errors[0])
+            self.assertIn("README.md", errors[0])
+
+    def test_fails_when_readme_command_count_mismatches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text(
+                "enum Command {\n    Init(InitArgs),\n    Status,\n}\n",
+                encoding="utf-8",
+            )
+            guide = tmp_root / "guide.md"
+            guide.write_text(
+                "# Guide\n\n### `ord init`\n\n### `ord status`\n",
+                encoding="utf-8",
+            )
+            readme = tmp_root / "README.md"
+            readme.write_text(
+                make_readme(commands=("init", "status"), count=5),
+                encoding="utf-8",
+            )
+
+            _, _, errors = self.mod.check_coverage(
+                main_rs=main_rs,
+                guides=(guide,),
+                readme=readme,
+                root=tmp_root,
+            )
+            self.assertEqual(len(errors), 1)
+            self.assertIn("5", errors[0])
+            self.assertIn("2", errors[0])
+            self.assertIn("README.md", errors[0])
 
     def test_fails_when_readme_lists_hidden_or_removed_command(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -225,14 +289,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             )
             readme = tmp_root / "README.md"
             readme.write_text(
-                "## Command reference\n\n"
-                "The `ord` CLI ships 1 local commands.\n\n"
-                "| Command | Description |\n"
-                "| --- | --- |\n"
-                "| `ord init` | Init. |\n"
-                "| `ord hosted` | Hidden preview. |\n"
-                "| `ord legacy` | Removed command. |\n\n"
-                "## Docs\n\n- [Guide](guide.md)\n",
+                make_readme(commands=("init", "hosted", "legacy"), count=1),
                 encoding="utf-8",
             )
 
@@ -245,6 +302,25 @@ class CliDocsCoverageTests(unittest.TestCase):
             self.assertEqual(len(errors), 2)
             self.assertTrue(any("Hidden preview command `ord hosted`" in e for e in errors))
             self.assertTrue(any("removed or unknown command `ord legacy`" in e for e in errors))
+
+    def test_fails_when_readme_missing_command_reference_section(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text("enum Command {\n    Init,\n}\n", encoding="utf-8")
+            guide = tmp_root / "guide.md"
+            guide.write_text("# Guide\n\n### `ord init`\n", encoding="utf-8")
+            readme = tmp_root / "README.md"
+            readme.write_text("# Readme\n\n- [Guide](guide.md)\n", encoding="utf-8")
+
+            _, _, errors = self.mod.check_coverage(
+                main_rs=main_rs,
+                guides=(guide,),
+                readme=readme,
+                root=tmp_root,
+            )
+            self.assertEqual(len(errors), 1)
+            self.assertIn("Command reference", errors[0])
 
     def test_fails_when_readme_subcommands_drift(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -297,6 +373,46 @@ class CliDocsCoverageTests(unittest.TestCase):
             self.assertTrue(any("ord git fetch" in e and "missing" in e for e in errors))
             self.assertTrue(any("ord git bogus" in e and "unknown" in e for e in errors))
             self.assertTrue(any("ord agent diff" in e and "missing" in e for e in errors))
+
+    def test_readme_parser_tolerates_spacing_and_backticked_arguments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text(
+                "enum Command {\n"
+                "    Init(InitArgs),\n"
+                '    #[command(name = "range-diff")]\n'
+                "    RangeDiff(RangeDiffArgs),\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            guide = tmp_root / "guide.md"
+            guide.write_text(
+                "# Guide\n\n### `ord init`\n\n### `ord range-diff`\n",
+                encoding="utf-8",
+            )
+            readme = tmp_root / "README.md"
+            readme.write_text(
+                "# Readme\n\n"
+                "## Command reference\n\n"
+                "The `ord` CLI ships 2 local commands.\n\n"
+                "### Group A\n\n"
+                "| Command | Description |\n"
+                "| --- | --- |\n"
+                "|   `ord init [DIR]`   | Create a repo. |\n"
+                "|  `ord range-diff <A> <B>` | Compare ranges. |\n\n"
+                "## Docs\n\n"
+                "- [Guide](guide.md)\n",
+                encoding="utf-8",
+            )
+
+            _, _, errors = self.mod.check_coverage(
+                main_rs=main_rs,
+                guides=(guide,),
+                readme=readme,
+                root=tmp_root,
+            )
+            self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":

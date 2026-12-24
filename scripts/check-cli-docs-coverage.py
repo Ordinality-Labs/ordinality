@@ -45,14 +45,24 @@ COMMAND_HIDE_ATTR_RE = re.compile(r"#\[command\([^]]*\bhide\s*=\s*true\b")
 # Matches #[command(..., subcommand, ...)]
 COMMAND_SUBCOMMAND_ATTR_RE = re.compile(r"#\[command\([^]]*\bsubcommand\b")
 
+# Matches the `## Command reference` section heading in README.md.
 README_COMMAND_REF_HEADING_RE = re.compile(
     r"^##\s+Command reference\s*$",
     re.MULTILINE,
 )
+# Matches the next level-2 Markdown heading after `## Command reference`.
 README_NEXT_H2_RE = re.compile(r"^##\s+", re.MULTILINE)
-README_COMMAND_COUNT_RE = re.compile(r"\bships\s+(\d+)(?:\s+local)?\s+commands\b")
+# Matches a stated command count in the `## Command reference` intro paragraph
+# (e.g. "The `ord` CLI ships 37 local commands...").
+README_COMMAND_COUNT_RE = re.compile(
+    r"\b(\d+)\s+(?:local\s+|top-level\s+)?commands\b",
+    re.IGNORECASE,
+)
+# Matches a Markdown table row whose first column contains a backticked `ord <cmd>`
+# (tolerating extra whitespace and optional arguments inside the backticks) and captures
+# the description column.
 README_TABLE_ROW_RE = re.compile(
-    r"^\|\s*`ord\s+([a-z][a-z0-9-]*)`\s*\|\s*(.*?)\s*\|$",
+    r"^\|\s*`ord\s+([a-z][a-z0-9-]*)(?:\s+[^`]*)?`\s*\|\s*(.*?)\s*\|$",
     re.MULTILINE,
 )
 PAREN_GROUP_RE = re.compile(r"\(([^()]*)\)")
@@ -334,7 +344,15 @@ def extract_readme_command_reference(
     next_h2 = README_NEXT_H2_RE.search(after_heading)
     section = after_heading[: next_h2.start()] if next_h2 else after_heading
 
-    count_match = README_COMMAND_COUNT_RE.search(section)
+    # Extract any stated count from the intro paragraph before the first subsection or table.
+    intro_lines: list[str] = []
+    for line in section.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("###") or stripped.startswith("|"):
+            break
+        intro_lines.append(line)
+    intro_text = "\n".join(intro_lines)
+    count_match = README_COMMAND_COUNT_RE.search(intro_text)
     stated_count = int(count_match.group(1)) if count_match else None
 
     commands: dict[str, str] = {}

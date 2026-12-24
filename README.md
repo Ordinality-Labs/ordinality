@@ -559,7 +559,8 @@ directories, or jump directly to a guide below:
 - [Local history formats](docs/m2/format.md)
 - [Git bridge formats](docs/m3/format.md)
 - [Signing artifact and key formats](docs/onramp/format.md)
-- [GitHub Action source and usage](actions/sign/README.md)
+- [GitHub Action: `pqvcs-sign`](actions/sign/README.md)
+- [GitHub Action: `verify-proof`](actions/verify-proof/README.md)
 - [Isolated Sentry telemetry sidecar](sidecars/sentry-telemetry/README.md)
 
 The golden test vectors under `crates/pqvcs-kernel/vectors/` are part of the
@@ -568,13 +569,43 @@ published test keys only; never use them for real signatures.
 
 ## Repository layout
 
-- `crates/pqvcs-kernel`: trust kernel and golden format vectors
-- `crates/pqvcs-keystore`: software key-file storage rules
-- `crates/pqvcs-cli`: the `ord` local CLI and Git bridge
-- `crates/pqvcs-sign`: the signing CLI
-- `crates/pqvcs-bench`: benchmark harness
+The Cargo workspace contains 34 crates under `crates/`:
+
+- **Core, keystore, signing, and benchmarks:** `crates/pqvcs-kernel` (trust
+  kernel and golden format vectors), `crates/pqvcs-keystore` (software key-file
+  storage rules), `crates/pqvcs-sign` (the signing CLI), and
+  `crates/pqvcs-bench` (benchmark harness)
+- **Local `ord` CLI and Git bridge:** `crates/pqvcs-cli` (`ord` binary and
+  command orchestration), `crates/pqvcs-cli-core` (shared repo, revset, ops,
+  and working-copy models), `crates/pqvcs-cli-wc` (working-copy checkout,
+  scanner, and 3-way merge), and `crates/pqvcs-cli-git` (colocated Git bridge
+  and hooks)
+- **Wire codecs and synthetic hosted-transport crates:** `crates/pqvcs-wire`
+  (sans-I/O wire, policy, and proof-bundle codecs),
+  `crates/pqvcs-hosted-client` (standalone mTLS client transport),
+  `crates/pqvcs-hosted-net` (mTLS 1.3 transport layer),
+  `crates/pqvcs-hosted-store` (fenced PostgreSQL store and custody adapters),
+  `crates/pqvcs-hosted-service`, `crates/pqvcs-m8-production-service`, and
+  `crates/pqvcs-m8-production-adapter` (synthetic, local-only qualification
+  service and adapter binaries)
+- **Sans-I/O server domain and simulation crates:**
+  `crates/pqvcs-server-foundation`, `crates/pqvcs-server-error`,
+  `crates/pqvcs-server-admission`, `crates/pqvcs-server-concealment`,
+  `crates/pqvcs-server-governance`, `crates/pqvcs-server-hosted`,
+  `crates/pqvcs-server-identity`, `crates/pqvcs-server-ops`,
+  `crates/pqvcs-server-proofs`, `crates/pqvcs-server-qualification`, and
+  `crates/pqvcs-server-sim`
+- **Build firewall, qualification, and test-adapter crates:**
+  `crates/pqvcs-build-firewall`, `crates/pqvcs-dev-feature-unify`,
+  `crates/pqvcs-wire-test-support`, `crates/pqvcs-test-git-shim`,
+  `crates/pqvcs-nextest-adapter-common`, `crates/pqvcs-e5-test-adapter`,
+  `crates/pqvcs-feature-qualification-adapter`, and
+  `crates/pqvcs-evidence-gate-adapter`
 - `docs`: public user and format documentation
-- `actions/sign`: source-available composite GitHub Action
+- `actions/sign`: source-available composite GitHub Action for signing release
+  assets with `pqvcs-sign`
+- `actions/verify-proof`: source-available composite GitHub Action for offline
+  `.ocp` proof bundle verification with `ord proof verify`
 - `scripts`: build, validation, installation, and notice-maintenance scripts
 
 ## License and security reports
