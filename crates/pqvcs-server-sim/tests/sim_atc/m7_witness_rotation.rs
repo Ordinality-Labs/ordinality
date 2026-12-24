@@ -1244,7 +1244,7 @@ fn m7_cutover_crash_before_or_after_cas_recovers_without_double_activation() {
     let receipt_for_closure = receipt0.clone();
     let epoch_for_closure = epoch1.clone();
     let runs = seed
-        .enumerate_crashes(move |fs| {
+        .enumerate_distinct_crashes(move |fs| {
             let _ = v2_publisher(fs).activate_successor(
                 &epoch_for_closure,
                 &package_for_closure,
@@ -1305,7 +1305,7 @@ fn m7_crash_before_or_after_every_storage_operation_recovers_one_exact_publicati
     let strict_for_closure = strict.clone();
     let frame_for_closure = frame.clone();
     let runs = seed
-        .enumerate_crashes(move |fs| {
+        .enumerate_distinct_crashes(move |fs| {
             let refs: Vec<&[u8]> = strict_for_closure.iter().map(Vec::as_slice).collect();
             let _ = v2_publisher(fs).publish_signed_note(
                 &epoch_for_closure,

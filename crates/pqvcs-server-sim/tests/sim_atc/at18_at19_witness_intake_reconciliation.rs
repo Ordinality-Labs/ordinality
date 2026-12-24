@@ -536,7 +536,7 @@ fn at18_every_crash_point_reopens_old_or_new_gossip_state_and_retry_is_safe() {
     let input = gossip(&pin, &head, 0, 0x20);
 
     let runs = seed
-        .enumerate_crashes(|fs| {
+        .enumerate_distinct_crashes(|fs| {
             let mut client = WitnessIntakeReconciliation::open(fs, paths(), pin.clone())
                 .expect("open before crash probe");
             client

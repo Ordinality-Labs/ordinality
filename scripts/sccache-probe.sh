@@ -31,7 +31,7 @@ sys.exit(0 if isinstance(mode, str) and len(mode) > 0 else 1)
 if command -v sccache >/dev/null 2>&1 &&
     { sccache_live || { sccache --start-server >/dev/null 2>&1 && sccache_live; }; }; then
     echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
-    if [[ -z "${CC:-}" && -n "${SCCACHE_DIR:-}" ]]; then
+    if [[ -z "${CC:-}" ]] && command -v cc >/dev/null 2>&1; then
         echo "CC=sccache cc" >> "$GITHUB_ENV"
     fi
     echo "enabled=true" >> "$GITHUB_OUTPUT"
@@ -39,5 +39,13 @@ else
     echo "sccache: no live server; building without a wrapper"
     echo "RUSTC_WRAPPER=" >> "$GITHUB_ENV"
     echo "CARGO_BUILD_RUSTC_WRAPPER=" >> "$GITHUB_ENV"
+    cc_cmd="${CC:-}"
+    cc_cmd="${cc_cmd#"${cc_cmd%%[![:space:]]*}"}"
+    cc_cmd="${cc_cmd%%[[:space:]]*}"
+    case "$cc_cmd" in
+        sccache | */sccache)
+            echo "CC=" >> "$GITHUB_ENV"
+            ;;
+    esac
     echo "enabled=false" >> "$GITHUB_OUTPUT"
 fi
