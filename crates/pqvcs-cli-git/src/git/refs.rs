@@ -1477,4 +1477,6 @@ pub fn transaction(
 }
 
 #[cfg(test)]
+mod loose_tag_tests;
+#[cfg(test)]
 mod tests;
