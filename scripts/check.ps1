@@ -1505,136 +1505,48 @@ try {
         $workerClippyPkgArgs = [System.Collections.Generic.List[string]]::new()
 
         if (-not [string]::IsNullOrEmpty($workerChangedFilesFile) -and (Test-Path -LiteralPath $workerChangedFilesFile -PathType Leaf)) {
-            $scopeGraphOk = $false
-            $scopeGraphLines = @()
+            $workerPlanOk = $false
+            $workerPlanLines = @()
             try {
                 $manifestText = [IO.File]::ReadAllText($workerChangedFilesFile)
-                $scopeGraphLines = @(& {
+                $workerPlanLines = @(& {
                     $PSNativeCommandUseErrorActionPreference = $false
-                    $manifestText | & $pythonCommand scripts/ci-scope-graph.py --repo-root . 2>$null
+                    $manifestText | & $pythonCommand scripts/ci-scope-graph.py --repo-root . --worker-plan 2>$null
                 })
-                $scopeGraphOk = ($LASTEXITCODE -eq 0)
+                $workerPlanOk = ($LASTEXITCODE -eq 0)
             } catch {
-                $scopeGraphOk = $false
+                $workerPlanOk = $false
             }
 
-            if ($scopeGraphOk) {
+            if ($workerPlanOk) {
                 $scopeFault = ""
                 $scopeNoDefault = ""
-                foreach ($rawLine in $scopeGraphLines) {
-                    $scopeLine = ([string]$rawLine).Trim()
-                    if ($scopeLine -eq "fault=true" -or $scopeLine -eq "fault=false") {
-                        $scopeFault = $scopeLine.Substring("fault=".Length)
-                    } elseif ($scopeLine -eq "no_default=true" -or $scopeLine -eq "no_default=false") {
-                        $scopeNoDefault = $scopeLine.Substring("no_default=".Length)
+                $workerFailClosed = $true
+                foreach ($rawPlanLine in $workerPlanLines) {
+                    $planLine = ([string]$rawPlanLine).TrimEnd("`r")
+                    if ($planLine -eq "fault=true" -or $planLine -eq "fault=false") {
+                        $scopeFault = $planLine.Substring("fault=".Length)
+                    } elseif ($planLine -eq "no_default=true" -or $planLine -eq "no_default=false") {
+                        $scopeNoDefault = $planLine.Substring("no_default=".Length)
+                    } elseif ($planLine -eq "FAIL_CLOSED=0") {
+                        $workerFailClosed = $false
+                    } elseif ($planLine -eq "FAIL_CLOSED=1") {
+                        $workerFailClosed = $true
+                    } elseif ($planLine.StartsWith("CRATE=")) {
+                        $workerClippyPkgArgs.Add("-p")
+                        $workerClippyPkgArgs.Add($planLine.Substring("CRATE=".Length))
+                    } elseif ($planLine.StartsWith("EXISTING=")) {
+                        $workerExistingFiles.Add($planLine.Substring("EXISTING=".Length))
+                    } elseif ($planLine.StartsWith("WILDCARD=")) {
+                        $workerWildcardFiles.Add($planLine.Substring("WILDCARD=".Length))
                     }
                 }
 
-                if ($scopeFault -ne "" -and $scopeNoDefault -ne "") {
-                    $planScript = @'
-import importlib.util, sys
-from pathlib import Path
-
-repo_root = Path(".").resolve()
-manifest = Path(sys.argv[1])
-spec = importlib.util.spec_from_file_location("ci_scope_graph", repo_root / "scripts" / "ci-scope-graph.py")
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-
-raw_lines = manifest.read_text(encoding="utf-8", errors="replace").splitlines()
-cleaned = []
-seen = set()
-for raw in raw_lines:
-    norm = raw.strip().replace("\\", "/")
-    while norm.startswith("./"):
-        norm = norm[2:]
-    if norm and norm not in seen:
-        seen.add(norm)
-        cleaned.append(norm)
-
-if not cleaned:
-    print("FAIL_CLOSED=1")
-    sys.exit(0)
-
-fail_closed = False
-changed_crates = set()
-existing_files = []
-wildcard_files = []
-
-for path in cleaned:
-    if mod._matches_any(path, mod.FAIL_CLOSED_PATTERNS):
-        fail_closed = True
-        break
-    if mod._matches_any(path, mod.NON_RUST_ALLOWLIST_PATTERNS):
-        pass
-    else:
-        parts = path.split("/")
-        if len(parts) >= 3 and parts[0] == "crates" and (repo_root / "crates" / parts[1] / "Cargo.toml").is_file():
-            changed_crates.add(parts[1])
-        else:
-            fail_closed = True
-            break
-
-    candidate = repo_root / path
-    if candidate.is_file():
-        existing_files.append(path)
-        parts = path.split("/")
-        if (
-            len(parts) >= 4
-            and parts[0] == "crates"
-            and parts[2] == "src"
-            and parts[-1].endswith(".rs")
-            and parts[-1] != "tests.rs"
-            and "tests" not in parts[3:-1]
-        ):
-            wildcard_files.append(path)
-
-print("FAIL_CLOSED=" + ("1" if fail_closed else "0"))
-if not fail_closed:
-    for crate in sorted(changed_crates):
-        print("CRATE=" + crate)
-    for item in sorted(existing_files):
-        print("EXISTING=" + item)
-    for item in sorted(wildcard_files):
-        print("WILDCARD=" + item)
-'@
-                    $planOk = $false
-                    $planLines = @()
-                    try {
-                        $planLines = @(& {
-                            $PSNativeCommandUseErrorActionPreference = $false
-                            & $pythonCommand -c $planScript $workerChangedFilesFile 2>$null
-                        })
-                        $planOk = ($LASTEXITCODE -eq 0)
-                    } catch {
-                        $planOk = $false
-                    }
-
-                    if ($planOk) {
-                        $workerFailClosed = $true
-                        foreach ($rawPlanLine in $planLines) {
-                            $planLine = ([string]$rawPlanLine).TrimEnd("`r")
-                            if ($planLine -eq "FAIL_CLOSED=0") {
-                                $workerFailClosed = $false
-                            } elseif ($planLine -eq "FAIL_CLOSED=1") {
-                                $workerFailClosed = $true
-                            } elseif ($planLine.StartsWith("CRATE=")) {
-                                $workerClippyPkgArgs.Add("-p")
-                                $workerClippyPkgArgs.Add($planLine.Substring("CRATE=".Length))
-                            } elseif ($planLine.StartsWith("EXISTING=")) {
-                                $workerExistingFiles.Add($planLine.Substring("EXISTING=".Length))
-                            } elseif ($planLine.StartsWith("WILDCARD=")) {
-                                $workerWildcardFiles.Add($planLine.Substring("WILDCARD=".Length))
-                            }
-                        }
-
-                        if (-not $workerFailClosed) {
-                            $workerScoped = $true
-                            $workerClippyFault = ($scopeFault -eq "true")
-                            $workerClippyNoDefault = ($scopeNoDefault -eq "true")
-                            $workerRunFirewall = ($env:ORD_WORKER_NEEDS_DEPS -ne "0")
-                        }
-                    }
+                if ($scopeFault -ne "" -and $scopeNoDefault -ne "" -and -not $workerFailClosed) {
+                    $workerScoped = $true
+                    $workerClippyFault = ($scopeFault -eq "true")
+                    $workerClippyNoDefault = ($scopeNoDefault -eq "true")
+                    $workerRunFirewall = ($env:ORD_WORKER_NEEDS_DEPS -ne "0")
                 }
             }
         }

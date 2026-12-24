@@ -12,6 +12,7 @@ if _AUTOMATION_DIR not in sys.path:
     sys.path.insert(0, _AUTOMATION_DIR)
 
 from githooks_binary_replay_test import BinaryReplayHooksMixin  # noqa: E402
+from githooks_parallel_test import ParallelPreCommitHooksMixin  # noqa: E402
 from githooks_test_support import (  # noqa: E402
     copy_hook_support_into,
     git,
@@ -36,7 +37,7 @@ LEGACY_BRAND = "successor-" + "ordinal"
     shutil.which("git") and shutil.which("sh") and shutil.which("bash"),
     "hook regression tests need git, sh, and bash",
 )
-class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
+class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest.TestCase):
     _copy_hook_support_into = staticmethod(copy_hook_support_into)
 
     @classmethod

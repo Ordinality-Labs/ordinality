@@ -961,113 +961,38 @@ if (( ${#worker_tests[@]} )); then
     worker_clippy_pkg_args=()
 
     if [[ -n "$worker_changed_files_file" && -f "$worker_changed_files_file" && -r "$worker_changed_files_file" ]]; then
-        if scope_graph_out="$("$python" scripts/ci-scope-graph.py --repo-root . < "$worker_changed_files_file" 2>/dev/null | tr -d '\r')"; then
+        if worker_plan_out="$("$python" scripts/ci-scope-graph.py --repo-root . --worker-plan < "$worker_changed_files_file" 2>/dev/null | tr -d '\r')"; then
             scope_fault=""
             scope_no_default=""
-            while IFS= read -r scope_line; do
-                case "$scope_line" in
-                    fault=true|fault=false) scope_fault="${scope_line#fault=}" ;;
-                    no_default=true|no_default=false) scope_no_default="${scope_line#no_default=}" ;;
+            worker_fail_closed=1
+            while IFS= read -r plan_line; do
+                case "$plan_line" in
+                    fault=true|fault=false) scope_fault="${plan_line#fault=}" ;;
+                    no_default=true|no_default=false) scope_no_default="${plan_line#no_default=}" ;;
+                    FAIL_CLOSED=0) worker_fail_closed=0 ;;
+                    FAIL_CLOSED=1) worker_fail_closed=1 ;;
+                    CRATE=*) worker_clippy_pkg_args+=(-p "${plan_line#CRATE=}") ;;
+                    EXISTING=*) worker_existing_files+=("${plan_line#EXISTING=}") ;;
+                    WILDCARD=*) worker_wildcard_files+=("${plan_line#WILDCARD=}") ;;
                 esac
-            done <<< "$scope_graph_out"
+            done <<< "$worker_plan_out"
 
-            if [[ -n "$scope_fault" && -n "$scope_no_default" ]]; then
-                if worker_plan_out="$("$python" -c '
-import importlib.util, sys
-from pathlib import Path
-
-repo_root = Path(".").resolve()
-manifest = Path(sys.argv[1])
-spec = importlib.util.spec_from_file_location("ci_scope_graph", repo_root / "scripts" / "ci-scope-graph.py")
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-
-raw_lines = manifest.read_text(encoding="utf-8", errors="replace").splitlines()
-cleaned = []
-seen = set()
-for raw in raw_lines:
-    norm = raw.strip().replace("\\", "/")
-    while norm.startswith("./"):
-        norm = norm[2:]
-    if norm and norm not in seen:
-        seen.add(norm)
-        cleaned.append(norm)
-
-if not cleaned:
-    print("FAIL_CLOSED=1")
-    sys.exit(0)
-
-fail_closed = False
-changed_crates = set()
-existing_files = []
-wildcard_files = []
-
-for path in cleaned:
-    if mod._matches_any(path, mod.FAIL_CLOSED_PATTERNS):
-        fail_closed = True
-        break
-    if mod._matches_any(path, mod.NON_RUST_ALLOWLIST_PATTERNS):
-        pass
-    else:
-        parts = path.split("/")
-        if len(parts) >= 3 and parts[0] == "crates" and (repo_root / "crates" / parts[1] / "Cargo.toml").is_file():
-            changed_crates.add(parts[1])
-        else:
-            fail_closed = True
-            break
-
-    candidate = repo_root / path
-    if candidate.is_file():
-        existing_files.append(path)
-        parts = path.split("/")
-        if (
-            len(parts) >= 4
-            and parts[0] == "crates"
-            and parts[2] == "src"
-            and parts[-1].endswith(".rs")
-            and parts[-1] != "tests.rs"
-            and "tests" not in parts[3:-1]
-        ):
-            wildcard_files.append(path)
-
-print("FAIL_CLOSED=" + ("1" if fail_closed else "0"))
-if not fail_closed:
-    for crate in sorted(changed_crates):
-        print("CRATE=" + crate)
-    for item in sorted(existing_files):
-        print("EXISTING=" + item)
-    for item in sorted(wildcard_files):
-        print("WILDCARD=" + item)
-' "$worker_changed_files_file" 2>/dev/null | tr -d '\r')"; then
-                    worker_fail_closed=1
-                    while IFS= read -r plan_line; do
-                        case "$plan_line" in
-                            FAIL_CLOSED=0) worker_fail_closed=0 ;;
-                            FAIL_CLOSED=1) worker_fail_closed=1 ;;
-                            CRATE=*) worker_clippy_pkg_args+=(-p "${plan_line#CRATE=}") ;;
-                            EXISTING=*) worker_existing_files+=("${plan_line#EXISTING=}") ;;
-                            WILDCARD=*) worker_wildcard_files+=("${plan_line#WILDCARD=}") ;;
-                        esac
-                    done <<< "$worker_plan_out"
-
-                    if [[ "$worker_fail_closed" -eq 0 ]]; then
-                        worker_scoped=1
-                        if [[ "$scope_fault" == "true" ]]; then
-                            worker_clippy_fault=1
-                        else
-                            worker_clippy_fault=0
-                        fi
-                        if [[ "$scope_no_default" == "true" ]]; then
-                            worker_clippy_no_default=1
-                        else
-                            worker_clippy_no_default=0
-                        fi
-                        if [[ "${ORD_WORKER_NEEDS_DEPS:-1}" == "0" ]]; then
-                            worker_run_firewall=0
-                        else
-                            worker_run_firewall=1
-                        fi
-                    fi
+            if [[ -n "$scope_fault" && -n "$scope_no_default" && "$worker_fail_closed" -eq 0 ]]; then
+                worker_scoped=1
+                if [[ "$scope_fault" == "true" ]]; then
+                    worker_clippy_fault=1
+                else
+                    worker_clippy_fault=0
+                fi
+                if [[ "$scope_no_default" == "true" ]]; then
+                    worker_clippy_no_default=1
+                else
+                    worker_clippy_no_default=0
+                fi
+                if [[ "${ORD_WORKER_NEEDS_DEPS:-1}" == "0" ]]; then
+                    worker_run_firewall=0
+                else
+                    worker_run_firewall=1
                 fi
             fi
         fi
