@@ -20,7 +20,7 @@ mod txn;
 
 #[cfg(test)]
 pub(crate) use barriers::file_sync_log;
-pub(crate) use barriers::flush_barriers;
+pub use barriers::flush_barriers;
 use barriers::{flush_transaction_dirs_scoped, BarrierSnapshot};
 pub(crate) use txn::can_unify_transaction;
 #[cfg(test)]

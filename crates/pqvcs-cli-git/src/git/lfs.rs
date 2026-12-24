@@ -34,7 +34,7 @@ pub struct Pointer {
 }
 
 /// Parses LFS pointer text, or `None` when `bytes` is anything else.
-pub(crate) fn parse_pointer(bytes: &[u8]) -> Option<Pointer> {
+pub fn parse_pointer(bytes: &[u8]) -> Option<Pointer> {
     if bytes.len() > MAX_POINTER_BYTES {
         return None;
     }
@@ -79,7 +79,7 @@ pub fn storage_dir(git_dir: &Path, work_tree: &Path, configured: Option<&Path>) 
 
 /// Where git-lfs keeps the object for `oid` below `storage_dir`
 /// (`<storage_dir>/objects/<oid[0..2]>/<oid[2..4]>/<oid>`).
-pub(crate) fn object_path_in(storage_dir: &Path, oid: &str) -> PathBuf {
+pub fn object_path_in(storage_dir: &Path, oid: &str) -> PathBuf {
     storage_dir
         .join("objects")
         .join(&oid[0..2])
