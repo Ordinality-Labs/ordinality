@@ -1,157 +1,23 @@
 //! Git loose object writes, batch reads and object body formats.
 
-use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::{self, BufRead, Read, Write};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io::{BufRead, Read, Write};
 use std::time::Duration;
 
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::crypto::KeyId;
-use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
+use pqvcs_kernel::git::{GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::store::ObjectStore;
 
 use super::binary::{Batch, Git};
-use pqvcs_cli_core::repo::flush_dir;
-use pqvcs_cli_core::temp_name;
 use pqvcs_cli_core::CliError;
 
-/// A writer of loose Git objects for one object format.
-#[derive(Debug)]
-pub struct LooseWriter {
-    objects_dir: PathBuf,
-    format: ObjectFormat,
-    /// Object shard directories (and their parents when a shard is new) whose
-    /// entries this writer has published or relied on. They are flushed in
-    /// one batch by [`flush`](Self::flush), before refs or a crash marker may
-    /// depend on the objects.
-    pending_dirs: RefCell<BTreeSet<PathBuf>>,
-}
+mod loose;
 
-impl LooseWriter {
-    /// Creates a writer for the Git object directory (usually `.git/objects`).
-    pub fn new(objects_dir: PathBuf, format: ObjectFormat) -> Self {
-        Self {
-            objects_dir,
-            format,
-            pending_dirs: RefCell::new(BTreeSet::new()),
-        }
-    }
-
-    /// Writes an object and returns its ID without replacing an existing object.
-    pub fn write(&self, ty: GitObjectType, body: &[u8]) -> Result<GitId, CliError> {
-        let id = git_object_id(self.format, ty, body);
-        let hex = hex::encode(id.bytes());
-        let (shard, name) = hex
-            .split_at_checked(2)
-            .ok_or(CliError::GitData("object ID"))?;
-        let dir = self.objects_dir.join(shard);
-        let target = dir.join(name);
-        if target
-            .try_exists()
-            .map_err(|source| io_error(&target, source))?
-        {
-            // The bytes were made durable by whoever published this object;
-            // what this writer must still confirm before depending on it is
-            // the directory entry. That barrier is deferred to `flush`.
-            self.pending_dirs.borrow_mut().insert(dir);
-            return Ok(id);
-        }
-
-        let objects_existed = self.objects_dir.is_dir();
-        let shard_existed = dir.is_dir();
-        fs::create_dir_all(&dir).map_err(|source| io_error(&dir, source))?;
-        if !objects_existed {
-            if let Some(parent) = self.objects_dir.parent() {
-                self.pending_dirs.borrow_mut().insert(parent.to_path_buf());
-            }
-            self.pending_dirs
-                .borrow_mut()
-                .insert(self.objects_dir.clone());
-        } else if !shard_existed {
-            self.pending_dirs
-                .borrow_mut()
-                .insert(self.objects_dir.clone());
-        }
-        let (temp, mut file) = create_temp(&dir)?;
-        let header = format!("{} {}\0", ty.as_str(), body.len());
-        let written = write_stored_zlib(&mut file, header.as_bytes(), body)
-            .and_then(|()| file.sync_all())
-            .map_err(|source| io_error(&temp, source));
-        drop(file);
-
-        let published = written.and_then(|()| match fs::hard_link(&temp, &target) {
-            Ok(()) => Ok(()),
-            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(source) => Err(io_error(&target, source)),
-        });
-        // Temporary-file cleanup is best effort: it does not change whether
-        // publication happened, and a stale temporary object is not armed.
-        let _ = fs::remove_file(&temp);
-        published?;
-        self.pending_dirs.borrow_mut().insert(dir);
-        Ok(id)
-    }
-
-    /// Flushes the directory entries of every object this writer published
-    /// or relied on since the last successful flush. On error the pending set
-    /// is retained, so a retry still performs the complete barrier.
-    pub fn flush(&self) -> Result<(), CliError> {
-        for dir in self.pending_dirs.borrow().iter() {
-            flush_dir(dir)?;
-        }
-        self.pending_dirs.borrow_mut().clear();
-        Ok(())
-    }
-}
-
-fn io_error(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
-fn create_temp(dir: &Path) -> Result<(PathBuf, File), CliError> {
-    temp_name::create_temp_file(dir, |suffix| format!("tmp_obj_{suffix}"))
-        .map_err(|(path, source)| io_error(&path, source))
-}
-
-fn write_stored_zlib(out: &mut impl Write, header: &[u8], body: &[u8]) -> io::Result<()> {
-    const ADLER_MODULUS: u32 = 65_521;
-
-    // shortcut: objects are stored uncompressed until Git repacks them; add real deflate if loose objects' size matters before gc.
-    out.write_all(&[0x78, 0x01])?;
-    let mut blocks = std::iter::once(header)
-        .chain(body.chunks(usize::from(u16::MAX)))
-        .peekable();
-    let mut first = 1u32;
-    let mut second = 0u32;
-    while let Some(block) = blocks.next() {
-        let length = u16::try_from(block.len()).map_err(io::Error::other)?;
-        let [len_lo, len_hi] = length.to_le_bytes();
-        let [nlen_lo, nlen_hi] = (!length).to_le_bytes();
-        out.write_all(&[
-            u8::from(blocks.peek().is_none()),
-            len_lo,
-            len_hi,
-            nlen_lo,
-            nlen_hi,
-        ])?;
-        out.write_all(block)?;
-        for &byte in block {
-            first = first
-                .wrapping_add(u32::from(byte))
-                .wrapping_rem(ADLER_MODULUS);
-            second = second.wrapping_add(first).wrapping_rem(ADLER_MODULUS);
-        }
-    }
-    out.write_all(&((second << 16) | first).to_be_bytes())
-}
+pub use loose::LooseWriter;
 
 /// Reads the complete stored file (including all manifest chunks) for clean conversion.
 pub fn read_blob_source(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, CliError> {
@@ -600,6 +466,10 @@ fn append_message_with_trailers(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use pqvcs_kernel::git::git_object_id;
+
     use super::*;
 
     impl Scratch {

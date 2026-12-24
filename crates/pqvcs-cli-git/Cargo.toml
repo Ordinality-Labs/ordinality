@@ -22,6 +22,7 @@ fault-injection = []
 [dependencies]
 pqvcs-cli-core = { path = "../pqvcs-cli-core", default-features = false }
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+flate2.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 

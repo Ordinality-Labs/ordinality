@@ -24,6 +24,14 @@ name = "aws-lc-sys"
 version = "0.47.0"
 
 [[package]]
+name = "adler2"
+version = "2.0.1"
+kind = "registry"
+checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+license = "0BSD OR MIT OR Apache-2.0"
+features = []
+
+[[package]]
 name = "anstyle"
 version = "1.0.15"
 kind = "registry"
@@ -232,6 +240,14 @@ license = "MIT OR Apache-2.0"
 features = []
 
 [[package]]
+name = "crc32fast"
+version = "1.5.6"
+kind = "registry"
+checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
 name = "crypto-common"
 version = "0.2.2"
 kind = "registry"
@@ -302,6 +318,14 @@ kind = "registry"
 checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
 license = "MIT OR Apache-2.0"
 features = []
+
+[[package]]
+name = "flate2"
+version = "1.1.11"
+kind = "registry"
+checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+license = "MIT OR Apache-2.0"
+features = ["any_impl", "miniz_oxide", "rust_backend"]
 
 [[package]]
 name = "foreign-types"
@@ -502,6 +526,14 @@ kind = "registry"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 license = "Unlicense OR MIT"
 features = ["alloc", "default", "std"]
+
+[[package]]
+name = "miniz_oxide"
+version = "0.9.1"
+kind = "registry"
+checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
+license = "MIT OR Zlib OR Apache-2.0"
+features = ["default", "simd", "simd-adler32", "with-alloc"]
 
 [[package]]
 name = "mio"
@@ -1094,6 +1126,14 @@ kind = "registry"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 license = "MIT OR Apache-2.0"
 features = ["default", "std"]
+
+[[package]]
+name = "simd-adler32"
+version = "0.3.10"
+kind = "registry"
+checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+license = "MIT"
+features = []
 
 [[package]]
 name = "siphasher"
