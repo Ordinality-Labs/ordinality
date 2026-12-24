@@ -17,24 +17,26 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 
 use crate::display::escape;
 use crate::error::CliError;
 use crate::repo::{bad, flush_dir};
-use crate::temp_name;
 
 mod agent;
+mod template;
 use agent::merge_additive_deny;
 pub use agent::{
     normalize_scope_pattern, parse_agent_hours, parse_agent_pattern_list, validate_agent_name,
     validate_agent_pref_value, validate_agent_profile_name, DEFAULT_AGENT_HOURS,
     DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
+pub use template::ALL_LOG_PLACEHOLDER_NAMES;
 
 /// Largest preference file read (64 KiB). Files larger than this are refused
 /// unread to keep parsing bounded.
@@ -93,6 +95,8 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "git",
     "file",
     "blame",
+    "branch",
+    "switch",
     "tag",
     "key",
     "rehearse",
@@ -705,28 +709,19 @@ pub fn write_preferences(path: &Path, prefs: &Preferences) -> Result<(), CliErro
         source,
     })?;
 
-    let (temp, mut file) = make_prefs_temp(parent)?;
-    if let Err(source) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::Io { path: temp, source });
-    }
-    drop(file);
-
-    if let Err(source) = fs::rename(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        });
-    }
+    atomic_publish_file(
+        path,
+        bytes,
+        AtomicPublishOptions::default()
+            .with_temp_prefix("preferences.tmp")
+            .with_sync_parent_dir(false),
+    )
+    .map_err(|err| CliError::Io {
+        path: err.path,
+        source: err.source,
+    })?;
     flush_dir(parent)?;
     Ok(())
-}
-
-fn make_prefs_temp(parent: &Path) -> Result<(PathBuf, File), CliError> {
-    temp_name::create_prefixed_temp_file(parent, temp_name::PREFERENCES_TEMP_PREFIX)
-        .map_err(|(path, source)| CliError::Io { path, source })
 }
 
 /// Splits a command alias value into `ord` argument tokens without invoking a
@@ -929,83 +924,30 @@ pub struct LogTemplate {
 }
 
 impl LogTemplate {
-    /// Parses and validates a log template string without panicking.
+    /// Parses and validates a `log.template` preference value without panicking.
     ///
-    /// Supports `{placeholder}`, `{{` / `}}` for literal braces, and `\n`,
-    /// `\t`, `\\` escape sequences.
+    /// Returns [`CliError::Config`] with key `"log.template"` (preserving
+    /// `stable_kind() == "invalid_config"`), safe escaping via
+    /// [`crate::display::escape`], caret underlines, typo hints, and the full
+    /// untruncated placeholder list.
     pub fn parse(input: &str) -> Result<Self, CliError> {
-        if input.is_empty() {
-            return Err(bad("log.template", "template cannot be empty"));
-        }
-        let mut segments = Vec::new();
-        let mut literal = String::new();
-        let mut chars = input.chars().peekable();
+        template::parse_template_segments(input)
+            .map(|segments| Self { segments })
+            .map_err(|diag| CliError::Config {
+                key: "log.template".to_owned(),
+                value: diag,
+            })
+    }
 
-        while let Some(ch) = chars.next() {
-            match ch {
-                '\\' => match chars.next() {
-                    Some('n') => literal.push('\n'),
-                    Some('t') => literal.push('\t'),
-                    Some('\\') => literal.push('\\'),
-                    Some('{') => literal.push('{'),
-                    Some('}') => literal.push('}'),
-                    Some(other) => {
-                        literal.push('\\');
-                        literal.push(other);
-                    }
-                    None => literal.push('\\'),
-                },
-                '{' => {
-                    if chars.peek() == Some(&'{') {
-                        let _ = chars.next();
-                        literal.push('{');
-                        continue;
-                    }
-                    let mut name = String::new();
-                    let mut closed = false;
-                    for next in chars.by_ref() {
-                        if next == '}' {
-                            closed = true;
-                            break;
-                        }
-                        if next == '{' {
-                            return Err(bad("log.template", "unexpected '{' inside placeholder"));
-                        }
-                        name.push(next);
-                    }
-                    if !closed {
-                        return Err(bad("log.template", "unclosed '{' placeholder"));
-                    }
-                    let placeholder = LogPlaceholder::parse(name.trim()).ok_or_else(|| {
-                        bad(
-                            "log.template",
-                            &format!(
-                                "unknown placeholder '{}'; supported: change_id, change_id_short, revision, revision_short, time, signer, description, branches, tags, git, git_author, git_committer, op_tag, working_copy",
-                                escape(name.as_bytes())
-                            ),
-                        )
-                    })?;
-                    if !literal.is_empty() {
-                        segments.push(TemplateSegment::Literal(std::mem::take(&mut literal)));
-                    }
-                    segments.push(TemplateSegment::Placeholder(placeholder));
-                }
-                '}' => {
-                    if chars.peek() == Some(&'}') {
-                        let _ = chars.next();
-                        literal.push('}');
-                    } else {
-                        return Err(bad("log.template", "unmatched '}' in template"));
-                    }
-                }
-                other => literal.push(other),
-            }
-        }
-
-        if !literal.is_empty() {
-            segments.push(TemplateSegment::Literal(literal));
-        }
-        Ok(Self { segments })
+    /// Parses and validates a CLI `-T` / `--template` argument without panicking.
+    ///
+    /// Decoupled from `log.template` config errors so CLI diagnostics report
+    /// CLI template context with caret underlines, typo hints, and the full
+    /// untruncated placeholder list.
+    pub fn parse_cli(input: &str) -> Result<Self, CliError> {
+        template::parse_template_segments(input)
+            .map(|segments| Self { segments })
+            .map_err(CliError::InvalidTemplate)
     }
 
     /// Returns the parsed template segments.
