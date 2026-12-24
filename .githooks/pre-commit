@@ -4,8 +4,8 @@
 # checks when action_pins=true, path-targeted automation unit tests when
 # automation=true, M8 lab unit tests when m8_lab=true, rustfmt --check on
 # staged .rs files, cargo clippy on changed crates only, and build-firewall +
-# cargo-deny only when deps=true. Fails open on any classification error,
-# initial commit, or detached HEAD. Exits non-zero on the first failure.
+# cargo-deny only when deps=true. Fails open on any classification error or
+# initial commit. Exits non-zero on the first failure.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -86,8 +86,8 @@ is_windows_host() {
     esac
 }
 
-# Fail open by default so initial commits, detached HEAD, or classification
-# errors never silently skip a required guardrail.
+# Fail open by default so initial commits or classification errors never
+# silently skip a required guardrail.
 rust=true
 deps=true
 action_pins=true
@@ -96,11 +96,16 @@ m8_lab=true
 staged_files=""
 fail_open=true
 
-if git rev-parse --verify HEAD >/dev/null 2>&1 \
-    && git symbolic-ref -q HEAD >/dev/null 2>&1; then
-    if staged_files="$(git diff --cached --name-only --no-renames --diff-filter=ACMRD 2>/dev/null)" \
-        && [ -n "$staged_files" ]; then
-        if scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')"; then
+if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
+    if staged_files="$(git diff --cached --name-only --no-renames --diff-filter=ACMRD 2>/dev/null)"; then
+        if [ -z "$staged_files" ]; then
+            rust=false
+            deps=false
+            action_pins=false
+            automation=false
+            m8_lab=false
+            fail_open=false
+        elif scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')"; then
             parsed_rust=""
             parsed_linux_rust=""
             parsed_windows_rust=""

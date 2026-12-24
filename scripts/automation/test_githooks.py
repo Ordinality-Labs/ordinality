@@ -732,6 +732,7 @@ class GitHooksTest(unittest.TestCase):
             self.repo / "scripts" / "automation" / "test_sample.py",
             "import subprocess\nimport tempfile\nimport unittest\nfrom pathlib import Path\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        with tempfile.TemporaryDirectory() as temp:\n            subprocess.run([\"git\", \"-C\", temp, \"init\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.name\", \"Sample\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.email\", \"sample@example.invalid\"], check=True, capture_output=True)\n            Path(temp, \"ok.txt\").write_text(\"ok\\n\")\n            subprocess.run([\"git\", \"-C\", temp, \"add\", \"ok.txt\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"commit\", \"-m\", \"sample\"], check=True, capture_output=True)\n",
         )
+        git(self.repo, "add", "scripts/automation/test_sample.py")
         bin_dir = self.make_cargo_stubs()
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=self.tmp_root / "cargo.log")
         env["GIT_DIR"] = str(self.repo / ".git")
@@ -1215,17 +1216,22 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("FAILED [pre-push]: automation unit tests", empty_stdin_fail_open.stderr)
         self.assertFalse(check_log.exists())
 
-        # Detached HEAD fails open and runs the full automation suite even with targeted ref stdin.
+        # Detached HEAD with targeted ref stdin runs only owning automation modules.
         git(self.repo, "checkout", "--detach", workflow_sha)
-        detached_fail_open = self.run_hook(
+        detached_targeted = self.run_hook(
             ".githooks/pre-push",
             env,
             f"refs/heads/workflow-branch {workflow_sha} refs/heads/workflow-branch {stubs_sha}\n",
             "origin",
         )
-        self.assertNotEqual(detached_fail_open.returncode, 0)
-        self.assertIn("FAIL: test_fails_when_run", detached_fail_open.stderr)
-        self.assertIn("FAILED [pre-push]: automation unit tests", detached_fail_open.stderr)
+        self.assertEqual(detached_targeted.returncode, 0, detached_targeted.stdout + detached_targeted.stderr)
+        self.assertIn("GitHub Actions SHA pinning", detached_targeted.stdout)
+        self.assertIn("automation unit tests", detached_targeted.stdout)
+        self.assertRegex(detached_targeted.stderr, r"Ran 2 tests in [\d.]+s \(\d+ workers?\)")
+        self.assertIn("OK", detached_targeted.stderr)
+        self.assertNotIn("test_other", detached_targeted.stderr)
+        self.assertNotIn("M8 lab unit tests", detached_targeted.stdout)
+        self.assertFalse(cargo_log.exists())
         self.assertFalse(check_log.exists())
 
     def test_pre_commit_blocks_privacy_and_author_email_violations_on_docs_only_changes(self):
@@ -1459,20 +1465,24 @@ class GitHooksTest(unittest.TestCase):
             [f'["--rev-range", "{base_sha}..{doc_sha}", "--rev-range", "{base_sha}..{side_sha}"]'],
         )
 
-        # ORD_FULL_PREPUSH=1, fail-open new branch, detached HEAD, and baseline/script edits fall back.
+        # ORD_FULL_PREPUSH=1, fail-open new branch, and baseline/script edits fall back;
+        # detached HEAD still scopes to the pushed rev range from stdin.
         full_env = {**env, "ORD_FULL_PREPUSH": "1"}
         self.assertEqual(run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n", full_env), ["[]"])
         self.assertEqual(run_and_pop_args(f"refs/heads/new-br {doc_sha} refs/heads/new-br {ZERO_OID}\n"), ["[]"])
         git(self.repo, "checkout", "--detach", doc_sha)
-        self.assertEqual(run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n"), ["[]"])
+        self.assertEqual(
+            run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n"),
+            [f'["--rev-range", "{base_sha}..{doc_sha}"]'],
+        )
         git(self.repo, "checkout", "main")
         base_edit = commit("scripts/naming-guard-baseline.json", '{"schema_version": 1, "brand_exemptions": {}, "files": {}}\n', "baseline")
         self.assertEqual(run_and_pop_args(f"refs/heads/main {base_edit} refs/heads/main {doc_sha}\n"), ["[]"])
         script_edit = commit("scripts/naming-guard.py", stub + "# touch\n", "script")
         self.assertEqual(run_and_pop_args(f"refs/heads/main {script_edit} refs/heads/main {base_edit}\n"), ["[]"])
 
-        # End-to-end with real naming-guard.py: untouched legacy file is skipped on docs-only push,
-        # caught on baseline edit / detached HEAD, and newly introduced legacy tokens fail scoped push.
+        # End-to-end with real naming-guard.py: untouched legacy file is skipped on docs-only push
+        # (including detached HEAD), caught on baseline edit, and newly introduced legacy tokens fail scoped push.
         shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")
         write_text(self.repo / "docs" / "preexisting.md", f"preexisting: {LEGACY_WORD}\n")
         git(self.repo, "add", "scripts/naming-guard.py", "docs/preexisting.md")
@@ -1496,9 +1506,87 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("docs/preexisting.md:1:", bl_fail.stderr)
 
         git(self.repo, "checkout", "--detach", real_clean)
-        det_fail = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {real_clean} refs/heads/main {real_base}\n", "origin")
-        self.assertNotEqual(det_fail.returncode, 0)
-        self.assertIn("docs/preexisting.md:1:", det_fail.stderr)
+        det_pass = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {real_clean} refs/heads/main {real_base}\n", "origin")
+        self.assertEqual(det_pass.returncode, 0, det_pass.stdout + det_pass.stderr)
+        self.assertIn("Naming guard passed (1 changed files checked).", det_pass.stdout)
+
+        det_bad = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {real_bad} refs/heads/main {real_clean}\n", "origin")
+        self.assertNotEqual(det_bad.returncode, 0)
+        self.assertIn("docs/new-legacy.md:1:", det_bad.stderr)
+
+    def test_pre_commit_scopes_empty_diffs_and_detached_head_docs(self):
+        self.init_hook_repo(cargo_env_fails=True, real_privacy_guard=True)
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+
+        write_text(self.repo / "docs" / "guide.md", "initial documentation\n")
+        git(self.repo, "add", "docs/guide.md")
+        git(self.repo, "commit", "-m", "add guide")
+
+        # Message-only git commit --amend runs privacy and naming guards and skips remaining checks.
+        amend = subprocess.run(
+            ["git", "-C", str(self.repo), "-c", "core.hooksPath=.githooks", "commit", "--amend", "-m", "reworded guide"],
+            text=True,
+            capture_output=True,
+            env=env,
+        )
+        amend_out = amend.stdout + amend.stderr
+        self.assertEqual(amend.returncode, 0, amend_out)
+        self.assertIn("privacy and hygiene guard", amend_out)
+        self.assertIn("naming hygiene guard", amend_out)
+        self.assertIn("skipping remaining checks", amend_out)
+        self.assertNotIn("GitHub Actions SHA pinning", amend_out)
+        self.assertNotIn("automation unit tests", amend_out)
+        self.assertNotIn("M8 lab unit tests", amend_out)
+        self.assertFalse(cargo_log.exists())
+
+        # git commit --allow-empty runs privacy and naming guards and skips remaining checks.
+        empty = subprocess.run(
+            ["git", "-C", str(self.repo), "-c", "core.hooksPath=.githooks", "commit", "--allow-empty", "-m", "empty commit"],
+            text=True,
+            capture_output=True,
+            env=env,
+        )
+        empty_out = empty.stdout + empty.stderr
+        self.assertEqual(empty.returncode, 0, empty_out)
+        self.assertIn("privacy and hygiene guard", empty_out)
+        self.assertIn("naming hygiene guard", empty_out)
+        self.assertIn("skipping remaining checks", empty_out)
+        self.assertNotIn("GitHub Actions SHA pinning", empty_out)
+        self.assertNotIn("automation unit tests", empty_out)
+        self.assertNotIn("M8 lab unit tests", empty_out)
+        self.assertFalse(cargo_log.exists())
+
+        # Detached HEAD docs-only commit runs privacy and naming guards and skips remaining checks.
+        head_sha = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "--detach", head_sha)
+        write_text(self.repo / "docs" / "guide.md", "detached documentation update\n")
+        git(self.repo, "add", "docs/guide.md")
+        detached_docs = subprocess.run(
+            ["git", "-C", str(self.repo), "-c", "core.hooksPath=.githooks", "commit", "-m", "detached docs update"],
+            text=True,
+            capture_output=True,
+            env=env,
+        )
+        detached_out = detached_docs.stdout + detached_docs.stderr
+        self.assertEqual(detached_docs.returncode, 0, detached_out)
+        self.assertIn("privacy and hygiene guard", detached_out)
+        self.assertIn("naming hygiene guard", detached_out)
+        self.assertIn("skipping remaining checks", detached_out)
+        self.assertNotIn("GitHub Actions SHA pinning", detached_out)
+        self.assertNotIn("automation unit tests", detached_out)
+        self.assertNotIn("M8 lab unit tests", detached_out)
+        self.assertFalse(cargo_log.exists())
+
+        # Privacy violations in detached HEAD docs edits are still blocked before early exit.
+        write_text(self.repo / "docs" / "guide.md", f"detached leak: {BAD_LINUX_HOME}\n")
+        git(self.repo, "add", "docs/guide.md")
+        detached_bad = self.run_hook(".githooks/pre-commit", env)
+        self.assertNotEqual(detached_bad.returncode, 0)
+        self.assertIn("local home path in docs/guide.md:", detached_bad.stderr)
+        self.assertIn("FAILED [pre-commit]: privacy and hygiene guard", detached_bad.stderr)
+        self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_scopes_rustfmt_to_staged_rs_files_including_spaces(self):
         self.init_hook_repo()
@@ -1728,14 +1816,38 @@ class GitHooksTest(unittest.TestCase):
                 f"{case_name} unexpectedly invoked rustfmt stub",
             )
 
-        # 2. Detached HEAD.
+        # 2. Detached HEAD Rust commit uses staged rustfmt instead of falling back to cargo fmt --all.
         head_sha = git(self.repo, "rev-parse", "HEAD")
         git(self.repo, "checkout", "--detach", head_sha)
         write_text(self.repo / "src" / "lib.rs", "pub fn detached() {}\n")
         git(self.repo, "add", "src/lib.rs")
-        run_expect_fallback("detached HEAD")
+        if cargo_log.exists():
+            cargo_log.unlink()
+        if rustfmt_log.exists():
+            rustfmt_log.unlink()
+        res_detached = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res_detached.returncode, 0, res_detached.stdout + res_detached.stderr)
+        self.assertTrue(rustfmt_log.exists(), "detached HEAD did not use staged rustfmt")
+        self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
         git(self.repo, "checkout", "main")
         git(self.repo, "checkout", "--", "src/lib.rs")
+
+        # 2b. git diff --cached failure stays fail-open instead of being treated as an empty diff.
+        real_git = shutil.which("git")
+        self.assertIsNotNone(real_git)
+        diff_fail_bin = self.tmp_root / "diff_fail_bin"
+        diff_fail_bin.mkdir()
+        write_executable(
+            diff_fail_bin / "git",
+            "#!/bin/sh\n"
+            "if [ \"${1:-}\" = \"diff\" ] && [ \"${2:-}\" = \"--cached\" ]; then\n"
+            "  exit 128\n"
+            "fi\n"
+            f"exec \"{shell_path(real_git)}\" \"$@\"\n",
+        )
+        env_diff_fail = env.copy()
+        env_diff_fail["PATH"] = str(diff_fail_bin) + os.pathsep + env["PATH"]
+        run_expect_fallback("git diff --cached failure", custom_env=env_diff_fail)
 
         # 3. scripts/ci-scope.sh classification failure.
         orig_scope = (self.repo / "scripts" / "ci-scope.sh").read_text(encoding="utf-8")

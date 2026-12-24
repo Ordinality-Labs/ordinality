@@ -6,8 +6,8 @@
 # checks (scripts/check.sh --worker / pwsh scripts/check.ps1 -Worker with
 # PROPTEST_CASES=16) when Rust paths change. Set ORD_FULL_PREPUSH=1 to run
 # the full automation and workspace validation suite matching CI. Fails open
-# on detached HEAD, ref-resolution errors, empty ranges, or branch creations
-# with no resolvable upstream base.
+# on ref-resolution errors, empty ranges, or branch creations with no
+# resolvable upstream base.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -202,83 +202,77 @@ needs_action_pins=false
 needs_automation=false
 needs_m8_lab=false
 
-if ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
-    fail_open_all
-    has_non_delete_push=true
-    privacy_fail_open=true
-else
-    while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
-        if [ -z "${local_ref:-}" ] && [ -z "${local_sha:-}" ]; then
-            continue
-        fi
-        saw_line=true
+while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
+    if [ -z "${local_ref:-}" ] && [ -z "${local_sha:-}" ]; then
+        continue
+    fi
+    saw_line=true
 
-        remote_sha="$(printf '%s' "${remote_sha:-}" | tr -d '\r')"
-        if [ -z "${local_sha:-}" ] || [ -z "${remote_ref:-}" ] || [ -z "$remote_sha" ]; then
-            fail_open_all
-            has_non_delete_push=true
-            privacy_fail_open=true
-            break
-        fi
-
-        # Ref deletion: no new commits are being pushed for this ref.
-        if is_zero_oid "$local_sha"; then
-            continue
-        fi
-
+    remote_sha="$(printf '%s' "${remote_sha:-}" | tr -d '\r')"
+    if [ -z "${local_sha:-}" ] || [ -z "${remote_ref:-}" ] || [ -z "$remote_sha" ]; then
+        fail_open_all
         has_non_delete_push=true
+        privacy_fail_open=true
+        break
+    fi
 
-        if ! git cat-file -e "${local_sha}^{commit}" 2>/dev/null; then
+    # Ref deletion: no new commits are being pushed for this ref.
+    if is_zero_oid "$local_sha"; then
+        continue
+    fi
+
+    has_non_delete_push=true
+
+    if ! git cat-file -e "${local_sha}^{commit}" 2>/dev/null; then
+        fail_open_all
+        privacy_fail_open=true
+        break
+    fi
+
+    if is_zero_oid "$remote_sha"; then
+        base_sha="$(resolve_upstream_base "$local_sha" || true)"
+        if [ -z "$base_sha" ]; then
             fail_open_all
             privacy_fail_open=true
             break
         fi
-
-        if is_zero_oid "$remote_sha"; then
-            base_sha="$(resolve_upstream_base "$local_sha" || true)"
-            if [ -z "$base_sha" ]; then
-                fail_open_all
-                privacy_fail_open=true
-                break
-            fi
-            privacy_ranges="${privacy_ranges:+${privacy_ranges} }${base_sha}..${local_sha}"
-            changed="$(git diff --name-only --no-renames "$base_sha..$local_sha" 2>/dev/null || true)"
-        else
-            if ! git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
-                fail_open_all
-                privacy_fail_open=true
-                break
-            fi
-            privacy_ranges="${privacy_ranges:+${privacy_ranges} }${remote_sha}..${local_sha}"
-            changed="$(git diff --name-only --no-renames "$remote_sha...$local_sha" 2>/dev/null || true)"
+        privacy_ranges="${privacy_ranges:+${privacy_ranges} }${base_sha}..${local_sha}"
+        changed="$(git diff --name-only --no-renames "$base_sha..$local_sha" 2>/dev/null || true)"
+    else
+        if ! git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+            fail_open_all
+            privacy_fail_open=true
+            break
         fi
+        privacy_ranges="${privacy_ranges:+${privacy_ranges} }${remote_sha}..${local_sha}"
+        changed="$(git diff --name-only --no-renames "$remote_sha...$local_sha" 2>/dev/null || true)"
+    fi
 
-        case "
+    case "
 ${changed}
 " in
-            *"
+        *"
 scripts/naming-guard.py
 "*|*"
 scripts/naming-guard-baseline.json
 "*)
-                naming_full=true
-                ;;
-        esac
+            naming_full=true
+            ;;
+    esac
 
-        if ! classify_diff "$changed"; then
-            fail_open_all
-            rust_fail_open=true
-        else
-            pushed_changed_files="${pushed_changed_files}
-${changed}"
-        fi
-    done
-
-    if [ "$saw_line" = "false" ]; then
+    if ! classify_diff "$changed"; then
         fail_open_all
-        has_non_delete_push=true
-        privacy_fail_open=true
+        rust_fail_open=true
+    else
+        pushed_changed_files="${pushed_changed_files}
+${changed}"
     fi
+done
+
+if [ "$saw_line" = "false" ]; then
+    fail_open_all
+    has_non_delete_push=true
+    privacy_fail_open=true
 fi
 
 run_privacy_guard() {
