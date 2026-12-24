@@ -851,11 +851,21 @@ fn wizard_tty_handles_base_theirs_mark_resolved_and_quit() {
 
 #[test]
 fn resolve_mark_resolved_rejects_hfs_repository_aliases_in_conflict_dir() {
-    let mut aliases: Vec<&str> = vec![".g\u{200c}it", ".o\u{feff}rd", ".g\u{200c}\u{0131}t"];
-    #[cfg(unix)]
-    aliases.extend([".\x01git", ".\x08ord", ".\x7fgit", ".\x01g\u{0131}t"]);
+    let aliases: &[&str] = &[
+        ".g\u{200c}it",
+        ".o\u{feff}rd",
+        ".g\u{200c}\u{0131}t",
+        #[cfg(unix)]
+        ".\x01git",
+        #[cfg(unix)]
+        ".\x08ord",
+        #[cfg(unix)]
+        ".\x7fgit",
+        #[cfg(unix)]
+        ".\x01g\u{0131}t",
+    ];
 
-    for (i, alias) in aliases.into_iter().enumerate() {
+    for (i, alias) in aliases.iter().copied().enumerate() {
         let (work, _keys, _env, ctx) = setup_repo_with_conflicts(&format!("hfs-alias-{i}"), vec![]);
         let repo = Repo::open(&work.path, LockMode::Write).unwrap();
         let (mut idx, _) = OpIndex::open(&repo).unwrap();
