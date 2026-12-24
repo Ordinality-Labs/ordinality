@@ -66,6 +66,7 @@ FAIL_CLOSED_PATTERNS = (
     "scripts/check.ps1",
     "scripts/ci-scope.sh",
     "scripts/ci-scope-graph.py",
+    "docs/onramp/format.md",
     ".github/workflows/check.yml",
     "sidecars/*",
 )
@@ -124,7 +125,6 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/evidence-gate.*",
     "scripts/final-unresolved-items-register.*",
     "scripts/independent-acceptance.*",
-    "scripts/onramp-action-test.sh",
     "scripts/public-release-gate.*",
     "scripts/repro-record.ps1",
     "scripts/update-third-party-notice.py",

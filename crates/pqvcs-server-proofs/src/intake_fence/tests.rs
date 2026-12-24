@@ -103,7 +103,7 @@ fn profiles() -> ProfileSet {
     ProfileSet::all()
 }
 
-struct TestHash;
+pub(super) struct TestHash;
 
 impl NativeDigest for TestHash {
     fn digest(&self, algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
@@ -136,7 +136,7 @@ fn splitmix(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-fn hash(alg: HashAlg, bytes: &[u8]) -> Vec<u8> {
+pub(super) fn hash(alg: HashAlg, bytes: &[u8]) -> Vec<u8> {
     TestHash.digest(alg.name(), bytes).unwrap()
 }
 
@@ -198,7 +198,7 @@ fn pins<'a>(roster: &'a Roster, profiles: &'a ProfileSet) -> MonitorPins<'a> {
     }
 }
 
-fn package(role: u64) -> DenyPackage {
+pub(super) fn package(role: u64) -> DenyPackage {
     DenyPackage {
         role,
         signer: [role as u8; 48],
@@ -207,7 +207,7 @@ fn package(role: u64) -> DenyPackage {
     }
 }
 
-fn deny(fence: u64, prev_hash: Vec<u8>, fill: u8) -> DenyEntry {
+pub(super) fn deny(fence: u64, prev_hash: Vec<u8>, fill: u8) -> DenyEntry {
     DenyEntry {
         domain: [1; 16],
         fence,

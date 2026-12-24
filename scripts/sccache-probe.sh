@@ -12,6 +12,14 @@ disable_sccache() {
     echo "sccache: ${reason}; building without a wrapper"
     echo "RUSTC_WRAPPER=" >> "$GITHUB_ENV"
     echo "CARGO_BUILD_RUSTC_WRAPPER=" >> "$GITHUB_ENV"
+    local cc_cmd="${CC:-}"
+    cc_cmd="${cc_cmd#"${cc_cmd%%[![:space:]]*}"}"
+    cc_cmd="${cc_cmd%%[[:space:]]*}"
+    case "$cc_cmd" in
+        sccache | */sccache)
+            echo "CC=" >> "$GITHUB_ENV"
+            ;;
+    esac
     if [[ "${SCCACHE_GHA_ENABLED:-}" == "true" ]]; then
         echo "SCCACHE_GHA_ENABLED=" >> "$GITHUB_ENV"
     fi
@@ -75,7 +83,7 @@ if command -v sccache >/dev/null 2>&1 &&
         if [[ -n "${SCCACHE_GHA_CACHE_TO:-}" ]]; then
             echo "SCCACHE_GHA_CACHE_TO=${SCCACHE_GHA_CACHE_TO}" >> "$GITHUB_ENV"
         fi
-    elif [[ -z "${CC:-}" && -n "${SCCACHE_DIR:-}" ]]; then
+    elif [[ -z "${CC:-}" ]] && command -v cc >/dev/null 2>&1; then
         echo "CC=sccache cc" >> "$GITHUB_ENV"
     fi
     echo "enabled=true" >> "$GITHUB_OUTPUT"

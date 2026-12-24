@@ -42,6 +42,7 @@ jobs:
       m8_lab: ${{ steps.scope.outputs.m8_lab }}
       cache_pruning: ${{ steps.scope.outputs.cache_pruning }}
       sign_action: ${{ steps.scope.outputs.sign_action }}
+      verify_proof_action: ${{ steps.scope.outputs.verify_proof_action }}
       tier: ${{ steps.scope.outputs.tier }}
       fault: ${{ steps.scope.outputs.fault }}
       no_default: ${{ steps.scope.outputs.no_default }}
@@ -125,7 +126,7 @@ jobs:
           set -euo pipefail
           python3 docs/m4/gen_wire_table.py --check
           python3 docs/m7/gen_wire_table.py --check
-          for suite_dir in docs/m4 docs/m5 docs/m6 docs/m7; do
+          for suite_dir in docs/m4 docs/m5 docs/m6 docs/m7 docs/m9; do
             python3 -m unittest discover -s "$suite_dir" -p 'test_*.py'
           done
           mapfile -t m8_static_suites < <(LC_ALL=C find docs/m8 -maxdepth 1 -type f -name 'test_*.py' ! -name 'test_qualification_cases.py' | LC_ALL=C sort)
@@ -262,7 +263,11 @@ jobs:
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -281,7 +286,7 @@ jobs:
         with:
           tool: nextest@0.9.152
       - name: Build Linux nextest archive
-        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json"
+        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
       - name: Upload Linux nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -312,7 +317,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json")
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             prune_args+=(--dry-run)
           fi
@@ -436,7 +441,11 @@ jobs:
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Check preinstalled cargo-deny
         id: preinstalled
         run: |
@@ -455,14 +464,23 @@ jobs:
         uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: cargo-deny@0.22.3
+      - name: Restore cargo-deny advisory-db cache
+        id: cargo_deny_advisory_db_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/advisory-dbs
+          key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-
       - name: Run Linux static checks
-        run: scripts/check.sh --ci-static
+        run: scripts/check.sh --ci-static --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json")
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             prune_args+=(--dry-run)
           fi
@@ -473,6 +491,12 @@ jobs:
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
+      - name: Save cargo-deny advisory-db cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo_deny_advisory_db_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/advisory-dbs
+          key: ${{ steps.cargo_deny_advisory_db_cache.outputs.cache-primary-key }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -595,7 +619,11 @@ jobs:
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -614,7 +642,7 @@ jobs:
         with:
           tool: nextest@0.9.152
       - name: Run scripts/check.sh (--ci-lane ${{ matrix.lane }})
-        run: scripts/check.sh --ci-lane "${{ matrix.lane }}" --evidence-dir "${RUNNER_TEMP}/qualification-evidence"
+        run: scripts/check.sh --ci-lane "${{ matrix.lane }}" --evidence-dir "${RUNNER_TEMP}/qualification-evidence" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
       - name: Upload Linux qualification evidence (${{ matrix.lane }})
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -627,7 +655,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json")
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             prune_args+=(--dry-run)
           fi
@@ -758,10 +786,11 @@ jobs:
   linux_sign_action:
     name: check (linux sign action)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.actions == 'true' || needs.scope.outputs.sign_action == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sign_action == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -804,6 +833,20 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
+      - name: Restore target cache
+        id: target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted'
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare throwaway signing key and sample fixtures
         id: prepare
         shell: bash
@@ -904,10 +947,11 @@ jobs:
   linux_verify_proof_action:
     name: check (linux verify-proof action)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.actions == 'true'
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_proof_action == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -950,6 +994,20 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
+      - name: Restore target cache
+        id: target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted'
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare sample valid and refused proof bundles
         id: prepare
         shell: bash
@@ -1165,6 +1223,7 @@ jobs:
           SCOPE_M8_LAB: ${{ needs.scope.outputs.m8_lab }}
           SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_SIGN_ACTION: ${{ needs.scope.outputs.sign_action }}
+          SCOPE_VERIFY_PROOF_ACTION: ${{ needs.scope.outputs.verify_proof_action }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
           SCOPE_E5: ${{ needs.scope.outputs.e5 }}
@@ -1181,7 +1240,7 @@ jobs:
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
@@ -1218,7 +1277,7 @@ jobs:
             fi
           fi
           need_sign_action=false
-          if [[ "$SCOPE_ACTIONS" == "true" || "$SCOPE_SIGN_ACTION" == "true" ]]; then
+          if [[ "$SCOPE_SIGN_ACTION" == "true" ]]; then
             need_sign_action=true
           fi
           sign_action_ok=false
@@ -1232,7 +1291,7 @@ jobs:
             fi
           fi
           need_verify_proof_action=false
-          if [[ "$SCOPE_ACTIONS" == "true" ]]; then
+          if [[ "$SCOPE_VERIFY_PROOF_ACTION" == "true" ]]; then
             need_verify_proof_action=true
           fi
           verify_proof_action_ok=false
@@ -1530,24 +1589,7 @@ jobs:
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Configure lld-link
-        shell: pwsh
-        run: |
-          $linker = @(Get-Command lld-link.exe -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $linkerPath = $null
-          if ($linker) {
-            $linkerPath = $linker.Source
-          } else {
-            $rustLld = Join-Path (rustc --print sysroot) "lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe"
-            if (Test-Path -LiteralPath $rustLld -PathType Leaf) {
-              $linkerPath = $rustLld
-            }
-          }
-          if ($linkerPath) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linkerPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Host "using linker: $linkerPath"
-          } else {
-            Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
-          }
+        uses: ./actions/configure-windows-lld-link
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -1795,24 +1837,7 @@ jobs:
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Configure lld-link
-        shell: pwsh
-        run: |
-          $linker = @(Get-Command lld-link.exe -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $linkerPath = $null
-          if ($linker) {
-            $linkerPath = $linker.Source
-          } else {
-            $rustLld = Join-Path (rustc --print sysroot) "lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe"
-            if (Test-Path -LiteralPath $rustLld -PathType Leaf) {
-              $linkerPath = $rustLld
-            }
-          }
-          if ($linkerPath) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linkerPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Host "using linker: $linkerPath"
-          } else {
-            Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
-          }
+        uses: ./actions/configure-windows-lld-link
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -1855,6 +1880,15 @@ jobs:
         uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: cargo-deny@0.22.3
+      - name: Restore cargo-deny advisory-db cache
+        id: cargo_deny_advisory_db_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/advisory-dbs
+          key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1907,6 +1941,12 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/git/db
           key: ${{ steps.cargo_registry_cache.outputs.cache-primary-key }}
+      - name: Save cargo-deny advisory-db cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo_deny_advisory_db_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/advisory-dbs
+          key: ${{ steps.cargo_deny_advisory_db_cache.outputs.cache-primary-key }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -2025,24 +2065,7 @@ jobs:
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Configure lld-link
-        shell: pwsh
-        run: |
-          $linker = @(Get-Command lld-link.exe -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $linkerPath = $null
-          if ($linker) {
-            $linkerPath = $linker.Source
-          } else {
-            $rustLld = Join-Path (rustc --print sysroot) "lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe"
-            if (Test-Path -LiteralPath $rustLld -PathType Leaf) {
-              $linkerPath = $rustLld
-            }
-          }
-          if ($linkerPath) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linkerPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Host "using linker: $linkerPath"
-          } else {
-            Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
-          }
+        uses: ./actions/configure-windows-lld-link
       - name: Compute lane target cache hash
         id: lane_cache_key
         if: runner.environment == 'github-hosted'
@@ -2368,7 +2391,11 @@ jobs:
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2387,13 +2414,30 @@ jobs:
         with:
           tool: nextest@0.9.152
       - name: Build workspace on Apple Silicon macOS
-        run: cargo build --locked --workspace --all-targets
+        run: |
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo build --locked --workspace --all-targets --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
+          else
+            cargo build --locked --workspace --all-targets
+          fi
       - name: Test core CLI and signing crates (default features)
-        run: cargo nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-keystore -p pqvcs-sign -p pqvcs-cli
+        run: |
+          cargo nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-keystore -p pqvcs-sign -p pqvcs-cli
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-kernel -p pqvcs-keystore -p pqvcs-sign -p pqvcs-cli >> "$CARGO_ACTIVE_UNITS_FILE"
+          fi
       - name: Test interim backend (--no-default-features)
-        run: cargo nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test backend_integration -E 'test(backend_)'
+        run: |
+          cargo nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test backend_integration -E 'test(backend_)'
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test backend_integration >> "$CARGO_ACTIVE_UNITS_FILE"
+          fi
       - name: Test fault injection (pqvcs-cli)
-        run: cargo nextest run --locked --profile ci -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
+        run: |
+          cargo nextest run --locked --profile ci -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli --features fault-injection --test fault_integration >> "$CARGO_ACTIVE_UNITS_FILE"
+          fi
       - name: Smoke-test pqvcs-sign locally on macOS
         run: |
           onramp_bash=""
@@ -2462,7 +2506,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json")
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             prune_args+=(--dry-run)
           fi
