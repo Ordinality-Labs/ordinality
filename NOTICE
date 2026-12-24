@@ -27,8 +27,7 @@ The dependency walk starts at every workspace binary target:
     pqvcs-hosted-service::witness_operator
     pqvcs-m8-production-adapter::pqvcs-m8-production-adapter
     pqvcs-m8-production-service::pqvcs-m8-production-service
-    pqvcs-server-sim::real_os_fault_helper
-    pqvcs-server-sim::real_process_matrix_helper
+    pqvcs-server-sim::real_os_sim_helper
     pqvcs-sign::pqvcs-sign
     pqvcs-test-git-shim::fake_git
     pqvcs-test-git-shim::filter_process
