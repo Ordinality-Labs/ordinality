@@ -76,14 +76,12 @@ LIVE_ANNOUNCER_PAGES = (
     "HowItWorks.html",
     "TryIt.html",
     "index.html",
-    "action-log-workbench/index.html",
 )
 WALKTHROUGH_PAGES = (
     "Home.html",
     "HowItWorks.html",
     "TryIt.html",
     "index.html",
-    "action-log-workbench/index.html",
 )
 GITHUB_REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
 EXTERNAL_CDN_PATTERNS = (
@@ -242,6 +240,30 @@ CORE_VIEWS = (
     ("hosted-policy-gates", 'data-view-panel="hosted-policy-gates"'),
     ("cli-command-drawer", 'id="cli-drawer"'),
 )
+
+CLI_DRAWER_INTERACTIVE_HTML_MARKERS = (
+    'id="cli-drawer"',
+    'id="cli-command-input"',
+    'id="cli-run-btn"',
+    'id="cli-quick-chips"',
+    'id="cli-filter-btn"',
+    'id="cli-clear-btn"',
+)
+CLI_DRAWER_INTERACTIVE_JS_MARKERS = (
+    "cli-replay-btn",
+    "cli-copy-btn",
+)
+
+
+def is_core_view_covered(name: str, marker: str, html_text: str, app_js_text: str) -> bool:
+    """Return True when a core view has its panel marker and required interactive controls."""
+    if marker not in html_text:
+        return False
+    if name == "cli-command-drawer":
+        return all(token in html_text for token in CLI_DRAWER_INTERACTIVE_HTML_MARKERS) and all(
+            token in app_js_text for token in CLI_DRAWER_INTERACTIVE_JS_MARKERS
+        )
+    return True
 
 
 @dataclass(frozen=True)
@@ -531,14 +553,14 @@ def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, ob
         "Home.html",
         "HowItWorks.html",
         "index.html",
-        "action-log-workbench/index.html",
+        "index.html#action-log",
         "TryIt.html",
     )
     nested_targets = (
         "../Home.html",
         "../HowItWorks.html",
         "../index.html",
-        "index.html",
+        "../index.html#action-log",
         "../TryIt.html",
     )
 
@@ -658,8 +680,12 @@ def audit() -> dict[str, object]:
     layout_css_path = PROTOTYPE_DIR / "workbench-layout.css"
     layout_css_text = layout_css_path.read_text(encoding="utf-8") if layout_css_path.exists() else ""
 
-    covered_views = [name for name, marker in CORE_VIEWS if marker in html_text]
-    missing_views = [name for name, marker in CORE_VIEWS if marker not in html_text]
+    covered_views = [
+        name for name, marker in CORE_VIEWS if is_core_view_covered(name, marker, html_text, app_js_text)
+    ]
+    missing_views = [
+        name for name, marker in CORE_VIEWS if not is_core_view_covered(name, marker, html_text, app_js_text)
+    ]
 
     for required_token in (
         '<html lang="en">',
@@ -695,20 +721,6 @@ def audit() -> dict[str, object]:
             a11y_errors.append(
                 f'index.html #{feedback_id} must not declare inline aria-live or role="status"'
             )
-
-    action_log_html_path = PROTOTYPE_DIR / "action-log-workbench" / "index.html"
-    if action_log_html_path.exists():
-        action_log_text = action_log_html_path.read_text(encoding="utf-8")
-        for feedback_id in ("undo-feedback", "proof-run-status"):
-            fb_match = re.search(rf'<[^>]*\bid="{feedback_id}"[^>]*>', action_log_text)
-            if not fb_match:
-                a11y_errors.append(
-                    f"missing #{feedback_id} element in action-log-workbench/index.html"
-                )
-            elif "aria-live=" in fb_match.group(0) or 'role="status"' in fb_match.group(0):
-                a11y_errors.append(
-                    f'action-log-workbench/index.html #{feedback_id} must not declare inline aria-live or role="status"'
-                )
 
     announcer_path = PROTOTYPE_DIR / "live-announcer.js"
     if announcer_path.exists():

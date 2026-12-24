@@ -149,39 +149,7 @@ fn header_line(node: &ExportNode) -> String {
     line
 }
 
-/// Escapes a string for inclusion inside a Graphviz DOT double-quoted label.
-fn escape_dot_label(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-/// Escapes a string for inclusion inside a Mermaid double-quoted node label.
-fn escape_mermaid_label(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '"' => out.push_str("&quot;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '#' => out.push_str("&#35;"),
-            '`' => out.push_str("&#96;"),
-            '\n' => out.push_str("<br/>"),
-            '\r' => {}
-            _ => out.push(ch),
-        }
-    }
-    out
-}
+pub(crate) use pqvcs_cli_engine::commands::log_helpers::{escape_dot_label, escape_mermaid_label};
 
 fn write_dot_node(out: &mut String, indent: &str, node_id: &str, node: &ExportNode) {
     let header = escape_dot_label(&header_line(node));

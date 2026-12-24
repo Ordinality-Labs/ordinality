@@ -329,9 +329,9 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 6,
+            ".github/workflows/check.yml": 7,
             ".github/workflows/repro.yml": 1,
-            ".github/workflows/nightly.yml": 1,
+            ".github/workflows/nightly.yml": 2,
             ".github/workflows/bencher.yml": 1,
             "actions/compare-repro-records/action.yml": 1,
         },
@@ -340,6 +340,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     check_text = texts_by_rel[".github/workflows/check.yml"]
     save_producers = {"linux_static", "macos"}
     readonly_consumers = {
+        "linux_conformance_static",
         "linux_build",
         "linux_secondary",
         "linux_sign_action",

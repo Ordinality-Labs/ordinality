@@ -8,8 +8,6 @@
 
 #[cfg(test)]
 use std::collections::BTreeMap;
-#[cfg(test)]
-use std::io;
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 #[cfg(test)]
@@ -49,11 +47,12 @@ use crate::wc::tree::TreeCache;
 
 #[cfg(test)]
 use super::undo_common::{
-    apply_shape, confirm_in, descendant_prefix, next_collision, shape_entry, FlatTree, Plan,
+    apply_shape, build_plan_diffs, confirm_in, descendant_prefix, next_collision, shape_entry,
+    FlatTree, Plan,
 };
 use super::undo_common::{
-    build_target, confirm, plan_changed_paths, render_done, render_preview, view_root_tree, Action,
-    Prepared,
+    build_target, confirm, plan_changed_paths, render_done, render_preview, render_preview_diffs,
+    view_root_tree, Action, PlanDiffCache, Prepared,
 };
 
 /// Reverts one agent run's file changes, keeping later work.
@@ -91,7 +90,8 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
         return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
-    let preview = render_preview(&prepared.plans);
+    let style = ctx.presentation().style();
+    let preview = render_preview(&prepared.plans, style);
     if let Err(e) = write_stdout(&preview) {
         return Err(after_snapshot(snapshot_op.as_ref(), e));
     }
@@ -107,7 +107,16 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             },
         ));
     }
-    let confirmed = confirm(args.yes).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let mut diff_cache = PlanDiffCache::new(repo.store(), &prepared.plans);
+    if args.stat || args.patch {
+        let extra = render_preview_diffs(&mut diff_cache, args.stat, args.patch, style)
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+        if let Err(e) = write_stdout(&extra) {
+            return Err(after_snapshot(snapshot_op.as_ref(), e));
+        }
+    }
+    let confirmed = confirm(args.yes, &mut diff_cache, style)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if !confirmed {
         return Ok(());
     }
@@ -143,7 +152,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     })?;
     bridge.set_wc_state(wc_state);
 
-    let text = render_done(&prepared, &target, &checkout_report);
+    let text = render_done(&prepared, &target, &checkout_report, style);
     write_stdout(&text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -173,7 +182,8 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             let text = format!("nothing to undo for run {}\n", prepared.run_hex);
             return write_stdout(&text);
         }
-        let preview = render_preview(&prepared.plans);
+        let style = ctx.presentation().style();
+        let preview = render_preview(&prepared.plans, style);
         write_stdout(&preview)?;
         if let Some(plan) = prepared
             .plans
@@ -183,6 +193,11 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             return Err(CliError::UndoRunExistingConflict {
                 path: escape(&plan.path),
             });
+        }
+        if args.stat || args.patch {
+            let mut diff_cache = PlanDiffCache::new(state.overlay, &prepared.plans);
+            let extra = render_preview_diffs(&mut diff_cache, args.stat, args.patch, style)?;
+            write_stdout(&extra)?;
         }
         Ok(())
     })

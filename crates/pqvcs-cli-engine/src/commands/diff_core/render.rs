@@ -88,11 +88,6 @@ pub fn render_name_status_styled(out: &mut String, diffs: &[FileDiff], style: St
     }
 }
 
-/// Renders plain `--stat` lines (used by `ord agent diff` and `ord agent show`).
-pub fn render_stat_entries(out: &mut String, diffs: &[FileDiff], indent: &str) {
-    render_stat_entries_styled(out, diffs, indent, Style::plain());
-}
-
 /// Renders `--stat` lines styled with [`Style`] after escaping repository paths.
 pub fn render_stat_entries_styled(
     out: &mut String,
@@ -156,11 +151,6 @@ pub fn render_stat_entries_styled(
     }
 }
 
-/// Renders a plain `--stat` summary line (used by `ord agent diff` and `ord agent show`).
-pub fn render_stat_summary(out: &mut String, diffs: &[FileDiff]) {
-    render_stat_summary_styled(out, diffs, Style::plain());
-}
-
 /// Renders a `--stat` summary line styled with [`Style`].
 pub fn render_stat_summary_styled(out: &mut String, diffs: &[FileDiff], style: Style) {
     let files = diffs.len();
@@ -188,8 +178,9 @@ pub fn render_stat_summary_styled(out: &mut String, diffs: &[FileDiff], style: S
     let _ = writeln!(out, "{files} {file_word} changed, {ins_part}, {del_part}");
 }
 
-/// Renders raw unified patches (used by `ord agent diff` and `ord agent show`).
-pub fn render_patches(out: &mut String, diffs: &[FileDiff]) {
+/// Renders raw unified patches without styling.
+#[cfg(test)]
+pub(crate) fn render_patches(out: &mut String, diffs: &[FileDiff]) {
     for entry in diffs {
         if let Some(patch) = &entry.patch {
             out.push_str(patch);

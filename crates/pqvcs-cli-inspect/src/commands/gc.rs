@@ -40,8 +40,8 @@ const MAX_OBJECT_WALK_WORKERS: usize = 8;
 /// Maximum number of distinct unseen objects inspected in one frontier batch.
 const OBJECT_WALK_BATCH_SIZE: usize = 64;
 /// Maximum total bytes of verified loose object payloads retained in memory
-/// from the reachability walk for reuse during packing (64 MiB).
-const MAX_RETAINED_LOOSE_BYTES: usize = 64 * 1024 * 1024;
+/// from the reachability walk for reuse during packing (8 MiB).
+const MAX_RETAINED_LOOSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Arguments of `ord gc`.
 #[derive(Debug, Args)]

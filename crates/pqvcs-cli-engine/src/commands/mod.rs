@@ -1,6 +1,7 @@
 //! Shared command lifecycle hooks and cross-command primitives for `pqvcs-cli`.
 
 pub mod agent_scope;
+pub(crate) mod auto_pack;
 #[cfg(test)]
 pub(crate) use diff_core as diff;
 pub mod diff_core;
