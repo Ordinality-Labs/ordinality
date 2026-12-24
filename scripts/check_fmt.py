@@ -210,19 +210,16 @@ def load_workspace_packages(
 
 
 def _find_owning_member(
-    resolved_file: Path,
-    ordered_members: list[MemberPackage],
+    resolved_posix: str,
+    ordered_members: list[tuple[MemberPackage, str]],
 ) -> MemberPackage | None:
-    """Return the deepest workspace member containing `resolved_file`, if any."""
-    for member in ordered_members:
-        pkg_dir = member.directory.resolve()
-        try:
-            rel_to_member = resolved_file.relative_to(pkg_dir)
-        except ValueError:
-            continue
-        if "target" in rel_to_member.parts:
-            return None
-        return member
+    """Return the deepest workspace member containing `resolved_posix`, if any."""
+    for member, pkg_prefix in ordered_members:
+        if resolved_posix.startswith(pkg_prefix):
+            rel_to_member = resolved_posix[len(pkg_prefix) :]
+            if "target" in rel_to_member.split("/"):
+                return None
+            return member
     return None
 
 
@@ -237,12 +234,19 @@ def discover_rust_files(
     relative path is relative to `workspace_root` using forward slashes.
     """
     resolved_root = workspace_root.resolve()
+    resolved_root_prefix = f"{resolved_root.as_posix().rstrip('/')}/"
     # Visit deepest member directories first so nested members (if any) claim
     # their own files with their own edition before a parent package walk.
-    ordered_members = sorted(
-        members,
-        key=lambda m: (-len(m.directory.resolve().parts), m.directory.as_posix()),
+    ordered_members: list[tuple[MemberPackage, Path]] = [
+        (member, member.directory.resolve()) for member in members
+    ]
+    ordered_members.sort(
+        key=lambda item: (-len(item[1].parts), item[0].directory.as_posix()),
     )
+    ordered_member_prefixes: list[tuple[MemberPackage, str]] = [
+        (member, f"{pkg_dir.as_posix().rstrip('/')}/")
+        for member, pkg_dir in ordered_members
+    ]
 
     seen_paths: set[str] = set()
     files_by_edition: dict[str, list[tuple[str, int]]] = {}
@@ -259,13 +263,13 @@ def discover_rust_files(
                 if candidate.suffix != ".rs":
                     continue
                 resolved_file = candidate.resolve()
-                member = _find_owning_member(resolved_file, ordered_members)
+                resolved_posix = resolved_file.as_posix()
+                member = _find_owning_member(resolved_posix, ordered_member_prefixes)
                 if member is None:
                     continue
-                try:
-                    rel_path = resolved_file.relative_to(resolved_root).as_posix()
-                except ValueError:
+                if not resolved_posix.startswith(resolved_root_prefix):
                     continue
+                rel_path = resolved_posix[len(resolved_root_prefix) :]
                 if rel_path in seen_paths:
                     continue
                 seen_paths.add(rel_path)
@@ -274,70 +278,104 @@ def discover_rust_files(
                     (rel_path, size_bytes)
                 )
             elif candidate.is_dir():
-                for dirpath, dirnames, filenames in os.walk(candidate):
-                    dirnames[:] = sorted(d for d in dirnames if d != "target")
-                    for filename in sorted(filenames):
-                        if not filename.endswith(".rs"):
-                            continue
-                        resolved_file = (Path(dirpath) / filename).resolve()
-                        member = _find_owning_member(resolved_file, ordered_members)
-                        if member is None:
-                            continue
-                        try:
-                            rel_path = resolved_file.relative_to(resolved_root).as_posix()
-                        except ValueError:
-                            continue
-                        if rel_path in seen_paths:
-                            continue
-                        seen_paths.add(rel_path)
-                        size_bytes = resolved_file.stat().st_size
-                        files_by_edition.setdefault(member.edition, []).append(
-                            (rel_path, size_bytes)
-                        )
+                resolved_dir = candidate.resolve()
+                stack: list[str] = [str(resolved_dir)]
+                while stack:
+                    current_dir = stack.pop()
+                    with os.scandir(current_dir) as entries:
+                        for entry in entries:
+                            name = entry.name
+                            if entry.is_symlink():
+                                # Match os.walk(followlinks=False): skip symlinked dirs,
+                                # resolve symlinked .rs files.
+                                if entry.is_dir(follow_symlinks=True):
+                                    continue
+                                if not name.endswith(".rs") or not entry.is_file(
+                                    follow_symlinks=True
+                                ):
+                                    continue
+                                resolved_file = Path(entry.path).resolve()
+                                resolved_posix = resolved_file.as_posix()
+                                member = _find_owning_member(
+                                    resolved_posix, ordered_member_prefixes
+                                )
+                                if member is None:
+                                    continue
+                                if not resolved_posix.startswith(resolved_root_prefix):
+                                    continue
+                                rel_path = resolved_posix[len(resolved_root_prefix) :]
+                                if rel_path in seen_paths:
+                                    continue
+                                seen_paths.add(rel_path)
+                                size_bytes = resolved_file.stat().st_size
+                                files_by_edition.setdefault(member.edition, []).append(
+                                    (rel_path, size_bytes)
+                                )
+                            elif entry.is_dir(follow_symlinks=False):
+                                if name == "target":
+                                    continue
+                                stack.append(entry.path)
+                            elif entry.is_file(follow_symlinks=False):
+                                if not name.endswith(".rs"):
+                                    continue
+                                entry_posix = entry.path.replace("\\", "/")
+                                if not entry_posix.startswith(resolved_root_prefix):
+                                    continue
+                                rel_path = entry_posix[len(resolved_root_prefix) :]
+                                if rel_path in seen_paths:
+                                    continue
+                                member = _find_owning_member(
+                                    entry_posix, ordered_member_prefixes
+                                )
+                                if member is None:
+                                    continue
+                                seen_paths.add(rel_path)
+                                size_bytes = entry.stat(follow_symlinks=False).st_size
+                                files_by_edition.setdefault(member.edition, []).append(
+                                    (rel_path, size_bytes)
+                                )
     else:
-        for member in ordered_members:
-            pkg_dir = member.directory.resolve()
+        for member, pkg_dir in ordered_members:
             if not pkg_dir.is_dir():
                 continue
-            pkg_rel = pkg_dir.relative_to(resolved_root).as_posix()
+            try:
+                pkg_rel = pkg_dir.relative_to(resolved_root).as_posix()
+            except ValueError:
+                continue
             pkg_prefix = "" if pkg_rel == "." else f"{pkg_rel}/"
-            stack: list[tuple[str, str]] = [(str(pkg_dir), pkg_prefix)]
-            while stack:
-                current_dir, rel_prefix = stack.pop()
+            member_stack: list[tuple[str, str]] = [(str(pkg_dir), pkg_prefix)]
+            while member_stack:
+                current_dir, rel_prefix = member_stack.pop()
                 with os.scandir(current_dir) as entries:
                     for entry in entries:
                         name = entry.name
                         if entry.is_symlink():
+                            # Match os.walk(followlinks=False): skip symlinked dirs,
+                            # resolve symlinked .rs files.
+                            if entry.is_dir(follow_symlinks=True):
+                                continue
+                            if not name.endswith(".rs") or not entry.is_file(
+                                follow_symlinks=True
+                            ):
+                                continue
                             resolved_entry = Path(entry.path).resolve()
-                            if resolved_entry.is_dir():
-                                if name == "target":
-                                    continue
-                                try:
-                                    sub_rel = resolved_entry.relative_to(
-                                        resolved_root
-                                    ).as_posix()
-                                except ValueError:
-                                    continue
-                                sub_prefix = "" if sub_rel == "." else f"{sub_rel}/"
-                                stack.append((str(resolved_entry), sub_prefix))
-                            elif resolved_entry.is_file() and name.endswith(".rs"):
-                                try:
-                                    rel_path = resolved_entry.relative_to(
-                                        resolved_root
-                                    ).as_posix()
-                                except ValueError:
-                                    continue
-                                if rel_path in seen_paths:
-                                    continue
-                                seen_paths.add(rel_path)
-                                size_bytes = resolved_entry.stat().st_size
-                                files_by_edition.setdefault(member.edition, []).append(
-                                    (rel_path, size_bytes)
-                                )
+                            try:
+                                rel_path = resolved_entry.relative_to(
+                                    resolved_root
+                                ).as_posix()
+                            except ValueError:
+                                continue
+                            if rel_path in seen_paths:
+                                continue
+                            seen_paths.add(rel_path)
+                            size_bytes = resolved_entry.stat().st_size
+                            files_by_edition.setdefault(member.edition, []).append(
+                                (rel_path, size_bytes)
+                            )
                         elif entry.is_dir(follow_symlinks=False):
                             if name == "target":
                                 continue
-                            stack.append((entry.path, f"{rel_prefix}{name}/"))
+                            member_stack.append((entry.path, f"{rel_prefix}{name}/"))
                         elif entry.is_file(follow_symlinks=False):
                             if not name.endswith(".rs"):
                                 continue

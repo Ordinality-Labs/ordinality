@@ -569,6 +569,14 @@ static FILTER_PREFIX: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// Whether a file path's final segment names `.gitattributes` under ASCII
+/// case folding (at root or any nested directory).
+fn is_gitattributes_path(path: &[u8]) -> bool {
+    path.rsplit(|&byte| byte == b'/')
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case(b".gitattributes"))
+}
+
 /// Whether a file path is safe to stage under the scratch work tree and pass
 /// line-delimited to `git hash-object -w --stdin-paths`.
 fn stage_path_is_safe(path: &[u8]) -> bool {
@@ -576,8 +584,7 @@ fn stage_path_is_safe(path: &[u8]) -> bool {
         && !path.contains(&b'\n')
         && !path.contains(&b'\r')
         && !path.starts_with(b"\"")
-        && path != b".gitattributes"
-        && !path.ends_with(b"/.gitattributes")
+        && !is_gitattributes_path(path)
         && attribute_dir_is_safe(path)
 }
 
@@ -661,8 +668,8 @@ impl Drop for StagedCleanup {
 /// Batches multiple [`Cleaned::AskGit`] conversions for one commit through a
 /// single `git hash-object -w --stdin-paths` call using staged files under the
 /// scratch work tree. Paths that are unsafe for the host filesystem, name
-/// `.gitattributes`, or cannot be staged cleanly fall back to per-file
-/// [`clean_with_git`].
+/// `.gitattributes` (case-insensitively), or cannot be staged cleanly fall
+/// back to per-file [`clean_with_git`].
 pub(crate) fn clean_batch_with_git(
     git: &Git,
     scratch: &mut AttributeScratch,
