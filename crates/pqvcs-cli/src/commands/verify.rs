@@ -34,9 +34,9 @@ use clap::Args;
 
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::GitId;
+use pqvcs_kernel::git::{GitId, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Tree, View};
+use pqvcs_kernel::history::View;
 use pqvcs_kernel::identity::{delegation_covers, verify_delegation};
 use pqvcs_kernel::log::{OpLogFile, ReadReport};
 use pqvcs_kernel::record::{
@@ -51,6 +51,7 @@ use super::agent::uncovered_paths;
 pub use super::verify_output::{
     render, render_styled, summary_json, tail_warning, ObjectKindCounts,
 };
+use super::verify_repair::RepairDiagnosis;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -122,11 +123,23 @@ pub struct VerifyArgs {
     /// Fail with exit code 1 if any verified device signer or agent delegator is not locally trusted.
     #[arg(long = "trusted-only")]
     pub trusted_only: bool,
+    /// Salvage a verified operation-log prefix when a mid-file oplog frame is corrupt.
+    #[arg(long)]
+    pub repair: bool,
+    /// Preview what `ord verify --repair` would do without modifying `.ord/` or the working copy.
+    #[arg(short = 'n', long, requires = "repair")]
+    pub dry_run: bool,
+    /// Apply `ord verify --repair` without asking for interactive confirmation.
+    #[arg(long, requires = "repair")]
+    pub yes: bool,
 }
 
 /// Checks the repository around the resolved context directory under the read
 /// lock, without a Snapshot, and prints the summary (Requirement 16).
 pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.repair {
+        return super::verify_repair::repair(args, ctx);
+    }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let show_progress = !args.json && ctx.stderr_is_terminal();
     let summary = verify_repo_with_progress(&repo, &mut |step| {
@@ -168,6 +181,84 @@ fn enforce_trusted_only(summary: &Summary) -> Result<(), CliError> {
     }
     Ok(())
 }
+
+/// Runs all verification checks and classifies whether a mid-file oplog
+/// corruption can be safely salvaged. Strictly read-only.
+pub(crate) fn diagnose_repo_with_len(
+    repo: &Repo,
+    oplog_len: u64,
+) -> Result<RepairDiagnosis, CliError> {
+    let mut v = Verify::new(repo);
+    let OpenedLog {
+        ops,
+        report,
+        corruption: corruption_info,
+    } = v.open_log_with_prefix()?;
+    let corrupted = corruption_info.is_some();
+    let keys = v.load_signers(&ops, corrupted)?;
+    let (signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
+    v.check_chain(&ops);
+    let walk = v.check_objects(&ops)?;
+    v.check_agent_scopes(&ops, &agent_delegations)?;
+    v.check_bridge(&ops, &walk)?;
+
+    if let Some((position, reason)) = v.first {
+        let last_op = ops.last().and_then(|last| {
+            last.rec
+                .outputs
+                .first()
+                .map(|view| (last.id.clone(), view.clone()))
+        });
+        return Ok(super::verify_repair::classify_failure(
+            position,
+            reason,
+            corruption_info,
+            oplog_len,
+            to_u64(ops.len()),
+            last_op,
+        ));
+    }
+
+    Ok(RepairDiagnosis::Healthy(build_summary(
+        repo,
+        ops.len(),
+        signers,
+        walk,
+        report,
+    )?))
+}
+
+fn build_summary(
+    repo: &Repo,
+    ops_len: usize,
+    mut signers: Vec<VerifiedSigner>,
+    walk: Walk,
+    report: ReadReport,
+) -> Result<Summary, CliError> {
+    let global_store = crate::keys::device_key_store().ok();
+    let trust = TrustStore::load_merged(Some(repo), global_store.as_ref())?;
+    for signer in &mut signers {
+        let trust_key = match signer.kind {
+            SignerKind::Device => signer.key_id,
+            SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
+        };
+        signer.trusted = trust.is_trusted(&trust_key);
+        signer.label = trust
+            .label(&signer.key_id)
+            .or_else(|| signer.delegator.and_then(|d| trust.label(&d)))
+            .map(str::to_owned);
+    }
+    let object_counts = ObjectKindCounts::from_kinds(walk.seen.values().map(|obj| obj.kind));
+    Ok(Summary {
+        operations: to_u64(ops_len),
+        signers,
+        objects: to_u64(walk.seen.len()),
+        object_counts,
+        not_decoded: walk.not_decoded,
+        report,
+    })
+}
+
 /// Runs the seven checks on `repo`. [`CliError::Verify`] names the first
 /// failing Operation and the reason; other errors are I/O failures that
 /// stopped the check.
@@ -188,7 +279,7 @@ fn verify_repo_with_progress(
     let keys = v.load_signers(&ops, corrupted)?;
     // Steps 3 and 4.
     progress("verifying signatures...");
-    let (mut signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
+    let (signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
     // Step 5.
     progress("verifying view chain...");
     v.check_chain(&ops);
@@ -207,28 +298,7 @@ fn verify_repo_with_progress(
             reason,
         });
     }
-    let global_store = crate::keys::device_key_store().ok();
-    let trust = TrustStore::load_merged(Some(repo), global_store.as_ref())?;
-    for signer in &mut signers {
-        let trust_key = match signer.kind {
-            SignerKind::Device => signer.key_id,
-            SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
-        };
-        signer.trusted = trust.is_trusted(&trust_key);
-        signer.label = trust
-            .label(&signer.key_id)
-            .or_else(|| signer.delegator.and_then(|d| trust.label(&d)))
-            .map(str::to_owned);
-    }
-    let object_counts = ObjectKindCounts::from_kinds(walk.seen.values().map(|obj| obj.kind));
-    Ok(Summary {
-        operations: to_u64(ops.len()),
-        signers,
-        objects: to_u64(walk.seen.len()),
-        object_counts,
-        not_decoded: walk.not_decoded,
-        report,
-    })
+    build_summary(repo, ops.len(), signers, walk, report)
 }
 
 /// One decoded Operation.
@@ -242,6 +312,14 @@ impl Op {
     fn is_agent(&self) -> bool {
         self.rec.delegation.is_some() || self.rec.agent_run.is_some()
     }
+}
+
+/// Decoded operation log prefix together with its read report and optional
+/// `(corrupt_index, valid_prefix_bytes)` boundary.
+struct OpenedLog {
+    ops: Vec<Op>,
+    report: ReadReport,
+    corruption: Option<(u64, u64)>,
 }
 
 /// The signer files' keys by Key_ID, and why each Key_ID-named file that
@@ -280,6 +358,13 @@ impl<'a> Verify<'a> {
     /// corruption boundary registered without hiding earlier failures. The
     /// boolean is whether such a boundary is known.
     fn open_log(&mut self) -> Result<(Vec<Op>, ReadReport, bool), CliError> {
+        let opened = self.open_log_with_prefix()?;
+        Ok((opened.ops, opened.report, opened.corruption.is_some()))
+    }
+
+    /// Step 1 variant that also returns `(corrupt_index, valid_prefix_bytes)`
+    /// when a mid-file oplog corruption boundary was encountered.
+    fn open_log_with_prefix(&mut self) -> Result<OpenedLog, CliError> {
         let path = self.repo.dir().join("oplog");
         match fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() => {}
@@ -309,7 +394,9 @@ impl<'a> Verify<'a> {
                 }
             }
         }
-        let corrupted = scan.corruption().is_some();
+        let corruption_info = scan
+            .corruption()
+            .map(|idx| (idx, scan.valid_prefix_bytes()));
         if let Some(index) = scan.corruption() {
             self.fail(
                 usize::try_from(index).unwrap_or(usize::MAX),
@@ -318,7 +405,11 @@ impl<'a> Verify<'a> {
         } else if scan.records().is_empty() {
             self.fail(0, "the operation log has no init operation");
         }
-        Ok((ops, scan.report().clone(), corrupted))
+        Ok(OpenedLog {
+            ops,
+            report: scan.report().clone(),
+            corruption: corruption_info,
+        })
     }
 
     /// Step 2: each signer file's key, by Key_ID (Requirement 16.2). A bad
@@ -682,9 +773,8 @@ impl<'a> Verify<'a> {
         }
         let store = self.repo.store();
         let config = self.repo.config();
-        let empty_tree = ObjectId::of_encoded(config.hash, &Tree::empty().encode()?);
         let mut tree_cache = TreeCache::new(store);
-        let mut view_trees: HashMap<ObjectId, ObjectId> = HashMap::new();
+        let mut views: HashMap<ObjectId, View> = HashMap::new();
 
         for (p, op) in ops.iter().enumerate().take(self.limit(ops.len())) {
             if !op.is_agent() {
@@ -693,36 +783,46 @@ impl<'a> Verify<'a> {
             let Some(delegation) = agent_delegations.get(&op.rec.signer) else {
                 continue;
             };
-            let (Some(input_view), Some(output_view)) =
+            let (Some(input_view_id), Some(output_view_id)) =
                 (op.rec.inputs.first(), op.rec.outputs.first())
             else {
                 continue;
             };
-            let Some(before_tree) = view_working_copy_tree(store, input_view, &mut view_trees)?
-            else {
+            let Some(before_view) = load_cached_view(store, input_view_id, &mut views)? else {
                 continue;
             };
-            let Some(after_tree) = view_working_copy_tree(store, output_view, &mut view_trees)?
-            else {
+            let Some(after_view) = load_cached_view(store, output_view_id, &mut views)? else {
                 continue;
             };
-            let mut changed = BTreeSet::new();
-            tree_cache.diff_paths_into(&before_tree, &after_tree, &mut changed)?;
 
-            if op.rec.operation_type == op_type::SAVE {
-                if let Some(saved_id) = op.rec.outputs.get(1) {
-                    if let Ok(saved) = decode_stored::<Change>(store, saved_id)? {
-                        let parent_tree = match saved.parents.first() {
-                            Some(parent_id) => match decode_stored::<Change>(store, parent_id)? {
-                                Ok(parent) => parent.tree,
-                                Err(_) => continue,
-                            },
-                            None => empty_tree.clone(),
-                        };
-                        tree_cache.diff_paths_into(&parent_tree, &saved.tree, &mut changed)?;
+            let sync_revisions;
+            let created_changes: &[ObjectId] = if matches!(
+                op.rec.operation_type,
+                op_type::GIT_IMPORT | op_type::GIT_EXPORT
+            ) {
+                if let Some(sync_id) = op.rec.outputs.get(1) {
+                    if let Ok(sync) = decode_stored::<GitSyncRecord>(store, sync_id)? {
+                        sync_revisions = sync.revisions;
+                        sync_revisions.as_slice()
+                    } else {
+                        &[]
                     }
+                } else {
+                    &[]
                 }
-            }
+            } else {
+                op.rec.outputs.get(1..).unwrap_or(&[])
+            };
+
+            let mut changed = BTreeSet::new();
+            crate::ops::collect_operation_changed_paths(
+                store,
+                &mut tree_cache,
+                Some(&before_view),
+                &after_view,
+                created_changes,
+                &mut changed,
+            )?;
 
             let paths: Vec<Vec<u8>> = changed.into_iter().collect();
             let action = ActionRecord {
@@ -1045,22 +1145,19 @@ fn decode_stored<T: Canonical>(
     Ok(T::decode(&bytes).map_err(|e| format!("object {shown} doesn't decode: {e}")))
 }
 
-fn view_working_copy_tree(
+fn load_cached_view(
     store: &FsStore,
     view_id: &ObjectId,
-    cache: &mut HashMap<ObjectId, ObjectId>,
-) -> Result<Option<ObjectId>, CliError> {
-    if let Some(tree_id) = cache.get(view_id) {
-        return Ok(Some(tree_id.clone()));
+    cache: &mut HashMap<ObjectId, View>,
+) -> Result<Option<View>, CliError> {
+    if let Some(view) = cache.get(view_id) {
+        return Ok(Some(view.clone()));
     }
     let Ok(view) = decode_stored::<View>(store, view_id)? else {
         return Ok(None);
     };
-    let Ok(change) = decode_stored::<Change>(store, &view.working_copy)? else {
-        return Ok(None);
-    };
-    cache.insert(view_id.clone(), change.tree.clone());
-    Ok(Some(change.tree))
+    cache.insert(view_id.clone(), view.clone());
+    Ok(Some(view))
 }
 /// The type's inputs, outputs and signer kind (design.md, Data Models,
 /// "Operation"). Init is first and only first.
@@ -1096,6 +1193,8 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
             (1, CreatedCount::AtLeast(1), None)
         }
         op_type::TAG => (1, CreatedCount::Exact(&[0]), None),
+        op_type::OP_RESTORE => (2, CreatedCount::Exact(&[0]), None),
+        op_type::UNDO_SELECTIVE => (2, CreatedCount::Exact(&[1]), None),
         _ => return Err(format!("unknown operation type {t}")),
     };
     if (position == 0) != (t == op_type::INIT) {

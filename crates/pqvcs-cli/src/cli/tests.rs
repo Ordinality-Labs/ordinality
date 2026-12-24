@@ -244,6 +244,13 @@ fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
         &["--time"],
         &["-C", "-h", "status"],
         &["-C", "--help", "status"],
+        &["-C", ".", "--version"],
+        &["-C", "-R", "status"],
+        &["-R", "a", "-R", "b", "status"],
+        &["--no-pager", "--no-pager", "status"],
+        &["--color", "auto", "--color", "never", "status"],
+        &["--color", "invalid", "status"],
+        &["--time", "invalid", "status"],
         &["--no-pager=true", "status"],
         &["--unknown-global", "status"],
         // Global flags before, after, and between subcommands
@@ -261,6 +268,7 @@ fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
         &["-C", ".", "config", "get", "format", "--json"],
         &["config", "get", "format", "-C", "."],
         &["config", "set", "ui.color", "never"],
+        &["config", "set", "core.editor", "--no-pager"],
         &["config", "unset", "ui.color"],
         &["config", "list", "--global", "--json"],
         &["config", "path", "--local"],
@@ -297,6 +305,7 @@ fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
         &["rehearse", "pairs", "--json"],
         // Agent (optional subcommand + trailing command after --)
         &["agent", "--name", "bot", "--hours", "2", "--", "true"],
+        &["agent", "--", "echo", "-h", "--no-pager"],
         &["agent", "list", "--json"],
         &["agent", "show", "abcd", "--stat"],
         &["agent", "diff", "abcd"],
@@ -383,4 +392,31 @@ fn run_in_process_captures_plain_json_and_error_output() {
     assert!(!usage.stderr.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn builtin_commands_matches_clap_subcommands_without_duplicates() {
+    use std::collections::BTreeSet;
+
+    let mut cmd = Cli::command();
+    cmd.build();
+
+    let mut clap_commands: BTreeSet<&str> = BTreeSet::new();
+    for sub in cmd.get_subcommands() {
+        clap_commands.insert(sub.get_name());
+        for alias in sub.get_all_aliases() {
+            clap_commands.insert(alias);
+        }
+    }
+
+    let builtin_commands: BTreeSet<&str> = crate::prefs::BUILTIN_COMMANDS.iter().copied().collect();
+    assert_eq!(
+        builtin_commands.len(),
+        crate::prefs::BUILTIN_COMMANDS.len(),
+        "prefs::BUILTIN_COMMANDS contains duplicate entries"
+    );
+    assert_eq!(
+        builtin_commands, clap_commands,
+        "prefs::BUILTIN_COMMANDS drifted from clap top-level subcommands"
+    );
 }

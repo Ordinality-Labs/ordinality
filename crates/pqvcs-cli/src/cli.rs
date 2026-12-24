@@ -13,6 +13,7 @@ mod tests;
 
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
+use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::diff::{self, DiffArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
@@ -34,6 +35,7 @@ use crate::commands::rehearse::{self, RehearseCommand};
 use crate::commands::resolve::{self, ResolveArgs};
 use crate::commands::restore::{self, RestoreArgs};
 use crate::commands::save::{self, SaveArgs};
+use crate::commands::show::{self, ShowArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
@@ -46,7 +48,8 @@ use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice};
 use crate::CliError;
 
-#[derive(Debug, Args)]
+/// Global options accepted before or after any `ord` subcommand.
+#[derive(Debug, Default, PartialEq, Eq, Args)]
 struct GlobalArgs {
     /// Run as if ord was started in <PATH> instead of the current directory.
     /// May be repeated; each path is resolved relative to the previous one.
@@ -108,6 +111,8 @@ enum Command {
     Status(StatusArgs),
     /// Show line-level changes in the working copy or between revisions.
     Diff(DiffArgs),
+    /// Show revision metadata, signer provenance, and diff output.
+    Show(ShowArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
@@ -173,6 +178,8 @@ enum Command {
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand)]
     Rehearse(RehearseCommand),
+    /// Generate a sanitized diagnostic bundle for bug reports (read-only).
+    Bugreport(BugreportArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,6 +317,7 @@ fn run_with_sinks(
         Command::Init(a) => init::init(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
         Command::Diff(a) => diff::diff(a, &ctx),
+        Command::Show(a) => show::show(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
@@ -338,14 +346,17 @@ fn run_with_sinks(
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
+        Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
     }
 }
 
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Apply(args) if args.json => Some("apply"),
+        Command::Bugreport(args) if args.json => Some("bugreport"),
         Command::Status(args) if args.json => Some("status"),
         Command::Diff(args) if args.json => Some("diff"),
+        Command::Show(args) if args.json => Some("show"),
         Command::Evolog(args) if args.json => Some("evolog"),
         Command::Op(command) => match command {
             OpCommand::Log(args) if args.json => Some("op log"),
@@ -389,6 +400,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
             Some("rehearse inventory")
         }
         Command::Rehearse(RehearseCommand::Pairs(args)) if args.json => Some("rehearse pairs"),
+        Command::Rehearse(RehearseCommand::Pr(args)) if args.json => Some("rehearse pr"),
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),
@@ -450,6 +462,21 @@ fn expand_cli_aliases_from(
                 idx = idx.saturating_add(1);
                 continue;
             }
+        }
+        if text == "--no-pager" {
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        if text == "--color" || text == "--time" {
+            if raw_args.get(idx.saturating_add(1)).is_some() {
+                idx = idx.saturating_add(2);
+                continue;
+            }
+            return Ok(raw_args);
+        }
+        if text.starts_with("--color=") || text.starts_with("--time=") {
+            idx = idx.saturating_add(1);
+            continue;
         }
         if text.starts_with('-') {
             return Ok(raw_args);
@@ -647,7 +674,18 @@ pub fn run_binary() -> ExitCode {
     };
     let cli = match dispatch::parse_cli_from(&expanded_args) {
         Ok(cli) => cli,
-        Err(err) => err.exit(),
+        Err(err) => {
+            if dispatch::targets_proof_verify(&expanded_args)
+                && !matches!(
+                    err.kind(),
+                    clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+                )
+            {
+                let _ = err.print();
+                return ExitCode::from(64);
+            }
+            err.exit();
+        }
     };
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli.command);

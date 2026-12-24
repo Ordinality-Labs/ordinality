@@ -242,11 +242,6 @@ impl ScopeStore {
         &self.entries
     }
 
-    /// Returns the entry for `id`, if any.
-    pub fn get(&self, id: &KeyId) -> Option<&TrustEntry> {
-        self.entries.get(id)
-    }
-
     /// Sets the label for `id` in this scope.
     pub fn set_label(&mut self, id: KeyId, label: String) -> Result<(), CliError> {
         validate_label(&label)?;
@@ -320,25 +315,13 @@ impl TrustStore {
     /// Loads the merged local trust store for listing labels, warning and falling
     /// back to an empty store if it cannot be read.
     pub fn load_merged_or_warn(repo: &Repo) -> Self {
-        let mut stderr = std::io::stderr();
-        Self::load_merged_or_warn_to(repo, &mut stderr)
-    }
-
-    /// Like [`Self::load_merged_or_warn`], writing any warning through `ctx`.
-    pub fn load_merged_or_warn_ctx(repo: &Repo, ctx: &crate::commands::RunContext) -> Self {
-        let mut stderr = ctx.stderr_writer();
-        Self::load_merged_or_warn_to(repo, &mut stderr)
-    }
-
-    fn load_merged_or_warn_to(repo: &Repo, stderr: &mut dyn std::io::Write) -> Self {
         let global_store = crate::keys::device_key_store().ok();
         match Self::load_merged(Some(repo), global_store.as_ref()) {
             Ok(store) => store,
             Err(e) => {
-                let _ = writeln!(
-                    stderr,
+                pqvcs_cli_core::stderr::write_line(&format!(
                     "ord: warning: can't read the local trust store, so signer labels are not shown: {e}"
-                );
+                ));
                 Self::default()
             }
         }
@@ -380,7 +363,8 @@ impl TrustStore {
     }
 
     /// Returns the resolved trust entry for `id`, if present in either store.
-    pub fn get(&self, id: &KeyId) -> Option<&ResolvedTrust> {
+    #[cfg(test)]
+    pub(crate) fn get(&self, id: &KeyId) -> Option<&ResolvedTrust> {
         self.entries.get(id)
     }
 

@@ -80,6 +80,11 @@ impl OpLogPrefix {
     pub fn corruption(&self) -> Option<u64> {
         self.corruption
     }
+
+    /// The byte offset immediately after the last valid frame in the scanned prefix.
+    pub fn valid_prefix_bytes(&self) -> u64 {
+        self.report.unrecovered_tail_offset
+    }
 }
 
 /// `body` as a Stored_Record and the well-formed Local_Operation_Record it

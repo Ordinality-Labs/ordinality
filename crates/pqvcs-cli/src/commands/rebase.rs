@@ -85,7 +85,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     let signer =
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
-    let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
@@ -120,17 +120,19 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
     if needs_checkout {
-        checkout::checkout(
+        let (_, wc_state) = checkout::checkout_with_state(
             &repo,
             &mut idx,
             &signer,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
+            bridge.take_wc_state(),
         )
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
         })?;
+        bridge.set_wc_state(wc_state);
     }
 
     let mut out = format!(
@@ -150,7 +152,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     write_stdout(ctx, &out)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),

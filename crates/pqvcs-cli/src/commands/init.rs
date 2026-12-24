@@ -79,8 +79,8 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
     let staging = make_staging_dir(&root)?;
-    let op = match build_repository(&staging, &key_store, hash, profile, ctx) {
-        Ok(op) => op,
+    let (op, signer) = match build_repository(&staging, &key_store, hash, profile, ctx) {
+        Ok(built) => built,
         Err(error) => {
             let _ = fs::remove_dir_all(&staging);
             return Err(error);
@@ -103,7 +103,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
-        finish_snapshot(&root, &key_store, !args.no_git, preflight, ctx)
+        finish_snapshot(&root, &signer, !args.no_git, preflight, ctx)
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -142,25 +142,29 @@ fn build_repository(
     hash: HashAlgorithm,
     profile: Profile,
     ctx: &RunContext,
-) -> Result<ObjectId, CliError> {
+) -> Result<(ObjectId, crate::keys::Signer), CliError> {
     let repo = Repo::init(staging_root, hash, profile)?;
     let mut idx = super::open_index_write(&repo)?;
     let mut stderr = ctx.stderr_writer();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
 
-    let tree = Tree::empty().encode()?;
-    let tree_id = repo.store().put(&tree)?;
-    let change = Change {
-        id: ChangeId::random()?,
-        parents: Vec::new(),
-        predecessors: Vec::new(),
-        tree: tree_id,
-        description: Vec::new(),
-        time: SystemClock.now(),
-    };
-    let revision = repo.store().put(&change.encode()?)?;
-    let view = View::new(revision.clone(), Vec::new())?;
-    record(
+    let (revision, view) = repo.with_store_batch(|batch| {
+        let tree = Tree::empty().encode()?;
+        let tree_id = batch.put(&tree)?;
+        let change = Change {
+            id: ChangeId::random()?,
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree: tree_id,
+            description: Vec::new(),
+            time: SystemClock.now(),
+        };
+        let revision = batch.put(&change.encode()?)?;
+        let view = View::new(revision.clone(), Vec::new())?;
+        batch.put(&view.encode()?)?;
+        Ok::<_, CliError>((revision, view))
+    })?;
+    let op = record(
         &repo,
         &mut idx,
         &signer,
@@ -168,7 +172,8 @@ fn build_repository(
         &view,
         std::slice::from_ref(&revision),
         None,
-    )
+    )?;
+    Ok((op, signer))
 }
 
 /// Opens the renamed repository, colocates with Git unless the user opted
@@ -177,15 +182,13 @@ fn build_repository(
 /// warning names the explicit retry command (Requirement 4).
 fn finish_snapshot(
     cwd: &Path,
-    key_store: &KeyStore,
+    signer: &crate::keys::Signer,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let mut stderr = ctx.stderr_writer();
-    let signer = device_signer(&repo, key_store, &mut stderr)?;
     let mut bridge = super::BridgeContext::default();
     if colocate {
         if let Some((git, config)) = colocate_after_init(&repo, preflight, ctx)? {
@@ -195,11 +198,11 @@ fn finish_snapshot(
         crate::git::sync::import_before_snapshot_with_context(
             &repo,
             &mut idx,
-            &signer,
+            signer,
             &mut bridge,
         )?;
     }
-    let report = scan::snapshot_with_context(&repo, &mut idx, &signer, &[], &mut bridge)?;
+    let report = scan::snapshot_with_context(&repo, &mut idx, signer, &[], &mut bridge)?;
     for warning in &report.warnings {
         ctx.write_stderr_line(&format!("ord: warning: {warning}"));
     }
@@ -220,7 +223,7 @@ fn finish_snapshot(
         .collect();
     let tracked_files = count_tracked_files(&repo, &idx)?;
     let root_shown = escape(repo.root().as_os_str().as_encoded_bytes());
-    let text = format!(
+    let mut text = format!(
         "initialized ord repository at {root_shown}\n\
          \x20 git colocation: {git_status}\n\
          \x20 signing profile: {profile}\n\
@@ -228,8 +231,16 @@ fn finish_snapshot(
          \x20 tracked files: {tracked_files}\n\
          next: ord status, ord save -m \"<message>\", ord verify\n"
     );
+    if colocate && crate::git::colocate::is_colocated(&repo) {
+        text.push_str(&super::git::format_colocation_interop_notices(
+            &repo,
+            &idx,
+            bridge.git().map(|g| g.git_dir()),
+            bridge.config(),
+        )?);
+    }
     ctx.write_stdout(&text)?;
-    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+    super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))
 }
 
 fn count_tracked_files(repo: &Repo, idx: &OpIndex) -> Result<usize, CliError> {
