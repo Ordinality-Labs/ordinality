@@ -123,12 +123,16 @@ def load_matrix_pins() -> dict[str, Any]:
         fail("ERR_M8_MATRIX_BINARY_PIN", "candidate matrix pin is not an ancestor of HEAD", "$.matrixPins.candidate")
     hist_proof = git("show", f"{pins['historical']['sourceRevision']}:crates/pqvcs-server-core/src/change_proof.rs").stdout
     cand_rev = pins["candidate"]["sourceRevision"]
-    cand_wire = git("show", f"{cand_rev}:crates/pqvcs-wire/src/change_proof.rs", check=False)
-    if cand_wire.returncode == 0:
-        cand_proof = cand_wire.stdout
+    cand_wire_proofs = git("show", f"{cand_rev}:crates/pqvcs-wire-proofs/src/change_proof.rs", check=False)
+    if cand_wire_proofs.returncode == 0:
+        cand_proof = cand_wire_proofs.stdout
     else:
-        cand_proofs = git("show", f"{cand_rev}:crates/pqvcs-server-proofs/src/change_proof.rs", check=False)
-        cand_proof = cand_proofs.stdout if cand_proofs.returncode == 0 else git("show", f"{cand_rev}:crates/pqvcs-server-core/src/change_proof.rs").stdout
+        cand_wire = git("show", f"{cand_rev}:crates/pqvcs-wire/src/change_proof.rs", check=False)
+        if cand_wire.returncode == 0:
+            cand_proof = cand_wire.stdout
+        else:
+            cand_proofs = git("show", f"{cand_rev}:crates/pqvcs-server-proofs/src/change_proof.rs", check=False)
+            cand_proof = cand_proofs.stdout if cand_proofs.returncode == 0 else git("show", f"{cand_rev}:crates/pqvcs-server-core/src/change_proof.rs").stdout
     if b"change-proof/v2" in hist_proof:
         fail("ERR_M8_MATRIX_BINARY_PIN", "historical pin already contains the v2 change-proof implementation", "$.matrixPins.historical")
     if b"change-proof/v2" not in cand_proof:
