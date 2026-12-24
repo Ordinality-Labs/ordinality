@@ -311,12 +311,12 @@ fn preview(repo: &Repo, args: &PreviewArgs, ctx: &RunContext) -> Result<(), CliE
         write_atomic(&out_path, &bytes)?;
     }
     if args.json {
-        crate::term::print_direct(&json::success(
+        ctx.print_stdout(&json::success(
             "hosted preview",
             preview_json(&preview, digest),
         ))?;
     } else {
-        crate::term::print_human(&preview_text(&preview, digest), ctx.presentation())?;
+        ctx.print_human(&preview_text(&preview, digest))?;
     }
     Ok(())
 }
@@ -371,7 +371,7 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
                     crate::keys::ensure_signer_file(repo, &key_file.key)?;
                     write_transport_profile(repo, bundle, args.client_credentials.as_ref(), ctx)?;
                 }
-                crate::term::print_human("hosted enrollment already pinned\n", ctx.presentation())?;
+                ctx.print_human("hosted enrollment already pinned\n")?;
                 return Ok(());
             }
             Ok(_) if args.replace => {
@@ -400,7 +400,7 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
         crate::keys::ensure_signer_file(repo, &key_file.key)?;
         write_transport_profile(repo, bundle, args.client_credentials.as_ref(), ctx)?;
     }
-    crate::term::print_human(installed_status, ctx.presentation())?;
+    ctx.print_human(installed_status)?;
     Ok(())
 }
 
@@ -424,10 +424,7 @@ fn unenroll(repo: &Repo, args: &UnenrollArgs, ctx: &RunContext) -> Result<(), Cl
         _ => Path::new("."),
     };
     flush_dir(parent)?;
-    crate::term::print_human(
-        "hosted enrollment removed; local policy and proofs unchanged\n",
-        ctx.presentation(),
-    )?;
+    ctx.print_human("hosted enrollment removed; local policy and proofs unchanged\n")?;
     Ok(())
 }
 
@@ -435,19 +432,16 @@ fn status(repo: &Repo, args: &StatusArgs, ctx: &RunContext) -> Result<(), CliErr
     match read_pin_optional(repo)? {
         Some(pin) => {
             if args.json {
-                crate::term::print_direct(&json::success("hosted status", status_json(&pin)))?;
+                ctx.print_stdout(&json::success("hosted status", status_json(&pin)))?;
             } else {
-                crate::term::print_human(&status_text(&pin), ctx.presentation())?;
+                ctx.print_human(&status_text(&pin))?;
             }
         }
         None => {
             if args.json {
-                crate::term::print_direct(&json::success(
-                    "hosted status",
-                    status_unenrolled_json(),
-                ))?;
+                ctx.print_stdout(&json::success("hosted status", status_unenrolled_json()))?;
             } else {
-                crate::term::print_human(&status_unenrolled_text(), ctx.presentation())?;
+                ctx.print_human(&status_unenrolled_text())?;
             }
         }
     }
@@ -467,13 +461,10 @@ fn trust_publisher(
     fs::create_dir_all(&signers_dir)
         .map_err(|source| CliError::io(signers_dir.as_path(), source))?;
     crate::keys::ensure_signer_file(repo, &key_file.key)?;
-    crate::term::print_human(
-        &format!(
-            "trusted publisher key installed: {}\n",
-            hex::encode(key_file.key.key_id().as_bytes())
-        ),
-        ctx.presentation(),
-    )?;
+    ctx.print_human(&format!(
+        "trusted publisher key installed: {}\n",
+        hex::encode(key_file.key.key_id().as_bytes())
+    ))?;
     Ok(())
 }
 
@@ -489,12 +480,9 @@ fn set_sync(repo: &Repo, enabled: bool, ctx: &RunContext) -> Result<(), CliError
         .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
     write_atomic(&pin_path(repo), &bytes)?;
     if enabled {
-        crate::term::print_human("hosted sync enabled\n", ctx.presentation())?;
+        ctx.print_human("hosted sync enabled\n")?;
     } else {
-        crate::term::print_human(
-            "hosted sync disabled; local policy and proofs unchanged\n",
-            ctx.presentation(),
-        )?;
+        ctx.print_human("hosted sync disabled; local policy and proofs unchanged\n")?;
     }
     Ok(())
 }
@@ -632,7 +620,7 @@ pub(crate) fn verify_and_activate_policy_bytes(
     );
     if dry_run {
         if json_output {
-            crate::term::print_direct(&json::success(
+            ctx.print_stdout(&json::success(
                 command_label,
                 policy_import_json(candidate_policy, false, true, &rule_delta),
             ))?;
@@ -650,10 +638,7 @@ pub(crate) fn verify_and_activate_policy_bytes(
                     hex::encode(candidate_policy.digest)
                 )
             };
-            crate::term::print_human(
-                &format!("{preview_line}\n{status_line}\n"),
-                ctx.presentation(),
-            )?;
+            ctx.print_human(&format!("{preview_line}\n{status_line}\n"))?;
         }
         return Ok(());
     }
@@ -671,7 +656,7 @@ pub(crate) fn verify_and_activate_policy_bytes(
         }
     };
     if json_output {
-        crate::term::print_direct(&json::success(
+        ctx.print_stdout(&json::success(
             command_label,
             policy_import_json(policy, activated, false, &rule_delta),
         ))?;
@@ -689,10 +674,7 @@ pub(crate) fn verify_and_activate_policy_bytes(
                 hex::encode(policy.digest)
             )
         };
-        crate::term::print_human(
-            &format!("{preview_line}\n{status_line}\n"),
-            ctx.presentation(),
-        )?;
+        ctx.print_human(&format!("{preview_line}\n{status_line}\n"))?;
     }
     Ok(())
 }

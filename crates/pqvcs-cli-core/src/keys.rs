@@ -24,7 +24,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::atomic_rename::{atomic_publish_file, rename_with_retry, AtomicPublishOptions};
 use pqvcs_kernel::crypto::{
@@ -59,6 +59,14 @@ const MAX_SIGNER_FILE_LEN: u64 = 16 * 1024;
 const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 /// Attempts to pick an unused temporary name in the repository metadata directory.
 const TEMP_TRIES: usize = 32;
+
+/// Resolves the Device_Key_Dir using the CLI's environment overlay
+/// ([`crate::env::var_os`]), honoring thread-local test overrides in debug and
+/// test builds while delegating directly to `std::env::var_os` in release
+/// builds.
+pub fn device_key_store() -> Result<KeyStore, KeyStoreError> {
+    KeyStore::locate_device(crate::env::var_os).ok_or(KeyStoreError::NoLocation)
+}
 
 /// The key this process signs Operations with.
 #[derive(Debug)]
@@ -223,6 +231,7 @@ pub struct LazySigner<'a> {
     verified: VerifiedKeyStore<'a>,
     now: u64,
     mode: LazySignerMode,
+    notice: Option<RefCell<Box<dyn Write + 'a>>>,
     resolved: OnceCell<Signer>,
 }
 
@@ -263,6 +272,7 @@ impl<'a> LazySigner<'a> {
                     verified,
                     now,
                     mode: LazySignerMode::Device,
+                    notice: None,
                     resolved: OnceCell::new(),
                 })
             }
@@ -291,10 +301,18 @@ impl<'a> LazySigner<'a> {
                     verified,
                     now,
                     mode,
+                    notice: None,
                     resolved: OnceCell::new(),
                 })
             }
         }
+    }
+
+    /// Routes the one-time device key creation notice to `notice` instead of
+    /// process `stderr`.
+    pub fn with_notice(mut self, notice: impl Write + 'a) -> Self {
+        self.notice = Some(RefCell::new(Box::new(notice)));
+        self
     }
 
     /// Like [`Self::new`], reading variables through `env`.
@@ -333,6 +351,7 @@ impl<'a> LazySigner<'a> {
             verified,
             now,
             mode,
+            notice: None,
             resolved: OnceCell::new(),
         })
     }
@@ -349,9 +368,15 @@ impl<'a> LazySigner<'a> {
     }
 
     /// Resolves and caches the underlying [`Signer`], writing the one-time
-    /// device key creation notice to stderr if a new device key is created.
+    /// device key creation notice to the configured notice writer (or stderr
+    /// by default) if a new device key is created.
     pub fn resolve(&self) -> Result<&Signer, CliError> {
-        self.resolve_with_notice(&mut io::stderr())
+        if let Some(notice) = &self.notice {
+            let mut writer = notice.borrow_mut();
+            self.resolve_with_notice(&mut **writer)
+        } else {
+            self.resolve_with_notice(&mut io::stderr())
+        }
     }
 
     fn resolve_with_notice(&self, notice: &mut dyn Write) -> Result<&Signer, CliError> {
@@ -388,6 +413,17 @@ pub fn current_signer(repo: &Repo, store: &KeyStore, now: u64) -> Result<Signer,
     signer_with_credentials(repo, store, now, None)
 }
 
+/// Like [`current_signer`], writing any one-time device key creation notice to
+/// `notice` instead of process `stderr`.
+pub fn current_signer_with_notice(
+    repo: &Repo,
+    store: &KeyStore,
+    now: u64,
+    notice: &mut dyn Write,
+) -> Result<Signer, CliError> {
+    signer_with_credentials_and_notice(repo, store, now, None, notice)
+}
+
 /// Resolves the signer using explicit `credentials` when provided, falling back
 /// to process-global [`AGENT_RUN_VAR`] and [`AGENT_KEY_VAR`] when `credentials`
 /// is `None`.
@@ -400,7 +436,9 @@ pub fn signer_with_credentials(
     signer_with_credentials_and_notice(repo, store, now, credentials, &mut io::stderr())
 }
 
-fn signer_with_credentials_and_notice(
+/// Like [`signer_with_credentials`], writing any one-time device key creation
+/// notice to `notice` instead of process `stderr`.
+pub fn signer_with_credentials_and_notice(
     repo: &Repo,
     store: &KeyStore,
     now: u64,
@@ -890,84 +928,13 @@ fn env_setting_placeholder() -> &'static str {
     }
 }
 
-/// Resolves `path` (relative to `base` if not absolute) by canonicalizing its
-/// deepest existing ancestor and replaying any non-existent trailing components.
-fn resolve_path(path: &Path, base: &Path) -> Result<PathBuf, CliError> {
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        base.join(path)
-    };
-    let mut comps = abs.components();
-    let mut tail = Vec::new();
-    let mut resolved = loop {
-        let cur = comps.as_path();
-        match fs::canonicalize(cur) {
-            Ok(canon) => break canon,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                let Some(comp) = comps.next_back() else {
-                    return Ok(normalize_lexical(&abs));
-                };
-                tail.push(comp);
-            }
-            Err(source) => return Err(CliError::io(cur, source)),
-        }
-    };
-    for comp in tail.into_iter().rev() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::Normal(part) => resolved.push(part),
-            Component::RootDir | Component::Prefix(_) => {}
-        }
-    }
-    Ok(resolved)
-}
-
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
-fn path_starts_with(candidate: &Path, root: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        let mut c_iter = candidate.components();
-        for r_comp in root.components() {
-            let Some(c_comp) = c_iter.next() else {
-                return false;
-            };
-            if c_comp.as_os_str().to_string_lossy().to_lowercase()
-                != r_comp.as_os_str().to_string_lossy().to_lowercase()
-            {
-                return false;
-            }
-        }
-        true
-    }
-    #[cfg(not(windows))]
-    {
-        candidate.starts_with(root)
-    }
-}
+mod path_guard;
+use path_guard::{path_starts_with, resolve_path};
 
 /// Signature-dependent tests: they generate, load and verify keys, so they
 /// run in both builds (the `backend_tests` marker of issue #20).
 #[cfg(test)]
 mod backend_tests;
+
+#[cfg(test)]
+mod env_tests;

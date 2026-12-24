@@ -61,7 +61,7 @@ pub fn completions(args: &CompletionsArgs, ctx: &RunContext) -> Result<(), CliEr
     let mut buf = Vec::new();
     generate(args.shell.to_clap_shell(), &mut cmd, "ord", &mut buf);
 
-    let mut out = io::stdout().lock();
+    let mut out = ctx.stdout_writer();
     match out.write_all(&buf).and_then(|()| out.flush()) {
         Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(CliError::Io {
             path: PathBuf::from("standard output"),

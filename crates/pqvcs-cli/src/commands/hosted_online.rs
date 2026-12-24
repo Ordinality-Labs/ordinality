@@ -316,7 +316,7 @@ pub(crate) fn proof_push(
     }
     let receipt_digest = change_proof::sha384(&response.result);
     if args.json {
-        crate::term::print_direct(&json::success(
+        ctx.print_stdout(&json::success(
             "hosted proof-push",
             Json::Object(vec![
                 ("schema", Json::text("ordinality.hosted-proof-push.v1")),
@@ -327,16 +327,13 @@ pub(crate) fn proof_push(
             ]),
         ))?;
     } else {
-        crate::term::print_human(
-            &format!(
-                "hosted proof pushed: {} (proof_id={}, outcome={}, receipt_digest={})\n",
-                name,
-                hex::encode(proof_id),
-                response.outcome,
-                hex::encode(receipt_digest),
-            ),
-            ctx.presentation(),
-        )?;
+        ctx.print_human(&format!(
+            "hosted proof pushed: {} (proof_id={}, outcome={}, receipt_digest={})\n",
+            name,
+            hex::encode(proof_id),
+            response.outcome,
+            hex::encode(receipt_digest),
+        ))?;
     }
     Ok(())
 }
@@ -401,7 +398,7 @@ pub(crate) fn sync_status(
     };
 
     if args.json {
-        crate::term::print_direct(&json::success(
+        ctx.print_stdout(&json::success(
             "hosted sync-status",
             Json::Object(vec![
                 ("schema", Json::text("ordinality.hosted-sync-status.v1")),
@@ -423,13 +420,10 @@ pub(crate) fn sync_status(
             ]),
         ))?;
     } else {
-        crate::term::print_human(
-            &format!(
-                "hosted sync status\nsync_enabled = {}\nremote_reachable = true\nremote_outcome = {}\npolicy_sync = {}\n",
-                pin.sync_enabled, response.outcome, policy_sync_state
-            ),
-            ctx.presentation(),
-        )?;
+        ctx.print_human(&format!(
+            "hosted sync status\nsync_enabled = {}\nremote_reachable = true\nremote_outcome = {}\npolicy_sync = {}\n",
+            pin.sync_enabled, response.outcome, policy_sync_state
+        ))?;
     }
     Ok(())
 }
