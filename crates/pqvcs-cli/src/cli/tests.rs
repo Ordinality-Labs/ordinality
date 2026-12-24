@@ -1,0 +1,373 @@
+use std::ffi::OsString;
+
+use clap::{Command as ClapCommand, CommandFactory, Parser};
+
+use super::dispatch::{
+    build_scoped_command, parse_cli_from, scan_stage_one, NestedChild, TopCommand,
+};
+use super::{match_fast_path, Cli, FastPath};
+
+fn os_args(items: &[&str]) -> Vec<OsString> {
+    items.iter().map(OsString::from).collect()
+}
+
+#[test]
+fn fast_path_matches_exact_commands() {
+    assert_eq!(
+        match_fast_path(&os_args(&["version"])),
+        Some(FastPath::Version { json: false })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["--version"])),
+        Some(FastPath::Version { json: false })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["-V"])),
+        Some(FastPath::Version { json: false })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["version", "--json"])),
+        Some(FastPath::Version { json: true })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["status"])),
+        Some(FastPath::Status)
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["config", "list"])),
+        Some(FastPath::ConfigList { json: false })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["config", "list", "--json"])),
+        Some(FastPath::ConfigList { json: true })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["config", "path"])),
+        Some(FastPath::ConfigPath { json: false })
+    );
+    assert_eq!(
+        match_fast_path(&os_args(&["config", "path", "--json"])),
+        Some(FastPath::ConfigPath { json: true })
+    );
+}
+
+#[test]
+fn fast_path_falls_through_for_flags_help_and_extra_args() {
+    for args in [
+        &[][..],
+        &["-h"],
+        &["--help"],
+        &["version", "--help"],
+        &["version", "-h"],
+        &["version", "--json", "--json"],
+        &["--json", "version"],
+        &["-C", ".", "version"],
+        &["-C", ".", "--version"],
+        &["-C", ".", "-V"],
+        &["--version", "--extra"],
+        &["-V", "--extra"],
+        &["-R", ".", "version"],
+        &["--repository", ".", "version"],
+        &["status", "--help"],
+        &["status", "--json"],
+        &["-C", ".", "status"],
+        &["-R", ".", "status"],
+        &["config"],
+        &["config", "--help"],
+        &["config", "list", "--help"],
+        &["config", "list", "--json", "--extra"],
+        &["config", "path", "--help"],
+        &["config", "get", "format"],
+        &["save", "-m", "hi"],
+    ] {
+        assert_eq!(match_fast_path(&os_args(args)), None, "args={args:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fast_path_rejects_non_utf8_trailing_arg() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let bad = OsStr::from_bytes(b"\xff").to_os_string();
+    assert_eq!(
+        match_fast_path(&[OsString::from("version"), bad.clone()]),
+        None
+    );
+    assert_eq!(
+        match_fast_path(&[OsString::from("config"), OsString::from("list"), bad]),
+        None
+    );
+}
+
+fn count_subcommands(cmd: &ClapCommand) -> usize {
+    cmd.get_subcommands()
+        .map(|sub| 1 + count_subcommands(sub))
+        .sum()
+}
+
+fn assert_parse_matches_full_cli(args: &[&str]) {
+    let mut full_args = Vec::with_capacity(args.len() + 1);
+    full_args.push(OsString::from("ord"));
+    full_args.extend(args.iter().map(OsString::from));
+
+    let expected = Cli::try_parse_from(&full_args);
+    let actual = parse_cli_from(&full_args);
+
+    match (expected, actual) {
+        (Ok(exp), Ok(act)) => {
+            assert_eq!(
+                format!("{exp:?}"),
+                format!("{act:?}"),
+                "parsed Cli mismatch for args={args:?}"
+            );
+        }
+        (Err(exp), Err(act)) => {
+            assert_eq!(
+                exp.kind(),
+                act.kind(),
+                "clap error kind mismatch for args={args:?}\nexpected:\n{}\nactual:\n{}",
+                exp.render(),
+                act.render(),
+            );
+            assert_eq!(
+                exp.exit_code(),
+                act.exit_code(),
+                "exit code mismatch for args={args:?}"
+            );
+            assert_eq!(
+                exp.render().to_string(),
+                act.render().to_string(),
+                "rendered output mismatch for args={args:?}"
+            );
+        }
+        (Ok(exp), Err(act)) => {
+            panic!(
+                "expected Ok({exp:?}) for args={args:?}, got Err:\n{}",
+                act.render()
+            );
+        }
+        (Err(exp), Ok(act)) => {
+            panic!(
+                "expected Err({}) for args={args:?}, got Ok({act:?})",
+                exp.render()
+            );
+        }
+    }
+}
+
+#[test]
+fn two_stage_registry_covers_every_top_and_nested_subcommand() {
+    let full = Cli::command();
+    let total = count_subcommands(&full);
+    assert!(
+        total >= 70,
+        "expected full Cli tree to have >= 70 subcommands, got {total}"
+    );
+
+    for top_sub in full.get_subcommands() {
+        let top_name = top_sub.get_name();
+        if top_name == "help" {
+            continue;
+        }
+        let top = TopCommand::from_name(top_name)
+            .unwrap_or_else(|| panic!("TopCommand missing top-level subcommand {top_name:?}"));
+        assert_eq!(top.cli_name(), top_name);
+
+        if top.is_group() {
+            for child_sub in top_sub.get_subcommands() {
+                let child_name = child_sub.get_name();
+                if child_name == "help" {
+                    continue;
+                }
+                assert!(
+                    NestedChild::from_group_and_name(top, child_name).is_some(),
+                    "NestedChild missing {top_name} {child_name}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn differential_all_top_and_nested_help_and_errors() {
+    let full = Cli::command();
+
+    for top_sub in full.get_subcommands() {
+        let top_name = top_sub.get_name();
+        if top_name == "help" {
+            continue;
+        }
+        assert_parse_matches_full_cli(&[top_name, "--help"]);
+        assert_parse_matches_full_cli(&[top_name, "-h"]);
+        assert_parse_matches_full_cli(&[top_name, "--no-such-flag-xyz"]);
+        assert_parse_matches_full_cli(&[top_name, "-V"]);
+        assert_parse_matches_full_cli(&["-C", ".", top_name, "--help"]);
+
+        if top_sub.has_subcommands() {
+            assert_parse_matches_full_cli(&[top_name]);
+            assert_parse_matches_full_cli(&[top_name, "help"]);
+            assert_parse_matches_full_cli(&[top_name, "no-such-child"]);
+            for child_sub in top_sub.get_subcommands() {
+                let child_name = child_sub.get_name();
+                if child_name == "help" {
+                    continue;
+                }
+                assert_parse_matches_full_cli(&[top_name, child_name, "--help"]);
+                assert_parse_matches_full_cli(&[top_name, child_name, "-h"]);
+                assert_parse_matches_full_cli(&[top_name, child_name, "--no-such-flag-xyz"]);
+                assert_parse_matches_full_cli(&[top_name, child_name, "-V"]);
+                assert_parse_matches_full_cli(&[top_name, "help", child_name]);
+            }
+        }
+    }
+}
+
+#[test]
+fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
+    for args in [
+        // Fallbacks and top-level help/version
+        &[][..],
+        &["-h"],
+        &["--help"],
+        &["-V"],
+        &["--version"],
+        &["help"],
+        &["help", "status"],
+        &["help", "config", "get"],
+        &["no-such-command"],
+        &["--", "status"],
+        &["-C"],
+        &["-R"],
+        &["--repository"],
+        &["--color"],
+        &["--time"],
+        &["-C", "-h", "status"],
+        &["-C", "--help", "status"],
+        &["--no-pager=true", "status"],
+        &["--unknown-global", "status"],
+        // Global flags before, after, and between subcommands
+        &["-C", ".", "version"],
+        &["-C.", "version", "--json"],
+        &["-C", "a", "-C", "b", "status", "--json"],
+        &["status", "-C", ".", "--json"],
+        &["-R", ".", "status"],
+        &["-R.", "status"],
+        &["--repository", ".", "status"],
+        &["--repository=.", "status"],
+        &["--color", "never", "--no-pager", "--time", "iso", "status"],
+        &["--color=always", "--time=relative", "status", "--no-pager"],
+        &["config", "-C", ".", "get", "format"],
+        &["-C", ".", "config", "get", "format", "--json"],
+        &["config", "get", "format", "-C", "."],
+        &["config", "set", "ui.color", "never"],
+        &["config", "unset", "ui.color"],
+        &["config", "list", "--global", "--json"],
+        &["config", "path", "--local"],
+        // -C / -R conflicts in all positions
+        &["-C", ".", "-R", ".", "status"],
+        &["status", "-C", ".", "-R", "."],
+        &["-C", ".", "status", "--repository", "."],
+        &["config", "-C", ".", "get", "-R", ".", "format"],
+        &["-C", ".", "config", "get", "format", "--repository=."],
+        // Nested groups (including unit variants and kebab-case children)
+        &["op", "log", "-n", "5", "--json"],
+        &["op", "show", "@", "--stat"],
+        &["op", "diff", "--from", "@-"],
+        &["proof", "show", "bundle.ocp", "--json"],
+        &["proof", "verify", "bundle.ocp", "--json"],
+        &["hosted", "status", "--json"],
+        &["hosted", "disable-sync"],
+        &["hosted", "enable-sync"],
+        &["git", "colocate"],
+        &["git", "sync"],
+        &["git", "fetch", "--all"],
+        &["git", "mapping", "--json"],
+        &["file", "list", "--json"],
+        &["file", "show", "README.md"],
+        &["file", "annotate", "README.md"],
+        &["file", "search", "pattern"],
+        &["blame", "README.md"],
+        &["tag", "list", "--json"],
+        &["tag", "set", "v1"],
+        &["tag", "delete", "v1"],
+        &["key", "list", "--json"],
+        &["key", "export"],
+        &["rehearse", "inventory", "--json"],
+        &["rehearse", "pairs", "--json"],
+        // Agent (optional subcommand + trailing command after --)
+        &["agent", "--name", "bot", "--hours", "2", "--", "true"],
+        &["agent", "list", "--json"],
+        &["agent", "show", "abcd", "--stat"],
+        &["agent", "diff", "abcd"],
+        &["agent", "policy", "--json"],
+        &["agent", "close", "--all", "--json"],
+        // Usage errors from cli_usage.rs
+        &["status", "--no-such-flag"],
+        &["undo", "--op", "a", "--run", "b"],
+        &["undo", "--yes"],
+        &["agent", "--hours", "x", "--", "true"],
+        &["agent", "--name", "a"],
+        &["log", "--ops", "-r", "main"],
+        &["log", "--ops", "a.txt"],
+        &["who", "-r", "main"],
+        &["who", "-n", "1"],
+        &["config", "get"],
+    ] {
+        assert_parse_matches_full_cli(args);
+    }
+}
+
+#[test]
+fn non_fast_path_commands_build_scoped_tree_not_full_tree() {
+    let full_count = count_subcommands(&Cli::command());
+    assert!(full_count >= 70, "full_count={full_count}");
+
+    for (args, expected_subcommands) in [
+        (&["ord", "-C", ".", "version"][..], 1usize),
+        (&["ord", "status", "--json"], 1),
+        (&["ord", "-C", ".", "status"], 1),
+        (&["ord", "config", "get", "format"], 2),
+        (&["ord", "-C", ".", "config", "get", "format"], 2),
+        (&["ord", "hosted", "disable-sync"], 2),
+        (&["ord", "git", "sync"], 2),
+        (&["ord", "op", "log", "-n", "5"], 2),
+    ] {
+        let os = os_args(args);
+        let stage_one =
+            scan_stage_one(&os).unwrap_or_else(|| panic!("expected stage_one match for {args:?}"));
+        let scoped = build_scoped_command(stage_one);
+        let scoped_count = count_subcommands(&scoped);
+        assert_eq!(
+            scoped_count, expected_subcommands,
+            "expected scoped tree of {expected_subcommands} subcommands for {args:?}, got {scoped_count} (full={full_count})"
+        );
+    }
+}
+
+#[test]
+fn builtin_commands_matches_clap_subcommands_without_duplicates() {
+    use std::collections::BTreeSet;
+
+    let mut cmd = Cli::command();
+    cmd.build();
+
+    let mut clap_commands: BTreeSet<&str> = BTreeSet::new();
+    for sub in cmd.get_subcommands() {
+        clap_commands.insert(sub.get_name());
+        for alias in sub.get_all_aliases() {
+            clap_commands.insert(alias);
+        }
+    }
+
+    let builtin_commands: BTreeSet<&str> = crate::prefs::BUILTIN_COMMANDS.iter().copied().collect();
+    assert_eq!(
+        builtin_commands.len(),
+        crate::prefs::BUILTIN_COMMANDS.len(),
+        "prefs::BUILTIN_COMMANDS contains duplicate entries"
+    );
+    assert_eq!(
+        builtin_commands, clap_commands,
+        "prefs::BUILTIN_COMMANDS drifted from clap top-level subcommands"
+    );
+}

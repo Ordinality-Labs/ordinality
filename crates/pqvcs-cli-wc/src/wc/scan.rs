@@ -8,7 +8,7 @@ use std::fmt;
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufReader};
 use std::ops::Bound;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -21,11 +21,11 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::wc::file_kind;
-use crate::wc::ignore::{git_excludes, git_excludes_with_resolved, ExcludeSource, IgnoreRules};
+use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
-use crate::wc::state::{
-    fingerprint_of_metadata, mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState,
-};
+#[cfg(not(windows))]
+use crate::wc::state::fingerprint_of_metadata;
+use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState};
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
@@ -326,7 +326,7 @@ pub fn scan_revision_with_store_and_rules(
     };
     // Requirement 5.1: a Repository with a Colocated_Git also reads Git's own
     // exclude files, below every `.gitignore`.
-    let excludes_read = scan.add_excludes(repo.root(), repo.dir(), git_rules.excludes_file);
+    let excludes_read = scan.add_excludes(repo.root(), repo.dir(), git_rules.excludes.as_deref());
     // Steps 1 to 3.
     if excludes_read {
         scan.walk(repo.root(), b"", false)?;
@@ -496,16 +496,20 @@ impl Scan<'_> {
         &mut self,
         root: &Path,
         ord_dir: &Path,
-        pre_resolved_excludes: Option<Option<std::path::PathBuf>>,
+        pre_resolved: Option<&[(ExcludeSource, PathBuf)]>,
     ) -> bool {
-        let files = match pre_resolved_excludes {
-            Some(path) => git_excludes_with_resolved(root, ord_dir, path),
-            None => git_excludes(root, ord_dir),
+        let fallback;
+        let files: &[(ExcludeSource, PathBuf)] = match pre_resolved {
+            Some(files) => files,
+            None => match git_excludes(root, ord_dir) {
+                Some(files) => {
+                    fallback = files;
+                    &fallback
+                }
+                None => return true,
+            },
         };
-        let Some(files) = files else {
-            return true;
-        };
-        for (source, path) in &files {
+        for (source, path) in files {
             let read = match source {
                 ExcludeSource::InfoExclude => read_bounded(path, MAX_EXCLUDE_FILE_BYTES),
                 ExcludeSource::ExcludesFile => {
@@ -999,6 +1003,21 @@ impl Scan<'_> {
             Read::Stored(id, size) => (id, size),
             Read::Gone | Read::Failed => return Ok(()),
         };
+        #[cfg(unix)]
+        let fp = (size == meta.len())
+            .then(|| fingerprint_of_metadata(meta))
+            .flatten();
+        #[cfg(windows)]
+        let fp = (size == meta.len())
+            .then(|| {
+                pqvcs_cli_core::windows_file_info::regular_file_info_for_path(abs)
+                    .ok()
+                    .flatten()
+                    .filter(|info| info.size == size && info.mtime_ns == mtime)
+                    .map(|info| info.wc_fingerprint())
+            })
+            .flatten();
+        #[cfg(not(any(unix, windows)))]
         let fp = (size == meta.len())
             .then(|| fingerprint_of_metadata(meta))
             .flatten();
