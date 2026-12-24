@@ -60,10 +60,19 @@ pub fn load_change_from_store(store: &dyn ObjectStore, id: &ObjectId) -> Result<
 
 /// Reads at most `max` bytes of `path`; a longer file is `InvalidData`.
 pub fn read_bounded(path: &Path, max: u64) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(max.saturating_add(1))
-        .read_to_end(&mut bytes)?;
+    let file = File::open(path)?;
+    let read_cap = max.saturating_add(1);
+    let fallback = read_cap.min(4096);
+    let hinted = file
+        .metadata()
+        .ok()
+        .map(|meta| meta.len())
+        .filter(|&len| len > 0)
+        .map_or(fallback, |len| len.saturating_add(32).min(read_cap));
+    let initial_cap =
+        usize::try_from(hinted).unwrap_or_else(|_| usize::try_from(fallback).unwrap_or(0));
+    let mut bytes = Vec::with_capacity(initial_cap);
+    file.take(read_cap).read_to_end(&mut bytes)?;
     if u64::try_from(bytes.len()).map_or(true, |n| n > max) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "file too long"));
     }
@@ -197,6 +206,31 @@ mod tests {
         let sibling = Path::new("/nonexistent/ord-root-other/file.txt");
         assert_eq!(strip_repo_prefix(sibling, root, false), None);
         assert_eq!(strip_repo_prefix(sibling, root, true), None);
+    }
+
+    #[test]
+    fn read_bounded_handles_empty_exact_limit_over_limit_and_extreme_bounds() {
+        let f = crate::ops::test_support::fixture();
+        let base = f.repo.root();
+
+        let empty_path = base.join("empty.bin");
+        fs::write(&empty_path, b"").unwrap();
+        assert_eq!(read_bounded(&empty_path, 0).unwrap(), b"");
+        assert_eq!(read_bounded(&empty_path, 64).unwrap(), b"");
+
+        let exact_path = base.join("exact.bin");
+        let payload = vec![b'x'; 256];
+        fs::write(&exact_path, &payload).unwrap();
+        assert_eq!(read_bounded(&exact_path, 256).unwrap(), payload);
+        assert_eq!(read_bounded(&exact_path, u64::MAX).unwrap(), payload);
+
+        let over_err = read_bounded(&exact_path, 255).unwrap_err();
+        assert_eq!(over_err.kind(), io::ErrorKind::InvalidData);
+
+        let one_byte_path = base.join("one.bin");
+        fs::write(&one_byte_path, b"a").unwrap();
+        let zero_max_err = read_bounded(&one_byte_path, 0).unwrap_err();
+        assert_eq!(zero_max_err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
