@@ -563,10 +563,16 @@ fn m6_archive_negative_scope_closure_digest_proof_and_budget_fail_closed() {
         .unwrap()
         .checked_sub(boundary_fixture.signed.proof_bytes.len())
         .unwrap();
-    let exact_bytes = boundary_fixture.proof_input_raw_objects(vec![dependency(
-        "objects/z-filler.bin",
-        vec![7; filler_len],
-    )]);
+    let mut filler = Vec::with_capacity(filler_len + 1);
+    filler.resize(filler_len, 7);
+    let mut budget_input = boundary_fixture.proof_input_raw_objects(vec![ArchiveObjectInput {
+        name: "objects/z-filler.bin".to_owned(),
+        kind: ArchiveObjectKind::Dependency,
+        class: EvidenceClass::DependencyObjects,
+        object_id: [7; 48],
+        bytes: filler,
+        in_declared_closure: true,
+    }]);
     let mut byte_archive = HostedArchiveService::new();
     let mut byte_store = SimArchiveStore::new();
     assert!(matches!(
@@ -574,7 +580,7 @@ fn m6_archive_negative_scope_closure_digest_proof_and_budget_fail_closed() {
             .retain_proof_set(
                 boundary_fixture.a1,
                 &request("bytes-exact"),
-                &exact_bytes,
+                &budget_input,
                 SVC_T6_ARCHIVE_INTAKE_MS,
                 &boundary_fixture.scopes,
                 &mut byte_store,
@@ -582,17 +588,14 @@ fn m6_archive_negative_scope_closure_digest_proof_and_budget_fail_closed() {
             .unwrap_err(),
         HostedArchiveError::MalformedInput("unselected closure object")
     ));
-    let over_bytes = boundary_fixture.proof_input_raw_objects(vec![dependency(
-        "objects/z-filler.bin",
-        vec![7; filler_len + 1],
-    )]);
+    budget_input.objects[0].bytes.push(7);
     let mut over_byte_archive = HostedArchiveService::new();
     let mut over_byte_store = SimArchiveStore::new();
     let error = over_byte_archive
         .retain_proof_set(
             boundary_fixture.a1,
             &request("bytes-over"),
-            &over_bytes,
+            &budget_input,
             SVC_T6_ARCHIVE_INTAKE_MS,
             &boundary_fixture.scopes,
             &mut over_byte_store,
@@ -600,6 +603,20 @@ fn m6_archive_negative_scope_closure_digest_proof_and_budget_fail_closed() {
         .unwrap_err();
     assert_eq!(
         error,
+        HostedArchiveError::ResourceLimit("archive request bytes")
+    );
+    let reused_id_error = archive
+        .retain_proof_set(
+            fixture.a1,
+            &request("archive-access-matrix"),
+            &budget_input,
+            SVC_T6_ARCHIVE_INTAKE_MS,
+            &fixture.scopes,
+            &mut store,
+        )
+        .unwrap_err();
+    assert_eq!(
+        reused_id_error,
         HostedArchiveError::ResourceLimit("archive request bytes")
     );
 }
