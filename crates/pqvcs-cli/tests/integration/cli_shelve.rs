@@ -255,6 +255,10 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
     let keep_raw = fs::read_to_string(ord.work().join(".ord/shelves/keep-me.json")).unwrap();
     let keep_shelf_tree = ObjectId::parse(&extract_json_str(&keep_raw, "shelf_tree")).unwrap();
 
+    // Save the remaining unshelved edit to b.txt so ord gc's orphan guard allows GC to run;
+    // keep-me's shelf_tree remains a standalone object not referenced by the oplog.
+    save(&ord, "keep b");
+
     // Run GC while keep-me is active: its shelf_tree and descendants must remain readable.
     ok(ord.run(["gc"]));
     {
@@ -273,6 +277,7 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
 
     // Create a second path-scoped shelf (loose standalone shelf_tree), drop it, then run GC.
     write(&ord, "a.txt", b"a-shelved-2\n");
+    write(&ord, "b.txt", b"b-dirty-2\n");
     ok(ord.run(["shelve", "push", "drop-me", "a.txt"]));
     let drop_raw = fs::read_to_string(ord.work().join(".ord/shelves/drop-me.json")).unwrap();
     let drop_shelf_tree = ObjectId::parse(&extract_json_str(&drop_raw, "shelf_tree")).unwrap();
@@ -283,6 +288,7 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
     );
 
     ok(ord.run(["shelve", "drop", "drop-me"]));
+    save(&ord, "keep b2");
     let gc_out = ok(ord.run(["gc", "--json"]));
     assert!(
         !drop_loose_path.exists(),
