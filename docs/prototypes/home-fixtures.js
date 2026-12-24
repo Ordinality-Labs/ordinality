@@ -41,7 +41,6 @@
       files: {
         'src/auth/token.rs': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 1, text: '//! Token verification module (initialized).' },
@@ -50,7 +49,6 @@
         },
         'src/auth/session.rs': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 1, text: '//! Session rotation module (initialized).' },
@@ -59,12 +57,11 @@
         },
         'Cargo.toml': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-4089-cargo-1',
               header: '@@ -1,3 +1,6 @@ [package]',
-              status: 'staged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 1, newLine: 1, text: '  [package]' },
                 { type: 'add', oldLine: null, newLine: 2, text: '+ name = "app-repo"' },
@@ -92,12 +89,11 @@
       files: {
         'src/auth/token.rs': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-4090-token-1',
               header: '@@ -10,5 +10,7 @@ impl TokenValidator {',
-              status: 'staged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 10, newLine: 10, text: '  pub fn new(decoding_key: DecodingKey) -> Self {' },
                 { type: 'del', oldLine: 11, newLine: null, text: '-     Self { decoding_key }' },
@@ -111,12 +107,11 @@
         },
         'src/auth/session.rs': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-4090-session-1',
               header: '@@ -38,4 +38,5 @@ impl SessionStore {',
-              status: 'staged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 38, newLine: 38, text: '  pub fn default_ttl() -> Duration {' },
                 { type: 'add', oldLine: null, newLine: 39, text: '+     Duration::hours(24)' },
@@ -128,12 +123,11 @@
         },
         'Cargo.toml': {
           status: 'M',
-          staged: false,
           hunks: [
             {
               id: 'hunk-4090-cargo-1',
               header: '@@ -1,4 +1,4 @@ [package]',
-              status: 'unstaged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 1, newLine: 1, text: '  [package]' },
                 { type: 'ctx', oldLine: 2, newLine: 2, text: '  name = "app-repo"' },
@@ -161,12 +155,11 @@
       files: {
         'src/auth/token.rs': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-4091-token-1',
               header: '@@ -14,7 +14,9 @@ impl TokenValidator {',
-              status: 'staged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 14, newLine: 14, text: '  pub fn verify(&self, token: &str) -> Result<Claims, AuthError> {' },
                 { type: 'del', oldLine: 15, newLine: null, text: '-     let leeway = Duration::seconds(60);' },
@@ -183,12 +176,11 @@
         },
         'src/auth/session.rs': {
           status: 'M',
-          staged: false,
           hunks: [
             {
               id: 'hunk-4091-session-1',
               header: '@@ -42,4 +42,4 @@ impl SessionStore {',
-              status: 'unstaged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 42, newLine: 42, text: '  pub fn rotate(&mut self) -> SessionId {' },
                 { type: 'del', oldLine: 43, newLine: null, text: '-     self.ttl = Duration::hours(24);' },
@@ -201,7 +193,6 @@
         },
         'Cargo.toml': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 1, text: '  [package]' },
@@ -226,7 +217,6 @@
       files: {
         'src/auth/token.rs': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 14, text: '  pub fn verify(&self, token: &str) -> Result<Claims, AuthError> {' },
@@ -239,12 +229,11 @@
         },
         'src/auth/session.rs': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-4092-session-1',
               header: '@@ -41,5 +41,7 @@ impl SessionStore {',
-              status: 'staged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 41, newLine: 41, text: '  pub fn rotate(&mut self) -> SessionId {' },
                 { type: 'ctx', oldLine: 42, newLine: 42, text: '      self.ttl = Duration::hours(12);' },
@@ -258,7 +247,6 @@
         },
         'Cargo.toml': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 1, text: '  [package]' },
@@ -280,13 +268,12 @@
       parents: [],
       changedFilesLabel: '1 changed file',
       tooltipStatus: 'verified',
-      proofDigest: 'b3:51a0c3e4f8290b11',
+      proofDigest: 'sha384:51a0c3e4f8290b11',
       reverted: false,
       defaultFile: 'Cargo.toml',
       files: {
         'src/auth/oauth2.rs': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 1, text: '//! OAuth2 authorization code flow scaffold.' },
@@ -295,7 +282,6 @@
         },
         'src/auth/pkce.rs': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 1, text: '//! PKCE S256 challenge helpers.' },
@@ -304,16 +290,15 @@
         },
         'Cargo.toml': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-5101-cargo-1',
               header: '@@ -8,3 +8,5 @@ [dependencies]',
-              status: 'staged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 8, newLine: 8, text: '  [dependencies]' },
                 { type: 'add', oldLine: null, newLine: 9, text: '+ base64 = "0.22"' },
-                { type: 'add', oldLine: null, newLine: 10, text: '+ sha2 = "0.10"' },
+                { type: 'add', oldLine: null, newLine: 10, text: '+ aws-lc-rs = "1.19"' },
               ],
             },
           ],
@@ -330,18 +315,17 @@
       parents: ['#5101'],
       changedFilesLabel: '2 changed files',
       tooltipStatus: 'verified',
-      proofDigest: 'b3:72b81f90d4c3e2a7',
+      proofDigest: 'sha384:72b81f90d4c3e2a7',
       reverted: false,
       defaultFile: 'src/auth/pkce.rs',
       files: {
         'src/auth/oauth2.rs': {
           status: 'M',
-          staged: false,
           hunks: [
             {
               id: 'hunk-5102-oauth-1',
               header: '@@ -12,4 +12,6 @@ impl OAuthClient {',
-              status: 'unstaged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 12, newLine: 12, text: '  pub fn authorize_url(&self, state: &str) -> Url {' },
                 { type: 'add', oldLine: null, newLine: 13, text: '+     let challenge = self.pkce.s256_challenge();' },
@@ -354,17 +338,16 @@
         },
         'src/auth/pkce.rs': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-5102-pkce-1',
               header: '@@ -4,4 +4,7 @@ impl CodeVerifier {',
-              status: 'staged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 4, newLine: 4, text: '  pub fn s256_challenge(&self) -> String {' },
                 { type: 'del', oldLine: 5, newLine: null, text: '-     todo!("implement S256")' },
-                { type: 'add', oldLine: null, newLine: 5, text: '+     let digest = Sha256::digest(&self.0);' },
-                { type: 'add', oldLine: null, newLine: 6, text: '+     URL_SAFE_NO_PAD.encode(digest)' },
+                { type: 'add', oldLine: null, newLine: 5, text: '+     let digest = digest::digest(&digest::SHA256, &self.0);' },
+                { type: 'add', oldLine: null, newLine: 6, text: '+     URL_SAFE_NO_PAD.encode(digest.as_ref())' },
                 { type: 'ctx', oldLine: 6, newLine: 7, text: '  }' },
               ],
             },
@@ -373,12 +356,11 @@
         },
         'Cargo.toml': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 8, text: '  [dependencies]' },
             { num: 9, text: '  base64 = "0.22"' },
-            { num: 10, text: '  sha2 = "0.10"' },
+            { num: 10, text: '  aws-lc-rs = "1.19"' },
           ],
         },
       },
@@ -392,18 +374,17 @@
       parents: ['#5102'],
       changedFilesLabel: '2 changed files',
       tooltipStatus: 'verified',
-      proofDigest: 'b3:9e3d1a4c60f28b51',
+      proofDigest: 'sha384:9e3d1a4c60f28b51',
       reverted: false,
       defaultFile: 'src/auth/oauth2.rs',
       files: {
         'src/auth/oauth2.rs': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-5103-oauth-1',
               header: '@@ -22,5 +22,8 @@ impl OAuthClient {',
-              status: 'staged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 22, newLine: 22, text: '  pub fn exchange_code(&self, code: &str) -> Result<TokenSet, AuthError> {' },
                 { type: 'del', oldLine: 23, newLine: null, text: '-     self.post_token(code, None)' },
@@ -417,12 +398,11 @@
         },
         'src/auth/pkce.rs': {
           status: 'M',
-          staged: false,
           hunks: [
             {
               id: 'hunk-5103-pkce-1',
               header: '@@ -12,3 +12,6 @@ impl CodeVerifier {',
-              status: 'unstaged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 12, newLine: 12, text: '  pub fn consume_verifier(&mut self) -> Result<String, AuthError> {' },
                 { type: 'add', oldLine: null, newLine: 13, text: '+     self.0.zeroize_after_read()' },
@@ -434,12 +414,11 @@
         },
         'Cargo.toml': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 8, text: '  [dependencies]' },
             { num: 9, text: '  base64 = "0.22"' },
-            { num: 10, text: '  sha2 = "0.10"' },
+            { num: 10, text: '  aws-lc-rs = "1.19"' },
           ],
         },
       },
@@ -456,22 +435,20 @@
       parents: [],
       changedFilesLabel: '1 changed file',
       tooltipStatus: 'verified',
-      proofDigest: 'b3:10f8a2c5d7e49b30',
+      proofDigest: 'sha384:10f8a2c5d7e49b30',
       reverted: false,
       defaultFile: 'crates/sdk/Cargo.toml',
       files: {
         'crates/sdk/src/signer.rs': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
-            { num: 1, text: '//! Offline Ed25519 signing helpers.' },
+            { num: 1, text: '//! Offline ML-DSA-87 + ECDSA P-384 signing helpers.' },
             { num: 2, text: 'pub struct LocalSigner;' },
           ],
         },
         'crates/sdk/src/verify.rs': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 1, text: '//! Deterministic proof verifier.' },
@@ -480,12 +457,11 @@
         },
         'crates/sdk/Cargo.toml': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-2201-cargo-1',
               header: '@@ -1,3 +1,5 @@ [package]',
-              status: 'staged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 1, newLine: 1, text: '  [package]' },
                 { type: 'add', oldLine: null, newLine: 2, text: '+ name = "core-sdk"' },
@@ -501,29 +477,28 @@
       index: 1,
       id: '#2202',
       changeId: 'ord-change-2202',
-      label: 'BLAKE3 Streamer',
+      label: 'SHA-384 Streamer',
       actor: 'agent:sdk-bot',
       parents: ['#2201'],
       changedFilesLabel: '2 changed files',
       tooltipStatus: 'verified',
-      proofDigest: 'b3:3b7c9d12e4f68a01',
+      proofDigest: 'sha384:3b7c9d12e4f68a01',
       reverted: false,
       defaultFile: 'crates/sdk/src/signer.rs',
       files: {
         'crates/sdk/src/signer.rs': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-2202-signer-1',
               header: '@@ -18,5 +18,7 @@ impl LocalSigner {',
-              status: 'staged',
+              status: 'modified',
               lines: [
-                { type: 'ctx', oldLine: 18, newLine: 18, text: '  pub fn digest_tree(&self, reader: &mut dyn Read) -> io::Result<[u8; 32]> {' },
+                { type: 'ctx', oldLine: 18, newLine: 18, text: '  pub fn digest_tree(&self, reader: &mut dyn Read) -> io::Result<[u8; 48]> {' },
                 { type: 'del', oldLine: 19, newLine: null, text: '-     let mut buf = Vec::new();' },
-                { type: 'add', oldLine: null, newLine: 19, text: '+     let mut hasher = blake3::Hasher::new();' },
-                { type: 'add', oldLine: null, newLine: 20, text: '+     io::copy(reader, &mut hasher)?;' },
-                { type: 'ctx', oldLine: 20, newLine: 21, text: '      Ok(*hasher.finalize().as_bytes())' },
+                { type: 'add', oldLine: null, newLine: 19, text: '+     let mut ctx = digest::Context::new(&digest::SHA384);' },
+                { type: 'add', oldLine: null, newLine: 20, text: '+     stream_into_context(reader, &mut ctx)?;' },
+                { type: 'ctx', oldLine: 20, newLine: 21, text: '      Ok(ctx.finish().as_ref().try_into().unwrap())' },
               ],
             },
           ],
@@ -531,14 +506,13 @@
         },
         'crates/sdk/src/verify.rs': {
           status: 'M',
-          staged: false,
           hunks: [
             {
               id: 'hunk-2202-verify-1',
               header: '@@ -27,4 +27,5 @@ impl ProofVerifier {',
-              status: 'unstaged',
+              status: 'modified',
               lines: [
-                { type: 'ctx', oldLine: 27, newLine: 27, text: '  pub fn check_digest(&self, expected: &[u8; 32], actual: &[u8; 32]) -> bool {' },
+                { type: 'ctx', oldLine: 27, newLine: 27, text: '  pub fn check_digest(&self, expected: &[u8; 48], actual: &[u8; 48]) -> bool {' },
                 { type: 'add', oldLine: null, newLine: 28, text: '+     constant_time_eq(expected, actual)' },
                 { type: 'ctx', oldLine: 28, newLine: 29, text: '  }' },
               ],
@@ -548,7 +522,6 @@
         },
         'crates/sdk/Cargo.toml': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 1, text: '  [package]' },
@@ -562,23 +535,22 @@
       index: 2,
       id: '#2203',
       changeId: 'ord-change-2203',
-      label: 'Ed25519 Policy',
+      label: 'ML-DSA-87 Policy',
       actor: 'human:alex',
       parents: ['#2202'],
       changedFilesLabel: '2 changed files',
       tooltipStatus: 'verified',
-      proofDigest: 'b3:6f4e2a89c1d37b22',
+      proofDigest: 'sha384:6f4e2a89c1d37b22',
       reverted: false,
       defaultFile: 'crates/sdk/src/verify.rs',
       files: {
         'crates/sdk/src/signer.rs': {
           status: 'M',
-          staged: false,
           hunks: [
             {
               id: 'hunk-2203-signer-1',
               header: '@@ -31,4 +31,5 @@ impl LocalSigner {',
-              status: 'unstaged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 31, newLine: 31, text: '  pub fn sign_receipt(&self, payload: &[u8]) -> Signature {' },
                 { type: 'add', oldLine: null, newLine: 32, text: '+     self.keypair.sign_strict(payload)' },
@@ -590,12 +562,11 @@
         },
         'crates/sdk/src/verify.rs': {
           status: 'M',
-          staged: true,
           hunks: [
             {
               id: 'hunk-2203-verify-1',
               header: '@@ -40,5 +40,7 @@ impl ProofVerifier {',
-              status: 'staged',
+              status: 'modified',
               lines: [
                 { type: 'ctx', oldLine: 40, newLine: 40, text: '  pub fn verify_bundle(&self, bundle: &ProofBundle) -> Result<(), VerifyError> {' },
                 { type: 'del', oldLine: 41, newLine: null, text: '-     self.verify_key.verify(bundle.payload(), bundle.sig())' },
@@ -609,7 +580,6 @@
         },
         'crates/sdk/Cargo.toml': {
           status: 'CLEAN',
-          staged: false,
           hunks: [],
           cleanLines: [
             { num: 1, text: '  [package]' },

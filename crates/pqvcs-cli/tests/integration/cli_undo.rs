@@ -776,6 +776,7 @@ fn redo_restores_undone_state_and_clears_undone_flags() {
     });
 
     // Dry-run redo previews the change without mutating repository or files.
+    let second_prefix = op_prefix(&second.op);
     let state_before = ord_store_snapshot(&ord);
     for flag in ["--dry-run", "-n"] {
         let dry = ord.run_in_process(["redo", flag]);
@@ -786,7 +787,11 @@ fn redo_restores_undone_state_and_clears_undone_flags() {
             String::from_utf8_lossy(&dry.stderr)
         );
         let stdout = String::from_utf8(dry.stdout).unwrap();
-        assert!(stdout.contains("would redo "), "flag={flag}: {stdout}");
+        assert!(
+            stdout.contains(&format!("would redo sha384:{second_prefix} (snapshot)\n")),
+            "flag={flag}: {stdout}"
+        );
+        assert!(!stdout.contains("(undo)"), "flag={flag}: {stdout}");
         assert!(stdout.contains("revert a.txt\n"), "flag={flag}: {stdout}");
         assert!(
             stdout.contains("1 path to change: 1 revert, 0 remove, 0 restore\n"),
@@ -796,13 +801,22 @@ fn redo_restores_undone_state_and_clears_undone_flags() {
         assert_eq!(read_work(&ord, "a.txt"), b"one\n");
     }
 
-    // Real `ord redo` restores the pre-undo view and clears `undone`.
+    // Real `ord redo` restores the pre-undo view, prints completion feedback, and clears `undone`.
     let redo = ord.run_in_process(["redo"]);
     assert_eq!(
         redo.status.code(),
         Some(0),
         "ord redo failed: {}",
         String::from_utf8_lossy(&redo.stderr)
+    );
+    let redo_stdout = String::from_utf8(redo.stdout).unwrap();
+    assert!(
+        redo_stdout.contains(&format!("redid sha384:{second_prefix} (snapshot)\n")),
+        "stdout: {redo_stdout}"
+    );
+    assert!(
+        redo_stdout.contains("1 path changed: 1 written, 0 removed\n"),
+        "stdout: {redo_stdout}"
     );
     assert_eq!(read_work(&ord, "a.txt"), b"two\n");
     inspect(&ord, |_, idx| {
@@ -919,4 +933,60 @@ fn redo_dry_run_warns_with_command_name_and_respects_git_in_progress() {
     let forced = run_isolated(&["redo", "--dry-run", "--force"]);
     assert_eq!(forced.status.code(), Some(0));
     assert_eq!(ord_store_snapshot(&ord), state_before);
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            let _ = chars.by_ref().find(|&ch| ch == 'm');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[test]
+fn undo_and_redo_emit_color_aware_feedback_matching_plain_output() {
+    let ord = OrdHarness::shared("undo-redo-color-feedback");
+    init_repo(&ord);
+    write_work(&ord, "a.txt", b"v1\n");
+    snapshot(&ord);
+    write_work(&ord, "a.txt", b"v2\n");
+    write_work(&ord, "b.txt", b"new\n");
+    let prefix = op_prefix(&snapshot(&ord).op);
+
+    let dry_plain = String::from_utf8(ord.run(["--color=never", "undo", "-n"]).stdout).unwrap();
+    let dry_color = String::from_utf8(ord.run(["--color=always", "undo", "-n"]).stdout).unwrap();
+    assert!(!dry_plain.contains('\x1b') && dry_color.contains("\x1b["));
+    assert_eq!(strip_ansi(&dry_color), dry_plain);
+
+    let undo_out = ord.run(["--color=always", "undo"]);
+    assert_eq!(undo_out.status.code(), Some(0));
+    let undo_color = String::from_utf8(undo_out.stdout).unwrap();
+    assert!(undo_color.contains("\x1b["));
+    assert_eq!(
+        strip_ansi(&undo_color),
+        format!("undid sha384:{prefix} (snapshot)\n2 paths changed: 1 written, 1 removed\n")
+    );
+
+    let redo_dry_plain =
+        String::from_utf8(ord.run(["--color=never", "redo", "-n"]).stdout).unwrap();
+    let redo_dry_color =
+        String::from_utf8(ord.run(["--color=always", "redo", "-n"]).stdout).unwrap();
+    assert!(!redo_dry_plain.contains('\x1b') && redo_dry_color.contains("\x1b["));
+    assert_eq!(strip_ansi(&redo_dry_color), redo_dry_plain);
+    assert!(redo_dry_plain.contains(&format!("would redo sha384:{prefix} (snapshot)\n")));
+
+    let redo_out = ord.run(["--color=always", "redo"]);
+    assert_eq!(redo_out.status.code(), Some(0));
+    let redo_color = String::from_utf8(redo_out.stdout).unwrap();
+    assert!(redo_color.contains("\x1b["));
+    assert_eq!(
+        strip_ansi(&redo_color),
+        format!("redid sha384:{prefix} (snapshot)\n2 paths changed: 2 written, 0 removed\n")
+    );
 }

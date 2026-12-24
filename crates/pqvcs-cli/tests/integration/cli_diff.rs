@@ -550,7 +550,7 @@ fn diff_external_tool_creates_private_temp_files_and_cleans_up() {
     let report_path = ord.dir().join("difftool-report.txt");
     let script_path = ord.dir().join("fake-difftool.sh");
     let script = format!(
-        "#!/bin/sh\nset -eu\nLEFT=\"$1\"\nRIGHT=\"$2\"\nDIR=\"$(dirname \"$LEFT\")\"\nDIR_MODE=\"$(stat -c '%a' \"$DIR\")\"\nLEFT_MODE=\"$(stat -c '%a' \"$LEFT\")\"\nRIGHT_MODE=\"$(stat -c '%a' \"$RIGHT\")\"\n{{\n  echo \"DIR=$DIR\"\n  echo \"DIR_MODE=$DIR_MODE\"\n  echo \"LEFT_MODE=$LEFT_MODE\"\n  echo \"RIGHT_MODE=$RIGHT_MODE\"\n  echo \"LEFT_CONTENT=$(cat \"$LEFT\")\"\n  echo \"RIGHT_CONTENT=$(cat \"$RIGHT\")\"\n}} > \"{}\"\n",
+        "#!/bin/sh\nset -eu\nmode_of() {{\n  stat -c '%a' \"$1\" 2>/dev/null || stat -f '%Lp' \"$1\"\n}}\nLEFT=\"$1\"\nRIGHT=\"$2\"\nDIR=\"$(dirname \"$LEFT\")\"\nDIR_MODE=\"$(mode_of \"$DIR\")\"\nLEFT_MODE=\"$(mode_of \"$LEFT\")\"\nRIGHT_MODE=\"$(mode_of \"$RIGHT\")\"\n{{\n  echo \"DIR=$DIR\"\n  echo \"DIR_MODE=$DIR_MODE\"\n  echo \"LEFT_MODE=$LEFT_MODE\"\n  echo \"RIGHT_MODE=$RIGHT_MODE\"\n  echo \"LEFT_CONTENT=$(cat \"$LEFT\")\"\n  echo \"RIGHT_CONTENT=$(cat \"$RIGHT\")\"\n}} > \"{}\"\n",
         report_path.display()
     );
     fs::write(&script_path, script).unwrap();

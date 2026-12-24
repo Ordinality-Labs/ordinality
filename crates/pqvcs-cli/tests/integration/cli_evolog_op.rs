@@ -530,7 +530,9 @@ fn op_show_and_op_diff_inspect_init_branches_undone_and_stats() {
     assert!(init_json.contains("\"input_view\":null"), "{init_json}");
     assert!(init_json.contains("\"before\":null"), "{init_json}");
     assert!(
-        init_json.contains("{\"status\":\"added\",\"path\":\"init.txt\"}"),
+        init_json.contains(
+            "{\"status\":\"added\",\"path\":\"init.txt\",\"insertions\":1,\"deletions\":0,\"binary\":false}"
+        ),
         "{init_json}"
     );
 
