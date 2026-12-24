@@ -271,7 +271,7 @@ fn probe_uncached_with_binary(
             xdg_config_home: env_bytes("XDG_CONFIG_HOME"),
             git_config_nosystem: env_bytes("GIT_CONFIG_NOSYSTEM"),
             userprofile: env_bytes("USERPROFILE"),
-            ord_git: env_bytes("ORD_GIT"),
+            ord_git: super::binary::effective_ord_git_bytes(),
             path: env_bytes("PATH"),
             pathext: env_bytes("PATHEXT"),
             msystem: env_bytes("MSYSTEM"),
@@ -384,7 +384,7 @@ pub(crate) fn read_cached_config_when_git_unavailable(
 /// Whether the environment variables that select the Git executable still
 /// match the values recorded in `cache`.
 fn executable_env_matches(cache: &Cache) -> bool {
-    cache.ord_git == env_bytes("ORD_GIT")
+    cache.ord_git == super::binary::effective_ord_git_bytes()
         && cache.path == env_bytes("PATH")
         && cache.pathext == env_bytes("PATHEXT")
         && cache.msystem == env_bytes("MSYSTEM")
