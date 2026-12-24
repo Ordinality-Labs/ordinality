@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 
 use pqvcs_server_qualification::feature_qualification::{FeatureSelection, PackageScope};
 
@@ -264,9 +265,48 @@ fn direct_commands_pin_flags_ignore_modes_and_ci_profile() {
         .windows(2)
         .any(|window| window[0] == "--profile" && window[1] == "ci"));
     assert_eq!(
-        lane_run_env(RunKind::FaultInjection, true),
-        &[("ORD_TEST_WORKERS", "1")]
+        lane_run_env_with_override(RunKind::FaultInjection, true, None),
+        &[("ORD_TEST_WORKERS", "2")]
     );
+    assert_eq!(
+        lane_run_env(RunKind::FaultInjection, true),
+        lane_run_env_with_override(
+            RunKind::FaultInjection,
+            true,
+            std::env::var_os("ORD_TEST_WORKERS").as_deref(),
+        )
+    );
+}
+
+#[test]
+fn lane_run_env_with_override_sets_fault_default_and_preserves_caller_override() {
+    // Non-CI and non-fault lanes never inject ORD_TEST_WORKERS.
+    assert!(lane_run_env_with_override(RunKind::FaultInjection, false, None).is_empty());
+    assert!(lane_run_env_with_override(RunKind::DefaultWorkspace, true, None).is_empty());
+    assert!(lane_run_env_with_override(RunKind::NoDefaultBackend, true, None).is_empty());
+    assert!(lane_run_env_with_override(RunKind::ProductionRefusals, true, None).is_empty());
+
+    // CI fault lane defaults to bounded 2 workers when unset or invalid.
+    assert_eq!(
+        lane_run_env_with_override(RunKind::FaultInjection, true, None),
+        &[("ORD_TEST_WORKERS", "2")]
+    );
+    for invalid in ["", "   ", "0", "invalid", "-2"] {
+        assert_eq!(
+            lane_run_env_with_override(RunKind::FaultInjection, true, Some(OsStr::new(invalid))),
+            &[("ORD_TEST_WORKERS", "2")],
+            "expected bounded default for invalid override {invalid:?}"
+        );
+    }
+
+    // Explicit positive caller overrides are preserved (no env overwrite).
+    for valid in ["1", "2", "4", " 3 "] {
+        assert!(
+            lane_run_env_with_override(RunKind::FaultInjection, true, Some(OsStr::new(valid)))
+                .is_empty(),
+            "expected caller override {valid:?} to be preserved"
+        );
+    }
 }
 
 fn selector_tests(selector: &str) -> Vec<&'static str> {
@@ -496,10 +536,14 @@ fn ci_profile_is_propagated_only_to_nextest_run_invocations() {
                     "expected --profile ci-fault in {:?}",
                     call.args
                 );
+                let expected_env: Vec<(String, String)> =
+                    lane_run_env(RunKind::FaultInjection, true)
+                        .iter()
+                        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                        .collect();
                 assert_eq!(
-                    call.env,
-                    vec![("ORD_TEST_WORKERS".to_owned(), "1".to_owned())],
-                    "expected ORD_TEST_WORKERS=1 for fault run"
+                    call.env, expected_env,
+                    "expected fault-lane worker env to match lane_run_env"
                 );
             } else {
                 standard_runs += 1;
@@ -1087,7 +1131,7 @@ fn emit_full_sharded_evidence(dir: &Path) {
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
             if cmd[1] == "run" && lane == RunKind::FaultInjection {
-                assert_eq!(extra_env, &[("ORD_TEST_WORKERS", "1")]);
+                assert_eq!(extra_env, lane_run_env(RunKind::FaultInjection, true));
             } else {
                 assert!(extra_env.is_empty());
             }

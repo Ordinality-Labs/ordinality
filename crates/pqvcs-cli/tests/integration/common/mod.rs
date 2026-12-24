@@ -700,10 +700,11 @@ pub fn workers_from(
 }
 
 /// Threads [`run_parallel`] and property test worker pools use:
-/// `ORD_TEST_WORKERS` when set, else 1 under `cargo-nextest` (matching
-/// `threads-required = 1` in `.config/nextest.toml` so nextest schedules one
-/// shard per CPU slot without internal thread oversubscription), else the
-/// machine's parallelism capped at 8.
+/// `ORD_TEST_WORKERS` when set (e.g. `2` under `[profile.ci-fault]` matching
+/// `threads-required = 2`, or a caller override), else 1 under `cargo-nextest`
+/// (matching `threads-required = 1` in `[profile.default]` and `[profile.ci]`
+/// so nextest schedules one shard per CPU slot without internal thread
+/// oversubscription), else the machine's parallelism capped at 8.
 pub fn workers() -> usize {
     workers_from(
         std::env::var_os("ORD_TEST_WORKERS").as_deref(),

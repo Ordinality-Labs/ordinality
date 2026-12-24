@@ -38,10 +38,40 @@ mod test_dir_tests {
             1
         );
 
-        // ORD_TEST_WORKERS overrides both nextest and non-nextest defaults.
+        // ORD_TEST_WORKERS overrides both nextest and non-nextest defaults,
+        // including bounded fault-lane budgets (e.g. 2 under ci-fault or 4
+        // for local single-shard debugging) regardless of CPU count.
+        assert_eq!(
+            workers_from(Some(OsStr::new("1")), Some(OsStr::new("1")), four),
+            1
+        );
+        assert_eq!(
+            workers_from(Some(OsStr::new("2")), Some(OsStr::new("1")), four),
+            2
+        );
+        assert_eq!(
+            workers_from(
+                Some(OsStr::new("2")),
+                Some(OsStr::new("1")),
+                NonZeroUsize::new(1)
+            ),
+            2
+        );
+        assert_eq!(
+            workers_from(Some(OsStr::new("2")), Some(OsStr::new("1")), sixteen),
+            2
+        );
+        assert_eq!(
+            workers_from(Some(OsStr::new("2")), Some(OsStr::new("1")), None),
+            2
+        );
         assert_eq!(
             workers_from(Some(OsStr::new("3")), Some(OsStr::new("1")), four),
             3
+        );
+        assert_eq!(
+            workers_from(Some(OsStr::new("4")), Some(OsStr::new("1")), four),
+            4
         );
         assert_eq!(
             workers_from(Some(OsStr::new(" 6 ")), Some(OsStr::new("1")), four),
