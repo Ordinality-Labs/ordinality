@@ -221,6 +221,21 @@ fn recovery_before_ref(
 /// Values at neither their pre-export value nor the plan are Git-side
 /// interference. They stay in Git, and the recorded Sync_Point uses their
 /// previous values so Import applies the ordinary drift rule to them.
+pub(super) fn head_matches_before_during_recovery(
+    current: &HeadState,
+    before: &HeadState,
+    planned_refs: &BTreeMap<Vec<u8>, GitId>,
+) -> bool {
+    if current == before {
+        return true;
+    }
+    matches!(
+        (current, before),
+        (HeadState::Unborn(now), HeadState::Attached(prev))
+            if now == prev && !planned_refs.contains_key(prev)
+    )
+}
+
 pub(super) fn detect_interference(
     current: &GitState,
     previous: Option<&GitSyncRecord>,
@@ -243,7 +258,11 @@ pub(super) fn detect_interference(
         .before_head
         .clone()
         .or_else(|| previous.map(|sync| sync.head.clone()));
-    if current.head != planned.head && before_head.is_some_and(|before| current.head != before) {
+    if current.head != planned.head
+        && before_head.is_some_and(|before| {
+            !head_matches_before_during_recovery(&current.head, &before, &planned_refs)
+        })
+    {
         interference.head = true;
     }
     interference

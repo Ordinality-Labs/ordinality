@@ -241,7 +241,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         .split_first()
         .ok_or(CliError::BadAgentArgs("the command is empty"))?;
     let resolved = crate::executable::resolve_executable_or_error(program, ctx.child_dir())
-        .map_err(|e| io_err(Path::new(program), e))?;
+        .map_err(|e| CliError::io(Path::new(program), e))?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let mut stderr = io::stderr();
@@ -354,7 +354,9 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
             None
         }
     };
-    let status = child.wait().map_err(|e| io_err(Path::new(program), e))?;
+    let status = child
+        .wait()
+        .map_err(|e| CliError::io(Path::new(program), e))?;
     if let Some(guard) = &signal_guard {
         guard.clear_child();
     }
@@ -410,7 +412,7 @@ fn recovery_needed(repo: &Repo) -> Result<bool, CliError> {
     match fs::symlink_metadata(&marker) {
         Ok(_) => return Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(io_err(&marker, source)),
+        Err(source) => return Err(CliError::io(marker.as_path(), source)),
     }
     let state = WcState::load(repo)?;
     Ok(state
@@ -419,114 +421,8 @@ fn recovery_needed(repo: &Repo) -> Result<bool, CliError> {
         .any(|r| matches!(r.state, PathState::Pending { .. })))
 }
 
-fn import_git_before_end_snapshot(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    agent: &Signer,
-    bridge: &mut super::BridgeContext,
-) -> Result<(), CliError> {
-    if super::has_colocated_git(repo) {
-        crate::git::sync::import_before_snapshot_with_context(repo, idx, agent, bridge)?;
-    }
-    Ok(())
-}
-
-/// Step 6's end Snapshot and run end Operation, both as the Agent_Key.
-/// [`record`] refuses any agent-signed Operation whose time is outside the
-/// Delegation; then nothing more is recorded, WC_State is left unsaved if the
-/// Snapshot was refused, and the next writing command closes the run as dead.
-///
-/// When the working-copy diff violates the delegation's path scope, the
-/// rejected snapshot is not recorded, `RUN_END` is still recorded at the last
-/// valid view so the run is not left dead, and the [`CliError::AgentScopeViolation`]
-/// error (with its `ord restore <path>` hint) is returned.
-fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
-    let mut bridge = super::BridgeContext::default();
-    let scope_violation = match import_git_before_end_snapshot(repo, idx, agent, &mut bridge) {
-        Ok(()) => {
-            let scan = wc::scan::scan_revision_with_store_and_context(
-                repo,
-                idx,
-                &[],
-                repo.store(),
-                Some(&mut bridge),
-            )?;
-            let scope_check = if let Some((ref new_view, _)) = scan.changed {
-                enforce_view_diff_scope(repo, idx, agent, new_view)
-            } else {
-                Ok(())
-            };
-            match scope_check {
-                Ok(()) => match wc::scan::record_scan_returning_state(repo, idx, agent, scan) {
-                    Ok((report, state)) => {
-                        bridge.set_wc_state(state);
-                        for warning in &report.warnings {
-                            eprintln!("ord: warning: {warning}");
-                        }
-                        None
-                    }
-                    Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
-                    Err(CliError::AgentWindow) => {
-                        delegation_expired();
-                        return Ok(());
-                    }
-                    Err(error) => return Err(error),
-                },
-                Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
-                Err(CliError::AgentWindow) => {
-                    delegation_expired();
-                    return Ok(());
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
-        Err(CliError::AgentWindow) => {
-            delegation_expired();
-            return Ok(());
-        }
-        Err(error) => return Err(error),
-    };
-
-    let view = current_view(repo, idx)?;
-    match record(repo, idx, agent, op_type::RUN_END, &view, &[], None) {
-        Ok(op) => {
-            if let Some(scope_err) = scope_violation {
-                if let Err(source) = super::finish_with_context(repo, idx, agent, Some(&mut bridge))
-                {
-                    eprintln!(
-                        "ord: warning: recorded run end {}; post-command sync failed: {source}",
-                        super::save::id_prefix(&op)
-                    );
-                }
-                Err(scope_err)
-            } else {
-                super::finish_with_context(repo, idx, agent, Some(&mut bridge)).map_err(|source| {
-                    CliError::RecordedThenFailed {
-                        op: super::save::id_prefix(&op),
-                        source: Box::new(source),
-                    }
-                })
-            }
-        }
-        Err(CliError::AgentWindow) => {
-            delegation_expired();
-            if let Some(scope_err) = scope_violation {
-                Err(scope_err)
-            } else {
-                Ok(())
-            }
-        }
-        Err(error) => {
-            if let Some(scope_err) = scope_violation {
-                eprintln!("ord: warning: could not record run end after scope violation: {error}");
-                Err(scope_err)
-            } else {
-                Err(error)
-            }
-        }
-    }
-}
+mod end;
+use end::end_run;
 
 /// Creates `.ord/runs/<Run_ID hex>/active` and holds its exclusive lock in
 /// the returned open file (Requirement 13.9).
@@ -541,20 +437,20 @@ fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
         .write(true)
         .create_new(true)
         .open(&path)
-        .map_err(|e| io_err(&path, e));
+        .map_err(|e| CliError::io(path.as_path(), e));
     let file = file?;
     let ready = file.sync_all().and_then(|()| flush_dir_for_file(&path));
     if let Err(source) = ready {
         drop(file);
         let _ = fs::remove_file(&path);
-        return Err(io_err(&path, source));
+        return Err(CliError::io(path.as_path(), source));
     }
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => {
             drop(file);
             let _ = fs::remove_file(&path);
-            Err(io_err(
+            Err(CliError::io(
                 &path,
                 io::Error::new(io::ErrorKind::WouldBlock, "the run active lock is held"),
             ))
@@ -562,7 +458,7 @@ fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
         Err(TryLockError::Error(source)) => {
             drop(file);
             let _ = fs::remove_file(&path);
-            Err(io_err(&path, source))
+            Err(CliError::io(path.as_path(), source))
         }
     }
 }
@@ -601,7 +497,7 @@ fn spawn_child(
         .env(AGENT_RUN_VAR, hex::encode(run))
         .env(AGENT_KEY_VAR, secret_text.as_str())
         .spawn()
-        .map_err(|e| io_err(Path::new(program), e))
+        .map_err(|e| CliError::io(Path::new(program), e))
 }
 
 /// The current View object named by the index.
@@ -1493,7 +1389,7 @@ fn classify_run_status_with_open(
     let file = match File::open(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RunStatus::Dead),
-        Err(source) => return Err(io_err(&path, source)),
+        Err(source) => return Err(CliError::io(path.as_path(), source)),
     };
     match file.try_lock_shared() {
         Ok(()) => {
@@ -1501,7 +1397,7 @@ fn classify_run_status_with_open(
             Ok(RunStatus::Dead)
         }
         Err(TryLockError::WouldBlock) => Ok(RunStatus::Active),
-        Err(TryLockError::Error(source)) => Err(io_err(&path, source)),
+        Err(TryLockError::Error(source)) => Err(CliError::io(path.as_path(), source)),
     }
 }
 
@@ -1768,13 +1664,6 @@ fn view_root_tree_cached(
     let change = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
     cache.insert(view_id.clone(), change.tree.clone());
     Ok(change.tree)
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(test)]

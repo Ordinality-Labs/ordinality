@@ -10,7 +10,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use super::{current_view, io_err, resolve_run};
+use super::{current_view, resolve_run};
 use crate::commands::RunContext;
 use crate::error::CliError;
 use crate::helpers::corrupt;
@@ -80,7 +80,7 @@ pub fn close_dead_runs(
         let file = match OpenOptions::new().read(true).write(true).open(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(io_err(&path, source)),
+            Err(source) => return Err(CliError::io(path.as_path(), source)),
         };
         match file.try_lock() {
             Ok(()) => open.push(OpenRun {
@@ -88,7 +88,7 @@ pub fn close_dead_runs(
                 _active: file,
             }),
             Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(source)) => return Err(io_err(&path, source)),
+            Err(TryLockError::Error(source)) => return Err(CliError::io(path.as_path(), source)),
         }
     }
     if open.is_empty() {
@@ -188,10 +188,12 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
                 Ok(file) => match file.try_lock() {
                     Ok(()) => Some(file),
                     Err(TryLockError::WouldBlock) => continue,
-                    Err(TryLockError::Error(source)) => return Err(io_err(&path, source)),
+                    Err(TryLockError::Error(source)) => {
+                        return Err(CliError::io(path.as_path(), source))
+                    }
                 },
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(source) => return Err(io_err(&path, source)),
+                Err(source) => return Err(CliError::io(path.as_path(), source)),
             };
             targets.push(DeadRunTarget {
                 run_id,
@@ -220,10 +222,12 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
                         "agent run is still active; stop the agent before closing it",
                     ));
                 }
-                Err(TryLockError::Error(source)) => return Err(io_err(&path, source)),
+                Err(TryLockError::Error(source)) => {
+                    return Err(CliError::io(path.as_path(), source))
+                }
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(source) => return Err(io_err(&path, source)),
+            Err(source) => return Err(CliError::io(path.as_path(), source)),
         };
         targets.push(DeadRunTarget {
             run_id,
