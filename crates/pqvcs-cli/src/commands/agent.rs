@@ -184,6 +184,9 @@ pub struct AgentArgs {
     /// Clear inherited preference and profile deny paths for this run only.
     #[arg(long = "no-default-deny")]
     pub no_default_deny: bool,
+    /// Preserve the child process exit status even if the delegation expires before the run closes.
+    #[arg(long = "allow-expired-exit")]
+    pub allow_expired_exit: bool,
     /// The command to run, after `--`.
     #[arg(last = true, required = true)]
     pub command: Vec<OsString>,
@@ -334,11 +337,11 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
             if SystemClock.now() < expiry {
                 match end_unlaunched_run(&repo, &mut idx, &agent) {
                     Ok(()) => {}
-                    Err(CliError::AgentWindow) => delegation_expired(),
+                    Err(CliError::AgentWindow) => delegation_expired(None),
                     Err(e) => eprintln!("ord: warning: could not end the agent run: {e}"),
                 }
             } else {
-                delegation_expired();
+                delegation_expired(None);
             }
             drop(agent);
             drop(active);
@@ -359,28 +362,75 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         guard.clear_child();
     }
 
-    // Step 6: reopen the repository, take the end Snapshot and record the
-    // end Operation, both as the Agent_Key. When the Delegation expired while
-    // the child ran, nothing more is recorded and the next writing command
-    // closes the run as dead.
+    // Step 6: reopen the repository, record child exit metadata, then take the
+    // end Snapshot and record the end Operation as the Agent_Key. When the
+    // Delegation expired before or during end_run, nothing more is recorded and
+    // the next writing command closes the run as dead.
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    run_metadata.exit_code = Some(exit_code_for_metadata(status));
-    write_run_metadata(&repo, &run, &run_metadata)?;
-    let mut idx = super::open_index_write(&repo)?;
-    if SystemClock.now() < expiry {
-        end_run(&repo, &mut idx, &agent)?;
-    } else {
-        delegation_expired();
-    }
+    let child_exit_code = exit_code_for_metadata(status);
+    let exit_status = status.code().unwrap_or(1);
+    let end_result = finalize_after_child_exit(
+        &repo,
+        &run,
+        &mut run_metadata,
+        &agent,
+        expiry,
+        SystemClock.now(),
+        child_exit_code,
+    );
 
     // The key is dropped before the lock is released and before a nonzero
-    // status exits the process.
+    // status or error exits the process.
     drop(agent);
     drop(active);
-    drop(idx);
     drop(repo);
     drop(signal_guard);
-    Ok(status.code().unwrap_or(1))
+
+    resolve_child_exit_after_end(
+        end_result,
+        child_exit_code,
+        exit_status,
+        args.allow_expired_exit,
+    )
+}
+
+fn finalize_after_child_exit(
+    repo: &Repo,
+    run: &[u8; 16],
+    run_metadata: &mut RunMetadata,
+    agent: &Signer,
+    expiry: u64,
+    now: u64,
+    child_exit_code: i32,
+) -> Result<(), CliError> {
+    run_metadata.exit_code = Some(child_exit_code);
+    write_run_metadata(repo, run, run_metadata)?;
+    let mut idx = super::open_index_write(repo)?;
+    if now < expiry {
+        end_run(repo, &mut idx, agent)
+    } else {
+        Err(CliError::AgentWindow)
+    }
+}
+
+fn resolve_child_exit_after_end(
+    end_result: Result<(), CliError>,
+    child_exit_code: i32,
+    exit_status: i32,
+    allow_expired_exit: bool,
+) -> Result<i32, CliError> {
+    match end_result {
+        Ok(()) => Ok(exit_status),
+        Err(CliError::AgentWindow) => {
+            delegation_expired(Some(child_exit_code));
+            if allow_expired_exit {
+                Ok(exit_status)
+            } else {
+                Err(CliError::AgentWindow)
+            }
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The writing-command preparation needed at `ord agent` start. Pending and
@@ -440,40 +490,22 @@ fn import_git_before_end_snapshot(
 /// valid view so the run is not left dead, and the [`CliError::AgentScopeViolation`]
 /// error (with its `ord restore <path>` hint) is returned.
 fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
-    let scope_violation = match import_git_before_end_snapshot(repo, idx, agent) {
+    import_git_before_end_snapshot(repo, idx, agent)?;
+    let scan = wc::scan::scan_revision(repo, idx, &[])?;
+    let scope_check = if let Some((ref new_view, _)) = scan.changed {
+        enforce_view_diff_scope(repo, idx, agent, new_view)
+    } else {
+        Ok(())
+    };
+    let scope_violation = match scope_check {
         Ok(()) => {
-            let scan = wc::scan::scan_revision(repo, idx, &[])?;
-            let scope_check = if let Some((ref new_view, _)) = scan.changed {
-                enforce_view_diff_scope(repo, idx, agent, new_view)
-            } else {
-                Ok(())
-            };
-            match scope_check {
-                Ok(()) => match wc::scan::record_scan(repo, idx, agent, scan) {
-                    Ok(report) => {
-                        for warning in &report.warnings {
-                            eprintln!("ord: warning: {warning}");
-                        }
-                        None
-                    }
-                    Err(CliError::AgentWindow) => {
-                        delegation_expired();
-                        return Ok(());
-                    }
-                    Err(error) => return Err(error),
-                },
-                Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
-                Err(CliError::AgentWindow) => {
-                    delegation_expired();
-                    return Ok(());
-                }
-                Err(error) => return Err(error),
+            let report = wc::scan::record_scan(repo, idx, agent, scan)?;
+            for warning in &report.warnings {
+                eprintln!("ord: warning: {warning}");
             }
+            None
         }
-        Err(CliError::AgentWindow) => {
-            delegation_expired();
-            return Ok(());
-        }
+        Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
         Err(error) => return Err(error),
     };
 
@@ -496,11 +528,11 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
             }
         }
         Err(CliError::AgentWindow) => {
-            delegation_expired();
             if let Some(scope_err) = scope_violation {
+                delegation_expired(None);
                 Err(scope_err)
             } else {
-                Ok(())
+                Err(CliError::AgentWindow)
             }
         }
         Err(error) => {
@@ -608,8 +640,13 @@ fn end_unlaunched_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<
 }
 
 /// Says why step 6 recorded nothing.
-fn delegation_expired() {
-    eprintln!("ord: the agent run's delegation expired; recording no end operation");
+fn delegation_expired(child_exit: Option<i32>) {
+    match child_exit {
+        Some(code) => eprintln!(
+            "ord: the agent run's delegation expired (child exited {code}); recording no end operation"
+        ),
+        None => eprintln!("ord: the agent run's delegation expired; recording no end operation"),
+    }
 }
 
 /// Maximum file size (in bytes) for computing line-level diffstats in `agent show`.

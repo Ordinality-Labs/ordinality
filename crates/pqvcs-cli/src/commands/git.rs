@@ -18,6 +18,7 @@ use crate::display::escape;
 use crate::git::binary::Git;
 use crate::git::import::ImportSummary;
 use crate::git::sync::{ExportSummary, RefChangeKind};
+use crate::git::GitUnavailablePolicy;
 use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
@@ -30,13 +31,21 @@ pub enum GitCommand {
     /// Set up colocation with Git.
     Colocate,
     /// Import from and export to colocated Git.
-    Sync,
+    Sync(SyncArgs),
     /// Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality.
     Fetch(FetchArgs),
     /// Export local changes, push to a Git remote, and sync updated remote-tracking refs.
     Push(PushArgs),
     /// List every Git commit the Repository records, with its Revision.
     Mapping(MappingArgs),
+}
+
+/// Arguments of `ord git sync`.
+#[derive(Debug, Default, Args)]
+pub struct SyncArgs {
+    /// Exit 0 with a degraded status message when Git is unavailable or refuses repository ownership.
+    #[arg(long = "allow-unavailable")]
+    pub allow_unavailable: bool,
 }
 
 /// Arguments of `ord git fetch`.
@@ -90,7 +99,7 @@ pub struct MappingArgs {
 pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         GitCommand::Colocate => colocate(ctx),
-        GitCommand::Sync => sync(ctx),
+        GitCommand::Sync(args) => sync(args, ctx),
         GitCommand::Fetch(args) => fetch(args, ctx),
         GitCommand::Push(args) => push(args, ctx),
         GitCommand::Mapping(args) => mapping(args, ctx),
@@ -157,17 +166,28 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
     )
 }
 
-fn sync(ctx: &RunContext) -> Result<(), CliError> {
+fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (repo, mut idx, key_store) = open_write(ctx)?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
+    let policy = if args.allow_unavailable {
+        GitUnavailablePolicy::WarnAndContinue
+    } else {
+        GitUnavailablePolicy::Fail
+    };
     let (report, import_summary, mut bridge) =
-        super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
+        super::prepare_sync(&repo, &mut idx, &signer, &key_store, policy)?;
     super::save::print_snapshot_warnings(&report);
-    let export_summary =
-        super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+    let export_summary = if args.allow_unavailable && import_summary.unavailable {
+        ExportSummary {
+            unavailable: true,
+            ..ExportSummary::default()
+        }
+    } else {
+        super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge), policy)?
+    };
     let output = format_sync_summary(&import_summary, &export_summary);
     super::save::write_stdout(&output)
 }
@@ -256,11 +276,21 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
-    let (report, _pre_import, mut bridge) =
-        super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
+    let (report, _pre_import, mut bridge) = super::prepare_sync(
+        &repo,
+        &mut idx,
+        &signer,
+        &key_store,
+        GitUnavailablePolicy::Fail,
+    )?;
     super::save::print_snapshot_warnings(&report);
-    let export_summary =
-        super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+    let export_summary = super::finish_sync_with_context(
+        &repo,
+        &mut idx,
+        &signer,
+        Some(&mut bridge),
+        GitUnavailablePolicy::Fail,
+    )?;
 
     let git = find_checked_git(&repo, "push")?;
     let current_branch = current_attached_branch(&git);
@@ -574,8 +604,10 @@ fn commit_noun(count: usize) -> &'static str {
 fn format_sync_summary(import: &ImportSummary, export: &ExportSummary) -> String {
     let mut combined_import = import.clone();
     combined_import.extend(export.reimported.clone());
+    let degraded = combined_import.unavailable || export.unavailable;
 
-    if combined_import.is_empty()
+    if !degraded
+        && combined_import.is_empty()
         && export.commits == 0
         && export.updates.is_empty()
         && export.head.is_none()
@@ -637,6 +669,19 @@ fn format_sync_summary(import: &ImportSummary, export: &ExportSummary) -> String
             let _ = writeln!(out, "  {warning}");
         }
     }
+    if degraded {
+        if out.is_empty() {
+            let _ = writeln!(
+                out,
+                "Git sync: degraded (Git unavailable; no Git refs were synced)."
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "Git sync: degraded (Git became unavailable before sync completed)."
+            );
+        }
+    }
     out
 }
 
@@ -652,10 +697,37 @@ mod tests {
     }
 
     #[test]
+    fn format_sync_summary_reports_degraded_when_git_unavailable() {
+        let out = format_sync_summary(
+            &ImportSummary {
+                unavailable: true,
+                ..ImportSummary::default()
+            },
+            &ExportSummary {
+                unavailable: true,
+                ..ExportSummary::default()
+            },
+        );
+        assert!(out.contains("degraded"), "{out}");
+        assert!(!out.contains("nothing changed"), "{out}");
+
+        let export_only = format_sync_summary(
+            &ImportSummary::default(),
+            &ExportSummary {
+                unavailable: true,
+                ..ExportSummary::default()
+            },
+        );
+        assert!(export_only.contains("degraded"), "{export_only}");
+        assert!(!export_only.contains("nothing changed"), "{export_only}");
+    }
+
+    #[test]
     fn format_sync_summary_reports_imports_exports_refs_head_and_warnings() {
         let import = ImportSummary {
             commits: 2,
             parked_refs: vec![b"refs/ord/parked/main/1".to_vec()],
+            unavailable: false,
         };
         let export = ExportSummary {
             commits: 1,
@@ -674,7 +746,9 @@ mod tests {
             reimported: ImportSummary {
                 commits: 1,
                 parked_refs: Vec::new(),
+                unavailable: false,
             },
+            unavailable: false,
         };
         let out = format_sync_summary(&import, &export);
         assert_eq!(

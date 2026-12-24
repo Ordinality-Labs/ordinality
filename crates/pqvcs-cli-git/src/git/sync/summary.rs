@@ -35,17 +35,20 @@ pub struct ExportSummary {
     pub warnings: Vec<String>,
     /// Commits and parked refs imported during export-retry loops.
     pub reimported: crate::git::import::ImportSummary,
+    /// Whether export was skipped because Git was unavailable or refused ownership.
+    pub unavailable: bool,
 }
 
 impl ExportSummary {
-    /// Returns `true` when no commits, refs, `HEAD` changes, warnings, or
-    /// retry imports were produced.
+    /// Returns `true` when no commits, refs, `HEAD` changes, warnings,
+    /// retry imports, or unavailability degradation were produced.
     pub fn is_empty(&self) -> bool {
         self.commits == 0
             && self.updates.is_empty()
             && self.head.is_none()
             && self.warnings.is_empty()
             && self.reimported.is_empty()
+            && !self.unavailable
     }
 }
 

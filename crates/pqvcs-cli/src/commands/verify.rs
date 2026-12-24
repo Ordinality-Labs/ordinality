@@ -124,6 +124,9 @@ pub struct VerifyArgs {
     /// Fail with exit code 1 if any verified device signer or agent delegator is not locally trusted.
     #[arg(long = "trusted-only")]
     pub trusted_only: bool,
+    /// Evaluate only the repository-local trust store without loading the user-global key store.
+    #[arg(long = "local-trust-only")]
+    pub local_trust_only: bool,
 }
 
 /// Checks the repository around the resolved context directory under the read
@@ -131,7 +134,7 @@ pub struct VerifyArgs {
 pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let show_progress = !args.json && io::stderr().is_terminal();
-    let summary = verify_repo_with_progress(&repo, &mut |step| {
+    let summary = verify_repo_with_progress(&repo, args.local_trust_only, &mut |step| {
         if show_progress {
             eprintln!("ord: {step}");
         }
@@ -174,11 +177,12 @@ fn enforce_trusted_only(summary: &Summary) -> Result<(), CliError> {
 /// failing Operation and the reason; other errors are I/O failures that
 /// stopped the check.
 pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
-    verify_repo_with_progress(repo, &mut |_| {})
+    verify_repo_with_progress(repo, false, &mut |_| {})
 }
 
 fn verify_repo_with_progress(
     repo: &Repo,
+    local_trust_only: bool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Summary, CliError> {
     let mut v = Verify::new(repo);
@@ -209,7 +213,11 @@ fn verify_repo_with_progress(
             reason,
         });
     }
-    let global_store = KeyStore::device_default().ok();
+    let global_store = if local_trust_only {
+        None
+    } else {
+        Some(KeyStore::device_default()?)
+    };
     let trust = TrustStore::load_merged(Some(repo), global_store.as_ref())?;
     for signer in &mut signers {
         let trust_key = match signer.kind {

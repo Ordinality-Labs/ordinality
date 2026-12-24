@@ -326,3 +326,69 @@ fn untrust_keeps_signer_file_and_verify_trusted_only_checks_device_and_agent_del
     assert_eq!(fail_after_untrust.status.code(), Some(1));
     assert!(stderr(&fail_after_untrust).contains(&other_hex));
 }
+
+#[test]
+fn verify_propagates_keystore_error_and_supports_local_trust_only_and_log_warns() {
+    let sor = OrdHarness::new("verify-local-trust-only");
+    ok(sor.run(["init", "--no-git"]));
+    let pub_bytes = ok(sor.run(["key", "export"])).stdout;
+    let decoded = PublicKeyFile::decode(&pub_bytes).unwrap();
+    let key_id = hex::encode(decoded.key.key_id().as_bytes());
+    ok(sor.run(["key", "trust", &key_id, "--local", "--label", "repo-dev"]));
+
+    let run_without_key_env = |args: &[&str]| {
+        let mut cmd = sor.command_in(&sor.work(), args.iter().copied());
+        cmd.env_remove("PQVCS_KEY_DIR")
+            .env_remove("HOME")
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("LOCALAPPDATA");
+        cmd.output().unwrap()
+    };
+
+    // Default `ord verify` fails with exit 1 when KeyStore::device_default() cannot resolve.
+    let fail_verify = run_without_key_env(&["verify"]);
+    assert_eq!(fail_verify.status.code(), Some(1), "{fail_verify:?}");
+    let fail_verify_err = stderr(&fail_verify);
+    assert!(
+        fail_verify_err.contains("PQVCS_KEY_DIR") || fail_verify_err.contains("key"),
+        "expected keystore error on stderr: {fail_verify_err}"
+    );
+
+    // `ord verify --trusted-only` also fails with the keystore error.
+    let fail_trusted = run_without_key_env(&["verify", "--trusted-only"]);
+    assert_eq!(fail_trusted.status.code(), Some(1), "{fail_trusted:?}");
+    let fail_trusted_err = stderr(&fail_trusted);
+    assert!(
+        fail_trusted_err.contains("PQVCS_KEY_DIR") || fail_trusted_err.contains("key"),
+        "expected keystore error on stderr: {fail_trusted_err}"
+    );
+
+    // `ord verify --local-trust-only` evaluates only the repo-local trust store and succeeds.
+    let ok_local = run_without_key_env(&["verify", "--local-trust-only"]);
+    assert_eq!(ok_local.status.code(), Some(0), "{ok_local:?}");
+    let ok_local_out = stdout(&ok_local);
+    assert!(
+        ok_local_out.contains(&format!("  {key_id} device (repo-dev, trusted)\n")),
+        "{ok_local_out}"
+    );
+
+    let ok_trusted_local = run_without_key_env(&["verify", "--trusted-only", "--local-trust-only"]);
+    assert_eq!(
+        ok_trusted_local.status.code(),
+        Some(0),
+        "{ok_trusted_local:?}"
+    );
+
+    // Read-only `ord log` uses TrustStore::load_merged_or_warn: warns on stderr and still succeeds.
+    let log_out = run_without_key_env(&["log"]);
+    assert_eq!(log_out.status.code(), Some(0), "{log_out:?}");
+    let log_err = stderr(&log_out);
+    assert!(
+        log_err.contains("ord: warning:"),
+        "expected warning on stderr: {log_err}"
+    );
+    assert!(
+        log_err.contains("PQVCS_KEY_DIR") || log_err.contains("key"),
+        "expected keystore error details in warning: {log_err}"
+    );
+}

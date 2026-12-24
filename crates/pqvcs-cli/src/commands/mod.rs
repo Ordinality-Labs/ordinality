@@ -64,6 +64,7 @@ use crate::error::CliError;
 use crate::git::import::ImportSummary;
 use crate::git::mapping::{self, Mapping};
 use crate::git::sync::ExportSummary;
+use crate::git::GitUnavailablePolicy;
 use crate::keys::SignerProvider;
 use crate::ops::OpIndex;
 pub(crate) use crate::ops::{open_index_read_only, open_index_write};
@@ -250,8 +251,15 @@ pub fn prepare_before_snapshot(
     signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
 ) -> Result<BridgeContext, CliError> {
-    prepare_before_snapshot_with_policy(repo, idx, signer, key_store, ExportResumePolicy::Strict)
-        .map(|(_, ctx)| ctx)
+    prepare_before_snapshot_with_policy(
+        repo,
+        idx,
+        signer,
+        key_store,
+        ExportResumePolicy::Strict,
+        GitUnavailablePolicy::WarnAndContinue,
+    )
+    .map(|(_, ctx)| ctx)
 }
 
 fn prepare_before_snapshot_with_policy(
@@ -260,6 +268,7 @@ fn prepare_before_snapshot_with_policy(
     signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
     resume_policy: ExportResumePolicy,
+    unavailable_policy: GitUnavailablePolicy,
 ) -> Result<(ImportSummary, BridgeContext), CliError> {
     crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
     let (_, mut cached_state) = wc::checkout::retry_pending_with_state(repo, idx, signer)?;
@@ -270,7 +279,14 @@ fn prepare_before_snapshot_with_policy(
     if colocated {
         let ops_before = idx.ops().len();
         match resume_policy {
-            ExportResumePolicy::Strict => crate::git::sync::resume_export(repo, idx, signer)?,
+            ExportResumePolicy::Strict => {
+                crate::git::sync::resume_export_with_unavailable_policy(
+                    repo,
+                    idx,
+                    signer,
+                    unavailable_policy,
+                )?;
+            }
             ExportResumePolicy::AllowRecoverySupersede => {
                 crate::git::sync::resume_export_for_recovery(repo, idx, signer)?;
             }
@@ -290,8 +306,13 @@ fn prepare_before_snapshot_with_policy(
     }
     let summary = if colocated {
         let ops_before = idx.ops().len();
-        let summary =
-            crate::git::sync::import_before_snapshot_with_context(repo, idx, signer, &mut ctx)?;
+        let summary = crate::git::sync::import_before_snapshot_with_context_and_policy(
+            repo,
+            idx,
+            signer,
+            &mut ctx,
+            unavailable_policy,
+        )?;
         if idx.ops().len() != ops_before || !summary.is_empty() {
             ctx.invalidate_wc_state();
         }
@@ -337,6 +358,7 @@ pub(crate) fn prepare_for_recovery(
         signer,
         key_store,
         ExportResumePolicy::AllowRecoverySupersede,
+        GitUnavailablePolicy::WarnAndContinue,
     )?;
     let report = wc::scan::snapshot_with_context(repo, idx, signer, include, &mut ctx)?;
     Ok((report, ctx))
@@ -349,6 +371,7 @@ pub(crate) fn prepare_sync(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
+    unavailable_policy: GitUnavailablePolicy,
 ) -> Result<(SnapshotReport, ImportSummary, BridgeContext), CliError> {
     let (import_summary, mut ctx) = prepare_before_snapshot_with_policy(
         repo,
@@ -356,6 +379,7 @@ pub(crate) fn prepare_sync(
         signer,
         key_store,
         ExportResumePolicy::Strict,
+        unavailable_policy,
     )?;
     let snapshot = wc::scan::snapshot_with_context(repo, idx, signer, &[], &mut ctx)?;
     Ok((snapshot, import_summary, ctx))
@@ -482,7 +506,7 @@ pub fn finish_sync(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
 ) -> Result<ExportSummary, CliError> {
-    finish_sync_with_context(repo, idx, signer, None)
+    finish_sync_with_context(repo, idx, signer, None, GitUnavailablePolicy::Fail)
 }
 
 /// Same as [`finish_sync`], reusing a cached [`Mapping`] from `ctx` when valid.
@@ -491,6 +515,7 @@ pub(crate) fn finish_sync_with_context(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
     mut ctx: Option<&mut BridgeContext>,
+    unavailable_policy: GitUnavailablePolicy,
 ) -> Result<ExportSummary, CliError> {
     if !has_colocated_git(repo) {
         return Err(CliError::NotColocated);
@@ -501,7 +526,14 @@ pub(crate) fn finish_sync_with_context(
         None => mapping::load(repo, idx)?,
     };
     let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
-    let summary = crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
+    let summary = crate::git::sync::export_with_observed_and_policy(
+        repo,
+        idx,
+        signer,
+        &mapping,
+        observed,
+        unavailable_policy,
+    )?;
     if let Some(ctx) = ctx {
         ctx.invalidate_after_export();
     }

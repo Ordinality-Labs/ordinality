@@ -200,9 +200,59 @@ fn a_run_ending_after_expiry_records_nothing_and_keeps_wc_state() {
     let state = WcState::load(&f.repo).unwrap();
     let before = f.idx.ops().len();
 
-    end_run(&f.repo, &mut f.idx, &agent).unwrap();
+    let err = end_run(&f.repo, &mut f.idx, &agent).unwrap_err();
+    assert!(matches!(err, CliError::AgentWindow), "{err}");
     assert_eq!(f.idx.ops().len(), before, "nothing was recorded");
     assert_eq!(WcState::load(&f.repo).unwrap(), state, "WC_State unsaved");
+}
+
+#[test]
+fn expired_agent_run_saves_exit_metadata_and_fails_by_default_unless_opted_in() {
+    let mut f = fixture();
+    init(&mut f);
+    let run = [0x55; 16];
+    let agent = agent_within(&f, run, 0, 1);
+    let run_dir = f.repo.dir().join("runs").join(hex::encode(run));
+    fs::create_dir_all(&run_dir).unwrap();
+
+    // Case 1: Delegation already expired before `end_run` (`now >= expiry`), child exited 0.
+    let mut metadata = RunMetadata {
+        description: Some("expired task".to_owned()),
+        command: Some(vec!["true".to_owned()]),
+        exit_code: None,
+    };
+    let end_result = finalize_after_child_exit(&f.repo, &run, &mut metadata, &agent, 100, 100, 0);
+    assert!(matches!(end_result, Err(CliError::AgentWindow)));
+    assert_eq!(
+        read_run_metadata(&f.repo, &run).exit_code,
+        Some(0),
+        "child exit code must be persisted in run metadata even on expiry"
+    );
+
+    // Default behavior returns Err(CliError::AgentWindow) even when child exited 0.
+    let default_exit = resolve_child_exit_after_end(Err(CliError::AgentWindow), 0, 0, false);
+    assert!(matches!(default_exit, Err(CliError::AgentWindow)));
+
+    // Explicit `--allow-expired-exit` preserves the child exit status.
+    assert_eq!(
+        resolve_child_exit_after_end(Err(CliError::AgentWindow), 0, 0, true).unwrap(),
+        0
+    );
+    assert_eq!(
+        resolve_child_exit_after_end(Err(CliError::AgentWindow), 42, 42, true).unwrap(),
+        42
+    );
+
+    // Case 2: Delegation expires during `end_run` (`now < expiry` check passed, but signer window expired).
+    let mut metadata_during = RunMetadata {
+        description: None,
+        command: Some(vec!["true".to_owned()]),
+        exit_code: None,
+    };
+    let during_result =
+        finalize_after_child_exit(&f.repo, &run, &mut metadata_during, &agent, u64::MAX, 0, 0);
+    assert!(matches!(during_result, Err(CliError::AgentWindow)));
+    assert_eq!(read_run_metadata(&f.repo, &run).exit_code, Some(0));
 }
 
 struct CountingStore<'a> {
@@ -1240,8 +1290,9 @@ fn expired_delegation_retains_metadata_exit_code_in_run_summary() {
     };
     write_run_metadata(&f.repo, &run, &meta).unwrap();
 
-    // Delegation already expired, so end_run records nothing.
-    end_run(&f.repo, &mut idx, &agent).unwrap();
+    // Delegation already expired, so end_run records nothing and returns AgentWindow.
+    let err = end_run(&f.repo, &mut idx, &agent).unwrap_err();
+    assert!(matches!(err, CliError::AgentWindow), "{err}");
     assert!(idx.run_is_open(&start_id));
 
     let start = idx
@@ -1271,6 +1322,7 @@ fn check_args_validates_message_length_bounds() {
         deny_path: vec![],
         message,
         no_default_deny: false,
+        allow_expired_exit: false,
         command: vec![OsString::from("true")],
     };
     assert!(check_args(&base_args(None)).is_ok());

@@ -318,13 +318,32 @@ impl TrustStore {
     }
 
     /// Loads the merged local trust store for listing labels, warning and falling
-    /// back to an empty store if it cannot be read.
+    /// back to repo-local or empty entries if the global key store or trust store
+    /// cannot be read.
     pub fn load_merged_or_warn(repo: &Repo) -> Self {
-        let global_store = KeyStore::device_default().ok();
+        Self::load_merged_or_warn_with(repo, KeyStore::device_default(), &mut io::stderr())
+    }
+
+    fn load_merged_or_warn_with(
+        repo: &Repo,
+        global_store: Result<KeyStore, pqvcs_keystore::KeyStoreError>,
+        err_out: &mut dyn Write,
+    ) -> Self {
+        let global_store = match global_store {
+            Ok(store) => Some(store),
+            Err(e) => {
+                let _ = writeln!(
+                    err_out,
+                    "ord: warning: can't locate the global key store, so global signer labels are not shown: {e}"
+                );
+                None
+            }
+        };
         match Self::load_merged(Some(repo), global_store.as_ref()) {
             Ok(store) => store,
             Err(e) => {
-                eprintln!(
+                let _ = writeln!(
+                    err_out,
                     "ord: warning: can't read the local trust store, so signer labels are not shown: {e}"
                 );
                 Self::default()
@@ -585,5 +604,40 @@ mod tests {
         assert!(validate_label("").is_err());
         assert!(validate_label(&"a".repeat(MAX_LABEL_LEN + 1)).is_err());
         assert!(validate_label(&"a".repeat(MAX_LABEL_LEN)).is_ok());
+    }
+
+    #[test]
+    fn load_merged_or_warn_reports_global_keystore_error_and_keeps_local_entries() {
+        let dir = crate::ops::test_support::TestDir::new();
+        let repo = Repo::init(
+            &dir.0,
+            pqvcs_kernel::hash::HashAlgorithm::Sha384,
+            pqvcs_kernel::crypto::Profile::Default,
+        )
+        .unwrap();
+        let local_key = key_id(0x44);
+        let mut local = ScopeStore::default();
+        local
+            .set_trusted(local_key, Some("repo-signer".to_owned()))
+            .unwrap();
+        local.save(&local_store_path(&repo), false).unwrap();
+
+        let mut stderr_buf = Vec::new();
+        let merged = TrustStore::load_merged_or_warn_with(
+            &repo,
+            Err(pqvcs_keystore::KeyStoreError::NoLocation),
+            &mut stderr_buf,
+        );
+        let warning = String::from_utf8(stderr_buf).unwrap();
+        assert!(
+            warning.contains("ord: warning:"),
+            "expected warning prefix: {warning}"
+        );
+        assert!(
+            warning.contains("PQVCS_KEY_DIR") || warning.contains("key store"),
+            "expected keystore error details: {warning}"
+        );
+        assert_eq!(merged.label(&local_key), Some("repo-signer"));
+        assert!(merged.is_trusted(&local_key));
     }
 }
