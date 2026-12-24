@@ -6,6 +6,7 @@
 //! the disk, so it lives in checkout, not here.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
@@ -92,7 +93,7 @@ pub fn windows_name_problem(name: &[u8]) -> Option<Problem> {
     if text.ends_with(' ') || text.ends_with('.') {
         return Some(Problem::TrailingDotOrSpace);
     }
-    if text.encode_utf16().count() > MAX_NAME_UNITS {
+    if text.len() > MAX_NAME_UNITS && text.encode_utf16().count() > MAX_NAME_UNITS {
         return Some(Problem::ComponentTooLong);
     }
     None
@@ -235,49 +236,6 @@ pub fn case_clashes(names: &[&[u8]]) -> Vec<usize> {
     losers
 }
 
-/// Zero-allocation iterator over the components of a `/`-separated path as
-/// `(parent prefix, name, prefix including name)`.
-struct Components<'a> {
-    path: &'a [u8],
-    start: usize,
-    done: bool,
-}
-
-impl<'a> Iterator for Components<'a> {
-    type Item = (&'a [u8], &'a [u8], &'a [u8]);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.done {
-            return None;
-        }
-        let rest = self.path.get(self.start..).unwrap_or_default();
-        let found = rest.iter().position(|&b| b == b'/');
-        let end = self.start.saturating_add(found.unwrap_or(rest.len()));
-        let item = (
-            self.path
-                .get(..self.start.saturating_sub(1))
-                .unwrap_or_default(),
-            self.path.get(self.start..end).unwrap_or_default(),
-            self.path.get(..end).unwrap_or_default(),
-        );
-        if found.is_none() {
-            self.done = true;
-        } else {
-            self.start = end.saturating_add(1);
-        }
-        Some(item)
-    }
-}
-
-/// The components of `path` as `(parent prefix, name, prefix including name)`.
-fn components(path: &[u8]) -> Components<'_> {
-    Components {
-        path,
-        start: 0,
-        done: false,
-    }
-}
-
 /// The tree path as an operating-system path. Unix names are bytes, so this
 /// conversion is exact there. Windows names are Unicode; a byte string that is
 /// not UTF-8 has no spelling there, but such a path already has
@@ -379,6 +337,254 @@ fn path_too_long_with_base(root: &Path, base_units: usize, path: &[u8]) -> bool 
     base_units.saturating_add(path_units) > MAX_PATH_CHARS
 }
 
+/// Zero-allocation wrapper that hashes and compares ASCII byte slices
+/// case-insensitively (matching `to_ascii_uppercase`).
+#[derive(Clone, Copy)]
+struct AsciiFolded<'a>(&'a [u8]);
+
+impl PartialEq for AsciiFolded<'_> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(other.0)
+    }
+}
+
+impl Eq for AsciiFolded<'_> {}
+
+impl Hash for AsciiFolded<'_> {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.len().hash(state);
+        for &b in self.0 {
+            b.to_ascii_uppercase().hash(state);
+        }
+    }
+}
+
+/// Linear-scan threshold for ASCII sibling checks before promoting to a
+/// zero-allocation `HashMap<AsciiFolded, &[u8]>`.
+const ASCII_LINEAR_LIMIT: usize = 16;
+
+/// Tracks sibling names seen directly under one directory in byte order and
+/// reports whether a name loses a case clash against an earlier sibling.
+///
+/// Uses a zero-allocation ASCII fast path whenever all siblings in the
+/// directory are ASCII, falling back to Unicode [`fold_key`] only for
+/// directories containing a non-ASCII sibling name.
+enum SiblingTracker<'a> {
+    /// Up to [`ASCII_LINEAR_LIMIT`] distinct ASCII winning sibling names.
+    AsciiSmall(Vec<&'a [u8]>),
+    /// Larger ASCII-only directory: maps case-insensitive key to winning bytes.
+    AsciiMap(HashMap<AsciiFolded<'a>, &'a [u8]>),
+    /// Directory containing at least one non-ASCII sibling: maps `fold_key` to
+    /// winning bytes.
+    Unicode(HashMap<Vec<u8>, &'a [u8]>),
+}
+
+impl<'a> SiblingTracker<'a> {
+    fn new() -> Self {
+        Self::AsciiSmall(Vec::new())
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Self::AsciiSmall(v) => v.clear(),
+            Self::AsciiMap(m) => {
+                m.clear();
+            }
+            Self::Unicode(_) => {
+                *self = Self::AsciiSmall(Vec::new());
+            }
+        }
+    }
+
+    /// Registers `name` (encountered in byte order among potentially clashing
+    /// siblings) and returns `true` if `name` loses a case clash against a
+    /// distinct earlier sibling.
+    fn register(&mut self, name: &'a [u8]) -> bool {
+        if !name.is_ascii() {
+            self.promote_to_unicode();
+        }
+        match self {
+            Self::AsciiSmall(winners) => {
+                for &winner in winners.iter() {
+                    if winner.eq_ignore_ascii_case(name) {
+                        return winner != name;
+                    }
+                }
+                if winners.len() < ASCII_LINEAR_LIMIT {
+                    winners.push(name);
+                    return false;
+                }
+                let mut map = HashMap::with_capacity(winners.len().saturating_mul(2));
+                for winner in winners.drain(..) {
+                    map.insert(AsciiFolded(winner), winner);
+                }
+                map.insert(AsciiFolded(name), name);
+                *self = Self::AsciiMap(map);
+                false
+            }
+            Self::AsciiMap(map) => {
+                if let Some(&winner) = map.get(&AsciiFolded(name)) {
+                    winner != name
+                } else {
+                    map.insert(AsciiFolded(name), name);
+                    false
+                }
+            }
+            Self::Unicode(map) => {
+                let key = fold_key(name);
+                if let Some(&winner) = map.get(&key) {
+                    winner != name
+                } else {
+                    map.insert(key, name);
+                    false
+                }
+            }
+        }
+    }
+
+    fn promote_to_unicode(&mut self) {
+        match self {
+            Self::Unicode(_) => {}
+            Self::AsciiSmall(winners) => {
+                let mut map = HashMap::with_capacity(winners.len().saturating_add(4));
+                for winner in winners.drain(..) {
+                    map.insert(fold_key(winner), winner);
+                }
+                *self = Self::Unicode(map);
+            }
+            Self::AsciiMap(ascii_map) => {
+                let mut map = HashMap::with_capacity(ascii_map.len().saturating_add(4));
+                for (_, winner) in ascii_map.drain() {
+                    map.insert(fold_key(winner), winner);
+                }
+                *self = Self::Unicode(map);
+            }
+        }
+    }
+}
+
+/// Active directory frame on the single-pass sorted-path scan stack.
+struct DirFrame<'a> {
+    name: &'a [u8],
+    bad_problem: Option<Problem>,
+    is_clash_loser: bool,
+    siblings: SiblingTracker<'a>,
+}
+
+impl<'a> DirFrame<'a> {
+    fn root() -> Self {
+        Self {
+            name: b"",
+            bad_problem: None,
+            is_clash_loser: false,
+            siblings: SiblingTracker::new(),
+        }
+    }
+
+    fn reset(&mut self, name: &'a [u8], bad_problem: Option<Problem>, is_clash_loser: bool) {
+        self.name = name;
+        self.bad_problem = bad_problem;
+        self.is_clash_loser = is_clash_loser;
+        self.siblings.clear();
+    }
+}
+
+/// Single-pass scan over paths yielded in lexicographical byte order.
+///
+/// Because `fold` maps each Unicode scalar value to one scalar value (and
+/// invalid UTF-8 uses length-preserving ASCII uppercase), no two distinct
+/// clashing sibling names can be a prefix of one another; they must differ at
+/// a byte before either ends, so the byte-order winner always precedes every
+/// loser under the same parent directory.
+fn scan_sorted_paths<'a, F>(
+    root: &Path,
+    base_units: usize,
+    paths: impl Iterator<Item = (usize, &'a [u8])>,
+    mut on_warning: F,
+) where
+    F: FnMut(usize, &'a [u8], Problem),
+{
+    let mut stack: Vec<DirFrame<'a>> = Vec::with_capacity(16);
+    let mut pool: Vec<DirFrame<'a>> = Vec::with_capacity(16);
+    stack.push(DirFrame::root());
+
+    for (orig_idx, path) in paths {
+        let mut depth = 0usize;
+        let mut start = 0usize;
+        let mut matched_prefix = true;
+
+        loop {
+            let rest = path.get(start..).unwrap_or_default();
+            let slash = rest.iter().position(|&b| b == b'/');
+            let end = start.saturating_add(slash.unwrap_or(rest.len()));
+            let name = path.get(start..end).unwrap_or_default();
+            let is_leaf = slash.is_none();
+
+            if !is_leaf {
+                let next_depth = depth.saturating_add(1);
+                if matched_prefix
+                    && stack
+                        .get(next_depth)
+                        .is_some_and(|frame| frame.name == name)
+                {
+                    depth = next_depth;
+                    start = end.saturating_add(1);
+                    continue;
+                }
+                matched_prefix = false;
+                while stack.len() > next_depth {
+                    if let Some(frame) = stack.pop() {
+                        pool.push(frame);
+                    }
+                }
+                let (parent_bad, parent_clash, comp_lost_clash) = match stack.last_mut() {
+                    Some(parent) => (
+                        parent.bad_problem,
+                        parent.is_clash_loser,
+                        parent.siblings.register(name),
+                    ),
+                    None => (None, false, false),
+                };
+                let bad_problem = parent_bad.or_else(|| windows_name_problem(name));
+                let is_clash_loser = parent_clash || comp_lost_clash;
+                let mut frame = pool.pop().unwrap_or_else(DirFrame::root);
+                frame.reset(name, bad_problem, is_clash_loser);
+                stack.push(frame);
+                depth = next_depth;
+                start = end.saturating_add(1);
+            } else {
+                let keep_len = depth.saturating_add(1);
+                while stack.len() > keep_len {
+                    if let Some(frame) = stack.pop() {
+                        pool.push(frame);
+                    }
+                }
+                let (parent_bad, parent_clash, comp_lost_clash) = match stack.last_mut() {
+                    Some(parent) => (
+                        parent.bad_problem,
+                        parent.is_clash_loser,
+                        parent.siblings.register(name),
+                    ),
+                    None => (None, false, false),
+                };
+                let problem = parent_bad
+                    .or_else(|| windows_name_problem(name))
+                    .or_else(|| (parent_clash || comp_lost_clash).then_some(Problem::CaseClash))
+                    .or_else(|| {
+                        path_too_long_with_base(root, base_units, path)
+                            .then_some(Problem::PathTooLong)
+                    });
+                if let Some(problem) = problem {
+                    on_warning(orig_idx, path, problem);
+                }
+                break;
+            }
+        }
+    }
+}
+
 /// The Portability_Warnings for paths about to be recorded (Requirements
 /// 10.1, 10.2, 10.9): one `(path, problem)` per flagged path, in input order.
 /// `tree_paths` are repository-relative; `root` is the repository root.
@@ -393,65 +599,78 @@ pub fn portability_warnings<'a>(root: &Path, tree_paths: &[&'a [u8]]) -> Vec<(&'
     if tree_paths.is_empty() {
         return Vec::new();
     }
-    let mut siblings: HashMap<&'a [u8], BTreeSet<&'a [u8]>> = HashMap::new();
-    let mut checked_names: HashSet<&'a [u8]> = HashSet::new();
-    let mut bad_names: HashMap<&'a [u8], Problem> = HashMap::new();
-    for &path in tree_paths {
-        for (parent, name, _) in components(path) {
-            if siblings.entry(parent).or_default().insert(name) && checked_names.insert(name) {
-                if let Some(problem) = windows_name_problem(name) {
-                    bad_names.insert(name, problem);
-                }
-            }
-        }
-    }
-
-    let mut losing_prefixes: HashSet<Vec<u8>> = HashSet::new();
-    let mut seen_folded: HashSet<Vec<u8>> = HashSet::new();
-    for (parent, names) in &siblings {
-        if names.len() < 2 {
-            continue;
-        }
-        seen_folded.clear();
-        for &name in names {
-            if !seen_folded.insert(fold_key(name)) {
-                let mut prefix = Vec::with_capacity(
-                    parent
-                        .len()
-                        .saturating_add(usize::from(!parent.is_empty()))
-                        .saturating_add(name.len()),
-                );
-                prefix.extend_from_slice(parent);
-                if !parent.is_empty() {
-                    prefix.push(b'/');
-                }
-                prefix.extend_from_slice(name);
-                losing_prefixes.insert(prefix);
-            }
-        }
-    }
-
     let base_units = os_path_units(&root.join("x")).saturating_sub(1);
-    let check_bad = !bad_names.is_empty();
-    let check_clashes = !losing_prefixes.is_empty();
-    let mut out = Vec::new();
-    for &path in tree_paths {
-        let problem = (check_bad)
-            .then(|| components(path).find_map(|(_, name, _)| bad_names.get(name).copied()))
-            .flatten()
-            .or_else(|| {
-                (check_clashes
-                    && components(path).any(|(_, _, prefix)| losing_prefixes.contains(prefix)))
-                .then_some(Problem::CaseClash)
-            })
-            .or_else(|| {
-                path_too_long_with_base(root, base_units, path).then_some(Problem::PathTooLong)
-            });
-        if let Some(problem) = problem {
-            out.push((path, problem));
-        }
+    let is_sorted = tree_paths.is_sorted();
+    if is_sorted {
+        let mut out = Vec::new();
+        scan_sorted_paths(
+            root,
+            base_units,
+            tree_paths.iter().copied().enumerate(),
+            |_, path, problem| out.push((path, problem)),
+        );
+        return out;
     }
-    out
+
+    let mut order: Vec<usize> = (0..tree_paths.len()).collect();
+    order.sort_by_key(|&idx| (tree_paths.get(idx).copied().unwrap_or_default(), idx));
+    let mut flagged: Vec<(usize, &'a [u8], Problem)> = Vec::new();
+    scan_sorted_paths(
+        root,
+        base_units,
+        order
+            .into_iter()
+            .map(|idx| (idx, tree_paths.get(idx).copied().unwrap_or_default())),
+        |orig_idx, path, problem| flagged.push((orig_idx, path, problem)),
+    );
+    flagged.sort_unstable_by_key(|(orig_idx, _, _)| *orig_idx);
+    flagged
+        .into_iter()
+        .map(|(_, path, problem)| (path, problem))
+        .collect()
+}
+
+/// Zero-allocation iterator over the components of a `/`-separated path as
+/// `(parent prefix, name, prefix including name)`.
+struct Components<'a> {
+    path: &'a [u8],
+    start: usize,
+    done: bool,
+}
+
+impl<'a> Iterator for Components<'a> {
+    type Item = (&'a [u8], &'a [u8], &'a [u8]);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        let rest = self.path.get(self.start..).unwrap_or_default();
+        let found = rest.iter().position(|&b| b == b'/');
+        let end = self.start.saturating_add(found.unwrap_or(rest.len()));
+        let item = (
+            self.path
+                .get(..self.start.saturating_sub(1))
+                .unwrap_or_default(),
+            self.path.get(self.start..end).unwrap_or_default(),
+            self.path.get(..end).unwrap_or_default(),
+        );
+        if found.is_none() {
+            self.done = true;
+        } else {
+            self.start = end.saturating_add(1);
+        }
+        Some(item)
+    }
+}
+
+/// The components of `path` as `(parent prefix, name, prefix including name)`.
+fn components(path: &[u8]) -> Components<'_> {
+    Components {
+        path,
+        start: 0,
+        done: false,
+    }
 }
 
 /// The byte immediately following `b'/'` (`0x2F` -> `0x30`, i.e. `b'0'`), used
@@ -629,76 +848,4 @@ pub fn portability_warnings_for_added<'a, V>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(not(windows))]
-    #[test]
-    fn non_utf8_length_bytes_are_not_collapsed() {
-        assert_eq!(exact_utf16_units(b"a\xffb"), 3);
-        assert_eq!(exact_utf16_units(b"\xe2\x82"), 2);
-        assert_eq!(exact_utf16_units("\u{1F600}".as_bytes()), 2);
-    }
-
-    #[test]
-    fn hfs_repository_alias_detects_control_bytes_unicode_folding_and_format_chars() {
-        let aliases = [
-            // ASCII control ranges ignored by HFS+ FastUnicodeCompare
-            ".\x01git",
-            ".\x08ord",
-            ".\x0egit",
-            ".\x1ford",
-            ".\x7fgit",
-            ".\x7fORD",
-            "\x01.\x08g\x0ei\x1ft\x7f",
-            // Unicode simple-uppercase folding via `fold` (dotless i U+0131 -> 'I')
-            ".\x01g\u{0131}t",
-            ".g\u{0131}t",
-            // Existing Unicode format-character aliases
-            ".g\u{200c}it",
-            ".o\u{feff}rd",
-            "\u{200e}.GIT",
-            ".g\u{206f}i\u{202a}t",
-            // Direct case variants
-            ".git",
-            ".GIT",
-            ".ord",
-            ".ORD",
-        ];
-        for alias in aliases {
-            assert!(
-                is_hfs_repository_alias(alias.as_bytes()),
-                "expected alias match for {alias:?}"
-            );
-        }
-
-        let ordinary = [
-            b"readme.md".as_slice(),
-            b".gitignore".as_slice(),
-            b".ordignore".as_slice(),
-            b".gitx".as_slice(),
-            b".ordx".as_slice(),
-            b"git".as_slice(),
-            b"ord".as_slice(),
-            b".\x01gitignore".as_slice(),
-            b"a\x01b".as_slice(),
-            b"notes\x7f.txt".as_slice(),
-            // Non-ignorable ASCII control bytes (0x00, 0x09..=0x0D)
-            b".\x00git".as_slice(),
-            b".\tgit".as_slice(),
-            b".\ngit".as_slice(),
-            b".\x0bgit".as_slice(),
-            b".\x0cgit".as_slice(),
-            b".\rgit".as_slice(),
-            b". git".as_slice(),
-            // Invalid UTF-8
-            b".g\xffit".as_slice(),
-        ];
-        for name in ordinary {
-            assert!(
-                !is_hfs_repository_alias(name),
-                "expected non-alias for {name:?}"
-            );
-        }
-    }
-}
+mod tests;

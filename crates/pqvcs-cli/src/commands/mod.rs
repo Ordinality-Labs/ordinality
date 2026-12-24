@@ -7,6 +7,7 @@ pub mod apply;
 pub(crate) mod auto_pack;
 pub mod branch;
 pub(crate) mod bugreport;
+pub(crate) mod completions;
 pub(crate) mod config;
 pub mod describe;
 pub mod diff;
@@ -482,6 +483,21 @@ pub fn prepare(
 ) -> Result<(SnapshotReport, BridgeContext), CliError> {
     let mut ctx = prepare_before_snapshot(repo, idx, signer, key_store)?;
     let report = wc::scan::snapshot_with_context(repo, idx, signer, include, &mut ctx)?;
+    Ok((report, ctx))
+}
+
+/// Same pre-command preparation as [`prepare`], tailored for `ord status`:
+/// skips the snapshot's `portability_warnings` pass because `collect_status`
+/// computes full-repository portability warnings once over the working-copy
+/// tree.
+pub(crate) fn prepare_for_status(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    key_store: &KeyStore,
+) -> Result<(SnapshotReport, BridgeContext), CliError> {
+    let mut ctx = prepare_before_snapshot(repo, idx, signer, key_store)?;
+    let report = wc::scan::snapshot_with_context_options(repo, idx, signer, &[], &mut ctx, false)?;
     Ok((report, ctx))
 }
 
