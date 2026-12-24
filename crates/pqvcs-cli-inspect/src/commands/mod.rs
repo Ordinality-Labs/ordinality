@@ -1,5 +1,6 @@
 //! Inspection, listing, diff, verify, config, git, and maintenance command handlers.
 
+pub mod bisect;
 pub mod bugreport;
 pub mod config;
 pub mod diff;

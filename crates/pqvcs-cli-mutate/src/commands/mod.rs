@@ -25,7 +25,7 @@ pub(crate) use pqvcs_cli_engine::commands::agent_scope as agent;
 pub(crate) use pqvcs_cli_engine::commands::diff_core as diff;
 pub(crate) use pqvcs_cli_engine::commands::log_helpers as log;
 pub(crate) use pqvcs_cli_engine::commands::{
-    dry_run, editor, file_diff, finish_sync_with_context, finish_with_context, git_notices,
+    bisect, dry_run, editor, file_diff, finish_sync_with_context, finish_with_context, git_notices,
     has_colocated_git, integrate, mergetool, open_index_read_only, open_index_write, prepare,
     prepare_before_snapshot, prepare_for_recovery, prepare_sync, save, shelve_store, undo,
     BridgeContext, RunContext,

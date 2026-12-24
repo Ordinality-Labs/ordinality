@@ -823,6 +823,7 @@ dependencies = [
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
+ "pqvcs-path-guard",
  "pqvcs-wire-proofs",
  "rustix",
  "thiserror",
@@ -1073,6 +1074,7 @@ dependencies = [
  "hex",
  "lz4_flex",
  "pqvcs-dev-feature-unify",
+ "pqvcs-path-guard",
  "proptest",
  "rand",
  "rustix",
@@ -1138,6 +1140,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pqvcs-path-guard"
+version = "0.1.0"
+
+[[package]]
 name = "pqvcs-proof-verifier"
 version = "0.1.0"
 dependencies = [
@@ -1168,6 +1174,7 @@ dependencies = [
 name = "pqvcs-server-concealment"
 version = "0.1.0"
 dependencies = [
+ "pqvcs-path-guard",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-server-identity",
@@ -1220,6 +1227,7 @@ name = "pqvcs-server-identity"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "pqvcs-path-guard",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-wire",

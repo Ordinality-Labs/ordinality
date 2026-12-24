@@ -34,7 +34,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-inspect": {
-      "unreferenced_pub": 69,
+      "unreferenced_pub": 76,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-mutate": {

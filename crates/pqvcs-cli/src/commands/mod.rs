@@ -8,7 +8,7 @@ pub use pqvcs_cli_engine::commands::{
     open_index_write, save, undo, undo_revision, BridgeContext, RunContext,
 };
 pub(crate) use pqvcs_cli_hosted::hosted;
-pub(crate) use pqvcs_cli_inspect::commands::evolog;
+pub(crate) use pqvcs_cli_inspect::commands::{bisect, evolog};
 pub use pqvcs_cli_inspect::commands::{
     bugreport, config, diff, doctor, file, gc, key, log, op, orphan, provenance, range_diff, show,
     status, tag, verify, version, who,

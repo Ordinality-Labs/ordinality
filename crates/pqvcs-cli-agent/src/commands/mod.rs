@@ -6,7 +6,7 @@ pub mod undo_run;
 pub(crate) use pqvcs_cli_engine::commands::diff_core as diff;
 pub(crate) use pqvcs_cli_engine::commands::log_helpers as log;
 pub(crate) use pqvcs_cli_engine::commands::{
-    dry_run, file_diff, file_search, finish_with_context, has_colocated_git, integrate,
+    bisect, dry_run, file_diff, file_search, finish_with_context, has_colocated_git, integrate,
     open_index_read_only, open_index_write, prepare, save, undo, undo_engine, BridgeContext,
     RunContext,
 };

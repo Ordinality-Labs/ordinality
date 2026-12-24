@@ -2,6 +2,25 @@
 
 pub mod agent_scope;
 pub(crate) mod auto_pack;
+/// Active-bisect guard and random-bytes helper shared by CLI command crates.
+pub mod bisect {
+    use crate::error::CliError;
+    use crate::repo::Repo;
+
+    /// Refuses a mutating command while `.ord/bisect-state.json` exists.
+    pub fn refuse_bisect_in_progress(repo: &Repo) -> Result<(), CliError> {
+        if repo.dir().join("bisect-state.json").exists() {
+            return Err(CliError::BisectInProgress);
+        }
+        Ok(())
+    }
+
+    /// Fills `buf` with OS-provided cryptographic random bytes.
+    pub fn fill_random_bytes(buf: &mut [u8]) -> Result<(), std::io::Error> {
+        getrandom::fill(buf)
+            .map_err(|e| std::io::Error::other(format!("random source failed: {e}")))
+    }
+}
 #[cfg(test)]
 pub(crate) use diff_core as diff;
 pub mod diff_core;
