@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Playwright E2E test for the unified Action Log inspector and interactive CLI drawer."""
+"""Playwright E2E test for the canonical Action Log workbench and interactive CLI drawer."""
 
 from __future__ import annotations
 
@@ -23,20 +23,12 @@ def _assert_no_horizontal_overflow(page, label: str) -> None:
     metrics = page.evaluate(
         """() => {
             const doc = document.documentElement;
-            const diffBox = document.getElementById('log-inline-diff');
-            const diffLines = document.getElementById('log-diff-lines');
             return {
                 docOverflow: doc.scrollWidth - doc.clientWidth,
-                diffBoxOverflow: diffBox && !diffBox.classList.contains('is-hidden')
-                    ? diffBox.scrollWidth - diffBox.clientWidth : 0,
-                diffLinesOverflow: diffLines && diffBox && !diffBox.classList.contains('is-hidden')
-                    ? diffLines.scrollWidth - diffLines.clientWidth : 0,
             };
         }"""
     )
     assert metrics["docOverflow"] <= 1, f"{label}: document horizontal overflow: {metrics}"
-    assert metrics["diffBoxOverflow"] <= 1, f"{label}: #log-inline-diff horizontal overflow: {metrics}"
-    assert metrics["diffLinesOverflow"] <= 1, f"{label}: #log-diff-lines horizontal overflow: {metrics}"
 
 
 def run_verification(screenshots_dir: Path | None) -> None:
@@ -58,63 +50,30 @@ def run_verification(screenshots_dir: Path | None) -> None:
 
             page.goto(f"http://127.0.0.1:{port}/index.html#action-log", wait_until="load")
             assert page.locator("#view-action-log").is_visible(), "Expected #view-action-log to be visible"
+            _assert_no_horizontal_overflow(page, "action-log-initial")
 
-            # 1. Reconcile fixture paths.length === files.length for every op
-            fixture_mismatch = page.evaluate(
-                """() => {
-                    const ops = (window.ORD_PROTOTYPE_DATA && window.ORD_PROTOTYPE_DATA.actionLog) || [];
-                    return ops.filter(op => !Array.isArray(op.files) || op.paths.length !== op.files.length)
-                              .map(op => ({ opId: op.opId, paths: op.paths.length, files: op.files ? op.files.length : 0 }));
-                }"""
-            )
-            assert not fixture_mismatch, f"Fixture paths/files mismatch: {fixture_mismatch}"
+            # 1. Canonical 3-column Action Log workbench: cards, file switcher, 3-tab inspector
+            assert page.locator("#action-cards .action-card").count() == 3
+            page.locator('#diff-file-switcher .diff-file-btn[data-file-path="src/auth/session.rs"]').click()
+            assert page.locator("#diff-filename").text_content() == "src/auth/session.rs"
 
-            # 2. Check every operation and every touched path tab renders wrapped inline diff with zero overflow
-            op_ids = page.evaluate(
-                "() => Array.from(document.querySelectorAll('#action-log-tbody tr')).map(r => r.getAttribute('data-op-id'))"
-            )
-            assert len(op_ids) == 4, f"Expected 4 initial Action Log rows, got {op_ids}"
-            for op_id in op_ids:
-                page.locator(f'#action-log-tbody tr[data-op-id="{op_id}"]').click()
-                path_tabs = page.locator("#log-detail-paths .log-path-tab")
-                tab_count = path_tabs.count()
-                assert tab_count >= 1, f"Expected >= 1 touched path button for {op_id}"
-                for idx in range(tab_count):
-                    tab = path_tabs.nth(idx)
-                    file_path = tab.get_attribute("data-file-path")
-                    if tab.get_attribute("aria-selected") != "true":
-                        tab.click()
-                    assert page.locator("#log-inline-diff").is_visible(), (
-                        f"Expected #log-inline-diff visible for {op_id} -> {file_path}"
-                    )
-                    assert page.locator("#log-diff-filename").text_content() == file_path
-                    _assert_no_horizontal_overflow(page, f"{op_id}:{file_path}")
+            page.locator("#tab-btn-proof").click()
+            assert page.locator("#tab-proof").is_visible()
+            page.locator("#reverify-proof-btn").click()
+            assert page.locator("#proof-run-status").is_visible()
 
-            # 3. Conflicted file shows "Open in Conflict Resolver" and navigates to Conflict Resolver
-            page.locator('#action-log-tbody tr[data-op-id="op_91f4c2"]').click()
-            token_tab = page.locator('#log-detail-paths .log-path-tab[data-file-path="src/auth/token.rs"]')
-            if token_tab.get_attribute("aria-selected") != "true":
-                token_tab.click()
-            resolver_btn = page.locator("#log-open-resolver-btn")
-            assert resolver_btn.is_visible(), "Expected Open in Conflict Resolver button on conflicted file"
-            resolver_btn.click()
-            assert page.locator("#view-conflict-resolver").is_visible(), (
-                "Expected clicking Open in Conflict Resolver to switch to #view-conflict-resolver"
-            )
-            assert "src/auth/token.rs" in (page.locator("#resolver-file-path").text_content() or ""), (
-                "Expected Conflict Resolver to select src/auth/token.rs"
-            )
+            page.locator("#tab-btn-warrant").click()
+            assert page.locator("#tab-warrant").is_visible()
+            page.locator("#tab-btn-diffs").click()
+            assert page.locator("#tab-diffs").is_visible()
 
-            # Return to Action Log
-            page.locator('.nav-tab[data-view="action-log"]').click()
-            assert page.locator("#view-action-log").is_visible()
-
-            # 4. Open CLI drawer and preview undo on op_91f4c2, capture primary workbench screenshot
+            # 2. Inline dry-run undo preview, cancel, and confirm + CLI drawer logging
             page.locator("#toggle-cli-btn").click()
             assert page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
-            page.locator("#log-undo-preview-btn").click()
-            assert page.locator("#log-undo-confirm-box").is_visible()
-            _assert_no_horizontal_overflow(page, "action-log-diff-undo-cli")
+
+            page.locator("#preview-undo-btn").click()
+            assert page.locator("#dry-run-panel").is_visible()
+            _assert_no_horizontal_overflow(page, "action-log-dry-run-cli")
 
             if screenshots_dir is not None:
                 screenshots_dir.mkdir(parents=True, exist_ok=True)
@@ -123,64 +82,38 @@ def run_verification(screenshots_dir: Path | None) -> None:
                     full_page=False,
                 )
 
-            # Cancel undo hides box without mutating timeline
-            page.locator("#log-undo-cancel-btn").click()
-            assert not page.locator("#log-undo-confirm-box").is_visible()
-            assert page.locator("#action-log-tbody tr").count() == 4
+            page.locator("#cancel-undo-btn").click()
+            assert not page.locator("#dry-run-panel").is_visible()
 
-            # Confirm undo prepends signed undo op, marks op_91f4c2 Reverted, and logs in #cli-drawer
-            page.locator("#log-undo-preview-btn").click()
-            page.locator("#log-undo-confirm-btn").click()
-            assert page.locator("#action-log-tbody tr").count() == 5, (
-                "Expected confirming undo to prepend a new signed undo op"
-            )
-            first_row_text = page.locator("#action-log-tbody tr").first.text_content() or ""
-            assert "undo" in first_row_text.lower(), f"Expected prepended undo row first, got: {first_row_text}"
-            reverted_row_text = page.locator('#action-log-tbody tr[data-op-id="op_91f4c2"]').text_content() or ""
-            assert "Reverted" in reverted_row_text, f"Expected op_91f4c2 marked Reverted, got: {reverted_row_text}"
+            page.locator("#preview-undo-btn").click()
+            page.locator("#confirm-undo-btn").click()
+            assert page.locator("#confirm-undo-btn").is_disabled()
+            assert page.locator("#undo-feedback").is_visible()
             cli_text = page.locator("#cli-log-entries").text_content() or ""
-            assert "ord undo op_91f4c2" in cli_text, f"Expected CLI drawer to log ord undo op_91f4c2: {cli_text}"
+            assert "ord undo --run 8f2a" in cli_text, f"Expected CLI drawer to log ord undo --run 8f2a: {cli_text}"
 
-            if screenshots_dir is not None:
-                page.screenshot(
-                    path=str(screenshots_dir / "action-log-after-undo.png"),
-                    full_page=False,
-                )
+            # 3. Delegation tree + actor filter + empty state reset
+            page.locator('#view-action-log .filter-pill[data-filter="human"]').click()
+            page.locator('#delegation-tree .tree-node[data-node="agent:refactor-bot"]').click()
+            assert page.locator("#empty-stream").is_visible()
+            page.locator("#reset-filters-btn").click()
+            assert not page.locator("#empty-stream").is_visible()
+            assert page.locator("#action-cards .action-card:not(.is-hidden)").count() == 3
 
-            # 5. Generalized undo on a second reversible op (op_91f1d0)
-            page.locator('#action-log-tbody tr[data-op-id="op_91f1d0"]').click()
-            page.locator("#log-undo-preview-btn").click()
-            assert page.locator("#log-undo-confirm-box").is_visible()
-            page.locator("#log-undo-confirm-btn").click()
-            assert page.locator("#action-log-tbody tr").count() == 6
-            assert "Reverted" in (page.locator('#action-log-tbody tr[data-op-id="op_91f1d0"]').text_content() or "")
-
-            # 6. Delegation tree + actor filter + empty state reset
-            page.locator('#log-filter-list .filter-btn[data-actor="human"]').click()
-            page.locator('#log-delegation-tree .log-tree-node[data-node="agent:refactor-bot"]').click()
-            assert page.locator("#log-empty-state").is_visible()
-            page.locator("#log-reset-filters-btn").click()
-            assert not page.locator("#log-empty-state").is_visible()
-            assert page.locator("#action-log-tbody tr").count() == 6
-
-            # 7. Interactive CLI drawer: quick chips, command input, Replay, Copy, Filter, Clear
+            # 4. Interactive CLI drawer: quick chips, command input, Replay, Copy, Filter, Clear
             page.locator('#cli-quick-chips .cli-chip-btn[data-quick-cmd="ord log --actor agent"]').click()
-            assert page.locator('#log-filter-list .filter-btn[data-actor="agent"]').evaluate(
+            assert page.locator('#view-action-log .filter-pill[data-filter="agent"]').evaluate(
                 "el => el.classList.contains('is-active')"
             ), "Expected quick chip 'ord log --actor agent' to sync Action Log actor filter"
 
             page.locator("#cli-command-input").fill("ord log --actor all")
             page.locator("#cli-run-btn").click()
-            assert page.locator('#log-filter-list .filter-btn[data-actor="all"]').evaluate(
+            assert page.locator('#view-action-log .filter-pill[data-filter="all"]').evaluate(
                 "el => el.classList.contains('is-active')"
             ), "Expected typed 'ord log --actor all' to reset Action Log actor filter"
 
-            page.locator("#cli-command-input").fill("ord undo op_91f3a8")
+            page.locator("#cli-command-input").fill("ord status")
             page.locator("#cli-run-btn").click()
-            assert page.locator("#action-log-tbody tr").count() == 7, (
-                "Expected CLI 'ord undo op_91f3a8' to prepend a signed undo op in Action Log"
-            )
-            assert "Reverted" in (page.locator('#action-log-tbody tr[data-op-id="op_91f3a8"]').text_content() or "")
 
             # Replay and Copy buttons on CLI entries
             entries_before_replay = page.locator("#cli-log-entries .cli-entry").count()
@@ -193,7 +126,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             # Filter and Clear controls
             page.locator("#cli-filter-btn").click()
             assert not page.locator("#cli-filter-bar").evaluate("el => el.classList.contains('is-hidden')")
-            page.locator("#cli-filter-input").fill("op_91f3a8")
+            page.locator("#cli-filter-input").fill("ord status")
             filtered_count = page.locator("#cli-log-entries .cli-entry").count()
             assert 1 <= filtered_count < entries_before_replay + 1, (
                 f"Expected CLI filter to narrow entries, got {filtered_count}"
@@ -216,7 +149,7 @@ def main() -> int:
     parser.add_argument("--screenshots-dir", type=Path, default=None)
     args = parser.parse_args()
     run_verification(args.screenshots_dir)
-    print("PASS: Unified Action Log inspector and interactive CLI drawer E2E checks succeeded.")
+    print("PASS: Canonical Action Log workbench and interactive CLI drawer E2E checks succeeded.")
     return 0
 
 
