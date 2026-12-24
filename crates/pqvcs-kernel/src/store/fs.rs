@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::pack::{self, PackSummary};
-use super::pack_cache::{PackCache, PackIndexSnapshot};
+use super::pack_cache::{PackCache, PackIndexSnapshot, PackReadSnapshot};
 use super::{try_map_parallel, verified, ObjectStore, PreparedObject};
 use crate::atomic_rename;
 use crate::error::KernelError;
@@ -169,22 +169,26 @@ impl FsStore {
         self.pack_cache.snapshot()
     }
 
+    /// Re-stats all cached `.idx` files in `packs_dir` and reloads any that changed on disk.
+    ///
+    /// Steady-state lookups trust immutable, content-addressed `.idx` files until
+    /// `packs_dir` metadata or pack publication generation changes; integrity
+    /// tooling can call this helper to explicitly verify on-disk `.idx` metadata.
+    pub fn revalidate_pack_cache(&self) -> Result<(), KernelError> {
+        self.pack_cache.revalidate()
+    }
+
     fn get_with_snapshot(
         &self,
         id: &ObjectId,
-        snapshot: &PackIndexSnapshot,
+        snapshot: &PackReadSnapshot<'_>,
     ) -> Result<Vec<u8>, KernelError> {
         match read_object(&self.object_path(id)) {
             Ok(bytes) => verified(id, bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if let Some((pack_path, hit)) = snapshot.lookup(id)? {
-                    return self.pack_cache.read_hit(id, &pack_path, hit);
-                }
-                match self.pack_cache.get(id)? {
-                    Some(bytes) => Ok(bytes),
-                    None => Err(KernelError::NotFound(id.clone())),
-                }
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match snapshot.get(id)? {
+                Some(bytes) => Ok(bytes),
+                None => self.get(id),
+            },
             Err(e) => Err(e.into()),
         }
     }
@@ -764,7 +768,7 @@ impl FsStoreBatch<'_> {
         &self,
         id: &ObjectId,
         staged_path: Option<&Path>,
-        snapshot: Option<&PackIndexSnapshot>,
+        snapshot: Option<&PackReadSnapshot<'_>>,
     ) -> Result<Vec<u8>, KernelError> {
         let read_store = || match snapshot {
             Some(snap) => self.store.get_with_snapshot(id, snap),
@@ -878,7 +882,7 @@ impl ObjectStore for FsStoreBatch<'_> {
                 .map(|id| (*id, state.staged_paths.get(*id).cloned()))
                 .collect()
         };
-        let pack_snapshot = self.store.pack_index_snapshot()?;
+        let pack_snapshot = self.store.pack_cache.read_snapshot()?;
         try_map_parallel(&lookups, |(id, staged_path)| {
             self.read_staged_or_store(id, staged_path.as_deref(), Some(&pack_snapshot))
         })
@@ -1363,7 +1367,7 @@ impl ObjectStore for FsStore {
             [single] => return Ok(vec![self.get(single)?]),
             _ => {}
         }
-        let pack_snapshot = self.pack_index_snapshot()?;
+        let pack_snapshot = self.pack_cache.read_snapshot()?;
         try_map_parallel(ids, |id| self.get_with_snapshot(id, &pack_snapshot))
     }
 }

@@ -35,19 +35,18 @@ fn get_batch_shares_one_pack_snapshot_and_discovers_external_pack_on_miss() {
     let id_refs: Vec<&ObjectId> = all_ids.iter().collect();
     assert_eq!(store.get_batch(&id_refs).unwrap(), all_bytes);
 
-    // FsStore::get_batch captures 1 snapshot and stats only packs_dir + P .idx files (1 + P).
-    store.pack_cache().reset_metadata_stats();
+    // FsStore::get_batch captures 1 snapshot and stats only packs_dir (1 dir stat, 0 .idx stats).
+    let cache = store.pack_cache();
+    let dir_before = cache.dir_stat_count();
+    let idx_before = cache.index_stat_count();
+    let total_before = cache.metadata_stat_count();
     assert_eq!(store.get_batch(&id_refs).unwrap(), all_bytes);
-    assert_eq!(store.pack_cache().snapshot_call_count(), 1);
-    assert_eq!(
-        store.pack_cache().metadata_stat_paths().len(),
-        1 + pack_count,
-        "FsStore::get_batch should execute 1 + P metadata stats per batch"
-    );
-    assert_eq!(store.pack_cache().metadata_stats_while_read_locked(), 0);
+    assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 1);
+    assert_eq!(cache.index_stat_count().saturating_sub(idx_before), 0);
+    assert_eq!(cache.metadata_stat_count().saturating_sub(total_before), 1);
 
     // FsStoreBatch::get_batch with a mix of staged, loose, and packed objects also
-    // captures 1 snapshot and executes 1 + P metadata stats.
+    // captures 1 snapshot and executes 1 dir stat and 0 .idx stats.
     let loose_bytes = encoded_blob(b"batch-mixed-loose");
     let loose_id = store.put(&loose_bytes).unwrap();
     let batch = store.batch();
@@ -61,18 +60,16 @@ fn get_batch_shares_one_pack_snapshot_and_discovers_external_pack_on_miss() {
     mixed_expected.push(loose_bytes);
     mixed_expected.push(staged_bytes);
 
-    store.pack_cache().reset_metadata_stats();
+    let dir_before = cache.dir_stat_count();
+    let idx_before = cache.index_stat_count();
+    let total_before = cache.metadata_stat_count();
     assert_eq!(batch.get_batch(&mixed_ids).unwrap(), mixed_expected);
-    assert_eq!(store.pack_cache().snapshot_call_count(), 1);
-    assert_eq!(
-        store.pack_cache().metadata_stat_paths().len(),
-        1 + pack_count,
-        "FsStoreBatch::get_batch should execute 1 + P metadata stats per batch"
-    );
-    assert_eq!(store.pack_cache().metadata_stats_while_read_locked(), 0);
+    assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 1);
+    assert_eq!(cache.index_stat_count().saturating_sub(idx_before), 0);
+    assert_eq!(cache.metadata_stat_count().saturating_sub(total_before), 1);
 
     // Stale snapshot miss still discovers an externally published pack via PackCache::get fallback.
-    let stale_snapshot = store.pack_index_snapshot().unwrap();
+    let stale_snapshot = cache.read_snapshot().unwrap();
     let external = FsStore::new(dir.path(), HashAlgorithm::Sha384);
     let ext_bytes = encoded_blob(b"externally-published-after-snapshot");
     let ext_id = external.put(&ext_bytes).unwrap();
@@ -83,7 +80,7 @@ fn get_batch_shares_one_pack_snapshot_and_discovers_external_pack_on_miss() {
         .remove_loose_objects(std::slice::from_ref(&ext_id))
         .unwrap();
 
-    assert!(stale_snapshot.lookup(&ext_id).unwrap().is_none());
+    assert!(stale_snapshot.get(&ext_id).unwrap().is_none());
     assert_eq!(
         store.get_with_snapshot(&ext_id, &stale_snapshot).unwrap(),
         ext_bytes
