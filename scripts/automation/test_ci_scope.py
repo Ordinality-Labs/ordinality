@@ -6,6 +6,7 @@ from ci_scope_test_support import (
     CiScopeTestBase,
     GRAPH_HELPER,
     ROOT,
+    git,
     parse_kv,
 )
 
@@ -264,24 +265,28 @@ class CiScopeTest(CiScopeTestBase):
                     },
                 )
 
-        for binary_replay_path in (
-            "docs/m8/test_qualification_cases.py",
-            "docs/m7/protected_journey_evidence.py",
-            "scripts/m8-check.py",
-            "scripts/m8_replay.py",
+        repo, base = self.init_workspace_repo()
+        for idx, binary_replay_path in enumerate(
+            (
+                "docs/m8/test_qualification_cases.py",
+                "docs/m7/protected_journey_evidence.py",
+                "scripts/m8-check.py",
+                "scripts/m8_replay.py",
+            )
         ):
             with self.subTest(binary_replay_path=binary_replay_path):
                 out_check = self.run_classify_stdin(
                     f"{binary_replay_path}\n", mode="check", include_metadata=True
                 )
+                self.assertEqual(out_check["binary_replay"], "true")
                 self.assertEqual(out_check["conformance_static"], "false")
                 self.assertEqual(out_check["tier"], "milestone-python")
                 self.assertEqual(
                     self.run_classify_stdin(f"{binary_replay_path}\n", mode="check"),
                     {
-                        "rust": "true",
-                        "linux_rust": "true",
-                        "windows_rust": "true",
+                        "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
                         "deps": "false",
                         "actions": "false",
                         "action_pins": "false",
@@ -291,6 +296,10 @@ class CiScopeTest(CiScopeTestBase):
                         "sign_action": "false",
                     },
                 )
+                out_codeql = self.run_classify_stdin(
+                    f"{binary_replay_path}\n", mode="codeql", include_metadata=True
+                )
+                self.assertEqual(out_codeql["binary_replay"], "false")
                 self.assertEqual(
                     self.run_classify_stdin(f"{binary_replay_path}\n", mode="codeql"),
                     {
@@ -317,6 +326,51 @@ class CiScopeTest(CiScopeTestBase):
                     parse_kv(graph_proc.stdout),
                     {"fault": "false", "no_default": "false", "e5": "true"},
                 )
+
+                git(repo, "checkout", "-B", f"binary-replay-{idx}", base)
+                target = repo / binary_replay_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("# binary replay edit\n", encoding="utf-8")
+                git(repo, "add", binary_replay_path)
+                git(repo, "commit", "-m", f"edit {binary_replay_path}")
+                head = git(repo, "rev-parse", "HEAD")
+
+                gha_out = self.run_gha_mode(
+                    repo,
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "BASE_SHA": base,
+                        "HEAD_SHA": head,
+                    },
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual(gha_out["rust"], "true")
+                self.assertEqual(gha_out["linux_rust"], "true")
+                self.assertEqual(gha_out["windows_rust"], "true")
+                self.assertEqual(gha_out["macos_rust"], "false")
+                self.assertEqual(gha_out["conformance_static"], "false")
+                self.assertEqual(gha_out["tier"], "milestone-python")
+                self.assertEqual(gha_out["e5"], "true")
+                self.assertEqual(gha_out["fault"], "false")
+                self.assertEqual(gha_out["no_default"], "false")
+                self.assertEqual(gha_out["linux_secondary_lanes"], '["E5"]')
+                self.assertEqual(gha_out["windows_secondary_lanes"], '["E5"]')
+
+                codeql_gha_out = self.run_gha_mode(
+                    repo,
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "BASE_SHA": base,
+                        "HEAD_SHA": head,
+                    },
+                    mode="codeql",
+                    include_metadata=True,
+                )
+                self.assertEqual(codeql_gha_out["rust"], "false")
+                self.assertEqual(codeql_gha_out["linux_rust"], "false")
+                self.assertEqual(codeql_gha_out["windows_rust"], "false")
+                self.assertEqual(codeql_gha_out["macos_rust"], "false")
 
     def test_classify_stdin_action_pins_and_automation_paths(self) -> None:
         for path, expected_automation in (

@@ -488,11 +488,12 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
             "scripts/test_doc_honesty.py",
         )
 
-        # Empty diff must fail open to static_scripts=true and conformance_static=true as well.
+        # Empty diff must fail open to static_scripts=true, conformance_static=true, and binary_replay=true as well.
         for mode in ("check", "codeql"):
             empty_out = self.run_classify_stdin("", mode=mode, include_metadata=True)
             self.assertEqual(empty_out["static_scripts"], "true")
             self.assertEqual(empty_out["conformance_static"], "true")
+            self.assertEqual(empty_out["binary_replay"], "true")
             self.assertEqual(empty_out["rust"], "true")
 
         for path in non_rust_paths:

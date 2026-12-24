@@ -412,7 +412,7 @@ def _validate_limits_profiles_and_open_points(root: Path, manifest: dict) -> Non
     digest = manifest.get("digestDomains", {})
     _expect_equal(len(digest.get("pccV1", [])), 9, "v1 digest-domain count")
     _expect_equal(len(digest.get("pccV2", [])), 2, "v2 digest-domain count")
-    change_proof = (root / "crates/pqvcs-wire/src/change_proof.rs").read_text(encoding="utf-8")
+    change_proof = (root / "crates/pqvcs-wire/src/change_proof/types.rs").read_text(encoding="utf-8")
     for domain in digest.get("pccV1", []) + digest.get("pccV2", []):
         require(domain in change_proof, f"digest domain absent from pinned Rust implementation: {domain}")
 

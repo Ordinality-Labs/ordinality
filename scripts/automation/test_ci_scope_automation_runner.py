@@ -522,7 +522,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             ),
             (
                 [".github/workflows/repro.yml"],
-                ["test_workflow_cache_keys", "test_workflow_concurrency"],
+                ["test_repro_paths", "test_workflow_cache_keys", "test_workflow_concurrency"],
             ),
             (
                 [".github/workflows/bencher.yml"],
@@ -584,7 +584,10 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
             (["AGENTS.md"], ["test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
-            (["Cargo.toml"], ["test_ci_scope_workflow_contracts", "test_stitch_snapshot"]),
+            (
+                ["Cargo.toml"],
+                ["test_ci_scope_workflow_contracts", "test_repro_paths", "test_stitch_snapshot"],
+            ),
             (["README.md", "AGENTS.md"], ["test_stitch_snapshot"]),
             (
                 ["README.md", ".github/workflows/privacy-guard.yml"],
