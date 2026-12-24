@@ -317,7 +317,7 @@ fn styled_preview_header_and_wizard_preserve_strip_ansi_parity() {
         stderr_color: true,
         pager: false,
         time: TimeFormat::Utc,
-        quiet: false,
+        verbosity: crate::term::Verbosity::Normal,
     });
 
     let mut in_plain = Cursor::new(b"p\ns\n" as &[u8]);

@@ -107,7 +107,7 @@ Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot t
 - `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`), `ord apply --check`, `ord apply --dry-run`, and `ord gc --dry-run`;
 - `ord proof warrant`, `ord hosted preview`, `ord hosted status`, and `ord hosted policy-import --dry-run`.
 
-`ord version`, `ord proof show`, `ord proof verify`, and `ord proof protect` do not require a repository write lock (the latter two can read an explicit `--repo` or `--object-root` read-only without modifying repository state).
+`ord version`, `ord completions`, `ord doctor`, `ord proof show`, `ord proof verify`, and `ord proof protect` do not require a repository write lock (`ord doctor` reads a repository read-only when present, and `ord proof verify` and `ord proof protect` can read an explicit `--repo` or `--object-root` read-only without modifying repository state).
 
 Commands can run in a subdirectory. `ord` walks upward until it finds the nearest `.ord` directory.
 
@@ -168,6 +168,7 @@ Human-readable output is for people and may change between releases. Machine con
 The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 
 - `ord version --json`: positive product and binary identification;
+- `ord doctor --json`: environment, device key store, preferences, Git binary/colocation, and read-only repository health checks;
 - `ord status --json`: working-copy status, changed paths, conflicts, rescues, warnings, and colocated Git state;
 - `ord diff --json`: read-only line-level unified diffs or per-file stats between revisions or for the live working copy (`from`, `to`, `files`, `summary`);
 - `ord verify --json`: verification counts, signer kinds and operation-log tail state;
@@ -233,6 +234,13 @@ Every command accepts these global options before or after the subcommand:
 - `--time <format>`: timestamp format for human-readable output: `relative` (human-friendly relative ages such as `5m ago`, `3h ago`, or `YYYY-MM-DD`) or `utc` (exact UTC RFC 3339 timestamps `YYYY-MM-DDTHH:MM:SSZ`). Defaults to `relative` on interactive terminals and `utc` when output is redirected.
 
 Passing both `-C` and `-R`/`--repository` is a usage error (exit status `2`).
+
+Every command also accepts mutually exclusive verbosity flags:
+
+- `-q` / `--quiet`: suppress non-error warnings and advisory output.
+- `-v` / `--verbose`: emit additional diagnostic context on standard error.
+
+Passing both `-q`/`--quiet` and `-v`/`--verbose` is a usage error (exit status `2`).
 
 ### `ord init [--git | --no-git] [--strict] [--sha512] [<directory>]`
 
@@ -769,7 +777,7 @@ Inspects or safely updates strict repository storage configuration in `.ord/conf
   - `git_hooks`: resets to `false`;
   - `git_pre_push_hook`: resets to `false`.
 
-Layered user preferences (`core.editor`, `merge.tool`, `merge.tool_cmd`, `log.default_revset`, `log.template`, `agent.default_name`, `agent.default_hours`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
+Layered user preferences (`core.editor`, `merge.tool`, `merge.tool_cmd`, `log.default_revset`, `log.template`, `user.name`, `user.email`, `agent.default_name`, `agent.default_hours`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
 
 Subcommands:
 
@@ -818,16 +826,18 @@ See [What `verify` proves](#what-verify-proves).
 
 ### `ord doctor [--json]`
 
-Runs a strictly read-only, non-blocking diagnostic scan across the repository and reports any stranded local work or active recovery markers without acquiring an exclusive write lock, taking a snapshot, or modifying `.ord`:
+Runs strictly read-only, non-blocking environment and repository health checks without acquiring an exclusive write lock, taking a snapshot, or modifying `.ord` (works both inside and outside an `.ord` repository):
 
-- Dead agent runs (`dead_agent_run`) whose `RUN_START` is open while `.ord/runs/<run>/active` is not locked;
-- Unsaved working-copy edits (`unsaved_files`) scanned through an ephemeral in-memory overlay;
-- Unpublished revisions (`unpublished_revision`) not reachable from exported Git refs or current Views;
-- Interrupted checkouts (`interrupted_checkout`, `.ord/checkout-pending`) and interrupted Git exports (`interrupted_git_export`, `.ord/git/export-pending`);
-- Parked Git commits (`parked_git_commit`) under `parked:<branch>:<n>` or `refs/ord/parked/...`;
-- Contended or stale locks and missing, moved, or foreign workspace roots (`stale_lock_or_root`).
+- Environment checks: `keystore` (device key store path via `PQVCS_KEY_DIR` or platform default), `repository` (read-only repository discovery, key store outside repo, and operation index health, or informational status outside a repository), `preferences` (user-global and repository-local preference validation plus `user.name`/`user.email` status), and `git` (Git binary availability and colocation status).
+- Repository orphan scan (when inside an `.ord` repository):
+  - Dead agent runs (`dead_agent_run`) whose `RUN_START` is open while `.ord/runs/<run>/active` is not locked;
+  - Unsaved working-copy edits (`unsaved_files`) scanned through an ephemeral in-memory overlay;
+  - Unpublished revisions (`unpublished_revision`) not reachable from exported Git refs or current Views;
+  - Interrupted checkouts (`interrupted_checkout`, `.ord/checkout-pending`) and interrupted Git exports (`interrupted_git_export`, `.ord/git/export-pending`);
+  - Parked Git commits (`parked_git_commit`) under `parked:<branch>:<n>` or `refs/ord/parked/...`;
+  - Contended or stale locks and missing, moved, or foreign workspace roots (`stale_lock_or_root`).
 
-Each reported item includes whether it is reachable elsewhere (`reachable_elsewhere` and `reachability_locations`), whether it blocks `ord gc`, and the exact forward-op recovery command to run next. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"doctor"`, payload schema `"ordinality.doctor.v1"`).
+Each reported orphan item includes whether it is reachable elsewhere (`reachable_elsewhere` and `reachability_locations`), whether it blocks `ord gc`, and the exact forward-op recovery command to run next. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"doctor"`, payload schema `"ordinality.doctor.v1"`) with `healthy`, `in_repository`, `checks`, and (inside a repository) `blocking_gc`, `root`, `colocated`, `counts`, and `orphans`.
 
 ### `ord gc [--dry-run] [--keep-discarded-days <days>] [--force] [--json]`
 
@@ -851,9 +861,9 @@ Identifies this binary as Ordinality's `ord` without opening or locking a reposi
 
 ### `ord completions <bash | zsh | fish | powershell>`
 
-Generates a shell completion script for `bash`, `zsh`, `fish`, or `powershell` by inspecting `ord`'s command tree at runtime, without opening or locking a repository.
+Generates a shell completion script for `bash`, `zsh`, `fish`, or `powershell` on standard output without opening or requiring a repository.
 
-- `ord completions bash` writes a Bash completion script suitable for `eval "$(ord completions bash)"` or saving under your bash-completion directory.
+- `ord completions bash` writes a Bash completion script suitable for `eval "$(ord completions bash)"` or saving to `~/.local/share/bash-completion/completions/ord`.
 - `ord completions zsh` writes a Zsh `#compdef ord` script suitable for `fpath` or `eval "$(ord completions zsh)"`.
 - `ord completions fish` writes Fish `complete -c ord` rules suitable for `~/.config/fish/completions/ord.fish`.
 - `ord completions powershell` writes a `Register-ArgumentCompleter` script suitable for your PowerShell `$PROFILE`.
