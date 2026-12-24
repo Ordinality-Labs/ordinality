@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 pub(crate) mod control_plane_harness;
 pub(crate) mod exit_harness;
 pub(crate) mod ord_harness;
