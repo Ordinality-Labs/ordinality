@@ -34,11 +34,11 @@ use crate::regular_file;
 // Store chunks are at most 16 MiB; metadata can describe much larger trees.
 pub(super) const MAX_OBJECT_LEN: u64 = 256 << 20;
 
-fn object_too_large() -> io::Error {
+pub(super) fn object_too_large() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB")
 }
 
-fn check_object_len(len: u64) -> io::Result<()> {
+pub(super) fn check_object_len(len: u64) -> io::Result<()> {
     if len > MAX_OBJECT_LEN {
         return Err(object_too_large());
     }
