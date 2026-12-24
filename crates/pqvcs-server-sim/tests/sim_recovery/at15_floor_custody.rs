@@ -528,7 +528,7 @@ fn at09_mutant_every_prepare_crash_point_reopens_or_completes_exact_prefix() {
     let entry = entries[0].clone();
     let seed = SimFs::new();
     let runs = seed
-        .enumerate_crashes(|fs| {
+        .enumerate_distinct_crashes(|fs| {
             let mut custodian =
                 FloorCustodian::open(fs, q.clone(), op_id(1), &native_digest, &verify)
                     .expect("open in deterministic crash operation");
@@ -538,10 +538,12 @@ fn at09_mutant_every_prepare_crash_point_reopens_or_completes_exact_prefix() {
         })
         .expect("enumerate custody crash points");
     assert!(
-        runs.len() >= 8,
-        "prepare must cross several storage operations"
+        runs.len() >= 2,
+        "prepare must expose distinct pre-commit and post-commit durable states"
     );
 
+    let mut saw_pre_commit = false;
+    let mut saw_post_commit = false;
     for run in runs {
         let mut reopened = FloorCustodian::open(
             run.fs().clone(),
@@ -552,10 +554,12 @@ fn at09_mutant_every_prepare_crash_point_reopens_or_completes_exact_prefix() {
         )
         .unwrap_or_else(|error| panic!("reopen at {:?}: {error}", run.plan()));
         let prepared = if reopened.current_fence().is_none() {
+            saw_pre_commit = true;
             reopened
                 .prepare_extension(entries[0].clone(), &native_digest)
                 .unwrap_or_else(|error| panic!("exact retry at {:?}: {error}", run.plan()))
         } else {
+            saw_post_commit = true;
             assert_eq!(reopened.current_fence(), Some(0));
             reopened
                 .resume_extension(&native_digest)
@@ -573,6 +577,10 @@ fn at09_mutant_every_prepare_crash_point_reopens_or_completes_exact_prefix() {
             .unwrap_or_else(|error| panic!("complete at {:?}: {error}", run.plan()));
         assert_eq!(reopened.chain(), entries.as_slice());
     }
+    assert!(
+        saw_pre_commit && saw_post_commit,
+        "distinct crash matrix must cover both pre-commit and post-commit states"
+    );
 }
 
 #[test]
