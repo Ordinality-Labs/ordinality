@@ -193,6 +193,12 @@ pub enum CliError {
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord branch` failed.
+    #[error("{0}")]
+    Branch(String),
+    /// `ord switch` failed.
+    #[error("{0}")]
+    Switch(String),
     /// `ord shelve` failed.
     #[error("{0}")]
     Shelve(String),
@@ -388,6 +394,8 @@ impl CliError {
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
+            Self::Branch(_) => "branch_error",
+            Self::Switch(_) => "switch_error",
             Self::Shelve(_) => "shelve_error",
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",
