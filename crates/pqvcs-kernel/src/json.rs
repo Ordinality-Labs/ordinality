@@ -4,6 +4,8 @@
 //! binaries emit byte-for-byte consistent minified JSON without introducing a
 //! third-party serialization dependency into the trust crates.
 
+use std::io::{self, Write as _};
+
 /// A small JSON value. Object members keep their insertion order so output is
 /// byte-for-byte reproducible.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,60 +42,144 @@ impl Json {
 
     /// Serialize exactly as one minified JSON value.
     pub fn render(&self) -> String {
-        let mut out = String::new();
-        self.write(&mut out);
+        let mut out = String::with_capacity(128);
+        self.write_to(&mut out);
         out
     }
 
-    fn write(&self, out: &mut String) {
+    fn write_to<S: JsonSink>(&self, out: &mut S) {
         match self {
             Self::Null => out.push_str("null"),
             Self::Bool(true) => out.push_str("true"),
             Self::Bool(false) => out.push_str("false"),
-            Self::Number(n) => write_json_u64(*n, out),
-            Self::Signed(n) => write_json_i64(*n, out),
-            Self::String(s) => write_json_string(s, out),
+            Self::Number(n) => write_json_u64_to(*n, out),
+            Self::Signed(n) => write_json_i64_to(*n, out),
+            Self::String(s) => write_json_string_to(s, out),
             Self::Array(values) => {
-                out.push('[');
+                out.push_char('[');
                 for (index, value) in values.iter().enumerate() {
                     if index != 0 {
-                        out.push(',');
+                        out.push_char(',');
                     }
-                    value.write(out);
+                    value.write_to(out);
                 }
-                out.push(']');
+                out.push_char(']');
             }
             Self::Object(members) => {
-                out.push('{');
+                out.push_char('{');
                 for (index, (key, value)) in members.iter().enumerate() {
                     if index != 0 {
-                        out.push(',');
+                        out.push_char(',');
                     }
-                    write_json_string(key, out);
-                    out.push(':');
-                    value.write(out);
+                    write_json_string_to(key, out);
+                    out.push_char(':');
+                    value.write_to(out);
                 }
-                out.push('}');
+                out.push_char('}');
+            }
+        }
+    }
+}
+
+/// Output sink for [`JsonWriter`], implemented for [`String`] and buffered
+/// [`std::io::Write`] writers via [`IoSink`].
+pub trait JsonSink {
+    /// Append a UTF-8 string slice to the sink.
+    fn push_str(&mut self, text: &str);
+
+    /// Append a single character to the sink.
+    fn push_char(&mut self, ch: char);
+}
+
+impl JsonSink for String {
+    #[inline]
+    fn push_str(&mut self, text: &str) {
+        String::push_str(self, text);
+    }
+
+    #[inline]
+    fn push_char(&mut self, ch: char) {
+        String::push(self, ch);
+    }
+}
+
+/// Buffered [`std::io::Write`] sink that streams JSON bytes directly into an
+/// underlying writer (such as a locked `StdoutLock` or `StderrLock`) without
+/// materializing an intermediate [`String`].
+///
+/// Write errors are captured on the first failure so streaming closures stay
+/// infallible; call [`IoSink::finish`] (or [`JsonWriter::finish`]) to flush
+/// buffered bytes and inspect any I/O error.
+#[derive(Debug)]
+pub struct IoSink<W: io::Write> {
+    writer: io::BufWriter<W>,
+    error: Option<io::Error>,
+}
+
+impl<W: io::Write> IoSink<W> {
+    /// Wrap `writer` in a buffered sink using the default buffer capacity.
+    pub fn new(writer: W) -> Self {
+        Self {
+            writer: io::BufWriter::new(writer),
+            error: None,
+        }
+    }
+
+    /// Wrap `writer` in a buffered sink with an explicit buffer capacity.
+    pub fn with_capacity(capacity: usize, writer: W) -> Self {
+        Self {
+            writer: io::BufWriter::with_capacity(capacity, writer),
+            error: None,
+        }
+    }
+
+    /// Flush buffered bytes and return the first I/O error encountered, if any.
+    pub fn finish(mut self) -> io::Result<()> {
+        if let Some(err) = self.error.take() {
+            return Err(err);
+        }
+        self.writer.flush()
+    }
+}
+
+impl<W: io::Write> JsonSink for IoSink<W> {
+    #[inline]
+    fn push_str(&mut self, text: &str) {
+        if self.error.is_none() {
+            if let Err(err) = self.writer.write_all(text.as_bytes()) {
+                self.error = Some(err);
+            }
+        }
+    }
+
+    #[inline]
+    fn push_char(&mut self, ch: char) {
+        if self.error.is_none() {
+            let mut buf = [0u8; 4];
+            let encoded = ch.encode_utf8(&mut buf);
+            if let Err(err) = self.writer.write_all(encoded.as_bytes()) {
+                self.error = Some(err);
             }
         }
     }
 }
 
 /// A zero-dependency streaming writer that emits minified JSON directly into a
-/// caller-provided or pre-sized [`String`] buffer without building a [`Json`]
-/// DOM tree.
+/// caller-provided or pre-sized [`String`] buffer, or into a buffered
+/// [`std::io::Write`] sink via [`JsonWriter::from_writer`], without building a
+/// [`Json`] DOM tree.
 #[derive(Debug, Default)]
-pub struct JsonWriter {
-    out: String,
+pub struct JsonWriter<S = String> {
+    out: S,
 }
 
-impl JsonWriter {
-    /// Create an empty streaming writer.
+impl JsonWriter<String> {
+    /// Create an empty streaming writer backed by a [`String`].
     pub fn new() -> Self {
         Self { out: String::new() }
     }
 
-    /// Create a streaming writer with an initial buffer capacity hint.
+    /// Create a streaming writer with an initial [`String`] buffer capacity hint.
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             out: String::with_capacity(capacity),
@@ -114,7 +200,32 @@ impl JsonWriter {
     pub fn into_string(self) -> String {
         self.out
     }
+}
 
+impl<W: io::Write> JsonWriter<IoSink<W>> {
+    /// Create a streaming writer that writes directly into a buffered
+    /// [`std::io::Write`] sink.
+    pub fn from_writer(writer: W) -> Self {
+        Self {
+            out: IoSink::new(writer),
+        }
+    }
+
+    /// Create a streaming writer backed by a [`std::io::Write`] sink with an
+    /// explicit buffer capacity.
+    pub fn from_writer_with_capacity(capacity: usize, writer: W) -> Self {
+        Self {
+            out: IoSink::with_capacity(capacity, writer),
+        }
+    }
+
+    /// Flush buffered bytes and return the first I/O error encountered, if any.
+    pub fn finish(self) -> io::Result<()> {
+        self.out.finish()
+    }
+}
+
+impl<S: JsonSink> JsonWriter<S> {
     /// Write JSON `null`.
     pub fn null(&mut self) {
         self.out.push_str("null");
@@ -127,73 +238,78 @@ impl JsonWriter {
 
     /// Write a JSON nonnegative integer without heap allocation.
     pub fn u64(&mut self, value: u64) {
-        write_json_u64(value, &mut self.out);
+        write_json_u64_to(value, &mut self.out);
     }
 
     /// Write a JSON signed integer without heap allocation.
     pub fn i64(&mut self, value: i64) {
-        write_json_i64(value, &mut self.out);
+        write_json_i64_to(value, &mut self.out);
     }
 
     /// Write a JSON-escaped quoted string.
     pub fn str(&mut self, value: &str) {
-        write_json_string(value, &mut self.out);
+        write_json_string_to(value, &mut self.out);
     }
 
     /// Write a nullable JSON string (`null` when `None`).
     pub fn opt_str(&mut self, value: Option<&str>) {
         match value {
-            Some(text) => write_json_string(text, &mut self.out),
+            Some(text) => write_json_string_to(text, &mut self.out),
             None => self.out.push_str("null"),
         }
     }
 
     /// Write an existing [`Json`] value into the stream.
     pub fn value(&mut self, value: &Json) {
-        value.write(&mut self.out);
+        value.write_to(&mut self.out);
+    }
+
+    /// Write a trailing newline character (`\n`).
+    pub fn newline(&mut self) {
+        self.out.push_char('\n');
     }
 
     /// Write a JSON object, managing `{`, commas, key escaping, and `}`.
-    pub fn object<R>(&mut self, f: impl FnOnce(&mut JsonObject<'_>) -> R) -> R {
-        self.out.push('{');
+    pub fn object<R>(&mut self, f: impl FnOnce(&mut JsonObject<'_, S>) -> R) -> R {
+        self.out.push_char('{');
         let mut obj = JsonObject {
             out: &mut self.out,
             has_entries: false,
         };
         let result = f(&mut obj);
-        self.out.push('}');
+        self.out.push_char('}');
         result
     }
 
     /// Write a JSON array, managing `[`, commas, and `]`.
-    pub fn array<R>(&mut self, f: impl FnOnce(&mut JsonArray<'_>) -> R) -> R {
-        self.out.push('[');
+    pub fn array<R>(&mut self, f: impl FnOnce(&mut JsonArray<'_, S>) -> R) -> R {
+        self.out.push_char('[');
         let mut arr = JsonArray {
             out: &mut self.out,
             has_items: false,
         };
         let result = f(&mut arr);
-        self.out.push(']');
+        self.out.push_char(']');
         result
     }
 }
 
 /// Scoped streaming writer for members of a JSON object in emission order.
 #[derive(Debug)]
-pub struct JsonObject<'a> {
-    out: &'a mut String,
+pub struct JsonObject<'a, S = String> {
+    out: &'a mut S,
     has_entries: bool,
 }
 
-impl JsonObject<'_> {
+impl<S: JsonSink> JsonObject<'_, S> {
     fn begin_field(&mut self, key: &str) {
         if self.has_entries {
-            self.out.push(',');
+            self.out.push_char(',');
         } else {
             self.has_entries = true;
         }
-        write_json_string(key, self.out);
-        self.out.push(':');
+        write_json_string_to(key, self.out);
+        self.out.push_char(':');
     }
 
     /// Write a `null` object member.
@@ -211,26 +327,44 @@ impl JsonObject<'_> {
     /// Write a nonnegative integer object member.
     pub fn field_u64(&mut self, key: &str, value: u64) {
         self.begin_field(key);
-        write_json_u64(value, self.out);
+        write_json_u64_to(value, self.out);
+    }
+
+    /// Write a nullable nonnegative integer object member (`null` when `None`).
+    pub fn field_opt_u64(&mut self, key: &str, value: Option<u64>) {
+        self.begin_field(key);
+        match value {
+            Some(n) => write_json_u64_to(n, self.out),
+            None => self.out.push_str("null"),
+        }
     }
 
     /// Write a signed integer object member.
     pub fn field_i64(&mut self, key: &str, value: i64) {
         self.begin_field(key);
-        write_json_i64(value, self.out);
+        write_json_i64_to(value, self.out);
+    }
+
+    /// Write a nullable signed integer object member (`null` when `None`).
+    pub fn field_opt_i64(&mut self, key: &str, value: Option<i64>) {
+        self.begin_field(key);
+        match value {
+            Some(n) => write_json_i64_to(n, self.out),
+            None => self.out.push_str("null"),
+        }
     }
 
     /// Write a string object member.
     pub fn field_str(&mut self, key: &str, value: &str) {
         self.begin_field(key);
-        write_json_string(value, self.out);
+        write_json_string_to(value, self.out);
     }
 
     /// Write a nullable string object member (`null` when `None`).
     pub fn field_opt_str(&mut self, key: &str, value: Option<&str>) {
         self.begin_field(key);
         match value {
-            Some(text) => write_json_string(text, self.out),
+            Some(text) => write_json_string_to(text, self.out),
             None => self.out.push_str("null"),
         }
     }
@@ -238,47 +372,47 @@ impl JsonObject<'_> {
     /// Write a [`Json`] value object member.
     pub fn field_value(&mut self, key: &str, value: &Json) {
         self.begin_field(key);
-        value.write(self.out);
+        value.write_to(self.out);
     }
 
     /// Write a nested object member.
-    pub fn field_object<R>(&mut self, key: &str, f: impl FnOnce(&mut JsonObject<'_>) -> R) -> R {
+    pub fn field_object<R>(&mut self, key: &str, f: impl FnOnce(&mut JsonObject<'_, S>) -> R) -> R {
         self.begin_field(key);
-        self.out.push('{');
+        self.out.push_char('{');
         let mut obj = JsonObject {
             out: self.out,
             has_entries: false,
         };
         let result = f(&mut obj);
-        self.out.push('}');
+        self.out.push_char('}');
         result
     }
 
     /// Write a nested array member.
-    pub fn field_array<R>(&mut self, key: &str, f: impl FnOnce(&mut JsonArray<'_>) -> R) -> R {
+    pub fn field_array<R>(&mut self, key: &str, f: impl FnOnce(&mut JsonArray<'_, S>) -> R) -> R {
         self.begin_field(key);
-        self.out.push('[');
+        self.out.push_char('[');
         let mut arr = JsonArray {
             out: self.out,
             has_items: false,
         };
         let result = f(&mut arr);
-        self.out.push(']');
+        self.out.push_char(']');
         result
     }
 }
 
 /// Scoped streaming writer for elements of a JSON array in emission order.
 #[derive(Debug)]
-pub struct JsonArray<'a> {
-    out: &'a mut String,
+pub struct JsonArray<'a, S = String> {
+    out: &'a mut S,
     has_items: bool,
 }
 
-impl JsonArray<'_> {
+impl<S: JsonSink> JsonArray<'_, S> {
     fn begin_item(&mut self) {
         if self.has_items {
-            self.out.push(',');
+            self.out.push_char(',');
         } else {
             self.has_items = true;
         }
@@ -299,26 +433,26 @@ impl JsonArray<'_> {
     /// Write a nonnegative integer array element.
     pub fn u64(&mut self, value: u64) {
         self.begin_item();
-        write_json_u64(value, self.out);
+        write_json_u64_to(value, self.out);
     }
 
     /// Write a signed integer array element.
     pub fn i64(&mut self, value: i64) {
         self.begin_item();
-        write_json_i64(value, self.out);
+        write_json_i64_to(value, self.out);
     }
 
     /// Write a string array element.
     pub fn str(&mut self, value: &str) {
         self.begin_item();
-        write_json_string(value, self.out);
+        write_json_string_to(value, self.out);
     }
 
     /// Write a nullable string array element (`null` when `None`).
     pub fn opt_str(&mut self, value: Option<&str>) {
         self.begin_item();
         match value {
-            Some(text) => write_json_string(text, self.out),
+            Some(text) => write_json_string_to(text, self.out),
             None => self.out.push_str("null"),
         }
     }
@@ -326,40 +460,44 @@ impl JsonArray<'_> {
     /// Write a [`Json`] value array element.
     pub fn value(&mut self, value: &Json) {
         self.begin_item();
-        value.write(self.out);
+        value.write_to(self.out);
     }
 
     /// Write a nested object array element.
-    pub fn object<R>(&mut self, f: impl FnOnce(&mut JsonObject<'_>) -> R) -> R {
+    pub fn object<R>(&mut self, f: impl FnOnce(&mut JsonObject<'_, S>) -> R) -> R {
         self.begin_item();
-        self.out.push('{');
+        self.out.push_char('{');
         let mut obj = JsonObject {
             out: self.out,
             has_entries: false,
         };
         let result = f(&mut obj);
-        self.out.push('}');
+        self.out.push_char('}');
         result
     }
 
     /// Write a nested array element.
-    pub fn array<R>(&mut self, f: impl FnOnce(&mut JsonArray<'_>) -> R) -> R {
+    pub fn array<R>(&mut self, f: impl FnOnce(&mut JsonArray<'_, S>) -> R) -> R {
         self.begin_item();
-        self.out.push('[');
+        self.out.push_char('[');
         let mut arr = JsonArray {
             out: self.out,
             has_items: false,
         };
         let result = f(&mut arr);
-        self.out.push(']');
+        self.out.push_char(']');
         result
     }
 }
 
 /// Write a nonnegative integer into `out` in base 10 without heap allocation.
-pub fn write_json_u64(mut value: u64, out: &mut String) {
+pub fn write_json_u64(value: u64, out: &mut String) {
+    write_json_u64_to(value, out);
+}
+
+fn write_json_u64_to<S: JsonSink>(mut value: u64, out: &mut S) {
     if value == 0 {
-        out.push('0');
+        out.push_char('0');
         return;
     }
     let mut buf = [0u8; 20];
@@ -381,26 +519,34 @@ pub fn write_json_u64(mut value: u64, out: &mut String) {
 
 /// Write a signed integer into `out` in base 10 without heap allocation.
 pub fn write_json_i64(value: i64, out: &mut String) {
-    if value < 0 {
-        out.push('-');
-    }
-    write_json_u64(value.unsigned_abs(), out);
+    write_json_i64_to(value, out);
 }
 
-fn write_control_escape(byte: u8, out: &mut String) {
+fn write_json_i64_to<S: JsonSink>(value: i64, out: &mut S) {
+    if value < 0 {
+        out.push_char('-');
+    }
+    write_json_u64_to(value.unsigned_abs(), out);
+}
+
+fn write_control_escape_to<S: JsonSink>(byte: u8, out: &mut S) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let hi = usize::from(byte >> 4);
     let lo = usize::from(byte & 0x0f);
     out.push_str("\\u00");
     if let (Some(&h), Some(&l)) = (HEX.get(hi), HEX.get(lo)) {
-        out.push(char::from(h));
-        out.push(char::from(l));
+        out.push_char(char::from(h));
+        out.push_char(char::from(l));
     }
 }
 
 /// Write `value` as a JSON-escaped quoted string into `out`.
 pub fn write_json_string(value: &str, out: &mut String) {
-    out.push('"');
+    write_json_string_to(value, out);
+}
+
+fn write_json_string_to<S: JsonSink>(value: &str, out: &mut S) {
+    out.push_char('"');
     let bytes = value.as_bytes();
     let mut start = 0usize;
     for (idx, &b) in bytes.iter().enumerate() {
@@ -421,7 +567,7 @@ pub fn write_json_string(value: &str, out: &mut String) {
         if let Some(seq) = escaped {
             out.push_str(seq);
         } else {
-            write_control_escape(b, out);
+            write_control_escape_to(b, out);
         }
         start = idx.saturating_add(1);
     }
@@ -430,20 +576,52 @@ pub fn write_json_string(value: &str, out: &mut String) {
             out.push_str(tail);
         }
     }
-    out.push('"');
+    out.push_char('"');
+}
+
+fn write_success_envelope_into<S: JsonSink>(
+    writer: &mut JsonWriter<S>,
+    schema: &str,
+    command: &str,
+    write_data: impl FnOnce(&mut JsonWriter<S>),
+) {
+    writer.out.push_str("{\"schema\":");
+    write_json_string_to(schema, &mut writer.out);
+    writer.out.push_str(",\"command\":");
+    write_json_string_to(command, &mut writer.out);
+    writer.out.push_str(",\"ok\":true,\"data\":");
+    write_data(writer);
+    writer.out.push_str("}\n");
+}
+
+fn write_error_envelope_into<S: JsonSink>(
+    writer: &mut JsonWriter<S>,
+    schema: &str,
+    command: &str,
+    kind: &str,
+    message: &str,
+    write_extra: impl FnOnce(&mut JsonObject<'_, S>),
+) {
+    writer.out.push_str("{\"schema\":");
+    write_json_string_to(schema, &mut writer.out);
+    writer.out.push_str(",\"command\":");
+    write_json_string_to(command, &mut writer.out);
+    writer.out.push_str(",\"ok\":false,\"error\":{");
+    let mut err_obj = JsonObject {
+        out: &mut writer.out,
+        has_entries: false,
+    };
+    err_obj.field_str("kind", kind);
+    err_obj.field_str("message", message);
+    write_extra(&mut err_obj);
+    writer.out.push_str("}}\n");
 }
 
 /// Format one minified, newline-terminated JSON success envelope.
 pub fn success_envelope(schema: &str, command: &str, data: Json) -> String {
-    let envelope = Json::Object(vec![
-        ("schema", Json::text(schema)),
-        ("command", Json::text(command)),
-        ("ok", Json::Bool(true)),
-        ("data", data),
-    ]);
-    let mut out = envelope.render();
-    out.push('\n');
-    out
+    success_envelope_stream(schema, command, 256, |w| {
+        w.value(&data);
+    })
 }
 
 /// Format one minified, newline-terminated JSON success envelope by streaming
@@ -455,14 +633,22 @@ pub fn success_envelope_stream(
     write_data: impl FnOnce(&mut JsonWriter),
 ) -> String {
     let mut writer = JsonWriter::with_capacity(capacity);
-    writer.out.push_str("{\"schema\":");
-    write_json_string(schema, &mut writer.out);
-    writer.out.push_str(",\"command\":");
-    write_json_string(command, &mut writer.out);
-    writer.out.push_str(",\"ok\":true,\"data\":");
-    write_data(&mut writer);
-    writer.out.push_str("}\n");
+    write_success_envelope_into(&mut writer, schema, command, write_data);
     writer.into_string()
+}
+
+/// Stream one minified, newline-terminated JSON success envelope directly into
+/// a buffered [`std::io::Write`] sink without materializing an intermediate
+/// [`String`].
+pub fn write_success_envelope_stream<W: io::Write>(
+    out: W,
+    schema: &str,
+    command: &str,
+    write_data: impl FnOnce(&mut JsonWriter<IoSink<W>>),
+) -> io::Result<()> {
+    let mut writer = JsonWriter::from_writer(out);
+    write_success_envelope_into(&mut writer, schema, command, write_data);
+    writer.finish()
 }
 
 /// Fallible counterpart to [`success_envelope_stream`] for callers whose `data`
@@ -475,9 +661,9 @@ pub fn try_success_envelope_stream<E>(
 ) -> Result<String, E> {
     let mut writer = JsonWriter::with_capacity(capacity);
     writer.out.push_str("{\"schema\":");
-    write_json_string(schema, &mut writer.out);
+    write_json_string_to(schema, &mut writer.out);
     writer.out.push_str(",\"command\":");
-    write_json_string(command, &mut writer.out);
+    write_json_string_to(command, &mut writer.out);
     writer.out.push_str(",\"ok\":true,\"data\":");
     write_data(&mut writer)?;
     writer.out.push_str("}\n");
@@ -496,17 +682,50 @@ pub fn error_envelope(
     message: impl Into<String>,
     extra_fields: Vec<(&'static str, Json)>,
 ) -> String {
-    let mut members = vec![("kind", Json::text(kind)), ("message", Json::text(message))];
-    members.extend(extra_fields);
-    let envelope = Json::Object(vec![
-        ("schema", Json::text(schema)),
-        ("command", Json::text(command)),
-        ("ok", Json::Bool(false)),
-        ("error", Json::Object(members)),
-    ]);
-    let mut out = envelope.render();
-    out.push('\n');
-    out
+    let msg = message.into();
+    let capacity = 128usize
+        .saturating_add(schema.len())
+        .saturating_add(command.len())
+        .saturating_add(kind.len())
+        .saturating_add(msg.len())
+        .saturating_add(extra_fields.len().saturating_mul(64));
+    error_envelope_stream(schema, command, kind, &msg, capacity, |obj| {
+        for (key, value) in &extra_fields {
+            obj.field_value(key, value);
+        }
+    })
+}
+
+/// Format one minified, newline-terminated JSON error envelope by streaming
+/// `kind`, `message`, and any error-specific members directly into a pre-sized
+/// buffer without building [`Json::Object`] wrappers.
+pub fn error_envelope_stream(
+    schema: &str,
+    command: &str,
+    kind: &str,
+    message: &str,
+    capacity: usize,
+    write_extra: impl FnOnce(&mut JsonObject<'_>),
+) -> String {
+    let mut writer = JsonWriter::with_capacity(capacity);
+    write_error_envelope_into(&mut writer, schema, command, kind, message, write_extra);
+    writer.into_string()
+}
+
+/// Stream one minified, newline-terminated JSON error envelope directly into a
+/// buffered [`std::io::Write`] sink without building [`Json::Object`] wrappers
+/// or an intermediate [`String`].
+pub fn write_error_envelope_stream<W: io::Write>(
+    out: W,
+    schema: &str,
+    command: &str,
+    kind: &str,
+    message: &str,
+    write_extra: impl FnOnce(&mut JsonObject<'_, IoSink<W>>),
+) -> io::Result<()> {
+    let mut writer = JsonWriter::from_writer(out);
+    write_error_envelope_into(&mut writer, schema, command, kind, message, write_extra);
+    writer.finish()
 }
 
 #[cfg(test)]
@@ -767,5 +986,114 @@ mod tests {
             writer.as_str(),
             "{\"exit_code\":-1073741819,\"codes\":[0,-1,137]}"
         );
+    }
+
+    #[test]
+    fn io_sink_matches_string_writer_and_handles_envelopes() {
+        let mut buf = Vec::new();
+        write_success_envelope_stream(&mut buf, "ordinality.cli.v1", "status", |w| {
+            w.object(|obj| {
+                obj.field_str("working_copy", "abcd");
+                obj.field_opt_u64("insertions", Some(12));
+                obj.field_opt_u64("deletions", None);
+                obj.field_opt_i64("exit_code", Some(-1));
+                obj.field_opt_i64("no_code", None);
+                obj.field_array("files", |arr| {
+                    arr.str("src/main.rs");
+                    arr.str("a\"b\\c\n");
+                });
+            });
+        })
+        .unwrap();
+
+        let expected = success_envelope_stream("ordinality.cli.v1", "status", 256, |w| {
+            w.object(|obj| {
+                obj.field_str("working_copy", "abcd");
+                obj.field_opt_u64("insertions", Some(12));
+                obj.field_opt_u64("deletions", None);
+                obj.field_opt_i64("exit_code", Some(-1));
+                obj.field_opt_i64("no_code", None);
+                obj.field_array("files", |arr| {
+                    arr.str("src/main.rs");
+                    arr.str("a\"b\\c\n");
+                });
+            });
+        });
+        assert_eq!(String::from_utf8(buf).unwrap(), expected);
+    }
+
+    #[test]
+    fn error_envelope_stream_matches_dom_with_and_without_extras() {
+        let dom_plain = error_envelope(
+            "ordinality.cli.v1",
+            "status",
+            "not_a_repo",
+            "not a repository",
+            vec![],
+        );
+        let streamed_plain = error_envelope_stream(
+            "ordinality.cli.v1",
+            "status",
+            "not_a_repo",
+            "not a repository",
+            128,
+            |_| {},
+        );
+        assert_eq!(streamed_plain, dom_plain);
+
+        let dom_extra = error_envelope(
+            "ordinality.sign.v1",
+            "sign",
+            "output_exists",
+            "exists",
+            vec![("signed", Json::Array(vec![Json::text("a")]))],
+        );
+        let streamed_extra = error_envelope_stream(
+            "ordinality.sign.v1",
+            "sign",
+            "output_exists",
+            "exists",
+            128,
+            |obj| {
+                obj.field_array("signed", |arr| arr.str("a"));
+            },
+        );
+        assert_eq!(streamed_extra, dom_extra);
+
+        let mut io_buf = Vec::new();
+        write_error_envelope_stream(
+            &mut io_buf,
+            "ordinality.sign.v1",
+            "sign",
+            "output_exists",
+            "exists",
+            |obj| {
+                obj.field_array("signed", |arr| arr.str("a"));
+            },
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8(io_buf).unwrap(), dom_extra);
+    }
+
+    #[test]
+    fn io_sink_propagates_broken_pipe_without_panicking() {
+        struct BrokenPipeWriter;
+        impl io::Write for BrokenPipeWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe closed"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let err =
+            write_success_envelope_stream(BrokenPipeWriter, "ordinality.cli.v1", "version", |w| {
+                w.object(|obj| {
+                    obj.field_str("product", "Ordinality");
+                });
+            })
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
     }
 }

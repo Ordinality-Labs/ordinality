@@ -1,7 +1,7 @@
 use super::*;
 use crate::commands::diff::{collect_matching_paths, diff_path_entries, resolve_changed_filter};
 pub(super) use crate::commands::diff::{
-    diff_files_json, diff_summary_json, render_patches, render_stat_entries, render_stat_summary,
+    render_patches, render_stat_entries, render_stat_summary, write_diff_files, write_diff_summary,
     FileDiff,
 };
 use crate::commands::log;
@@ -41,14 +41,13 @@ pub(super) fn agent_diff(args: &AgentDiffArgs, ctx: &RunContext) -> Result<(), C
     )?;
 
     if args.json {
-        return log::print(&json::success(
-            "agent diff",
-            Json::Object(vec![
-                ("run_id", Json::text(run_id)),
-                ("files", diff_files_json(&diffs, include_patch)),
-                ("summary", diff_summary_json(&diffs)),
-            ]),
-        ));
+        return json::print_success_stream("agent diff", |w| {
+            w.object(|obj| {
+                obj.field_str("run_id", &run_id);
+                obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
+                obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
+            });
+        });
     }
 
     let mut out = String::new();

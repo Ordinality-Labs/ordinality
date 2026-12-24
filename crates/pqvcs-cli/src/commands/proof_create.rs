@@ -29,7 +29,7 @@ use pqvcs_wire::rec_codec::{put_b, put_id, put_id_list, put_n, put_u64, HashAlg,
 use super::proof_output;
 use super::RunContext;
 use crate::error::CliError;
-use crate::json::Json;
+use crate::json::JsonWriter;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::proof::{self, AuthorityScope, CaptureInput};
@@ -70,12 +70,6 @@ const POLICY_BYTES: &[u8] = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
 
 fn digest_text(bytes: &[u8]) -> String {
     format!("sha384:{}", hex::encode(bytes))
-}
-
-fn evidence(status: &str, extra: Vec<(&'static str, Json)>) -> Json {
-    let mut fields = vec![("status", Json::text(status))];
-    fields.extend(extra);
-    Json::Object(fields)
 }
 
 fn id48(digest: &[u8]) -> Result<ObjectId, CliError> {
@@ -220,16 +214,13 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
     let stored_warrant = StoredRecord::from_signed(&signed_warrant).encode()?;
     write_atomic(&output_path, &stored_warrant, false)?;
     if args.json {
-        let output = Json::Object(vec![
-            ("warrant_id", Json::text(hex::encode(&warrant_id))),
-            (
-                "warrant_path",
-                Json::text(args.output.to_string_lossy().into_owned()),
-            ),
-        ])
-        .render()
-            + "\n";
-        print!("{output}");
+        let mut w = JsonWriter::with_capacity(256);
+        w.object(|obj| {
+            obj.field_str("warrant_id", &hex::encode(&warrant_id));
+            obj.field_str("warrant_path", &args.output.to_string_lossy());
+        });
+        w.newline();
+        crate::term::print_direct(&w.into_string())?;
     } else {
         println!("warrant {}", args.output.display());
     }
@@ -1010,118 +1001,76 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             || default_relative_proof_path.clone(),
             |path| path.display().to_string(),
         );
-        let output = Json::Object(vec![
-            ("schema", Json::text(proof_output::CREATE_SCHEMA)),
-            ("accepted", Json::Bool(true)),
-            ("code", Json::text("OK")),
-            (
-                "warrant_id",
-                if human {
-                    Json::Null
-                } else {
-                    Json::text(hex::encode(warrant.fields.warrant_id.clone()))
-                },
-            ),
-            (
-                "warrant_path",
-                warrant_object.as_ref().map_or(Json::Null, |object| {
-                    Json::text(format!(
-                        ".ord/proofs/warrants/{}.acw",
-                        hex::encode(object.digest())
-                    ))
-                }),
-            ),
-            ("proof_path", Json::text(reported_proof_path)),
-            ("proof_digest", Json::text(digest_text(&proof_digest))),
-            (
-                "capsule_digest",
-                Json::text(digest_text(&capsule_digest_value)),
-            ),
-            (
-                "durable_receipt",
-                Json::Object(vec![
-                    ("operation_id", Json::text(hex::encode(operation_digest))),
-                    ("position", Json::Number(save_position)),
-                ]),
-            ),
-            (
-                "git_mapping",
-                Json::Object(vec![
-                    ("present", Json::Bool(snapshot.repository.git.present)),
-                    (
-                        "branch",
-                        Json::text(
-                            String::from_utf8_lossy(&snapshot.repository.git.branch).into_owned(),
-                        ),
-                    ),
-                ]),
-            ),
-            (
-                "evidence",
-                Json::Object(vec![
-                    (
-                        "repository",
-                        evidence(
-                            "verified",
-                            vec![
-                                (
-                                    "repository_id",
-                                    Json::text(hex::encode(snapshot.repository.repository_id)),
-                                ),
-                                (
-                                    "authoritative_revision",
-                                    Json::text(digest_text(&snapshot.repository.previous_revision)),
-                                ),
-                                (
-                                    "authoritative_tree",
-                                    Json::text(digest_text(&snapshot.repository.previous_tree)),
-                                ),
-                            ],
-                        ),
-                    ),
-                    ("proposal", evidence("verified", Vec::new())),
-                    (
-                        "policy",
-                        evidence(
-                            "verified",
-                            vec![
-                                (
-                                    "policy_id",
-                                    Json::text(hex::encode(policy.fields.policy_id.clone())),
-                                ),
-                                ("policy_epoch", Json::Number(policy.fields.epoch)),
-                                (
-                                    "policy_digest",
-                                    Json::text(digest_text(&policy.fields.policy_digest)),
-                                ),
-                            ],
-                        ),
-                    ),
-                    (
-                        "warrant",
-                        evidence(
-                            "verified",
-                            if human {
-                                vec![
-                                    ("present", Json::Bool(false)),
-                                    ("absence", Json::text("explicit_human_device")),
-                                ]
-                            } else {
-                                Vec::new()
-                            },
-                        ),
-                    ),
-                    ("authorization", evidence("verified", Vec::new())),
-                    ("integration", evidence("verified", Vec::new())),
-                    ("durability", evidence("verified", Vec::new())),
-                    ("publication", evidence("verified", Vec::new())),
-                ]),
-            ),
-        ])
-        .render()
-            + "\n";
         if args.json {
-            Ok(output)
+            let mut w = JsonWriter::with_capacity(1024);
+            w.object(|obj| {
+                obj.field_str("schema", proof_output::CREATE_SCHEMA);
+                obj.field_bool("accepted", true);
+                obj.field_str("code", "OK");
+                if human {
+                    obj.field_null("warrant_id");
+                } else {
+                    obj.field_str("warrant_id", &hex::encode(&warrant.fields.warrant_id));
+                }
+                match warrant_object.as_ref() {
+                    Some(object) => obj.field_str(
+                        "warrant_path",
+                        &format!(".ord/proofs/warrants/{}.acw", hex::encode(object.digest())),
+                    ),
+                    None => obj.field_null("warrant_path"),
+                }
+                obj.field_str("proof_path", &reported_proof_path);
+                obj.field_str("proof_digest", &digest_text(&proof_digest));
+                obj.field_str("capsule_digest", &digest_text(&capsule_digest_value));
+                obj.field_object("durable_receipt", |dr| {
+                    dr.field_str("operation_id", &hex::encode(operation_digest));
+                    dr.field_u64("position", save_position);
+                });
+                obj.field_object("git_mapping", |gm| {
+                    gm.field_bool("present", snapshot.repository.git.present);
+                    gm.field_str(
+                        "branch",
+                        &String::from_utf8_lossy(&snapshot.repository.git.branch),
+                    );
+                });
+                obj.field_object("evidence", |ev| {
+                    ev.field_object("repository", |repo_ev| {
+                        repo_ev.field_str("status", "verified");
+                        repo_ev.field_str(
+                            "repository_id",
+                            &hex::encode(snapshot.repository.repository_id),
+                        );
+                        repo_ev.field_str(
+                            "authoritative_revision",
+                            &digest_text(&snapshot.repository.previous_revision),
+                        );
+                        repo_ev.field_str(
+                            "authoritative_tree",
+                            &digest_text(&snapshot.repository.previous_tree),
+                        );
+                    });
+                    ev.field_object("proposal", |p| p.field_str("status", "verified"));
+                    ev.field_object("policy", |pol| {
+                        pol.field_str("status", "verified");
+                        pol.field_str("policy_id", &hex::encode(&policy.fields.policy_id));
+                        pol.field_u64("policy_epoch", policy.fields.epoch);
+                        pol.field_str("policy_digest", &digest_text(&policy.fields.policy_digest));
+                    });
+                    ev.field_object("warrant", |w_ev| {
+                        w_ev.field_str("status", "verified");
+                        if human {
+                            w_ev.field_bool("present", false);
+                            w_ev.field_str("absence", "explicit_human_device");
+                        }
+                    });
+                    ev.field_object("authorization", |p| p.field_str("status", "verified"));
+                    ev.field_object("integration", |p| p.field_str("status", "verified"));
+                    ev.field_object("durability", |p| p.field_str("status", "verified"));
+                    ev.field_object("publication", |p| p.field_str("status", "verified"));
+                });
+            });
+            w.newline();
+            Ok(w.into_string())
         } else {
             Ok(format!("proof {}\n", proof_path.display()))
         }

@@ -98,7 +98,7 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), lock_mode)?;
     let summary = gc_repo(&repo, args, SystemClock.now())?;
     if args.json {
-        print!("{}", json::success("gc", summary_json(&summary)));
+        json::print_success_stream("gc", |w| write_summary_json(w, &summary))?;
     } else {
         print!("{}", render(&summary));
     }
@@ -536,6 +536,41 @@ pub fn render(summary: &GcSummary) -> String {
             summary.metadata_files_after,
         )
     }
+}
+
+/// Streams the stable JSON representation of a `GcSummary`.
+pub fn write_summary_json<S: json::JsonSink>(w: &mut json::JsonWriter<S>, summary: &GcSummary) {
+    w.object(|obj| {
+        obj.field_bool("dry_run", summary.dry_run);
+        obj.field_u64("reachable_objects", summary.reachable_objects);
+        obj.field_u64("packed_objects", summary.packed_objects);
+        obj.field_u64(
+            "packed_uncompressed_bytes",
+            summary.packed_uncompressed_bytes,
+        );
+        obj.field_u64("pack_bytes_written", summary.pack_bytes_written);
+        obj.field_u64("loose_removed", summary.loose_removed);
+        obj.field_u64("loose_bytes_removed", summary.loose_bytes_removed);
+        obj.field_u64("unreachable_removed", summary.unreachable_removed);
+        obj.field_u64(
+            "unreachable_bytes_removed",
+            summary.unreachable_bytes_removed,
+        );
+        obj.field_u64("temp_files_removed", summary.temp_files_removed);
+        obj.field_u64("temp_bytes_removed", summary.temp_bytes_removed);
+        obj.field_u64(
+            "discarded_sidecars_removed",
+            summary.discarded_sidecars_removed,
+        );
+        obj.field_u64(
+            "discarded_sidecar_bytes_removed",
+            summary.discarded_sidecar_bytes_removed,
+        );
+        obj.field_u64("metadata_bytes_before", summary.metadata_bytes_before);
+        obj.field_u64("metadata_bytes_after", summary.metadata_bytes_after);
+        obj.field_u64("metadata_files_before", summary.metadata_files_before);
+        obj.field_u64("metadata_files_after", summary.metadata_files_after);
+    });
 }
 
 /// Stable JSON representation of a `GcSummary`.

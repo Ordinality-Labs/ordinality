@@ -10,7 +10,7 @@ use pqvcs_wire::change_proof::{self, ProofEnvelope, ProofRecord, RecordKind, PCC
 
 use super::RunContext;
 use crate::display::escape;
-use crate::json::{self, Json};
+use crate::json::{self, JsonObject, JsonSink};
 use crate::CliError;
 
 /// Create, warrant, verify, protect, or show proof bundles.
@@ -76,50 +76,68 @@ fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let envelope = change_proof::decode(&bytes).map_err(|error| {
         CliError::ProofShowInvalid(format!("{} at {}", error.code_str(), error.field))
     })?;
-    let projection = projection_json(&envelope);
     if args.json {
-        super::log::print(&json::success("proof show", projection))
+        json::print_success_stream("proof show", |w| {
+            w.object(|obj| write_projection_json(obj, &envelope));
+        })
     } else {
         super::log::print(&render(&envelope))
     }
 }
 
-fn hex_field(record: Option<&ProofRecord>, id: u64) -> Json {
-    record
-        .and_then(|record| record.bytes(id))
-        .map(|bytes| Json::text(hex::encode(bytes)))
-        .unwrap_or(Json::Null)
+fn write_hex_field<S: JsonSink>(
+    w: &mut JsonObject<'_, S>,
+    key: &str,
+    record: Option<&ProofRecord>,
+    id: u64,
+) {
+    match record.and_then(|record| record.bytes(id)) {
+        Some(bytes) => w.field_str(key, &hex::encode(bytes)),
+        None => w.field_null(key),
+    }
 }
 
-fn text_field(record: Option<&ProofRecord>, id: u64) -> Json {
-    record
-        .and_then(|record| record.bytes(id))
-        .map(|bytes| Json::text(String::from_utf8_lossy(bytes).into_owned()))
-        .unwrap_or(Json::Null)
+fn write_text_field<S: JsonSink>(
+    w: &mut JsonObject<'_, S>,
+    key: &str,
+    record: Option<&ProofRecord>,
+    id: u64,
+) {
+    match record.and_then(|record| record.bytes(id)) {
+        Some(bytes) => w.field_str(key, &String::from_utf8_lossy(bytes)),
+        None => w.field_null(key),
+    }
 }
 
-fn list_text_field(record: Option<&ProofRecord>, id: u64) -> Json {
-    record
-        .and_then(|record| record.bytes_list(id))
-        .map(|items| {
-            Json::Array(
-                items
-                    .iter()
-                    .map(|bytes| Json::text(String::from_utf8_lossy(bytes).into_owned()))
-                    .collect(),
-            )
-        })
-        .unwrap_or(Json::Null)
+fn write_list_text_field<S: JsonSink>(
+    w: &mut JsonObject<'_, S>,
+    key: &str,
+    record: Option<&ProofRecord>,
+    id: u64,
+) {
+    match record.and_then(|record| record.bytes_list(id)) {
+        Some(items) => w.field_array(key, |arr| {
+            for bytes in items {
+                arr.str(&String::from_utf8_lossy(bytes));
+            }
+        }),
+        None => w.field_null(key),
+    }
 }
 
-fn bool_field(record: Option<&ProofRecord>, id: u64) -> Json {
-    record
-        .and_then(|record| record.bool(id))
-        .map(Json::Bool)
-        .unwrap_or(Json::Null)
+fn write_bool_field<S: JsonSink>(
+    w: &mut JsonObject<'_, S>,
+    key: &str,
+    record: Option<&ProofRecord>,
+    id: u64,
+) {
+    match record.and_then(|record| record.bool(id)) {
+        Some(v) => w.field_bool(key, v),
+        None => w.field_null(key),
+    }
 }
 
-fn projection_json(envelope: &ProofEnvelope) -> Json {
+fn write_projection_json<S: JsonSink>(w: &mut JsonObject<'_, S>, envelope: &ProofEnvelope) {
     let record = |kind| envelope.record(kind);
     let header = record(RecordKind::Header);
     let repository = record(RecordKind::Repository);
@@ -129,81 +147,54 @@ fn projection_json(envelope: &ProofEnvelope) -> Json {
     let result = record(RecordKind::Result);
     let result_code = result.and_then(|r| r.bytes(2)).unwrap_or_default();
     let result_field = result.and_then(|r| r.bytes(3)).unwrap_or_default();
-    let first_refusal =
-        if (result_code.is_empty() || result_code == b"OK") && result_field.is_empty() {
-            Json::Null
-        } else {
-            Json::Object(vec![
-                ("source", Json::text("producer_result_record")),
-                (
-                    "code",
-                    Json::text(String::from_utf8_lossy(result_code).into_owned()),
-                ),
-                (
-                    "field",
-                    Json::text(String::from_utf8_lossy(result_field).into_owned()),
-                ),
-            ])
-        };
-    let status = result
-        .and_then(|r| r.bytes(5))
-        .map(|bytes| Json::text(String::from_utf8_lossy(bytes).into_owned()))
-        .unwrap_or(Json::Null);
-    Json::Object(vec![
-        ("diagnosticOnly", Json::Bool(true)),
-        ("schema", text_field(header, 1)),
-        (
-            "ids",
-            Json::Object(vec![
-                ("bundleId", hex_field(header, 2)),
-                (
-                    "proofDigest",
-                    Json::text(hex::encode(envelope.transport_digest)),
-                ),
-                ("repositoryId", hex_field(repository, 2)),
-                ("changeId", hex_field(proposal, 1)),
-                ("proposalDigest", hex_field(proposal, 9)),
-                ("warrantId", hex_field(warrant, 3)),
-            ]),
-        ),
-        (
-            "evidenceStatuses",
-            Json::Object(vec![
-                ("repository", Json::text("present_unverified")),
-                ("proposal", Json::text("present_unverified")),
-                ("policy", Json::text("present_unverified")),
-                ("warrant", Json::text("present_unverified")),
-                ("authorization", Json::text("present_unverified")),
-                ("integration", Json::text("present_unverified")),
-                ("durability", Json::text("present_unverified")),
-                ("publication", Json::text("present_unverified")),
-            ]),
-        ),
-        ("producerStatusClaim", status),
-        (
-            "warrantScope",
-            Json::Object(vec![
-                ("present", bool_field(warrant, 1)),
-                ("paths", list_text_field(warrant, 13)),
-            ]),
-        ),
-        (
-            "publication",
-            Json::Object(vec![
-                ("kind", text_field(publication, 1)),
-                ("targetRef", text_field(publication, 2)),
-                ("beforeGitHead", hex_field(publication, 3)),
-                ("afterGitCommit", hex_field(publication, 4)),
-                ("gitTree", hex_field(publication, 5)),
-                ("ordinalHead", hex_field(publication, 6)),
-                ("mappingRecord", hex_field(publication, 7)),
-                ("receipt", hex_field(publication, 8)),
-                ("reread", bool_field(publication, 9)),
-                ("producerStatus", text_field(publication, 10)),
-            ]),
-        ),
-        ("firstRefusal", first_refusal),
-    ])
+    let no_refusal = (result_code.is_empty() || result_code == b"OK") && result_field.is_empty();
+
+    w.field_bool("diagnosticOnly", true);
+    write_text_field(w, "schema", header, 1);
+    w.field_object("ids", |obj| {
+        write_hex_field(obj, "bundleId", header, 2);
+        obj.field_str("proofDigest", &hex::encode(envelope.transport_digest));
+        write_hex_field(obj, "repositoryId", repository, 2);
+        write_hex_field(obj, "changeId", proposal, 1);
+        write_hex_field(obj, "proposalDigest", proposal, 9);
+        write_hex_field(obj, "warrantId", warrant, 3);
+    });
+    w.field_object("evidenceStatuses", |obj| {
+        obj.field_str("repository", "present_unverified");
+        obj.field_str("proposal", "present_unverified");
+        obj.field_str("policy", "present_unverified");
+        obj.field_str("warrant", "present_unverified");
+        obj.field_str("authorization", "present_unverified");
+        obj.field_str("integration", "present_unverified");
+        obj.field_str("durability", "present_unverified");
+        obj.field_str("publication", "present_unverified");
+    });
+    write_text_field(w, "producerStatusClaim", result, 5);
+    w.field_object("warrantScope", |obj| {
+        write_bool_field(obj, "present", warrant, 1);
+        write_list_text_field(obj, "paths", warrant, 13);
+    });
+    w.field_object("publication", |obj| {
+        write_text_field(obj, "kind", publication, 1);
+        write_text_field(obj, "targetRef", publication, 2);
+        write_hex_field(obj, "beforeGitHead", publication, 3);
+        write_hex_field(obj, "afterGitCommit", publication, 4);
+        write_hex_field(obj, "gitTree", publication, 5);
+        write_hex_field(obj, "ordinalHead", publication, 6);
+        write_hex_field(obj, "mappingRecord", publication, 7);
+        write_hex_field(obj, "receipt", publication, 8);
+        write_bool_field(obj, "reread", publication, 9);
+        write_text_field(obj, "producerStatus", publication, 10);
+    });
+    if no_refusal {
+        w.field_null("firstRefusal");
+    } else {
+        w.field_object("firstRefusal", |obj| {
+            obj.field_str("source", "producer_result_record");
+            obj.field_str("code", &String::from_utf8_lossy(result_code));
+            obj.field_str("field", &String::from_utf8_lossy(result_field));
+        });
+    }
 }
 
 fn hex_display(record: Option<&ProofRecord>, id: u64) -> String {
@@ -452,9 +443,15 @@ mod tests {
         assert!(!rendered.contains("\"accepted\""));
     }
 
+    fn render_projection_json(envelope: &ProofEnvelope) -> String {
+        let mut w = crate::json::JsonWriter::with_capacity(512);
+        w.object(|obj| write_projection_json(obj, envelope));
+        w.into_string()
+    }
+
     #[test]
     fn proof_show_json_shape_never_exposes_acceptance_as_verified() {
-        let json = projection_json(&sample()).render();
+        let json = render_projection_json(&sample());
         assert!(json.starts_with("{\"diagnosticOnly\":true,"));
         for key in [
             "ids",
@@ -487,8 +484,6 @@ mod tests {
             id: 3,
             value: PccValue::Bytes(Vec::new()),
         });
-        assert!(projection_json(&envelope)
-            .render()
-            .ends_with("\"firstRefusal\":null}"));
+        assert!(render_projection_json(&envelope).ends_with("\"firstRefusal\":null}"));
     }
 }

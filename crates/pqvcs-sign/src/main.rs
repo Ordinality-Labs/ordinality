@@ -134,7 +134,7 @@ fn finish_exit(
         // Whoever read the output stopped reading (`| head`): a clean exit.
         Err(e) if output::is_closed_stdout(&e) => ExitCode::SUCCESS,
         Err(e) if mode.is_json() => {
-            output::write_raw_err(&json::error(command_name, &e));
+            json::write_error_stream(command_name, &e);
             ExitCode::FAILURE
         }
         // Batch verification already printed one `NOT VERIFIED <file>: <reason>`

@@ -26,9 +26,9 @@ use super::log::{
 };
 use super::verify::{self, Summary as VerifySummary};
 use super::RunContext;
-use crate::display::escape;
+use crate::display::{escape, escape_cow};
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json::{self, JsonArray, JsonObject, JsonSink};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -137,7 +137,11 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
     let output = match args.format {
         ProvenanceFormat::Text => render_text(&report),
         ProvenanceFormat::Markdown => render_markdown(&report),
-        ProvenanceFormat::Json => json::success("provenance", report_json(&report)),
+        ProvenanceFormat::Json => {
+            return json::print_success_stream("provenance", |w| {
+                w.object(|obj| write_report_json(obj, &report));
+            });
+        }
     };
     print(&output)
 }
@@ -513,132 +517,91 @@ fn render_markdown(report: &ProvenanceReport) -> String {
     out
 }
 
-fn revisions_json(revisions: &[RevisionInfo]) -> Json {
-    Json::Array(
-        revisions
-            .iter()
-            .map(|rev| {
-                Json::Object(vec![
-                    ("change_id_prefix", Json::text(rev.change_id_prefix.clone())),
-                    ("revision_prefix", Json::text(rev.revision_prefix.clone())),
-                    ("revision_id", Json::text(rev.revision_id.clone())),
-                    ("description", Json::text(escape(&rev.description))),
-                ])
-            })
-            .collect(),
-    )
+fn write_revisions_json<S: JsonSink>(arr: &mut JsonArray<'_, S>, revisions: &[RevisionInfo]) {
+    for rev in revisions {
+        arr.object(|obj| {
+            obj.field_str("change_id_prefix", &rev.change_id_prefix);
+            obj.field_str("revision_prefix", &rev.revision_prefix);
+            obj.field_str("revision_id", &rev.revision_id);
+            obj.field_str("description", &escape_cow(&rev.description));
+        });
+    }
 }
 
-fn paths_json(paths: &BTreeSet<Vec<u8>>) -> Json {
-    Json::Array(paths.iter().map(|path| Json::text(escape(path))).collect())
+fn write_paths_json<S: JsonSink>(arr: &mut JsonArray<'_, S>, paths: &BTreeSet<Vec<u8>>) {
+    for path in paths {
+        arr.str(&escape_cow(path));
+    }
 }
 
 fn to_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-fn report_json(report: &ProvenanceReport) -> Json {
-    let human_signers = report
-        .human_signers
-        .iter()
-        .map(|group| {
-            Json::Object(vec![
-                ("key_id", Json::text(hex::encode(group.key_id.as_bytes()))),
-                (
+fn write_report_json<S: JsonSink>(w: &mut JsonObject<'_, S>, report: &ProvenanceReport) {
+    w.field_str("revset", &escape_cow(report.revset.as_bytes()));
+    w.field_object("verification", |obj| {
+        obj.field_str("status", "verified");
+        obj.field_u64("operations", report.verification.operations);
+        obj.field_u64("signers", to_u64(report.verification.signers.len()));
+        obj.field_u64("objects", report.verification.objects);
+        obj.field_u64("unknown_kind_objects", report.verification.not_decoded);
+        obj.field_u64(
+            "unrecovered_tail_bytes",
+            report.verification.report.unrecovered_tail_bytes,
+        );
+    });
+    w.field_str("advisory_note", ADVISORY_NOTE);
+    w.field_object("summary", |obj| {
+        obj.field_u64("total_revisions", to_u64(report.total_revisions()));
+        obj.field_u64("human_revisions", to_u64(report.human_revision_count()));
+        obj.field_u64("agent_revisions", to_u64(report.agent_revision_count()));
+        obj.field_u64("human_signers", to_u64(report.human_signers.len()));
+        obj.field_u64("agent_runs", to_u64(report.agent_runs.len()));
+    });
+    w.field_array("human_signers", |arr| {
+        for group in &report.human_signers {
+            arr.object(|obj| {
+                obj.field_str("key_id", &hex::encode(group.key_id.as_bytes()));
+                obj.field_str(
                     "key_id_prefix",
-                    Json::text(hex_prefix(group.key_id.as_bytes(), HEX_PREFIX)),
-                ),
-                ("is_local_device", Json::Bool(group.is_you)),
-                (
-                    "revision_count",
-                    Json::Number(to_u64(group.revisions.len())),
-                ),
-                ("changed_files", paths_json(&group.changed_files)),
-                ("revisions", revisions_json(&group.revisions)),
-            ])
-        })
-        .collect();
-
-    let agent_runs = report
-        .agent_runs
-        .iter()
-        .map(|group| {
-            Json::Object(vec![
-                ("run_id", Json::text(hex::encode(&group.run_id))),
-                (
-                    "run_id_prefix",
-                    Json::text(hex_prefix(&group.run_id, RUN_PREFIX)),
-                ),
-                ("key_id", Json::text(hex::encode(group.key_id.as_bytes()))),
-                (
+                    &hex_prefix(group.key_id.as_bytes(), HEX_PREFIX),
+                );
+                obj.field_bool("is_local_device", group.is_you);
+                obj.field_u64("revision_count", to_u64(group.revisions.len()));
+                obj.field_array("changed_files", |files| {
+                    write_paths_json(files, &group.changed_files);
+                });
+                obj.field_array("revisions", |revs| {
+                    write_revisions_json(revs, &group.revisions);
+                });
+            });
+        }
+    });
+    w.field_array("agent_runs", |arr| {
+        for group in &report.agent_runs {
+            arr.object(|obj| {
+                obj.field_str("run_id", &hex::encode(&group.run_id));
+                obj.field_str("run_id_prefix", &hex_prefix(&group.run_id, RUN_PREFIX));
+                obj.field_str("key_id", &hex::encode(group.key_id.as_bytes()));
+                obj.field_str(
                     "key_id_prefix",
-                    Json::text(hex_prefix(group.key_id.as_bytes(), HEX_PREFIX)),
-                ),
-                (
-                    "workload",
-                    group
-                        .workload
-                        .as_deref()
-                        .map_or(Json::Null, |w| Json::text(escape(w))),
-                ),
-                (
-                    "revision_count",
-                    Json::Number(to_u64(group.revisions.len())),
-                ),
-                ("changed_files", paths_json(&group.changed_files)),
-                ("revisions", revisions_json(&group.revisions)),
-            ])
-        })
-        .collect();
-
-    Json::Object(vec![
-        ("revset", Json::text(escape(report.revset.as_bytes()))),
-        (
-            "verification",
-            Json::Object(vec![
-                ("status", Json::text("verified")),
-                ("operations", Json::Number(report.verification.operations)),
-                (
-                    "signers",
-                    Json::Number(to_u64(report.verification.signers.len())),
-                ),
-                ("objects", Json::Number(report.verification.objects)),
-                (
-                    "unknown_kind_objects",
-                    Json::Number(report.verification.not_decoded),
-                ),
-                (
-                    "unrecovered_tail_bytes",
-                    Json::Number(report.verification.report.unrecovered_tail_bytes),
-                ),
-            ]),
-        ),
-        ("advisory_note", Json::text(ADVISORY_NOTE)),
-        (
-            "summary",
-            Json::Object(vec![
-                (
-                    "total_revisions",
-                    Json::Number(to_u64(report.total_revisions())),
-                ),
-                (
-                    "human_revisions",
-                    Json::Number(to_u64(report.human_revision_count())),
-                ),
-                (
-                    "agent_revisions",
-                    Json::Number(to_u64(report.agent_revision_count())),
-                ),
-                (
-                    "human_signers",
-                    Json::Number(to_u64(report.human_signers.len())),
-                ),
-                ("agent_runs", Json::Number(to_u64(report.agent_runs.len()))),
-            ]),
-        ),
-        ("human_signers", Json::Array(human_signers)),
-        ("agent_runs", Json::Array(agent_runs)),
-    ])
+                    &hex_prefix(group.key_id.as_bytes(), HEX_PREFIX),
+                );
+                match group.workload.as_deref() {
+                    Some(workload) => obj.field_str("workload", &escape_cow(workload)),
+                    None => obj.field_null("workload"),
+                }
+                obj.field_u64("revision_count", to_u64(group.revisions.len()));
+                obj.field_array("changed_files", |files| {
+                    write_paths_json(files, &group.changed_files);
+                });
+                obj.field_array("revisions", |revs| {
+                    write_revisions_json(revs, &group.revisions);
+                });
+            });
+        }
+    });
 }
 
 #[cfg(test)]
@@ -726,7 +689,9 @@ mod tests {
         assert!(md.contains("docs/\\[evil\\](http://x)\\_\\*\\`a\\`.md"));
         assert!(md.contains("local:bot\\_\\*\\[1\\]"));
 
-        let envelope = json::success("provenance", report_json(&report));
+        let envelope = json::success_stream("provenance", 1024, |w| {
+            w.object(|obj| write_report_json(obj, &report));
+        });
         assert!(envelope.starts_with(
             "{\"schema\":\"ordinality.cli.v1\",\"command\":\"provenance\",\"ok\":true,\"data\":{"
         ));

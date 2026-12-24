@@ -34,8 +34,8 @@ use zeroize::Zeroizing;
 
 use crate::display::escape;
 use crate::error::ToolError;
-use crate::json::{self, Json};
-use crate::output::{self, OutputMode};
+use crate::json;
+use crate::output::OutputMode;
 use crate::version::interim_key_note;
 
 pub use pqvcs_keystore::file::MAX_KEY_FILE_LEN;
@@ -231,18 +231,18 @@ pub fn key_with_mode(args: &KeyArgs, mode: OutputMode) -> Result<(), ToolError> 
                     ("laptop_key", Some(path.display().to_string()), *created)
                 }
             };
-            let data = Json::Object(vec![
-                (
-                    "key_id",
-                    Json::text(hex::encode(selected.pair.key_id().as_bytes())),
-                ),
-                ("profile", Json::text(profile_name(selected.pair.profile()))),
-                ("algorithm", Json::text(escape(selected.pair.alg().id()))),
-                ("source_kind", Json::text(source_kind)),
-                ("source_path", Json::opt_text(source_path)),
-                ("created", Json::Bool(created)),
-            ]);
-            output::write_raw_out(&json::success("key", data))
+            let key_id = hex::encode(selected.pair.key_id().as_bytes());
+            let alg = escape(selected.pair.alg().id());
+            json::write_success_stream("key", |w| {
+                w.object(|obj| {
+                    obj.field_str("key_id", &key_id);
+                    obj.field_str("profile", profile_name(selected.pair.profile()));
+                    obj.field_str("algorithm", &alg);
+                    obj.field_str("source_kind", source_kind);
+                    obj.field_opt_str("source_path", source_path.as_deref());
+                    obj.field_bool("created", created);
+                });
+            })
         }
     }
 }

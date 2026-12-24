@@ -23,12 +23,12 @@ use super::file_diff::{diff_text_lines, DEFAULT_CONTEXT_LINES};
 use super::integrate::load_change;
 use super::save::{paths_for_repo, print_snapshot_warnings};
 use super::{open_index_read_only, RunContext};
-use crate::display::escape;
+use crate::display::{escape, escape_cow};
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json::{self, JsonArray, JsonObject, JsonSink};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
-use crate::term::{print_direct, print_paged, Style};
+use crate::term::{print_paged, Style};
 use crate::wc::merge::is_utf8_text;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::portable::fold_key;
@@ -176,20 +176,16 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     if args.json {
-        return print_direct(&json::success(
-            "diff",
-            Json::Object(vec![
-                (
-                    "from",
-                    from_id
-                        .as_ref()
-                        .map_or(Json::Null, |id| Json::text(id.render())),
-                ),
-                ("to", Json::text(to_id.render())),
-                ("files", diff_files_json(&diffs, include_patch)),
-                ("summary", diff_summary_json(&diffs)),
-            ]),
-        ));
+        let from_str = from_id.as_ref().map(|id| id.render());
+        let to_str = to_id.render();
+        return json::print_success_stream("diff", |w| {
+            w.object(|obj| {
+                obj.field_opt_str("from", from_str.as_deref());
+                obj.field_str("to", &to_str);
+                obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
+                obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
+            });
+        });
     }
 
     let style = ctx.presentation().style();
@@ -676,57 +672,41 @@ pub(crate) fn render_patches_styled(out: &mut String, diffs: &[FileDiff], style:
     }
 }
 
-/// Serializes changed file diffs into the `files` JSON array.
-pub(crate) fn diff_files_json(diffs: &[FileDiff], include_patch: bool) -> Json {
-    let items = diffs
-        .iter()
-        .map(|entry| {
-            let mut fields = vec![
-                ("path", Json::text(escape(&entry.path))),
-                ("change", Json::text(entry.change.as_str())),
-                (
-                    "before_kind",
-                    entry
-                        .before_kind
-                        .map_or(Json::Null, |kind| Json::text(entry_kind_str(kind))),
-                ),
-                (
-                    "after_kind",
-                    entry
-                        .after_kind
-                        .map_or(Json::Null, |kind| Json::text(entry_kind_str(kind))),
-                ),
-                ("binary", Json::Bool(entry.binary)),
-                (
-                    "insertions",
-                    entry.insertions.map_or(Json::Null, |n| {
-                        Json::Number(u64::try_from(n).unwrap_or(u64::MAX))
-                    }),
-                ),
-                (
-                    "deletions",
-                    entry.deletions.map_or(Json::Null, |n| {
-                        Json::Number(u64::try_from(n).unwrap_or(u64::MAX))
-                    }),
-                ),
-            ];
+/// Streams changed file diffs into the `files` JSON array without cloning patches.
+pub(crate) fn write_diff_files<S: JsonSink>(
+    arr: &mut JsonArray<'_, S>,
+    diffs: &[FileDiff],
+    include_patch: bool,
+) {
+    for entry in diffs {
+        let path = escape_cow(&entry.path);
+        arr.object(|obj| {
+            obj.field_str("path", &path);
+            obj.field_str("change", entry.change.as_str());
+            obj.field_opt_str("before_kind", entry.before_kind.map(entry_kind_str));
+            obj.field_opt_str("after_kind", entry.after_kind.map(entry_kind_str));
+            obj.field_bool("binary", entry.binary);
+            obj.field_opt_u64(
+                "insertions",
+                entry
+                    .insertions
+                    .map(|n| u64::try_from(n).unwrap_or(u64::MAX)),
+            );
+            obj.field_opt_u64(
+                "deletions",
+                entry
+                    .deletions
+                    .map(|n| u64::try_from(n).unwrap_or(u64::MAX)),
+            );
             if include_patch {
-                fields.push((
-                    "patch",
-                    entry
-                        .patch
-                        .as_ref()
-                        .map_or(Json::Null, |patch| Json::text(patch.clone())),
-                ));
+                obj.field_opt_str("patch", entry.patch.as_deref());
             }
-            Json::Object(fields)
-        })
-        .collect();
-    Json::Array(items)
+        });
+    }
 }
 
-/// Serializes aggregate file/insertion/deletion counts into the `summary` JSON object.
-pub(crate) fn diff_summary_json(diffs: &[FileDiff]) -> Json {
+/// Streams aggregate file/insertion/deletion counts into the `summary` JSON object.
+pub(crate) fn write_diff_summary<S: JsonSink>(obj: &mut JsonObject<'_, S>, diffs: &[FileDiff]) {
     let total_ins: usize = diffs
         .iter()
         .filter_map(|d| d.insertions)
@@ -735,20 +715,9 @@ pub(crate) fn diff_summary_json(diffs: &[FileDiff]) -> Json {
         .iter()
         .filter_map(|d| d.deletions)
         .fold(0usize, usize::saturating_add);
-    Json::Object(vec![
-        (
-            "files",
-            Json::Number(u64::try_from(diffs.len()).unwrap_or(u64::MAX)),
-        ),
-        (
-            "insertions",
-            Json::Number(u64::try_from(total_ins).unwrap_or(u64::MAX)),
-        ),
-        (
-            "deletions",
-            Json::Number(u64::try_from(total_del).unwrap_or(u64::MAX)),
-        ),
-    ])
+    obj.field_u64("files", u64::try_from(diffs.len()).unwrap_or(u64::MAX));
+    obj.field_u64("insertions", u64::try_from(total_ins).unwrap_or(u64::MAX));
+    obj.field_u64("deletions", u64::try_from(total_del).unwrap_or(u64::MAX));
 }
 
 pub(crate) fn collect_matching_paths(

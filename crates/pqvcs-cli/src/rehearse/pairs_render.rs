@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use super::pairs_types::{
     CandidateRow, CandidateState, Completion, ConflictInfo, PairClass, PairRow, Rehearsal,
 };
-use crate::json::{self, Json};
+use crate::json::{JsonObject, JsonSink};
 
 /// The payload `schema` field of the JSON output.
 pub(crate) const SCHEMA: &str = "pqvcs/rehearsal/v1";
@@ -106,103 +106,81 @@ pub(crate) fn text(result: &Rehearsal) -> String {
     out
 }
 
-fn conflict_json(conflict: &ConflictInfo) -> Json {
-    Json::Object(vec![
-        ("path", Json::text(conflict.path.clone())),
-        ("kind", Json::text(conflict.kind)),
-    ])
+fn write_conflict_json<S: JsonSink>(w: &mut JsonObject<'_, S>, conflict: &ConflictInfo) {
+    w.field_str("path", &conflict.path);
+    w.field_str("kind", conflict.kind);
 }
 
-fn candidate_json(index: usize, row: &CandidateRow) -> Json {
-    Json::Object(vec![
-        ("index", Json::Number(to_u64(index))),
-        ("source", Json::text(row.source.label())),
-        ("name", Json::text(row.name.clone())),
-        ("head", Json::opt_text(row.head.clone())),
-        ("availability", Json::text(row.availability.label())),
-        ("state", Json::text(row.state.label())),
-        ("reason", Json::opt_text(row.reason.clone())),
-        (
-            "conflicts",
-            Json::Array(row.conflicts.iter().map(conflict_json).collect()),
-        ),
-    ])
+fn write_candidate_json<S: JsonSink>(w: &mut JsonObject<'_, S>, index: usize, row: &CandidateRow) {
+    w.field_u64("index", to_u64(index));
+    w.field_str("source", row.source.label());
+    w.field_str("name", &row.name);
+    w.field_opt_str("head", row.head.as_deref());
+    w.field_str("availability", row.availability.label());
+    w.field_str("state", row.state.label());
+    w.field_opt_str("reason", row.reason.as_deref());
+    w.field_array("conflicts", |arr| {
+        for conflict in &row.conflicts {
+            arr.object(|obj| write_conflict_json(obj, conflict));
+        }
+    });
 }
 
-fn pair_json(pair: &PairRow) -> Json {
-    Json::Object(vec![
-        ("a", Json::Number(to_u64(pair.a))),
-        ("b", Json::Number(to_u64(pair.b))),
-        ("class", Json::text(pair.class.label())),
-        (
-            "shared_paths",
-            Json::Array(pair.shared_paths.iter().cloned().map(Json::text).collect()),
-        ),
-        (
-            "conflicts",
-            Json::Array(pair.conflicts.iter().map(conflict_json).collect()),
-        ),
-        ("error", Json::opt_text(pair.error.clone())),
-    ])
+fn write_pair_json<S: JsonSink>(w: &mut JsonObject<'_, S>, pair: &PairRow) {
+    w.field_u64("a", to_u64(pair.a));
+    w.field_u64("b", to_u64(pair.b));
+    w.field_str("class", pair.class.label());
+    w.field_array("shared_paths", |arr| {
+        for path in &pair.shared_paths {
+            arr.str(path);
+        }
+    });
+    w.field_array("conflicts", |arr| {
+        for conflict in &pair.conflicts {
+            arr.object(|obj| write_conflict_json(obj, conflict));
+        }
+    });
+    w.field_opt_str("error", pair.error.as_deref());
 }
 
-/// The `ordinality.cli.v1` envelope around `pqvcs/rehearsal/v1`.
-pub(crate) fn json(result: &Rehearsal) -> String {
+/// Writes the versioned `rehearse pairs` payload fields directly into a
+/// streaming [`JsonObject`].
+pub(crate) fn write_json<S: JsonSink>(w: &mut JsonObject<'_, S>, result: &Rehearsal) {
     let (complete, reason) = match &result.completion {
         Completion::Complete => (true, None),
-        Completion::Incomplete(reason) => (false, Some(reason.clone())),
+        Completion::Incomplete(reason) => (false, Some(reason.as_str())),
     };
-    let totals = Json::Object(vec![
-        ("candidates", Json::Number(to_u64(result.candidates.len()))),
-        ("pairs", Json::Number(to_u64(result.pairs.len()))),
-        (
+    w.field_str("schema", SCHEMA);
+    w.field_str("stage", STAGE);
+    w.field_object("base", |obj| {
+        obj.field_str("head", &result.base.head);
+        obj.field_str("tree", &result.base.tree);
+    });
+    w.field_bool("complete", complete);
+    w.field_opt_str("incomplete_reason", reason);
+    w.field_u64("overlay_cap_bytes", result.cap_bytes);
+    w.field_array("candidates", |arr| {
+        for (index, row) in result.candidates.iter().enumerate() {
+            arr.object(|obj| write_candidate_json(obj, index, row));
+        }
+    });
+    w.field_array("pairs", |arr| {
+        for pair in &result.pairs {
+            arr.object(|obj| write_pair_json(obj, pair));
+        }
+    });
+    w.field_object("totals", |obj| {
+        obj.field_u64("candidates", to_u64(result.candidates.len()));
+        obj.field_u64("pairs", to_u64(result.pairs.len()));
+        obj.field_u64(
             "clean_disjoint",
-            Json::Number(to_u64(result.count(PairClass::CleanDisjoint))),
-        ),
-        (
+            to_u64(result.count(PairClass::CleanDisjoint)),
+        );
+        obj.field_u64(
             "clean_overlap",
-            Json::Number(to_u64(result.count(PairClass::CleanOverlap))),
-        ),
-        (
-            "conflict",
-            Json::Number(to_u64(result.count(PairClass::Conflict))),
-        ),
-        (
-            "error",
-            Json::Number(to_u64(result.count(PairClass::Error))),
-        ),
-    ]);
-    json::success(
-        "rehearse pairs",
-        Json::Object(vec![
-            ("schema", Json::text(SCHEMA)),
-            ("stage", Json::text(STAGE)),
-            (
-                "base",
-                Json::Object(vec![
-                    ("head", Json::text(result.base.head.clone())),
-                    ("tree", Json::text(result.base.tree.clone())),
-                ]),
-            ),
-            ("complete", Json::Bool(complete)),
-            ("incomplete_reason", Json::opt_text(reason)),
-            ("overlay_cap_bytes", Json::Number(result.cap_bytes)),
-            (
-                "candidates",
-                Json::Array(
-                    result
-                        .candidates
-                        .iter()
-                        .enumerate()
-                        .map(|(index, row)| candidate_json(index, row))
-                        .collect(),
-                ),
-            ),
-            (
-                "pairs",
-                Json::Array(result.pairs.iter().map(pair_json).collect()),
-            ),
-            ("totals", totals),
-        ]),
-    )
+            to_u64(result.count(PairClass::CleanOverlap)),
+        );
+        obj.field_u64("conflict", to_u64(result.count(PairClass::Conflict)));
+        obj.field_u64("error", to_u64(result.count(PairClass::Error)));
+    });
 }

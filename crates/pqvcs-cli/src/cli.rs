@@ -462,7 +462,7 @@ fn finish_exit(
                 return ExitCode::from(*exit_code);
             }
             if let CliError::ProofVerify { output, exit_code } = &e {
-                print!("{output}");
+                let _ = crate::term::print_direct(output);
                 return ExitCode::from(*exit_code);
             }
             if is_proof_verify && matches!(e, CliError::Io { .. }) {
@@ -470,7 +470,7 @@ fn finish_exit(
                 return ExitCode::from(74);
             }
             if let Some(command) = json_cmd {
-                eprintln!("{}", crate::json::error(command, &e).trim_end());
+                crate::json::eprint_error_stream(command, &e);
             } else {
                 eprintln!("ord: {e}");
             }

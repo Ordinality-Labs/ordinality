@@ -97,12 +97,13 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
             bridge.set_wc_state(WcState::load(&repo)?);
         }
         let status_report = collect_status(&repo, &idx, &report, &mut bridge, warnings)?;
-        let text = if args.json {
-            status_json::render_status_json(&status_report)
+        if args.json {
+            status_json::print_status_json(&status_report)?;
         } else {
-            status_render::render_status_text(&status_report, ctx.presentation().style())
-        };
-        print(&text)?;
+            let text =
+                status_render::render_status_text(&status_report, ctx.presentation().style());
+            print(&text)?;
+        }
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
     })();
     if let Err(source) = result {

@@ -22,7 +22,7 @@ use super::log::{
 use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::op_resolve::resolve_op_or_latest;
 use crate::ops::IndexedOp;
 use crate::repo::{LockMode, Repo};
@@ -155,14 +155,20 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
 
     if args.json {
-        let mut items = Vec::new();
-        for op in idx.ops().iter().rev().take(limit) {
-            items.push(op_metadata_json(&mut listing, op)?);
-        }
-        return print(&json::success(
-            "op log",
-            Json::Object(vec![("operations", Json::Array(items))]),
-        ));
+        let count = idx.ops().len().min(limit);
+        let capacity = 128usize.saturating_add(count.saturating_mul(384));
+        let body = json::try_success_stream("op log", capacity, |w| {
+            w.object(|root| -> Result<(), CliError> {
+                root.field_array("operations", |arr| -> Result<(), CliError> {
+                    for op in idx.ops().iter().rev().take(limit) {
+                        arr.object(|obj| write_op_metadata_fields(obj, &mut listing, op))?;
+                    }
+                    Ok(())
+                })?;
+                Ok(())
+            })
+        })?;
+        return print(&body);
     }
 
     let text = listing.operations(&OpsQuery {
@@ -204,34 +210,38 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if args.json {
-        let mut created_json = Vec::with_capacity(target.created.len());
-        for rev_id in &target.created {
-            let change = listing.change(rev_id)?;
-            created_json.push(Json::Object(vec![
-                ("change_id", Json::text(change.id.render())),
-                ("revision", Json::text(rev_id.render())),
-                ("description", Json::text(escape(&change.description))),
-            ]));
-        }
-
-        let mut fields = op_metadata_fields(&mut listing, &target)?;
-        fields.push(("created_revisions", Json::Array(created_json)));
-        fields.push((
-            "working_copy",
-            Json::Object(vec![
-                (
-                    "before",
-                    Json::opt_text(before_wc.as_ref().map(ObjectId::render)),
-                ),
-                ("after", Json::text(after_wc.render())),
-                ("changed", Json::Bool(wc_changed)),
-            ]),
-        ));
-        fields.push(("branches", branch_deltas_json(&branches)));
-        if let Some(paths) = &stat {
-            fields.push(("stat", path_changes_json(paths)));
-        }
-        return print(&json::success("op show", Json::Object(fields)));
+        let before_str = before_wc.as_ref().map(ObjectId::render);
+        let after_str = after_wc.render();
+        let body = json::try_success_stream("op show", 512, |w| {
+            w.object(|obj| -> Result<(), CliError> {
+                write_op_metadata_fields(obj, &mut listing, &target)?;
+                obj.field_array("created_revisions", |arr| -> Result<(), CliError> {
+                    for rev_id in &target.created {
+                        let change = listing.change(rev_id)?;
+                        let change_id = change.id.render();
+                        let rev_str = rev_id.render();
+                        let desc = crate::display::escape_cow(&change.description);
+                        arr.object(|item| {
+                            item.field_str("change_id", &change_id);
+                            item.field_str("revision", &rev_str);
+                            item.field_str("description", &desc);
+                        });
+                    }
+                    Ok(())
+                })?;
+                obj.field_object("working_copy", |wc| {
+                    wc.field_opt_str("before", before_str.as_deref());
+                    wc.field_str("after", &after_str);
+                    wc.field_bool("changed", wc_changed);
+                });
+                obj.field_array("branches", |arr| write_branch_deltas_json(arr, &branches));
+                if let Some(paths) = &stat {
+                    obj.field_array("stat", |arr| write_path_changes_json(arr, paths));
+                }
+                Ok(())
+            })
+        })?;
+        return print(&body);
     }
 
     let time = listing.time(&target);
@@ -316,23 +326,29 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if args.json {
-        let mut fields = vec![
-            ("from", op_metadata_json(&mut listing, &from_op)?),
-            ("to", op_metadata_json(&mut listing, &to_op)?),
-            (
-                "working_copy",
-                Json::Object(vec![
-                    ("before", Json::text(from_view.working_copy.render())),
-                    ("after", Json::text(to_view.working_copy.render())),
-                    ("changed", Json::Bool(wc_changed)),
-                ]),
-            ),
-            ("branches", branch_deltas_json(&branches)),
-        ];
-        if let Some(paths) = &stat {
-            fields.push(("stat", path_changes_json(paths)));
-        }
-        return print(&json::success("op diff", Json::Object(fields)));
+        let before_str = from_view.working_copy.render();
+        let after_str = to_view.working_copy.render();
+        let body = json::try_success_stream("op diff", 512, |w| {
+            w.object(|obj| -> Result<(), CliError> {
+                obj.field_object("from", |from_obj| {
+                    write_op_metadata_fields(from_obj, &mut listing, &from_op)
+                })?;
+                obj.field_object("to", |to_obj| {
+                    write_op_metadata_fields(to_obj, &mut listing, &to_op)
+                })?;
+                obj.field_object("working_copy", |wc| {
+                    wc.field_str("before", &before_str);
+                    wc.field_str("after", &after_str);
+                    wc.field_bool("changed", wc_changed);
+                });
+                obj.field_array("branches", |arr| write_branch_deltas_json(arr, &branches));
+                if let Some(paths) = &stat {
+                    obj.field_array("stat", |arr| write_path_changes_json(arr, paths));
+                }
+                Ok(())
+            })
+        })?;
+        return print(&body);
     }
 
     let from_time = listing.time(&from_op);
@@ -530,14 +546,11 @@ fn write_path_changes(out: &mut String, changes: &[PathChange]) {
     }
 }
 
-fn op_metadata_json(listing: &mut Listing<'_>, op: &IndexedOp) -> Result<Json, CliError> {
-    Ok(Json::Object(op_metadata_fields(listing, op)?))
-}
-
-fn op_metadata_fields(
+fn write_op_metadata_fields<S: json::JsonSink>(
+    obj: &mut json::JsonObject<'_, S>,
     listing: &mut Listing<'_>,
     op: &IndexedOp,
-) -> Result<Vec<(&'static str, Json)>, CliError> {
+) -> Result<(), CliError> {
     let time = listing.time(op);
     let signer = listing.signer(op);
     let workload = op
@@ -545,103 +558,78 @@ fn op_metadata_fields(
         .as_deref()
         .and_then(|run| listing.workload(op, run))
         .map(|w| escape(&w));
-    let git_sync = listing
-        .git_operation_info(op)?
-        .map(|info| {
-            Json::Object(vec![
-                (
-                    "commits",
-                    Json::Number(u64::try_from(info.commits).unwrap_or(u64::MAX)),
-                ),
-                (
-                    "refs_since_previous_sync",
-                    Json::Array(
-                        info.refs_since_previous_sync
-                            .iter()
-                            .map(|r| Json::text(escape(r)))
-                            .collect(),
-                    ),
-                ),
-            ])
-        })
-        .unwrap_or(Json::Null);
+    let git_sync = listing.git_operation_info(op)?;
 
-    Ok(vec![
-        ("op_id", Json::text(op.op_id.render())),
-        (
-            "position",
-            Json::Number(u64::try_from(op.position).unwrap_or(u64::MAX)),
-        ),
-        ("time", Json::Number(time)),
-        ("timestamp", Json::text(format_time(time))),
-        ("op_type", Json::text(type_name(op.op_type))),
-        ("signer", Json::text(signer)),
-        (
-            "signer_key_id",
-            Json::text(hex::encode(op.signer.as_bytes())),
-        ),
-        (
-            "agent_run",
-            Json::opt_text(op.run.as_deref().map(hex::encode)),
-        ),
-        ("workload", Json::opt_text(workload)),
-        (
-            "input_view",
-            Json::opt_text(op.input_view.as_ref().map(ObjectId::render)),
-        ),
-        ("output_view", Json::text(op.output_view.render())),
-        (
-            "second_input",
-            Json::opt_text(op.second_input.as_ref().map(ObjectId::render)),
-        ),
-        (
-            "created",
-            Json::Array(
-                op.created
-                    .iter()
-                    .map(|id| Json::text(id.render()))
-                    .collect(),
-            ),
-        ),
-        ("undone", Json::Bool(op.undone)),
-        ("git_sync", git_sync),
-    ])
+    let op_id = op.op_id.render();
+    let timestamp = format_time(time);
+    let signer_key_id = hex::encode(op.signer.as_bytes());
+    let agent_run = op.run.as_deref().map(hex::encode);
+    let input_view = op.input_view.as_ref().map(ObjectId::render);
+    let output_view = op.output_view.render();
+    let second_input = op.second_input.as_ref().map(ObjectId::render);
+
+    obj.field_str("op_id", &op_id);
+    obj.field_u64("position", u64::try_from(op.position).unwrap_or(u64::MAX));
+    obj.field_u64("time", time);
+    obj.field_str("timestamp", &timestamp);
+    obj.field_str("op_type", &type_name(op.op_type));
+    obj.field_str("signer", &signer);
+    obj.field_str("signer_key_id", &signer_key_id);
+    obj.field_opt_str("agent_run", agent_run.as_deref());
+    obj.field_opt_str("workload", workload.as_deref());
+    obj.field_opt_str("input_view", input_view.as_deref());
+    obj.field_str("output_view", &output_view);
+    obj.field_opt_str("second_input", second_input.as_deref());
+    obj.field_array("created", |arr| {
+        for id in &op.created {
+            let id_str = id.render();
+            arr.str(&id_str);
+        }
+    });
+    obj.field_bool("undone", op.undone);
+    match git_sync {
+        Some(info) => obj.field_object("git_sync", |gs| {
+            gs.field_u64("commits", u64::try_from(info.commits).unwrap_or(u64::MAX));
+            gs.field_array("refs_since_previous_sync", |arr| {
+                for r in &info.refs_since_previous_sync {
+                    let r_esc = crate::display::escape_cow(r);
+                    arr.str(&r_esc);
+                }
+            });
+        }),
+        None => obj.field_null("git_sync"),
+    }
+    Ok(())
 }
 
-fn branch_deltas_json(deltas: &[BranchDelta]) -> Json {
-    Json::Array(
-        deltas
-            .iter()
-            .map(|d| {
-                Json::Object(vec![
-                    ("name", Json::text(escape(&d.name))),
-                    ("status", Json::text(d.kind.as_str())),
-                    (
-                        "before",
-                        Json::opt_text(d.before.as_ref().map(ObjectId::render)),
-                    ),
-                    (
-                        "after",
-                        Json::opt_text(d.after.as_ref().map(ObjectId::render)),
-                    ),
-                ])
-            })
-            .collect(),
-    )
+fn write_branch_deltas_json<S: json::JsonSink>(
+    arr: &mut json::JsonArray<'_, S>,
+    deltas: &[BranchDelta],
+) {
+    for d in deltas {
+        let name = crate::display::escape_cow(&d.name);
+        let before = d.before.as_ref().map(ObjectId::render);
+        let after = d.after.as_ref().map(ObjectId::render);
+        arr.object(|obj| {
+            obj.field_str("name", &name);
+            obj.field_str("status", d.kind.as_str());
+            obj.field_opt_str("before", before.as_deref());
+            obj.field_opt_str("after", after.as_deref());
+        });
+    }
 }
 
-fn path_changes_json(changes: &[PathChange]) -> Json {
-    Json::Array(
-        changes
-            .iter()
-            .map(|c| {
-                Json::Object(vec![
-                    ("status", Json::text(c.status.as_str())),
-                    ("path", Json::text(escape(&c.path))),
-                ])
-            })
-            .collect(),
-    )
+fn write_path_changes_json<S: json::JsonSink>(
+    arr: &mut json::JsonArray<'_, S>,
+    changes: &[PathChange],
+) {
+    for c in changes {
+        let path = crate::display::escape_cow(&c.path);
+        arr.object(|obj| {
+            obj.field_str("status", c.status.as_str());
+            obj.field_str("path", &path);
+        });
+    }
 }
 
 #[cfg(test)]

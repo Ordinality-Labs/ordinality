@@ -50,6 +50,7 @@ use pqvcs_keystore::KeyStore;
 
 use super::agent::uncovered_paths;
 use super::log::print as print_stdout;
+use super::verify_output::write_summary_json;
 pub use super::verify_output::{
     render, render_styled, summary_json, tail_warning, ObjectKindCounts,
 };
@@ -143,7 +144,7 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
         enforce_trusted_only(&summary)?;
     }
     if args.json {
-        print_stdout(&json::success("verify", summary_json(&summary)))?;
+        json::print_success_stream("verify", |w| write_summary_json(w, &summary))?;
     } else {
         print_stdout(&render_styled(&summary, ctx.presentation().style()))?;
     }

@@ -5,22 +5,53 @@
 //! one minified error envelope to standard error. Keeping serialization here
 //! avoids adding third-party dependencies to `pqvcs-sign`.
 
+use std::io;
 use std::path::PathBuf;
 
 use crate::error::ToolError;
-pub use pqvcs_kernel::json::Json;
+use crate::output;
+pub use pqvcs_kernel::json::{IoSink, Json, JsonArray, JsonObject, JsonSink, JsonWriter};
 
 /// The JSON envelope version. Additive fields do not change it; a breaking
 /// change needs a new value.
 pub const SCHEMA: &str = "ordinality.sign.v1";
 
-fn path_array(paths: &[PathBuf]) -> Json {
-    Json::Array(
-        paths
-            .iter()
-            .map(|p| Json::text(p.display().to_string()))
-            .collect(),
-    )
+fn write_path_array<S: JsonSink>(obj: &mut JsonObject<'_, S>, key: &str, paths: &[PathBuf]) {
+    obj.field_array(key, |arr| {
+        for p in paths {
+            arr.str(&p.display().to_string());
+        }
+    });
+}
+
+fn write_error_extra<S: JsonSink>(obj: &mut JsonObject<'_, S>, error: &ToolError) {
+    match error {
+        ToolError::BatchSign {
+            signed,
+            uncertain,
+            not_signed,
+            ..
+        } => {
+            write_path_array(obj, "signed", signed);
+            write_path_array(obj, "uncertain", uncertain);
+            write_path_array(obj, "not_signed", not_signed);
+        }
+        ToolError::BatchVerify { verified, failed } => {
+            write_path_array(obj, "verified", verified);
+            obj.field_array("failed", |arr| {
+                for (path, source) in failed {
+                    let file_str = path.display().to_string();
+                    let msg = source.to_string();
+                    arr.object(|item| {
+                        item.field_str("file", &file_str);
+                        item.field_str("kind", source.stable_kind());
+                        item.field_str("message", &msg);
+                    });
+                }
+            });
+        }
+        _ => {}
+    }
 }
 
 /// One success envelope, terminated by a newline.
@@ -28,47 +59,78 @@ pub fn success(command: &str, data: Json) -> String {
     pqvcs_kernel::json::success_envelope(SCHEMA, command, data)
 }
 
+/// One success envelope, terminated by a newline, streamed directly into a
+/// pre-sized buffer without materializing a [`Json`] DOM tree.
+pub fn success_stream(
+    command: &str,
+    capacity: usize,
+    write_data: impl FnOnce(&mut JsonWriter),
+) -> String {
+    pqvcs_kernel::json::success_envelope_stream(SCHEMA, command, capacity, write_data)
+}
+
+/// Fallible counterpart to [`success_stream`] for commands whose payload
+/// emission may fail mid-stream.
+pub fn try_success_stream<E>(
+    command: &str,
+    capacity: usize,
+    write_data: impl FnOnce(&mut JsonWriter) -> Result<(), E>,
+) -> Result<String, E> {
+    pqvcs_kernel::json::try_success_envelope_stream(SCHEMA, command, capacity, write_data)
+}
+
+/// Streams one minified, newline-terminated success envelope directly into
+/// locked buffered standard output without materializing an intermediate
+/// [`String`] or [`Json`] DOM tree.
+pub fn write_success_stream(
+    command: &str,
+    write_data: impl FnOnce(&mut JsonWriter<IoSink<io::StdoutLock<'_>>>),
+) -> Result<(), ToolError> {
+    pqvcs_kernel::json::write_success_envelope_stream(
+        io::stdout().lock(),
+        SCHEMA,
+        command,
+        write_data,
+    )
+    .map_err(output::stdout_error)
+}
+
+/// One runtime-error envelope, terminated by a newline, streamed directly into
+/// a pre-sized buffer without building [`Json::Object`] wrappers.
+pub fn error_stream(
+    command: &str,
+    kind: &str,
+    message: &str,
+    capacity: usize,
+    write_extra: impl FnOnce(&mut JsonObject<'_>),
+) -> String {
+    pqvcs_kernel::json::error_envelope_stream(SCHEMA, command, kind, message, capacity, write_extra)
+}
+
 /// One runtime-error envelope, terminated by a newline. `message` is a human
 /// diagnostic; `error.kind` is the stable machine-readable field.
 pub fn error(command: &str, error: &ToolError) -> String {
-    let extra_fields = match error {
-        ToolError::BatchSign {
-            signed,
-            uncertain,
-            not_signed,
-            ..
-        } => vec![
-            ("signed", path_array(signed)),
-            ("uncertain", path_array(uncertain)),
-            ("not_signed", path_array(not_signed)),
-        ],
-        ToolError::BatchVerify { verified, failed } => vec![
-            ("verified", path_array(verified)),
-            (
-                "failed",
-                Json::Array(
-                    failed
-                        .iter()
-                        .map(|(path, source)| {
-                            Json::Object(vec![
-                                ("file", Json::text(path.display().to_string())),
-                                ("kind", Json::text(source.stable_kind())),
-                                ("message", Json::text(source.to_string())),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
-        ],
-        _ => Vec::new(),
-    };
-    pqvcs_kernel::json::error_envelope(
+    let message = error.to_string();
+    let capacity = 256usize.saturating_add(message.len());
+    error_stream(command, error.stable_kind(), &message, capacity, |obj| {
+        write_error_extra(obj, error);
+    })
+}
+
+/// Streams one runtime-error envelope directly into locked buffered standard
+/// error; write errors are ignored because there is nowhere left to report them.
+pub fn write_error_stream(command: &str, error: &ToolError) {
+    let message = error.to_string();
+    let _ = pqvcs_kernel::json::write_error_envelope_stream(
+        io::stderr().lock(),
         SCHEMA,
         command,
         error.stable_kind(),
-        error.to_string(),
-        extra_fields,
-    )
+        &message,
+        |obj| {
+            write_error_extra(obj, error);
+        },
+    );
 }
 
 #[cfg(test)]

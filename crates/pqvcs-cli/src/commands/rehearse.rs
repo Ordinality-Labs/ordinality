@@ -99,11 +99,12 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
         limit: args.limit.clamp(1, MAX_LIMIT),
     };
     let listing = inventory::collect(&repo, &request)?;
-    let body = if args.json {
-        render::json(&listing)
-    } else {
-        render::text(&listing)
-    };
+    if args.json {
+        return crate::json::print_success_stream("rehearse inventory", |w| {
+            w.object(|obj| render::write_json(obj, &listing));
+        });
+    }
+    let body = render::text(&listing);
     let mut out = io::stdout().lock();
     out.write_all(body.as_bytes())
         .and_then(|()| out.flush())
@@ -125,11 +126,12 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
         cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
     };
     let result = pairs::rehearse(&repo, &request)?;
-    let body = if args.json {
-        pairs_render::json(&result)
-    } else {
-        pairs_render::text(&result)
-    };
+    if args.json {
+        return crate::json::print_success_stream("rehearse pairs", |w| {
+            w.object(|obj| pairs_render::write_json(obj, &result));
+        });
+    }
+    let body = pairs_render::text(&result);
     let mut out = io::stdout().lock();
     out.write_all(body.as_bytes())
         .and_then(|()| out.flush())

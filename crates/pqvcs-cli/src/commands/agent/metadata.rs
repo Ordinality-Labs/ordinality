@@ -13,7 +13,6 @@ use std::process::ExitStatus;
 
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::Json;
 use crate::repo::{flush_dir, Repo};
 use crate::temp_name;
 
@@ -401,32 +400,26 @@ pub(super) fn write_metadata_lines(
     }
 }
 
-/// Appends `"description"`, `"command"`, and `"exit_code"` JSON fields to a
+/// Streams `"description"`, `"command"`, and `"exit_code"` JSON fields to a
 /// serialized [`super::RunSummary`] object.
-pub(super) fn append_metadata_json(
-    members: &mut Vec<(&'static str, Json)>,
+pub(super) fn write_metadata_json<S: crate::json::JsonSink>(
+    obj: &mut crate::json::JsonObject<'_, S>,
     description: Option<&str>,
     command: Option<&[String]>,
     exit_code: Option<i32>,
 ) {
-    members.push((
-        "description",
-        description.map_or(Json::Null, |d| Json::text(escape(d.as_bytes()))),
-    ));
-    members.push((
-        "command",
-        command.map_or(Json::Null, |cmd| {
-            Json::Array(
-                cmd.iter()
-                    .map(|arg| Json::text(escape(arg.as_bytes())))
-                    .collect(),
-            )
+    let desc = description.map(|d| crate::display::escape_cow(d.as_bytes()));
+    obj.field_opt_str("description", desc.as_deref());
+    match command {
+        Some(cmd) => obj.field_array("command", |arr| {
+            for arg in cmd {
+                let arg_esc = crate::display::escape_cow(arg.as_bytes());
+                arr.str(&arg_esc);
+            }
         }),
-    ));
-    members.push((
-        "exit_code",
-        exit_code.map_or(Json::Null, |code| Json::Signed(i64::from(code))),
-    ));
+        None => obj.field_null("command"),
+    }
+    obj.field_opt_i64("exit_code", exit_code.map(i64::from));
 }
 
 /// Helper to construct an [`io::Error`] error path for tests if needed.

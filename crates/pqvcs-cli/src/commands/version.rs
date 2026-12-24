@@ -3,7 +3,7 @@
 use clap::Args;
 
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 
 /// Version string passed to `clap`, which prepends the `ord` binary name.
 pub const CLAP_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (Ordinality)");
@@ -23,18 +23,15 @@ pub struct VersionArgs {
 /// also the name of unrelated software; installers must not guess from the
 /// file name alone.
 pub fn version(args: &VersionArgs) -> Result<(), CliError> {
-    let text = if args.json {
-        json::success(
-            "version",
-            Json::Object(vec![
-                ("product", Json::text("Ordinality")),
-                ("binary", Json::text("ord")),
-                ("version", Json::text(env!("CARGO_PKG_VERSION"))),
-                ("package", Json::text(env!("CARGO_PKG_NAME"))),
-            ]),
-        )
-    } else {
-        format!("{VERSION_BANNER}\n")
-    };
-    super::save::write_stdout(&text)
+    if args.json {
+        return json::print_success_stream("version", |w| {
+            w.object(|obj| {
+                obj.field_str("product", "Ordinality");
+                obj.field_str("binary", "ord");
+                obj.field_str("version", env!("CARGO_PKG_VERSION"));
+                obj.field_str("package", env!("CARGO_PKG_NAME"));
+            });
+        });
+    }
+    super::save::write_stdout(&format!("{VERSION_BANNER}\n"))
 }

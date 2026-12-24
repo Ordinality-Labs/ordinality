@@ -18,7 +18,7 @@ use crate::display::escape;
 use crate::git::binary::Git;
 use crate::git::import::ImportSummary;
 use crate::git::sync::{ExportSummary, RefChangeKind};
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
@@ -120,19 +120,18 @@ fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
         .collect();
     entries.sort_unstable();
     if args.json {
-        let entries = entries
-            .into_iter()
-            .map(|(git, revision)| {
-                Json::Object(vec![
-                    ("git", Json::text(git)),
-                    ("revision", Json::text(revision)),
-                ])
-            })
-            .collect();
-        super::log::print(&json::success(
-            "git mapping",
-            Json::Object(vec![("entries", Json::Array(entries))]),
-        ))
+        json::print_success_stream("git mapping", |w| {
+            w.object(|obj| {
+                obj.field_array("entries", |arr| {
+                    for (git, revision) in &entries {
+                        arr.object(|item| {
+                            item.field_str("git", git);
+                            item.field_str("revision", revision);
+                        });
+                    }
+                });
+            });
+        })
     } else {
         let mut lines = String::new();
         for (git, revision) in entries {

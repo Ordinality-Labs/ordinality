@@ -16,7 +16,6 @@ use pqvcs_kernel::{DelegationError, KernelError};
 
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::Json;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
@@ -187,20 +186,27 @@ pub(super) fn enforce_view_diff_scope(
     enforce_agent_scope(repo, agent, &paths, SystemClock.now())
 }
 
-/// Appends `"scope"` and `"deny_paths"` JSON fields for `ord agent show --json`.
-pub(super) fn append_scope_json(
-    members: &mut Vec<(&'static str, Json)>,
+/// Streams `"scope"` and `"deny_paths"` JSON fields for `ord agent show --json`.
+pub(super) fn write_scope_json<S: crate::json::JsonSink>(
+    obj: &mut crate::json::JsonObject<'_, S>,
     scope_patterns: Option<&ScopePatterns>,
 ) {
-    let (allow_json, deny_json) = match scope_patterns {
-        Some((allow, deny)) => (
-            allow.iter().map(|p| Json::text(escape(p))).collect(),
-            deny.iter().map(|p| Json::text(escape(p))).collect(),
-        ),
-        None => (Vec::new(), Vec::new()),
-    };
-    members.push(("scope", Json::Array(allow_json)));
-    members.push(("deny_paths", Json::Array(deny_json)));
+    obj.field_array("scope", |arr| {
+        if let Some((allow, _)) = scope_patterns {
+            for p in allow {
+                let p_esc = crate::display::escape_cow(p);
+                arr.str(&p_esc);
+            }
+        }
+    });
+    obj.field_array("deny_paths", |arr| {
+        if let Some((_, deny)) = scope_patterns {
+            for p in deny {
+                let p_esc = crate::display::escape_cow(p);
+                arr.str(&p_esc);
+            }
+        }
+    });
 }
 
 /// Writes formatted `scope:` and `deny:` lines for `ord agent show`.

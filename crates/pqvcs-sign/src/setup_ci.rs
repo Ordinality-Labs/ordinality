@@ -14,9 +14,9 @@ use pqvcs_kernel::crypto::{KeyPair, Profile, SecretText};
 
 use crate::display::escape;
 use crate::error::ToolError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::{create_private, profile_name, write_key, ProfileArg, SIGNING_KEY_VAR};
-use crate::output::{self, OutputMode};
+use crate::output::OutputMode;
 use crate::version::interim_key_note;
 
 /// The Actions secret `setup-ci` writes unless `--secret-name` says otherwise.
@@ -161,16 +161,20 @@ pub fn setup_ci_with_mode(args: &SetupCiArgs, mode: OutputMode) -> Result<(), To
         }
         OutputMode::Quiet => Ok(()),
         OutputMode::Json => {
-            let data = Json::Object(vec![
-                ("key_id", Json::text(hex::encode(pair.key_id().as_bytes()))),
-                ("profile", Json::text(profile_name(pair.profile()))),
-                ("algorithm", Json::text(escape(pair.alg().id()))),
-                ("repo", Json::text(&args.repo)),
-                ("secret_name", Json::text(name)),
-                ("replaced", Json::Bool(exists)),
-                ("interim_note", Json::opt_text(interim_key_note(pair.alg()))),
-            ]);
-            output::write_raw_out(&json::success("setup-ci", data))
+            let key_id = hex::encode(pair.key_id().as_bytes());
+            let alg = escape(pair.alg().id());
+            let note = interim_key_note(pair.alg());
+            json::write_success_stream("setup-ci", |w| {
+                w.object(|obj| {
+                    obj.field_str("key_id", &key_id);
+                    obj.field_str("profile", profile_name(pair.profile()));
+                    obj.field_str("algorithm", &alg);
+                    obj.field_str("repo", &args.repo);
+                    obj.field_str("secret_name", name);
+                    obj.field_bool("replaced", exists);
+                    obj.field_opt_str("interim_note", note.as_deref());
+                });
+            })
         }
     }
 }
@@ -220,14 +224,19 @@ pub fn keygen_with_mode(args: &KeygenArgs, mode: OutputMode) -> Result<(), ToolE
         ),
         OutputMode::Quiet => Ok(()),
         OutputMode::Json => {
-            let data = Json::Object(vec![
-                ("key_id", Json::text(hex::encode(pair.key_id().as_bytes()))),
-                ("profile", Json::text(profile_name(pair.profile()))),
-                ("algorithm", Json::text(escape(pair.alg().id()))),
-                ("path", Json::text(path.display().to_string())),
-                ("interim_note", Json::opt_text(interim_key_note(pair.alg()))),
-            ]);
-            output::write_raw_out(&json::success("keygen", data))
+            let key_id = hex::encode(pair.key_id().as_bytes());
+            let alg = escape(pair.alg().id());
+            let path_str = path.display().to_string();
+            let note = interim_key_note(pair.alg());
+            json::write_success_stream("keygen", |w| {
+                w.object(|obj| {
+                    obj.field_str("key_id", &key_id);
+                    obj.field_str("profile", profile_name(pair.profile()));
+                    obj.field_str("algorithm", &alg);
+                    obj.field_str("path", &path_str);
+                    obj.field_opt_str("interim_note", note.as_deref());
+                });
+            })
         }
     }
 }

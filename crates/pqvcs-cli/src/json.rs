@@ -6,8 +6,11 @@
 //! avoids making the schema depend on a serialization crate's formatting
 //! choices.
 
+use std::io;
+use std::path::PathBuf;
+
 use crate::CliError;
-pub use pqvcs_kernel::json::{Json, JsonArray, JsonObject, JsonWriter};
+pub use pqvcs_kernel::json::{IoSink, Json, JsonArray, JsonObject, JsonSink, JsonWriter};
 
 /// The JSON envelope version. Additive fields do not change it; a breaking
 /// change needs a new value.
@@ -38,16 +41,53 @@ pub fn try_success_stream<E>(
     pqvcs_kernel::json::try_success_envelope_stream(SCHEMA, command, capacity, write_data)
 }
 
+/// Streams one minified, newline-terminated success envelope directly into
+/// locked buffered standard output. A closed pipe (`BrokenPipe`) ends cleanly.
+pub fn print_success_stream(
+    command: &str,
+    write_data: impl FnOnce(&mut JsonWriter<IoSink<io::StdoutLock<'_>>>),
+) -> Result<(), CliError> {
+    match pqvcs_kernel::json::write_success_envelope_stream(
+        io::stdout().lock(),
+        SCHEMA,
+        command,
+        write_data,
+    ) {
+        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(CliError::Io {
+            path: PathBuf::from("standard output"),
+            source: e,
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// One runtime-error envelope, terminated by a newline. `message` is a human
 /// diagnostic; `error.kind` is the stable machine-readable field.
 pub fn error(command: &str, error: &CliError) -> String {
-    pqvcs_kernel::json::error_envelope(
+    let message = error.to_string();
+    let capacity = 256usize.saturating_add(message.len());
+    pqvcs_kernel::json::error_envelope_stream(
         SCHEMA,
         command,
         error.stable_kind(),
-        error.to_string(),
-        Vec::new(),
+        &message,
+        capacity,
+        |_| {},
     )
+}
+
+/// Streams one runtime-error envelope directly into locked buffered standard
+/// error; write errors are ignored because there is nowhere left to report them.
+pub fn eprint_error_stream(command: &str, error: &CliError) {
+    let message = error.to_string();
+    let _ = pqvcs_kernel::json::write_error_envelope_stream(
+        io::stderr().lock(),
+        SCHEMA,
+        command,
+        error.stable_kind(),
+        &message,
+        |_| {},
+    );
 }
 
 #[cfg(test)]

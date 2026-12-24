@@ -38,11 +38,11 @@ use pqvcs_kernel::hash::HashAlgorithm;
 
 use crate::display::escape;
 use crate::error::ToolError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::{
     create_temp, profile_name, select_key_with_env_and_mode, sync_dir, ProfileArg, SelectedKey,
 };
-use crate::output::{self, BatchOut, OutputMode};
+use crate::output::{BatchOut, OutputMode};
 use crate::regular_file::open_regular_file;
 
 /// The Signature_File suffix (Requirement 7.3).
@@ -186,7 +186,7 @@ pub fn sign_with_env_and_mode(
 
     let mut signed: Vec<&Path> = Vec::new();
     let mut signatures: Vec<&Path> = Vec::new();
-    let mut json_files: Vec<Json> = Vec::new();
+    let mut json_files: Vec<SignedJsonEntry<'_>> = Vec::new();
     // A closed standard output stops the printing, never the signing.
     let mut out = BatchOut::default();
     let key_id_hex = hex::encode(key.key_id().as_bytes());
@@ -262,24 +262,42 @@ pub fn sign_with_env_and_mode(
         }
         OutputMode::Quiet => {}
         OutputMode::Json => {
-            let data = Json::Object(vec![
-                ("key_id", Json::text(key_id_hex)),
-                ("profile", Json::text(profile_name(key.profile()))),
-                ("algorithm", Json::text(escape(key.alg().id()))),
-                ("files", Json::Array(json_files)),
-                ("upload_command", Json::opt_text(upload_command)),
-            ]);
-            output::write_raw_out(&json::success("sign", data))?;
+            let alg = escape(key.alg().id());
+            json::write_success_stream("sign", |w| {
+                w.object(|obj| {
+                    obj.field_str("key_id", &key_id_hex);
+                    obj.field_str("profile", profile_name(key.profile()));
+                    obj.field_str("algorithm", &alg);
+                    obj.field_array("files", |arr| {
+                        for entry in &json_files {
+                            let file_str = entry.input.display().to_string();
+                            let sig_str = entry.out.display().to_string();
+                            arr.object(|item| {
+                                item.field_str("file", &file_str);
+                                item.field_str("signature", &sig_str);
+                                item.field_str("digest", &entry.digest);
+                            });
+                        }
+                    });
+                    obj.field_opt_str("upload_command", upload_command.as_deref());
+                });
+            })?;
         }
     }
     Ok(selected)
 }
 
-fn emit_signed(
+struct SignedJsonEntry<'a> {
+    input: &'a Path,
+    out: &'a Path,
+    digest: String,
+}
+
+fn emit_signed<'a>(
     mode: OutputMode,
     out: &mut BatchOut,
-    json_files: &mut Vec<Json>,
-    p: &Plan<'_>,
+    json_files: &mut Vec<SignedJsonEntry<'a>>,
+    p: &'a Plan<'a>,
     digest: &str,
     key_id_hex: &str,
 ) {
@@ -291,11 +309,11 @@ fn emit_signed(
             out.line(format_args!("  signature {}", p.out.display()));
         }
         OutputMode::Json => {
-            json_files.push(Json::Object(vec![
-                ("file", Json::text(p.input.display().to_string())),
-                ("signature", Json::text(p.out.display().to_string())),
-                ("digest", Json::text(digest.to_owned())),
-            ]));
+            json_files.push(SignedJsonEntry {
+                input: p.input,
+                out: p.out.as_path(),
+                digest: digest.to_owned(),
+            });
         }
         OutputMode::Quiet => {}
     }
@@ -335,7 +353,7 @@ fn sign_batch<'a>(
     out: &mut BatchOut,
     signed: &mut Vec<&'a Path>,
     signatures: &mut Vec<&'a Path>,
-    json_files: &mut Vec<Json>,
+    json_files: &mut Vec<SignedJsonEntry<'a>>,
 ) -> Result<(), ToolError> {
     let parsed_key = ParsedVerifyKey::from_public_key(key.public());
     let staged = stage_batch(plans, key, &parsed_key, args);

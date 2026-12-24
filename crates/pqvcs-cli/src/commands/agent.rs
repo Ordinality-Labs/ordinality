@@ -39,14 +39,14 @@ mod scope;
 use close::agent_close;
 pub use close::{close_dead_runs, AgentCloseArgs};
 use metadata::{
-    append_metadata_json, exit_code_for_metadata, format_list_summary, format_run_status_label,
-    read_run_metadata, write_metadata_lines, write_run_metadata, RunMetadata,
+    exit_code_for_metadata, format_list_summary, format_run_status_label, read_run_metadata,
+    write_metadata_json, write_metadata_lines, write_run_metadata, RunMetadata,
 };
 pub use policy::AgentPolicyArgs;
 use policy::{agent_policy, check_args, resolve_agent_policy};
 use scope::{
-    append_scope_json, build_delegation_patterns, delegation_scope_patterns,
-    enforce_view_diff_scope, write_scope_lines,
+    build_delegation_patterns, delegation_scope_patterns, enforce_view_diff_scope,
+    write_scope_json, write_scope_lines,
 };
 pub(crate) use scope::{enforce_agent_scope, uncovered_paths};
 
@@ -56,7 +56,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::corrupt;
-use crate::json::{self, Json};
+use crate::json::{self, JsonObject, JsonSink};
 use crate::keys::{device_signer, publish_delegation, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::prefs::LayeredPreferences;
@@ -913,14 +913,15 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     if args.json {
-        let items = runs
-            .iter()
-            .map(|summary| Json::Object(run_summary_fields(summary)))
-            .collect();
-        return super::log::print(&json::success(
-            "agent list",
-            Json::Object(vec![("runs", Json::Array(items))]),
-        ));
+        return json::print_success_stream("agent list", |w| {
+            w.object(|obj| {
+                obj.field_array("runs", |arr| {
+                    for summary in &runs {
+                        arr.object(|item| write_run_summary_fields(item, summary));
+                    }
+                });
+            });
+        });
     }
 
     let presentation = ctx.presentation();
@@ -1061,65 +1062,56 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map(|record| delegation_scope_patterns(&record, &repo.config().repository));
 
     if args.json {
-        let mut members = run_summary_fields(&summary);
-        append_scope_json(&mut members, scope_patterns.as_ref());
-        let paths = changes
-            .iter()
-            .map(|change| Json::text(escape(&change.path)))
-            .collect();
-        members.push(("changed_paths", Json::Array(paths)));
-        let change_items = changes
-            .iter()
-            .map(|change| {
-                let (added_lines, removed_lines, binary) = match change.stat {
-                    DiffStat::Lines { added, removed } => (
-                        Json::Number(added),
-                        Json::Number(removed),
-                        Json::Bool(false),
-                    ),
-                    DiffStat::Binary => (Json::Null, Json::Null, Json::Bool(true)),
-                    DiffStat::Unavailable => (Json::Null, Json::Null, Json::Bool(false)),
-                };
-                Json::Object(vec![
-                    ("path", Json::text(escape(&change.path))),
-                    ("action", Json::text(change.action.as_str())),
-                    ("added_lines", added_lines),
-                    ("removed_lines", removed_lines),
-                    ("binary", binary),
-                ])
-            })
-            .collect();
-        members.push(("changes", Json::Array(change_items)));
-        let timeline_items = timeline
-            .iter()
-            .map(|entry| {
-                Json::Object(vec![
-                    ("op_id", Json::text(entry.op_id.render())),
-                    ("op_type", Json::text(super::log::type_name(entry.op_type))),
-                    ("time", Json::text(super::log::format_time(entry.time))),
-                    (
-                        "revision",
-                        entry
-                            .revision
-                            .as_ref()
-                            .map_or(Json::Null, |id| Json::text(id.render())),
-                    ),
-                    (
-                        "description",
-                        entry
-                            .description
-                            .as_deref()
-                            .map_or(Json::Null, |d| Json::text(escape(d))),
-                    ),
-                ])
-            })
-            .collect();
-        members.push(("timeline", Json::Array(timeline_items)));
-        if let Some(diffs) = &diffs {
-            members.push(("files", diff_files_json(diffs, args.patch)));
-            members.push(("summary", diff_summary_json(diffs)));
-        }
-        return super::log::print(&json::success("agent show", Json::Object(members)));
+        return json::print_success_stream("agent show", |w| {
+            w.object(|obj| {
+                write_run_summary_fields(obj, &summary);
+                write_scope_json(obj, scope_patterns.as_ref());
+                obj.field_array("changed_paths", |arr| {
+                    for change in &changes {
+                        let path = crate::display::escape_cow(&change.path);
+                        arr.str(&path);
+                    }
+                });
+                obj.field_array("changes", |arr| {
+                    for change in &changes {
+                        let path = crate::display::escape_cow(&change.path);
+                        let (added_lines, removed_lines, binary) = match change.stat {
+                            DiffStat::Lines { added, removed } => {
+                                (Some(added), Some(removed), false)
+                            }
+                            DiffStat::Binary => (None, None, true),
+                            DiffStat::Unavailable => (None, None, false),
+                        };
+                        arr.object(|item| {
+                            item.field_str("path", &path);
+                            item.field_str("action", change.action.as_str());
+                            item.field_opt_u64("added_lines", added_lines);
+                            item.field_opt_u64("removed_lines", removed_lines);
+                            item.field_bool("binary", binary);
+                        });
+                    }
+                });
+                obj.field_array("timeline", |arr| {
+                    for entry in &timeline {
+                        let op_id = entry.op_id.render();
+                        let time = super::log::format_time(entry.time);
+                        let rev = entry.revision.as_ref().map(|id| id.render());
+                        let desc = entry.description.as_deref().map(crate::display::escape_cow);
+                        arr.object(|item| {
+                            item.field_str("op_id", &op_id);
+                            item.field_str("op_type", &super::log::type_name(entry.op_type));
+                            item.field_str("time", &time);
+                            item.field_opt_str("revision", rev.as_deref());
+                            item.field_opt_str("description", desc.as_deref());
+                        });
+                    }
+                });
+                if let Some(diffs) = &diffs {
+                    obj.field_array("files", |arr| write_diff_files(arr, diffs, args.patch));
+                    obj.field_object("summary", |s| write_diff_summary(s, diffs));
+                }
+            });
+        });
     }
 
     let presentation = ctx.presentation();
@@ -1300,8 +1292,8 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 mod diff;
 pub(crate) use diff::filter_changed_paths;
 use diff::{
-    agent_diff, compute_run_diffs, diff_files_json, diff_summary_json, render_patches,
-    render_stat_entries, render_stat_summary,
+    agent_diff, compute_run_diffs, render_patches, render_stat_entries, render_stat_summary,
+    write_diff_files, write_diff_summary,
 };
 
 fn style_file_action(action: FileAction, style: crate::term::Style) -> String {
@@ -1312,49 +1304,28 @@ fn style_file_action(action: FileAction, style: crate::term::Style) -> String {
     }
 }
 
-fn run_summary_fields(summary: &RunSummary) -> Vec<(&'static str, Json)> {
-    let mut members = vec![
-        ("run_id", Json::text(summary.run_id.clone())),
-        (
-            "workload",
-            summary
-                .workload
-                .as_deref()
-                .map_or(Json::Null, |w| Json::text(escape(w))),
-        ),
-        ("status", Json::text(summary.status.as_str())),
-        (
-            "started_at",
-            Json::text(super::log::format_time(summary.started_at)),
-        ),
-        (
-            "ended_at",
-            summary
-                .ended_at
-                .map_or(Json::Null, |t| Json::text(super::log::format_time(t))),
-        ),
-        ("start_op", Json::text(summary.start_op.render())),
-        (
-            "end_op",
-            summary
-                .end_op
-                .as_ref()
-                .map_or(Json::Null, |id| Json::text(id.render())),
-        ),
-        ("operations", Json::Number(summary.operations)),
-        ("undone", Json::Bool(summary.undone)),
-        (
-            "duration_secs",
-            summary.duration_secs.map_or(Json::Null, Json::Number),
-        ),
-    ];
-    append_metadata_json(
-        &mut members,
+fn write_run_summary_fields<S: JsonSink>(obj: &mut JsonObject<'_, S>, summary: &RunSummary) {
+    let workload = summary.workload.as_deref().map(crate::display::escape_cow);
+    let started_at = super::log::format_time(summary.started_at);
+    let ended_at = summary.ended_at.map(super::log::format_time);
+    let start_op = summary.start_op.render();
+    let end_op = summary.end_op.as_ref().map(|id| id.render());
+    obj.field_str("run_id", &summary.run_id);
+    obj.field_opt_str("workload", workload.as_deref());
+    obj.field_str("status", summary.status.as_str());
+    obj.field_str("started_at", &started_at);
+    obj.field_opt_str("ended_at", ended_at.as_deref());
+    obj.field_str("start_op", &start_op);
+    obj.field_opt_str("end_op", end_op.as_deref());
+    obj.field_u64("operations", summary.operations);
+    obj.field_bool("undone", summary.undone);
+    obj.field_opt_u64("duration_secs", summary.duration_secs);
+    write_metadata_json(
+        obj,
         summary.description.as_deref(),
         summary.command.as_deref(),
         summary.exit_code,
     );
-    members
 }
 
 fn run_is_undone(idx: &OpIndex, start_op: &ObjectId) -> bool {

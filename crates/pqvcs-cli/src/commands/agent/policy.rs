@@ -7,7 +7,7 @@ use clap::Args;
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::prefs::{
     parse_agent_hours, parse_agent_pattern_list, validate_agent_profile_name, AgentProfileField,
     LayeredPreferences, PrefKey, DEFAULT_AGENT_HOURS, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
@@ -314,44 +314,43 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
     )?;
 
     if args.json {
-        let scope_json = policy
-            .scope
-            .iter()
-            .map(|p| Json::text(escape(p.as_bytes())))
-            .collect();
-        let deny_json = policy
-            .deny_rules
-            .iter()
-            .map(|r| Json::text(escape(r.pattern.as_bytes())))
-            .collect();
-        let deny_sources_json = policy
-            .deny_rules
-            .iter()
-            .map(|r| {
-                Json::Object(vec![
-                    ("pattern", Json::text(escape(r.pattern.as_bytes()))),
-                    ("source", Json::text(r.source.label())),
-                ])
-            })
-            .collect();
-        let profiles_json = policy
-            .profiles
-            .iter()
-            .map(|p| Json::text(p.clone()))
-            .collect();
-        let data = Json::Object(vec![
-            ("profile", Json::opt_text(policy.profile.as_deref())),
-            ("name", Json::text(escape(policy.name.as_bytes()))),
-            ("name_source", Json::text(policy.name_source.label())),
-            ("hours", Json::Number(policy.hours)),
-            ("hours_source", Json::text(policy.hours_source.label())),
-            ("scope", Json::Array(scope_json)),
-            ("scope_source", Json::text(policy.scope_source.label())),
-            ("deny_paths", Json::Array(deny_json)),
-            ("deny_path_sources", Json::Array(deny_sources_json)),
-            ("profiles", Json::Array(profiles_json)),
-        ]);
-        return crate::commands::log::print(&json::success("agent policy", data));
+        let name = crate::display::escape_cow(policy.name.as_bytes());
+        return json::print_success_stream("agent policy", |w| {
+            w.object(|obj| {
+                obj.field_opt_str("profile", policy.profile.as_deref());
+                obj.field_str("name", &name);
+                obj.field_str("name_source", &policy.name_source.label());
+                obj.field_u64("hours", policy.hours);
+                obj.field_str("hours_source", &policy.hours_source.label());
+                obj.field_array("scope", |arr| {
+                    for p in &policy.scope {
+                        let p_esc = crate::display::escape_cow(p.as_bytes());
+                        arr.str(&p_esc);
+                    }
+                });
+                obj.field_str("scope_source", &policy.scope_source.label());
+                obj.field_array("deny_paths", |arr| {
+                    for r in &policy.deny_rules {
+                        let pat = crate::display::escape_cow(r.pattern.as_bytes());
+                        arr.str(&pat);
+                    }
+                });
+                obj.field_array("deny_path_sources", |arr| {
+                    for r in &policy.deny_rules {
+                        let pat = crate::display::escape_cow(r.pattern.as_bytes());
+                        arr.object(|item| {
+                            item.field_str("pattern", &pat);
+                            item.field_str("source", &r.source.label());
+                        });
+                    }
+                });
+                obj.field_array("profiles", |arr| {
+                    for p in &policy.profiles {
+                        arr.str(p);
+                    }
+                });
+            });
+        });
     }
 
     let style = ctx.presentation().style();
