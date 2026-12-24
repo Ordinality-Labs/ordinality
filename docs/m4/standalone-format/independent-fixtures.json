@@ -16,7 +16,7 @@
       "StaleResolution",
       "RunAlreadyConsumed",
       "Incomplete",
-      "EcdsaFailed / HssFailed / MlDsaFailed"
+      "EcdsaFailed / MlDsaFailed / StrictFailed"
     ],
     "reservedNames": [
       "tag/v1",
@@ -38,7 +38,7 @@
       "namespace-event"
     ],
     "vectorHashAlgorithm": "SHA-384(canonical-case-json)",
-    "wireTableSha256": "aceb2b0b0eb10a020a3828f8e7fe6aa8eb21228ee98ca3aa0d7a08b46c4ee8dc"
+    "wireTableSha256": "10ec746cb187c5b07c4ced33cd28521c0423b569ba13e4929d06d00b0a5ef549"
   },
   "decodePositiveRecordTypeCount": 35,
   "familyCounts": {
@@ -55,10 +55,10 @@
     "signed-record": 2
   },
   "fixtureManifest": {
-    "byteLength": 436179,
+    "byteLength": 436190,
     "path": "docs/m4/df09-vectors/manifest.json",
     "schema": "m4-df09-verifier-manifest/v1",
-    "sha256": "862a5d4d8e046e8a827c9a24dd4fa6ded74c2e9fa4985c01246be642fcaf4e1e"
+    "sha256": "d55b1425359af6bea50dbd0ea0fc0055a745ea4582858b484cde20c4aab28e26"
   },
   "generator": {
     "implementation": "independent Python; no production Rust parser, encoder or replay code",
