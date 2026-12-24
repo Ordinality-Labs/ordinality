@@ -11,6 +11,7 @@ use crate::common::fixture::Hist;
 pub(super) use crate::common::git::{git_ok, git_sync_ids, ok, ord_command, GitProbe};
 use crate::common::OrdHarness;
 
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
@@ -462,7 +463,6 @@ mod tests {
     #[test]
     fn verify_works_offline_on_a_colocated_repo_without_running_the_bridge() {
         let ord = colocated_repo("colocate-offline-verify");
-        #[allow(clippy::disallowed_methods)]
         fs::rename(ord.work().join(".git"), ord.dir().join("offline-git")).unwrap();
         let probe = GitProbe::new(&ord);
         let oplog = ord.work().join(".ord/oplog");
@@ -800,7 +800,6 @@ mod tests {
 
         // 2. Replacing .git with a gitfile fails closed.
         let backup = ord.dir().join("git-backup");
-        #[allow(clippy::disallowed_methods)]
         fs::rename(ord.work().join(".git"), &backup).unwrap();
         fs::write(
             ord.work().join(".git"),
@@ -948,7 +947,6 @@ mod tests {
         );
         fs::write(ord.work().join("hello.txt"), b"hi\n").unwrap();
         let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
-
         let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
         let key_store = KeyStore::file(ord.key_dir());
         let args = SaveArgs {
@@ -960,16 +958,14 @@ mod tests {
             json: false,
             paths: Vec::new(),
         };
-
-        let run_save = || {
+        {
             let mut env = EnvGuard::new();
             env.set("ORD_CONFIG_HOME", helper_dir.path().as_os_str());
             env.remove("VISUAL");
             env.remove("EDITOR");
-            save_with_terminal_for_test(&args, &ctx, &key_store, true)
-        };
-        let err = run_save().unwrap_err();
-        assert!(err.to_string().contains("aborting"), "{err}");
+            let err = save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap_err();
+            assert!(err.to_string().contains("aborting"), "{err}");
+        }
         assert!(
             !cache_path.exists(),
             "colocated git core.editor lookup must not write config-cache"
@@ -984,7 +980,13 @@ mod tests {
             &ord,
             &["config", "core.editor", ok_editor.to_str().unwrap()],
         );
-        run_save().unwrap();
+        {
+            let mut env = EnvGuard::new();
+            env.set("ORD_CONFIG_HOME", helper_dir.path().as_os_str());
+            env.remove("VISUAL");
+            env.remove("EDITOR");
+            save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
+        }
         let log_out = ord_command(&ord, &["log"]).output().unwrap();
         assert!(log_out.status.success());
         let log_text = String::from_utf8_lossy(&log_out.stdout);
