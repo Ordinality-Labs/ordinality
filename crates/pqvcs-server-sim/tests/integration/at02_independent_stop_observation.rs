@@ -418,7 +418,7 @@ fn at02_crash_at_any_observation_point_recovers_committed_or_pending_preimage() 
     }
 
     let runs = seed
-        .enumerate_crashes(|fs| {
+        .enumerate_distinct_crashes(|fs| {
             let verifier = fixture.verifier();
             let mut monitor = IndependentStopObservation::open(
                 fs,

@@ -522,6 +522,18 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             '-TestListJson "$env:RUNNER_TEMP\\windows-nextest-list.json"',
             windows_shard,
         )
+        self.assertIn(
+            '-JunitOutput "$env:RUNNER_TEMP\\windows-shard-${{ matrix.shard }}-junit.xml"',
+            windows_shard,
+        )
+        self.assertIn(
+            "name: windows-shard-junit-${{ matrix.shard }}",
+            windows_shard,
+        )
+        self.assertIn(
+            "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            windows_shard,
+        )
 
     def test_codeql_prunes_rust_target_cache_and_hashes_prune_script(self) -> None:
         codeql_path = ROOT / ".github" / "workflows" / "codeql.yml"
@@ -672,11 +684,15 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
             assert match is not None
             body = match.group(1)
+            self.assertIn("CARGO_INCREMENTAL: 0", body)
             self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", body)
             self.assertNotIn("Swatinem/rust-cache", body)
             self.assertIn(f"uses: {CARGO_REGISTRY_CACHE_ACTION}", body)
             self.assertIn("key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0", body)
             self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold", body)
+            self.assertIn(f"uses: actions/cache/restore@{EXPECTED_ACTIONS_CACHE_SHA}", body)
+            self.assertIn("key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-", body)
+            self.assertIn("python3 scripts/prune-target-cache.py --restore-mtimes --target target", body)
             self.assertIn('build-from-source: "true"', body)
             if job_name == "linux_sign_action":
                 self.assertIn('cache: "true"', body)
