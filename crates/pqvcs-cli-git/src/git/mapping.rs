@@ -99,7 +99,13 @@ impl Mapping {
 /// on-disk cache under `.ord/git/mapping-cache` when valid and updating it
 /// atomically when `repo` holds [`LockMode::Write`].
 pub fn load(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
-    load_inner(repo, repo.store(), idx, repo.lock_mode() == LockMode::Write)
+    load_inner(
+        repo,
+        repo.store(),
+        idx,
+        repo.lock_mode() == LockMode::Write,
+        None,
+    )
 }
 
 /// Loads the mapping without ever writing or creating cache files under
@@ -116,7 +122,17 @@ pub fn load_read_only_with_store<S: ObjectStore>(
     store: &S,
     idx: &OpIndex,
 ) -> Result<Mapping, CliError> {
-    load_inner(repo, store, idx, false)
+    load_inner(repo, store, idx, false, None)
+}
+
+/// Like [`load`], reusing a pre-read `.ord/git/config` [`ObjectFormat`] when
+/// the caller already loaded [`BridgeConfig`](colocate::BridgeConfig).
+pub(crate) fn load_with_format(
+    repo: &Repo,
+    idx: &OpIndex,
+    config_format: Option<ObjectFormat>,
+) -> Result<Mapping, CliError> {
+    load_inner(repo, repo.store(), idx, true, Some(config_format))
 }
 
 /// Loads and validates the first `count` Git sync operations from `idx`.
@@ -192,13 +208,17 @@ fn load_inner<S: ObjectStore>(
     store: &S,
     idx: &OpIndex,
     allow_write: bool,
+    known_config_format: Option<Option<ObjectFormat>>,
 ) -> Result<Mapping, CliError> {
     let entries = idx.git_sync_entries();
     let Some((_, last_sync_id)) = entries.last() else {
         return Ok(Mapping::empty());
     };
     let can_write = allow_write && repo.lock_mode() == LockMode::Write;
-    let config_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
+    let config_format = match known_config_format {
+        Some(fmt) => fmt,
+        None => colocate::read_config(repo)?.map(|bridge| bridge.object_format),
+    };
 
     if let Some(cached) = read_cache(repo) {
         let format_matches_config = config_format.is_none_or(|fmt| {

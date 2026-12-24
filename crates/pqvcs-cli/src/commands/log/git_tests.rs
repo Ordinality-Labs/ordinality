@@ -172,6 +172,7 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
             until_ms: None,
             stat: false,
             name_status: false,
+            patch: false,
             reverse: false,
             paths: &[],
         })
@@ -195,6 +196,7 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
             until_ms: None,
             stat: false,
             name_status: false,
+            patch: false,
             reverse: false,
             paths: &[],
         })
@@ -218,6 +220,7 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
             until_ms: None,
             stat: false,
             name_status: false,
+            patch: false,
             reverse: false,
             paths: &[],
         })
@@ -418,6 +421,7 @@ fn log_and_who_read_each_git_record_at_most_once() {
             until_ms: None,
             stat: false,
             name_status: false,
+            patch: false,
             reverse: false,
             paths: &[],
             template: None,
@@ -546,6 +550,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             until_ms: None,
             stat: false,
             name_status: false,
+            patch: false,
             reverse: false,
             paths: &[],
             template: None,
@@ -581,6 +586,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             until_ms: None,
             stat: false,
             name_status: false,
+            patch: false,
             reverse: false,
             paths: &[],
             template: None,
@@ -613,6 +619,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             until_ms: None,
             stat: false,
             name_status: false,
+            patch: false,
             reverse: false,
             paths: &[],
             template: None,
@@ -648,6 +655,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             until_ms: None,
             stat: false,
             name_status: false,
+            patch: false,
             reverse: false,
             paths: &path_filter,
             template: None,
@@ -685,6 +693,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             until_ms: None,
             stat: false,
             name_status: false,
+            patch: false,
             reverse: false,
             paths: &[],
             template: None,
@@ -716,6 +725,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             until_ms: None,
             stat: false,
             name_status: false,
+            patch: false,
             reverse: false,
             paths: &[],
             template: None,
@@ -749,6 +759,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             until_ms: None,
             stat: false,
             name_status: false,
+            patch: false,
             reverse: false,
             paths: &[],
             template: None,
@@ -768,23 +779,30 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
 fn warm_cache_bounded_log_skips_historical_git_records() {
     let mut f = fixture();
     let _root_wc = init(&mut f);
-    let empty_tree = f
-        .repo
-        .store()
-        .put(
-            &pqvcs_kernel::history::Tree::new(vec![])
-                .unwrap()
-                .encode()
-                .unwrap(),
-        )
+    let empty_tree_bytes = pqvcs_kernel::history::Tree::new(vec![])
+        .unwrap()
+        .encode()
         .unwrap();
+    let empty_tree = f.repo.store().put(&empty_tree_bytes).unwrap();
 
-    let num_syncs = 20usize;
-    let commits_per_sync = 2usize;
-    let mut parent_rev: Option<ObjectId> = None;
-    let mut parent_git: Option<pqvcs_kernel::git::GitId> = None;
+    let (num_syncs, commits_per_sync) = (20usize, 2usize);
+    let (mut parent_rev, mut parent_git): (Option<ObjectId>, Option<pqvcs_kernel::git::GitId>) =
+        (None, None);
     let mut import_sync_ids = Vec::with_capacity(num_syncs);
     let mut import_commit_ids = Vec::with_capacity(num_syncs * commits_per_sync);
+    let record_op = |f: &mut Fixture, op: u64, head: &ObjectId, out: &ObjectId| {
+        let v = view(head, Some(head));
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op,
+            &v,
+            std::slice::from_ref(out),
+            None,
+        )
+        .unwrap();
+    };
 
     for s in 0..num_syncs {
         let mut batch_commits = Vec::with_capacity(commits_per_sync);
@@ -828,17 +846,7 @@ fn warm_cache_bounded_log_skips_historical_git_records() {
         )
         .unwrap();
         let sync_id = f.repo.store().put(&sync.encode().unwrap()).unwrap();
-        let v = view(head_rev, Some(head_rev));
-        record(
-            &f.repo,
-            &mut f.idx,
-            &f.device,
-            op_type::GIT_IMPORT,
-            &v,
-            std::slice::from_ref(&sync_id),
-            None,
-        )
-        .unwrap();
+        record_op(&mut f, op_type::GIT_IMPORT, head_rev, &sync_id);
         import_sync_ids.push(sync_id);
     }
 
@@ -846,16 +854,14 @@ fn warm_cache_bounded_log_skips_historical_git_records() {
     let latest_imported_rev = parent_rev.clone().unwrap();
     let latest_imported_change =
         Change::decode(&f.repo.store().get(&latest_imported_rev).unwrap()).unwrap();
-    let prev_parent_git = {
-        let prev_commit = pqvcs_kernel::git::GitCommitRecord::decode(
-            &f.repo
-                .store()
-                .get(&import_commit_ids[import_commit_ids.len() - 2])
-                .unwrap(),
-        )
-        .unwrap();
-        prev_commit.id
-    };
+    let prev_parent_git = pqvcs_kernel::git::GitCommitRecord::decode(
+        &f.repo
+            .store()
+            .get(&import_commit_ids[import_commit_ids.len() - 2])
+            .unwrap(),
+    )
+    .unwrap()
+    .id;
     let reexport_body = format!(
         "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
          parent {}\n\
@@ -878,17 +884,12 @@ fn warm_cache_bounded_log_skips_historical_git_records() {
     )
     .unwrap();
     let export_sync_id = f.repo.store().put(&export_sync.encode().unwrap()).unwrap();
-    let imported_view = view(&latest_imported_rev, Some(&latest_imported_rev));
-    record(
-        &f.repo,
-        &mut f.idx,
-        &f.device,
+    record_op(
+        &mut f,
         op_type::GIT_EXPORT,
-        &imported_view,
-        std::slice::from_ref(&export_sync_id),
-        None,
-    )
-    .unwrap();
+        &latest_imported_rev,
+        &export_sync_id,
+    );
 
     // Add one native Ordinality revision on top of the latest imported revision.
     let native_rev = revision_with_tree(
@@ -898,17 +899,7 @@ fn warm_cache_bounded_log_skips_historical_git_records() {
         b"native tip",
         2_000_000,
     );
-    let tip_view = view(&native_rev, Some(&native_rev));
-    record(
-        &f.repo,
-        &mut f.idx,
-        &f.device,
-        op_type::SNAPSHOT,
-        &tip_view,
-        std::slice::from_ref(&native_rev),
-        None,
-    )
-    .unwrap();
+    record_op(&mut f, op_type::SNAPSHOT, &native_rev, &native_rev);
 
     // Warm `.ord/git/mapping-cache` and record its bytes to assert read-only behavior.
     let _ = crate::git::mapping::load(&f.repo, &f.idx).unwrap();
@@ -937,6 +928,7 @@ fn warm_cache_bounded_log_skips_historical_git_records() {
                 until_ms: None,
                 stat: false,
                 name_status: false,
+                patch: false,
                 reverse: false,
                 paths: &[],
                 template: None,
@@ -944,10 +936,14 @@ fn warm_cache_bounded_log_skips_historical_git_records() {
             .unwrap();
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 2, "{out}");
-        assert!(lines[0].contains("native tip"), "{out}");
-        assert!(!lines[0].contains("git author"), "{out}");
-        assert!(lines[1].contains("imported commit 039"), "{out}");
-        assert!(lines[1].contains(&expected_git_badge), "{out}");
+        assert!(
+            lines[0].contains("native tip") && !lines[0].contains("git author"),
+            "{out}"
+        );
+        assert!(
+            lines[1].contains("imported commit 039") && lines[1].contains(&expected_git_badge),
+            "{out}"
+        );
         assert!(
             lines[1].contains(
                 "git author Author 39 <author39@example.invalid> 1039 +0000 (unverified)"
@@ -961,34 +957,27 @@ fn warm_cache_bounded_log_skips_historical_git_records() {
             "{out}"
         );
 
-        // Zero store reads for all older historical GitSyncRecord objects.
+        // Zero store reads for older historical GitSyncRecord and GitCommitRecord objects.
         for old_sync in &import_sync_ids[..import_sync_ids.len() - 1] {
             assert_eq!(
                 counted.count(old_sync),
                 0,
-                "warm-cache bounded log must not read historical GitSyncRecord"
+                "must not read historical GitSyncRecord"
             );
         }
-        // Zero store reads for all unrendered historical GitCommitRecord objects.
         for old_commit in &import_commit_ids[..import_commit_ids.len() - 1] {
             assert_eq!(
                 counted.count(old_commit),
                 0,
-                "warm-cache bounded log must not read historical GitCommitRecord"
+                "must not read historical GitCommitRecord"
             );
         }
-        // Zero store reads for the GIT_EXPORT sync and commit records.
+        // Zero store reads for the GIT_EXPORT sync/commit; 1 each for displayed import sync/commit.
         assert_eq!(counted.count(&export_sync_id), 0);
         assert_eq!(counted.count(&reexport_commit_id), 0);
-
-        // Exactly 1 read each for the displayed imported revision's creating sync and commit.
         assert_eq!(counted.count(last_import_sync_id), 1);
         assert_eq!(counted.count(last_import_commit_id), 1);
     }
 
-    assert_eq!(
-        std::fs::read(&cache_path).unwrap(),
-        cache_before,
-        "ord log must not modify .ord/git/mapping-cache"
-    );
+    assert_eq!(std::fs::read(&cache_path).unwrap(), cache_before);
 }

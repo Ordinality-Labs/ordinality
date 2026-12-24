@@ -435,7 +435,6 @@ mod git_tests {
         let mapping = load(&f2.repo, &f2.idx).unwrap();
         assert_eq!(mapping.revision_for_git(&git2), Some(&rev2));
     }
-
     #[test]
     fn load_read_only_with_store_skips_store_on_warm_cache_and_reads_tail_only() {
         struct CountingStore<'a, S> {

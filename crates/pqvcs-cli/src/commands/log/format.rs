@@ -1,5 +1,6 @@
 //! Display options, DAG export assembly, and local-operation summaries for `ord log`.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -10,10 +11,11 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Change;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
 
 use super::super::log_export::{self, ExportNode};
 use super::super::log_graph::{GraphStyle, NodeKind, RenderOptions};
-use super::{hex_prefix, prefix, GitOperationInfo, CHANGE_PREFIX, HEX_PREFIX};
+use super::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
@@ -345,4 +347,53 @@ pub(super) fn format_stat_bar(insertions: usize, deletions: usize) -> String {
         bar.push('-');
     }
     bar
+}
+
+pub(super) struct ObservedIdentity {
+    pub(super) author: Vec<u8>,
+    pub(super) committer: Vec<u8>,
+}
+
+pub(in crate::commands) struct GitOperationInfo {
+    pub(in crate::commands) commits: usize,
+    /// Refs that differ from the previous Git_Sync_Record. A record holds
+    /// every live ref, so this includes moves made in Git, not only the
+    /// ref updates this Operation applied.
+    pub(in crate::commands) refs_since_previous_sync: Vec<Vec<u8>>,
+}
+
+pub(super) struct CachedReadStore<'a, S> {
+    inner: &'a S,
+    cache: RefCell<&'a mut HashMap<ObjectId, Vec<u8>>>,
+}
+
+impl<'a, S> CachedReadStore<'a, S> {
+    pub(super) fn new(inner: &'a S, cache: &'a mut HashMap<ObjectId, Vec<u8>>) -> Self {
+        Self {
+            inner,
+            cache: RefCell::new(cache),
+        }
+    }
+}
+
+impl<S: ObjectStore> ObjectStore for CachedReadStore<'_, S> {
+    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+        self.inner.put(encoded)
+    }
+
+    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+        if let Some(bytes) = self.cache.borrow().get(id) {
+            return Ok(bytes.clone());
+        }
+        let bytes = self.inner.get(id)?;
+        self.cache.borrow_mut().insert(id.clone(), bytes.clone());
+        Ok(bytes)
+    }
+
+    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        if self.cache.borrow().contains_key(id) {
+            return Ok(true);
+        }
+        self.inner.contains(id)
+    }
 }

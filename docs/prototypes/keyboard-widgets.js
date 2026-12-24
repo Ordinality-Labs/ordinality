@@ -1,0 +1,363 @@
+/* Shared zero-dependency keyboard widget helper for Ordinality prototypes.
+ * Implements WCAG 2.2 SC 2.1.1 (Keyboard), SC 2.1.2 (No Keyboard Trap),
+ * SC 2.4.7 (Focus Visible), and SC 4.1.2 (Name, Role, Value) for:
+ *   - Selectable table rows with roving tabindex, aria-selected, and focus restoration
+ *   - ARIA tablists with roving tabindex and ArrowLeft/ArrowRight/Home/End wrap-around
+ *   - Keyboard-focusable scrollable regions (tabindex="0", role="region", aria-label)
+ */
+(function (global) {
+  'use strict';
+
+  var INTERACTIVE_DESCENDANT_SELECTOR =
+    'button, a[href], input, select, textarea, [contenteditable="true"]';
+  var TABLE_STATE_KEY = '__ordSelectableTableState';
+  var TABLIST_STATE_KEY = '__ordTablistState';
+
+  function toArray(nodeList) {
+    return Array.prototype.slice.call(nodeList || []);
+  }
+
+  function isInsideInteractiveDescendant(target, container) {
+    if (!target || typeof target.closest !== 'function') {
+      return false;
+    }
+    var interactive = target.closest(INTERACTIVE_DESCENDANT_SELECTOR);
+    return Boolean(interactive && interactive !== container && container.contains(interactive));
+  }
+
+  function announceSelection(message) {
+    if (!message) {
+      return;
+    }
+    if (
+      global.OrdLiveAnnouncer &&
+      typeof global.OrdLiveAnnouncer.announceStatus === 'function'
+    ) {
+      global.OrdLiveAnnouncer.announceStatus(message);
+    }
+  }
+
+  function getRowIdFromOptions(row, options) {
+    if (!row) {
+      return null;
+    }
+    if (options && typeof options.getRowId === 'function') {
+      return options.getRowId(row);
+    }
+    var attr = (options && options.rowIdAttr) || 'data-row-id';
+    return row.getAttribute(attr);
+  }
+
+  function syncSelectableTableRows(tbody, options) {
+    var rows = toArray(tbody.querySelectorAll('tr'));
+    if (rows.length === 0) {
+      return rows;
+    }
+
+    var selectedId = options && options.selectedId != null ? String(options.selectedId) : null;
+    var activeIndex = -1;
+
+    rows.forEach(function (row, idx) {
+      var rowId = getRowIdFromOptions(row, options);
+      var isSelected = selectedId !== null && rowId !== null && String(rowId) === selectedId;
+      row.setAttribute('aria-selected', String(isSelected));
+      if (isSelected && activeIndex === -1) {
+        activeIndex = idx;
+      }
+    });
+
+    if (activeIndex === -1) {
+      activeIndex = 0;
+    }
+
+    rows.forEach(function (row, idx) {
+      row.setAttribute('tabindex', idx === activeIndex ? '0' : '-1');
+    });
+
+    return rows;
+  }
+
+  function moveRowFocus(rows, targetIndex) {
+    if (rows.length === 0) {
+      return;
+    }
+    var clamped = Math.max(0, Math.min(targetIndex, rows.length - 1));
+    rows.forEach(function (row, idx) {
+      row.setAttribute('tabindex', idx === clamped ? '0' : '-1');
+    });
+    rows[clamped].focus();
+  }
+
+  /**
+   * Bind roving-tabindex keyboard and click selection to a <tbody> whose
+   * innerHTML may be replaced on re-render. Safe to call on every render.
+   */
+  function bindSelectableTable(tbody, options) {
+    if (!tbody) {
+      return null;
+    }
+    var opts = options || {};
+    var state = tbody[TABLE_STATE_KEY];
+
+    if (!state) {
+      state = {
+        options: opts,
+        pendingFocusId: null,
+      };
+      tbody[TABLE_STATE_KEY] = state;
+
+      tbody.addEventListener('click', function (e) {
+        var currentOpts = state.options;
+        if (isInsideInteractiveDescendant(e.target, tbody)) {
+          return;
+        }
+        var row = e.target && typeof e.target.closest === 'function' ? e.target.closest('tr') : null;
+        if (!row || !tbody.contains(row)) {
+          return;
+        }
+        var rowId = getRowIdFromOptions(row, currentOpts);
+        if (rowId === null || typeof currentOpts.onSelect !== 'function') {
+          return;
+        }
+        currentOpts.onSelect(rowId, row);
+        if (typeof currentOpts.getAnnouncement === 'function') {
+          announceSelection(currentOpts.getAnnouncement(rowId, row));
+        }
+      });
+
+      tbody.addEventListener('keydown', function (e) {
+        var currentOpts = state.options;
+        if (isInsideInteractiveDescendant(e.target, tbody)) {
+          return;
+        }
+        var row = e.target && typeof e.target.closest === 'function' ? e.target.closest('tr') : null;
+        if (!row || !tbody.contains(row)) {
+          return;
+        }
+        var rows = toArray(tbody.querySelectorAll('tr'));
+        var idx = rows.indexOf(row);
+        if (idx === -1) {
+          return;
+        }
+
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          moveRowFocus(rows, idx + 1);
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          moveRowFocus(rows, idx - 1);
+          return;
+        }
+        if (e.key === 'Home') {
+          e.preventDefault();
+          moveRowFocus(rows, 0);
+          return;
+        }
+        if (e.key === 'End') {
+          e.preventDefault();
+          moveRowFocus(rows, rows.length - 1);
+          return;
+        }
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+          e.preventDefault();
+          var rowId = getRowIdFromOptions(row, currentOpts);
+          if (rowId === null || typeof currentOpts.onSelect !== 'function') {
+            return;
+          }
+          state.pendingFocusId = String(rowId);
+          currentOpts.onSelect(rowId, row);
+          if (typeof currentOpts.getAnnouncement === 'function') {
+            announceSelection(currentOpts.getAnnouncement(rowId, row));
+          }
+          /* If onSelect did not synchronously re-render tbody, clear stale pending focus */
+          if (state.pendingFocusId !== null && tbody.contains(row)) {
+            state.pendingFocusId = null;
+          }
+        }
+      });
+    } else {
+      state.options = opts;
+    }
+
+    var rows = syncSelectableTableRows(tbody, opts);
+
+    if (state.pendingFocusId !== null) {
+      var targetId = state.pendingFocusId;
+      state.pendingFocusId = null;
+      var match = rows.find(function (row) {
+        var id = getRowIdFromOptions(row, opts);
+        return id !== null && String(id) === targetId;
+      });
+      if (match) {
+        match.focus();
+      }
+    }
+
+    return {
+      sync: function (selectedId) {
+        state.options = Object.assign({}, state.options, { selectedId: selectedId });
+        syncSelectableTableRows(tbody, state.options);
+      },
+    };
+  }
+
+  function getTabIdFromOptions(tab, options) {
+    if (!tab) {
+      return null;
+    }
+    if (options && typeof options.getTabId === 'function') {
+      return options.getTabId(tab);
+    }
+    return tab.getAttribute('data-tab') || tab.id || null;
+  }
+
+  function getTabsInTablist(tablist) {
+    return toArray(tablist.querySelectorAll('[role="tab"]')).filter(function (tab) {
+      return !tab.disabled && tab.getAttribute('aria-disabled') !== 'true';
+    });
+  }
+
+  function syncTablistState(tablist, activeId, options) {
+    var tabs = getTabsInTablist(tablist);
+    if (tabs.length === 0) {
+      return tabs;
+    }
+
+    var activeIndex = -1;
+    if (activeId != null) {
+      var target = String(activeId);
+      tabs.forEach(function (tab, idx) {
+        var id = getTabIdFromOptions(tab, options);
+        if (id !== null && String(id) === target && activeIndex === -1) {
+          activeIndex = idx;
+        }
+      });
+    } else {
+      tabs.forEach(function (tab, idx) {
+        if (tab.getAttribute('aria-selected') === 'true' && activeIndex === -1) {
+          activeIndex = idx;
+        }
+      });
+    }
+
+    if (activeIndex === -1) {
+      activeIndex = 0;
+    }
+
+    tabs.forEach(function (tab, idx) {
+      var isActive = idx === activeIndex;
+      tab.setAttribute('aria-selected', String(isActive));
+      tab.setAttribute('tabindex', isActive ? '0' : '-1');
+    });
+
+    return tabs;
+  }
+
+  /**
+   * Bind roving-tabindex and ArrowLeft/ArrowRight/Home/End wrap-around
+   * keyboard navigation to a role="tablist" container.
+   */
+  function bindTablist(tablist, options) {
+    if (!tablist) {
+      return null;
+    }
+    var opts = options || {};
+    var state = tablist[TABLIST_STATE_KEY];
+
+    if (!state) {
+      state = { options: opts };
+      tablist[TABLIST_STATE_KEY] = state;
+
+      tablist.addEventListener('click', function (e) {
+        var currentOpts = state.options;
+        var tab =
+          e.target && typeof e.target.closest === 'function'
+            ? e.target.closest('[role="tab"]')
+            : null;
+        if (!tab || !tablist.contains(tab) || tab.disabled) {
+          return;
+        }
+        var tabId = getTabIdFromOptions(tab, currentOpts);
+        syncTablistState(tablist, tabId, currentOpts);
+        if (typeof currentOpts.onSelect === 'function') {
+          currentOpts.onSelect(tabId, tab);
+        }
+      });
+
+      tablist.addEventListener('keydown', function (e) {
+        var currentOpts = state.options;
+        var tab =
+          e.target && typeof e.target.closest === 'function'
+            ? e.target.closest('[role="tab"]')
+            : null;
+        if (!tab || !tablist.contains(tab)) {
+          return;
+        }
+        var tabs = getTabsInTablist(tablist);
+        var idx = tabs.indexOf(tab);
+        if (idx === -1) {
+          return;
+        }
+
+        var nextIdx = -1;
+        if (e.key === 'ArrowRight') {
+          nextIdx = (idx + 1) % tabs.length;
+        } else if (e.key === 'ArrowLeft') {
+          nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        } else if (e.key === 'Home') {
+          nextIdx = 0;
+        } else if (e.key === 'End') {
+          nextIdx = tabs.length - 1;
+        } else {
+          return;
+        }
+
+        e.preventDefault();
+        var nextTab = tabs[nextIdx];
+        var nextId = getTabIdFromOptions(nextTab, currentOpts);
+        syncTablistState(tablist, nextId, currentOpts);
+        nextTab.focus();
+        if (typeof currentOpts.onSelect === 'function') {
+          currentOpts.onSelect(nextId, nextTab);
+        }
+      });
+    } else {
+      state.options = opts;
+    }
+
+    syncTablistState(tablist, opts.activeId, opts);
+
+    return {
+      sync: function (activeId) {
+        syncTablistState(tablist, activeId, state.options);
+      },
+    };
+  }
+
+  /**
+   * Make an overflowing scroll container keyboard-focusable with a named
+   * ARIA landmark region (WCAG 2.2 SC 2.1.1, SC 4.1.2, Technique ARIA11).
+   */
+  function enhanceScrollRegion(element, label) {
+    if (!element) {
+      return null;
+    }
+    element.setAttribute('tabindex', '0');
+    element.setAttribute('role', 'region');
+    var cleanLabel = label == null ? '' : String(label).replace(/\s+/g, ' ').trim();
+    if (cleanLabel) {
+      element.setAttribute('aria-label', cleanLabel);
+    } else if (!element.getAttribute('aria-label')) {
+      element.setAttribute('aria-label', 'Scrollable content');
+    }
+    return element;
+  }
+
+  global.OrdKeyboardWidgets = {
+    bindSelectableTable: bindSelectableTable,
+    bindTablist: bindTablist,
+    enhanceScrollRegion: enhanceScrollRegion,
+  };
+})(window);
