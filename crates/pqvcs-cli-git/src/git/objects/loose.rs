@@ -531,6 +531,11 @@ fn is_syncfs_unsupported(err: &io::Error) -> bool {
     )
 }
 
+fn create_temp(dir: &Path) -> Result<(PathBuf, File), CliError> {
+    temp_name::create_temp_file(dir, |suffix| format!("tmp_obj_{suffix}"))
+        .map_err(|(path, source)| CliError::io(path, source))
+}
+
 #[cfg(test)]
 pub(super) mod sync_data_hook {
     use std::cell::RefCell;
@@ -647,9 +652,4 @@ pub(super) mod syncfs_hook {
             Ok(())
         })
     }
-}
-
-fn create_temp(dir: &Path) -> Result<(PathBuf, File), CliError> {
-    temp_name::create_temp_file(dir, |suffix| format!("tmp_obj_{suffix}"))
-        .map_err(|(path, source)| CliError::io(path, source))
 }
