@@ -101,6 +101,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "key",
     "rehearse",
     "bisect",
+    "completions",
     "bugreport",
     "help",
 ];
@@ -186,6 +187,10 @@ impl AgentProfileField {
 pub enum PrefKey {
     /// Preferred interactive commit/merge editor (`core.editor`).
     CoreEditor,
+    /// Preferred author display name (`user.name`).
+    UserName,
+    /// Preferred author email address (`user.email`).
+    UserEmail,
     /// Default merge tool preset or `custom`/`env` (`merge.tool`).
     MergeTool,
     /// Custom merge tool command template (`merge.tool_cmd`).
@@ -220,6 +225,8 @@ impl PrefKey {
     pub fn parse(key: &str) -> Result<Self, CliError> {
         match key {
             "core.editor" => Ok(Self::CoreEditor),
+            "user.name" => Ok(Self::UserName),
+            "user.email" => Ok(Self::UserEmail),
             "merge.tool" => Ok(Self::MergeTool),
             "merge.tool_cmd" => Ok(Self::MergeToolCmd),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
@@ -258,6 +265,8 @@ impl PrefKey {
     pub fn as_key_string(&self) -> String {
         match self {
             Self::CoreEditor => "core.editor".to_owned(),
+            Self::UserName => "user.name".to_owned(),
+            Self::UserEmail => "user.email".to_owned(),
             Self::MergeTool => "merge.tool".to_owned(),
             Self::MergeToolCmd => "merge.tool_cmd".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
