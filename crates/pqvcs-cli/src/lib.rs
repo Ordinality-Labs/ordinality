@@ -36,6 +36,7 @@ pub(crate) mod term;
 pub(crate) mod trust;
 pub mod wc;
 
+pub use pqvcs_cli_core::diag;
 pub use pqvcs_cli_core::display;
 pub(crate) use pqvcs_cli_core::env;
 pub use pqvcs_cli_core::error;
