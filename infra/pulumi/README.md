@@ -31,11 +31,19 @@ pulumi env init ordinality/dev
 pulumi env set ordinality/dev --file esc/ordinality-dev.yaml
 ```
 
-Then assemble a compact draft `ordinality.stitch.snapshot.v1` payload locally with ESC variables available for your sync workflow:
+Then run the tracked Stitch Loop sync runner locally with ESC secrets (use `--dry-run` to validate without publishing, or `--update` to publish to Stitch):
 ```powershell
-pulumi env run ordinality/dev -- python3 scripts/automation/stitch_snapshot.py build --compact --spannercg-json path/to/spannercg-status.json --output snapshot.json
+pulumi env run ordinality/dev -- python3 scripts/stitch_loop_sync.py --dry-run
+pulumi env run ordinality/dev -- python3 scripts/stitch_loop_sync.py --update
 ```
 
-`infra/pulumi/esc/ordinality-dev.yaml` defines these ESC environment variables:
-- `SPANNERCG_PROJECT` (`ordinality-spannercg`), `SPANNERCG_INSTANCE` (`spannercg-free`), and `SPANNERCG_REPO_ID` (`Ordinality-Labs/ordinality`): used by an external sync wrapper to query SpannerCG status and write the `--spannercg-json` input file (including `files`/`nodes`/`edges` and `references_resolved_pct`).
-- `STITCH_API_KEY`: used only by an external sync wrapper when uploading the generated `snapshot.json` to Stitch; `scripts/automation/stitch_snapshot.py` is offline-only and never reads, logs, or embeds credentials.
+For offline local verification without live SpannerCG credentials, supply a pre-fetched status JSON file:
+```powershell
+python3 scripts/stitch_loop_sync.py --dry-run --spannercg-json path/to/spannercg-status.json --telemetry-out telemetry.json
+```
+
+`infra/pulumi/esc/ordinality-dev.yaml` defines these ESC environment variables consumed by `scripts/stitch_loop_sync.py`:
+- `SPANNERCG_PROJECT` (`ordinality-spannercg`), `SPANNERCG_INSTANCE` (`spannercg-free`), and `SPANNERCG_REPO_ID` (`Ordinality-Labs/ordinality`): used by `scripts/stitch_loop_sync.py` to query SpannerCG status (including `files`/`nodes`/`edges` and `references_resolved_pct`) and pass the validated status block to `scripts/automation/stitch_snapshot.py`.
+- `STITCH_API_KEY`: used only by `scripts/stitch_loop_sync.py --update` when publishing the compact `ordinality.stitch.snapshot.v1` payload to Stitch (redacted from all logs/telemetry and stripped from subprocess environments). `scripts/automation/stitch_snapshot.py` remains strictly offline-only and never reads, logs, or embeds credentials.
+
+Automated post-merge syncs on `main`, daily freshness checks, and manual runs are handled by `.github/workflows/stitch-loop-sync.yml`.
