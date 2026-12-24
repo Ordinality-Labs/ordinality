@@ -90,7 +90,7 @@
     return store;
   }
 
-  const workspaceStore = buildWorkspaceStore();
+  let workspaceStore = buildWorkspaceStore();
 
   const state = {
     repoId: fixtures.defaultRepoId,
@@ -370,7 +370,7 @@
 
           const linesWrap = document.createElement('div');
           linesWrap.className = 'diff-lines';
-          linesWrap.id = 'diff-lines';
+          linesWrap.id = document.getElementById('view-action-log') ? 'wc-diff-lines' : 'diff-lines';
 
           (entry.cleanLines || []).forEach(function (line) {
             const row = document.createElement('div');
@@ -461,7 +461,7 @@
           const linesWrap = document.createElement('div');
           linesWrap.className = 'diff-lines' + (hunk.status === 'reverted' ? ' is-reverted' : '');
           if (idx === 0) {
-            linesWrap.id = 'diff-lines';
+            linesWrap.id = document.getElementById('view-action-log') ? 'wc-diff-lines' : 'diff-lines';
           }
 
           hunk.lines.forEach(function (line) {
@@ -749,7 +749,24 @@
     renderDiffPane();
   }
 
-  function selectRevision(index) {
+  function notifyChange(source) {
+    if (typeof CustomEvent !== 'function') return;
+    const ws = getActiveWorkspace();
+    const rev = getCurrentRevision();
+    document.dispatchEvent(
+      new CustomEvent('ord:working-copy-change', {
+        detail: {
+          repoId: state.repoId,
+          revId: rev.id.replace(/^#/, ''),
+          revIndex: ws.selectedRevIndex,
+          source: source || 'working-copy',
+        },
+      })
+    );
+  }
+
+  function selectRevision(index, options) {
+    const opts = options || {};
     const ws = getActiveWorkspace();
     if (index < 0 || index >= ws.revisions.length) return;
     ws.selectedRevIndex = index;
@@ -759,12 +776,76 @@
     renderFileTree();
     renderDiffPane();
     setActiveVerbButton('ord status');
-    paletteInput.value = '$ ord status --json';
+    if (paletteInput) {
+      paletteInput.value = '$ ord status --json';
+    }
     setCommandOutput(
       formatStatusJson(),
       0,
-      'Selected ' + rev.id + ' ' + rev.label + ' (' + rev.changedFilesLabel + '). ' + wcChangeCounter.textContent + '.'
+      opts.silent
+        ? false
+        : 'Selected ' + rev.id + ' ' + rev.label + ' (' + rev.changedFilesLabel + '). ' + wcChangeCounter.textContent + '.'
     );
+    if (!opts.silent) {
+      notifyChange('revision');
+    }
+  }
+
+  function selectRevisionById(revId, options) {
+    const ws = getActiveWorkspace();
+    const normalized = String(revId || '').replace(/^#/, '');
+    const idx = ws.revisions.findIndex(function (r) {
+      return r.id.replace(/^#/, '') === normalized;
+    });
+    if (idx !== -1 && idx !== ws.selectedRevIndex) {
+      selectRevision(idx, options);
+    }
+  }
+
+  function setRepo(repoId, options) {
+    const opts = options || {};
+    const match = fixtures.repositories.find(function (r) {
+      return r.id === repoId;
+    });
+    if (!match) return;
+    state.repoId = match.id;
+    if (repoSelector && repoSelector.value !== match.id) {
+      repoSelector.value = match.id;
+    }
+    renderDagAndScrubber();
+    renderFileTree();
+    renderDiffPane();
+    setActiveVerbButton('ord status');
+    if (paletteInput) {
+      paletteInput.value = '$ ord status --json';
+    }
+    setCommandOutput(
+      formatStatusJson(),
+      0,
+      opts.silent
+        ? false
+        : 'Switched repository to ' + match.repo + ' on ' + match.branch + '. ' + wcChangeCounter.textContent + '.'
+    );
+    if (!opts.silent) {
+      notifyChange('repo');
+    }
+  }
+
+  function resetWorkingCopy() {
+    workspaceStore = buildWorkspaceStore();
+    state.repoId = fixtures.defaultRepoId;
+    state.activeVerb = 'ord status';
+    if (repoSelector) {
+      repoSelector.value = state.repoId;
+    }
+    if (paletteInput) {
+      paletteInput.value = '$ ord status --json';
+    }
+    renderDagAndScrubber();
+    renderFileTree();
+    renderDiffPane();
+    setActiveVerbButton('ord status');
+    setCommandOutput(formatStatusJson(), 0, false);
   }
 
   function parseUndoTargetId(cleaned) {
@@ -967,6 +1048,7 @@
         parentRev.label +
         ').';
       setCommandOutput(undoMsg, 0, 'ord undo exited 0. ' + undoMsg);
+      notifyChange('undo');
       return;
     }
 
@@ -1005,18 +1087,7 @@
   // Event bindings
   if (repoSelector) {
     repoSelector.addEventListener('change', function () {
-      state.repoId = repoSelector.value;
-      const activeRepo = getActiveRepo();
-      renderDagAndScrubber();
-      renderFileTree();
-      renderDiffPane();
-      setActiveVerbButton('ord status');
-      paletteInput.value = '$ ord status --json';
-      setCommandOutput(
-        formatStatusJson(),
-        0,
-        'Switched repository to ' + activeRepo.repo + ' on ' + activeRepo.branch + '. ' + wcChangeCounter.textContent + '.'
-      );
+      setRepo(repoSelector.value);
     });
   }
 
@@ -1048,4 +1119,21 @@
   renderDiffPane();
   setActiveVerbButton('ord status');
   setCommandOutput(formatStatusJson(), 0, false);
+
+  global.OrdWorkingCopy = {
+    getState: function () {
+      const ws = getActiveWorkspace();
+      const rev = getCurrentRevision();
+      return {
+        repoId: state.repoId,
+        revId: rev.id.replace(/^#/, ''),
+        revIndex: ws.selectedRevIndex,
+      };
+    },
+    setRepo: setRepo,
+    selectRevisionById: selectRevisionById,
+    selectRevisionIndex: selectRevision,
+    executeCommand: executeCommand,
+    reset: resetWorkingCopy,
+  };
 })(window);
