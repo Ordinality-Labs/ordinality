@@ -38,7 +38,7 @@ use crate::json::{self, JsonArray, JsonObject};
 use crate::keys::LazySigner;
 use crate::op_resolve::resolve_op_or_latest;
 use crate::ops::{record, IndexedOp};
-use crate::repo::{LockMode, Repo};
+use crate::repo::LockMode;
 use crate::term::{format_timestamp, Style};
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
@@ -154,7 +154,7 @@ struct BranchDelta {
 }
 
 fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let mut listing =
         Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
@@ -190,7 +190,7 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let mut listing =
         Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
@@ -361,7 +361,7 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let mut listing =
         Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
@@ -468,7 +468,7 @@ fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return op_restore_dry_run(args, ctx);
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
@@ -489,8 +489,8 @@ fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "op restore needs the init operation first",
             ))?;
         let current_view = load_view(repo.store(), &current)?;
-        let from = working_copy_tree(repo.store(), &current_view)?;
-        let to = working_copy_tree(repo.store(), &view)?;
+        let from = working_copy_tree(&repo, repo.store(), &current_view)?;
+        let to = working_copy_tree(&repo, repo.store(), &view)?;
         checkout::begin(&repo, &from, &to)?;
         Ok((target, view, from, to))
     })()
@@ -530,8 +530,8 @@ fn op_restore_dry_run(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliE
         let target = resolve_op_or_latest(state.idx, &args.op)?;
         let target_view = load_view(state.overlay, &target.output_view)?;
         let current_view = state.effective_view()?;
-        let from = working_copy_tree(state.overlay, &current_view)?;
-        let to = working_copy_tree(state.overlay, &target_view)?;
+        let from = working_copy_tree(state.repo, state.overlay, &current_view)?;
+        let to = working_copy_tree(state.repo, state.overlay, &target_view)?;
         let branches = diff_branches(Some(&current_view), &target_view);
 
         let mut out = String::new();
