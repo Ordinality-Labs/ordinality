@@ -3,6 +3,7 @@
 mod cli_git_colocate;
 mod cli_git_export;
 mod cli_git_import;
+mod cli_git_push;
 mod cli_git_status_log;
 mod cli_git_verify;
 mod cli_integrate;
@@ -23,4 +24,5 @@ mod m8_evidence;
 mod m8_protected;
 mod m9_support;
 mod proof_verify;
+mod proof_verify_contract;
 mod proof_verify_crypto;

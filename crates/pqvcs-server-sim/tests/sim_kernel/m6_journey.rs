@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::Command;
 
+use crate::common::test_keys::{load_key_pair, TEST_ONLY_DEFAULT_PUBLISHER_KEY};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, Signable, SignedRecord, StoredRecord};
@@ -426,7 +427,7 @@ fn m6_journey_complete_exit_path_rehearsal() {
     let alpha = scope_from_proof(&unenrolled.proof_bytes, 1);
     let mut beta = alpha.clone();
     beta.team_id = [2; 16];
-    let publisher_key = KeyPair::generate(Profile::Default).expect("publisher key");
+    let publisher_key = load_key_pair(TEST_ONLY_DEFAULT_PUBLISHER_KEY);
     let trusted_publisher = *publisher_key.key_id().as_bytes();
     let mut scopes = enroll_alpha_beta(&alpha, &beta, trusted_publisher);
     let alpha_admin = HostedCaller::enrolled(alpha.team_id, ADMIN_A);

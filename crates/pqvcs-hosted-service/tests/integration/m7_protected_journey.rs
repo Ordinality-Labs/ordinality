@@ -594,6 +594,22 @@ fn evaluation_time(artifact: &Path) -> String {
 
 static VERIFY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+fn run_verify_dir(dir: &Path, eval_time: &str) -> std::process::Output {
+    Command::new(binary())
+        .args(["proof", "verify"])
+        .arg(dir.join("proof.ocp"))
+        .arg("--object-root")
+        .arg(dir.join("objects"))
+        .arg("--trust-anchors")
+        .arg(dir.join("signers"))
+        .arg("--witness-trust-anchors")
+        .arg(dir.join("trust-anchors.bin"))
+        .args(["--evaluation-time", eval_time, "--json"])
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
 fn verify_protected(artifact: &Path) -> Vec<u8> {
     let proof = artifact.join("proof.ocp");
     let objects = artifact.join("objects");
@@ -602,40 +618,24 @@ fn verify_protected(artifact: &Path) -> Vec<u8> {
         VERIFY_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir(&verifier).unwrap();
-    let copied_proof = verifier.join("proof.ocp");
-    let copied_objects = verifier.join("objects");
-    let copied_anchors = verifier.join("trust-anchors.bin");
-    let copied_signers = verifier.join("signers");
-    fs::copy(&proof, &copied_proof).unwrap();
-    fs::copy(artifact.join("trust-anchors.bin"), &copied_anchors).unwrap();
-    copy_dir(&objects, &copied_objects);
-    copy_dir(&artifact.join("signers"), &copied_signers);
+    fs::copy(&proof, verifier.join("proof.ocp")).unwrap();
+    fs::copy(
+        artifact.join("trust-anchors.bin"),
+        verifier.join("trust-anchors.bin"),
+    )
+    .unwrap();
+    copy_dir(&objects, &verifier.join("objects"));
+    copy_dir(&artifact.join("signers"), &verifier.join("signers"));
     let before = snapshot_tree(&verifier);
-    let run = || {
-        Command::new(binary())
-            .args(["proof", "verify"])
-            .arg(&copied_proof)
-            .arg("--object-root")
-            .arg(&copied_objects)
-            .arg("--trust-anchors")
-            .arg(&copied_signers)
-            .arg("--witness-trust-anchors")
-            .arg(&copied_anchors)
-            .arg("--evaluation-time")
-            .arg(evaluation_time(artifact))
-            .arg("--json")
-            .current_dir(&verifier)
-            .output()
-            .unwrap()
-    };
-    let first = run();
+    let eval_time = evaluation_time(artifact);
+    let first = run_verify_dir(&verifier, &eval_time);
     assert!(
         first.status.success(),
         "protected verify stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&first.stdout),
         String::from_utf8_lossy(&first.stderr)
     );
-    let second = run();
+    let second = run_verify_dir(&verifier, &eval_time);
     assert!(second.status.success());
     assert_eq!(first.stdout, second.stdout);
     assert_eq!(snapshot_tree(&verifier), before);
@@ -661,21 +661,7 @@ fn assert_missing_receipt_incomplete(artifact: &Path) {
     copy_dir(&artifact.join("objects"), &incomplete_dir.join("objects"));
     copy_dir(&artifact.join("signers"), &incomplete_dir.join("signers"));
     fs::remove_file(incomplete_dir.join("objects").join(receipt_digest)).unwrap();
-    let out = Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(incomplete_dir.join("proof.ocp"))
-        .arg("--object-root")
-        .arg(incomplete_dir.join("objects"))
-        .arg("--trust-anchors")
-        .arg(incomplete_dir.join("signers"))
-        .arg("--witness-trust-anchors")
-        .arg(incomplete_dir.join("trust-anchors.bin"))
-        .arg("--evaluation-time")
-        .arg(evaluation_time(artifact))
-        .arg("--json")
-        .current_dir(&incomplete_dir)
-        .output()
-        .unwrap();
+    let out = run_verify_dir(&incomplete_dir, &evaluation_time(artifact));
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("\"status\":\"incomplete\""), "{text}");
@@ -1365,21 +1351,7 @@ fn build_substituted(
         String::from_utf8_lossy(&out.stderr)
     );
     copy_dir(&base.artifact.join("signers"), &output.join("signers"));
-    let verify = Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(output.join("proof.ocp"))
-        .arg("--object-root")
-        .arg(output.join("objects"))
-        .arg("--trust-anchors")
-        .arg(output.join("signers"))
-        .arg("--witness-trust-anchors")
-        .arg(output.join("trust-anchors.bin"))
-        .arg("--evaluation-time")
-        .arg(evaluation_time(output))
-        .arg("--json")
-        .current_dir(output)
-        .output()
-        .unwrap();
+    let verify = run_verify_dir(output, &evaluation_time(output));
     assert_eq!(verify.status.code(), Some(1), "{verify:?}");
     let text = String::from_utf8(verify.stdout).unwrap();
     assert!(

@@ -10,12 +10,16 @@ use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire::change_proof::{
     evaluate_verified_with_objects, missing_dependencies, sha384, IncompleteProof,
     MissingDependency, PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode,
+    PCC_MAX_BYTES, W_PATHS,
 };
-use pqvcs_wire::offline_bundle::{read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes};
+use pqvcs_wire::offline_bundle::{
+    read_change_proof_bundle, OfflineBundleBudget, OfflineBundleError, SliceBundleBytes,
+};
 use pqvcs_wire::protected_proof::{WitnessTrustAnchors, MAX_TRUST_ANCHORS_BYTES};
 
 use super::proof_output;
 use super::proof_trust;
+use super::proof_verify_decode::{detect_proof_version, map_bundle_decode_error};
 use super::RunContext;
 use crate::error::CliError;
 use crate::repo::Config;
@@ -503,22 +507,35 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
         validate_read_only(root)?;
     }
     let bundle_path = ctx.resolve_external(&args.path);
+    if let Ok(metadata) = fs::metadata(&bundle_path) {
+        if metadata.is_file() && metadata.len() > PCC_MAX_BYTES as u64 {
+            return Err(map_bundle_decode_error(
+                OfflineBundleError::ResourceLimit {
+                    resource: "change-proof bytes",
+                    limit: PCC_MAX_BYTES as u64,
+                    actual: metadata.len(),
+                },
+                &[],
+                args.evaluation_time,
+                ProofVersion::V1,
+                args.json,
+            ));
+        }
+    }
     let bytes = fs::read(&bundle_path).map_err(|source| CliError::Io {
         path: bundle_path,
         source,
     })?;
+    let detected_version = detect_proof_version(&bytes);
     let mut source = SliceBundleBytes::new(&bytes);
     let bundle =
-        read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).map_err(|_| {
-            let refusal = PccRefusal::new(RefusalCode::PccCapsuleMismatch, "envelope.bytes");
-            proof_output::verify_error(
-                proof_output::format_verify_refusal(
-                    &refusal,
-                    args.evaluation_time,
-                    ProofVersion::V1,
-                    args.json,
-                ),
-                1,
+        read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).map_err(|err| {
+            map_bundle_decode_error(
+                err,
+                &bytes,
+                args.evaluation_time,
+                detected_version,
+                args.json,
             )
         })?;
     let version = bundle.envelope.version;
@@ -538,6 +555,8 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                     return Err(proof_output::verify_error(
                         proof_output::format_verify_refusal(
                             &refusal,
+                            None,
+                            None,
                             args.evaluation_time,
                             version,
                             args.json,
@@ -627,8 +646,19 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
     }
     match verdict {
         ProofVerdict::Accepted(proof) => {
+            let witness_required = bundle
+                .envelope
+                .record(RecordKind::Publication)
+                .and_then(|record| record.bool(11))
+                .unwrap_or(false);
+            let witness_quorum = if version == ProofVersion::V2 || witness_required {
+                proof_output::WitnessQuorumState::Verified
+            } else {
+                proof_output::WitnessQuorumState::NotRequired
+            };
             let output = proof_output::format_verify_accepted(
                 &proof.digests,
+                witness_quorum,
                 args.evaluation_time,
                 version,
                 args.json,
@@ -636,10 +666,27 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             print!("{output}");
             Ok(())
         }
-        ProofVerdict::Refused(refusal) => Err(proof_output::verify_error(
-            proof_output::format_verify_refusal(&refusal, args.evaluation_time, version, args.json),
-            1,
-        )),
+        ProofVerdict::Refused(refusal) => {
+            let expected_scope = (refusal.code == RefusalCode::AcwScope)
+                .then(|| {
+                    bundle
+                        .envelope
+                        .record(RecordKind::Warrant)
+                        .and_then(|record| record.bytes_list(W_PATHS))
+                })
+                .flatten();
+            Err(proof_output::verify_error(
+                proof_output::format_verify_refusal(
+                    &refusal,
+                    expected_scope,
+                    None,
+                    args.evaluation_time,
+                    version,
+                    args.json,
+                ),
+                1,
+            ))
+        }
         ProofVerdict::Incomplete(incomplete) => Err(proof_output::verify_error(
             proof_output::format_verify_incomplete(
                 &incomplete,
@@ -683,9 +730,11 @@ mod tests {
     #[test]
     fn proof_verify_output_shape_is_stable() {
         let refusal = PccRefusal::new(RefusalCode::PccSchemaUnsupported, "header.schema");
-        let output = proof_output::format_verify_refusal(&refusal, None, ProofVersion::V1, true);
+        let output =
+            proof_output::format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, true);
         assert!(output.contains("pqvcs/proof-refusal/v1"));
         assert!(output.contains("ERR_PCC_SCHEMA_UNSUPPORTED"));
+        assert!(output.contains("\"cause\":null"));
         assert!(output.ends_with('\n'));
     }
 
