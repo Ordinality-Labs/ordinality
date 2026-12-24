@@ -1396,7 +1396,7 @@ class CiScopeTest(unittest.TestCase):
             ),
             (
                 [".github/workflows/repro.yml"],
-                ["test_workflow_cache_keys", "test_workflow_concurrency"],
+                ["test_storefront_audit", "test_workflow_cache_keys", "test_workflow_concurrency"],
             ),
             (
                 [".github/workflows/bencher.yml"],

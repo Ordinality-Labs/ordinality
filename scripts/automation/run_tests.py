@@ -48,7 +48,9 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/workflows/ruleset-drift.yml": ("test_required_checks",),
+    ".github/workflows/storefront-drift.yml": ("test_storefront_audit",),
     ".github/workflows/repro.yml": (
+        "test_storefront_audit",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
@@ -98,12 +100,14 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "actions/verify-proof/action.yml": ("test_workflow_cache_keys",),
     "Cargo.toml": ("test_ci_scope", "test_stitch_snapshot"),
     "AGENTS.md": ("test_stitch_snapshot",),
+    "CODE_OF_CONDUCT.md": ("test_storefront_audit",),
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/review_check.py": ("test_preflight",),
     "scripts/automation/repair_worker.py": ("test_repair_worker",),
     "scripts/automation/installed_tool.py": ("test_repair_worker",),
     "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
     "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
+    "scripts/automation/storefront_audit.py": ("test_storefront_audit",),
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
