@@ -55,3 +55,71 @@ condition = "AND"
 commits = ["cabd50f190ce982eab37db0281f614bdc169bbd9"]
 paths = ['''^docs/prototypes/fixtures\.js$''']
 regexes = ['''^8f2a9c417e30$''']
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic test token canary in commit 890cb028"
+condition = "AND"
+commits = ["890cb028fae39b807f305556429fa51bc6c603c0"]
+paths = ['''^docs/m8/test_adapter_runner\.py$''']
+regexes = ['''^abcdef0123456789$''']
+
+[[rules.allowlists]]
+description = "Allowlist historical error code enum string in commit c5d95cfd"
+condition = "AND"
+commits = ["c5d95cfdb7174eeaf02f46886c00ba504cea833f"]
+paths = ['''^crates/pqvcs-server-core/src/m8_cutover\.rs$''']
+regexes = ['''^ERR_M8_PRIVATE_KEY_RETENTION$''']
+
+[[rules.allowlists]]
+description = "Allowlist historical domain tag test fixture in commits 97b7474a and deb13a14"
+condition = "AND"
+commits = [
+  "97b7474a48e04be76aca9150059ff9abb99c588d",
+  "deb13a142b1042033dddb043103b5cdb0cee1127",
+]
+paths = ['''^docs/m4/test_python_reader\.py$''']
+regexes = ['''^logkeycert/v1$''']
+
+[[rules.allowlists]]
+description = "Allowlist historical DF-09 golden vector manifest digests in commits 0b6b163f and 9aaec47c"
+condition = "AND"
+commits = [
+  "0b6b163ffa917410c3d67c989f3203eac4376db2",
+  "9aaec47c83b8ffb7f60081274a7582036c3b33b1",
+]
+paths = ['''^docs/m4/df09-vectors/manifest\.json$''']
+regexes = [
+  '''^1bd88b1ed96c673e1328ffb5c49d546d04f32f511419af2133b8be0aa883c8bc20fe11a1f1ac144b0c150115a5402aba$''',
+  '''^a559c0ac00c3e18deeb1f47e09ff6d3bbf630f5f3e97edb926e37a9a3830bda5721cee31b4795cf57398ba5596c02d18$''',
+]
+
+[[rules.allowlists]]
+description = "Allowlist historical LOG_KEY_CERT domain tag literal in commit bf0d899c"
+condition = "AND"
+commits = ["bf0d899c5637531ca2de5d031fbae742aad3f0dc"]
+paths = ['''^crates/pqvcs-kernel/src/encoding\.rs$''']
+regexes = ['''^pqvcs/logkeycert/v1$''']
+
+[[rules.allowlists]]
+description = "Allowlist historical RFC 10073 / onramp golden test vector seeds in commit bf0d899c"
+condition = "AND"
+commits = ["bf0d899c5637531ca2de5d031fbae742aad3f0dc"]
+paths = [
+  '''^crates/pqvcs-kernel/vectors/onramp/secret-key-interim-composite\.txt$''',
+  '''^crates/pqvcs-kernel/vectors/onramp/secret-key-rfc-composite\.txt$''',
+  '''^crates/pqvcs-kernel/vectors/onramp/secret-key-strict\.txt$''',
+]
+regexes = [
+  '''^c820546550a403a52225825d612f205ec4501276cf1996efbd541679613d5283303e0201010430482985a168faf19aff28218f87f5bdc90c22bf4fd26b41c8a8a858740d12e4db782a0f858dc6468d424d2b7692c6d18fa00706052b81040022$''',
+  '''^07f8eb29cd421b038adc263bfe4f50fc8b21dfc74f4dfcf35d0dab30b685dce9$''',
+]
+
+[[rules.allowlists]]
+description = "Allowlist relocated LOG_KEY_CERT domain tag unit test literal in commits 0291755b and 5673e1ff"
+condition = "AND"
+commits = [
+  "0291755b3e4958e2cf873405e0e371386de0b05c",
+  "5673e1ff8c4500d6a98ee384e866c1d633d06319",
+]
+paths = ['''^crates/pqvcs-kernel/tests/integration/unit/encoding\.rs$''']
+regexes = ['''^pqvcs/logkeycert/v1$''']
