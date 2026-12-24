@@ -10,7 +10,9 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use super::{current_view, io_err, resolve_run};
+use super::metadata::{write_run_metadata, RunMetadata};
+use super::scope::enforce_view_diff_scope;
+use super::{current_view, resolve_run};
 use crate::commands::RunContext;
 use crate::error::CliError;
 use crate::helpers::corrupt;
@@ -80,7 +82,7 @@ pub fn close_dead_runs(
         let file = match OpenOptions::new().read(true).write(true).open(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(io_err(&path, source)),
+            Err(source) => return Err(CliError::io(path.as_path(), source)),
         };
         match file.try_lock() {
             Ok(()) => open.push(OpenRun {
@@ -88,7 +90,7 @@ pub fn close_dead_runs(
                 _active: file,
             }),
             Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(source)) => return Err(io_err(&path, source)),
+            Err(TryLockError::Error(source)) => return Err(CliError::io(path.as_path(), source)),
         }
     }
     if open.is_empty() {
@@ -188,10 +190,12 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
                 Ok(file) => match file.try_lock() {
                     Ok(()) => Some(file),
                     Err(TryLockError::WouldBlock) => continue,
-                    Err(TryLockError::Error(source)) => return Err(io_err(&path, source)),
+                    Err(TryLockError::Error(source)) => {
+                        return Err(CliError::io(path.as_path(), source))
+                    }
                 },
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(source) => return Err(io_err(&path, source)),
+                Err(source) => return Err(CliError::io(path.as_path(), source)),
             };
             targets.push(DeadRunTarget {
                 run_id,
@@ -220,10 +224,12 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
                         "agent run is still active; stop the agent before closing it",
                     ));
                 }
-                Err(TryLockError::Error(source)) => return Err(io_err(&path, source)),
+                Err(TryLockError::Error(source)) => {
+                    return Err(CliError::io(path.as_path(), source))
+                }
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(source) => return Err(io_err(&path, source)),
+            Err(source) => return Err(CliError::io(path.as_path(), source)),
         };
         targets.push(DeadRunTarget {
             run_id,
@@ -329,4 +335,153 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
         }
     }
     crate::commands::log::print(&out)
+}
+
+pub(super) fn finalize_after_child_exit(
+    repo: &Repo,
+    run: &[u8; 16],
+    run_metadata: &mut RunMetadata,
+    agent: &Signer,
+    expiry: u64,
+    now: u64,
+    child_exit_code: i32,
+) -> Result<(), CliError> {
+    run_metadata.exit_code = Some(child_exit_code);
+    write_run_metadata(repo, run, run_metadata)?;
+    let mut idx = crate::commands::open_index_write(repo)?;
+    if now < expiry {
+        end_run(repo, &mut idx, agent)
+    } else {
+        Err(CliError::AgentWindow)
+    }
+}
+
+pub(super) fn resolve_child_exit_after_end(
+    end_result: Result<(), CliError>,
+    child_exit_code: i32,
+    exit_status: i32,
+    allow_expired_exit: bool,
+) -> Result<i32, CliError> {
+    match end_result {
+        Ok(()) => Ok(exit_status),
+        Err(CliError::AgentWindow) => {
+            delegation_expired(Some(child_exit_code));
+            if allow_expired_exit {
+                Ok(exit_status)
+            } else {
+                Err(CliError::AgentWindow)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn import_git_before_end_snapshot(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    agent: &Signer,
+) -> Result<(), CliError> {
+    if crate::commands::has_colocated_git(repo) {
+        crate::git::import::import(repo, idx, agent)?;
+    }
+    Ok(())
+}
+
+/// Step 6's end Snapshot and run end Operation, both as the Agent_Key.
+/// [`record`] refuses any agent-signed Operation whose time is outside the
+/// Delegation; then nothing more is recorded, WC_State is left unsaved if the
+/// Snapshot was refused, and the next writing command closes the run as dead.
+///
+/// When the working-copy diff violates the delegation's path scope, the
+/// rejected snapshot is not recorded, `RUN_END` is still recorded at the last
+/// valid view so the run is not left dead, and the [`CliError::AgentScopeViolation`]
+/// error (with its `ord restore <path>` hint) is returned.
+pub(super) fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
+    let scope_violation = match import_git_before_end_snapshot(repo, idx, agent) {
+        Ok(()) => {
+            let scan = wc::scan::scan_revision(repo, idx, &[])?;
+            let scope_check = if let Some((ref new_view, _)) = scan.changed {
+                enforce_view_diff_scope(repo, idx, agent, new_view)
+            } else {
+                Ok(())
+            };
+            match scope_check {
+                Ok(()) => match wc::scan::record_scan(repo, idx, agent, scan) {
+                    Ok(report) => {
+                        for warning in &report.warnings {
+                            eprintln!("ord: warning: {warning}");
+                        }
+                        None
+                    }
+                    Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
+                    Err(error) => return Err(error),
+                },
+                Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
+        Err(error) => return Err(error),
+    };
+
+    let view = current_view(repo, idx)?;
+    match record(repo, idx, agent, op_type::RUN_END, &view, &[], None) {
+        Ok(op) => {
+            if let Some(scope_err) = scope_violation {
+                if let Err(source) = crate::commands::finish(repo, idx, agent) {
+                    eprintln!(
+                        "ord: warning: recorded run end {}; post-command sync failed: {source}",
+                        crate::commands::save::id_prefix(&op)
+                    );
+                }
+                Err(scope_err)
+            } else {
+                crate::commands::finish(repo, idx, agent).map_err(|source| {
+                    CliError::RecordedThenFailed {
+                        op: crate::commands::save::id_prefix(&op),
+                        source: Box::new(source),
+                    }
+                })
+            }
+        }
+        Err(CliError::AgentWindow) => {
+            if let Some(scope_err) = scope_violation {
+                delegation_expired(None);
+                Err(scope_err)
+            } else {
+                Err(CliError::AgentWindow)
+            }
+        }
+        Err(error) => {
+            if let Some(scope_err) = scope_violation {
+                eprintln!("ord: warning: could not record run end after scope violation: {error}");
+                Err(scope_err)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+/// Records the run end Operation for a run whose command could not be
+/// started. No Snapshot is taken: nothing ran, so no working-copy change
+/// belongs to the run, and a later writing command never closes it as dead.
+pub(super) fn end_unlaunched_run(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    agent: &Signer,
+) -> Result<(), CliError> {
+    let view = current_view(repo, idx)?;
+    record(repo, idx, agent, op_type::RUN_END, &view, &[], None)?;
+    Ok(())
+}
+
+/// Says why step 6 recorded nothing.
+pub(super) fn delegation_expired(child_exit: Option<i32>) {
+    match child_exit {
+        Some(code) => eprintln!(
+            "ord: the agent run's delegation expired (child exited {code}); recording no end operation"
+        ),
+        None => eprintln!("ord: the agent run's delegation expired; recording no end operation"),
+    }
 }

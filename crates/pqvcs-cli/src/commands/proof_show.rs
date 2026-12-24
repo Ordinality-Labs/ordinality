@@ -11,6 +11,7 @@ use pqvcs_wire::change_proof::{self, ProofEnvelope, ProofRecord, RecordKind, PCC
 use super::RunContext;
 use crate::display::escape;
 use crate::json::{self, JsonObject, JsonSink};
+use crate::term::Style;
 use crate::CliError;
 
 /// Create, warrant, verify, protect, or show proof bundles.
@@ -80,7 +81,8 @@ fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             w.object(|obj| write_projection_json(obj, &envelope));
         })
     } else {
-        crate::term::print_human(&render(&envelope), ctx.presentation())
+        let rendered = render_styled(&envelope, ctx.presentation().style());
+        super::log::print_paged(&rendered, ctx)
     }
 }
 
@@ -196,29 +198,39 @@ fn write_projection_json<S: JsonSink>(w: &mut JsonObject<'_, S>, envelope: &Proo
     }
 }
 
-fn hex_display(record: Option<&ProofRecord>, id: u64) -> String {
+fn hex_display_styled(
+    record: Option<&ProofRecord>,
+    id: u64,
+    style: Style,
+    highlight: fn(Style, &str) -> String,
+) -> String {
     record
         .and_then(|record| record.bytes(id))
-        .map(hex::encode)
-        .unwrap_or_else(|| "(none)".to_owned())
+        .map(|bytes| highlight(style, &hex::encode(bytes)))
+        .unwrap_or_else(|| style.dim("(none)"))
 }
 
-fn text_display(record: Option<&ProofRecord>, id: u64) -> String {
+fn text_display_styled(record: Option<&ProofRecord>, id: u64, style: Style) -> String {
     record
         .and_then(|record| record.bytes(id))
         .map(escape)
-        .unwrap_or_else(|| "(none)".to_owned())
+        .unwrap_or_else(|| style.dim("(none)"))
 }
 
-fn bool_display(record: Option<&ProofRecord>, id: u64) -> &'static str {
+fn bool_display_styled(record: Option<&ProofRecord>, id: u64, style: Style) -> String {
     match record.and_then(|record| record.bool(id)) {
-        Some(true) => "true",
-        Some(false) => "false",
-        None => "(none)",
+        Some(true) => style.ok("true"),
+        Some(false) => style.dim("false"),
+        None => style.dim("(none)"),
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn render(envelope: &ProofEnvelope) -> String {
+    render_styled(envelope, Style::plain())
+}
+
+fn render_styled(envelope: &ProofEnvelope, style: Style) -> String {
     let record = |kind| envelope.record(kind);
     let header = record(RecordKind::Header);
     let repository = record(RecordKind::Repository);
@@ -235,24 +247,55 @@ fn render(envelope: &ProofEnvelope) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "diagnostic proof projection (not a verification result)"
+        "{}",
+        style.warning("diagnostic proof projection (not a verification result)")
     );
-    let _ = writeln!(out, "Schema:                {}", text_display(header, 1));
-    let _ = writeln!(out, "Producer status claim: {}", text_display(result, 5));
+    let _ = writeln!(
+        out,
+        "{}                {}",
+        style.header("Schema:"),
+        text_display_styled(header, 1, style),
+    );
+    let _ = writeln!(
+        out,
+        "{} {}",
+        style.header("Producer status claim:"),
+        text_display_styled(result, 5, style),
+    );
 
-    let _ = writeln!(out, "\nIDs:");
-    let _ = writeln!(out, "  bundle_id:       {}", hex_display(header, 2));
+    let _ = writeln!(out, "\n{}", style.header("IDs:"));
+    let _ = writeln!(
+        out,
+        "  bundle_id:       {}",
+        hex_display_styled(header, 2, style, Style::revision_id_unique),
+    );
     let _ = writeln!(
         out,
         "  proof_digest:    {}",
-        hex::encode(envelope.transport_digest)
+        style.revision_id_unique(&hex::encode(envelope.transport_digest)),
     );
-    let _ = writeln!(out, "  repository_id:   {}", hex_display(repository, 2));
-    let _ = writeln!(out, "  change_id:       {}", hex_display(proposal, 1));
-    let _ = writeln!(out, "  proposal_digest: {}", hex_display(proposal, 9));
-    let _ = writeln!(out, "  warrant_id:      {}", hex_display(warrant, 3));
+    let _ = writeln!(
+        out,
+        "  repository_id:   {}",
+        hex_display_styled(repository, 2, style, Style::revision_id_unique),
+    );
+    let _ = writeln!(
+        out,
+        "  change_id:       {}",
+        hex_display_styled(proposal, 1, style, Style::change_id_unique),
+    );
+    let _ = writeln!(
+        out,
+        "  proposal_digest: {}",
+        hex_display_styled(proposal, 9, style, Style::revision_id_unique),
+    );
+    let _ = writeln!(
+        out,
+        "  warrant_id:      {}",
+        hex_display_styled(warrant, 3, style, Style::revision_id_unique),
+    );
 
-    let _ = writeln!(out, "\nEvidence statuses (unverified):");
+    let _ = writeln!(out, "\n{}", style.header("Evidence statuses (unverified):"));
     for name in [
         "repository",
         "proposal",
@@ -263,45 +306,85 @@ fn render(envelope: &ProofEnvelope) -> String {
         "durability",
         "publication",
     ] {
-        let _ = writeln!(out, "  {name:<15} present_unverified");
+        let _ = writeln!(out, "  {name:<15} {}", style.warning("present_unverified"));
     }
 
-    let _ = writeln!(out, "\nWarrant scope:");
-    let _ = writeln!(out, "  present: {}", bool_display(warrant, 1));
+    let _ = writeln!(out, "\n{}", style.header("Warrant scope:"));
+    let _ = writeln!(out, "  present: {}", bool_display_styled(warrant, 1, style));
     match warrant.and_then(|r| r.bytes_list(13)) {
         Some(items) if !items.is_empty() => {
             let _ = writeln!(out, "  paths:");
             for item in items {
-                let _ = writeln!(out, "    - {}", escape(item));
+                let _ = writeln!(out, "    - {}", style.path(&escape(item)));
             }
         }
         Some(_) => {
-            let _ = writeln!(out, "  paths:   (empty)");
+            let _ = writeln!(out, "  paths:   {}", style.dim("(empty)"));
         }
         None => {
-            let _ = writeln!(out, "  paths:   (none)");
+            let _ = writeln!(out, "  paths:   {}", style.dim("(none)"));
         }
     }
 
-    let _ = writeln!(out, "\nPublication:");
-    let _ = writeln!(out, "  kind:             {}", text_display(publication, 1));
-    let _ = writeln!(out, "  target_ref:       {}", text_display(publication, 2));
-    let _ = writeln!(out, "  before_git_head:  {}", hex_display(publication, 3));
-    let _ = writeln!(out, "  after_git_commit: {}", hex_display(publication, 4));
-    let _ = writeln!(out, "  git_tree:         {}", hex_display(publication, 5));
-    let _ = writeln!(out, "  ordinal_head:     {}", hex_display(publication, 6));
-    let _ = writeln!(out, "  mapping_record:   {}", hex_display(publication, 7));
-    let _ = writeln!(out, "  receipt:          {}", hex_display(publication, 8));
-    let _ = writeln!(out, "  reread:           {}", bool_display(publication, 9));
-    let _ = writeln!(out, "  producer_status:  {}", text_display(publication, 10));
+    let _ = writeln!(out, "\n{}", style.header("Publication:"));
+    let _ = writeln!(
+        out,
+        "  kind:             {}",
+        text_display_styled(publication, 1, style),
+    );
+    let target_ref = publication
+        .and_then(|record| record.bytes(2))
+        .map(|bytes| style.branch_badge(&escape(bytes)))
+        .unwrap_or_else(|| style.dim("(none)"));
+    let _ = writeln!(out, "  target_ref:       {target_ref}");
+    let _ = writeln!(
+        out,
+        "  before_git_head:  {}",
+        hex_display_styled(publication, 3, style, Style::revision_id_unique),
+    );
+    let _ = writeln!(
+        out,
+        "  after_git_commit: {}",
+        hex_display_styled(publication, 4, style, Style::revision_id_unique),
+    );
+    let _ = writeln!(
+        out,
+        "  git_tree:         {}",
+        hex_display_styled(publication, 5, style, Style::revision_id_unique),
+    );
+    let _ = writeln!(
+        out,
+        "  ordinal_head:     {}",
+        hex_display_styled(publication, 6, style, Style::revision_id_unique),
+    );
+    let _ = writeln!(
+        out,
+        "  mapping_record:   {}",
+        hex_display_styled(publication, 7, style, Style::revision_id_unique),
+    );
+    let _ = writeln!(
+        out,
+        "  receipt:          {}",
+        hex_display_styled(publication, 8, style, Style::revision_id_unique),
+    );
+    let _ = writeln!(
+        out,
+        "  reread:           {}",
+        bool_display_styled(publication, 9, style),
+    );
+    let _ = writeln!(
+        out,
+        "  producer_status:  {}",
+        text_display_styled(publication, 10, style),
+    );
 
-    let _ = writeln!(out, "\nFirst refusal:");
+    let _ = writeln!(out, "\n{}", style.header("First refusal:"));
     if has_refusal {
-        let _ = writeln!(out, "  source: producer_result_record");
-        let _ = writeln!(out, "  code:   {}", escape(result_code));
-        let _ = writeln!(out, "  field:  {}", escape(result_field));
+        let _ = writeln!(out, "  source: {}", style.dim("producer_result_record"));
+        let _ = writeln!(out, "  code:   {}", style.conflict(&escape(result_code)));
+        let _ = writeln!(out, "  field:  {}", style.conflict(&escape(result_field)));
     } else {
-        let _ = writeln!(out, "  (none)");
+        let _ = writeln!(out, "  {}", style.dim("(none)"));
     }
 
     out
@@ -440,6 +523,23 @@ mod tests {
         assert!(rendered.contains("ERR_ACW_SCOPE"));
         assert!(rendered.contains("src/lib.rs"));
         assert!(!rendered.contains("\"accepted\""));
+        assert!(!rendered.contains('\x1b'));
+    }
+
+    #[test]
+    fn proof_show_render_styled_emits_ansi_and_preserves_plain_parity() {
+        let env = sample();
+        let plain = render_styled(&env, Style::plain());
+        assert_eq!(plain, render(&env));
+        assert!(!plain.contains('\x1b'));
+
+        let colored = render_styled(&env, Style::colored());
+        assert!(colored.contains("\x1b[1;33mdiagnostic proof projection"));
+        assert!(colored.contains("\x1b[1mIDs:\x1b[0m"));
+        assert!(colored.contains("\x1b[1;33mpresent_unverified\x1b[0m"));
+        assert!(colored.contains("\x1b[35msrc/lib.rs\x1b[0m"));
+        assert!(colored.contains("\x1b[1;31mERR_ACW_SCOPE\x1b[0m"));
+        assert!(colored.contains("\x1b[1;31mwarrant.paths\x1b[0m"));
     }
 
     fn render_projection_json(envelope: &ProofEnvelope) -> String {
