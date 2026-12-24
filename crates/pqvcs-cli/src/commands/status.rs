@@ -48,7 +48,13 @@ pub struct StatusArgs {
 
 /// Snapshots the working copy and shows what changed.
 pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
-    status_with_output(args, ctx, print)
+    status_with_output(args, ctx, |text| {
+        if args.json {
+            print(text)
+        } else {
+            crate::term::print_human(text, ctx.presentation())
+        }
+    })
 }
 
 /// Snapshots the working copy and writes the rendered status output to `out`

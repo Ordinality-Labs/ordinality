@@ -48,7 +48,7 @@ Supports three phases:
 
 Usage:
     python3 scripts/prune-target-cache.py --restore-mtimes [--target PATH] [--repo PATH]
-    python3 scripts/prune-target-cache.py --prepare [--target PATH] --marker PATH
+    python3 scripts/prune-target-cache.py --prepare [--skip-atime-rewind] [--target PATH] --marker PATH
     python3 scripts/prune-target-cache.py [--target PATH] [--marker PATH] [--active-units PATH ...] [--max-age-days N] [--repo PATH] [--dry-run]
 """
 
@@ -167,12 +167,19 @@ def rewind_atimes(target_dir: Path, cutoff: float) -> int:
     return rewound
 
 
-def prepare(target_dir: Path, marker_path: Path) -> int:
+def prepare(
+    target_dir: Path,
+    marker_path: Path,
+    *,
+    skip_atime_rewind: bool = False,
+) -> int:
     start = time.monotonic()
     now = time.time()
     rewound = 0
 
-    if target_dir.is_dir():
+    if skip_atime_rewind:
+        atime_supported = False
+    elif target_dir.is_dir():
         atime_supported = probe_atime_support(target_dir)
         if atime_supported:
             rewound = rewind_atimes(target_dir, now - 2.0)
@@ -908,6 +915,14 @@ def main(argv: list[str]) -> int:
         help="Prepare atime tracking before the build and write the marker file.",
     )
     parser.add_argument(
+        "--skip-atime-rewind",
+        action="store_true",
+        help=(
+            "Skip probing atime and rewinding target/ files during --prepare "
+            "(for callers that prune with --active-units)."
+        ),
+    )
+    parser.add_argument(
         "--marker",
         type=Path,
         default=None,
@@ -942,6 +957,8 @@ def main(argv: list[str]) -> int:
 
     if args.prepare and args.restore_mtimes:
         parser.error("--prepare and --restore-mtimes cannot be combined")
+    if args.skip_atime_rewind and not args.prepare:
+        parser.error("--skip-atime-rewind requires --prepare")
     if args.dry_run and (args.prepare or args.restore_mtimes):
         parser.error("--dry-run cannot be combined with --prepare or --restore-mtimes")
 
@@ -952,7 +969,11 @@ def main(argv: list[str]) -> int:
     if args.prepare:
         if args.marker is None:
             parser.error("--prepare requires --marker PATH")
-        return prepare(args.target, args.marker)
+        return prepare(
+            args.target,
+            args.marker,
+            skip_atime_rewind=args.skip_atime_rewind,
+        )
 
     return prune(
         args.target,

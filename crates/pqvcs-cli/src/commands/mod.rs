@@ -3,8 +3,8 @@
 
 pub mod agent;
 pub mod apply;
-pub mod bugreport;
-pub mod config;
+pub(crate) mod bugreport;
+pub(crate) mod config;
 pub mod diff;
 pub(crate) mod difftool;
 pub(crate) mod dry_run;
@@ -34,6 +34,7 @@ pub mod proof_show;
 pub mod proof_verify;
 pub(crate) mod proof_verify_decode;
 pub mod provenance;
+pub(crate) mod range_diff;
 pub mod rebase;
 pub mod redo;
 pub mod rehearse;
@@ -272,7 +273,6 @@ impl RunContext {
             None => Ok(KeyStore::device_default()?),
         }
     }
-
     /// Attaches explicit agent credentials, bypassing process-global
     /// `ORD_AGENT_RUN` and `ORD_AGENT_KEY` environment lookup.
     pub fn with_agent_credentials(mut self, credentials: AgentCredentials) -> Self {

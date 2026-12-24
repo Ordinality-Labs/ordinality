@@ -10,20 +10,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::LazyLock;
 
 use pqvcs_cli::commands::save::SaveArgs;
 use pqvcs_cli::git::mapping;
+use pqvcs_cli::git::objects::LooseWriter;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
-use pqvcs_kernel::git::GitId;
+use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::history::View;
 use proptest::prelude::*;
 
 use crate::common::fixture::copy_dir_linking_objects;
 use crate::common::git::{
-    git_ok, git_sync_in_process, init_default_in_process, save_message_in_process,
-    try_git_sync_in_process, try_save_with_git_shim_in_process,
+    git_id_from_hex as git_id, git_ok, git_refs as refs, git_sync_in_process,
+    init_default_in_process, save_message_in_process, try_git_sync_in_process,
+    try_save_with_git_shim_in_process, write_loose_commit,
 };
 use crate::common::{current_view as load_view, trimmed_text as text, OrdHarness};
 use crate::git_common::{init_git, isolate_git, test_git_shim};
@@ -156,17 +159,6 @@ fn write(ord: &OrdHarness, path: &str, bytes: &[u8]) {
     fs::write(absolute, bytes).unwrap();
 }
 
-fn commit_tree(ord: &OrdHarness, parent: Option<&str>, message: &str) -> String {
-    let base = parent.unwrap_or(MAIN_REF);
-    let tree = text(&git_ok(ord, &["rev-parse", &format!("{base}^{{tree}}")]));
-    let mut args = vec!["commit-tree", &tree];
-    if let Some(parent) = parent {
-        args.extend(["-p", parent]);
-    }
-    args.extend(["-m", message]);
-    text(&git_ok(ord, &args))
-}
-
 /// Builds one synchronized repository with a head branch, a second branch,
 /// a historical parked branch, and an unmanaged `refs/ord/` ref. Cases copy
 /// this template so a hundred signed setups do not cost a hundred key and
@@ -174,18 +166,36 @@ fn commit_tree(ord: &OrdHarness, parent: Option<&str>, message: &str) -> String 
 struct Template {
     ord: OrdHarness,
     race_git: PathBuf,
+    base: String,
+    parked: String,
+    unmanaged: String,
+    base_tree: String,
+    object_format: ObjectFormat,
 }
 
-fn template() -> Template {
+static TEMPLATE: LazyLock<Template> = LazyLock::new(build_template);
+
+fn template() -> &'static Template {
+    &TEMPLATE
+}
+
+fn build_template() -> Template {
     let ord = OrdHarness::new("git-drift-template");
     init_default_in_process(&ord);
     write(&ord, "story.txt", b"base\n");
     save_message_in_process(&ord, "base", false);
     let base = text(&git_ok(&ord, &["rev-parse", "--verify", MAIN_REF]));
+    let base_tree = text(&git_ok(
+        &ord,
+        &["rev-parse", "--verify", &format!("{base}^{{tree}}")],
+    ));
+    let object_format = git_id(&base).format();
     git_ok(&ord, &["branch", "topic", &base]);
-    let parked = commit_tree(&ord, None, "historical parked commit");
+    let writer = LooseWriter::new(ord.work().join(".git/objects"), object_format);
+    let parked = write_loose_commit(&writer, &base_tree, None, "historical parked commit");
+    let unmanaged = write_loose_commit(&writer, &base_tree, None, "unmanaged ord ref");
+    writer.flush().unwrap();
     git_ok(&ord, &["update-ref", PARKED_REF, &parked]);
-    let unmanaged = commit_tree(&ord, None, "unmanaged ord ref");
     git_ok(&ord, &["update-ref", UNMANAGED_REF, &unmanaged]);
     git_sync_in_process(&ord);
     assert_eq!(
@@ -197,7 +207,15 @@ fn template() -> Template {
         parked
     );
     let race_git = race_git();
-    Template { ord, race_git }
+    Template {
+        ord,
+        race_git,
+        base,
+        parked,
+        unmanaged,
+        base_tree,
+        object_format,
+    }
 }
 
 fn copy_template(template: &Template, seed: u64) -> OrdHarness {
@@ -294,36 +312,12 @@ fn injected_hash(hashes: &Hashes, label: Commit) -> &String {
     hashes.injected.get(&label).unwrap_or(&hashes.base)
 }
 
-fn refs(ord: &OrdHarness) -> BTreeMap<String, String> {
-    let out = git_ok(
-        ord,
-        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/"],
-    );
-    String::from_utf8_lossy(&out)
-        .lines()
-        .filter_map(|line| {
-            let (name, hash) = line.split_once(' ')?;
-            Some((name.to_owned(), hash.to_owned()))
-        })
-        .collect()
-}
-
 fn hash_with_subject(ord: &OrdHarness, subject: &str) -> Option<String> {
     let out = git_ok(ord, &["log", "--all", "--format=%H%x09%s"]);
     String::from_utf8_lossy(&out).lines().find_map(|line| {
         let (hash, found) = line.split_once('\t')?;
         (found == subject).then(|| hash.to_owned())
     })
-}
-
-fn git_id(hex: &str) -> GitId {
-    let bytes = hex::decode(hex).unwrap();
-    let format = match bytes.len() {
-        20 => pqvcs_kernel::git::ObjectFormat::Sha1,
-        32 => pqvcs_kernel::git::ObjectFormat::Sha256,
-        len => panic!("unexpected Git id length {len}"),
-    };
-    GitId::new(format, &bytes).unwrap()
 }
 
 fn head_disk(ord: &OrdHarness) -> String {
@@ -472,25 +466,30 @@ struct RepositoryState {
 
 fn prepare_case(template: &Template, case: &CaseInput) -> PreparedCase {
     let ord = copy_template(template, case.seed);
-    let before = refs(&ord);
     let mut hashes = Hashes {
-        base: before[MAIN_REF].clone(),
-        parked: before[PARKED_REF].clone(),
-        unmanaged: before[UNMANAGED_REF].clone(),
+        base: template.base.clone(),
+        parked: template.parked.clone(),
+        unmanaged: template.unmanaged.clone(),
         injected: BTreeMap::new(),
     };
     let parent = if case.injected_parent_parked {
-        hashes.parked.clone()
+        template.parked.as_str()
     } else {
-        hashes.base.clone()
+        template.base.as_str()
     };
-    for label in injected_labels(case) {
-        let hash = commit_tree(
-            &ord,
-            Some(&parent),
-            &format!("injected {label} race commit {:016x}", case.seed),
-        );
-        hashes.injected.insert(label, hash);
+    let labels = injected_labels(case);
+    if !labels.is_empty() {
+        let writer = LooseWriter::new(ord.work().join(".git/objects"), template.object_format);
+        for label in labels {
+            let hash = write_loose_commit(
+                &writer,
+                &template.base_tree,
+                Some(parent),
+                &format!("injected {label} race commit {:016x}", case.seed),
+            );
+            hashes.injected.insert(label, hash);
+        }
+        writer.flush().unwrap();
     }
     let expected = model_for(case);
     let subject = format!("drift case {:016x}", case.seed);
@@ -508,12 +507,12 @@ fn prepare_case(template: &Template, case: &CaseInput) -> PreparedCase {
 }
 
 fn converge(ord: &OrdHarness, case: &CaseInput) -> Result<(), TestCaseError> {
-    if let Err(error) = try_git_sync_in_process(ord) {
-        prop_assert!(
-            false,
-            "converging ord git sync failed for {case:?}: {error}"
-        );
-    }
+    let sync = try_git_sync_in_process(ord);
+    prop_assert!(
+        sync.is_ok(),
+        "converging ord git sync failed for {case:?}: {:?}",
+        sync.err()
+    );
     Ok(())
 }
 
@@ -859,7 +858,7 @@ fn drift_never_loses_a_commit_shard(shard: usize) {
     }
     let template = template();
     crate::common::run_property_shard(count, DRIFT_SHARD_SEEDS[shard], case_input, |case| {
-        run_case(&template, case)
+        run_case(template, case)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }
@@ -988,5 +987,5 @@ fn drift_regression_detached_head_interference_seed_0() {
         head: HeadAction::DetachInjected,
         injected_parent_parked: false,
     };
-    run_case(&template, &case).unwrap();
+    run_case(template, &case).unwrap();
 }

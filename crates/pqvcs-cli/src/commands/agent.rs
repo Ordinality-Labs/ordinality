@@ -37,12 +37,12 @@ mod metadata;
 mod policy;
 mod scope;
 use close::agent_close;
-pub use close::{close_dead_runs, AgentCloseArgs};
+pub(crate) use close::{close_dead_runs, AgentCloseArgs};
 use metadata::{
     append_metadata_json, exit_code_for_metadata, format_list_summary, format_run_status_label,
     read_run_metadata, write_metadata_lines, write_run_metadata, RunMetadata,
 };
-pub use policy::AgentPolicyArgs;
+pub(crate) use policy::AgentPolicyArgs;
 use policy::{agent_policy, check_args, resolve_agent_policy};
 use scope::{
     append_scope_json, build_delegation_patterns, delegation_scope_patterns,
@@ -67,7 +67,7 @@ use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Lifecycle status of an agent run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum RunStatus {
+pub(crate) enum RunStatus {
     /// The run is open in the log and its active lock is currently held.
     Active,
     /// The run ended normally with a `run end` operation.
@@ -92,7 +92,7 @@ impl RunStatus {
 
 /// Subcommands of `ord agent`.
 #[derive(Debug, Subcommand)]
-pub enum AgentCommand {
+pub(crate) enum AgentCommand {
     /// List recorded agent runs.
     List(AgentListArgs),
     /// Show metadata and changed files for one agent run.
@@ -107,7 +107,7 @@ pub enum AgentCommand {
 
 /// Arguments of `ord agent list`.
 #[derive(Debug, Args)]
-pub struct AgentListArgs {
+pub(crate) struct AgentListArgs {
     /// Show at most this many agent runs.
     #[arg(short = 'n', value_name = "N")]
     pub count: Option<u64>,
@@ -124,7 +124,7 @@ pub struct AgentListArgs {
 
 /// Arguments of `ord agent show`.
 #[derive(Debug, Args)]
-pub struct AgentShowArgs {
+pub(crate) struct AgentShowArgs {
     /// The agent run to inspect (a Run_ID hex prefix).
     #[arg(value_name = "PREFIX")]
     pub run: String,
@@ -141,7 +141,7 @@ pub struct AgentShowArgs {
 
 /// Arguments of `ord agent diff`.
 #[derive(Debug, Args)]
-pub struct AgentDiffArgs {
+pub(crate) struct AgentDiffArgs {
     /// The agent run to inspect (a Run_ID hex prefix).
     #[arg(value_name = "PREFIX")]
     pub run: String,
@@ -162,7 +162,7 @@ pub struct AgentDiffArgs {
 pub struct AgentArgs {
     /// Optional subcommand (`list`, `show`, `diff`, `policy`, or `close`).
     #[command(subcommand)]
-    pub subcommand: Option<AgentCommand>,
+    pub(crate) subcommand: Option<AgentCommand>,
     /// Named guardrail profile defined in user-global or repository-local preferences.
     #[arg(long = "profile", value_name = "NAME")]
     pub profile: Option<String>,
@@ -189,11 +189,28 @@ pub struct AgentArgs {
     pub command: Vec<OsString>,
 }
 
+impl AgentArgs {
+    /// Constructs default run arguments for executing `command` under `ord agent`.
+    pub fn for_command(command: Vec<OsString>) -> Self {
+        Self {
+            subcommand: None,
+            profile: None,
+            name: None,
+            hours: None,
+            scope: Vec::new(),
+            deny_path: Vec::new(),
+            message: None,
+            no_default_deny: false,
+            command,
+        }
+    }
+}
+
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
 /// agent run subcommands (`list` / `show` / `diff` / `policy` / `close`). The
 /// child's exit status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
-pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Some(subcommand) = &args.subcommand {
         return match subcommand {
             AgentCommand::List(list_args) => agent_list(list_args, ctx),
