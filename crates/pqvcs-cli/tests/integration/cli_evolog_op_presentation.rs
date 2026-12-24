@@ -16,7 +16,7 @@ use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScop
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use pqvcs_cli_test_support::{binary, OrdHarness};
+use pqvcs_cli_test_support::OrdHarness;
 
 fn stdout(out: &std::process::Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
@@ -851,7 +851,7 @@ sys.exit(proc.wait())
 "#;
         let mut cmd = Command::new("python3");
         cmd.args(["-c", py])
-            .arg(binary())
+            .arg(pqvcs_cli_test_support::binary())
             .args(args)
             .current_dir(ord.work())
             .env("PQVCS_KEY_DIR", ord.key_dir())
