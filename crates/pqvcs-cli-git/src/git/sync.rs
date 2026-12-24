@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
@@ -37,6 +37,7 @@ use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
+use pqvcs_cli_core::wc::portable::fold_key;
 use pqvcs_cli_core::wc::state::{PathState, WcState};
 use pqvcs_cli_core::wc::RESCUE_DESCRIPTION;
 use pqvcs_cli_core::CliError;
@@ -133,13 +134,6 @@ fn marker_path(repo: &Repo) -> PathBuf {
     repo.dir().join("git").join(MARKER)
 }
 
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
 fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
@@ -225,7 +219,7 @@ fn remove_marker(repo: &Repo) -> Result<(), CliError> {
     match fs::remove_file(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(io_err(&path, e)),
+        Err(e) => return Err(CliError::io(path.as_path(), e)),
     }
     if let Some(parent) = path.parent() {
         flush_dir(parent)?;
@@ -268,7 +262,10 @@ fn parse_marker(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Result<
     let bytes = match read_bounded(&path, MAX_EXPORT_MARKER_BYTES) {
         Ok(BoundedFile::Bytes(bytes)) => bytes,
         Ok(BoundedFile::NotFound) => {
-            return Err(io_err(&path, io::Error::from(io::ErrorKind::NotFound)));
+            return Err(CliError::io(
+                path.as_path(),
+                io::Error::from(io::ErrorKind::NotFound),
+            ));
         }
         Ok(BoundedFile::NotRegular) => {
             return Err(CliError::GitData(
@@ -280,7 +277,7 @@ fn parse_marker(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Result<
                 ".ord/git/export-pending exceeds size limit",
             ));
         }
-        Err(e) => return Err(io_err(&path, e)),
+        Err(e) => return Err(CliError::io(path.as_path(), e)),
     };
     let text =
         std::str::from_utf8(&bytes).map_err(|_| CliError::GitData("export marker is not UTF-8"))?;
@@ -544,29 +541,40 @@ fn ref_path_collides(a: &[u8], b: &[u8]) -> bool {
         || (b.starts_with(a) && b.get(a.len()) == Some(&b'/'))
 }
 
-fn split_df_swap_deletions(updates: &[RefUpdate]) -> Option<(Vec<RefUpdate>, Vec<RefUpdate>)> {
-    let has_swap = updates.iter().any(|del| {
-        del.new.is_none()
+fn ref_update_collides(del: &[u8], cre: &[u8], ignorecase: bool) -> bool {
+    if !ignorecase {
+        return ref_path_collides(del, cre);
+    }
+    let del_folded = fold_key(del);
+    let cre_folded = fold_key(cre);
+    del_folded == cre_folded || ref_path_collides(&del_folded, &cre_folded)
+}
+
+fn split_df_swap_deletions(
+    cfg: &GitConfig,
+    updates: &[RefUpdate],
+) -> Option<(Vec<RefUpdate>, Vec<RefUpdate>)> {
+    let ignorecase = refs::files_ignorecase(cfg);
+    let is_blocking_delete = |u: &RefUpdate| {
+        u.new.is_none()
             && updates.iter().any(|cre| {
-                cre.new.is_some() && cre.old.is_none() && ref_path_collides(&del.name, &cre.name)
+                cre.new.is_some()
+                    && cre.old.is_none()
+                    && ref_update_collides(&u.name, &cre.name, ignorecase)
             })
-    });
-    if !has_swap {
+    };
+    if !updates.iter().any(is_blocking_delete) {
         return None;
     }
     let mut deletes = Vec::new();
     let mut rest = Vec::new();
     for update in updates {
-        let is_blocking_delete = update.new.is_none()
-            && updates.iter().any(|cre| {
-                cre.new.is_some() && cre.old.is_none() && ref_path_collides(&update.name, &cre.name)
-            });
         let cloned = RefUpdate {
             name: update.name.clone(),
             old: update.old.clone(),
             new: update.new.clone(),
         };
-        if is_blocking_delete {
+        if is_blocking_delete(update) {
             deletes.push(cloned);
         } else {
             rest.push(cloned);
@@ -582,7 +590,7 @@ fn apply_refs_and_head(
     head: Option<HeadUpdate>,
 ) -> Result<(), ApplyRefsError> {
     fault::hit(fault::Point::BeforeRefsTransaction).map_err(ApplyRefsError::Cli)?;
-    let split = split_df_swap_deletions(updates);
+    let split = split_df_swap_deletions(cfg, updates);
     let updates = if let Some((deletes, rest)) = &split {
         refs::transaction(cfg, git, deletes, None, "export").map_err(ApplyRefsError::Refs)?;
         rest.as_slice()
@@ -1367,6 +1375,21 @@ fn recovery_before_ref(
 /// Values at neither their pre-export value nor the plan are Git-side
 /// interference. They stay in Git, and the recorded Sync_Point uses their
 /// previous values so Import applies the ordinary drift rule to them.
+fn head_matches_before_during_recovery(
+    current: &HeadState,
+    before: &HeadState,
+    planned_refs: &BTreeMap<Vec<u8>, GitId>,
+) -> bool {
+    if current == before {
+        return true;
+    }
+    matches!(
+        (current, before),
+        (HeadState::Unborn(now), HeadState::Attached(prev))
+            if now == prev && !planned_refs.contains_key(prev)
+    )
+}
+
 fn detect_interference(
     current: &GitState,
     previous: Option<&GitSyncRecord>,
@@ -1389,7 +1412,11 @@ fn detect_interference(
         .before_head
         .clone()
         .or_else(|| previous.map(|sync| sync.head.clone()));
-    if current.head != planned.head && before_head.is_some_and(|before| current.head != before) {
+    if current.head != planned.head
+        && before_head.is_some_and(|before| {
+            !head_matches_before_during_recovery(&current.head, &before, &planned_refs)
+        })
+    {
         interference.head = true;
     }
     interference
@@ -2088,11 +2115,14 @@ fn finish_interrupted_refs(
     let mut head_update = None;
     let mut barrier_head = false;
     if current.head != planned.head {
+        let before_head = marker
+            .before_head
+            .as_ref()
+            .or_else(|| previous.map(|sync| &sync.head));
         let can_replay = head_ref_ready
-            && marker.before_head.as_ref().map_or_else(
-                || previous.is_none() || previous.is_some_and(|sync| current.head == sync.head),
-                |before_head| current.head == *before_head,
-            );
+            && before_head.is_none_or(|before| {
+                head_matches_before_during_recovery(&current.head, before, &planned_refs)
+            });
         if can_replay {
             head_update = Some(HeadUpdate {
                 new: planned.head.clone(),
