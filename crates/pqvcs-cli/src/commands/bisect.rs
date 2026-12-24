@@ -242,7 +242,7 @@ fn start(args: &BisectStartArgs, ctx: &RunContext) -> Result<(), CliError> {
     state.save(&repo)?;
 
     let output = build_output(&repo, &idx, &state, &plan, "start", "bisect start")?;
-    emit_output(&output, args.json)
+    emit_output(&output, args.json, ctx)
 }
 
 fn mark(args: &BisectMarkArgs, verdict: StepVerdict, ctx: &RunContext) -> Result<(), CliError> {
@@ -276,7 +276,7 @@ fn mark(args: &BisectMarkArgs, verdict: StepVerdict, ctx: &RunContext) -> Result
         StepVerdict::Skip => ("skip", "bisect skip"),
     };
     let output = build_output(&repo, &idx, &state, &plan, action, cmd_name)?;
-    emit_output(&output, args.json)
+    emit_output(&output, args.json, ctx)
 }
 
 fn skip(args: &BisectSkipArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -314,7 +314,7 @@ fn skip(args: &BisectSkipArgs, ctx: &RunContext) -> Result<(), CliError> {
     state.save(&repo)?;
 
     let output = build_output(&repo, &idx, &state, &plan, "skip", "bisect skip")?;
-    emit_output(&output, args.json)
+    emit_output(&output, args.json, ctx)
 }
 
 fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -371,7 +371,7 @@ fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError>
         };
 
         if let Some(output) = finished_output {
-            return emit_output(&output, args.json);
+            return emit_output(&output, args.json, ctx);
         }
 
         let Some(candidate) = candidate else {
@@ -448,7 +448,7 @@ fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError>
         ) {
             let idx = super::open_index_read_only(&repo)?;
             let output = build_output(&repo, &idx, &state, &plan, "run", "bisect run")?;
-            return emit_output(&output, args.json);
+            return emit_output(&output, args.json, ctx);
         }
     }
 }
@@ -472,7 +472,7 @@ fn status(args: &BisectStatusArgs, ctx: &RunContext) -> Result<(), CliError> {
             culprit: None,
             ambiguous_candidates: Vec::new(),
         };
-        return emit_output(&output, args.json);
+        return emit_output(&output, args.json, ctx);
     };
 
     let idx = super::open_index_read_only(&repo)?;
@@ -483,7 +483,7 @@ fn status(args: &BisectStatusArgs, ctx: &RunContext) -> Result<(), CliError> {
         &state.skipped_set(),
     )?;
     let output = build_output(&repo, &idx, &state, &plan, "status", "bisect status")?;
-    emit_output(&output, args.json)
+    emit_output(&output, args.json, ctx)
 }
 
 fn reset(args: &BisectResetArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -516,7 +516,7 @@ fn reset(args: &BisectResetArgs, ctx: &RunContext) -> Result<(), CliError> {
         culprit: None,
         ambiguous_candidates: Vec::new(),
     };
-    emit_output(&output, args.json)
+    emit_output(&output, args.json, ctx)
 }
 
 fn load_active_state(repo: &Repo) -> Result<BisectState, CliError> {
@@ -781,13 +781,13 @@ fn lookup_workload(
         .and_then(|named| read_workload(repo, run, named)))
 }
 
-fn emit_output(output: &BisectOutput, as_json: bool) -> Result<(), CliError> {
+fn emit_output(output: &BisectOutput, as_json: bool, ctx: &RunContext) -> Result<(), CliError> {
     let rendered = if as_json {
         render_json(output)
     } else {
         render_text(output)
     };
-    print(&rendered)
+    print(&rendered, ctx)
 }
 
 fn render_text(out: &BisectOutput) -> String {
