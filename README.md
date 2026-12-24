@@ -57,7 +57,7 @@ coding agent, creates and verifies a portable proof bundle offline, and rolls
 back the agent run in one command:
 
 ```console
-$ export ORD="${ORD:-ordinality}"   # or path to target/release/ord
+$ export ORD="${ORD:-ordinality}"   # or path to target/release-dist/ord
 $ "$ORD" init
 initialized ord repository at /tmp/ord-demo.7B8HHZ/repo
   git colocation: active
@@ -225,17 +225,27 @@ Build the two command-line tools:
 
 ```console
 rustup toolchain install
-cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
+cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
 ```
 
 The binaries are then:
 
 ```text
-target/release/ord              # Linux / macOS
-target/release/pqvcs-sign       # Linux / macOS
-target\release\ord.exe          # Windows
-target\release\pqvcs-sign.exe   # Windows
+target/release-dist/ord              # Linux / macOS
+target/release-dist/pqvcs-sign       # Linux / macOS
+target\release-dist\ord.exe          # Windows
+target\release-dist\pqvcs-sign.exe   # Windows
 ```
+
+**Entropy source configuration:** `.cargo/config.toml` sets
+`AWS_LC_SYS_NO_JITTER_ENTROPY = "1"` for workspace and container builds (including
+`cargo build`, `cargo test`, `scripts/install-ord.sh`, `scripts/install-ord.ps1`,
+`scripts/repro-record.ps1`, and `Dockerfile`). Because Ordinality ships no
+FIPS-validated build, disabling `aws-lc-sys`'s unoptimized CPU jitter entropy
+module removes its 60-83 ms cold-start stall and seeds AWS-LC's DRBG directly
+from the OS CSPRNG plus hardware RNG (`RDRAND` on x86-64 or `RNDR` on AArch64).
+The setting omits `force = true`, so callers can override it with
+`AWS_LC_SYS_NO_JITTER_ENTROPY=0` in their environment if needed.
 
 To build and install from local source with the collision-aware installer, pass
 `--from-source` (or `-FromSource` on PowerShell), or pass `--bin PATH` /
@@ -244,7 +254,7 @@ To build and install from local source with the collision-aware installer, pass
 On Linux / macOS:
 
 ```console
-scripts/install-ord.sh --bin target/release/ord --alias-only
+scripts/install-ord.sh --bin target/release-dist/ord --alias-only
 # or build and install in one step with: scripts/install-ord.sh --from-source --alias-only
 ordinality version --json
 ```
@@ -252,7 +262,7 @@ ordinality version --json
 On native Windows (PowerShell 7):
 
 ```powershell
-pwsh scripts/install-ord.ps1 -Bin target\release\ord.exe -AliasOnly
+pwsh scripts/install-ord.ps1 -Bin target\release-dist\ord.exe -AliasOnly
 # or build and install in one step with: pwsh scripts/install-ord.ps1 -FromSource -AliasOnly
 ordinality version --json
 ```
@@ -303,7 +313,7 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ## Command reference
 
-The `ord` CLI ships 41 local commands covering everyday version control,
+The `ord` CLI ships 42 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -314,9 +324,10 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord workspace` | Manage linked working copies sharing one `.ord` object store and signed operation log (`add`, `list`, `forget`, `update-stale`). |
 | `ord status` | Show what changed in the working copy. |
 | `ord diff` | Show line-level changes in the working copy or between revisions. |
-| `ord save` | Describe the current change and start a new one. |
-| `ord branch` | List, create/move, or delete named branches synced with colocated Git `refs/heads/*` (`list`, `set`, `delete`). |
-| `ord switch` | Switch the working copy and local `.ord/head` to a branch or detached revision (syncing colocated Git `HEAD`). |
+| `ord save` | Describe the current change and start a new one (supports `--amend` and path-scoped saves). |
+| `ord branch` | Create, list, move, or delete signed branches synced with colocated Git `refs/heads/*` (`list`, `create`, `set`, `delete`); also aliased as `ord bookmark`. |
+| `ord switch` | Switch the working copy and local `.ord/head` to a branch or detached revision, syncing colocated Git `HEAD` (alias `checkout`). |
+| `ord stash` | Save, list, reapply, or drop uncommitted working-copy changes as signed stashes (`push`, `list`, `pop`, `drop`). |
 | `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
 | `ord restore` | Take files back from another revision. |
 | `ord shelve` | Park and reapply uncommitted working-copy edits as named local shelves (`push`, `list`, `show`, `apply`, `pop`, `drop`). |
@@ -365,7 +376,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord op` | Inspect signed operations, compare repository views between operations, and restore prior views (`log`, `show`, `diff`, `restore`). |
 | `ord file` | Inspect files at any revision without modifying the working copy (`annotate`, `show`, `list`, `search`). |
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
-| `ord git` | Set up, sync, fetch, push, delegate LFS/submodule operations, or inspect commit mappings for a colocated Git repository (`colocate`, `sync`, `fetch`, `push`, `lfs`, `submodule`, `mapping`). |
+| `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`, `mapping`, and drift handling). |
 
 > **Experimental preview commands (hidden from default `ord --help`):**
 > `ord hosted` (strictly local, offline enrollment pins, signed policies, and sync gates; never contacts a remote server) and `ord rehearse` (read-only candidate integration rehearsal; unstable command name pending product decision D5) remain available for opted-in evaluation and qualification. Run `ord hosted --help` or `ord rehearse --help` to inspect their subcommands.
@@ -408,7 +419,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 
 Run the automated five-minute Ordinality Proof demo in one command—either in
 Docker without installing Rust locally, or from a source checkout after
-building `ord` with `cargo build --locked --release -p pqvcs-cli -p pqvcs-sign`
+building `ord` with `cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign`
 (requires Python 3):
 
 ```console
@@ -428,6 +439,7 @@ pwsh scripts/m5-demo-contract.ps1
 ```
 
 The runner selects `ord` in precedence order: `--ord <path>`, `ORD_BIN`,
+`target/release-dist/ord` (or `target\release-dist\ord.exe` on Windows),
 `target/release/ord` (or `target\release\ord.exe` on Windows),
 `target/debug/ord`, and finally `ord` on `PATH` (such as `/usr/local/bin/ord`
 in Docker and Codespaces). On Linux, Step 6 isolates verification via `unshare`
@@ -450,10 +462,10 @@ normal Ordinality or signing key stores.
 
 ```bash
 # Build first, from the repository root.
-cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
+cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
 
-ORD="$PWD/target/release/ord"
-PQSIGN="$PWD/target/release/pqvcs-sign"
+ORD="$PWD/target/release-dist/ord"
+PQSIGN="$PWD/target/release-dist/pqvcs-sign"
 DEMO="$(mktemp -d)"
 export PQVCS_KEY_DIR="$DEMO/ord-keys"
 
@@ -499,11 +511,11 @@ not write to your normal Ordinality key store.
 
 ```powershell
 # Build first, from the repository root.
-cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
+cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
 
 $RepoRoot = (Get-Location).Path
-$Ord = Join-Path $RepoRoot 'target\release\ord.exe'
-$PqSign = Join-Path $RepoRoot 'target\release\pqvcs-sign.exe'
+$Ord = Join-Path $RepoRoot 'target\release-dist\ord.exe'
+$PqSign = Join-Path $RepoRoot 'target\release-dist\pqvcs-sign.exe'
 $Demo = Join-Path $env:TEMP ("ord-preview-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $Demo | Out-Null
 $env:PQVCS_KEY_DIR = Join-Path $Demo 'ord-keys'

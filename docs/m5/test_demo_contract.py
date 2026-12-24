@@ -248,9 +248,23 @@ class HarnessValidationTests(unittest.TestCase):
             refusal = json.loads(stderr.getvalue())
             self.assertEqual(refusal["code"], "ERR_M5_COMMAND_MISSING")
             self.assertIn(
-                "cargo build --locked --release -p pqvcs-cli -p pqvcs-sign",
+                "cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign",
                 refusal["next_action"],
             )
+
+    def test_select_ord_bin_prefers_release_dist_over_release_and_debug(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            root = Path(temp_name)
+            release_dist_bin = root / "target" / "release-dist" / "ord"
+            release_bin = root / "target" / "release" / "ord"
+            debug_bin = root / "target" / "debug" / "ord"
+            for candidate in (release_dist_bin, release_bin, debug_bin):
+                candidate.parent.mkdir(parents=True)
+                candidate.write_text("", encoding="utf-8")
+            selected = demo_contract.select_ord_bin(
+                None, env={}, is_windows=False, base_dir=root
+            )
+            self.assertEqual(selected, str(release_dist_bin))
 
     def test_select_ord_bin_prefers_release_over_debug(self) -> None:
         with tempfile.TemporaryDirectory() as temp_name:
@@ -280,6 +294,7 @@ class HarnessValidationTests(unittest.TestCase):
     def test_select_ord_bin_handles_windows_exe_candidates(self) -> None:
         with tempfile.TemporaryDirectory() as temp_name:
             root = Path(temp_name)
+            release_dist_exe = root / "target" / "release-dist" / "ord.exe"
             release_exe = root / "target" / "release" / "ord.exe"
             debug_exe = root / "target" / "debug" / "ord.exe"
             debug_exe.parent.mkdir(parents=True)
@@ -293,6 +308,12 @@ class HarnessValidationTests(unittest.TestCase):
             self.assertEqual(
                 demo_contract.select_ord_bin(None, env={}, is_windows=True, base_dir=root),
                 str(release_exe),
+            )
+            release_dist_exe.parent.mkdir(parents=True)
+            release_dist_exe.write_text("", encoding="utf-8")
+            self.assertEqual(
+                demo_contract.select_ord_bin(None, env={}, is_windows=True, base_dir=root),
+                str(release_dist_exe),
             )
 
     def test_select_ord_bin_precedence_cli_over_env_over_autodetect(self) -> None:
@@ -384,7 +405,7 @@ class HarnessValidationTests(unittest.TestCase):
         self.assertIn("PATH", demo_contract.DEFAULT_ORD_NEXT_ACTION)
         self.assertIn("--ord /path/to/ord", demo_contract.DEFAULT_ORD_NEXT_ACTION)
         self.assertIn(
-            "cargo build --locked --release -p pqvcs-cli -p pqvcs-sign",
+            "cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign",
             demo_contract.DEFAULT_ORD_NEXT_ACTION,
         )
 

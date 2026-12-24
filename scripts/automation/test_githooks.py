@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -1855,6 +1856,17 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
 
     @unittest.skipIf(sys.platform == "win32", "Git for Windows sh prefers /usr/bin/uname over the fake Linux uname on PATH; Linux CI covers this")
     def test_cargo_env_exports_linux_split_debuginfo_defaults_and_respects_overrides(self):
+        cargo_config = tomllib.loads((ROOT / ".cargo" / "config.toml").read_text(encoding="utf-8"))
+        targets = cargo_config.get("target", {})
+        self.assertEqual(
+            targets.get('cfg(target_os = "linux")', {}).get("rustflags"),
+            ["-C", "split-debuginfo=unpacked"],
+        )
+        self.assertEqual(
+            targets.get("x86_64-unknown-linux-gnu", {}).get("rustflags"),
+            ["-C", "link-arg=-fuse-ld=lld"],
+        )
+
         cargo_env = ROOT / "scripts" / "cargo-env.sh"
         probe_dir = self.tmp_root / "cargo_env_bin"
         probe_dir.mkdir()
@@ -1863,15 +1875,18 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
             "#!/bin/sh\nif [ \"$1\" = \"-m\" ]; then echo x86_64; else echo Linux; fi\n",
         )
         base_env = os.environ.copy()
-        base_env["PATH"] = str(probe_dir) + os.pathsep + base_env.get("PATH", "")
+        # Use only probe_dir on PATH so mold is absent even on runners that install it.
+        base_env["PATH"] = str(probe_dir)
         base_env.pop("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO", None)
         base_env.pop("CARGO_PROFILE_TEST_SPLIT_DEBUGINFO", None)
+        base_env.pop("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", None)
 
         cmd = (
             f'. "{shell_path(cargo_env)}" && '
-            'printf "DEV=%s\\nTEST=%s\\n" '
-            '"${CARGO_PROFILE_DEV_SPLIT_DEBUGINFO:-}" '
-            '"${CARGO_PROFILE_TEST_SPLIT_DEBUGINFO:-}"'
+            'printf "DEV=%s\\nTEST=%s\\nRUSTFLAGS=%s\\n" '
+            '"${CARGO_PROFILE_DEV_SPLIT_DEBUGINFO-<unset>}" '
+            '"${CARGO_PROFILE_TEST_SPLIT_DEBUGINFO-<unset>}" '
+            '"${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS-<unset>}"'
         )
         default_res = subprocess.run(
             [self.sh, "-c", cmd],
@@ -1880,7 +1895,7 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
             text=True,
         )
         self.assertEqual(default_res.returncode, 0, default_res.stdout + default_res.stderr)
-        self.assertEqual(default_res.stdout, "DEV=unpacked\nTEST=unpacked\n")
+        self.assertEqual(default_res.stdout, "DEV=<unset>\nTEST=<unset>\nRUSTFLAGS=<unset>\n")
 
         override_env = base_env.copy()
         override_env["CARGO_PROFILE_DEV_SPLIT_DEBUGINFO"] = "off"
@@ -1892,7 +1907,7 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
             text=True,
         )
         self.assertEqual(override_res.returncode, 0, override_res.stdout + override_res.stderr)
-        self.assertEqual(override_res.stdout, "DEV=off\nTEST=packed\n")
+        self.assertEqual(override_res.stdout, "DEV=off\nTEST=packed\nRUSTFLAGS=<unset>\n")
 
     def test_pre_commit_selects_host_platform_rust_flag_and_fails_open_when_omitted(self):
         self.init_hook_repo()

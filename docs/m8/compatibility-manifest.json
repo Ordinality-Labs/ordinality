@@ -273,8 +273,8 @@
       "path": "crates/pqvcs-wire-proofs/src/change_proof.rs",
       "role": "implementation-reference",
       "required": true,
-      "bytes": 162761,
-      "sha384": "sha384:8e70060b95691041134f8b30aac9cd0f66fd9083989fa410f7c665b3e0700919d4875279548d456e41c276d7bca1d254",
+      "bytes": 162791,
+      "sha384": "sha384:4ad8509d46713d8fda009edd64d1e5917de6f2d48d01ef92b9c1e6462027bbdd40412a601c36b1e7f569f36511a0b6d1",
       "notes": "Rust PCC implementation containing digest-domain vocabulary"
     },
     {
@@ -1040,8 +1040,8 @@
       "path": "docs/m5/demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 54274,
-      "sha384": "sha384:daa36abfe0f1a5d35de30051de9dd4b0a0d6f7e68df3040ccc38f7b0e91957836190511b503970e6fd1b6d0b2f96ce1e",
+      "bytes": 54389,
+      "sha384": "sha384:ff48e987e271cc047097d07e0c318db0e460fb8aa5ec72f969a778a95e043634038300581622dfd28611efa4b8b7a806",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1049,8 +1049,8 @@
       "path": "docs/m5/test_demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 38999,
-      "sha384": "sha384:b1b85625b1f660d2a6b360b192845767ddb93c8807f0509842bc9206747698cfcf53de7aad72526695544c7d122561b9",
+      "bytes": 40142,
+      "sha384": "sha384:510ae3c82ec3948f14935bab98319e1a5e389b852743864275ecfb343cbf8d9a7e32e51080434b91593f7be5735bd79d",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {

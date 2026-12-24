@@ -412,17 +412,18 @@ def assert_zero_mutations(before: dict[str, Any], after: dict[str, Any]) -> dict
 
 DEFAULT_ORD_NEXT_ACTION = (
     "install ord on PATH, pass --ord /path/to/ord, or build ord with "
-    "`cargo build --locked --release -p pqvcs-cli -p pqvcs-sign`"
+    "`cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign`"
 )
 
 
 def default_ord_candidates(
     *, is_windows: bool | None = None, base_dir: Path | None = None
-) -> tuple[Path, Path]:
+) -> tuple[Path, Path, Path]:
     windows = (os.name == "nt") if is_windows is None else is_windows
     binary = "ord.exe" if windows else "ord"
     prefix = Path() if base_dir is None else base_dir
     return (
+        prefix / "target" / "release-dist" / binary,
         prefix / "target" / "release" / binary,
         prefix / "target" / "debug" / binary,
     )
@@ -441,11 +442,12 @@ def select_ord_bin(
     env_ord = environ.get("ORD_BIN")
     if env_ord:
         return env_ord
-    release_bin, debug_bin = default_ord_candidates(is_windows=is_windows, base_dir=base_dir)
-    if release_bin.is_file():
-        return str(release_bin)
-    if debug_bin.is_file():
-        return str(debug_bin)
+    release_dist_bin, release_bin, debug_bin = default_ord_candidates(
+        is_windows=is_windows, base_dir=base_dir
+    )
+    for candidate in (release_dist_bin, release_bin, debug_bin):
+        if candidate.is_file():
+            return str(candidate)
     path_env = environ.get("PATH")
     if path_env:
         windows = (os.name == "nt") if is_windows is None else is_windows
