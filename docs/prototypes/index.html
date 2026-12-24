@@ -60,9 +60,30 @@
           <h2 class="section-label">ORD CLI COMMAND LOG</h2>
           <span class="code-chip">local-first</span>
         </div>
-        <button type="button" class="btn btn-sm" id="close-cli-btn">Close</button>
+        <div class="cli-drawer-head-actions">
+          <button type="button" class="btn btn-sm" id="cli-filter-btn" aria-pressed="false" aria-controls="cli-filter-bar">Filter</button>
+          <button type="button" class="btn btn-sm" id="cli-clear-btn">Clear</button>
+          <button type="button" class="btn btn-sm" id="close-cli-btn">Close</button>
+        </div>
+      </div>
+      <div class="cli-filter-bar is-hidden" id="cli-filter-bar">
+        <label class="sr-only" for="cli-filter-input">Filter CLI command log</label>
+        <input type="text" class="cli-filter-input" id="cli-filter-input" placeholder="Filter logged commands or output...">
+        <button type="button" class="btn btn-xs" id="cli-filter-clear-btn">Reset</button>
+      </div>
+      <div class="cli-quick-chips" id="cli-quick-chips" role="group" aria-label="Quick ord commands">
+        <button type="button" class="cli-chip-btn" data-quick-cmd="ord status">ord status</button>
+        <button type="button" class="cli-chip-btn" data-quick-cmd="ord log --actor agent">ord log --actor agent</button>
+        <button type="button" class="cli-chip-btn" data-quick-cmd="ord undo --dry-run">ord undo --dry-run</button>
+        <button type="button" class="cli-chip-btn" data-quick-cmd="ord proof verify --offline">ord proof verify --offline</button>
       </div>
       <div class="cli-drawer-body" id="cli-log-entries" tabindex="0" role="region" aria-label="ord CLI command log output"></div>
+      <form class="cli-command-form" id="cli-command-form" autocomplete="off">
+        <span class="cli-prompt" aria-hidden="true">$</span>
+        <label class="sr-only" for="cli-command-input">Run ord command</label>
+        <input type="text" class="cli-command-input" id="cli-command-input" placeholder="Run ord command (e.g. ord status, ord log --actor agent, ord undo op_91f4c2)...">
+        <button type="submit" class="btn btn-sm btn-primary" id="cli-run-btn">Run</button>
+      </form>
     </aside>
 
     <!-- Static Prototype Disclosure & Cross-Page Walkthrough Bar -->
@@ -82,7 +103,7 @@
             <a class="ord-walkthrough-link" href="Home.html">Home Workbench</a>
             <a class="ord-walkthrough-link" href="HowItWorks.html">How It Works</a>
             <a class="ord-walkthrough-link is-current" href="index.html" aria-current="page">Core Suite</a>
-            <a class="ord-walkthrough-link" href="action-log-workbench/index.html">Action Log</a>
+            <a class="ord-walkthrough-link" href="index.html#action-log">Action Log</a>
             <a class="ord-walkthrough-link" href="TryIt.html">Try It</a>
           </div>
           <a class="ord-walkthrough-repo" href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>
@@ -484,6 +505,10 @@
                 </div>
               </div>
               <div class="card-section">
+                <h3 class="section-label mb-2">DELEGATION TREE</h3>
+                <ul class="log-delegation-tree" id="log-delegation-tree"></ul>
+              </div>
+              <div class="card-section">
                 <h3 class="section-label mb-2">WORKING COPY</h3>
                 <div class="notice-bar">
                   Tracked in <code class="mono">.ord/</code>. Signed operations verify local history; Git author fields remain unverified claims.
@@ -514,6 +539,10 @@
                   <tbody id="action-log-tbody"></tbody>
                 </table>
               </div>
+              <div class="log-empty-state is-hidden" id="log-empty-state">
+                <p class="text-muted">No operations match the active actor and delegation filter.</p>
+                <button type="button" class="btn btn-sm" id="log-reset-filters-btn">Reset Filters</button>
+              </div>
             </section>
 
             <!-- Right Operation Inspector -->
@@ -534,12 +563,28 @@
               </div>
               <div class="card-section">
                 <h3 class="section-label mb-2">TOUCHED PATHS</h3>
-                <div id="log-detail-paths"></div>
+                <div class="log-path-tabs" id="log-detail-paths" role="tablist" aria-label="Touched files"></div>
+                <div class="log-inline-diff is-hidden" id="log-inline-diff" role="region" aria-label="Inline unified diff preview">
+                  <div class="log-inline-diff-head">
+                    <span class="log-diff-filename" id="log-diff-filename">src/auth/token.rs</span>
+                    <button type="button" class="link-btn is-hidden" id="log-open-resolver-btn">Open in Conflict Resolver</button>
+                  </div>
+                  <div class="log-diff-lines" id="log-diff-lines" tabindex="0" role="region" aria-label="Unified diff lines"></div>
+                </div>
               </div>
               <div class="card-section">
-                <div class="action-row-end" style="margin-top: 0;">
+                <div class="action-row-end" id="log-default-actions" style="margin-top: 0;">
                   <button type="button" class="btn" id="log-inspect-proof-btn">Inspect Proof</button>
-                  <button type="button" class="btn btn-primary" id="log-undo-preview-btn">Preview ord undo</button>
+                  <button type="button" class="btn btn-primary" id="log-undo-preview-btn" aria-expanded="false" aria-controls="log-undo-confirm-box">Preview ord undo</button>
+                </div>
+                <div class="log-undo-confirm-box is-hidden" id="log-undo-confirm-box" role="region" aria-label="Undo dry-run confirmation">
+                  <p class="log-undo-confirm-title" id="log-undo-confirm-title">Undo Dry-Run Ready</p>
+                  <ul class="log-undo-plan-list" id="log-undo-plan-list" aria-label="Planned undo file operations"></ul>
+                  <div class="log-undo-confirm-actions">
+                    <button type="button" class="btn btn-sm btn-primary" id="log-undo-confirm-btn">Confirm ord undo</button>
+                    <button type="button" class="btn btn-sm" id="log-undo-cancel-btn">Cancel</button>
+                    <button type="button" class="btn btn-sm" id="log-undo-inspect-proof-btn">Inspect Proof</button>
+                  </div>
                 </div>
                 <div class="save-feedback" id="log-undo-feedback"></div>
               </div>
