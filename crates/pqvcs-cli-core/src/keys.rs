@@ -133,7 +133,7 @@ impl<'a> LazySigner<'a> {
     /// and valid UTF-8 if set. Does not read or create the device key file or
     /// expand any cryptographic key pair until [`Self::resolve`] is called.
     pub fn new(repo: &'a Repo, store: &'a KeyStore, now: u64) -> Result<Self, CliError> {
-        Self::from_env(repo, store, now, |name| std::env::var_os(name))
+        Self::from_env(repo, store, now, crate::env::var_os)
     }
 
     /// Like [`Self::new`], reading variables through `env`.
@@ -213,13 +213,7 @@ impl SignerProvider for LazySigner<'_> {
 /// [`AGENT_KEY_VAR`] are both set, else the Device_Key from `store`, created
 /// if missing. `now` is the current time in milliseconds since the Unix epoch.
 pub fn current_signer(repo: &Repo, store: &KeyStore, now: u64) -> Result<Signer, CliError> {
-    signer_from(
-        repo,
-        store,
-        now,
-        |name| std::env::var_os(name),
-        &mut io::stderr(),
-    )
+    signer_from(repo, store, now, crate::env::var_os, &mut io::stderr())
 }
 
 /// [`current_signer`], reading variables through `env` and writing the
@@ -586,7 +580,7 @@ pub fn ensure_key_store_outside_repo(repo_root: &Path, store: &KeyStore) -> Resu
         path: PathBuf::from("<current directory>"),
         source,
     })?;
-    ensure_key_store_outside_repo_in(repo_root, &cwd, store, |name| std::env::var_os(name))
+    ensure_key_store_outside_repo_in(repo_root, &cwd, store, crate::env::var_os)
 }
 
 fn ensure_key_store_outside_repo_in(

@@ -1,5 +1,10 @@
 #![allow(dead_code)]
 
+mod fixtures;
+pub use fixtures::{
+    evidence_gate_platform_packet, independent_acceptance_valid_packet, m5_handoff_valid_packet,
+    verifier_admission_valid_packet,
+};
 pub mod test_keys;
 
 use std::fs;

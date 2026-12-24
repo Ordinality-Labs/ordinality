@@ -92,12 +92,12 @@ impl Presentation {
         time: Option<TimeChoice>,
         is_json: bool,
     ) -> Self {
-        Self::resolve_with_tty_and_vt(
+        Self::resolve_with_tty_probe_and_vt(
             color,
             no_pager,
             time,
             is_json,
-            io::stdout().is_terminal(),
+            || io::stdout().is_terminal(),
             crate::console::enable_stdout_vt,
         )
     }
@@ -125,15 +125,48 @@ impl Presentation {
         stdout_is_tty: bool,
         enable_vt: impl FnOnce() -> VtEnableResult,
     ) -> Self {
+        Self::resolve_with_tty_probe_and_vt(
+            color,
+            no_pager,
+            time,
+            is_json,
+            || stdout_is_tty,
+            enable_vt,
+        )
+    }
+
+    /// Resolves presentation settings while calling `probe_tty` at most once
+    /// and only when `--json`, explicit flags, and environment variables do not
+    /// already determine every setting, gating interactive ANSI color on Win32
+    /// VT enablement.
+    fn resolve_with_tty_probe_and_vt(
+        color: ColorChoice,
+        no_pager: bool,
+        time: Option<TimeChoice>,
+        is_json: bool,
+        probe_tty: impl FnOnce() -> bool,
+        enable_vt: impl FnOnce() -> VtEnableResult,
+    ) -> Self {
         if is_json {
             return Self::plain();
         }
-        let color_enabled = resolve_color_with_vt(color, stdout_is_tty, enable_vt);
-        let pager_enabled = stdout_is_tty && !no_pager;
+        let mut probe = Some(probe_tty);
+        let mut cached_tty: Option<bool> = None;
+        let mut stdout_is_tty = || -> bool {
+            if let Some(tty) = cached_tty {
+                return tty;
+            }
+            let tty = probe.take().is_some_and(|f| f());
+            cached_tty = Some(tty);
+            tty
+        };
+
+        let color_enabled = resolve_color_with_vt(color, &mut stdout_is_tty, enable_vt);
+        let pager_enabled = !no_pager && stdout_is_tty();
         let time_format = match time {
             Some(TimeChoice::Relative) => TimeFormat::Relative,
             Some(TimeChoice::Utc) => TimeFormat::Utc,
-            None if stdout_is_tty => TimeFormat::Relative,
+            None if stdout_is_tty() => TimeFormat::Relative,
             None => TimeFormat::Utc,
         };
         Self {
@@ -156,12 +189,12 @@ impl Presentation {
 /// `CLICOLOR_FORCE`, and finally `stdout_is_tty` gated by Win32 VT enablement.
 fn resolve_color_with_vt(
     choice: ColorChoice,
-    stdout_is_tty: bool,
+    stdout_is_tty: &mut impl FnMut() -> bool,
     enable_vt: impl FnOnce() -> VtEnableResult,
 ) -> bool {
     match choice {
         ColorChoice::Always => {
-            if stdout_is_tty {
+            if stdout_is_tty() {
                 let _ = enable_vt();
             }
             return true;
@@ -176,12 +209,12 @@ fn resolve_color_with_vt(
         return false;
     }
     if crate::env::var_os("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty()) {
-        if stdout_is_tty {
+        if stdout_is_tty() {
             let _ = enable_vt();
         }
         return true;
     }
-    if !stdout_is_tty {
+    if !stdout_is_tty() {
         return false;
     }
     !matches!(enable_vt(), VtEnableResult::Failed)
