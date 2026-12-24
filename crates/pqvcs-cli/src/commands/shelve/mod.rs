@@ -407,6 +407,7 @@ fn push_dry_run(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError>
             &header,
             &plan.current.tree,
             &plan.restore_target_tree,
+            ctx.presentation().style(),
         )?;
         write_stdout(&preview)
     })
@@ -725,7 +726,13 @@ fn apply_or_pop_dry_run(
         } else {
             format!("would apply shelf {}", escape(shelf.name.as_bytes()))
         };
-        let mut out = render_dry_run_preview(state.overlay, &header, &current.tree, &merged.tree)?;
+        let mut out = render_dry_run_preview(
+            state.overlay,
+            &header,
+            &current.tree,
+            &merged.tree,
+            ctx.presentation().style(),
+        )?;
         if !conflict_strings.is_empty() {
             let _ = writeln!(out, "conflicts ({}):", conflict_strings.len());
             for path in &conflict_strings {
