@@ -11,70 +11,53 @@ use std::ffi::{OsStr, OsString};
 
 use clap::{Args, Command as ClapCommand, FromArgMatches, Parser, Subcommand};
 
+mod nested;
+
+pub(super) use nested::NestedChild;
+
 use super::{Cli, Command, GlobalArgs};
 use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
 use crate::commands::apply::ApplyArgs;
-use crate::commands::branch::{BranchCommand, BranchDeleteArgs, BranchListArgs, BranchSetArgs};
+use crate::commands::branch::BranchCommand;
 use crate::commands::bugreport::BugreportArgs;
-use crate::commands::config::{
-    ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
-};
+use crate::commands::completions::CompletionsArgs;
+use crate::commands::config::ConfigCommand;
 use crate::commands::describe::DescribeArgs;
 use crate::commands::diff::DiffArgs;
 use crate::commands::doctor::DoctorArgs;
 use crate::commands::duplicate::DuplicateArgs;
 use crate::commands::evolog::EvologArgs;
-use crate::commands::file::{
-    FileAnnotateArgs, FileCommand, FileListArgs, FileSearchArgs, FileShowArgs,
-};
+use crate::commands::file::{FileAnnotateArgs, FileCommand};
 use crate::commands::gc::GcArgs;
-use crate::commands::git::{
-    ColocateArgs, FetchArgs, GitCommand, LfsArgs, MappingArgs, PushArgs, SubmoduleArgs, SyncArgs,
-};
-use crate::commands::hosted::{
-    EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
-    TrustPublisherArgs, UnenrollArgs,
-};
+use crate::commands::git::GitCommand;
+use crate::commands::hosted::HostedCommand;
 use crate::commands::init::InitArgs;
-use crate::commands::key::{
-    KeyCommand, KeyExportArgs, KeyLabelArgs, KeyListArgs, KeyTrustArgs, KeyUntrustArgs,
-};
+use crate::commands::key::KeyCommand;
 use crate::commands::log::LogArgs;
 use crate::commands::merge::MergeArgs;
-use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
-use crate::commands::proof_create::{ProofCreateArgs, ProofWarrantArgs};
-use crate::commands::proof_protect::ProofProtectArgs;
-use crate::commands::proof_show::{ProofCommand, ShowArgs as ProofShowArgs};
-use crate::commands::proof_verify::ProofVerifyArgs;
+use crate::commands::op::OpCommand;
+use crate::commands::proof_show::ProofCommand;
 use crate::commands::provenance::ProvenanceArgs;
 use crate::commands::range_diff::RangeDiffArgs;
 use crate::commands::rebase::RebaseArgs;
 use crate::commands::redo::RedoArgs;
-use crate::commands::rehearse::{
-    InventoryArgs, PackageArgs, PairsArgs, PlanArgs, PrArgs, RehearseCommand,
-};
+use crate::commands::rehearse::RehearseCommand;
 use crate::commands::resolve::ResolveArgs;
 use crate::commands::restore::RestoreArgs;
 use crate::commands::save::SaveArgs;
-use crate::commands::shelve::{
-    ShelveApplyArgs, ShelveCommand, ShelveDropArgs, ShelveListArgs, ShelvePopArgs, ShelvePushArgs,
-    ShelveShowArgs,
-};
+use crate::commands::shelve::ShelveCommand;
 use crate::commands::show::ShowArgs;
 use crate::commands::split::SplitArgs;
 use crate::commands::squash::SquashArgs;
 use crate::commands::status::StatusArgs;
 use crate::commands::switch::SwitchArgs;
-use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
+use crate::commands::tag::TagCommand;
 use crate::commands::undo::UndoArgs;
 use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::WhoArgs;
-use crate::commands::workspace::{
-    WorkspaceAddArgs, WorkspaceCommand, WorkspaceForgetArgs, WorkspaceListArgs,
-    WorkspaceUpdateStaleArgs,
-};
+use crate::commands::workspace::WorkspaceCommand;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopCommand {
@@ -119,6 +102,7 @@ pub(super) enum TopCommand {
     Key,
     Rehearse,
     Workspace,
+    Completions,
     Bugreport,
 }
 
@@ -166,6 +150,7 @@ impl TopCommand {
             "key" => Some(Self::Key),
             "rehearse" => Some(Self::Rehearse),
             "workspace" => Some(Self::Workspace),
+            "completions" => Some(Self::Completions),
             "bugreport" => Some(Self::Bugreport),
             _ => None,
         }
@@ -214,6 +199,7 @@ impl TopCommand {
             Self::Key => "key",
             Self::Rehearse => "rehearse",
             Self::Workspace => "workspace",
+            Self::Completions => "completions",
             Self::Bugreport => "bugreport",
         }
     }
@@ -315,7 +301,7 @@ impl TopCommand {
                 .about("Pack loose objects into compressed packfiles and clean up stale files")
                 .long_about(None),
             Self::Doctor => cmd
-                .about("Inspect stranded local work, interrupted operations, and stale locks (read-only)")
+                .about("Check local environment, repository health, stranded work, and stale locks (read-only)")
                 .long_about(None),
             Self::Config => cmd
                 .about("Inspect or update repository configuration in `.ord/config`")
@@ -359,374 +345,13 @@ impl TopCommand {
             Self::Workspace => cmd
                 .about("Add, list, forget, or update linked workspaces sharing this repository")
                 .long_about(None),
+            Self::Completions => cmd
+                .about("Generate shell completion scripts for bash, zsh, fish, or powershell")
+                .long_about(None),
             Self::Bugreport => cmd
                 .about("Generate a sanitized diagnostic bundle for bug reports (read-only)")
                 .long_about(None),
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NestedChild {
-    OpLog,
-    OpShow,
-    OpDiff,
-    OpRestore,
-    ConfigList,
-    ConfigGet,
-    ConfigSet,
-    ConfigUnset,
-    ConfigPath,
-    ProofCreate,
-    ProofWarrant,
-    ProofVerify,
-    ProofProtect,
-    ProofShow,
-    HostedPreview,
-    HostedEnroll,
-    HostedUnenroll,
-    HostedStatus,
-    HostedTrustPublisher,
-    HostedPolicyImport,
-    HostedDisableSync,
-    HostedEnableSync,
-    GitColocate,
-    GitSync,
-    GitFetch,
-    GitPush,
-    GitLfs,
-    GitSubmodule,
-    GitMapping,
-    FileAnnotate,
-    FileShow,
-    FileList,
-    FileSearch,
-    BranchList,
-    BranchSet,
-    BranchDelete,
-    TagList,
-    TagSet,
-    TagDelete,
-    KeyExport,
-    KeyList,
-    KeyLabel,
-    KeyTrust,
-    KeyUntrust,
-    RehearseInventory,
-    RehearsePairs,
-    RehearsePlan,
-    RehearsePackage,
-    RehearsePr,
-    WorkspaceAdd,
-    WorkspaceList,
-    WorkspaceForget,
-    WorkspaceUpdateStale,
-    ShelvePush,
-    ShelveList,
-    ShelveShow,
-    ShelveApply,
-    ShelvePop,
-    ShelveDrop,
-}
-
-impl NestedChild {
-    pub(super) fn from_group_and_name(top: TopCommand, name: &str) -> Option<Self> {
-        match (top, name) {
-            (TopCommand::Op, "log") => Some(Self::OpLog),
-            (TopCommand::Op, "show") => Some(Self::OpShow),
-            (TopCommand::Op, "diff") => Some(Self::OpDiff),
-            (TopCommand::Op, "restore") => Some(Self::OpRestore),
-            (TopCommand::Config, "list") => Some(Self::ConfigList),
-            (TopCommand::Config, "get") => Some(Self::ConfigGet),
-            (TopCommand::Config, "set") => Some(Self::ConfigSet),
-            (TopCommand::Config, "unset") => Some(Self::ConfigUnset),
-            (TopCommand::Config, "path") => Some(Self::ConfigPath),
-            (TopCommand::Proof, "create") => Some(Self::ProofCreate),
-            (TopCommand::Proof, "warrant") => Some(Self::ProofWarrant),
-            (TopCommand::Proof, "verify") => Some(Self::ProofVerify),
-            (TopCommand::Proof, "protect") => Some(Self::ProofProtect),
-            (TopCommand::Proof, "show") => Some(Self::ProofShow),
-            (TopCommand::Hosted, "preview") => Some(Self::HostedPreview),
-            (TopCommand::Hosted, "enroll") => Some(Self::HostedEnroll),
-            (TopCommand::Hosted, "unenroll") => Some(Self::HostedUnenroll),
-            (TopCommand::Hosted, "status") => Some(Self::HostedStatus),
-            (TopCommand::Hosted, "trust-publisher") => Some(Self::HostedTrustPublisher),
-            (TopCommand::Hosted, "policy-import") => Some(Self::HostedPolicyImport),
-            (TopCommand::Hosted, "disable-sync") => Some(Self::HostedDisableSync),
-            (TopCommand::Hosted, "enable-sync") => Some(Self::HostedEnableSync),
-            (TopCommand::Git, "colocate") => Some(Self::GitColocate),
-            (TopCommand::Git, "sync") => Some(Self::GitSync),
-            (TopCommand::Git, "fetch") => Some(Self::GitFetch),
-            (TopCommand::Git, "push") => Some(Self::GitPush),
-            (TopCommand::Git, "lfs") => Some(Self::GitLfs),
-            (TopCommand::Git, "submodule") => Some(Self::GitSubmodule),
-            (TopCommand::Git, "mapping") => Some(Self::GitMapping),
-            (TopCommand::File, "annotate") => Some(Self::FileAnnotate),
-            (TopCommand::File, "show") => Some(Self::FileShow),
-            (TopCommand::File, "list") => Some(Self::FileList),
-            (TopCommand::File, "search") => Some(Self::FileSearch),
-            (TopCommand::Branch, "list") => Some(Self::BranchList),
-            (TopCommand::Branch, "set") => Some(Self::BranchSet),
-            (TopCommand::Branch, "delete") => Some(Self::BranchDelete),
-            (TopCommand::Tag, "list") => Some(Self::TagList),
-            (TopCommand::Tag, "set") => Some(Self::TagSet),
-            (TopCommand::Tag, "delete") => Some(Self::TagDelete),
-            (TopCommand::Key, "export") => Some(Self::KeyExport),
-            (TopCommand::Key, "list") => Some(Self::KeyList),
-            (TopCommand::Key, "label") => Some(Self::KeyLabel),
-            (TopCommand::Key, "trust") => Some(Self::KeyTrust),
-            (TopCommand::Key, "untrust") => Some(Self::KeyUntrust),
-            (TopCommand::Rehearse, "inventory") => Some(Self::RehearseInventory),
-            (TopCommand::Rehearse, "pairs") => Some(Self::RehearsePairs),
-            (TopCommand::Rehearse, "plan") => Some(Self::RehearsePlan),
-            (TopCommand::Rehearse, "package") => Some(Self::RehearsePackage),
-            (TopCommand::Rehearse, "pr") => Some(Self::RehearsePr),
-            (TopCommand::Workspace, "add") => Some(Self::WorkspaceAdd),
-            (TopCommand::Workspace, "list") => Some(Self::WorkspaceList),
-            (TopCommand::Workspace, "forget") => Some(Self::WorkspaceForget),
-            (TopCommand::Workspace, "update-stale") => Some(Self::WorkspaceUpdateStale),
-            (TopCommand::Shelve, "push") => Some(Self::ShelvePush),
-            (TopCommand::Shelve, "list") => Some(Self::ShelveList),
-            (TopCommand::Shelve, "show") => Some(Self::ShelveShow),
-            (TopCommand::Shelve, "apply") => Some(Self::ShelveApply),
-            (TopCommand::Shelve, "pop") => Some(Self::ShelvePop),
-            (TopCommand::Shelve, "drop") => Some(Self::ShelveDrop),
-            _ => None,
-        }
-    }
-
-    fn build_command(self) -> ClapCommand {
-        match self {
-            Self::OpLog => OpLogArgs::augment_args(ClapCommand::new("log")),
-            Self::OpShow => OpShowArgs::augment_args(ClapCommand::new("show")),
-            Self::OpDiff => OpDiffArgs::augment_args(ClapCommand::new("diff")),
-            Self::OpRestore => OpRestoreArgs::augment_args(ClapCommand::new("restore")),
-            Self::ConfigList => ConfigListArgs::augment_args(ClapCommand::new("list")),
-            Self::ConfigGet => ConfigGetArgs::augment_args(ClapCommand::new("get")),
-            Self::ConfigSet => ConfigSetArgs::augment_args(ClapCommand::new("set")),
-            Self::ConfigUnset => ConfigUnsetArgs::augment_args(ClapCommand::new("unset")),
-            Self::ConfigPath => ConfigPathArgs::augment_args(ClapCommand::new("path")),
-            Self::ProofCreate => ProofCreateArgs::augment_args(ClapCommand::new("create")),
-            Self::ProofWarrant => ProofWarrantArgs::augment_args(ClapCommand::new("warrant")),
-            Self::ProofVerify => ProofVerifyArgs::augment_args(ClapCommand::new("verify")),
-            Self::ProofProtect => ProofProtectArgs::augment_args(ClapCommand::new("protect")),
-            Self::ProofShow => ProofShowArgs::augment_args(ClapCommand::new("show")),
-            Self::HostedPreview => PreviewArgs::augment_args(ClapCommand::new("preview")),
-            Self::HostedEnroll => EnrollArgs::augment_args(ClapCommand::new("enroll")),
-            Self::HostedUnenroll => UnenrollArgs::augment_args(ClapCommand::new("unenroll")),
-            Self::HostedStatus => HostedStatusArgs::augment_args(ClapCommand::new("status")),
-            Self::HostedTrustPublisher => {
-                TrustPublisherArgs::augment_args(ClapCommand::new("trust-publisher"))
-            }
-            Self::HostedPolicyImport => {
-                PolicyImportArgs::augment_args(ClapCommand::new("policy-import"))
-            }
-            Self::HostedDisableSync => ClapCommand::new("disable-sync"),
-            Self::HostedEnableSync => ClapCommand::new("enable-sync"),
-            Self::GitColocate => ColocateArgs::augment_args(ClapCommand::new("colocate")),
-            Self::GitSync => SyncArgs::augment_args(ClapCommand::new("sync")),
-            Self::GitFetch => FetchArgs::augment_args(ClapCommand::new("fetch")),
-            Self::GitPush => PushArgs::augment_args(ClapCommand::new("push")),
-            Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
-            Self::GitSubmodule => SubmoduleArgs::augment_args(ClapCommand::new("submodule")),
-            Self::GitMapping => MappingArgs::augment_args(ClapCommand::new("mapping")),
-            Self::FileAnnotate => FileAnnotateArgs::augment_args(ClapCommand::new("annotate")),
-            Self::FileShow => FileShowArgs::augment_args(ClapCommand::new("show")),
-            Self::FileList => FileListArgs::augment_args(ClapCommand::new("list")),
-            Self::FileSearch => FileSearchArgs::augment_args(ClapCommand::new("search")),
-            Self::BranchList => BranchListArgs::augment_args(ClapCommand::new("list")),
-            Self::BranchSet => BranchSetArgs::augment_args(ClapCommand::new("set")),
-            Self::BranchDelete => BranchDeleteArgs::augment_args(ClapCommand::new("delete")),
-            Self::TagList => TagListArgs::augment_args(ClapCommand::new("list")),
-            Self::TagSet => TagSetArgs::augment_args(ClapCommand::new("set")),
-            Self::TagDelete => TagDeleteArgs::augment_args(ClapCommand::new("delete")),
-            Self::KeyExport => KeyExportArgs::augment_args(ClapCommand::new("export")),
-            Self::KeyList => KeyListArgs::augment_args(ClapCommand::new("list")),
-            Self::KeyLabel => KeyLabelArgs::augment_args(ClapCommand::new("label")),
-            Self::KeyTrust => KeyTrustArgs::augment_args(ClapCommand::new("trust")),
-            Self::KeyUntrust => KeyUntrustArgs::augment_args(ClapCommand::new("untrust")),
-            Self::RehearseInventory => InventoryArgs::augment_args(ClapCommand::new("inventory")),
-            Self::RehearsePairs => PairsArgs::augment_args(ClapCommand::new("pairs")),
-            Self::RehearsePlan => PlanArgs::augment_args(ClapCommand::new("plan")),
-            Self::RehearsePackage => PackageArgs::augment_args(ClapCommand::new("package")),
-            Self::RehearsePr => PrArgs::augment_args(ClapCommand::new("pr")),
-            Self::WorkspaceAdd => WorkspaceAddArgs::augment_args(ClapCommand::new("add")),
-            Self::WorkspaceList => WorkspaceListArgs::augment_args(ClapCommand::new("list")),
-            Self::WorkspaceForget => WorkspaceForgetArgs::augment_args(ClapCommand::new("forget")),
-            Self::WorkspaceUpdateStale => {
-                WorkspaceUpdateStaleArgs::augment_args(ClapCommand::new("update-stale"))
-            }
-            Self::ShelvePush => ShelvePushArgs::augment_args(ClapCommand::new("push")),
-            Self::ShelveList => ShelveListArgs::augment_args(ClapCommand::new("list")),
-            Self::ShelveShow => ShelveShowArgs::augment_args(ClapCommand::new("show")),
-            Self::ShelveApply => ShelveApplyArgs::augment_args(ClapCommand::new("apply")),
-            Self::ShelvePop => ShelvePopArgs::augment_args(ClapCommand::new("pop")),
-            Self::ShelveDrop => ShelveDropArgs::augment_args(ClapCommand::new("drop")),
-        }
-    }
-
-    fn extract(self, matches: &clap::ArgMatches) -> Result<Command, clap::Error> {
-        Ok(match self {
-            Self::OpLog => Command::Op(OpCommand::Log(OpLogArgs::from_arg_matches(matches)?)),
-            Self::OpShow => Command::Op(OpCommand::Show(OpShowArgs::from_arg_matches(matches)?)),
-            Self::OpDiff => Command::Op(OpCommand::Diff(OpDiffArgs::from_arg_matches(matches)?)),
-            Self::OpRestore => Command::Op(OpCommand::Restore(OpRestoreArgs::from_arg_matches(
-                matches,
-            )?)),
-            Self::ConfigList => Command::Config(ConfigCommand::List(
-                ConfigListArgs::from_arg_matches(matches)?,
-            )),
-            Self::ConfigGet => Command::Config(ConfigCommand::Get(
-                ConfigGetArgs::from_arg_matches(matches)?,
-            )),
-            Self::ConfigSet => Command::Config(ConfigCommand::Set(
-                ConfigSetArgs::from_arg_matches(matches)?,
-            )),
-            Self::ConfigUnset => Command::Config(ConfigCommand::Unset(
-                ConfigUnsetArgs::from_arg_matches(matches)?,
-            )),
-            Self::ConfigPath => Command::Config(ConfigCommand::Path(
-                ConfigPathArgs::from_arg_matches(matches)?,
-            )),
-            Self::ProofCreate => Command::Proof(ProofCommand::Create(
-                ProofCreateArgs::from_arg_matches(matches)?,
-            )),
-            Self::ProofWarrant => Command::Proof(ProofCommand::Warrant(
-                ProofWarrantArgs::from_arg_matches(matches)?,
-            )),
-            Self::ProofVerify => Command::Proof(ProofCommand::Verify(
-                ProofVerifyArgs::from_arg_matches(matches)?,
-            )),
-            Self::ProofProtect => Command::Proof(ProofCommand::Protect(
-                ProofProtectArgs::from_arg_matches(matches)?,
-            )),
-            Self::ProofShow => Command::Proof(ProofCommand::Show(ProofShowArgs::from_arg_matches(
-                matches,
-            )?)),
-            Self::HostedPreview => Command::Hosted(Box::new(HostedCommand::Preview(
-                PreviewArgs::from_arg_matches(matches)?,
-            ))),
-            Self::HostedEnroll => Command::Hosted(Box::new(HostedCommand::Enroll(
-                EnrollArgs::from_arg_matches(matches)?,
-            ))),
-            Self::HostedUnenroll => Command::Hosted(Box::new(HostedCommand::Unenroll(
-                UnenrollArgs::from_arg_matches(matches)?,
-            ))),
-            Self::HostedStatus => Command::Hosted(Box::new(HostedCommand::Status(
-                HostedStatusArgs::from_arg_matches(matches)?,
-            ))),
-            Self::HostedTrustPublisher => Command::Hosted(Box::new(HostedCommand::TrustPublisher(
-                TrustPublisherArgs::from_arg_matches(matches)?,
-            ))),
-            Self::HostedPolicyImport => Command::Hosted(Box::new(HostedCommand::PolicyImport(
-                PolicyImportArgs::from_arg_matches(matches)?,
-            ))),
-            Self::HostedDisableSync => Command::Hosted(Box::new(HostedCommand::DisableSync)),
-            Self::HostedEnableSync => Command::Hosted(Box::new(HostedCommand::EnableSync)),
-            Self::GitColocate => Command::Git(GitCommand::Colocate(
-                ColocateArgs::from_arg_matches(matches)?,
-            )),
-            Self::GitSync => Command::Git(GitCommand::Sync(SyncArgs::from_arg_matches(matches)?)),
-            Self::GitFetch => {
-                Command::Git(GitCommand::Fetch(FetchArgs::from_arg_matches(matches)?))
-            }
-            Self::GitPush => Command::Git(GitCommand::Push(PushArgs::from_arg_matches(matches)?)),
-            Self::GitLfs => Command::Git(GitCommand::Lfs(LfsArgs::from_arg_matches(matches)?)),
-            Self::GitSubmodule => Command::Git(GitCommand::Submodule(
-                SubmoduleArgs::from_arg_matches(matches)?,
-            )),
-            Self::GitMapping => {
-                Command::Git(GitCommand::Mapping(MappingArgs::from_arg_matches(matches)?))
-            }
-            Self::FileAnnotate => Command::File(FileCommand::Annotate(
-                FileAnnotateArgs::from_arg_matches(matches)?,
-            )),
-            Self::FileShow => {
-                Command::File(FileCommand::Show(FileShowArgs::from_arg_matches(matches)?))
-            }
-            Self::FileList => {
-                Command::File(FileCommand::List(FileListArgs::from_arg_matches(matches)?))
-            }
-            Self::FileSearch => Command::File(FileCommand::Search(
-                FileSearchArgs::from_arg_matches(matches)?,
-            )),
-            Self::BranchList => Command::Branch(BranchCommand::List(
-                BranchListArgs::from_arg_matches(matches)?,
-            )),
-            Self::BranchSet => Command::Branch(BranchCommand::Set(
-                BranchSetArgs::from_arg_matches(matches)?,
-            )),
-            Self::BranchDelete => Command::Branch(BranchCommand::Delete(
-                BranchDeleteArgs::from_arg_matches(matches)?,
-            )),
-            Self::TagList => {
-                Command::Tag(TagCommand::List(TagListArgs::from_arg_matches(matches)?))
-            }
-            Self::TagSet => Command::Tag(TagCommand::Set(TagSetArgs::from_arg_matches(matches)?)),
-            Self::TagDelete => Command::Tag(TagCommand::Delete(TagDeleteArgs::from_arg_matches(
-                matches,
-            )?)),
-            Self::KeyExport => Command::Key(KeyCommand::Export(KeyExportArgs::from_arg_matches(
-                matches,
-            )?)),
-            Self::KeyList => {
-                Command::Key(KeyCommand::List(KeyListArgs::from_arg_matches(matches)?))
-            }
-            Self::KeyLabel => {
-                Command::Key(KeyCommand::Label(KeyLabelArgs::from_arg_matches(matches)?))
-            }
-            Self::KeyTrust => {
-                Command::Key(KeyCommand::Trust(KeyTrustArgs::from_arg_matches(matches)?))
-            }
-            Self::KeyUntrust => Command::Key(KeyCommand::Untrust(
-                KeyUntrustArgs::from_arg_matches(matches)?,
-            )),
-            Self::RehearseInventory => Command::Rehearse(RehearseCommand::Inventory(
-                InventoryArgs::from_arg_matches(matches)?,
-            )),
-            Self::RehearsePairs => Command::Rehearse(RehearseCommand::Pairs(
-                PairsArgs::from_arg_matches(matches)?,
-            )),
-            Self::RehearsePlan => {
-                Command::Rehearse(RehearseCommand::Plan(PlanArgs::from_arg_matches(matches)?))
-            }
-            Self::RehearsePackage => Command::Rehearse(RehearseCommand::Package(
-                PackageArgs::from_arg_matches(matches)?,
-            )),
-            Self::RehearsePr => {
-                Command::Rehearse(RehearseCommand::Pr(PrArgs::from_arg_matches(matches)?))
-            }
-            Self::WorkspaceAdd => Command::Workspace(WorkspaceCommand::Add(
-                WorkspaceAddArgs::from_arg_matches(matches)?,
-            )),
-            Self::WorkspaceList => Command::Workspace(WorkspaceCommand::List(
-                WorkspaceListArgs::from_arg_matches(matches)?,
-            )),
-            Self::WorkspaceForget => Command::Workspace(WorkspaceCommand::Forget(
-                WorkspaceForgetArgs::from_arg_matches(matches)?,
-            )),
-            Self::WorkspaceUpdateStale => Command::Workspace(WorkspaceCommand::UpdateStale(
-                WorkspaceUpdateStaleArgs::from_arg_matches(matches)?,
-            )),
-            Self::ShelvePush => Command::Shelve(ShelveCommand::Push(
-                ShelvePushArgs::from_arg_matches(matches)?,
-            )),
-            Self::ShelveList => Command::Shelve(ShelveCommand::List(
-                ShelveListArgs::from_arg_matches(matches)?,
-            )),
-            Self::ShelveShow => Command::Shelve(ShelveCommand::Show(
-                ShelveShowArgs::from_arg_matches(matches)?,
-            )),
-            Self::ShelveApply => Command::Shelve(ShelveCommand::Apply(
-                ShelveApplyArgs::from_arg_matches(matches)?,
-            )),
-            Self::ShelvePop => Command::Shelve(ShelveCommand::Pop(
-                ShelvePopArgs::from_arg_matches(matches)?,
-            )),
-            Self::ShelveDrop => Command::Shelve(ShelveCommand::Drop(
-                ShelveDropArgs::from_arg_matches(matches)?,
-            )),
-        })
     }
 }
 
@@ -749,7 +374,7 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
         if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
             return None;
         }
-        if matches!(text, "--no-pager" | "-q" | "--quiet") {
+        if matches!(text, "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose") {
             idx = idx.saturating_add(1);
             continue;
         }
@@ -892,6 +517,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Workspace => WorkspaceCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
+            TopCommand::Completions => CompletionsArgs::augment_args(base),
             TopCommand::Bugreport => BugreportArgs::augment_args(base),
         }
     };
@@ -969,6 +595,9 @@ fn extract_top_command(
         TopCommand::Rehearse => Command::Rehearse(RehearseCommand::from_arg_matches(sub_matches)?),
         TopCommand::Workspace => {
             Command::Workspace(WorkspaceCommand::from_arg_matches(sub_matches)?)
+        }
+        TopCommand::Completions => {
+            Command::Completions(CompletionsArgs::from_arg_matches(sub_matches)?)
         }
         TopCommand::Bugreport => Command::Bugreport(BugreportArgs::from_arg_matches(sub_matches)?),
     };
