@@ -16,9 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-use rand_chacha::rand_core::{Rng, SeedableRng};
-use rand_chacha::ChaCha20Rng;
-
+use crate::prng::BenchRng;
 use crate::stats::nearest_rank;
 use crate::workload::below;
 
@@ -76,7 +74,7 @@ fn path_of(index: u64) -> String {
 }
 
 fn content_of(seed: u64, index: u64, revision: u64) -> Vec<u8> {
-    let mut rng = ChaCha20Rng::seed_from_u64(seed ^ index.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let mut rng = BenchRng::seed_from_u64(seed ^ index.wrapping_mul(0x9E37_79B9_7F4A_7C15));
     rng.set_stream(revision);
     let mut text = String::new();
     for line in 0..16u32 {
@@ -118,7 +116,7 @@ pub fn fixture_stream(config: &FixtureConfig) -> Vec<u8> {
             &content_of(config.seed, index, 0),
         );
     }
-    let mut rng = ChaCha20Rng::seed_from_u64(config.seed);
+    let mut rng = BenchRng::seed_from_u64(config.seed);
     rng.set_stream(u64::MAX);
     let mut commit = 2u64;
     while commit <= config.commits {
