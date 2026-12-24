@@ -289,8 +289,10 @@ fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
         &["hosted", "enable-sync"],
         &["git", "colocate"],
         &["git", "sync"],
+        &["git", "sync", "--allow-unavailable"],
         &["git", "fetch", "--all"],
         &["git", "mapping", "--json"],
+        &["verify", "--trusted-only", "--local-trust-only"],
         &["file", "list", "--json"],
         &["file", "show", "README.md"],
         &["file", "annotate", "README.md"],
@@ -305,6 +307,7 @@ fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
         &["rehearse", "pairs", "--json"],
         // Agent (optional subcommand + trailing command after --)
         &["agent", "--name", "bot", "--hours", "2", "--", "true"],
+        &["agent", "--allow-expired-exit", "--", "true"],
         &["agent", "--", "echo", "-h", "--no-pager"],
         &["agent", "list", "--json"],
         &["agent", "show", "abcd", "--stat"],

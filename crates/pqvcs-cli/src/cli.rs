@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Command as ClapCommand, CommandFactory, Parser, Subcommand};
 
+mod color;
 mod dispatch;
 #[cfg(test)]
 mod tests;
@@ -598,7 +599,7 @@ pub fn run_binary() -> ExitCode {
         }
     }
 
-    let (early_color, early_json) = dispatch::scan_color_and_json(&raw_args);
+    let (early_color, early_json) = color::scan_color_and_json(&raw_args);
     let expanded_args = match expand_cli_aliases(raw_args) {
         Ok(args) => args,
         Err(e) => {

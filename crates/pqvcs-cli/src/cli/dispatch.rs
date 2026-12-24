@@ -11,6 +11,7 @@ use std::ffi::{OsStr, OsString};
 
 use clap::{Args, Command as ClapCommand, CommandFactory, FromArgMatches, Subcommand};
 
+use super::color::{apply_clap_color, resolve_clap_color_choice};
 use super::{Cli, Command, GlobalArgs};
 use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
@@ -29,7 +30,9 @@ use crate::commands::file::{
     FileAnnotateArgs, FileCommand, FileListArgs, FileSearchArgs, FileShowArgs,
 };
 use crate::commands::gc::GcArgs;
-use crate::commands::git::{FetchArgs, GitCommand, LfsArgs, MappingArgs, PushArgs, SubmoduleArgs};
+use crate::commands::git::{
+    FetchArgs, GitCommand, LfsArgs, MappingArgs, PushArgs, SubmoduleArgs, SyncArgs,
+};
 use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
     TrustPublisherArgs, UnenrollArgs,
@@ -68,7 +71,6 @@ use crate::commands::undo::UndoArgs;
 use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::WhoArgs;
-use crate::term::ColorChoice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopCommand {
@@ -490,7 +492,7 @@ impl NestedChild {
             Self::HostedDisableSync => ClapCommand::new("disable-sync"),
             Self::HostedEnableSync => ClapCommand::new("enable-sync"),
             Self::GitColocate => ClapCommand::new("colocate"),
-            Self::GitSync => ClapCommand::new("sync"),
+            Self::GitSync => SyncArgs::augment_args(ClapCommand::new("sync")),
             Self::GitFetch => FetchArgs::augment_args(ClapCommand::new("fetch")),
             Self::GitPush => PushArgs::augment_args(ClapCommand::new("push")),
             Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
@@ -581,7 +583,7 @@ impl NestedChild {
             Self::HostedDisableSync => Command::Hosted(Box::new(HostedCommand::DisableSync)),
             Self::HostedEnableSync => Command::Hosted(Box::new(HostedCommand::EnableSync)),
             Self::GitColocate => Command::Git(GitCommand::Colocate),
-            Self::GitSync => Command::Git(GitCommand::Sync),
+            Self::GitSync => Command::Git(GitCommand::Sync(SyncArgs::from_arg_matches(matches)?)),
             Self::GitFetch => {
                 Command::Git(GitCommand::Fetch(FetchArgs::from_arg_matches(matches)?))
             }
@@ -909,78 +911,6 @@ pub(super) fn targets_proof_verify(args: &[OsString]) -> bool {
             child: Some(NestedChild::ProofVerify),
         })
     )
-}
-
-/// Scans CLI arguments before `--` for an explicit `--color` value and `--json`
-/// so pre-parse errors and `clap` diagnostics honor color suppression rules.
-pub(super) fn scan_color_and_json(args: &[OsString]) -> (ColorChoice, bool) {
-    let mut color = ColorChoice::Auto;
-    let mut is_json = false;
-    let mut idx = 1usize;
-    while let Some(arg) = args.get(idx) {
-        let Some(text) = arg.to_str() else {
-            idx = idx.saturating_add(1);
-            continue;
-        };
-        if text == "--" {
-            break;
-        }
-        if text == "--json" {
-            is_json = true;
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text == "--color" {
-            if let Some(next) = args.get(idx.saturating_add(1)).and_then(|v| v.to_str()) {
-                if let Some(parsed) = parse_color_choice(next) {
-                    color = parsed;
-                    idx = idx.saturating_add(2);
-                    continue;
-                }
-            }
-        } else if let Some(rest) = text.strip_prefix("--color=") {
-            if let Some(parsed) = parse_color_choice(rest) {
-                color = parsed;
-            }
-        }
-        idx = idx.saturating_add(1);
-    }
-    (color, is_json)
-}
-
-fn parse_color_choice(value: &str) -> Option<ColorChoice> {
-    match value {
-        "auto" => Some(ColorChoice::Auto),
-        "always" => Some(ColorChoice::Always),
-        "never" => Some(ColorChoice::Never),
-        _ => None,
-    }
-}
-
-fn resolve_clap_color_choice(args: &[OsString]) -> clap::ColorChoice {
-    let (color, is_json) = scan_color_and_json(args);
-    if is_json || color == ColorChoice::Never {
-        return clap::ColorChoice::Never;
-    }
-    if color == ColorChoice::Always {
-        return clap::ColorChoice::Always;
-    }
-    if crate::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
-        return clap::ColorChoice::Never;
-    }
-    if crate::env::var_os("TERM").is_some_and(|v| v == "dumb") {
-        return clap::ColorChoice::Never;
-    }
-    clap::ColorChoice::Auto
-}
-
-fn apply_clap_color(cmd: ClapCommand, color: clap::ColorChoice) -> ClapCommand {
-    let cmd = cmd.color(color);
-    if color == clap::ColorChoice::Never {
-        cmd.styles(clap::builder::Styles::plain())
-    } else {
-        cmd
-    }
 }
 
 pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
