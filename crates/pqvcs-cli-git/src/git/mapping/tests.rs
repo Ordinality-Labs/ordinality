@@ -655,4 +655,87 @@ mod git_tests {
         assert_eq!(incremental.records, full.records);
         assert_eq!(incremental.sync_point, full.sync_point);
     }
+
+    #[test]
+    fn load_read_only_with_store_skips_store_on_warm_cache_and_reads_tail_only() {
+        struct CountingStore<'a, S> {
+            inner: &'a S,
+            reads: std::cell::Cell<usize>,
+        }
+
+        impl<S: ObjectStore> ObjectStore for CountingStore<'_, S> {
+            fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+                self.inner.put(encoded)
+            }
+
+            fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+                self.reads.set(self.reads.get().saturating_add(1));
+                self.inner.get(id)
+            }
+
+            fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+                self.inner.contains(id)
+            }
+        }
+
+        let mut f = fixture();
+        let wc = init(&mut f);
+        let rev1 = revision(&f.repo, ChangeId([61; 16]), None, b"rev1");
+        let (git1, rec1) = store_commit(&f, &rev1, "c1", Origin::Observed);
+        let sync1 = GitSyncRecord::new(
+            FORMAT,
+            HeadState::Detached(git1.clone()),
+            vec![],
+            vec![rec1],
+            vec![rev1.clone()],
+        )
+        .unwrap();
+        let view1 = view(&wc, Some(&rev1));
+        record_sync(&mut f, op_type::GIT_IMPORT, &view1, &sync1);
+
+        // Warm cache.
+        let _ = load(&f.repo, &f.idx).unwrap();
+        let cache_bytes = fs::read(cache_path(&f.repo)).unwrap();
+
+        // Warm-cache hit performs zero ObjectStore reads.
+        let counted = CountingStore {
+            inner: f.repo.store(),
+            reads: std::cell::Cell::new(0),
+        };
+        let loaded = load_read_only_with_store(&f.repo, &counted, &f.idx).unwrap();
+        assert_eq!(loaded.revision_for_git(&git1), Some(&rev1));
+        assert_eq!(counted.reads.get(), 0);
+
+        // Appending a second sync replays only the uncached tail without updating cache.
+        let change2 = ChangeId([62; 16]);
+        let rev2 = revision(&f.repo, change2, Some(&rev1), b"rev2");
+        let (git2, rec2) = store_commit_with_meta(
+            &f,
+            &rev2,
+            Some(&git1),
+            Some(change2),
+            "c2",
+            Origin::Exported,
+        );
+        let sync2 = GitSyncRecord::new(
+            FORMAT,
+            HeadState::Detached(git2.clone()),
+            vec![],
+            vec![rec2],
+            vec![],
+        )
+        .unwrap();
+        record_sync(&mut f, op_type::GIT_EXPORT, &view1, &sync2);
+
+        let counted_tail = CountingStore {
+            inner: f.repo.store(),
+            reads: std::cell::Cell::new(0),
+        };
+        let loaded_tail = load_read_only_with_store(&f.repo, &counted_tail, &f.idx).unwrap();
+        assert_eq!(loaded_tail.revision_for_git(&git1), Some(&rev1));
+        assert_eq!(loaded_tail.revision_for_git(&git2), Some(&rev2));
+        // Only sync2, rec2, and rev2 Change should be read (3 objects, not sync1/rec1/rev1).
+        assert_eq!(counted_tail.reads.get(), 3);
+        assert_eq!(fs::read(cache_path(&f.repo)).unwrap(), cache_bytes);
+    }
 }

@@ -476,37 +476,38 @@ fn append_batch_rollback_sync_failure_poisons_state() {
 }
 
 #[test]
-fn read_frame_validates_prefix_crc_and_short_reads() {
-    let valid = frame(b"hello world");
-    let body = read_frame(&mut valid.as_slice(), 3, 11).unwrap();
-    assert_eq!(body, b"hello world");
+fn build_prefix_crcs_matches_crc32c_for_all_prefixes() {
+    // Empty input.
+    assert_eq!(build_prefix_crcs(&[]), vec![0]);
 
-    // Empty body frame is valid.
-    let empty = frame(b"");
-    assert_eq!(read_frame(&mut empty.as_slice(), 0, 0).unwrap(), b"");
+    // Standard Castagnoli check vector ("123456789" -> 0xE3069283).
+    let check = b"123456789";
+    let check_table = build_prefix_crcs(check);
+    assert_eq!(check_table.len(), check.len() + 1);
+    for k in 0..=check.len() {
+        assert_eq!(check_table[k], crc32c::crc32c(&check[..k]), "prefix {k}");
+    }
+    assert_eq!(*check_table.last().unwrap(), 0xE306_9283);
 
-    // Short read at EOF.
-    let mut short = &valid[..valid.len() - 1];
-    assert!(matches!(
-        read_frame(&mut short, 4, 11),
-        Err(KernelError::Corrupt { index: 4 })
-    ));
+    // Every single byte value 0..=255.
+    for b in 0u8..=255 {
+        let table = build_prefix_crcs(&[b]);
+        assert_eq!(table, vec![0, crc32c::crc32c(&[b])], "byte {b:#04x}");
+    }
 
-    // Length prefix mismatch.
-    let mut bad_prefix = valid.clone();
-    bad_prefix[3] ^= 1;
-    assert!(matches!(
-        read_frame(&mut bad_prefix.as_slice(), 5, 11),
-        Err(KernelError::Corrupt { index: 5 })
-    ));
-
-    // CRC32C trailer mismatch.
-    let mut bad_crc = valid;
-    *bad_crc.last_mut().unwrap() ^= 1;
-    assert!(matches!(
-        read_frame(&mut bad_crc.as_slice(), 6, 11),
-        Err(KernelError::Corrupt { index: 6 })
-    ));
+    // All 256 byte values in sequence plus pseudo-random multi-KiB payload.
+    let mut data: Vec<u8> = (0u8..=255).collect();
+    let mut state: u32 = 0x1234_5678;
+    for _ in 0..4096 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        data.push((state >> 24) as u8);
+    }
+    let table = build_prefix_crcs(&data);
+    assert_eq!(table.len(), data.len() + 1);
+    for k in (0..=data.len()).step_by(29) {
+        assert_eq!(table[k], crc32c::crc32c(&data[..k]), "prefix {k}");
+    }
+    assert_eq!(*table.last().unwrap(), crc32c::crc32c(&data));
 }
 
 #[test]
@@ -558,12 +559,17 @@ fn read_frame_into_reuses_buffer_and_validates_errors() {
 
 #[cfg(unix)]
 #[test]
-fn read_frame_at_reads_without_moving_cursor_and_detects_corruption() {
-    let dir = TestDir::new("frames-read-at");
+fn read_frame_at_into_reads_without_moving_cursor_and_detects_corruption() {
+    let dir = TestDir::new("frames-read-at-into");
     let path = dir.path().join("log");
     let mut opened = open(&path, TailRule::M1, |body| Some(body.to_vec())).unwrap();
     let mut state = AppendState::default();
-    let payloads: &[&[u8]] = &[b"alpha", b"beta-payload", b"", b"gamma-delta"];
+    let payloads: &[&[u8]] = &[
+        b"alpha",
+        b"beta-payload-long-enough-to-grow-scratch",
+        b"",
+        b"gamma-delta",
+    ];
     for payload in payloads {
         append(
             &mut opened.file,
@@ -575,19 +581,21 @@ fn read_frame_at_reads_without_moving_cursor_and_detects_corruption() {
         .unwrap();
     }
 
-    // Set cursor to a known position and verify read_frame_at leaves it untouched.
+    // Set cursor to a known position and verify read_frame_at_into leaves it untouched.
     let cursor_before = opened.file.seek(SeekFrom::Start(3)).unwrap();
+    let mut scratch = Vec::new();
     for &idx in &[3usize, 0, 2, 1, 3, 0] {
         let f = opened.frames[idx];
-        let body = read_frame_at(&opened.file, f.offset, idx as u64, f.len).unwrap();
-        assert_eq!(body.as_slice(), payloads[idx]);
+        let body =
+            read_frame_at_into(&opened.file, &mut scratch, f.offset, idx as u64, f.len).unwrap();
+        assert_eq!(body, payloads[idx]);
         assert_eq!(opened.file.stream_position().unwrap(), cursor_before);
     }
 
     // Short read past EOF returns Corrupt.
     let last = opened.frames[3];
     assert!(matches!(
-        read_frame_at(&opened.file, last.offset + 1, 3, last.len),
+        read_frame_at_into(&opened.file, &mut scratch, last.offset + 1, 3, last.len),
         Err(KernelError::Corrupt { index: 3 })
     ));
 
@@ -597,7 +605,7 @@ fn read_frame_at_reads_without_moving_cursor_and_detects_corruption() {
     bytes[usize::try_from(f1.offset).unwrap() + 3] ^= 1;
     fs::write(&path, &bytes).unwrap();
     assert!(matches!(
-        read_frame_at(&opened.file, f1.offset, 1, f1.len),
+        read_frame_at_into(&opened.file, &mut scratch, f1.offset, 1, f1.len),
         Err(KernelError::Corrupt { index: 1 })
     ));
 
@@ -608,7 +616,7 @@ fn read_frame_at_reads_without_moving_cursor_and_detects_corruption() {
     bytes[crc_byte] ^= 0x80;
     fs::write(&path, &bytes).unwrap();
     assert!(matches!(
-        read_frame_at(&opened.file, f0.offset, 0, f0.len),
+        read_frame_at_into(&opened.file, &mut scratch, f0.offset, 0, f0.len),
         Err(KernelError::Corrupt { index: 0 })
     ));
     assert_eq!(opened.file.stream_position().unwrap(), cursor_before);

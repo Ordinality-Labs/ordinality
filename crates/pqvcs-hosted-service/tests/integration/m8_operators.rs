@@ -1191,7 +1191,7 @@ fn m8_operators_cutover_crash_before_or_after_cas_recovers_without_double_activa
     let receipt_for_closure = receipt0.clone();
     let epoch_for_closure = epoch1.clone();
     let runs = seed
-        .enumerate_crashes(move |fs| {
+        .enumerate_distinct_crashes(move |fs| {
             let mut service = rotation_service(fs);
             let _ = service.activate_successor(
                 &epoch_for_closure,
