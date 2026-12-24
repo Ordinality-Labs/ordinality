@@ -473,7 +473,7 @@ fn positive_simulated_crash_matrix_reopens_only_exact_canonical_versions() {
         .expect("two-event canonical version")
         .clone();
     let runs = seed
-        .enumerate_crashes(|fs| {
+        .enumerate_distinct_crashes(|fs| {
             let mut reopened = RealProcessRecorder::open(fs, scenario_paths())
                 .expect("reopen deterministic recorder");
             capture_scenario_step(&mut reopened, fs, 2)

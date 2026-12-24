@@ -755,7 +755,7 @@ fn submit_one(fs: &mut SimFs) {
 #[test]
 fn at_c03_crash_before_after_every_submit_sync_preserves_exact_retry_and_chain() {
     let seed = bootstrap_sim().into_storage();
-    let runs = SimFs::enumerate_crashes(&seed, submit_one).expect("enumerate crashes");
+    let runs = SimFs::enumerate_distinct_crashes(&seed, submit_one).expect("enumerate crashes");
     assert!(!runs.is_empty());
 
     for run in runs {
@@ -800,7 +800,7 @@ fn at_c03_crash_during_floor_confirmation_never_invents_received() {
             .confirm_floor(&statements, &native_digest, &verify)
             .expect("confirm in crash closure");
     };
-    let runs = SimFs::enumerate_crashes(&seed, confirm).expect("enumerate floor crashes");
+    let runs = SimFs::enumerate_distinct_crashes(&seed, confirm).expect("enumerate floor crashes");
     assert!(!runs.is_empty());
 
     for run in runs {

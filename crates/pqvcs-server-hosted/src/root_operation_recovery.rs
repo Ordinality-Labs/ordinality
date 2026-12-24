@@ -9,6 +9,7 @@
 
 #![allow(missing_docs)]
 
+mod codec;
 #[cfg(test)]
 mod tests;
 
@@ -16,16 +17,14 @@ use std::fmt;
 
 use pqvcs_server_error::error::{BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::id::{Digest48, SignRequestId};
-use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
 use pqvcs_server_foundation::storage::{PublishMode, PublishReceipt, StoragePath};
-use pqvcs_server_identity::sign::{Remaining, RootKeyType, SignPurpose, VerifiedPackage};
+use pqvcs_server_identity::sign::{RootKeyType, SignPurpose, VerifiedPackage};
 use pqvcs_server_identity::strict_hss_l1::HSS_L1_LEAVES;
 use pqvcs_server_proofs::floor_custody::FloorStorageFs;
 
-const HEAD_TAG: &[u8] = b"pqvcs/root-operation/head/v1\0";
-const INTENT_TAG: &[u8] = b"pqvcs/root-operation/intent/v1\0";
-const RESULT_TAG: &[u8] = b"pqvcs/root-operation/result/v1\0";
-const NO_Q: u64 = u64::MAX;
+use codec::{decode_head, decode_intent, decode_result, encode_head, encode_intent, encode_result};
+#[cfg(test)]
+use codec::{key_code, leaf_code, purpose_code, HEAD_TAG, HEAD_TAG_V2};
 
 /// Recovery policy for one physical root key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,12 +114,19 @@ enum LeafState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct LeafEntry {
-    q: u32,
+struct LeafSpan {
+    start_q: u32,
+    end_q: u32,
     state: LeafState,
     purpose: SignPurpose,
     request_id: SignRequestId,
     digest48: [u8; 48],
+}
+
+impl LeafSpan {
+    fn len(&self) -> u32 {
+        self.end_q.saturating_sub(self.start_q).saturating_add(1)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +141,15 @@ enum HeadState {
 struct Head {
     sequence: u64,
     state: Option<HeadState>,
-    leaves: Vec<LeafEntry>,
+    spans: Vec<LeafSpan>,
+}
+
+impl Head {
+    fn next_q(&self) -> u32 {
+        self.spans
+            .last()
+            .map_or(0, |span| span.end_q.saturating_add(1))
+    }
 }
 
 /// Exact root-operation recovery failure.
@@ -199,86 +213,6 @@ impl From<StorageFailure> for RootOperationError {
     }
 }
 
-fn purpose_code(p: SignPurpose) -> u64 {
-    match p {
-        SignPurpose::LogKeyCertificate => 1,
-        SignPurpose::WitnessConfiguration => 2,
-        SignPurpose::AuthorityEraTransition => 3,
-        SignPurpose::RootRevocation => 4,
-        SignPurpose::ReleaseManifest => 5,
-        SignPurpose::Checkpoint => 101,
-        SignPurpose::LandReceipt => 102,
-    }
-}
-
-fn purpose_decode(v: u64) -> Option<SignPurpose> {
-    match v {
-        1 => Some(SignPurpose::LogKeyCertificate),
-        2 => Some(SignPurpose::WitnessConfiguration),
-        3 => Some(SignPurpose::AuthorityEraTransition),
-        4 => Some(SignPurpose::RootRevocation),
-        5 => Some(SignPurpose::ReleaseManifest),
-        101 => Some(SignPurpose::Checkpoint),
-        102 => Some(SignPurpose::LandReceipt),
-        _ => None,
-    }
-}
-
-fn key_code(k: RootKeyType) -> u64 {
-    match k {
-        RootKeyType::Composite => 1,
-        RootKeyType::HssL1 => 2,
-    }
-}
-
-fn key_decode(v: u64) -> Option<RootKeyType> {
-    match v {
-        1 => Some(RootKeyType::Composite),
-        2 => Some(RootKeyType::HssL1),
-        _ => None,
-    }
-}
-
-fn leaf_code(s: LeafState) -> u64 {
-    match s {
-        LeafState::Reserved => 1,
-        LeafState::Issued => 2,
-        LeafState::Burned => 3,
-    }
-}
-
-fn leaf_decode(v: u64) -> Option<LeafState> {
-    match v {
-        1 => Some(LeafState::Reserved),
-        2 => Some(LeafState::Issued),
-        3 => Some(LeafState::Burned),
-        _ => None,
-    }
-}
-
-fn backend_code(k: BackendErrorKind) -> u64 {
-    match k {
-        BackendErrorKind::Unavailable => 1,
-        BackendErrorKind::ProtocolViolation => 2,
-        BackendErrorKind::CorruptedState => 3,
-        BackendErrorKind::Rejected => 4,
-        BackendErrorKind::CapacityExceeded => 5,
-        BackendErrorKind::Unknown => 6,
-    }
-}
-
-fn backend_decode(v: u64) -> Option<BackendErrorKind> {
-    match v {
-        1 => Some(BackendErrorKind::Unavailable),
-        2 => Some(BackendErrorKind::ProtocolViolation),
-        3 => Some(BackendErrorKind::CorruptedState),
-        4 => Some(BackendErrorKind::Rejected),
-        5 => Some(BackendErrorKind::CapacityExceeded),
-        6 => Some(BackendErrorKind::Unknown),
-        _ => None,
-    }
-}
-
 fn root_dir(root: &[u8; 48]) -> String {
     format!("root-operations/{}", Digest48::from_array(*root).hex())
 }
@@ -331,274 +265,6 @@ fn read_all<S: FloorStorageFs>(
         Err(BoundedReadError::Storage(error)) => return Err(error.into()),
     };
     Ok(Some((out, generation, fence)))
-}
-
-fn encode_head(
-    root: &[u8; 48],
-    key: RootKeyType,
-    head: &Head,
-) -> Result<Vec<u8>, RootOperationError> {
-    let bad = || RootOperationError::MalformedStoredRecord("head");
-    let mut out = Vec::new();
-    out.extend_from_slice(HEAD_TAG);
-    put_b(&mut out, root).map_err(|_| bad())?;
-    put_u64(&mut out, key_code(key));
-    let (state, request) = match head.state.unwrap_or(HeadState::Idle) {
-        HeadState::Idle => (0, None),
-        HeadState::InFlight(id) => (1, Some(id)),
-        HeadState::Quarantined => (2, None),
-        HeadState::Exhausted => (3, None),
-    };
-    put_u64(&mut out, state);
-    match request {
-        Some(id) => put_b(&mut out, id.as_bytes()).map_err(|_| bad())?,
-        None => put_b(&mut out, &[]).map_err(|_| bad())?,
-    }
-    put_u64(&mut out, head.sequence);
-    put_n(&mut out, head.leaves.len()).map_err(|_| bad())?;
-    for entry in &head.leaves {
-        put_u64(&mut out, u64::from(entry.q));
-        put_u64(&mut out, leaf_code(entry.state));
-        put_u64(&mut out, purpose_code(entry.purpose));
-        put_b(&mut out, entry.request_id.as_bytes()).map_err(|_| bad())?;
-        put_b(&mut out, &entry.digest48).map_err(|_| bad())?;
-    }
-    Ok(out)
-}
-
-fn decode_head(
-    bytes: &[u8],
-    root: &[u8; 48],
-    key: RootKeyType,
-) -> Result<Head, RootOperationError> {
-    let bad = || RootOperationError::MalformedStoredRecord("head");
-    let mut reader = Reader::new(bytes);
-    reader.tag(HEAD_TAG).map_err(|_| bad())?;
-    if reader.k().map_err(|_| bad())? != *root
-        || key_decode(reader.u64().map_err(|_| bad())?) != Some(key)
-    {
-        return Err(RootOperationError::KeyMismatch);
-    }
-    let state_code = reader.u64().map_err(|_| bad())?;
-    let id_bytes = reader.b().map_err(|_| bad())?;
-    let request = if id_bytes.bytes.is_empty() {
-        None
-    } else {
-        Some(SignRequestId::from_slice(id_bytes.bytes).map_err(|_| bad())?)
-    };
-    let state = match (state_code, request) {
-        (0, None) => HeadState::Idle,
-        (1, Some(id)) => HeadState::InFlight(id),
-        (2, None) => HeadState::Quarantined,
-        (3, None) => HeadState::Exhausted,
-        _ => return Err(bad()),
-    };
-    let sequence = reader.u64().map_err(|_| bad())?;
-    let count = reader.count(1).map_err(|_| bad())?;
-    let mut leaves = Vec::new();
-    for index in 0..count {
-        let q64 = reader.u64().map_err(|_| bad())?;
-        let q = u32::try_from(q64).map_err(|_| bad())?;
-        if q != u32::try_from(index).map_err(|_| bad())? || q >= HSS_L1_LEAVES {
-            return Err(RootOperationError::LedgerInconsistent("non-contiguous q"));
-        }
-        let state = leaf_decode(reader.u64().map_err(|_| bad())?).ok_or_else(bad)?;
-        let purpose = purpose_decode(reader.u64().map_err(|_| bad())?).ok_or_else(bad)?;
-        let request_bytes = reader.b_exact(16).map_err(|_| bad())?;
-        let request_id = SignRequestId::from_slice(request_bytes.bytes).map_err(|_| bad())?;
-        let digest_bytes = reader.b_exact(48).map_err(|_| bad())?;
-        let mut digest48 = [0u8; 48];
-        digest48.copy_from_slice(digest_bytes.bytes);
-        leaves.push(LeafEntry {
-            q,
-            state,
-            purpose,
-            request_id,
-            digest48,
-        });
-    }
-    reader.finish().map_err(|_| bad())?;
-    let reserved = leaves
-        .iter()
-        .filter(|entry| entry.state == LeafState::Reserved)
-        .count();
-    match state {
-        HeadState::Idle if reserved != 0 => {
-            return Err(RootOperationError::LedgerInconsistent("idle reservation"))
-        }
-        HeadState::InFlight(_) if key == RootKeyType::HssL1 && reserved != 1 => {
-            return Err(RootOperationError::LedgerInconsistent(
-                "missing reservation",
-            ));
-        }
-        _ => {}
-    }
-    Ok(Head {
-        sequence,
-        state: Some(state),
-        leaves,
-    })
-}
-
-fn encode_intent(intent: &RootOperationIntent) -> Result<Vec<u8>, RootOperationError> {
-    let bad = || RootOperationError::MalformedStoredRecord("intent");
-    let mut out = Vec::new();
-    out.extend_from_slice(INTENT_TAG);
-    put_b(&mut out, &intent.root).map_err(|_| bad())?;
-    put_b(&mut out, intent.request_id.as_bytes()).map_err(|_| bad())?;
-    put_u64(&mut out, purpose_code(intent.purpose));
-    put_b(&mut out, intent.digest48.as_bytes()).map_err(|_| bad())?;
-    put_u64(&mut out, intent.reserved_q.map_or(NO_Q, u64::from));
-    put_u64(&mut out, intent.old_generation);
-    put_u64(&mut out, intent.old_fence);
-    Ok(out)
-}
-
-fn decode_intent(bytes: &[u8]) -> Result<RootOperationIntent, RootOperationError> {
-    let bad = || RootOperationError::MalformedStoredRecord("intent");
-    let mut reader = Reader::new(bytes);
-    reader.tag(INTENT_TAG).map_err(|_| bad())?;
-    let root = reader.k().map_err(|_| bad())?;
-    let request_bytes = reader.b_exact(16).map_err(|_| bad())?;
-    let request_id = SignRequestId::from_slice(request_bytes.bytes).map_err(|_| bad())?;
-    let purpose = purpose_decode(reader.u64().map_err(|_| bad())?).ok_or_else(bad)?;
-    let digest_bytes = reader.b_exact(48).map_err(|_| bad())?;
-    let digest48 = Digest48::from_slice(digest_bytes.bytes).map_err(|_| bad())?;
-    let q64 = reader.u64().map_err(|_| bad())?;
-    let reserved_q = if q64 == NO_Q {
-        None
-    } else {
-        Some(u32::try_from(q64).map_err(|_| bad())?)
-    };
-    let old_generation = reader.u64().map_err(|_| bad())?;
-    let old_fence = reader.u64().map_err(|_| bad())?;
-    reader.finish().map_err(|_| bad())?;
-    Ok(RootOperationIntent {
-        root,
-        request_id,
-        purpose,
-        digest48,
-        reserved_q,
-        old_generation,
-        old_fence,
-    })
-}
-
-fn encode_result(
-    root: &[u8; 48],
-    id: SignRequestId,
-    purpose: SignPurpose,
-    digest48: Digest48,
-    outcome: &RootOperationOutcome,
-) -> Result<Vec<u8>, RootOperationError> {
-    let bad = || RootOperationError::MalformedStoredRecord("result");
-    let mut out = Vec::new();
-    out.extend_from_slice(RESULT_TAG);
-    put_b(&mut out, root).map_err(|_| bad())?;
-    put_b(&mut out, id.as_bytes()).map_err(|_| bad())?;
-    put_u64(&mut out, purpose_code(purpose));
-    put_b(&mut out, digest48.as_bytes()).map_err(|_| bad())?;
-    match outcome {
-        RootOperationOutcome::Success(package) => {
-            put_u64(&mut out, 1);
-            put_u64(&mut out, key_code(package.key_type()));
-            put_u64(&mut out, package.one_time_index().map_or(NO_Q, u64::from));
-            let (kind, count) = match package.remaining() {
-                Remaining::Unlimited => (0, 0),
-                Remaining::Count(count) => (1, count),
-                Remaining::Unknown => (2, 0),
-            };
-            put_u64(&mut out, kind);
-            put_u64(&mut out, count);
-            put_b(&mut out, package.signature()).map_err(|_| bad())?;
-            put_b(&mut out, package.verification_key()).map_err(|_| bad())?;
-        }
-        RootOperationOutcome::BackendError(kind) => {
-            put_u64(&mut out, 2);
-            put_u64(&mut out, backend_code(*kind));
-        }
-        RootOperationOutcome::Burned {
-            last_burned_q,
-            evidence_digest,
-        } => {
-            put_u64(&mut out, 3);
-            put_u64(&mut out, u64::from(*last_burned_q));
-            put_b(&mut out, evidence_digest).map_err(|_| bad())?;
-        }
-        RootOperationOutcome::Quarantined => put_u64(&mut out, 4),
-        RootOperationOutcome::Exhausted => put_u64(&mut out, 5),
-    }
-    Ok(out)
-}
-
-fn decode_result(
-    bytes: &[u8],
-) -> Result<
-    (
-        [u8; 48],
-        SignRequestId,
-        SignPurpose,
-        Digest48,
-        RootOperationOutcome,
-    ),
-    RootOperationError,
-> {
-    let bad = || RootOperationError::MalformedStoredRecord("result");
-    let mut reader = Reader::new(bytes);
-    reader.tag(RESULT_TAG).map_err(|_| bad())?;
-    let root = reader.k().map_err(|_| bad())?;
-    let request_bytes = reader.b_exact(16).map_err(|_| bad())?;
-    let id = SignRequestId::from_slice(request_bytes.bytes).map_err(|_| bad())?;
-    let purpose = purpose_decode(reader.u64().map_err(|_| bad())?).ok_or_else(bad)?;
-    let digest_bytes = reader.b_exact(48).map_err(|_| bad())?;
-    let digest48 = Digest48::from_slice(digest_bytes.bytes).map_err(|_| bad())?;
-    let outcome = match reader.u64().map_err(|_| bad())? {
-        1 => {
-            let key_type = key_decode(reader.u64().map_err(|_| bad())?).ok_or_else(bad)?;
-            let q64 = reader.u64().map_err(|_| bad())?;
-            let q = if q64 == NO_Q { None } else { Some(q64) };
-            let remaining_kind = reader.u64().map_err(|_| bad())?;
-            let remaining_count = reader.u64().map_err(|_| bad())?;
-            let remaining = match remaining_kind {
-                0 if remaining_count == 0 => Remaining::Unlimited,
-                1 => Remaining::Count(remaining_count),
-                2 if remaining_count == 0 => Remaining::Unknown,
-                _ => return Err(bad()),
-            };
-            let signature = reader.b().map_err(|_| bad())?.bytes.to_vec();
-            let verification_key = reader.b().map_err(|_| bad())?.bytes.to_vec();
-            let package = VerifiedPackage::new(pqvcs_server_identity::sign::VerifiedPackageParts {
-                request_id: id,
-                purpose,
-                digest48,
-                key_type,
-                signature,
-                verification_key,
-                one_time_index: q,
-                remaining,
-            })
-            .map_err(|_| RootOperationError::InvalidResultPackage)?;
-            RootOperationOutcome::Success(Box::new(package))
-        }
-        2 => RootOperationOutcome::BackendError(
-            backend_decode(reader.u64().map_err(|_| bad())?).ok_or_else(bad)?,
-        ),
-        3 => {
-            let last = reader.u64().map_err(|_| bad())?;
-            let evidence = reader.b_exact(48).map_err(|_| bad())?;
-            let mut evidence_digest = [0u8; 48];
-            evidence_digest.copy_from_slice(evidence.bytes);
-            RootOperationOutcome::Burned {
-                last_burned_q: u32::try_from(last).map_err(|_| bad())?,
-                evidence_digest,
-            }
-        }
-        4 => RootOperationOutcome::Quarantined,
-        5 => RootOperationOutcome::Exhausted,
-        _ => return Err(bad()),
-    };
-    reader.finish().map_err(|_| bad())?;
-    Ok((root, id, purpose, digest48, outcome))
 }
 
 /// Durable ledger and recovery state machine for one physical root key.
@@ -721,15 +387,17 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             remaining: 0,
             unavailable: 0,
         };
-        for entry in &self.head.leaves {
-            match entry.state {
-                LeafState::Issued => inventory.issued = inventory.issued.saturating_add(1),
-                LeafState::Burned => inventory.burned = inventory.burned.saturating_add(1),
-                LeafState::Reserved => inventory.reserved = inventory.reserved.saturating_add(1),
+        for span in &self.head.spans {
+            let count = span.len();
+            match span.state {
+                LeafState::Issued => inventory.issued = inventory.issued.saturating_add(count),
+                LeafState::Burned => inventory.burned = inventory.burned.saturating_add(count),
+                LeafState::Reserved => {
+                    inventory.reserved = inventory.reserved.saturating_add(count);
+                }
             }
         }
-        inventory.remaining = HSS_L1_LEAVES
-            .saturating_sub(u32::try_from(self.head.leaves.len()).unwrap_or(HSS_L1_LEAVES));
+        inventory.remaining = HSS_L1_LEAVES.saturating_sub(self.head.next_q());
         if self.head.state == Some(HeadState::Exhausted) {
             inventory.unavailable = inventory.remaining;
             inventory.remaining = 0;
@@ -889,8 +557,7 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             HeadState::Idle => {}
         }
         let reserved_q = if self.key_type == RootKeyType::HssL1 {
-            let q = u32::try_from(self.head.leaves.len())
-                .map_err(|_| RootOperationError::FinalLeafExhausted)?;
+            let q = self.head.next_q();
             if q >= HSS_L1_LEAVES {
                 return Err(RootOperationError::FinalLeafExhausted);
             }
@@ -934,8 +601,9 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         }
         let mut head = self.head.clone();
         if let Some(q) = reserved_q {
-            head.leaves.push(LeafEntry {
-                q,
+            head.spans.push(LeafSpan {
+                start_q: q,
+                end_q: q,
                 state: LeafState::Reserved,
                 purpose,
                 request_id,
@@ -952,13 +620,14 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         Ok(BeginRootOperation::Dispatch(Box::new(intent)))
     }
 
-    fn reserved(&self, id: SignRequestId) -> Result<LeafEntry, RootOperationError> {
+    fn reserved(&self, id: SignRequestId) -> Result<LeafSpan, RootOperationError> {
         if self.in_flight() != Some(id) {
             return Err(RootOperationError::NoInFlightOperation);
         }
         if self.key_type == RootKeyType::Composite {
-            return Ok(LeafEntry {
-                q: 0,
+            return Ok(LeafSpan {
+                start_q: 0,
+                end_q: 0,
                 state: LeafState::Reserved,
                 purpose: SignPurpose::WitnessConfiguration,
                 request_id: id,
@@ -966,10 +635,10 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             });
         }
         self.head
-            .leaves
+            .spans
             .iter()
             .rev()
-            .find(|entry| entry.state == LeafState::Reserved)
+            .find(|span| span.state == LeafState::Reserved)
             .cloned()
             .ok_or(RootOperationError::NoInFlightOperation)
     }
@@ -991,14 +660,14 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         &mut self,
         id: SignRequestId,
         package: &VerifiedPackage,
-    ) -> Result<LeafEntry, RootOperationError> {
+    ) -> Result<LeafSpan, RootOperationError> {
         let entry = self.reserved(id)?;
         let intent = self
             .read_intent(id)?
             .ok_or(RootOperationError::NoInFlightOperation)?;
         self.validate_package_binding(id, intent.purpose, intent.digest48, package)?;
         if self.key_type == RootKeyType::HssL1
-            && package.one_time_index() != Some(u64::from(entry.q))
+            && package.one_time_index() != Some(u64::from(entry.start_q))
         {
             return Err(RootOperationError::ReturnedQMismatch);
         }
@@ -1044,12 +713,13 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             }
         }
         if self.key_type == RootKeyType::HssL1
-            && !self.head.leaves.iter().any(|leaf| {
-                leaf.request_id == id
-                    && leaf.purpose == purpose
-                    && leaf.digest48 == digest48.to_array()
-                    && Some(u64::from(leaf.q)) == package.one_time_index()
-                    && matches!(leaf.state, LeafState::Reserved | LeafState::Issued)
+            && !self.head.spans.iter().any(|span| {
+                span.start_q == span.end_q
+                    && span.request_id == id
+                    && span.purpose == purpose
+                    && span.digest48 == digest48.to_array()
+                    && Some(u64::from(span.start_q)) == package.one_time_index()
+                    && matches!(span.state, LeafState::Reserved | LeafState::Issued)
             })
         {
             return Err(RootOperationError::ReturnedQMismatch);
@@ -1074,9 +744,13 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         self.write_result(id, purpose, digest48, &outcome)?;
         let mut head = self.head.clone();
         if self.key_type == RootKeyType::HssL1
-            && let Some(leaf) = head.leaves.iter_mut().find(|leaf| leaf.q == entry.q)
+            && let Some(span) = head
+                .spans
+                .iter_mut()
+                .rev()
+                .find(|span| span.state == LeafState::Reserved && span.start_q == entry.start_q)
         {
-            leaf.state = LeafState::Issued;
+            span.state = LeafState::Issued;
         }
         head.state = Some(HeadState::Idle);
         self.publish_head(head)
@@ -1095,7 +769,8 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         let outcome = RootOperationOutcome::BackendError(kind);
         self.write_result(id, intent.purpose, intent.digest48, &outcome)?;
         let mut head = self.head.clone();
-        head.leaves.retain(|leaf| leaf.q != entry.q);
+        head.spans
+            .retain(|span| !(span.state == LeafState::Reserved && span.start_q == entry.start_q));
         head.state = Some(HeadState::Idle);
         self.publish_head(head)
     }
@@ -1114,7 +789,8 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             &RootOperationOutcome::Exhausted,
         )?;
         let mut head = self.head.clone();
-        head.leaves.retain(|leaf| leaf.q != entry.q);
+        head.spans
+            .retain(|span| !(span.state == LeafState::Reserved && span.start_q == entry.start_q));
         head.state = Some(HeadState::Exhausted);
         self.publish_head(head)
     }
@@ -1130,6 +806,32 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         self.complete_success(id, package)
     }
 
+    fn apply_burned_span(
+        head: &mut Head,
+        entry: &LeafSpan,
+        last_burned_q: u32,
+        evidence_digest: [u8; 48],
+    ) -> Result<(), RootOperationError> {
+        if last_burned_q < entry.start_q || last_burned_q >= HSS_L1_LEAVES {
+            return Err(RootOperationError::LedgerInconsistent("invalid burn range"));
+        }
+        match head.spans.last_mut() {
+            Some(span)
+                if span.state == LeafState::Reserved
+                    && span.start_q == entry.start_q
+                    && span.end_q == entry.start_q =>
+            {
+                span.end_q = last_burned_q;
+                span.state = LeafState::Burned;
+                span.digest48 = evidence_digest;
+                Ok(())
+            }
+            _ => Err(RootOperationError::LedgerInconsistent(
+                "missing trailing reservation",
+            )),
+        }
+    }
+
     /// Burns the ambiguous leaf and all proven skipped leaves after injected
     /// external evidence qualification.
     pub fn reconcile_burned<V: RootBurnEvidenceVerifier>(
@@ -1141,7 +843,10 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             .in_flight()
             .ok_or(RootOperationError::NoInFlightOperation)?;
         let entry = self.reserved(id)?;
-        if evidence.root != self.root || evidence.request_id != id || evidence.first_q != entry.q {
+        if evidence.root != self.root
+            || evidence.request_id != id
+            || evidence.first_q != entry.start_q
+        {
             return Err(RootOperationError::EvidenceScopeMismatch);
         }
         if evidence.next_q > HSS_L1_LEAVES || evidence.next_q <= evidence.first_q {
@@ -1162,21 +867,8 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             &outcome,
         )?;
         let mut head = self.head.clone();
-        for leaf in &mut head.leaves {
-            if leaf.q >= entry.q && leaf.q <= last {
-                leaf.state = LeafState::Burned;
-                leaf.digest48 = evidence.evidence_digest;
-            }
-        }
-        let have = u32::try_from(head.leaves.len()).unwrap_or(HSS_L1_LEAVES);
-        for q in have..last.saturating_add(1) {
-            head.leaves.push(LeafEntry {
-                q,
-                state: LeafState::Burned,
-                purpose: entry.purpose,
-                request_id: id,
-                digest48: evidence.evidence_digest,
-            });
+        if self.key_type == RootKeyType::HssL1 {
+            Self::apply_burned_span(&mut head, &entry, last, evidence.evidence_digest)?;
         }
         head.state = Some(HeadState::Idle);
         self.publish_head(head)
@@ -1227,38 +919,33 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         match outcome {
             RootOperationOutcome::Success(package) => {
                 self.validate_package(id, package)?;
-                if let Some(leaf) = head.leaves.iter_mut().find(|leaf| leaf.q == entry.q) {
-                    leaf.state = LeafState::Issued;
+                if self.key_type == RootKeyType::HssL1
+                    && let Some(span) = head.spans.iter_mut().rev().find(|span| {
+                        span.state == LeafState::Reserved && span.start_q == entry.start_q
+                    })
+                {
+                    span.state = LeafState::Issued;
                 }
                 head.state = Some(HeadState::Idle);
             }
             RootOperationOutcome::BackendError(_) => {
-                head.leaves.retain(|leaf| leaf.q != entry.q);
+                head.spans.retain(|span| {
+                    !(span.state == LeafState::Reserved && span.start_q == entry.start_q)
+                });
                 head.state = Some(HeadState::Idle);
             }
             RootOperationOutcome::Exhausted => {
-                head.leaves.retain(|leaf| leaf.q != entry.q);
+                head.spans.retain(|span| {
+                    !(span.state == LeafState::Reserved && span.start_q == entry.start_q)
+                });
                 head.state = Some(HeadState::Exhausted);
             }
             RootOperationOutcome::Burned {
                 last_burned_q,
                 evidence_digest,
             } => {
-                for leaf in &mut head.leaves {
-                    if leaf.q >= entry.q && leaf.q <= *last_burned_q {
-                        leaf.state = LeafState::Burned;
-                        leaf.digest48 = *evidence_digest;
-                    }
-                }
-                let have = u32::try_from(head.leaves.len()).unwrap_or(HSS_L1_LEAVES);
-                for q in have..last_burned_q.saturating_add(1) {
-                    head.leaves.push(LeafEntry {
-                        q,
-                        state: LeafState::Burned,
-                        purpose: entry.purpose,
-                        request_id: id,
-                        digest48: *evidence_digest,
-                    });
+                if self.key_type == RootKeyType::HssL1 {
+                    Self::apply_burned_span(&mut head, &entry, *last_burned_q, *evidence_digest)?;
                 }
                 head.state = Some(HeadState::Idle);
             }

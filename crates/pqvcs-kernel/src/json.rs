@@ -38,9 +38,29 @@ impl Json {
         }
     }
 
+    /// Fast lower-bound byte estimate for pre-sizing output buffers without
+    /// allocating intermediate strings.
+    pub(crate) fn estimated_len(&self) -> usize {
+        match self {
+            Self::Null | Self::Bool(true) => 4,
+            Self::Bool(false) => 5,
+            Self::Number(_) => 10,
+            Self::Signed(_) => 11,
+            Self::String(s) => s.len().saturating_add(2),
+            Self::Array(values) => values.iter().fold(2usize, |acc, value| {
+                acc.saturating_add(value.estimated_len()).saturating_add(1)
+            }),
+            Self::Object(members) => members.iter().fold(2usize, |acc, (key, value)| {
+                acc.saturating_add(key.len())
+                    .saturating_add(4)
+                    .saturating_add(value.estimated_len())
+            }),
+        }
+    }
+
     /// Serialize exactly as one minified JSON value.
     pub fn render(&self) -> String {
-        let mut out = String::new();
+        let mut out = String::with_capacity(self.estimated_len().max(256));
         self.write(&mut out);
         out
     }
@@ -435,15 +455,14 @@ pub fn write_json_string(value: &str, out: &mut String) {
 
 /// Format one minified, newline-terminated JSON success envelope.
 pub fn success_envelope(schema: &str, command: &str, data: Json) -> String {
-    let envelope = Json::Object(vec![
-        ("schema", Json::text(schema)),
-        ("command", Json::text(command)),
-        ("ok", Json::Bool(true)),
-        ("data", data),
-    ]);
-    let mut out = envelope.render();
-    out.push('\n');
-    out
+    let capacity = 64usize
+        .saturating_add(schema.len())
+        .saturating_add(command.len())
+        .saturating_add(data.estimated_len())
+        .max(256);
+    success_envelope_stream(schema, command, capacity, |w| {
+        w.value(&data);
+    })
 }
 
 /// Format one minified, newline-terminated JSON success envelope by streaming
@@ -484,6 +503,31 @@ pub fn try_success_envelope_stream<E>(
     Ok(writer.into_string())
 }
 
+/// Format one minified, newline-terminated JSON error envelope by streaming
+/// extra `error` object members directly into a pre-sized buffer.
+pub fn error_envelope_stream(
+    schema: &str,
+    command: &str,
+    kind: &str,
+    message: &str,
+    capacity: usize,
+    write_extra: impl FnOnce(&mut JsonObject<'_>),
+) -> String {
+    let mut writer = JsonWriter::with_capacity(capacity);
+    writer.out.push_str("{\"schema\":");
+    write_json_string(schema, &mut writer.out);
+    writer.out.push_str(",\"command\":");
+    write_json_string(command, &mut writer.out);
+    writer.out.push_str(",\"ok\":false,\"error\":");
+    writer.object(|err| {
+        err.field_str("kind", kind);
+        err.field_str("message", message);
+        write_extra(err);
+    });
+    writer.out.push_str("}\n");
+    writer.into_string()
+}
+
 /// Format one minified, newline-terminated JSON error envelope.
 ///
 /// `kind` is the stable machine-readable error code, `message` is a human
@@ -496,17 +540,24 @@ pub fn error_envelope(
     message: impl Into<String>,
     extra_fields: Vec<(&'static str, Json)>,
 ) -> String {
-    let mut members = vec![("kind", Json::text(kind)), ("message", Json::text(message))];
-    members.extend(extra_fields);
-    let envelope = Json::Object(vec![
-        ("schema", Json::text(schema)),
-        ("command", Json::text(command)),
-        ("ok", Json::Bool(false)),
-        ("error", Json::Object(members)),
-    ]);
-    let mut out = envelope.render();
-    out.push('\n');
-    out
+    let message = message.into();
+    let extra_len: usize = extra_fields.iter().fold(0usize, |acc, (k, v)| {
+        acc.saturating_add(k.len())
+            .saturating_add(4)
+            .saturating_add(v.estimated_len())
+    });
+    let capacity = 80usize
+        .saturating_add(schema.len())
+        .saturating_add(command.len())
+        .saturating_add(kind.len())
+        .saturating_add(message.len())
+        .saturating_add(extra_len)
+        .max(256);
+    error_envelope_stream(schema, command, kind, &message, capacity, |err| {
+        for (key, value) in &extra_fields {
+            err.field_value(key, value);
+        }
+    })
 }
 
 #[cfg(test)]
@@ -767,5 +818,45 @@ mod tests {
             writer.as_str(),
             "{\"exit_code\":-1073741819,\"codes\":[0,-1,137]}"
         );
+    }
+
+    #[test]
+    fn render_presizes_buffer_for_small_envelopes() {
+        let value = Json::Object(vec![
+            ("schema", Json::text("ordinality.test.v1")),
+            ("command", Json::text("version")),
+            ("ok", Json::Bool(true)),
+            ("data", Json::Object(vec![("product", Json::text("ord"))])),
+        ]);
+        let rendered = value.render();
+        assert!(rendered.capacity() >= 256);
+        assert_eq!(
+            rendered,
+            "{\"schema\":\"ordinality.test.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"ord\"}}"
+        );
+    }
+
+    #[test]
+    fn error_envelope_stream_matches_dom_error_envelope() {
+        let dom = error_envelope(
+            "ordinality.test.v1",
+            "sign",
+            "output_exists",
+            "exists",
+            vec![("signed", Json::Array(vec![Json::text("a")]))],
+        );
+        let streamed = error_envelope_stream(
+            "ordinality.test.v1",
+            "sign",
+            "output_exists",
+            "exists",
+            256,
+            |err| {
+                err.field_array("signed", |arr| {
+                    arr.str("a");
+                });
+            },
+        );
+        assert_eq!(streamed, dom);
     }
 }
