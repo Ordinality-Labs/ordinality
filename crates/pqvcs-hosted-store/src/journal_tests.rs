@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use super::journal::LOAD_JOURNAL_FROM_SQL;
 use super::{
     HostedStateStore, JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
 };
@@ -88,4 +89,12 @@ fn hosted_state_store_default_load_journal_from_filters_min_sequence() {
     let filtered = store.load_journal_from(b"s", 3).unwrap().unwrap();
     let seqs: Vec<u64> = filtered.entries.iter().map(|e| e.sequence).collect();
     assert_eq!(seqs, vec![3, 4]);
+}
+
+#[test]
+fn load_journal_from_sql_uses_primary_key_range_predicate() {
+    assert_eq!(
+        LOAD_JOURNAL_FROM_SQL,
+        "SELECT sequence,payload FROM pqvcs_hosted_store.journal WHERE scope_key=$1 AND subject=$2 AND sequence >= $3 ORDER BY sequence ASC"
+    );
 }

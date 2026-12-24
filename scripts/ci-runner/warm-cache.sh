@@ -10,6 +10,7 @@ cd "$GITHUB_WORKSPACE"
 tar -xf -
 
 export CI=true GITHUB_ACTIONS=true CARGO_INCREMENTAL=0
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 export RUSTC_WRAPPER=sccache CC="sccache cc"
 : "${SCCACHE_DIR:?cache mount required}"
 sccache --start-server
@@ -21,6 +22,8 @@ scripts/check.sh --compile-only
 # Cover Linux CI lane targets and feature sets omitted by check.sh --compile-only.
 cargo build --locked -p pqvcs-e5-test-adapter
 cargo build --locked -p pqvcs-feature-qualification-adapter
+cargo build --locked -p pqvcs-sign
+cargo build --locked -p pqvcs-cli --bin ord
 cargo nextest run --locked --no-run --profile ci -p pqvcs-cli --features fault-injection --test fault_integration
 cargo test --locked --no-run -p pqvcs-hosted-client --lib
 sccache --show-stats
