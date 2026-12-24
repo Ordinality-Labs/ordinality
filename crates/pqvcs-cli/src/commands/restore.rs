@@ -75,7 +75,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
     }
-    let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     let warnings: Vec<String> = if ctx.is_json() {
         report.warnings.iter().map(ToString::to_string).collect()
     } else {
@@ -117,14 +117,15 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         std::slice::from_ref(&restored),
         None,
     )?;
-    let report = match checkout::checkout(
+    let (report, wc_state) = match checkout::checkout_with_state(
         &repo,
         &mut idx,
         &signer,
         &plan.current.tree,
         &plan.target_tree,
+        bridge.take_wc_state(),
     ) {
-        Ok(report) => report,
+        Ok(res) => res,
         Err(source) => {
             return Err(CliError::RecordedThenFailed {
                 op: id_prefix(&op),
@@ -132,6 +133,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
             })
         }
     };
+    bridge.set_wc_state(wc_state);
     let text = if ctx.is_json() {
         restore_json(
             Some(&op),
@@ -145,7 +147,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         render_restore(&plan.resolved_paths, &report)
     };
     write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),

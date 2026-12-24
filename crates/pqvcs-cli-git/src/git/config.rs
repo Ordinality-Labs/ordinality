@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -12,9 +12,14 @@ use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::binary::{Git, Unavailable};
 use super::MAX_GIT_CONFIG_BYTES;
-use pqvcs_cli_core::display::escape_ascii;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
+
+mod cache_codec;
+
+#[cfg(test)]
+use self::cache_codec::{parse_cache, render_cache};
+use self::cache_codec::{read_cache, write_cache};
 
 /// The `core.autocrlf` setting.
 #[derive(Debug, Clone, Copy)]
@@ -117,24 +122,18 @@ fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGi
             "repository root unavailable",
         )));
     };
+    let cache_path = repo.dir().join("git").join("config-cache");
+    if let Some((git, config)) = validate_warm_cache(&root, &cache_path, true)? {
+        return Ok(FoundGitConfig::Ready(git, Box::new(config)));
+    }
     let Some(exe) = super::binary::selected_executable() else {
         return Ok(FoundGitConfig::Unavailable(Unavailable("git not found")));
     };
-    let cache_path = repo.dir().join("git").join("config-cache");
     let binary = if write_cache_on_miss {
         Some(stat_key(&exe).map_err(|e| io_err(&exe, e))?)
     } else {
         stat_key(&exe).ok()
     };
-    if let (Some(cache), Some(binary)) = (read_cache(&cache_path), binary.as_ref()) {
-        if cache_key_matches(&cache, binary) {
-            if let Some(git) = Git::from_cached_version(root.clone(), exe.clone(), cache.version) {
-                super::colocate::validate_git_dir(git.git_dir())?;
-                super::colocate::validate_supported_layout(&cache.config)?;
-                return Ok(FoundGitConfig::Ready(git, Box::new(cache.config)));
-            }
-        }
-    }
     let git = match Git::find_without_config_cache(root, exe) {
         Ok(git) => git,
         Err(unavailable) => return Ok(FoundGitConfig::Unavailable(unavailable)),
@@ -242,7 +241,7 @@ fn probe_uncached_with_binary(
     )?;
     let entries = parse_config_output(&output)?;
     let files = config_files(&entries, root)?;
-    let candidates = config_candidates(git.exe());
+    let candidates = config_candidates(git.exe(), &files);
     let config = effective_config(&entries)?;
     super::colocate::validate_supported_layout(&config)?;
     Ok(ProbedConfig {
@@ -255,6 +254,10 @@ fn probe_uncached_with_binary(
             xdg_config_home: env_bytes("XDG_CONFIG_HOME"),
             git_config_nosystem: env_bytes("GIT_CONFIG_NOSYSTEM"),
             userprofile: env_bytes("USERPROFILE"),
+            ord_git: env_bytes("ORD_GIT"),
+            path: env_bytes("PATH"),
+            pathext: env_bytes("PATHEXT"),
+            msystem: env_bytes("MSYSTEM"),
             config,
         },
     })
@@ -278,22 +281,46 @@ pub(crate) fn cached_version(root: &Path, exe: &Path) -> Option<(u32, u32, u32)>
     cache_key_matches(&cache, &binary).then_some(cache.version)
 }
 
-/// Reads a still-valid cached configuration without starting Git. The cache
-/// ties its version to the Git binary's file key, so an unchanged binary and
-/// unchanged configuration inputs make the cached version the binary's
-/// version. Returns `Ok(None)` when anything does not match; the caller can
-/// then use [`read`] for a fresh reading. Fails closed if `.git` is invalid or
-/// the cached configuration describes an unsupported layout.
-pub(crate) fn read_cache_valid(repo: &Repo) -> Result<Option<GitConfig>, CliError> {
+/// Reads a still-valid cached Git handle and configuration without starting
+/// Git or scanning `$PATH`. The cache ties its version and executable path to
+/// the recorded executable-selection environment and binary file key, so an
+/// unchanged environment, binary, and configuration inputs validate both the
+/// binary and its configuration in one pass. Returns `Ok(None)` when anything
+/// does not match; the caller can then fall back to [`find_and_read`] or
+/// [`read`]. Fails closed if `.git` is invalid or the cached configuration
+/// describes an unsupported layout.
+#[cfg(test)]
+pub(crate) fn read_cache_valid(repo: &Repo) -> Result<Option<(Git, GitConfig)>, CliError> {
     super::colocate::validate_dot_git(repo.root())?;
-    let cache_path = repo.dir().join("git").join("config-cache");
-    let Some(cache) = read_cache(&cache_path) else {
+    read_cache_valid_after_dot_git_check(repo)
+}
+
+/// Like [`read_cache_valid`], for callers that already validated `.git` via
+/// [`crate::BridgeContext`].
+pub(crate) fn read_cache_valid_after_dot_git_check(
+    repo: &Repo,
+) -> Result<Option<(Git, GitConfig)>, CliError> {
+    let Ok(root) = std::path::absolute(repo.root()) else {
         return Ok(None);
     };
-    if let Some(selected) = super::binary::selected_executable() {
-        if selected != cache.binary.path {
-            return Ok(None);
-        }
+    let cache_path = repo.dir().join("git").join("config-cache");
+    validate_warm_cache(&root, &cache_path, false)
+}
+
+/// Validates a warm `config-cache` directly against `cache.binary.path` and
+/// the recorded executable-selection environment without calling
+/// `binary::selected_executable()`. On a hit, seeds both `VERIFIED_VERSIONS`
+/// and `SELECTED_EXECUTABLES` and returns `(Git, GitConfig)`.
+fn validate_warm_cache(
+    root: &Path,
+    cache_path: &Path,
+    check_git_dir: bool,
+) -> Result<Option<(Git, GitConfig)>, CliError> {
+    let Some(cache) = read_cache(cache_path) else {
+        return Ok(None);
+    };
+    if !executable_env_matches(&cache) {
+        return Ok(None);
     }
     let Ok(binary) = stat_key(&cache.binary.path) else {
         return Ok(None);
@@ -301,13 +328,61 @@ pub(crate) fn read_cache_valid(repo: &Repo) -> Result<Option<GitConfig>, CliErro
     if !cache_key_matches(&cache, &binary) {
         return Ok(None);
     }
+    let Some(git) =
+        Git::from_cached_version(root.to_path_buf(), cache.binary.path.clone(), cache.version)
+    else {
+        return Ok(None);
+    };
+    super::binary::cache_selected_executable(cache.binary.path);
+    if check_git_dir {
+        super::colocate::validate_git_dir(git.git_dir())?;
+    }
+    super::colocate::validate_supported_layout(&cache.config)?;
+    Ok(Some((git, cache.config)))
+}
+
+/// Reads the last cached [`GitConfig`] when Git is currently unavailable
+/// (e.g. `ORD_GIT` points to a missing binary or `git` is not on `PATH`),
+/// provided the previously recorded binary and configuration inputs still
+/// match. This lets working-copy snapshots preserve settings such as
+/// `core.symlinks = false` instead of reinterpreting Git symlink placeholders
+/// as plain files while Git is temporarily unavailable.
+pub(crate) fn read_cached_config_when_git_unavailable(
+    repo: &Repo,
+) -> Result<Option<GitConfig>, CliError> {
+    let cache_path = repo.dir().join("git").join("config-cache");
+    let Some(cache) = read_cache(&cache_path) else {
+        return Ok(None);
+    };
+    let Ok(binary) = stat_key(&cache.binary.path) else {
+        return Ok(None);
+    };
+    if !config_inputs_match(&cache, &binary) {
+        return Ok(None);
+    }
     super::colocate::validate_supported_layout(&cache.config)?;
     Ok(Some(cache.config))
 }
 
-/// Whether the non-version parts of a cache key still match the filesystem
-/// and the environment that chooses Git's configuration files.
-fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
+/// Whether the environment variables that select the Git executable still
+/// match the values recorded in `cache`.
+fn executable_env_matches(cache: &Cache) -> bool {
+    cache.ord_git == env_bytes("ORD_GIT")
+        && cache.path == env_bytes("PATH")
+        && cache.pathext == env_bytes("PATHEXT")
+        && cache.msystem == env_bytes("MSYSTEM")
+}
+
+/// Whether the recorded binary, configuration files/candidates, and
+/// configuration-selection environment variables still match `cache`.
+fn config_inputs_match(cache: &Cache, binary: &FileKey) -> bool {
+    let environment_matches = cache.home == env_bytes("HOME")
+        && cache.xdg_config_home == env_bytes("XDG_CONFIG_HOME")
+        && cache.git_config_nosystem == env_bytes("GIT_CONFIG_NOSYSTEM")
+        && cache.userprofile == env_bytes("USERPROFILE");
+    if !environment_matches || cache.binary != *binary {
+        return false;
+    }
     let files_match = cache
         .files
         .iter()
@@ -316,11 +391,13 @@ fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
         .candidates
         .iter()
         .all(|expected| stat_key(&expected.path).ok() == expected.key);
-    let environment_matches = cache.home == env_bytes("HOME")
-        && cache.xdg_config_home == env_bytes("XDG_CONFIG_HOME")
-        && cache.git_config_nosystem == env_bytes("GIT_CONFIG_NOSYSTEM")
-        && cache.userprofile == env_bytes("USERPROFILE");
-    cache.binary == *binary && files_match && candidates_match && environment_matches
+    files_match && candidates_match
+}
+
+/// Whether the non-version parts of a cache key still match the filesystem
+/// and the environment that chooses Git's executable and configuration files.
+fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
+    executable_env_matches(cache) && config_inputs_match(cache, binary)
 }
 
 /// Reads the effective Git configuration without a Repository or its cache,
@@ -384,6 +461,10 @@ struct Cache {
     xdg_config_home: Option<Vec<u8>>,
     git_config_nosystem: Option<Vec<u8>>,
     userprofile: Option<Vec<u8>>,
+    ord_git: Option<Vec<u8>>,
+    path: Option<Vec<u8>>,
+    pathext: Option<Vec<u8>>,
+    msystem: Option<Vec<u8>>,
     config: GitConfig,
 }
 
@@ -538,7 +619,7 @@ fn config_files(entries: &[ConfigEntry], root: &Path) -> Result<Vec<FileKey>, Cl
 /// its stat key or an absent marker. `--show-origin` names only files that
 /// supplied an entry, so a file missing or empty at the reading is invisible
 /// there; keying the candidates makes one appearing later a cache mismatch.
-fn config_candidates(exe: &Path) -> Vec<CandidateFile> {
+fn config_candidates(exe: &Path, existing_files: &[FileKey]) -> Vec<CandidateFile> {
     let mut raw: Vec<PathBuf> = Vec::new();
     if let Some(home) = home_dir() {
         raw.push(home.join(".gitconfig"));
@@ -551,7 +632,9 @@ fn config_candidates(exe: &Path) -> Vec<CandidateFile> {
     }
     let mut candidates = Vec::new();
     for path in raw {
-        if candidates.iter().any(|c: &CandidateFile| c.path == path) {
+        if existing_files.iter().any(|f| f.path == path)
+            || candidates.iter().any(|c: &CandidateFile| c.path == path)
+        {
             continue;
         }
         let key = stat_key(&path).ok();
@@ -783,470 +866,6 @@ pub(crate) fn check_repo_config_regular(
         Ok(BoundedFile::TooLarge) => Err(CliError::GitData(".git/config exceeds size limit")),
         Err(source) => Err(io_err(&path, source)),
     }
-}
-
-fn read_cache(path: &Path) -> Option<Cache> {
-    let BoundedFile::Bytes(bytes) = read_bounded(path, MAX_GIT_CONFIG_BYTES).ok()? else {
-        return None;
-    };
-    parse_cache(&bytes)
-}
-
-/// Writes the cache deterministically as `key = value` lines.
-fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
-    }
-    let mut file = File::create(path).map_err(|e| io_err(path, e))?;
-    file.write_all(render_cache(cache).as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|e| io_err(path, e))
-}
-
-/// Renders the cache. Arbitrary bytes use `display::escape_ascii`, so the text
-/// is printable ASCII even when a path or identity is not.
-fn render_cache(cache: &Cache) -> String {
-    let mut out = String::new();
-    line(&mut out, "format", "4");
-    line(
-        &mut out,
-        "version",
-        &format!(
-            "{}.{}.{}",
-            cache.version.0, cache.version.1, cache.version.2
-        ),
-    );
-    line(&mut out, "binary", &render_file_key(&cache.binary));
-    line(
-        &mut out,
-        "autocrlf",
-        match cache.config.autocrlf {
-            AutoCrlf::False => "false",
-            AutoCrlf::True => "true",
-            AutoCrlf::Input => "input",
-        },
-    );
-    line(
-        &mut out,
-        "eol",
-        match cache.config.eol {
-            Eol::Native => "native",
-            Eol::Lf => "lf",
-            Eol::Crlf => "crlf",
-        },
-    );
-    line(&mut out, "symlinks", bool_text(cache.config.symlinks));
-    line(&mut out, "ignorecase", bool_text(cache.config.ignorecase));
-    line(&mut out, "name", &render_option_bytes(&cache.config.name));
-    line(&mut out, "email", &render_option_bytes(&cache.config.email));
-    line(
-        &mut out,
-        "editor",
-        &render_option_bytes(&cache.config.editor),
-    );
-    line(
-        &mut out,
-        "excludes_file",
-        &render_option_path(&cache.config.excludes_file),
-    );
-    line(
-        &mut out,
-        "attributes_file",
-        &render_option_path(&cache.config.attributes_file),
-    );
-    line(
-        &mut out,
-        "object_format",
-        match cache.config.object_format {
-            ObjectFormat::Sha1 => "sha1",
-            ObjectFormat::Sha256 => "sha256",
-        },
-    );
-    line(
-        &mut out,
-        "ref_storage",
-        match cache.config.ref_storage {
-            RefStorage::Files => "files",
-            RefStorage::Reftable => "reftable",
-        },
-    );
-    line(
-        &mut out,
-        "sparse_checkout",
-        bool_text(cache.config.sparse_checkout),
-    );
-    line(
-        &mut out,
-        "worktree",
-        &render_option_bytes(&cache.config.worktree),
-    );
-    line(&mut out, "bare", bool_text(cache.config.bare));
-    line(
-        &mut out,
-        "lfs_storage",
-        &render_option_path(&cache.config.lfs_storage),
-    );
-    line(
-        &mut out,
-        "hooks_path",
-        &render_option_path(&cache.config.hooks_path),
-    );
-    for (key, command) in &cache.config.filters {
-        line(
-            &mut out,
-            "filter",
-            &format!("{}={}", escape_ascii(key), escape_ascii(command)),
-        );
-    }
-    line(&mut out, "home", &render_option_bytes(&cache.home));
-    line(
-        &mut out,
-        "xdg_config_home",
-        &render_option_bytes(&cache.xdg_config_home),
-    );
-    line(
-        &mut out,
-        "git_config_nosystem",
-        &render_option_bytes(&cache.git_config_nosystem),
-    );
-    line(
-        &mut out,
-        "userprofile",
-        &render_option_bytes(&cache.userprofile),
-    );
-    for file in &cache.files {
-        line(&mut out, "file", &render_file_key(file));
-    }
-    for candidate in &cache.candidates {
-        line(&mut out, "candidate", &render_candidate(candidate));
-    }
-    out
-}
-
-/// Appends one `key = value` line.
-fn line(out: &mut String, key: &str, value: &str) {
-    out.push_str(key);
-    out.push_str(" = ");
-    out.push_str(value);
-    out.push('\n');
-}
-
-/// Renders a Boolean cache value.
-fn bool_text(value: bool) -> &'static str {
-    if value {
-        "true"
-    } else {
-        "false"
-    }
-}
-
-/// Renders optional raw bytes without ambiguity for an empty or `-` value.
-fn render_option_bytes(value: &Option<Vec<u8>>) -> String {
-    match value {
-        Some(bytes) => format!("some {}", escape_ascii(bytes)),
-        None => "none".to_owned(),
-    }
-}
-
-/// Renders an optional path byte-wise.
-fn render_option_path(value: &Option<PathBuf>) -> String {
-    match value {
-        Some(path) => format!("some {}", escape_ascii(path.as_os_str().as_encoded_bytes())),
-        None => "none".to_owned(),
-    }
-}
-
-/// Renders a file key in the design's `file = size mtime path` form.
-fn render_file_key(file: &FileKey) -> String {
-    format!(
-        "{} {} {}",
-        file.size,
-        file.mtime_ns,
-        escape_ascii(file.path.as_os_str().as_encoded_bytes())
-    )
-}
-
-/// Renders one candidate file as `present <size> <mtime> <path>` or
-/// `absent <path>`.
-fn render_candidate(candidate: &CandidateFile) -> String {
-    match &candidate.key {
-        Some(key) => format!("present {}", render_file_key(key)),
-        None => format!(
-            "absent {}",
-            escape_ascii(candidate.path.as_os_str().as_encoded_bytes())
-        ),
-    }
-}
-
-/// Parses a cache file. Anything unexpected makes the whole cache invalid.
-fn parse_cache(bytes: &[u8]) -> Option<Cache> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let body = text.strip_suffix('\n')?;
-    let mut format = None;
-    let mut version = None;
-    let mut binary = None;
-    let mut autocrlf = None;
-    let mut eol = None;
-    let mut symlinks = None;
-    let mut ignorecase = None;
-    let mut name = None;
-    let mut email = None;
-    let mut editor = None;
-    let mut excludes_file = None;
-    let mut attributes_file = None;
-    let mut object_format = None;
-    let mut ref_storage = None;
-    let mut sparse_checkout = None;
-    let mut worktree = None;
-    let mut bare = None;
-    let mut lfs_storage = None;
-    let mut hooks_path = None;
-    let mut home = None;
-    let mut xdg_config_home = None;
-    let mut git_config_nosystem = None;
-    let mut userprofile = None;
-    let mut files = Vec::new();
-    let mut candidates = Vec::new();
-    let mut filters = BTreeMap::new();
-
-    for text_line in body.split('\n') {
-        let (key, value) = text_line.split_once(" = ")?;
-        match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "4")?)?,
-            "version" => set_once(&mut version, parse_cache_version(value)?)?,
-            "binary" => set_once(&mut binary, parse_file_key(value)?)?,
-            "autocrlf" => set_once(&mut autocrlf, parse_cache_autocrlf(value)?)?,
-            "eol" => set_once(&mut eol, parse_cache_eol(value)?)?,
-            "symlinks" => set_once(&mut symlinks, parse_cache_bool(value)?)?,
-            "ignorecase" => set_once(&mut ignorecase, parse_cache_bool(value)?)?,
-            "name" => set_once(&mut name, parse_option_bytes(value)?)?,
-            "email" => set_once(&mut email, parse_option_bytes(value)?)?,
-            "editor" => set_once(&mut editor, parse_option_bytes(value)?)?,
-            "excludes_file" => set_once(&mut excludes_file, parse_option_path(value)?)?,
-            "attributes_file" => set_once(&mut attributes_file, parse_option_path(value)?)?,
-            "object_format" => set_once(&mut object_format, parse_cache_object_format(value)?)?,
-            "ref_storage" => set_once(&mut ref_storage, parse_cache_ref_storage(value)?)?,
-            "sparse_checkout" => set_once(&mut sparse_checkout, parse_cache_bool(value)?)?,
-            "worktree" => set_once(&mut worktree, parse_option_bytes(value)?)?,
-            "bare" => set_once(&mut bare, parse_cache_bool(value)?)?,
-            "lfs_storage" => set_once(&mut lfs_storage, parse_option_path(value)?)?,
-            "hooks_path" => set_once(&mut hooks_path, parse_option_path(value)?)?,
-            "home" => set_once(&mut home, parse_option_bytes(value)?)?,
-            "xdg_config_home" => set_once(&mut xdg_config_home, parse_option_bytes(value)?)?,
-            "git_config_nosystem" => {
-                set_once(&mut git_config_nosystem, parse_option_bytes(value)?)?
-            }
-            "userprofile" => set_once(&mut userprofile, parse_option_bytes(value)?)?,
-            "file" => files.push(parse_file_key(value)?),
-            "candidate" => candidates.push(parse_candidate(value)?),
-            "filter" => {
-                let (filter_key, filter_cmd) = parse_filter_entry(value)?;
-                filters.insert(filter_key, filter_cmd);
-            }
-            _ => return None,
-        }
-    }
-    if format != Some(1) {
-        return None;
-    }
-    Some(Cache {
-        version: version?,
-        binary: binary?,
-        files,
-        candidates,
-        home: home?,
-        xdg_config_home: xdg_config_home?,
-        git_config_nosystem: git_config_nosystem?,
-        userprofile: userprofile?,
-        config: GitConfig {
-            autocrlf: autocrlf?,
-            eol: eol?,
-            symlinks: symlinks?,
-            ignorecase: ignorecase?,
-            name: name?,
-            email: email?,
-            editor: editor?,
-            excludes_file: excludes_file?,
-            attributes_file: attributes_file?,
-            object_format: object_format?,
-            ref_storage: ref_storage?,
-            sparse_checkout: sparse_checkout?,
-            worktree: worktree?,
-            bare: bare?,
-            filters,
-            lfs_storage: lfs_storage?,
-            hooks_path: hooks_path?,
-        },
-    })
-}
-
-/// Sets an optional cache field once.
-fn set_once<T>(slot: &mut Option<T>, value: T) -> Option<()> {
-    if slot.replace(value).is_some() {
-        return None;
-    }
-    Some(())
-}
-
-/// Parses the cache format marker as either text `1` or nothing.
-fn parse_exact_bool_or_u64(value: &str, expected: &str) -> Option<u64> {
-    if value == expected {
-        Some(1)
-    } else {
-        None
-    }
-}
-
-/// Parses a cached version triplet.
-fn parse_cache_version(value: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = value.split('.');
-    let major = parse_u32(parts.next()?)?;
-    let minor = parse_u32(parts.next()?)?;
-    let patch = parse_u32(parts.next()?)?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((major, minor, patch))
-}
-
-/// Parses a decimal `u32` with digits only.
-fn parse_u32(value: &str) -> Option<u32> {
-    (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| value.parse().ok())
-        .flatten()
-}
-
-/// Parses a strict cache Boolean.
-fn parse_cache_bool(value: &str) -> Option<bool> {
-    match value {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
-}
-
-/// Parses a cached autocrlf value.
-fn parse_cache_autocrlf(value: &str) -> Option<AutoCrlf> {
-    match value {
-        "false" => Some(AutoCrlf::False),
-        "true" => Some(AutoCrlf::True),
-        "input" => Some(AutoCrlf::Input),
-        _ => None,
-    }
-}
-
-/// Parses a cached EOL value.
-fn parse_cache_eol(value: &str) -> Option<Eol> {
-    match value {
-        "native" => Some(Eol::Native),
-        "lf" => Some(Eol::Lf),
-        "crlf" => Some(Eol::Crlf),
-        _ => None,
-    }
-}
-
-/// Parses a cached object format.
-fn parse_cache_object_format(value: &str) -> Option<ObjectFormat> {
-    match value {
-        "sha1" => Some(ObjectFormat::Sha1),
-        "sha256" => Some(ObjectFormat::Sha256),
-        _ => None,
-    }
-}
-
-/// Parses a cached ref storage value.
-fn parse_cache_ref_storage(value: &str) -> Option<RefStorage> {
-    match value {
-        "files" => Some(RefStorage::Files),
-        "reftable" => Some(RefStorage::Reftable),
-        _ => None,
-    }
-}
-
-/// Parses optional escaped bytes.
-fn parse_option_bytes(value: &str) -> Option<Option<Vec<u8>>> {
-    if value == "none" {
-        return Some(None);
-    }
-    let escaped = value.strip_prefix("some ")?;
-    unescape(escaped.as_bytes()).map(Some)
-}
-
-/// Parses an optional escaped path.
-fn parse_option_path(value: &str) -> Option<Option<PathBuf>> {
-    match parse_option_bytes(value)? {
-        Some(bytes) => path_from_bytes(&bytes).ok().map(Some),
-        None => Some(None),
-    }
-}
-
-/// Parses `<size> <mtime ns> <escaped path>`.
-fn parse_file_key(value: &str) -> Option<FileKey> {
-    let (size, rest) = value.split_once(' ')?;
-    let (mtime_ns, escaped_path) = rest.split_once(' ')?;
-    let bytes = unescape(escaped_path.as_bytes())?;
-    Some(FileKey {
-        path: path_from_bytes(&bytes).ok()?,
-        size: size.parse().ok()?,
-        mtime_ns: mtime_ns.parse().ok()?,
-    })
-}
-
-/// Parses `present <size> <mtime ns> <escaped path>` or `absent <escaped path>`.
-fn parse_candidate(value: &str) -> Option<CandidateFile> {
-    if let Some(rest) = value.strip_prefix("present ") {
-        let key = parse_file_key(rest)?;
-        return Some(CandidateFile {
-            path: key.path.clone(),
-            key: Some(key),
-        });
-    }
-    let escaped = value.strip_prefix("absent ")?;
-    let bytes = unescape(escaped.as_bytes())?;
-    Some(CandidateFile {
-        path: path_from_bytes(&bytes).ok()?,
-        key: None,
-    })
-}
-
-/// Parses `<escaped filter key>=<escaped filter command>`.
-fn parse_filter_entry(value: &str) -> Option<(Vec<u8>, Vec<u8>)> {
-    let (raw_key, raw_cmd) = value.split_once('=')?;
-    let key = unescape(raw_key.as_bytes())?;
-    let cmd = unescape(raw_cmd.as_bytes())?;
-    if !is_filter_command_key(&key) || cmd.is_empty() {
-        return None;
-    }
-    Some((key, cmd))
-}
-
-/// Decodes the exact escaping produced by `display::escape_ascii`.
-fn unescape(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut input = bytes.iter().copied();
-    while let Some(byte) = input.next() {
-        if byte != b'\\' {
-            out.push(byte);
-            continue;
-        }
-        match input.next()? {
-            b'\\' => out.push(b'\\'),
-            b'x' => {
-                let high = input.next()?;
-                let low = input.next()?;
-                out.push(hex_pair(high, low)?);
-            }
-            _ => return None,
-        }
-    }
-    Some(out)
-}
-
-/// Parses two hexadecimal digits as one byte.
-fn hex_pair(high: u8, low: u8) -> Option<u8> {
-    let pair = [high, low];
-    let text = std::str::from_utf8(&pair).ok()?;
-    u8::from_str_radix(text, 16).ok()
 }
 
 /// A path-based I/O error in this module.
