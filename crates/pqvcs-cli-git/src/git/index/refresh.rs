@@ -144,7 +144,7 @@ pub(super) fn refresh_zeroed_entries(
             return TargetedRefresh::FallbackToGit;
         }
     }
-    if file_has_attribute_rules(&git.git_dir().join("info").join("attributes")) {
+    if file_has_attribute_rules(&git.common_dir().join("info").join("attributes")) {
         return TargetedRefresh::FallbackToGit;
     }
 

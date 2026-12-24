@@ -80,14 +80,15 @@ pub(crate) fn export_with_config(
     };
     let batch = repo.store().batch();
     let view: View = load_from(&batch, view_id)?;
-    let wc: Change = load_from(&batch, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(&view)?;
+    let wc: Change = load_from(&batch, active_wc)?;
     let mut exporter = Exporter {
         objects: Objects {
             repo,
             store: &batch,
             git,
             cfg,
-            writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
+            writer: LooseWriter::new(git.common_dir().join("objects"), cfg.object_format),
             reader: None,
             checker: None,
         },
@@ -106,7 +107,7 @@ pub(crate) fn export_with_config(
         .chain(view.branches().iter().map(|(_, id)| id))
         .chain(view.tags().iter().map(|(_, id)| id))
     {
-        exporter.resolve(revision, &view.working_copy)?;
+        exporter.resolve(revision, active_wc)?;
     }
     plan_refs(
         repo,

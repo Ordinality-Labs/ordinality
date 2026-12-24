@@ -236,7 +236,7 @@ pub(crate) fn loose_object_exists(git: &Git, id: &GitId) -> bool {
     let Some((shard, name)) = hex.split_at_checked(2) else {
         return false;
     };
-    fs::metadata(git.git_dir().join("objects").join(shard).join(name)).is_ok()
+    fs::metadata(git.common_dir().join("objects").join(shard).join(name)).is_ok()
 }
 
 /// An object-existence checker backed by a single Git `cat-file --batch-check` process.

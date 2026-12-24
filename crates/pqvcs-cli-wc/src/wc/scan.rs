@@ -159,6 +159,7 @@ pub fn record_scan_returning_state(
             std::slice::from_ref(&rev),
             None,
         )?);
+        repo.write_wc_rev(&rev)?;
     }
     if did_change || save_state {
         state.save(repo)?;
@@ -259,7 +260,15 @@ pub fn scan_revision_with_store_and_rules(
             "snapshot needs the init operation first",
         ))?;
     let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
-    let old_rev = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
+    let ws_rev = repo.workspace_working_copy(&view)?.clone();
+    if let Some(local_rev) = repo.read_wc_rev()? {
+        if local_rev != ws_rev {
+            return Err(CliError::StaleWorkspace {
+                workspace: repo.workspace_name().to_owned(),
+            });
+        }
+    }
+    let old_rev = Change::decode(&store.get(&ws_rev)?).map_err(KernelError::from)?;
     let mut tree_cache = TreeCache::new(store);
     let mut old = BTreeMap::new();
     let mut opaque = Vec::new();
@@ -349,14 +358,14 @@ pub fn scan_revision_with_store_and_rules(
             let change = Change {
                 id: old_rev.id,
                 parents: old_rev.parents.clone(),
-                predecessors: vec![view.working_copy.clone()],
+                predecessors: vec![ws_rev.clone()],
                 tree: root,
                 description: old_rev.description.clone(),
                 time: change_time.unwrap_or_else(|| SystemClock.now()),
             };
             let rev = scan_store.put(&change.encode()?)?;
             let new_view =
-                View::new_with_tags(rev.clone(), view.branches().to_vec(), view.tags().to_vec())?;
+                view.with_workspace_revision(repo.workspace_name().as_bytes(), rev.clone())?;
             scan_store.put(&new_view.encode()?)?;
             Some((new_view, rev))
         } else {

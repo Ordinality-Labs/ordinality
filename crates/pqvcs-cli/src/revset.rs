@@ -87,6 +87,7 @@ pub fn resolve_with(
     resolve_with_aliases_cached(
         store,
         repo.config().hash,
+        repo.workspace_name().as_bytes(),
         idx,
         view,
         &remotes,
@@ -102,6 +103,7 @@ pub fn resolve_with(
 fn resolve_with_aliases_cached(
     store: &dyn ObjectStore,
     hash: HashAlgorithm,
+    workspace_name: &[u8],
     idx: &OpIndex,
     view: Option<&View>,
     remotes: &BTreeMap<Vec<u8>, ObjectId>,
@@ -118,7 +120,7 @@ fn resolve_with_aliases_cached(
     let mut remaining = expr;
     let mut steps: Vec<ParentStep> = Vec::new();
     loop {
-        if let Some(base) = resolve_exact_base(view, remotes, remaining) {
+        if let Some(base) = resolve_exact_base(workspace_name, view, remotes, remaining) {
             return walk_parents(store, base, &steps, expr, cache);
         }
         if let Some(target) = aliases.get(remaining) {
@@ -137,6 +139,7 @@ fn resolve_with_aliases_cached(
             let base = resolve_with_aliases_cached(
                 store,
                 hash,
+                workspace_name,
                 idx,
                 view,
                 remotes,
@@ -185,6 +188,7 @@ fn resolve_with_aliases_cached(
 /// branch takes precedence; `tag:<name>`, `remote:<name>`, and
 /// `refs/remotes/<name>` disambiguate explicitly.
 fn resolve_exact_base(
+    workspace_name: &[u8],
     view: Option<&View>,
     remotes: &BTreeMap<Vec<u8>, ObjectId>,
     name: &str,
@@ -197,7 +201,7 @@ fn resolve_exact_base(
     }
     if let Some(view) = view {
         if name == "@" {
-            return Some(view.working_copy.clone());
+            return view.workspace(workspace_name).cloned();
         }
         if let Some(tag_name) = name.strip_prefix("tag:") {
             return view.tag(tag_name.as_bytes()).cloned();
@@ -820,10 +824,14 @@ fn all_reachable_with_remotes_cached(
         view.branches()
             .len()
             .saturating_add(view.tags().len())
+            .saturating_add(view.workspaces().len())
             .saturating_add(remotes.len())
             .saturating_add(1),
     );
     roots.push(view.working_copy.clone());
+    for (_, rev) in view.workspaces() {
+        roots.push(rev.clone());
+    }
     for (_, rev) in view.branches() {
         roots.push(rev.clone());
     }
@@ -915,6 +923,7 @@ pub fn resolve_set_with(
     let mut eval = Evaluator {
         store,
         hash: repo.config().hash,
+        workspace_name: repo.workspace_name().as_bytes(),
         idx,
         view,
         remotes: &remotes,
@@ -965,6 +974,7 @@ pub fn resolve_log_set_cached(
     let mut eval = Evaluator {
         store,
         hash: repo.config().hash,
+        workspace_name: repo.workspace_name().as_bytes(),
         idx,
         view: view.as_ref(),
         remotes: &remotes,
@@ -1245,7 +1255,7 @@ impl<'a> Parser<'a> {
         }
 
         // Expand exact revset alias (when not shadowed by a branch, tag, or remote ref).
-        if resolve_exact_base(self.view, self.remotes, word).is_none() {
+        if resolve_exact_base(View::DEFAULT_WORKSPACE, self.view, self.remotes, word).is_none() {
             if let Some(target) = self.aliases.get(word) {
                 if !self.seen.insert(word.to_owned()) {
                     return Err(CliError::InvalidRevset(format!(
@@ -1614,6 +1624,7 @@ fn find_diff_tilde(word: &str) -> Option<usize> {
 struct Evaluator<'a, C: RevsetContext> {
     store: &'a dyn ObjectStore,
     hash: HashAlgorithm,
+    workspace_name: &'a [u8],
     idx: &'a OpIndex,
     view: Option<&'a View>,
     remotes: &'a BTreeMap<Vec<u8>, ObjectId>,
@@ -1665,6 +1676,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 let id = resolve_with_aliases_cached(
                     self.store,
                     self.hash,
+                    self.workspace_name,
                     self.idx,
                     self.view,
                     self.remotes,

@@ -1205,7 +1205,7 @@ fn rewrite_and_replay_in(
         created.push(new_id);
     }
 
-    let next_wc = rewritten
+    let next_default_wc = rewritten
         .get(&view.working_copy)
         .cloned()
         .unwrap_or_else(|| view.working_copy.clone());
@@ -1217,9 +1217,23 @@ fn rewrite_and_replay_in(
             (name.clone(), updated)
         })
         .collect();
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
+    let next_workspaces: Vec<(Vec<u8>, ObjectId)> = view
+        .workspaces()
+        .iter()
+        .map(|(name, rev)| {
+            let updated = rewritten.get(rev).cloned().unwrap_or_else(|| rev.clone());
+            (name.clone(), updated)
+        })
+        .collect();
+    let next_view = View::new_with_workspaces(
+        next_default_wc,
+        next_branches,
+        view.tags().to_vec(),
+        next_workspaces,
+    )?;
     store.put(&next_view.encode()?)?;
-    let new_wc_tree = super::integrate::load_change(store, &next_wc)?.tree;
+    let new_wc_tree =
+        super::integrate::load_change(store, repo.workspace_working_copy(&next_view)?)?.tree;
 
     Ok(RewritePlan {
         resolved_id,

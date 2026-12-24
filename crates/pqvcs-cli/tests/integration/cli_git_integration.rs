@@ -12,6 +12,7 @@ mod cli_rehearse_pairs;
 mod cli_resolve;
 mod cli_submodule;
 mod cli_tag;
+mod cli_workspace;
 #[allow(dead_code)]
 mod common;
 mod git_commands;

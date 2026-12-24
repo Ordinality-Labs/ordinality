@@ -17,8 +17,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use pqvcs_kernel::crypto::keys::Profile;
-use pqvcs_kernel::hash::HashAlgorithm;
-use pqvcs_kernel::history::ChangeId;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::history::{ChangeId, View};
 use pqvcs_kernel::store::{FsStore, FsStoreBatch};
 
 use crate::error::CliError;
@@ -29,6 +29,16 @@ use crate::wc::portable::{NameFolding, Normalization};
 const REPO_DIR: &str = ".ord";
 /// Prefix of the temporary directory `init` builds in.
 const INIT_PREFIX: &str = ".ord-init-";
+/// The implicit primary workspace name.
+pub const DEFAULT_WORKSPACE_NAME: &str = "default";
+/// File inside a secondary workspace's `.ord` directory pointing to the primary `.ord`.
+pub const WORKSPACE_POINTER_FILE: &str = "workspace";
+/// Local file inside `<workspace>/.ord` tracking the last checked-out working-copy revision.
+pub const WC_REV_FILE: &str = "wc-rev";
+/// Short-lived shared oplog lock file inside the primary `.ord` directory.
+const OPLOG_LOCK_FILE: &str = "oplog.lock";
+/// Maximum bytes read from `.ord/workspace` or `.ord/wc-rev`.
+const MAX_WORKSPACE_FILE_LEN: u64 = 4096;
 /// The only `format` value this build knows.
 const FORMAT: u64 = 1;
 /// `max_new_file_size` when `ord init` writes the config (Requirement 6.2).
@@ -295,15 +305,120 @@ pub fn parse_hook_command(s: &str) -> Option<String> {
     Some(s.to_owned())
 }
 
-/// An opened repository: its root, config, object store and lock.
+/// Holds the short-lived shared oplog lock (`.ord/oplog.lock`) until dropped.
+#[derive(Debug)]
+pub struct OplogLockGuard {
+    _file: File,
+}
+
+/// Parsed `.ord/workspace` pointer file in a secondary workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspacePointer {
+    /// The workspace's unique name (never `"default"`).
+    pub name: String,
+    /// Absolute path to the primary repository's `.ord` directory.
+    pub primary: PathBuf,
+}
+
+impl WorkspacePointer {
+    /// Renders the pointer file in strict key-value format.
+    pub fn render(&self) -> String {
+        format!(
+            "format = {FORMAT}\nname = {}\nprimary = {}\n",
+            self.name,
+            self.primary.to_string_lossy()
+        )
+    }
+
+    /// Parses a `.ord/workspace` pointer file.
+    pub fn parse(bytes: &[u8]) -> Result<Self, CliError> {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| CliError::Workspace("invalid UTF-8 in .ord/workspace".to_owned()))?;
+        let mut format = None;
+        let mut name = None;
+        let mut primary = None;
+        for line in text.lines() {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if line.is_empty() {
+                continue;
+            }
+            let Some((key, value)) = line.split_once(" = ") else {
+                return Err(CliError::Workspace(
+                    "malformed line in .ord/workspace".to_owned(),
+                ));
+            };
+            match key {
+                "format" => {
+                    if format.is_some() {
+                        return Err(CliError::Workspace(
+                            "duplicate 'format' in .ord/workspace".to_owned(),
+                        ));
+                    }
+                    let parsed: u64 = value.parse().map_err(|_| {
+                        CliError::Workspace("invalid format version in .ord/workspace".to_owned())
+                    })?;
+                    if parsed != FORMAT {
+                        return Err(CliError::Workspace(format!(
+                            "unsupported workspace pointer format {parsed}"
+                        )));
+                    }
+                    format = Some(parsed);
+                }
+                "name" => {
+                    if name.is_some() {
+                        return Err(CliError::Workspace(
+                            "duplicate 'name' in .ord/workspace".to_owned(),
+                        ));
+                    }
+                    Repo::validate_workspace_name(value)?;
+                    name = Some(value.to_owned());
+                }
+                "primary" => {
+                    if primary.is_some() {
+                        return Err(CliError::Workspace(
+                            "duplicate 'primary' in .ord/workspace".to_owned(),
+                        ));
+                    }
+                    if value.is_empty() || value.bytes().any(|b| b == 0 || b == b'\n' || b == b'\r')
+                    {
+                        return Err(CliError::Workspace(
+                            "invalid 'primary' path in .ord/workspace".to_owned(),
+                        ));
+                    }
+                    primary = Some(PathBuf::from(value));
+                }
+                other => {
+                    return Err(CliError::Workspace(format!(
+                        "unknown key '{other}' in .ord/workspace"
+                    )));
+                }
+            }
+        }
+        if format.is_none() {
+            return Err(CliError::Workspace(
+                "missing 'format' in .ord/workspace".to_owned(),
+            ));
+        }
+        let name =
+            name.ok_or_else(|| CliError::Workspace("missing 'name' in .ord/workspace".to_owned()))?;
+        let primary = primary
+            .ok_or_else(|| CliError::Workspace("missing 'primary' in .ord/workspace".to_owned()))?;
+        Ok(Self { name, primary })
+    }
+}
+
+/// An opened repository: its workspace root, shared store directory, local
+/// workspace directory, config, object store and per-workspace lock.
 #[derive(Debug)]
 pub struct Repo {
     root: PathBuf,
     dir: PathBuf,
+    workspace_dir: PathBuf,
+    workspace_name: String,
     config: Config,
     store: FsStore,
     mode: LockMode,
-    /// Holds the lock until the `Repo` is dropped, or the process dies.
+    /// Holds the per-workspace working-copy lock until `Repo` is dropped.
     _lock: File,
 }
 
@@ -358,9 +473,91 @@ impl Repo {
         Self::open_dir(root, &target, LockMode::Write, lock_wait(None))
     }
 
+    /// Validates a secondary workspace name.
+    pub fn validate_workspace_name(name: &str) -> Result<(), CliError> {
+        if name.is_empty() {
+            return Err(CliError::Workspace(
+                "workspace name must not be empty".to_owned(),
+            ));
+        }
+        if name == DEFAULT_WORKSPACE_NAME {
+            return Err(CliError::Workspace(
+                "workspace name 'default' is reserved for the primary workspace".to_owned(),
+            ));
+        }
+        if name == "."
+            || name == ".."
+            || name.bytes().any(|b| {
+                b <= 0x20 || b == 0x7f || matches!(b, b'/' | b'\\' | b':' | b'*' | b'?' | b'"')
+            })
+        {
+            return Err(CliError::Workspace(format!(
+                "invalid workspace name '{}'",
+                crate::display::escape(name.as_bytes())
+            )));
+        }
+        Ok(())
+    }
+
+    /// Creates a secondary workspace `.ord` directory inside `ws_root` pointing
+    /// at `primary_dir` (the primary repository's `.ord` directory), built
+    /// atomically via a temporary directory and rename, and returns it opened
+    /// for writing.
+    pub fn init_secondary_workspace(
+        ws_root: &Path,
+        name: &str,
+        primary_dir: &Path,
+        initial_rev: &ObjectId,
+    ) -> Result<Self, CliError> {
+        Self::validate_workspace_name(name)?;
+        let ws_root = std::path::absolute(ws_root).map_err(|e| io_err(ws_root, e))?;
+        let primary_dir = std::path::absolute(primary_dir).map_err(|e| io_err(primary_dir, e))?;
+        let target = ws_root.join(REPO_DIR);
+        if exists(&target)? {
+            return Err(CliError::RepositoryExists(target));
+        }
+        let temp = make_init_dir(&ws_root)?;
+        let pointer = WorkspacePointer {
+            name: name.to_owned(),
+            primary: primary_dir.clone(),
+        };
+        let built = (|| -> Result<(), CliError> {
+            create_flushed(
+                &temp.join(WORKSPACE_POINTER_FILE),
+                pointer.render().as_bytes(),
+            )?;
+            create_flushed(&temp.join("lock"), b"")?;
+            create_flushed(
+                &temp.join(WC_REV_FILE),
+                format!("{}\n", initial_rev.render()).as_bytes(),
+            )?;
+            flush_dir(&temp)?;
+            set_init_metadata_owner(&temp)?;
+            validate_repo_owner(&primary_dir)?;
+            claim(&target)?;
+            match fs::rename(&temp, &target) {
+                Ok(()) => flush_dir(&ws_root),
+                Err(source) => {
+                    unclaim(&target);
+                    if exists(&target)? {
+                        Err(CliError::RepositoryExists(target.clone()))
+                    } else {
+                        Err(io_err(&target, source))
+                    }
+                }
+            }
+        })();
+        if let Err(e) = built {
+            let _ = fs::remove_dir_all(&temp);
+            return Err(e);
+        }
+        Self::open(&ws_root, LockMode::Write)
+    }
+
     /// Discovers the nearest `.ord` repository directory above `cwd` without
-    /// opening `.ord/config` or acquiring a lock. Returns `Ok(None)` when not
-    /// inside a repository.
+    /// opening `.ord/config` or acquiring a lock. For secondary workspaces,
+    /// resolves and returns the shared primary `.ord` directory. Returns
+    /// `Ok(None)` when not inside a repository.
     pub fn discover_dir(cwd: &Path) -> Result<Option<PathBuf>, CliError> {
         #[cfg(unix)]
         let uid = rustix::process::geteuid().as_raw();
@@ -385,6 +582,21 @@ impl Repo {
             let Some(dir_subject) = probe_repo_dir(&dir) else {
                 continue;
             };
+            let ws_path = dir.join(WORKSPACE_POINTER_FILE);
+            if let Ok((ws_file, ws_meta)) = open_file_nofollow(&ws_path, FileAccess::Read) {
+                check_owner(&dir, &dir_subject)?;
+                check_file_owner(&ws_path, &ws_file, &ws_meta, &mut check_owner)?;
+                let pointer = read_workspace_pointer_from_file(&ws_path, ws_file)?;
+                let primary_dir = pointer.primary;
+                let Some(primary_subject) = probe_repo_dir(&primary_dir) else {
+                    return Err(not_repo_dir_error(&primary_dir));
+                };
+                check_owner(&primary_dir, &primary_subject)?;
+                check_entry_owner(&primary_dir.join("config"), false, &mut check_owner)?;
+                check_entry_owner(&dir.join("lock"), false, &mut check_owner)?;
+                check_oplog_owner(&primary_dir.join("oplog"), &mut check_owner)?;
+                return Ok(Some(primary_dir));
+            }
             let config_path = dir.join("config");
             #[cfg(windows)]
             {
@@ -468,6 +680,44 @@ impl Repo {
             let Some(dir_subject) = probe_repo_dir(&dir) else {
                 continue;
             };
+            let ws_path = dir.join(WORKSPACE_POINTER_FILE);
+            if let Ok((ws_file, ws_meta)) = open_file_nofollow(&ws_path, FileAccess::Read) {
+                check_owner(&dir, &dir_subject)?;
+                check_file_owner(&ws_path, &ws_file, &ws_meta, &mut check_owner)?;
+                let pointer = read_workspace_pointer_from_file(&ws_path, ws_file)?;
+                let primary_dir = pointer.primary;
+                let Some(primary_subject) = probe_repo_dir(&primary_dir) else {
+                    return Err(not_repo_dir_error(&primary_dir));
+                };
+                check_owner(&primary_dir, &primary_subject)?;
+
+                let config_path = primary_dir.join("config");
+                let (config_file, config_meta) = open_file_nofollow(&config_path, FileAccess::Read)
+                    .map_err(|e| io_err(&config_path, e))?;
+                check_file_owner(&config_path, &config_file, &config_meta, &mut check_owner)?;
+
+                let lock_path = dir.join("lock");
+                let (lock_file, lock_meta) = open_file_nofollow(&lock_path, lock_access)
+                    .map_err(|e| io_err(&lock_path, e))?;
+                check_file_owner(&lock_path, &lock_file, &lock_meta, &mut check_owner)?;
+
+                check_oplog_owner(&primary_dir.join("oplog"), &mut check_owner)?;
+
+                return Self::finish_open(
+                    root,
+                    &primary_dir,
+                    &dir,
+                    pointer.name,
+                    OpenedRepoFiles {
+                        config_path,
+                        config_file,
+                        lock_path,
+                        lock_file,
+                    },
+                    mode,
+                    wait,
+                );
+            }
             let config_path = dir.join("config");
             let (config_file, config_meta) =
                 match open_file_nofollow(&config_path, FileAccess::Read) {
@@ -497,6 +747,8 @@ impl Repo {
             return Self::finish_open(
                 root,
                 &dir,
+                &dir,
+                DEFAULT_WORKSPACE_NAME.to_owned(),
                 OpenedRepoFiles {
                     config_path,
                     config_file,
@@ -524,6 +776,8 @@ impl Repo {
         Self::finish_open(
             root,
             dir,
+            dir,
+            DEFAULT_WORKSPACE_NAME.to_owned(),
             OpenedRepoFiles {
                 config_path,
                 config_file,
@@ -537,7 +791,9 @@ impl Repo {
 
     fn finish_open(
         root: &Path,
-        dir: &Path,
+        shared_dir: &Path,
+        workspace_dir: &Path,
+        workspace_name: String,
         files: OpenedRepoFiles,
         mode: LockMode,
         wait: Duration,
@@ -548,22 +804,135 @@ impl Repo {
         let lock = lock_open_file(&files.lock_path, files.lock_file, mode, wait)?;
         Ok(Self {
             root: root.to_path_buf(),
-            dir: dir.to_path_buf(),
-            store: FsStore::new(dir, config.hash),
+            dir: shared_dir.to_path_buf(),
+            workspace_dir: workspace_dir.to_path_buf(),
+            workspace_name,
+            store: FsStore::new(shared_dir, config.hash),
             config,
             mode,
             _lock: lock,
         })
     }
 
-    /// The directory that holds `.ord`: the Working_Copy root.
+    /// The directory that holds `.ord`: this workspace's Working_Copy root.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// The `.ord` directory.
+    /// The shared primary `.ord` directory (object store, oplog, config,
+    /// signers, runs, Git bridge).
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// This workspace's local `.ord` directory (working-copy lock, `wc-state`,
+    /// `checkout-pending`, `wc-rev`). Equal to [`Self::dir`] for the primary
+    /// (`default`) workspace.
+    pub fn workspace_dir(&self) -> &Path {
+        &self.workspace_dir
+    }
+
+    /// The name of this workspace (`"default"` for the primary workspace).
+    pub fn workspace_name(&self) -> &str {
+        &self.workspace_name
+    }
+
+    /// Whether this handle was opened from a secondary workspace.
+    pub fn is_secondary_workspace(&self) -> bool {
+        self.workspace_dir != self.dir
+    }
+
+    /// Resolves this workspace's working-copy revision from `view`.
+    /// Returns [`CliError::WorkspaceForgotten`] if a secondary workspace is no
+    /// longer present in `view`.
+    pub fn workspace_working_copy<'a>(&self, view: &'a View) -> Result<&'a ObjectId, CliError> {
+        view.workspace(self.workspace_name.as_bytes())
+            .ok_or_else(|| CliError::WorkspaceForgotten(self.workspace_name.clone()))
+    }
+
+    /// Reads `<workspace>/.ord/wc-rev`, returning `None` if the file does not
+    /// exist yet (e.g. a single-workspace repository created before multi-workspace
+    /// tracking).
+    pub fn read_wc_rev(&self) -> Result<Option<ObjectId>, CliError> {
+        let path = self.workspace_dir.join(WC_REV_FILE);
+        let (file, _) = match open_file_nofollow(&path, FileAccess::Read) {
+            Ok(opened) => opened,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_err(&path, e)),
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_WORKSPACE_FILE_LEN.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|e| io_err(&path, e))?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| CliError::Workspace("corrupt .ord/wc-rev".to_owned()))?
+            .trim();
+        let id = ObjectId::parse(text)
+            .map_err(|_| CliError::Workspace(format!("corrupt .ord/wc-rev: '{text}'")))?;
+        Ok(Some(id))
+    }
+
+    /// Atomically writes `<workspace>/.ord/wc-rev` to `rev`.
+    pub fn write_wc_rev(&self, rev: &ObjectId) -> Result<(), CliError> {
+        let target = self.workspace_dir.join(WC_REV_FILE);
+        let (temp, mut file) = temp_name::create_temp_file(&self.workspace_dir, |suffix| {
+            format!("{WC_REV_FILE}.tmp-{suffix}")
+        })
+        .map_err(|(path, source)| io_err(&path, source))?;
+        let content = format!("{}\n", rev.render());
+        let written = file
+            .write_all(content.as_bytes())
+            .and_then(|()| file.sync_all());
+        drop(file);
+        let renamed =
+            written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
+        if let Err(e) = renamed {
+            let _ = fs::remove_file(&temp);
+            return Err(io_err(&target, e));
+        }
+        flush_dir(&self.workspace_dir)
+    }
+
+    /// Acquires the short-lived shared oplog lock (`.ord/oplog.lock`) in the
+    /// primary `.ord` directory so concurrent workspaces can scan independently
+    /// and serialize only around oplog reads/appends.
+    pub fn lock_oplog(&self, mode: LockMode) -> Result<OplogLockGuard, CliError> {
+        let path = self.dir.join(OPLOG_LOCK_FILE);
+        let access = match mode {
+            LockMode::Write => FileAccess::ReadWrite,
+            LockMode::Read => FileAccess::Read,
+        };
+        let file = match open_file_nofollow(&path, access) {
+            Ok((f, _)) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if mode == LockMode::Write {
+                    match File::create_new(&path) {
+                        Ok(created) => {
+                            let _ = created.sync_all();
+                            let _ = flush_dir(&self.dir);
+                        }
+                        Err(ce) if ce.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(ce) => return Err(io_err(&path, ce)),
+                    }
+                    open_file_nofollow(&path, access)
+                        .map_err(|oe| io_err(&path, oe))?
+                        .0
+                } else {
+                    // Older read-only repository without oplog.lock: fall back to
+                    // shared lock on primary `.ord/lock`.
+                    let fallback = self.dir.join("lock");
+                    let (f, _) = open_file_nofollow(&fallback, FileAccess::Read)
+                        .map_err(|oe| io_err(&fallback, oe))?;
+                    let wait = lock_wait(std::env::var(LOCK_WAIT_ENV).ok().as_deref());
+                    let locked = lock_open_file(&fallback, f, LockMode::Read, wait)?;
+                    return Ok(OplogLockGuard { _file: locked });
+                }
+            }
+            Err(e) => return Err(io_err(&path, e)),
+        };
+        let wait = lock_wait(std::env::var(LOCK_WAIT_ENV).ok().as_deref());
+        let locked = lock_open_file(&path, file, mode, wait)?;
+        Ok(OplogLockGuard { _file: locked })
     }
 
     /// The parsed config.
@@ -1331,6 +1700,7 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
     // An empty file is an empty Operation_Log.
     create_flushed(&temp.join("oplog"), b"")?;
     create_flushed(&temp.join("lock"), b"")?;
+    create_flushed(&temp.join(OPLOG_LOCK_FILE), b"")?;
     for name in ["objects", "signers", "runs"] {
         let path = temp.join(name);
         fs::create_dir(&path).map_err(|e| io_err(&path, e))?;
@@ -1344,6 +1714,18 @@ fn create_flushed(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|e| io_err(path, e))
+}
+
+/// Reads and parses an already-opened `.ord/workspace` pointer file.
+fn read_workspace_pointer_from_file(path: &Path, file: File) -> Result<WorkspacePointer, CliError> {
+    let mut bytes = Vec::new();
+    file.take(MAX_WORKSPACE_FILE_LEN.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| io_err(path, e))?;
+    if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_WORKSPACE_FILE_LEN) {
+        return Err(CliError::Workspace(".ord/workspace is too long".to_owned()));
+    }
+    WorkspacePointer::parse(&bytes)
 }
 
 /// Reads and parses an already-opened config file, refusing one over

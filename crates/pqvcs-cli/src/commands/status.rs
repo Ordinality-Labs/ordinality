@@ -206,7 +206,7 @@ fn collect_status(
         "status needs the init operation first",
     ))?;
     let view = load_view(repo.store(), view_id)?;
-    let change = load_change(repo.store(), &view.working_copy)?;
+    let change = load_change(repo.store(), repo.workspace_working_copy(&view)?)?;
     let (parent_revision, parent_tree_id) = match change.parents.first() {
         Some(parent) => {
             let parent_change = load_change(repo.store(), parent)?;
@@ -320,7 +320,10 @@ fn collect_status(
         })
         .collect();
     let lfs_missing = if matches!(git, Some(GitObservation::Active { .. })) {
-        lfs::missing_objects(repo.store(), &repo.root().join(".git"), &current_entries)?
+        let lfs_git_dir = crate::git::colocate::resolve_git_dirs(repo.root())
+            .map(|d| d.common_dir)
+            .unwrap_or_else(|_| repo.root().join(".git"));
+        lfs::missing_objects(repo.store(), &lfs_git_dir, &current_entries)?
             .into_iter()
             .map(|item| LfsMissingItem {
                 oid_prefix: prefix(&item.pointer.oid, 12).to_owned(),
@@ -1043,7 +1046,10 @@ fn rescue_items(
             let count = match &op.input_view {
                 Some(input_view) => {
                     let before_view = load_view(repo.store(), input_view)?;
-                    let before_change = load_change(repo.store(), &before_view.working_copy)?;
+                    let before_wc = repo
+                        .workspace_working_copy(&before_view)
+                        .unwrap_or(&before_view.working_copy);
+                    let before_change = load_change(repo.store(), before_wc)?;
                     let mut changed = BTreeSet::new();
                     cache.diff_paths_into(&before_change.tree, &change.tree, &mut changed)?;
                     changed.len()

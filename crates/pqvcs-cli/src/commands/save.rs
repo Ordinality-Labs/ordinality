@@ -224,7 +224,7 @@ fn save_with_terminal(
                     "save needs the init operation first",
                 ))?;
             let view = load_view(repo.store(), &view_id)?;
-            let working_copy_rev = view.working_copy.clone();
+            let working_copy_rev = repo.workspace_working_copy(&view)?.clone();
             let current = load_change(repo.store(), &working_copy_rev)?;
             (view, working_copy_rev, current)
         }
@@ -543,8 +543,15 @@ pub(super) fn stage_save_objects_in_batch(
         time: now,
     };
     let described = store.put(&described_change.encode()?)?;
-    let (next, next_view) =
-        stage_saved_revision(store, view, &described, &described_change, &attached, now)?;
+    let (next, next_view) = stage_saved_revision(
+        store,
+        repo.workspace_name().as_bytes(),
+        view,
+        &described,
+        &described_change,
+        &attached,
+        now,
+    )?;
     Ok((described, next, next_view))
 }
 
@@ -598,7 +605,15 @@ pub(super) fn record_saved_revision(
 ) -> Result<RecordedSave, CliError> {
     let attached = attached_sync_point_branch(repo, idx)?;
     let (next, next_view) = repo.with_store_batch(|batch| {
-        stage_saved_revision(batch, view, saved_revision, saved_change, &attached, now)
+        stage_saved_revision(
+            batch,
+            repo.workspace_name().as_bytes(),
+            view,
+            saved_revision,
+            saved_change,
+            &attached,
+            now,
+        )
     })?;
     let op = record(
         repo,
@@ -614,6 +629,7 @@ pub(super) fn record_saved_revision(
 
 fn stage_saved_revision(
     store: &dyn ObjectStore,
+    workspace_name: &[u8],
     view: &View,
     saved_revision: &ObjectId,
     saved_change: &Change,
@@ -636,7 +652,13 @@ fn stage_saved_revision(
         branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
         branches.push((branch, saved_revision.clone()));
     }
-    let next_view = View::new_with_tags(next.clone(), branches, view.tags().to_vec())?;
+    let next_view = View::new_with_workspaces(
+        view.working_copy.clone(),
+        branches,
+        view.tags().to_vec(),
+        view.workspaces().to_vec(),
+    )?
+    .with_workspace_revision(workspace_name, next.clone())?;
     store.put(&next_view.encode()?)?;
     Ok((next, next_view))
 }
@@ -666,7 +688,8 @@ pub(crate) fn attached_sync_point_branch(
     if !crate::git::colocate::is_colocated(repo) {
         return Ok(SyncPointBranch::DefaultMain);
     }
-    let in_progress = crate::git::index::in_progress(&repo.root().join(".git"))?.is_some();
+    let git_dir = crate::git::colocate::resolve_git_dirs(repo.root())?.git_dir;
+    let in_progress = crate::git::index::in_progress(&git_dir)?.is_some();
     let fallback_state = if in_progress {
         SyncPointBranch::Detached
     } else {

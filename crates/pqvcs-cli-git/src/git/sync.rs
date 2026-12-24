@@ -794,7 +794,7 @@ fn recorded_rescue_base(
 
 fn working_copy_matches_first_parent(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> {
     let view = current_view(repo, idx)?;
-    let working: Change = load(repo, &view.working_copy)?;
+    let working: Change = load(repo, repo.workspace_working_copy(&view)?)?;
     let Some(parent_id) = working.parents.first() else {
         return Ok(false);
     };

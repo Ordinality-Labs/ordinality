@@ -497,3 +497,75 @@ fn validate_dot_git_rejects_missing_gitfile_and_symlink() {
         assert_eq!(err.stable_kind(), "not_colocatable");
     }
 }
+
+#[test]
+fn resolve_git_dirs_accepts_linked_worktree_and_updates_common_exclude() {
+    let (dir, _env) = isolated("colocate-linked-worktree");
+    let primary = dir.path().join("primary");
+    let worktree = dir.path().join("wt1");
+    fs::create_dir_all(&primary).unwrap();
+    git_ok(&primary, &["init", "--quiet"]);
+    git_ok(&primary, &["config", "user.name", "Test"]);
+    git_ok(&primary, &["config", "user.email", "test@example.com"]);
+    fs::write(primary.join("README.md"), b"hello\n").unwrap();
+    git_ok(&primary, &["add", "README.md"]);
+    git_ok(&primary, &["commit", "--quiet", "-m", "init"]);
+    git_ok(
+        &primary,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            worktree.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+
+    let resolved = resolve_git_dirs(&worktree).unwrap();
+    assert!(resolved.is_linked_worktree);
+    assert_eq!(
+        fs::canonicalize(&resolved.common_dir).unwrap(),
+        fs::canonicalize(primary.join(".git")).unwrap()
+    );
+    assert!(resolved
+        .git_dir
+        .starts_with(resolved.common_dir.join("worktrees")));
+
+    // add_exclude_for_root writes /.ord/ to the shared common_dir/info/exclude.
+    add_exclude_for_root(&worktree).unwrap();
+    let exclude = fs::read_to_string(primary.join(".git/info/exclude")).unwrap();
+    assert!(exclude.lines().any(|l| l == "/.ord/"), "{exclude}");
+}
+
+#[test]
+fn resolve_git_dirs_rejects_submodule_and_mismatched_worktree_gitfile() {
+    let (dir, _env) = isolated("colocate-bad-gitfiles");
+    let primary = dir.path().join("primary");
+    fs::create_dir_all(primary.join(".git/modules/sub")).unwrap();
+    fs::create_dir_all(primary.join(".git/worktrees/bad")).unwrap();
+
+    // Submodule layout (gitdir under .git/modules/...) is rejected.
+    let sub = dir.path().join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(
+        sub.join(".git"),
+        format!("gitdir: {}\n", primary.join(".git/modules/sub").display()),
+    )
+    .unwrap();
+    let err = resolve_git_dirs(&sub).unwrap_err();
+    assert!(matches!(err, CliError::NotColocatable(_)), "{err}");
+
+    // Linked worktree with mismatched back-pointer is rejected.
+    let bad_wt = dir.path().join("bad-wt");
+    fs::create_dir_all(&bad_wt).unwrap();
+    let wt_admin = primary.join(".git/worktrees/bad");
+    fs::write(wt_admin.join("commondir"), b"../..\n").unwrap();
+    fs::write(wt_admin.join("gitdir"), b"/nonexistent/other/.git\n").unwrap();
+    fs::write(
+        bad_wt.join(".git"),
+        format!("gitdir: {}\n", wt_admin.display()),
+    )
+    .unwrap();
+    let err = resolve_git_dirs(&bad_wt).unwrap_err();
+    assert!(matches!(err, CliError::NotColocatable(_)), "{err}");
+}

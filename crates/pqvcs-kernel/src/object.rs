@@ -266,7 +266,7 @@ pub fn inspect_object(encoded: &[u8]) -> Result<InspectedObject, DecodeError> {
         Tree::decode(encoded).map(InspectedObject::Tree)
     } else if has_tag(Change::TAG) {
         Change::decode(encoded).map(InspectedObject::Change)
-    } else if has_tag(View::TAG) || has_tag(DomainTag::VIEW_V2) {
+    } else if has_tag(View::TAG) || has_tag(DomainTag::VIEW_V2) || has_tag(DomainTag::VIEW_V3) {
         View::decode(encoded).map(InspectedObject::View)
     } else if has_tag(Conflict::TAG) {
         Conflict::decode(encoded).map(InspectedObject::Conflict)

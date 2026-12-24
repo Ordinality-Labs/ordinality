@@ -166,8 +166,8 @@ pub(crate) fn apply_undo_operation(
         let view = load_view(repo.store(), &before)?;
         let current = idx.current_view().cloned().ok_or(CliError::NothingToUndo)?;
         let current_view = load_view(repo.store(), &current)?;
-        let from = working_copy_tree(repo.store(), &current_view)?;
-        let to = working_copy_tree(repo.store(), &view)?;
+        let from = working_copy_tree(&repo, repo.store(), &current_view)?;
+        let to = working_copy_tree(&repo, repo.store(), &view)?;
         checkout::begin(&repo, &from, &to)?;
         Ok((target, view, from, to))
     })()
@@ -260,18 +260,20 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         };
 
-        let from = working_copy_tree(state.overlay, &from_view)?;
-        let to = working_copy_tree(state.overlay, &to_view)?;
+        let from = working_copy_tree(state.repo, state.overlay, &from_view)?;
+        let to = working_copy_tree(state.repo, state.overlay, &to_view)?;
         let out = render_dry_run_preview(state.overlay, &header, &from, &to)?;
         super::log::print(&out)
     })
 }
 
 pub(crate) fn working_copy_tree(
+    repo: &Repo,
     store: &dyn ObjectStore,
     view: &View,
 ) -> Result<ObjectId, CliError> {
-    let bytes = store.get(&view.working_copy)?;
+    let wc = repo.workspace_working_copy(view)?;
+    let bytes = store.get(wc)?;
     let change = Change::decode(&bytes).map_err(KernelError::from)?;
     Ok(change.tree)
 }

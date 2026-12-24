@@ -155,9 +155,9 @@ mod fault;
 
 use fault::Point;
 
-/// The path of `.ord/checkout-pending`.
+/// The path of `.ord/checkout-pending` for this workspace.
 pub fn marker_path(repo: &Repo) -> PathBuf {
-    repo.dir().join(MARKER)
+    repo.workspace_dir().join(MARKER)
 }
 
 /// Which stage of checkout `.ord/checkout-pending` represents.
@@ -212,7 +212,7 @@ fn format_marker(marker: &Marker) -> String {
 
 fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     let text = format_marker(marker);
-    let dir = repo.dir();
+    let dir = repo.workspace_dir();
     let target = marker_path(repo);
     let temp = dir.join(format!(
         "{MARKER}.tmp-{}-{}",
@@ -331,7 +331,7 @@ fn parse_marker(bytes: &[u8]) -> Option<Marker> {
 fn remove_marker(repo: &Repo) -> Result<(), CliError> {
     let path = marker_path(repo);
     match fs::remove_file(&path) {
-        Ok(()) => flush_dir(repo.dir()),
+        Ok(()) => flush_dir(repo.workspace_dir()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(io_err(&path, e)),
     }
@@ -383,7 +383,7 @@ pub fn resume_report(
         return Ok(None);
     };
     let recorded = match idx.current_view().cloned() {
-        Some(view) => working_copy_tree(repo.store(), &view)? == marker.to,
+        Some(view) => working_copy_tree(repo, &view)? == marker.to,
         None => false,
     };
     if !recorded {
@@ -448,10 +448,9 @@ pub fn retry_pending_with_state(
     pending_writes.sort_by(|a, b| depth(&a.0).cmp(&depth(&b.0)).then_with(|| a.0.cmp(&b.0)));
 
     let store = repo.store();
-    let parent = View::decode(&store.get(&view)?)
-        .map_err(KernelError::from)?
-        .working_copy;
-    let tree = working_copy_tree(store, &view)?;
+    let decoded_view = View::decode(&store.get(&view)?).map_err(KernelError::from)?;
+    let parent = repo.workspace_working_copy(&decoded_view)?.clone();
+    let tree = working_copy_tree(repo, &view)?;
     let to_unmat: BTreeSet<Vec<u8>> = old
         .records
         .iter()
@@ -546,10 +545,12 @@ pub fn retry_pending_with_state(
     Ok((ctx.report, Some(ctx.next)))
 }
 
-/// The Tree of the Working_Copy_Change in the View `view`.
-fn working_copy_tree(store: &dyn ObjectStore, view: &ObjectId) -> Result<ObjectId, CliError> {
+/// The Tree of the active workspace's Working_Copy_Change in the View `view`.
+fn working_copy_tree(repo: &Repo, view: &ObjectId) -> Result<ObjectId, CliError> {
+    let store = repo.store();
     let view = View::decode(&store.get(view)?).map_err(KernelError::from)?;
-    let change = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
+    let wc_rev = repo.workspace_working_copy(&view)?;
+    let change = Change::decode(&store.get(wc_rev)?).map_err(KernelError::from)?;
     Ok(change.tree)
 }
 
@@ -2948,9 +2949,9 @@ impl Drop for BatchGuard {
     }
 }
 
-/// The Rescue_Revisions' parent: the Working_Copy_Change's Revision before
-/// the command's Operation (the last one that isn't a rescue).
-fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, CliError> {
+/// The Rescue_Revisions' parent: the active workspace's Working_Copy_Change
+/// Revision before the command's Operation (the last one that isn't a rescue).
+fn rescue_parent(repo: &Repo, idx: &OpIndex) -> Result<ObjectId, CliError> {
     let op = idx
         .ops()
         .iter()
@@ -2959,10 +2960,12 @@ fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, Cli
         .ok_or(KernelError::InvalidParams(
             "checkout needs the init operation first",
         ))?;
-    let view = op.input_view.as_ref().unwrap_or(&op.output_view);
-    Ok(View::decode(&store.get(view)?)
-        .map_err(KernelError::from)?
-        .working_copy)
+    let view_id = op.input_view.as_ref().unwrap_or(&op.output_view);
+    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
+    Ok(repo
+        .workspace_working_copy(&view)
+        .cloned()
+        .unwrap_or(view.working_copy))
 }
 
 fn run(
@@ -2983,7 +2986,7 @@ fn run(
         .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
         .map(|(p, _)| p.clone())
         .collect();
-    let parent = rescue_parent(store, idx)?;
+    let parent = rescue_parent(repo, idx)?;
     let (blob_budget, max_blob_bytes) = configured_blob_cache_budget();
     let mut cache = TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes);
     let to_root = cache.load(to)?;
@@ -3221,7 +3224,7 @@ fn run(
                     // into place and stopped before syncing `.ord`. Flush `.ord`
                     // before mutating or finalizing on replay so a later power
                     // loss cannot revert the marker to `dirty = pending`.
-                    flush_dir(repo.dir())?;
+                    flush_dir(repo.workspace_dir())?;
                 }
             }
         }
@@ -3305,6 +3308,15 @@ fn run(
     }
     ctx.flush_dirty_dirs()?;
     ctx.next.save(repo)?;
+    if let Some(view_id) = ctx.idx.current_view() {
+        if let Ok(bytes) = repo.store().get(view_id) {
+            if let Ok(view) = View::decode(&bytes) {
+                if let Ok(ws_rev) = repo.workspace_working_copy(&view) {
+                    let _ = repo.write_wc_rev(ws_rev);
+                }
+            }
+        }
+    }
     remove_marker(repo)?;
     Ok(ctx.report)
 }

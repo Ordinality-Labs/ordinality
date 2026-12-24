@@ -69,7 +69,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         if let Ok(source_revision) =
             revset::resolve_with(&repo, repo.store(), &idx, Some(&current_view), from_expr)
         {
-            if source_revision == current_view.working_copy {
+            if source_revision == *repo.workspace_working_copy(&current_view)? {
                 return Err(CliError::RestoreFromWorkingCopy);
             }
         }
@@ -86,20 +86,18 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let view = load_view(repo.store(), &view_id)?;
     let plan = plan_restore(&repo, repo.store(), &idx, &view, from_expr, &paths)?;
 
+    let active_wc = repo.workspace_working_copy(&view)?.clone();
     let restored_change = Change {
         id: plan.current.id,
         parents: plan.current.parents.clone(),
-        predecessors: vec![view.working_copy.clone()],
+        predecessors: vec![active_wc],
         tree: plan.target_tree.clone(),
         description: plan.current.description.clone(),
         time: SystemClock.now(),
     };
     let restored = repo.store().put(&restored_change.encode()?)?;
-    let next_view = View::new_with_tags(
-        restored.clone(),
-        view.branches().to_vec(),
-        view.tags().to_vec(),
-    )?;
+    let next_view =
+        view.with_workspace_revision(repo.workspace_name().as_bytes(), restored.clone())?;
 
     checkout::begin(&repo, &plan.current.tree, &plan.target_tree)?;
     let op = record(
@@ -187,11 +185,12 @@ fn plan_restore(
     paths: &[Vec<u8>],
 ) -> Result<RestorePlan, CliError> {
     let source_revision = revset::resolve_with(repo, store, idx, Some(view), from_expr)?;
-    if source_revision == view.working_copy {
+    let active_wc = repo.workspace_working_copy(view)?;
+    if source_revision == *active_wc {
         return Err(CliError::RestoreFromWorkingCopy);
     }
     let source_change = load_change(store, &source_revision)?;
-    let current = load_change(store, &view.working_copy)?;
+    let current = load_change(store, active_wc)?;
 
     let mut resolved_paths = Vec::with_capacity(paths.len());
     let target_tree = if paths.is_empty() {

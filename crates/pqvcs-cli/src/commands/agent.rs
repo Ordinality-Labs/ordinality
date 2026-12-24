@@ -406,7 +406,7 @@ fn prepare_start(
 /// no-op test only: the real recovery stays in `wc::checkout` and is reached
 /// through `commands::prepare`.
 fn recovery_needed(repo: &Repo) -> Result<bool, CliError> {
-    let marker = repo.dir().join("checkout-pending");
+    let marker = repo.workspace_dir().join("checkout-pending");
     match fs::symlink_metadata(&marker) {
         Ok(_) => return Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}

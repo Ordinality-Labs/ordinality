@@ -169,7 +169,7 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let rev_expr = args.revision.as_deref().unwrap_or("@-");
     let target = revset::resolve(&repo, &idx, rev_expr)?;
-    if target == view.working_copy {
+    if target == *repo.workspace_working_copy(&view)? {
         return Err(CliError::Tag(
             "cannot tag the working-copy change '@'; save it first or target a saved revision such as '@-'"
                 .to_owned(),
@@ -195,7 +195,12 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut tags = view.tags().to_vec();
     tags.retain(|(existing, _)| existing.as_slice() != name_bytes);
     tags.push((name_bytes.to_vec(), target.clone()));
-    let next_view = View::new_with_tags(view.working_copy.clone(), view.branches().to_vec(), tags)?;
+    let next_view = View::new_with_workspaces(
+        view.working_copy.clone(),
+        view.branches().to_vec(),
+        tags,
+        view.workspaces().to_vec(),
+    )?;
 
     let op = record(
         &repo,
@@ -249,7 +254,12 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let mut tags = view.tags().to_vec();
     tags.retain(|(existing, _)| existing.as_slice() != name_bytes);
-    let next_view = View::new_with_tags(view.working_copy.clone(), view.branches().to_vec(), tags)?;
+    let next_view = View::new_with_workspaces(
+        view.working_copy.clone(),
+        view.branches().to_vec(),
+        tags,
+        view.workspaces().to_vec(),
+    )?;
 
     let op = record(
         &repo,

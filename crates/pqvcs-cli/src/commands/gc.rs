@@ -500,13 +500,17 @@ fn extract_children(inspected: InspectedObject) -> (Vec<ObjectId>, Vec<ObjectId>
             let mut children = Vec::with_capacity(
                 1usize
                     .saturating_add(view.branches().len())
-                    .saturating_add(view.tags().len()),
+                    .saturating_add(view.tags().len())
+                    .saturating_add(view.workspaces().len()),
             );
             children.push(view.working_copy.clone());
             for (_, target) in view.branches() {
                 children.push(target.clone());
             }
             for (_, target) in view.tags() {
+                children.push(target.clone());
+            }
+            for (_, target) in view.workspaces() {
                 children.push(target.clone());
             }
             (children, Vec::new())

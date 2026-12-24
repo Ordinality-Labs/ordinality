@@ -126,7 +126,7 @@ pub(crate) fn resolve_git_pre_commit_hook(repo_root: &Path) -> Result<Option<Pat
         reason: unavailable.0.to_owned(),
     })?;
     let hooks_dir = match git.read_hooks_path()? {
-        GitHooksPath::Unset => git.git_dir().join("hooks"),
+        GitHooksPath::Unset => git.common_dir().join("hooks"),
         GitHooksPath::Disabled => return Ok(None),
         GitHooksPath::Custom(path) => path,
     };

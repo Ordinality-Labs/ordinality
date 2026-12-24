@@ -85,6 +85,8 @@ struct IndexData {
 pub struct OpIndex {
     log: OpLogFile,
     index: IndexData,
+    /// Byte length of `.ord/oplog` when this index was last synced.
+    log_file_len: u64,
     /// Process-local notice that export recovery just preserved Git-side
     /// interference. Never persisted; a crash or a new command clears it.
     git_recovery_interference: bool,
@@ -194,8 +196,11 @@ impl OpIndex {
             )
             .into());
         }
-        let (log, report, operations) = OpLogFile::open_with_operations(repo.dir().join("oplog"))?;
-        Ok((Self::replay(repo, log, operations)?, report))
+        let _oplog_lock = repo.lock_oplog(LockMode::Write)?;
+        let path = repo.dir().join("oplog");
+        let (log, report, operations) = OpLogFile::open_with_operations(&path)?;
+        let log_file_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        Ok((Self::replay(repo, log, operations, log_file_len)?, report))
     }
 
     /// Replays `.ord/oplog` without changing it, for readers holding the
@@ -203,13 +208,34 @@ impl OpIndex {
     /// torn tail is left in place and reported, a missing log is
     /// [`CliError::Io`], and [`record`] on the result fails without writing.
     pub fn open_read_only(repo: &Repo) -> Result<(Self, ReadReport), CliError> {
+        let _oplog_lock = repo.lock_oplog(LockMode::Read)?;
         let path = repo.dir().join("oplog");
         let (log, report, operations) =
             OpLogFile::open_read_only_with_operations(&path).map_err(|e| match e {
-                KernelError::Io(source) => CliError::Io { path, source },
+                KernelError::Io(source) => CliError::Io {
+                    path: path.clone(),
+                    source,
+                },
                 other => other.into(),
             })?;
-        Ok((Self::replay(repo, log, operations)?, report))
+        let log_file_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        Ok((Self::replay(repo, log, operations, log_file_len)?, report))
+    }
+
+    /// Refreshes this index from `.ord/oplog` if another workspace appended
+    /// operations since it was opened. Caller must hold `repo.lock_oplog(LockMode::Write)`.
+    fn refresh_under_lock(&mut self, repo: &Repo) -> Result<bool, CliError> {
+        let path = repo.dir().join("oplog");
+        let current_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if current_len == self.log_file_len {
+            return Ok(false);
+        }
+        let (log, _report, operations) = OpLogFile::open_with_operations(&path)?;
+        let refreshed = Self::replay(repo, log, operations, current_len)?;
+        self.log = refreshed.log;
+        self.index = refreshed.index;
+        self.log_file_len = current_len;
+        Ok(true)
     }
 
     /// Notes that export recovery preserved Git-side interference in this
@@ -229,6 +255,7 @@ impl OpIndex {
         repo: &Repo,
         log: OpLogFile,
         operations: Vec<LocalOperationRecord>,
+        log_file_len: u64,
     ) -> Result<Self, CliError> {
         let mut index = IndexData::default();
         let alg = repo.config().hash;
@@ -252,6 +279,7 @@ impl OpIndex {
         Ok(Self {
             log,
             index,
+            log_file_len,
             git_recovery_interference: false,
         })
     }
@@ -381,7 +409,8 @@ fn is_undoable_op(op: &IndexedOp) -> bool {
         | op_type::REBASE
         | op_type::MERGE
         | op_type::DUPLICATE
-        | op_type::TAG => true,
+        | op_type::TAG
+        | op_type::WORKSPACE => true,
         op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
         _ => false,
     }
@@ -461,6 +490,7 @@ fn shape(t: u64) -> Option<Shape> {
             s(OutputCount::AtLeast(1), false, false, None)
         }
         op_type::TAG => s(OutputCount::Exact(&[0]), false, false, None),
+        op_type::WORKSPACE => s(OutputCount::Exact(&[0, 1]), false, false, None),
         _ => return None,
     })
 }
@@ -534,6 +564,10 @@ pub fn record_batch(
     if ops.is_empty() {
         return Ok(Vec::new());
     }
+    let _oplog_lock = repo.lock_oplog(LockMode::Write)?;
+    let stale_base_view_id = idx.current_view().cloned();
+    let refreshed = idx.refresh_under_lock(repo)?;
+
     let bad = |m| CliError::Kernel(KernelError::InvalidParams(m));
     let config = repo.config();
     let store = repo.store();
@@ -553,6 +587,41 @@ pub fn record_batch(
         }
     };
 
+    // If another workspace appended to the shared oplog while this workspace
+    // was scanning, rebase each pending operation's View delta onto the latest
+    // View so concurrent workspaces never clobber each other or break the
+    // View chain.
+    let rebased_views: Option<Vec<View>> = if refreshed {
+        let old_base = stale_base_view_id
+            .as_ref()
+            .map(|id| View::decode(&store.get(id)?).map_err(KernelError::from))
+            .transpose()?;
+        let latest_id = idx.current_view().cloned();
+        let latest_base = latest_id
+            .as_ref()
+            .map(|id| View::decode(&store.get(id)?).map_err(KernelError::from))
+            .transpose()?;
+        if let (Some(mut prev_old), Some(mut cur_latest)) = (old_base, latest_base) {
+            let mut merged = Vec::with_capacity(ops.len());
+            for spec in ops {
+                let s = shape(spec.op_type).ok_or(bad("unknown operation type"))?;
+                let next_latest = if s.same_view {
+                    cur_latest.clone()
+                } else {
+                    rebase_view_delta(&prev_old, spec.view, &cur_latest)?
+                };
+                prev_old = spec.view.clone();
+                cur_latest = next_latest.clone();
+                merged.push(next_latest);
+            }
+            Some(merged)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     struct ValidatedOp {
         op_type: u64,
         inputs: Vec<ObjectId>,
@@ -564,7 +633,11 @@ pub fn record_batch(
     let mut previous_view = idx.current_view().cloned();
     let mut validated = Vec::with_capacity(ops.len());
     let mut unstored_views: Vec<Vec<u8>> = Vec::new();
-    for spec in ops {
+    for (i, spec) in ops.iter().enumerate() {
+        let effective_view = rebased_views
+            .as_ref()
+            .and_then(|v| v.get(i))
+            .unwrap_or(spec.view);
         let shape = shape(spec.op_type).ok_or(bad("unknown operation type"))?;
         if !shape.extra_outputs.allows(spec.created.len()) {
             return Err(bad("wrong number of outputs for the operation type"));
@@ -591,14 +664,15 @@ pub fn record_batch(
             }
         }
 
-        let encoded_view = spec.view.encode()?;
+        let encoded_view = effective_view.encode()?;
         let view_id = ObjectId::of_encoded(config.hash, &encoded_view);
         if shape.same_view && previous_view.as_ref() != Some(&view_id) {
             return Err(bad("this operation type keeps the view unchanged"));
         }
-        let named = std::iter::once(&spec.view.working_copy)
-            .chain(spec.view.branches().iter().map(|(_, id)| id))
-            .chain(spec.view.tags().iter().map(|(_, id)| id))
+        let named = std::iter::once(&effective_view.working_copy)
+            .chain(effective_view.branches().iter().map(|(_, id)| id))
+            .chain(effective_view.tags().iter().map(|(_, id)| id))
+            .chain(effective_view.workspaces().iter().map(|(_, id)| id))
             .chain(spec.created);
         for id in named {
             if !store.contains(id)? {
@@ -692,12 +766,110 @@ pub fn record_batch(
     }
 
     idx.log.append_batch(&stored_records)?;
+    idx.log_file_len = std::fs::metadata(repo.dir().join("oplog"))
+        .map(|m| m.len())
+        .unwrap_or(idx.log_file_len);
     let mut ids = Vec::with_capacity(prepared.len());
     for (id, op, git_sync) in prepared {
         idx.apply(id.clone(), op, git_sync);
         ids.push(id);
     }
+    if let Some(last_view_id) = idx.current_view() {
+        if let Ok(bytes) = store.get(last_view_id) {
+            if let Ok(view) = View::decode(&bytes) {
+                if let Ok(ws_rev) = repo.workspace_working_copy(&view) {
+                    let _ = repo.write_wc_rev(ws_rev);
+                }
+            }
+        }
+    }
     Ok(ids)
+}
+
+/// Applies the delta between `old_base` and `proposed` onto `latest` so
+/// concurrent workspace operations compose without losing updates from other
+/// workspaces.
+fn rebase_view_delta(old_base: &View, proposed: &View, latest: &View) -> Result<View, CliError> {
+    use std::collections::BTreeMap;
+
+    let working_copy = if proposed.working_copy != old_base.working_copy {
+        proposed.working_copy.clone()
+    } else {
+        latest.working_copy.clone()
+    };
+
+    let mut branches: BTreeMap<Vec<u8>, ObjectId> = latest.branches().iter().cloned().collect();
+    let old_branches: BTreeMap<&[u8], &ObjectId> = old_base
+        .branches()
+        .iter()
+        .map(|(k, v)| (k.as_slice(), v))
+        .collect();
+    let prop_branches: BTreeMap<&[u8], &ObjectId> = proposed
+        .branches()
+        .iter()
+        .map(|(k, v)| (k.as_slice(), v))
+        .collect();
+    for (k, v) in &prop_branches {
+        if old_branches.get(k) != Some(v) {
+            branches.insert((*k).to_vec(), (*v).clone());
+        }
+    }
+    for k in old_branches.keys() {
+        if !prop_branches.contains_key(k) {
+            branches.remove(*k);
+        }
+    }
+
+    let mut tags: BTreeMap<Vec<u8>, ObjectId> = latest.tags().iter().cloned().collect();
+    let old_tags: BTreeMap<&[u8], &ObjectId> = old_base
+        .tags()
+        .iter()
+        .map(|(k, v)| (k.as_slice(), v))
+        .collect();
+    let prop_tags: BTreeMap<&[u8], &ObjectId> = proposed
+        .tags()
+        .iter()
+        .map(|(k, v)| (k.as_slice(), v))
+        .collect();
+    for (k, v) in &prop_tags {
+        if old_tags.get(k) != Some(v) {
+            tags.insert((*k).to_vec(), (*v).clone());
+        }
+    }
+    for k in old_tags.keys() {
+        if !prop_tags.contains_key(k) {
+            tags.remove(*k);
+        }
+    }
+
+    let mut workspaces: BTreeMap<Vec<u8>, ObjectId> = latest.workspaces().iter().cloned().collect();
+    let old_ws: BTreeMap<&[u8], &ObjectId> = old_base
+        .workspaces()
+        .iter()
+        .map(|(k, v)| (k.as_slice(), v))
+        .collect();
+    let prop_ws: BTreeMap<&[u8], &ObjectId> = proposed
+        .workspaces()
+        .iter()
+        .map(|(k, v)| (k.as_slice(), v))
+        .collect();
+    for (k, v) in &prop_ws {
+        if old_ws.get(k) != Some(v) {
+            workspaces.insert((*k).to_vec(), (*v).clone());
+        }
+    }
+    for k in old_ws.keys() {
+        if !prop_ws.contains_key(k) {
+            workspaces.remove(*k);
+        }
+    }
+
+    Ok(View::new_with_workspaces(
+        working_copy,
+        branches.into_iter().collect(),
+        tags.into_iter().collect(),
+        workspaces.into_iter().collect(),
+    )?)
 }
 
 /// Replays the operation log without modifying it, for commands holding

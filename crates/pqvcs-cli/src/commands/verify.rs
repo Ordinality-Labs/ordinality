@@ -686,7 +686,7 @@ impl<'a> Verify<'a> {
         let config = self.repo.config();
         let empty_tree = ObjectId::of_encoded(config.hash, &Tree::empty().encode()?);
         let mut tree_cache = TreeCache::new(store);
-        let mut view_trees: HashMap<ObjectId, ObjectId> = HashMap::new();
+        let mut change_trees: HashMap<ObjectId, ObjectId> = HashMap::new();
 
         for (p, op) in ops.iter().enumerate().take(self.limit(ops.len())) {
             if !op.is_agent() {
@@ -695,21 +695,43 @@ impl<'a> Verify<'a> {
             let Some(delegation) = agent_delegations.get(&op.rec.signer) else {
                 continue;
             };
-            let (Some(input_view), Some(output_view)) =
+            let (Some(input_view_id), Some(output_view_id)) =
                 (op.rec.inputs.first(), op.rec.outputs.first())
             else {
                 continue;
             };
-            let Some(before_tree) = view_working_copy_tree(store, input_view, &mut view_trees)?
-            else {
+            let Ok(before_view) = decode_stored::<View>(store, input_view_id)? else {
                 continue;
             };
-            let Some(after_tree) = view_working_copy_tree(store, output_view, &mut view_trees)?
-            else {
+            let Ok(after_view) = decode_stored::<View>(store, output_view_id)? else {
                 continue;
             };
             let mut changed = BTreeSet::new();
-            tree_cache.diff_paths_into(&before_tree, &after_tree, &mut changed)?;
+            if before_view.working_copy != after_view.working_copy {
+                if let (Some(before_tree), Some(after_tree)) = (
+                    change_tree(store, &before_view.working_copy, &mut change_trees)?,
+                    change_tree(store, &after_view.working_copy, &mut change_trees)?,
+                ) {
+                    tree_cache.diff_paths_into(&before_tree, &after_tree, &mut changed)?;
+                }
+            }
+            for (ws_name, after_rev) in after_view.workspaces() {
+                let before_rev = before_view.workspace(ws_name);
+                if before_rev == Some(after_rev) {
+                    continue;
+                }
+                let Some(after_tree) = change_tree(store, after_rev, &mut change_trees)? else {
+                    continue;
+                };
+                let before_tree = match before_rev {
+                    Some(rev) => match change_tree(store, rev, &mut change_trees)? {
+                        Some(tree) => tree,
+                        None => continue,
+                    },
+                    None => empty_tree.clone(),
+                };
+                tree_cache.diff_paths_into(&before_tree, &after_tree, &mut changed)?;
+            }
 
             if op.rec.operation_type == op_type::SAVE {
                 if let Some(saved_id) = op.rec.outputs.get(1) {
@@ -1047,21 +1069,18 @@ fn decode_stored<T: Canonical>(
     Ok(T::decode(&bytes).map_err(|e| format!("object {shown} doesn't decode: {e}")))
 }
 
-fn view_working_copy_tree(
+fn change_tree(
     store: &FsStore,
-    view_id: &ObjectId,
+    change_id: &ObjectId,
     cache: &mut HashMap<ObjectId, ObjectId>,
 ) -> Result<Option<ObjectId>, CliError> {
-    if let Some(tree_id) = cache.get(view_id) {
+    if let Some(tree_id) = cache.get(change_id) {
         return Ok(Some(tree_id.clone()));
     }
-    let Ok(view) = decode_stored::<View>(store, view_id)? else {
+    let Ok(change) = decode_stored::<Change>(store, change_id)? else {
         return Ok(None);
     };
-    let Ok(change) = decode_stored::<Change>(store, &view.working_copy)? else {
-        return Ok(None);
-    };
-    cache.insert(view_id.clone(), change.tree.clone());
+    cache.insert(change_id.clone(), change.tree.clone());
     Ok(Some(change.tree))
 }
 /// The type's inputs, outputs and signer kind (design.md, Data Models,
@@ -1098,6 +1117,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
             (1, CreatedCount::AtLeast(1), None)
         }
         op_type::TAG => (1, CreatedCount::Exact(&[0]), None),
+        op_type::WORKSPACE => (1, CreatedCount::Exact(&[0, 1]), None),
         _ => return Err(format!("unknown operation type {t}")),
     };
     if (position == 0) != (t == op_type::INIT) {

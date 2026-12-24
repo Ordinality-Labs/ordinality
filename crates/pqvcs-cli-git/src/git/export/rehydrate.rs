@@ -20,7 +20,7 @@ pub(crate) fn rehydrate_commits(
         store: repo.store(),
         git,
         cfg,
-        writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
+        writer: LooseWriter::new(git.common_dir().join("objects"), cfg.object_format),
         reader: None,
         checker: None,
     };

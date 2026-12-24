@@ -379,20 +379,19 @@ fn commit_wizard_resolution(
                 }
             };
             let target_tree = build_tree(batch, &target_flat)?;
+            let active_wc = repo.workspace_working_copy(&wc.view)?.clone();
             let resolved_change = Change {
                 id: wc.change.id,
                 parents: wc.change.parents.clone(),
-                predecessors: vec![wc.view.working_copy.clone()],
+                predecessors: vec![active_wc],
                 tree: target_tree.clone(),
                 description: wc.change.description.clone(),
                 time: SystemClock.now(),
             };
             let resolved_id = batch.put(&resolved_change.encode()?)?;
-            let next_view = View::new_with_tags(
-                resolved_id.clone(),
-                wc.view.branches().to_vec(),
-                wc.view.tags().to_vec(),
-            )?;
+            let next_view = wc
+                .view
+                .with_workspace_revision(repo.workspace_name().as_bytes(), resolved_id.clone())?;
             batch.put(&next_view.encode()?)?;
             Ok((how, wc.change, next_view, resolved_id, target_tree))
         })

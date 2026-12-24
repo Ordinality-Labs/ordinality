@@ -60,7 +60,18 @@ pub struct Git {
     exe: PathBuf,
     version: (u32, u32, u32),
     git_dir: PathBuf,
+    common_dir: PathBuf,
     work_tree: PathBuf,
+}
+
+fn resolve_git_and_common_dir(root: &Path) -> (PathBuf, PathBuf) {
+    match super::colocate::resolve_git_dirs(root) {
+        Ok(resolved) => (resolved.git_dir, resolved.common_dir),
+        Err(_) => {
+            let dot_git = root.join(".git");
+            (dot_git.clone(), dot_git)
+        }
+    }
 }
 
 /// Why a usable Git binary could not be selected for this command.
@@ -218,10 +229,12 @@ impl Git {
             return None;
         }
         cache_process_version(exe.clone(), version);
+        let (git_dir, common_dir) = resolve_git_and_common_dir(&root);
         Some(Git {
             exe,
             version,
-            git_dir: root.join(".git"),
+            git_dir,
+            common_dir,
             work_tree: root,
         })
     }
@@ -232,12 +245,14 @@ impl Git {
         root: PathBuf,
         exe: PathBuf,
     ) -> Result<Git, Unavailable> {
+        let (git_dir, common_dir) = resolve_git_and_common_dir(&root);
         if let Some(version) = cached_process_version(&exe) {
             if version >= MINIMUM_VERSION {
                 return Ok(Git {
                     exe,
                     version,
-                    git_dir: root.join(".git"),
+                    git_dir,
+                    common_dir,
                     work_tree: root,
                 });
             }
@@ -245,7 +260,8 @@ impl Git {
         let git = Git {
             exe,
             version: (0, 0, 0),
-            git_dir: root.join(".git"),
+            git_dir,
+            common_dir,
             work_tree: root,
         };
         let output = git
@@ -259,9 +275,16 @@ impl Git {
         Ok(Git { version, ..git })
     }
 
-    /// The repository's Git directory.
+    /// The repository's per-worktree Git directory.
     pub fn git_dir(&self) -> &Path {
         &self.git_dir
+    }
+
+    /// The repository's shared common Git directory (equal to [`Self::git_dir`]
+    /// for primary repositories, and the main `.git` directory for linked
+    /// worktrees).
+    pub fn common_dir(&self) -> &Path {
+        &self.common_dir
     }
 
     /// The repository's working tree directory.

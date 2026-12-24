@@ -194,7 +194,8 @@ fn compute_rebase(
     args: &RebaseArgs,
 ) -> Result<Option<RebasePlan>, CliError> {
     let hash_alg = repo.config().hash;
-    let old_wc_change = load_change(store, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let old_wc_change = load_change(store, active_wc)?;
     let destinations = dedup_preserving_order(resolve_revisions(
         repo,
         store,
@@ -411,7 +412,7 @@ fn compute_rebase(
         return Ok(None);
     }
 
-    let next_wc = rewritten
+    let next_default_wc = rewritten
         .get(&view.working_copy)
         .cloned()
         .unwrap_or_else(|| view.working_copy.clone());
@@ -423,8 +424,21 @@ fn compute_rebase(
             (name.clone(), updated)
         })
         .collect();
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
-    let new_wc_change = load_change(store, &next_wc)?;
+    let next_workspaces: Vec<(Vec<u8>, ObjectId)> = view
+        .workspaces()
+        .iter()
+        .map(|(name, rev)| {
+            let updated = rewritten.get(rev).cloned().unwrap_or_else(|| rev.clone());
+            (name.clone(), updated)
+        })
+        .collect();
+    let next_view = View::new_with_workspaces(
+        next_default_wc,
+        next_branches,
+        view.tags().to_vec(),
+        next_workspaces,
+    )?;
+    let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
 
     let rebased_count = created.len();
     Ok(Some(RebasePlan {

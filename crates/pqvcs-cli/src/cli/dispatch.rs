@@ -53,6 +53,10 @@ use crate::commands::undo::UndoArgs;
 use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::WhoArgs;
+use crate::commands::workspace::{
+    WorkspaceAddArgs, WorkspaceCommand, WorkspaceForgetArgs, WorkspaceListArgs,
+    WorkspaceUpdateStaleArgs,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopCommand {
@@ -86,6 +90,7 @@ pub(super) enum TopCommand {
     Tag,
     Key,
     Rehearse,
+    Workspace,
 }
 
 impl TopCommand {
@@ -121,6 +126,7 @@ impl TopCommand {
             "tag" => Some(Self::Tag),
             "key" => Some(Self::Key),
             "rehearse" => Some(Self::Rehearse),
+            "workspace" => Some(Self::Workspace),
             _ => None,
         }
     }
@@ -157,6 +163,7 @@ impl TopCommand {
             Self::Tag => "tag",
             Self::Key => "key",
             Self::Rehearse => "rehearse",
+            Self::Workspace => "workspace",
         }
     }
 
@@ -172,6 +179,7 @@ impl TopCommand {
                 | Self::Tag
                 | Self::Key
                 | Self::Rehearse
+                | Self::Workspace
         )
     }
 
@@ -265,6 +273,9 @@ impl TopCommand {
             Self::Rehearse => cmd
                 .about("Rehearse integrating several candidates without changing anything")
                 .long_about(None),
+            Self::Workspace => cmd
+                .about("Add, list, forget, or update linked workspaces sharing this repository")
+                .long_about(None),
         }
     }
 }
@@ -311,6 +322,10 @@ pub(super) enum NestedChild {
     KeyUntrust,
     RehearseInventory,
     RehearsePairs,
+    WorkspaceAdd,
+    WorkspaceList,
+    WorkspaceForget,
+    WorkspaceUpdateStale,
 }
 
 impl NestedChild {
@@ -356,6 +371,10 @@ impl NestedChild {
             (TopCommand::Key, "untrust") => Some(Self::KeyUntrust),
             (TopCommand::Rehearse, "inventory") => Some(Self::RehearseInventory),
             (TopCommand::Rehearse, "pairs") => Some(Self::RehearsePairs),
+            (TopCommand::Workspace, "add") => Some(Self::WorkspaceAdd),
+            (TopCommand::Workspace, "list") => Some(Self::WorkspaceList),
+            (TopCommand::Workspace, "forget") => Some(Self::WorkspaceForget),
+            (TopCommand::Workspace, "update-stale") => Some(Self::WorkspaceUpdateStale),
             _ => None,
         }
     }
@@ -406,6 +425,12 @@ impl NestedChild {
             Self::KeyUntrust => KeyUntrustArgs::augment_args(ClapCommand::new("untrust")),
             Self::RehearseInventory => InventoryArgs::augment_args(ClapCommand::new("inventory")),
             Self::RehearsePairs => PairsArgs::augment_args(ClapCommand::new("pairs")),
+            Self::WorkspaceAdd => WorkspaceAddArgs::augment_args(ClapCommand::new("add")),
+            Self::WorkspaceList => WorkspaceListArgs::augment_args(ClapCommand::new("list")),
+            Self::WorkspaceForget => WorkspaceForgetArgs::augment_args(ClapCommand::new("forget")),
+            Self::WorkspaceUpdateStale => {
+                WorkspaceUpdateStaleArgs::augment_args(ClapCommand::new("update-stale"))
+            }
         }
     }
 
@@ -512,6 +537,18 @@ impl NestedChild {
             )),
             Self::RehearsePairs => Command::Rehearse(RehearseCommand::Pairs(
                 PairsArgs::from_arg_matches(matches)?,
+            )),
+            Self::WorkspaceAdd => Command::Workspace(WorkspaceCommand::Add(
+                WorkspaceAddArgs::from_arg_matches(matches)?,
+            )),
+            Self::WorkspaceList => Command::Workspace(WorkspaceCommand::List(
+                WorkspaceListArgs::from_arg_matches(matches)?,
+            )),
+            Self::WorkspaceForget => Command::Workspace(WorkspaceCommand::Forget(
+                WorkspaceForgetArgs::from_arg_matches(matches)?,
+            )),
+            Self::WorkspaceUpdateStale => Command::Workspace(WorkspaceCommand::UpdateStale(
+                WorkspaceUpdateStaleArgs::from_arg_matches(matches)?,
             )),
         })
     }
@@ -662,6 +699,9 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Rehearse => RehearseCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
+            TopCommand::Workspace => WorkspaceCommand::augment_subcommands(
+                base.subcommand_required(true).arg_required_else_help(true),
+            ),
         }
     };
     top.apply_about(cmd)
@@ -726,6 +766,9 @@ fn extract_top_command(
         TopCommand::Tag => Command::Tag(TagCommand::from_arg_matches(sub_matches)?),
         TopCommand::Key => Command::Key(KeyCommand::from_arg_matches(sub_matches)?),
         TopCommand::Rehearse => Command::Rehearse(RehearseCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Workspace => {
+            Command::Workspace(WorkspaceCommand::from_arg_matches(sub_matches)?)
+        }
     };
     Ok(Some(command))
 }
