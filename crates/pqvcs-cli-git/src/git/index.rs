@@ -902,51 +902,12 @@ fn retry_loop<T>(
     }
 }
 
-fn state_path(repo: &Repo) -> PathBuf {
-    repo.dir().join("git").join(SKIP_WORKTREE_FILE)
-}
-
-/// Reads the remembered skip-worktree set; empty when the file is missing.
-/// NUL-separated paths have no invalid encoding, so any content parses.
-fn read_marked(path: &Path) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(e) => return Err(CliError::io(path, e)),
-    };
-    Ok(bytes
-        .split(|&b| b == 0)
-        .filter(|p| !p.is_empty())
-        .map(<[u8]>::to_vec)
-        .collect())
-}
-
-/// Writes the remembered skip-worktree set, NUL-separated and sorted,
-/// through a temporary file renamed into place.
-fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<(), CliError> {
-    let parent = path
-        .parent()
-        .ok_or(CliError::GitData("skip-worktree state path"))?;
-    fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
-    let mut bytes = Vec::new();
-    for path in marked {
-        bytes.extend_from_slice(path);
-        bytes.push(0);
-    }
-    let temp = parent.join(format!("{SKIP_WORKTREE_FILE}.tmp-{}", std::process::id()));
-    let written = fs::File::create(&temp)
-        .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| fs::rename(&temp, path));
-    if let Err(e) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::io(path, e));
-    }
-    flush_dir(parent)
-}
-
 mod refresh;
 mod state;
-use state::{cached_index_tree, last_index_state_path, write_last_index_state};
+use state::{
+    cached_index_tree, last_index_state_path, read_marked, state_path, write_last_index_state,
+    write_marked,
+};
 
 #[cfg(all(test, unix))]
 mod racy_tests;

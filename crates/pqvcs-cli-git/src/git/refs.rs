@@ -448,9 +448,7 @@ fn scan_loose_dir(
 }
 
 mod loose_commit;
-use loose_commit::{
-    inspect_loose_tag_object, loose_object_is_commit, scan_loose_refs, LooseTagTarget,
-};
+use loose_commit::{inspect_loose_tag_object, loose_object_is_commit, LooseTagTarget};
 
 fn is_verified_commit(
     git_dir: &Path,
@@ -638,6 +636,62 @@ fn scan_loose_tags(
         known_commits.insert(id.clone());
     }
     Ok(false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_loose_refs(
+    git_dir: &Path,
+    format: ObjectFormat,
+    refs: &mut BTreeMap<Vec<u8>, GitId>,
+    mut folded_keys: Option<&mut BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
+    raw_tag_oids: &mut BTreeMap<Vec<u8>, GitId>,
+    mapping: Option<&Mapping>,
+    sync_point: Option<&GitSyncRecord>,
+    budget: &mut LooseRefBudget,
+) -> Result<bool, CliError> {
+    let heads = git_dir.join("refs").join("heads");
+    if scan_loose_dir(
+        &heads,
+        b"refs/heads",
+        format,
+        refs,
+        folded_keys.as_deref_mut(),
+        budget,
+    )? {
+        return Ok(true);
+    }
+    let parked = git_dir.join("refs").join("ord").join("parked");
+    if scan_loose_dir(
+        &parked,
+        b"refs/ord/parked",
+        format,
+        refs,
+        folded_keys.as_deref_mut(),
+        budget,
+    )? {
+        return Ok(true);
+    }
+    let remotes = git_dir.join("refs").join("remotes");
+    if scan_loose_dir(
+        &remotes,
+        b"refs/remotes",
+        format,
+        refs,
+        folded_keys.as_deref_mut(),
+        budget,
+    )? {
+        return Ok(true);
+    }
+    scan_loose_tags(
+        git_dir,
+        format,
+        refs,
+        folded_keys,
+        raw_tag_oids,
+        mapping,
+        sync_point,
+        budget,
+    )
 }
 
 fn parse_files_head(
@@ -1004,93 +1058,10 @@ pub(crate) fn read_head_and_commit(
     }
 }
 
-fn rev_parse_head(git: &Git) -> Result<GitId, CliError> {
-    let rev_parse = OsStr::new("rev-parse");
-    let verify = OsStr::new("--verify");
-    let head = OsStr::new("HEAD");
-    let out = git.run(&[rev_parse, verify, head], &[])?;
-    let lines = byte_lines(&out);
-    if lines.len() != 1 {
-        return Err(CliError::GitData("malformed Git HEAD object id"));
-    }
-    let line = lines
-        .first()
-        .ok_or(CliError::GitData("malformed Git HEAD object id"))?;
-    parse_git_id_any(line).ok_or(CliError::GitData("invalid Git HEAD object id"))
-}
-
-fn trim_ascii_whitespace(mut data: &[u8]) -> &[u8] {
-    while let Some((first, rest)) = data.split_first() {
-        if !first.is_ascii_whitespace() {
-            break;
-        }
-        data = rest;
-    }
-    while let Some((last, rest)) = data.split_last() {
-        if !last.is_ascii_whitespace() {
-            break;
-        }
-        data = rest;
-    }
-    data
-}
-
-fn parse_head_file(data: &[u8]) -> Result<HeadLink, CliError> {
-    let data = trim_ascii_whitespace(data);
-    if let Some(target) = data.strip_prefix(b"ref:") {
-        let target = trim_ascii_whitespace(target);
-        if !valid_head_ref_name(target) {
-            return Err(CliError::GitData("invalid Git HEAD ref name"));
-        }
-        return Ok(HeadLink::Symbolic(target.to_vec()));
-    }
-    parse_git_id_any(data)
-        .map(HeadLink::Detached)
-        .ok_or(CliError::GitData("malformed Git HEAD"))
-}
-
-fn read_files_head_link(git_dir: &Path) -> Result<HeadLink, CliError> {
-    let path = git_dir.join("HEAD");
-    let data = match read_bounded(&path, MAX_REF_FILE_BYTES) {
-        Ok(BoundedFile::Bytes(data)) => data,
-        Ok(BoundedFile::NotFound) => {
-            return Err(CliError::GitData("missing Git HEAD"));
-        }
-        Ok(BoundedFile::NotRegular) => {
-            return Err(CliError::GitData("Git HEAD is not a regular file"));
-        }
-        Ok(BoundedFile::TooLarge) => {
-            return Err(CliError::GitData("Git HEAD exceeds size limit"));
-        }
-        Err(e) => return Err(CliError::io(path.as_path(), e)),
-    };
-    parse_head_file(&data)
-}
-
-/// Reads what `HEAD` names, one level deep, without following a symbolic branch.
-fn read_head_link(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<HeadLink, CliError> {
-    match &cfg.ref_storage {
-        RefStorage::Files => read_files_head_link(git_dir),
-        // Reftable needs Git 2.45 or later, so `--no-recurse` (Git 2.39) is always there.
-        RefStorage::Reftable => {
-            let command = OsStr::new("symbolic-ref");
-            let no_recurse = OsStr::new("--no-recurse");
-            let quiet = OsStr::new("-q");
-            let end_of_options = OsStr::new("--");
-            let head = OsStr::new("HEAD");
-            match git.run(&[command, no_recurse, quiet, end_of_options, head], &[]) {
-                Ok(out) => Ok(HeadLink::Symbolic(parse_symbolic_ref(&out)?)),
-                Err(error) if cli_git_status(&error) == Some(1) => {
-                    rev_parse_head(git).map(HeadLink::Detached)
-                }
-                Err(error) => Err(error),
-            }
-        }
-    }
-}
-
 mod head;
-use head::read_head_fallback;
+#[cfg(test)]
+use head::parse_head_file;
+use head::{read_files_head_link, read_head_fallback, read_head_link, rev_parse_head};
 
 pub(crate) fn read_state_fallback(
     git_dir: &Path,
