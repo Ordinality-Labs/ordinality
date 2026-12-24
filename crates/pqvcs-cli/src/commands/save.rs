@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use clap::Args;
+use pqvcs_cli_wc::wc::overlay::{DetachedOverlay, ScanOverlayStore};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitSyncRecord, HeadState};
@@ -30,7 +31,6 @@ use crate::keys::LazySigner;
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
-use crate::wc::overlay::{DetachedOverlay, ScanOverlayStore};
 use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::scan::{RevisionScan, SnapshotReport};
 use crate::wc::tree::{EmptyDirs, TreeCache};
