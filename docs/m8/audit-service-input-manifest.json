@@ -64,14 +64,6 @@
       "status": "A"
     },
     {
-      "bytes": 2111,
-      "lines": 60,
-      "path": "crates/pqvcs-hosted-service/src/bin/backup_custody.rs",
-      "scanMarkers": {},
-      "sha384": "sha384:ce89f042f12532cbcb6b2a59abfdde5ce23f89b05de97395e6ece75314a46e77ea08e96b15beef9060416f4135beb29c",
-      "status": "A"
-    },
-    {
       "bytes": 52291,
       "lines": 1421,
       "path": "crates/pqvcs-hosted-service/src/bin/pqvcs_m8_production_adapter.rs",
@@ -103,22 +95,6 @@
         "syntheticOnly": 3
       },
       "sha384": "sha384:8adf68c74d2798e5a49b23969ca47aa5b5acc6769428b604234d68cfc12cd57f764db869fc6a5f55a2bd6effb0530e64",
-      "status": "A"
-    },
-    {
-      "bytes": 1692,
-      "lines": 49,
-      "path": "crates/pqvcs-hosted-service/src/bin/telemetry_server.rs",
-      "scanMarkers": {},
-      "sha384": "sha384:8c740098682a6b80e336536f205e057a4792922c773a82f0b69a71d2f945412ec2f51cd793246194c93015d0aa932c14",
-      "status": "A"
-    },
-    {
-      "bytes": 1880,
-      "lines": 55,
-      "path": "crates/pqvcs-hosted-service/src/bin/witness_operator.rs",
-      "scanMarkers": {},
-      "sha384": "sha384:74c4e574b120b924ab0e8b60f16b311788280d05bba94ceab21d587e7197afaf157f439b9022f3da3a2653a9c156980d",
       "status": "A"
     },
     {
@@ -173,6 +149,14 @@
       "path": "crates/pqvcs-hosted-service/src/lib.rs",
       "scanMarkers": {},
       "sha384": "sha384:05ffc0f65e90f205fb89032a9fdcbd705dc402380f256533b24b7880cadd7da5e2a8fc5b378f2fa258a7ca9920757027",
+      "status": "M"
+    },
+    {
+      "bytes": 11440,
+      "lines": 286,
+      "path": "crates/pqvcs-hosted-service/src/main.rs",
+      "scanMarkers": {},
+      "sha384": "sha384:d36114f1e07d5d79140968977e39b28a401298ca16c5766bdad7614e563c77a57876fba8466dbd59a5c4344edb94c111",
       "status": "M"
     },
     {
@@ -744,7 +728,7 @@
       "status": "A"
     }
   ],
-  "entryCount": 71,
+  "entryCount": 69,
   "generatedAtMs": 1797698297688,
   "inventoryRule": "Complete service/custody-facing delta selected by git diff --name-status 78722bb..HEAD over hosted crates, hosted CLI transport/command files, M8 docs/harness files and scripts/m7-qualify.py/scripts/m8-check.py; every row is included, not sampled.",
   "schema": "pqvcs/m8-4.2-service-audit-input-manifest/v1",

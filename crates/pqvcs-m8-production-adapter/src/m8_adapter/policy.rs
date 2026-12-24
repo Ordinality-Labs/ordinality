@@ -20,12 +20,13 @@ use pqvcs_wire::hosted_policy::{
     evaluate_policy_activation, AuthenticatedPolicyRelease, HostedPolicyReleaseFacts,
     PolicyActivationDecision, PolicyActivationPins,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::common::{
-    digest_text, error, map_assertions, open_pg_store, probe_postgres, probe_topology_channels,
-    runtime_core_scope, string, topology_refs, validate_distinct_endpoint_identities,
-    AllowCoverage, CaseExecution, ChannelObservation, PostgresObservation, RuntimeConfig,
+    build_unified_case_execution, digest_text, error, map_assertions, open_pg_store,
+    probe_postgres, probe_topology_channels, runtime_core_scope, string, topology_refs,
+    validate_distinct_endpoint_identities, AllowCoverage, CaseExecution, CaseExecutionInput,
+    CustodySequenceMode, RuntimeConfig,
 };
 use super::unsupported;
 
@@ -195,67 +196,6 @@ fn enrolled_scope_service(
     Ok((service, HostedCaller::enrolled(scope.team_id, actor)))
 }
 
-fn build_policy_execution(
-    before_pg: &PostgresObservation,
-    after_pg: &PostgresObservation,
-    channels: &[ChannelObservation],
-    durable_effect_count: u64,
-    assertion_details: BTreeMap<String, String>,
-    extra_digests: &[String],
-    faults: Vec<String>,
-) -> CaseExecution {
-    let mut evidence_refs = Vec::new();
-    let mut authoritative_rereads = vec![
-        json!({"subjectDigest": before_pg.resolution_digest, "freshConnection": true}),
-        json!({"subjectDigest": after_pg.resolution_digest, "freshConnection": true}),
-    ];
-    let mut custody_sequences = Vec::new();
-    for channel in channels {
-        evidence_refs
-            .push(json!({"kind":"tls-endpoint-record","digest":channel.endpoint_record_digest}));
-        evidence_refs.push(json!({"kind":"application-reread","digest":channel.response_digest}));
-        authoritative_rereads
-            .push(json!({"subjectDigest": channel.response_digest, "freshConnection": true}));
-        if channel.logical_id == "BACKUP-CUSTODY-01" {
-            custody_sequences.push(format!("journal-head-reread:{}", channel.response_digest));
-        }
-    }
-    for digest in extra_digests {
-        evidence_refs.push(json!({"kind":"policy-activation-record","digest":digest}));
-    }
-    evidence_refs.push(
-        json!({"kind":"postgresql-authoritative-reread","digest":before_pg.resolution_digest}),
-    );
-    evidence_refs.push(
-        json!({"kind":"postgresql-authoritative-reread","digest":after_pg.resolution_digest}),
-    );
-    evidence_refs.push(
-        json!({"kind":"postgresql-tls-endpoint-record","digest":before_pg.tls_endpoint_digest}),
-    );
-    evidence_refs.push(
-        json!({"kind":"postgresql-tls-session-record","digest":before_pg.tls_session_digest}),
-    );
-    CaseExecution {
-        before_state_digest: before_pg.state_digest.clone(),
-        after_state_digest: after_pg.state_digest.clone(),
-        durable_effect_count,
-        assertion_details,
-        evidence_refs,
-        authoritative_rereads,
-        database_sequences: vec![
-            format!("postgres-before:{}", before_pg.resolution_digest),
-            format!("postgres-after:{}", after_pg.resolution_digest),
-            format!("postgres-tls-session:{}", before_pg.tls_session_digest),
-        ],
-        custody_sequences,
-        state_before_after: vec![
-            format!("before:{}", before_pg.state_digest),
-            format!("after:{}", after_pg.state_digest),
-        ],
-        faults_injected: faults,
-    }
-}
-
 fn execute_pol_001(
     case: &Value,
     request: &Value,
@@ -371,18 +311,21 @@ fn execute_pol_001(
         "exactly 1 activated policy pin persisted; negative controls added 0 effects".to_owned(),
     );
     let details = map_assertions(case, &resolved, "policy")?;
-    Ok(build_policy_execution(
-        &before_pg,
-        &after_pg,
-        &channels,
-        1,
-        details,
-        &[pin_digest, drift_digest, unver_digest],
-        vec![
+    let extra_digests = [pin_digest, drift_digest, unver_digest];
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 1,
+        assertion_details: details,
+        extra_digests: Some(("policy-activation-record", &extra_digests)),
+        include_postgres_tls_refs: true,
+        custody_sequences: CustodySequenceMode::BackupCustodyJournalHead,
+        faults_injected: vec![
             "restart-pin-drift".to_owned(),
             "unverified-distribution".to_owned(),
         ],
-    ))
+    }))
 }
 
 fn execute_pol_002(
@@ -539,15 +482,18 @@ fn execute_pol_002(
         "exactly 1 valid successor activated; forked chain, wrong signer and stale warrant added 0 effects".to_owned(),
     );
     let details = map_assertions(case, &resolved, "policy")?;
-    Ok(build_policy_execution(
-        &before_pg,
-        &after_pg,
-        &channels,
-        1,
-        details,
-        &[v2_digest, fork_digest],
-        vec!["forked-policy-chain".to_owned(), "stale-warrant".to_owned()],
-    ))
+    let extra_digests = [v2_digest, fork_digest];
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 1,
+        assertion_details: details,
+        extra_digests: Some(("policy-activation-record", &extra_digests)),
+        include_postgres_tls_refs: true,
+        custody_sequences: CustodySequenceMode::BackupCustodyJournalHead,
+        faults_injected: vec!["forked-policy-chain".to_owned(), "stale-warrant".to_owned()],
+    }))
 }
 
 fn execute_pol_003(
@@ -695,18 +641,21 @@ fn execute_pol_003(
             .to_owned(),
     );
     let details = map_assertions(case, &resolved, "policy")?;
-    Ok(build_policy_execution(
-        &before_pg,
-        &after_pg,
-        &channels,
-        1,
-        details,
-        &[tx_digest],
-        vec![
+    let extra_digests = [tx_digest];
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 1,
+        assertion_details: details,
+        extra_digests: Some(("policy-activation-record", &extra_digests)),
+        include_postgres_tls_refs: true,
+        custody_sequences: CustodySequenceMode::BackupCustodyJournalHead,
+        faults_injected: vec![
             "stale-previous-cas".to_owned(),
             "inherited-approval".to_owned(),
         ],
-    ))
+    }))
 }
 
 fn execute_pol_004(
@@ -839,18 +788,21 @@ fn execute_pol_004(
         "exactly 1 freshly authorized policy change committed; mismatched warrant and distribution added 0 effects".to_owned(),
     );
     let details = map_assertions(case, &resolved, "policy")?;
-    Ok(build_policy_execution(
-        &before_pg,
-        &after_pg,
-        &channels,
-        1,
-        details,
-        &[tx_digest],
-        vec![
+    let extra_digests = [tx_digest];
+    Ok(build_unified_case_execution(CaseExecutionInput {
+        before_pg: &before_pg,
+        after_pg: &after_pg,
+        channels: &channels,
+        durable_effect_count: 1,
+        assertion_details: details,
+        extra_digests: Some(("policy-activation-record", &extra_digests)),
+        include_postgres_tls_refs: true,
+        custody_sequences: CustodySequenceMode::BackupCustodyJournalHead,
+        faults_injected: vec![
             "warrant-pin-mismatch".to_owned(),
             "distribution-moves-git".to_owned(),
         ],
-    ))
+    }))
 }
 
 pub(crate) fn execute(
