@@ -36,7 +36,7 @@ use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::portable::portability_warnings;
 use crate::wc::scan::{self, Warning};
 use crate::wc::state::{Entry, PathState, WcState};
-use crate::wc::tree::{EmptyDirs, TreeCache, TreeDiffEntry};
+use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Arguments of `ord status`.
 #[derive(Debug, Default, Args)]
@@ -102,7 +102,7 @@ fn status_with_output(
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let ops_before = idx.ops().len();
-    let snapshot = super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[]);
+    let snapshot = super::prepare_for_status(&repo, &mut idx, &signer, signer.verified_key_store());
     let snapshot_op = if idx.ops().len() == ops_before {
         None
     } else {
@@ -288,16 +288,12 @@ fn collect_status_with_store_and_view(
     bridge: &mut BridgeContext,
     warnings: Vec<String>,
 ) -> Result<StatusReport, CliError> {
-    let view = match view_override {
-        Some(view) => view,
-        None => {
-            let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
-                "status needs the init operation first",
-            ))?;
-            load_view(store, view_id)?
-        }
-    };
-    let change = load_change(store, &view.working_copy)?;
+    let snapshot::ResolvedStatusSnapshot {
+        view,
+        change,
+        mut cache,
+        current_entries,
+    } = snapshot::resolve_status_snapshot(store, idx, view_override, bridge)?;
     let (parent_revision, parent_tree_id) = match change.parents.first() {
         Some(parent) => {
             let parent_change = load_change(store, parent)?;
@@ -305,9 +301,6 @@ fn collect_status_with_store_and_view(
         }
         None => (None, None),
     };
-    let mut cache = TreeCache::new(store);
-    let mut current_entries = BTreeMap::new();
-    cache.flatten(&change.tree, &mut current_entries, None, EmptyDirs::Omit)?;
     let git = observe_git(repo, idx, bridge)?;
     let mut lazy_attrs = match &git {
         Some(GitObservation::Active { config, .. }) => {
@@ -1164,6 +1157,9 @@ fn line(out: &mut String, text: &str) {
 mod crlf;
 #[cfg(test)]
 mod lfs_tests;
+mod snapshot;
+#[cfg(test)]
+mod snapshot_reuse_tests;
 mod status_json;
 mod status_render;
 #[cfg(test)]
