@@ -843,3 +843,55 @@ fn config_candidates_deduplicates_paths_present_in_config_files() {
         cache.candidates
     );
 }
+
+#[test]
+fn write_cache_retries_transient_busy_errors_and_cleans_up_temp_on_failure() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use crate::git::atomic_write::TestRenameHookGuard;
+
+    let dir = TestDir::new("config-cache-busy");
+    let root = dir.path().join("repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("ORD_GIT");
+
+    let repo = init_repos(&root);
+    let git = Git::find(&root).unwrap();
+    read(&git, &repo).unwrap();
+
+    let cache_path = repo.dir().join("git").join("config-cache");
+    let cache = read_cache(&cache_path).expect("initial cache");
+    let initial_bytes = fs::read(&cache_path).unwrap();
+
+    // Transient busy errors are retried and atomically replace config-cache.
+    let attempts = Rc::new(Cell::new(0usize));
+    let attempts_hook = Rc::clone(&attempts);
+    let guard = TestRenameHookGuard::install(move |from, to| {
+        let n = attempts_hook.get() + 1;
+        attempts_hook.set(n);
+        if n <= 2 {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        } else {
+            fs::rename(from, to)
+        }
+    });
+    write_cache(&cache_path, &cache).unwrap();
+    drop(guard);
+    assert_eq!(attempts.get(), 3);
+    assert_eq!(fs::read(&cache_path).unwrap(), initial_bytes);
+
+    // Persistent busy error preserves existing config-cache and removes temp files.
+    let guard =
+        TestRenameHookGuard::install(|_, _| Err(io::Error::from(io::ErrorKind::PermissionDenied)));
+    assert!(write_cache(&cache_path, &cache).is_err());
+    drop(guard);
+    assert_eq!(fs::read(&cache_path).unwrap(), initial_bytes);
+    let leftover: Vec<_> = fs::read_dir(cache_path.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".tmp-"))
+        .collect();
+    assert!(leftover.is_empty(), "leftover temp files: {leftover:?}");
+}

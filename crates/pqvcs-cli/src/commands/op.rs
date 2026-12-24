@@ -677,7 +677,7 @@ fn write_stat_changes(out: &mut String, diffs: &[FileDiff], style: Style) {
     render_stat_summary_styled(out, diffs, style);
 }
 
-fn write_op_metadata_fields(
+pub(super) fn write_op_metadata_fields(
     obj: &mut JsonObject<'_>,
     listing: &mut Listing<'_>,
     op: &IndexedOp,

@@ -28,4 +28,4 @@ mod core_storage;
 mod df02_storage_performance;
 mod m6_contracts;
 
-use pqvcs_server_sim::test_common as common;
+use pqvcs_server_sim_test_support as common;

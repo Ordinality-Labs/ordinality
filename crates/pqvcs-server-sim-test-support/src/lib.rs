@@ -1,3 +1,9 @@
+//! `pqvcs-server-sim-test-support`: dev-only shared test helpers for
+//! `pqvcs-server-sim` integration tests.
+//!
+//! This crate is never a normal or build dependency of any production crate.
+
+#![forbid(unsafe_code)]
 #![allow(
     dead_code,
     unused_imports,
@@ -13,6 +19,11 @@
     clippy::todo,
     clippy::unimplemented
 )]
+
+#[cfg(not(debug_assertions))]
+compile_error!(
+    "pqvcs-server-sim-test-support is dev-only and must never be compiled into a release build"
+);
 
 use pqvcs_server_foundation::config::{
     AuthorityEra, ExternalLogPin, LogConfig, LogKind, ProfileSet, ValidatedLogConfig,
