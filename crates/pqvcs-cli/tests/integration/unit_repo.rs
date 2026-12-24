@@ -44,6 +44,8 @@ fn sample() -> Config {
         pre_save_hook: None,
         allow_tracked_pre_save_hook: false,
         git_pre_commit_hook: false,
+        git_hooks: false,
+        git_pre_push_hook: false,
     }
 }
 
@@ -266,18 +268,21 @@ fn config_hook_settings_round_trip_and_reject_invalid_values() {
         pre_save_hook: Some("cargo fmt --all -- --check".to_owned()),
         allow_tracked_pre_save_hook: true,
         git_pre_commit_hook: true,
+        git_hooks: true,
+        git_pre_push_hook: true,
         ..sample()
     };
     let rendered = with_hooks.render();
     assert!(rendered.contains("pre_save_hook = cargo fmt --all -- --check\n"));
     assert!(rendered.contains("allow_tracked_pre_save_hook = true\n"));
     assert!(rendered.contains("git_pre_commit_hook = true\n"));
+    assert!(rendered.contains("git_hooks = true\n"));
+    assert!(rendered.contains("git_pre_push_hook = true\n"));
     assert_eq!(Config::parse(rendered.as_bytes()).unwrap(), with_hooks);
 
-    // Explicit allow_tracked_pre_save_hook = false and git_pre_commit_hook = false
-    // parse and normalize to default.
+    // Explicit false hook keys parse and normalize to default.
     let explicit_false = format!(
-        "{}allow_tracked_pre_save_hook = false\ngit_pre_commit_hook = false\n",
+        "{}allow_tracked_pre_save_hook = false\ngit_pre_commit_hook = false\ngit_hooks = false\ngit_pre_push_hook = false\n",
         sample().render()
     );
     assert_eq!(Config::parse(explicit_false.as_bytes()).unwrap(), sample());
@@ -387,7 +392,7 @@ fn init_in_a_missing_directory_is_an_io_error_and_creates_nothing() {
 }
 
 #[test]
-fn open_ignores_init_leftovers_and_a_sor_file() {
+fn open_ignores_init_leftovers_and_an_ord_file() {
     let dir = TestDir::new();
     assert!(matches!(
         Repo::open(&dir.0, LockMode::Read),
@@ -407,10 +412,10 @@ fn open_ignores_init_leftovers_and_a_sor_file() {
 }
 
 #[test]
-fn an_empty_sor_dir_is_not_a_repository_and_init_names_rmdir() {
+fn an_empty_ord_dir_is_not_a_repository_and_init_names_rmdir() {
     let dir = TestDir::new();
-    let sor = dir.0.join(".ord");
-    fs::create_dir(&sor).unwrap();
+    let ord = dir.0.join(".ord");
+    fs::create_dir(&ord).unwrap();
 
     let open = Repo::open(&dir.0, LockMode::Read);
     let init = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default);
@@ -428,16 +433,16 @@ fn an_empty_sor_dir_is_not_a_repository_and_init_names_rmdir() {
         (true, true, true, true),
         "open: {open:?}, init error: {shown}"
     );
-    assert_eq!(fs::read_dir(&sor).unwrap().count(), 0, ".ord left empty");
+    assert_eq!(fs::read_dir(&ord).unwrap().count(), 0, ".ord left empty");
 
-    fs::write(sor.join("stray"), b"not empty").unwrap();
+    fs::write(ord.join("stray"), b"not empty").unwrap();
     assert!(matches!(
         Repo::open(&dir.0, LockMode::Read),
         Err(CliError::Io { .. })
     ));
 
-    fs::write(sor.join("config"), sample().render()).unwrap();
-    fs::write(sor.join("lock"), b"").unwrap();
+    fs::write(ord.join("config"), sample().render()).unwrap();
+    fs::write(ord.join("lock"), b"").unwrap();
     let inner = dir.0.join("inner");
     fs::create_dir(&inner).unwrap();
     fs::create_dir(inner.join(".ord")).unwrap();
