@@ -2260,28 +2260,29 @@ impl<'a> TreeCache<'a> {
                 }
 
                 if updates.is_empty() {
-                    if orig_entries.is_empty() && depth > 0 {
+                    if let Some((orig_id, orig_tree)) = original_tree {
+                        return Ok((!orig_tree.entries().is_empty() || depth == 0).then_some(
+                            Entry {
+                                kind: EntryKind::Directory,
+                                target: orig_id,
+                            },
+                        ));
+                    }
+                    if depth > 0 {
                         return Ok(None);
                     }
-                    if let Some((orig_id, _)) = original_tree {
-                        return Ok(Some(Entry {
-                            kind: EntryKind::Directory,
-                            target: orig_id,
-                        }));
-                    }
-                    let tree = Tree::new(Vec::new())?;
-                    budget.enter(&tree, prefix)?;
-                    let new_id = write_store.unwrap_or(self.store).put(&tree.encode()?)?;
-                    self.trees.insert(new_id.clone(), Some(Rc::new(tree)));
-                    return Ok(Some(Entry {
-                        kind: EntryKind::Directory,
-                        target: new_id,
-                    }));
                 }
 
                 let mut out = Vec::with_capacity(orig_entries.len().saturating_add(updates.len()));
                 let mut old_iter = orig_entries.iter().peekable();
                 let mut update_iter = updates.into_iter().peekable();
+                let to_entry = |(name, u): (&[u8], Option<Entry>)| {
+                    u.map(|u| TreeEntry {
+                        name: name.to_vec(),
+                        kind: u.kind,
+                        target: u.target,
+                    })
+                };
                 while let (Some(&old_entry), Some(&(patch_name, _))) =
                     (old_iter.peek(), update_iter.peek())
                 {
@@ -2290,37 +2291,16 @@ impl<'a> TreeCache<'a> {
                             old_iter.next();
                             out.push(old_entry.clone());
                         }
-                        Ordering::Greater => {
-                            if let Some((name, Some(updated))) = update_iter.next() {
-                                out.push(TreeEntry {
-                                    name: name.to_vec(),
-                                    kind: updated.kind,
-                                    target: updated.target,
-                                });
+                        ord => {
+                            if ord == Ordering::Equal {
+                                old_iter.next();
                             }
-                        }
-                        Ordering::Equal => {
-                            old_iter.next();
-                            if let Some((name, Some(updated))) = update_iter.next() {
-                                out.push(TreeEntry {
-                                    name: name.to_vec(),
-                                    kind: updated.kind,
-                                    target: updated.target,
-                                });
-                            }
+                            out.extend(update_iter.next().and_then(to_entry));
                         }
                     }
                 }
                 out.extend(old_iter.cloned());
-                for (name, updated) in update_iter {
-                    if let Some(updated) = updated {
-                        out.push(TreeEntry {
-                            name: name.to_vec(),
-                            kind: updated.kind,
-                            target: updated.target,
-                        });
-                    }
-                }
+                out.extend(update_iter.filter_map(to_entry));
 
                 if out.is_empty() && depth > 0 {
                     return Ok(None);
