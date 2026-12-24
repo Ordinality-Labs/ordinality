@@ -303,7 +303,7 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ## Command reference
 
-The `ord` CLI ships 39 local commands covering everyday version control,
+The `ord` CLI ships 40 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -326,6 +326,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord doctor` | Inspect stranded local work, interrupted operations, and stale locks (read-only). |
 | `ord config` | Inspect or update repository configuration and preferences (`list`, `get`, `set`, `unset`, `path`). |
 | `ord version` | Identify this Ordinality binary (supports `--json`). |
+| `ord completions` | Generate shell completion scripts for `bash`, `zsh`, `fish`, or `powershell`. |
 | `ord bugreport` | Generate a sanitized diagnostic bundle for bug reports (read-only). |
 
 ### History editing and conflict resolution
