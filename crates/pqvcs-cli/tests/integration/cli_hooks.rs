@@ -7,7 +7,9 @@ use std::process::Output;
 
 use pqvcs_kernel::record::op_type;
 
-use crate::common::git::{colocated_repo, git, init_git, isolate_git};
+#[cfg(not(windows))]
+use crate::common::git::init_git;
+use crate::common::git::{colocated_repo, git, isolate_git};
 use crate::common::{
     binary, init_repo_with_snapshot as init_repo, ok_output as ok, op_types, stderr, stdout,
     write_work as write, OrdHarness, TestDir,
