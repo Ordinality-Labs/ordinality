@@ -20,6 +20,11 @@
   max-width: 100%;
 }
 
+.wb-2d-scroll:focus-visible {
+  outline: 2px solid var(--cobalt);
+  outline-offset: 1px;
+}
+
 .wb-wrap-text {
   min-width: 0;
   overflow-wrap: anywhere;
