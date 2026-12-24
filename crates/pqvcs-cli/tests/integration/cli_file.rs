@@ -493,13 +493,13 @@ fn search_supports_word_boundaries_anchors_and_rejects_unsupported_escapes() {
     let tree = b.tree(&[(b"main.rs", EntryKind::File, &src)]);
     let r1 = b.change_with_parents(ChangeId([40; 16]), &[], &tree, b"init", 1_700_000_000_000);
     b.record_wc(By::You, op_type::INIT, &r1);
-    let sor = b.finish();
+    let ord = b.finish();
 
-    let whole_word = sor.run_in_process(["file", "search", r"\bmain\b"]);
+    let whole_word = ord.run_in_process(["file", "search", r"\bmain\b"]);
     assert_eq!(whole_word.status.code(), Some(0), "{}", stderr(&whole_word));
     assert_eq!(stdout(&whole_word), "main.rs:1:fn main() {}\n");
 
-    let non_boundary = sor.run_in_process(["file", "search", r"\Bmain\b"]);
+    let non_boundary = ord.run_in_process(["file", "search", r"\Bmain\b"]);
     assert_eq!(
         non_boundary.status.code(),
         Some(0),
@@ -508,11 +508,11 @@ fn search_supports_word_boundaries_anchors_and_rejects_unsupported_escapes() {
     );
     assert_eq!(stdout(&non_boundary), "main.rs:2:fn domain() {}\n");
 
-    let anchored = sor.run_in_process(["file", "search", r"\Amain_helper\(\);\z"]);
+    let anchored = ord.run_in_process(["file", "search", r"\Amain_helper\(\);\z"]);
     assert_eq!(anchored.status.code(), Some(0), "{}", stderr(&anchored));
     assert_eq!(stdout(&anchored), "main.rs:3:main_helper();\n");
 
-    let bad_hex = sor.run_in_process(["file", "search", "--json", r"\x41"]);
+    let bad_hex = ord.run_in_process(["file", "search", "--json", r"\x41"]);
     assert_eq!(bad_hex.status.code(), Some(1));
     assert!(stdout(&bad_hex).is_empty(), "{}", stdout(&bad_hex));
     assert!(
@@ -521,7 +521,7 @@ fn search_supports_word_boundaries_anchors_and_rejects_unsupported_escapes() {
         stderr(&bad_hex)
     );
 
-    let bad_unicode = sor.run_in_process(["file", "search", "--json", r"\p{L}"]);
+    let bad_unicode = ord.run_in_process(["file", "search", "--json", r"\p{L}"]);
     assert_eq!(bad_unicode.status.code(), Some(1));
     assert!(
         stderr(&bad_unicode).contains("\"kind\":\"invalid_pattern\""),
@@ -575,9 +575,9 @@ fn blame_rejects_binary_files_and_skips_binary_ancestors() {
     );
     b.record_wc(By::Other, op_type::SNAPSHOT, &r3);
 
-    let sor = b.finish();
+    let ord = b.finish();
 
-    let bin_err = sor.run_in_process(["blame", "logo.png"]);
+    let bin_err = ord.run_in_process(["blame", "logo.png"]);
     assert_eq!(bin_err.status.code(), Some(1));
     assert!(stdout(&bin_err).is_empty(), "{}", stdout(&bin_err));
     assert!(
@@ -586,7 +586,7 @@ fn blame_rejects_binary_files_and_skips_binary_ancestors() {
         stderr(&bin_err)
     );
 
-    let bin_json = sor.run_in_process(["blame", "--json", "logo.png"]);
+    let bin_json = ord.run_in_process(["blame", "--json", "logo.png"]);
     assert_eq!(bin_json.status.code(), Some(1));
     assert!(stdout(&bin_json).is_empty(), "{}", stdout(&bin_json));
     assert!(
@@ -596,7 +596,7 @@ fn blame_rejects_binary_files_and_skips_binary_ancestors() {
     );
 
     // Replacing a binary ancestor with text attributes lines cleanly without diffing binary bytes.
-    let switched = sor.run_in_process(["blame", "switched.txt"]);
+    let switched = ord.run_in_process(["blame", "switched.txt"]);
     assert_eq!(switched.status.code(), Some(0), "{}", stderr(&switched));
     let switched_text = stdout(&switched);
     let lines: Vec<&str> = switched_text.lines().collect();
@@ -673,8 +673,8 @@ fn blame_bridges_across_resolved_conflict_ancestors() {
     );
     b.record_wc(By::Other, op_type::SNAPSHOT, &r_resolved);
 
-    let sor = b.finish();
-    let out = sor.run_in_process(["blame", "app.rs"]);
+    let ord = b.finish();
+    let out = ord.run_in_process(["blame", "app.rs"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = stdout(&out);
     let lines: Vec<&str> = text.lines().collect();

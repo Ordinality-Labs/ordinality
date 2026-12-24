@@ -17,7 +17,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::refs::valid_ref_name;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -25,7 +25,7 @@ use crate::wc::scan::SnapshotReport;
 
 /// Subcommands of `ord tag`.
 #[derive(Debug, Subcommand)]
-pub enum TagCommand {
+pub(crate) enum TagCommand {
     /// List lightweight tags in the current view.
     List(TagListArgs),
     /// Create or move a lightweight tag pointing to a saved revision.
@@ -36,7 +36,7 @@ pub enum TagCommand {
 
 /// Arguments of `ord tag list`.
 #[derive(Debug, Args)]
-pub struct TagListArgs {
+pub(crate) struct TagListArgs {
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
     pub json: bool,
@@ -44,7 +44,7 @@ pub struct TagListArgs {
 
 /// Arguments of `ord tag set`.
 #[derive(Debug, Args)]
-pub struct TagSetArgs {
+pub(crate) struct TagSetArgs {
     /// Tag name (must be a valid Git tag ref name).
     pub name: String,
     /// Target revision (defaults to `@-`).
@@ -57,13 +57,13 @@ pub struct TagSetArgs {
 
 /// Arguments of `ord tag delete`.
 #[derive(Debug, Args)]
-pub struct TagDeleteArgs {
+pub(crate) struct TagDeleteArgs {
     /// Name of the tag to delete.
     pub name: String,
 }
 
 /// Dispatches an `ord tag` subcommand.
-pub fn tag(command: &TagCommand, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn tag(command: &TagCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         TagCommand::List(args) => list(args, ctx),
         TagCommand::Set(args) => set(args, ctx),
@@ -109,18 +109,25 @@ fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if args.json {
-        let mut items = Vec::new();
-        if let Some(view) = &view {
-            for (name, rev) in view.tags() {
-                let change = load_change(&repo, rev)?;
-                items.push(Json::Object(vec![
-                    ("name", Json::text(escape(name))),
-                    ("revision", Json::text(format_object_id(rev))),
-                    ("change_id", Json::text(change.id.render())),
-                ]));
-            }
-        }
-        let body = json::success("tag list", Json::Object(vec![("tags", Json::Array(items))]));
+        let tag_count = view.as_ref().map_or(0, |v| v.tags().len());
+        let capacity = 128usize.saturating_add(tag_count.saturating_mul(224));
+        let body = json::try_success_stream("tag list", capacity, |w| {
+            w.object(|data| -> Result<(), CliError> {
+                data.field_array("tags", |arr| -> Result<(), CliError> {
+                    if let Some(view) = &view {
+                        for (name, rev) in view.tags() {
+                            let change = load_change(&repo, rev)?;
+                            arr.object(|item| {
+                                item.field_str("name", &escape(name));
+                                item.field_str("revision", &format_object_id(rev));
+                                item.field_str("change_id", &change.id.render());
+                            });
+                        }
+                    }
+                    Ok(())
+                })
+            })
+        })?;
         return ctx.write_stdout(&body);
     }
 

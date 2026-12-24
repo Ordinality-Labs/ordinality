@@ -162,7 +162,7 @@ fn init_in_an_existing_repository_refuses_and_changes_nothing() {
 }
 
 #[test]
-fn a_key_failure_leaves_no_sor_or_temporary_directory() {
+fn a_key_failure_leaves_no_ord_or_temporary_directory() {
     let ord = OrdHarness::new("init-key-failure");
     fs::remove_dir(ord.key_dir()).unwrap();
     fs::write(ord.key_dir(), b"not a directory").unwrap();
@@ -175,7 +175,7 @@ fn a_key_failure_leaves_no_sor_or_temporary_directory() {
 }
 
 #[test]
-fn init_refuses_a_sor_dir_that_is_not_a_repository() {
+fn init_refuses_an_ord_dir_that_is_not_a_repository() {
     let ord = OrdHarness::new("init-existing-dir");
     fs::create_dir(ord.work().join(".ord")).unwrap();
     fs::write(ord.work().join(".ord/keep"), b"keep").unwrap();

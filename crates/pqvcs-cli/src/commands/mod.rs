@@ -34,6 +34,7 @@ pub(crate) mod proof_show;
 pub(crate) mod proof_verify;
 pub(crate) mod proof_verify_decode;
 pub mod provenance;
+pub(crate) mod range_diff;
 pub mod rebase;
 pub mod redo;
 pub(crate) mod rehearse;
@@ -196,6 +197,7 @@ pub struct RunContext {
     presentation: Presentation,
     stdout: OutputSink,
     stderr: OutputSink,
+    key_store_dir: Option<PathBuf>,
 }
 
 impl RunContext {
@@ -252,6 +254,7 @@ impl RunContext {
                 presentation: Presentation::plain(),
                 stdout: OutputSink::Stdout,
                 stderr: OutputSink::Stderr,
+                key_store_dir: None,
             });
         }
         if let Some(repo_path) = repository {
@@ -272,6 +275,7 @@ impl RunContext {
                 presentation: Presentation::plain(),
                 stdout: OutputSink::Stdout,
                 stderr: OutputSink::Stderr,
+                key_store_dir: None,
             });
         }
         Ok(Self {
@@ -281,6 +285,7 @@ impl RunContext {
             presentation: Presentation::plain(),
             stdout: OutputSink::Stdout,
             stderr: OutputSink::Stderr,
+            key_store_dir: None,
         })
     }
 
@@ -410,6 +415,28 @@ impl RunContext {
     pub fn write_stderr_line(&self, line: &str) {
         let _ = self.stderr.write_all_and_flush(line.as_bytes());
         let _ = self.stderr.write_all_and_flush(b"\n");
+    }
+
+    /// Attaches an explicit device key-store directory, bypassing
+    /// [`crate::keys::device_key_store`] environment lookup.
+    pub fn with_key_store_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.key_store_dir = Some(dir.into());
+        self
+    }
+
+    /// Explicit key-store directory override, if configured.
+    pub fn key_store_dir(&self) -> Option<&Path> {
+        self.key_store_dir.as_deref()
+    }
+
+    /// Resolves the [`KeyStore`] for this run context, using the explicit
+    /// directory override when set and falling back to
+    /// [`crate::keys::device_key_store`] otherwise.
+    pub fn key_store(&self) -> Result<KeyStore, CliError> {
+        match &self.key_store_dir {
+            Some(dir) => Ok(KeyStore::file(dir.clone())),
+            None => Ok(crate::keys::device_key_store()?),
+        }
     }
 }
 
