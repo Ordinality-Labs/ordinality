@@ -71,7 +71,7 @@ pub fn squash(args: &SquashArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return squash_dry_run(args, ctx);
     }
-    let key_store = KeyStore::device_default()?;
+    let key_store = crate::keys::device_key_store()?;
     squash_with_terminal(args, ctx, &key_store, io::stdin().is_terminal())
 }
 
