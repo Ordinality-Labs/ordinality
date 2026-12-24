@@ -178,6 +178,7 @@ class ReproWorkflowPathsTest(unittest.TestCase):
                     "pqvcs-server-error",
                     "pqvcs-sign",
                     "pqvcs-wire",
+                    "pqvcs-wire-proofs",
                 }
             ),
         )

@@ -12,9 +12,9 @@ use pqvcs_hosted_client::{ClientCredentials, ClientTransportProfile, HostedClien
 use pqvcs_hosted_net::{HostedRequest, HostedScope as WireScope, TransportError};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, StoredRecord};
-use pqvcs_wire::change_proof;
 use pqvcs_wire::hosted_enrollment::{EvidenceClass, LocalEnrollmentPin, TransferKind};
 use pqvcs_wire::rec_codec::{put_b, put_n, put_u64};
+use pqvcs_wire_proofs::change_proof;
 
 use super::hosted::{
     hosted_error, read_bounded, read_pin, verify_and_activate_policy_bytes, TRANSPORT_PROFILE_FILE,

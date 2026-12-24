@@ -728,7 +728,7 @@ fn staged_policy_bytes(repo: &Repo, digest: [u8; 48]) -> Result<Option<Vec<u8>>,
     let record = signed
         .decode_record()
         .map_err(|error| hosted_error(&format!("invalid staged policy release: {error}")))?;
-    if pqvcs_wire::change_proof::canonical_policy_digest(&record.policy_bytes) != digest {
+    if pqvcs_wire_proofs::change_proof::canonical_policy_digest(&record.policy_bytes) != digest {
         return Err(hosted_error(
             "staged policy release does not match the active policy digest",
         ));
