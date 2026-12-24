@@ -109,6 +109,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "NOTICE",
     ".gitignore",
     ".ignore",
+    ".spannercgignore",
     ".mergify.yml",
     ".githooks/*",
     "scripts/guard_git.py",
