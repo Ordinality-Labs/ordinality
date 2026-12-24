@@ -757,12 +757,21 @@ mod tests {
     }
 
     #[test]
-    fn realfs_durable_acceptance_large_reread_uses_at_most_two_read_at_calls() {
-        use pqvcs_server_proofs::durable_acceptance::{
-            capture_durable_acceptance, DurableAcceptanceBudget, DurableAcceptanceInput,
-            DurableAcceptancePaths,
-        };
+    fn realfs_cas_large_reread_uses_at_most_two_read_at_calls() {
+        use pqvcs_server_foundation::id::Digest48;
+        use pqvcs_server_ops::cas::{CasNonce, CasStore, ObjectHasher};
         use std::collections::BTreeMap;
+
+        struct TestHasher;
+        impl ObjectHasher for TestHasher {
+            fn digest(&self, bytes: &[u8]) -> Digest48 {
+                let mut out = [0u8; 48];
+                for (i, b) in bytes.iter().enumerate() {
+                    out[i % 48] ^= b.wrapping_add((i % 251) as u8);
+                }
+                Digest48::from_array(out)
+            }
+        }
 
         struct CountingRealFs {
             inner: RealFs,
@@ -818,33 +827,21 @@ mod tests {
         }
 
         let root = TempRoot::new("wide-reread");
-        let mut storage = CountingRealFs {
+        let storage = CountingRealFs {
             inner: RealFs::new(root.path.clone()),
             read_calls: BTreeMap::new(),
         };
-        let paths = DurableAcceptancePaths::new(
-            StoragePath::parse(b"objects").unwrap(),
-            StoragePath::parse(b"staged").unwrap(),
-            StoragePath::parse(b"acceptance/head").unwrap(),
-        )
-        .unwrap();
+        let mut store = CasStore::new(storage, TestHasher);
         let payload_4m = vec![0xABu8; 4 * 1024 * 1024];
-        let input = DurableAcceptanceInput {
-            writer: vec![3u8; 48],
-            operation_position: 1,
-            operation_bytes: b"realfs-wide-op".to_vec(),
-            object_bytes: vec![payload_4m],
-        };
-        let captured = capture_durable_acceptance(
-            &mut storage,
-            &paths,
-            &input,
-            &DurableAcceptanceBudget::default(),
-        )
-        .expect("capture durable acceptance on RealFs");
-        let obj_id: [u8; 48] = captured.facts.object_ids[0].clone().try_into().unwrap();
-        let obj_path = paths.object_path(&obj_id).unwrap();
-        let reads = storage.read_calls.get(&obj_path).copied().unwrap_or(0);
+        let reference = store
+            .put(&payload_4m, CasNonce::from_u64(1))
+            .expect("put 4 MiB on RealFs");
+        let reads = store
+            .storage()
+            .read_calls
+            .get(reference.path())
+            .copied()
+            .unwrap_or(0);
         assert!(
             reads <= 2,
             "4 MiB RealFs reread should issue at most 2 read_at calls, got {reads}"
@@ -854,6 +851,6 @@ mod tests {
         assert_eq!(scan.lock_directories, 0);
         assert_eq!(scan.corrupt_objects, 0);
         assert_eq!(scan.unexpected_entries, 0);
-        assert_eq!(scan.logical_objects, 3);
+        assert_eq!(scan.logical_objects, 2);
     }
 }
