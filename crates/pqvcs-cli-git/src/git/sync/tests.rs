@@ -3566,149 +3566,84 @@ fn rescue_unborn_and_unmapped_fallback_reads_each_git_tree_at_most_once() {
     assert_eq!(blob_reads, 5);
 }
 
-fn setup_annotated_tag(scratch: &mut Scratch) {
-    scratch.save_empty(1);
-    scratch.export().unwrap();
-    scratch.git(&["tag", "-a", "v1.0", "-m", "annotated release"]);
-    let raw_tag_oid = String::from_utf8(scratch.git(&["rev-parse", "refs/tags/v1.0"]))
-        .unwrap()
-        .trim()
-        .to_owned();
-    let peeled_oid = String::from_utf8(scratch.git(&["rev-parse", "refs/tags/v1.0^{commit}"]))
-        .unwrap()
-        .trim()
-        .to_owned();
-    assert_ne!(raw_tag_oid, peeled_oid, "tag must be annotated");
+#[test]
+fn drift_import_and_export_avoids_case_colliding_parked_ref_on_ignorecase_files_backend() {
+    let mut scratch = Scratch::new();
+    let git_str =
+        |s: &Scratch, args: &[&str]| String::from_utf8(s.git(args)).unwrap().trim().to_owned();
+    scratch.git(&["config", "core.ignorecase", "true"]);
 
+    // Verify the test repo is using the case-insensitive `files` ref backend.
+    let git = Git::find(scratch.fixture.repo.root()).unwrap();
+    let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
+    assert!(matches!(cfg.ref_storage, config::RefStorage::Files) && cfg.ignorecase);
+
+    // Initial ord save + export establishes `refs/heads/main`.
+    scratch.save_file(1, b"a.txt", b"base\n");
+    scratch.export().unwrap();
+
+    // Pre-populate an existing parked ref with differing branch casing.
+    let base_tree = git_str(&scratch, &["rev-parse", "main^{tree}"]);
+    let old_parked_oid = git_str(
+        &scratch,
+        &["commit-tree", &base_tree, "-m", "older parked commit"],
+    );
+    scratch.git(&["update-ref", "refs/ord/parked/Main/1", &old_parked_oid]);
+
+    // Drift `main` on both sides: an ord save and a divergent Git commit.
+    scratch.save_file(2, b"a.txt", b"ord-side\n");
+    scratch.git(&["commit", "--allow-empty", "-qm", "git-side drift"]);
+    let git_drift_oid = scratch.main().unwrap();
+
+    // Import parks the displaced commit under slot 2 rather than colliding with `Main/1`.
     crate::git::import::import(
         &scratch.fixture.repo,
         &mut scratch.fixture.idx,
         &scratch.fixture.device,
     )
     .unwrap();
-}
 
-fn record_tag_view(scratch: &mut Scratch, tags: Vec<(Vec<u8>, ObjectId)>) {
-    let view_id = scratch.fixture.idx.current_view().unwrap();
-    let current_view = View::decode(&scratch.fixture.repo.store().get(view_id).unwrap()).unwrap();
-    let updated_view = View::new_with_tags(
-        current_view.working_copy.clone(),
-        current_view.branches().to_vec(),
-        tags,
+    let view: View = load(
+        &scratch.fixture.repo,
+        scratch.fixture.idx.current_view().unwrap(),
     )
     .unwrap();
-    record(
+    let branches = view.branches();
+    assert!(
+        branches.iter().any(|(n, _)| n == b"parked:main:2"),
+        "{branches:?}"
+    );
+    assert!(
+        !branches.iter().any(|(n, _)| n == b"parked:main:1"),
+        "{branches:?}"
+    );
+
+    // Export writes `refs/ord/parked/main/2` with zero case-collision warnings.
+    let map = mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
+    let exported = export(
         &scratch.fixture.repo,
         &mut scratch.fixture.idx,
         &scratch.fixture.device,
-        op_type::TAG,
-        &updated_view,
-        &[],
-        None,
+        &map,
     )
     .unwrap();
-}
-
-#[test]
-fn recovery_updates_annotated_tag_using_raw_tag_oid() {
-    let mut scratch = Scratch::new();
-    setup_annotated_tag(&mut scratch);
-
-    // Advance main and point the imported tag v1.0 at the new commit.
-    scratch.save_empty(2);
-    let view_id = scratch.fixture.idx.current_view().unwrap();
-    let current_view = View::decode(&scratch.fixture.repo.store().get(view_id).unwrap()).unwrap();
-    let new_main_rev = current_view.branch(b"main").unwrap().clone();
-    record_tag_view(&mut scratch, vec![(b"v1.0".to_vec(), new_main_rev)]);
-
-    interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
-    let expected = planned_main_commit(&scratch);
-
-    scratch.resume().unwrap();
-
-    let expected_hex = format!("{}\n", hex::encode(expected.bytes()));
-    assert_eq!(
-        scratch.git(&["rev-parse", "refs/tags/v1.0"]),
-        expected_hex.as_bytes()
-    );
-    assert!(!marker_path(&scratch.fixture.repo).exists());
-}
-
-#[test]
-fn recovery_deletes_annotated_tag_using_raw_tag_oid() {
-    let mut scratch = Scratch::new();
-    setup_annotated_tag(&mut scratch);
-
-    // Delete v1.0 from the Ordinality view.
-    let view_id = scratch.fixture.idx.current_view().unwrap();
-    let current_view = View::decode(&scratch.fixture.repo.store().get(view_id).unwrap()).unwrap();
-    assert!(current_view.tag(b"v1.0").is_some());
-    record_tag_view(&mut scratch, Vec::new());
-
-    interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
-
-    scratch.resume().unwrap();
-
-    let check = real_git(
-        scratch.fixture.repo.root(),
-        &["rev-parse", "--verify", "-q", "refs/tags/v1.0"],
-    );
+    assert!(exported.warnings.is_empty(), "{:?}", exported.warnings);
     assert!(
-        !check.status.success(),
-        "annotated tag should be deleted after recovery"
+        exported
+            .updates
+            .iter()
+            .any(|u| u.name == b"refs/ord/parked/main/2"),
+        "{:?}",
+        exported.updates
     );
-    assert!(!marker_path(&scratch.fixture.repo).exists());
+
+    // Confirm both refs resolve in Git to their distinct commits.
+    let resolved_old = git_str(&scratch, &["rev-parse", "refs/ord/parked/Main/1"]);
+    let resolved_new = git_str(&scratch, &["rev-parse", "refs/ord/parked/main/2"]);
+    assert_eq!(resolved_old, old_parked_oid);
+    assert_eq!(resolved_new, git_drift_oid);
+    assert_ne!(resolved_new, resolved_old);
 }
 
-#[test]
-fn legacy_recovery_updates_annotated_tag_using_raw_tag_oid() {
-    let mut scratch = Scratch::new();
-    setup_annotated_tag(&mut scratch);
-
-    scratch.save_empty(2);
-    let view_id = scratch.fixture.idx.current_view().unwrap();
-    let current_view = View::decode(&scratch.fixture.repo.store().get(view_id).unwrap()).unwrap();
-    let new_main_rev = current_view.branch(b"main").unwrap().clone();
-    record_tag_view(&mut scratch, vec![(b"v1.0".to_vec(), new_main_rev)]);
-
-    interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
-    make_marker_legacy(&scratch);
-    let expected = planned_main_commit(&scratch);
-
-    scratch.resume().unwrap();
-
-    let expected_hex = format!("{}\n", hex::encode(expected.bytes()));
-    assert_eq!(
-        scratch.git(&["rev-parse", "refs/tags/v1.0"]),
-        expected_hex.as_bytes()
-    );
-    assert!(!marker_path(&scratch.fixture.repo).exists());
-}
-
-#[test]
-fn legacy_recovery_deletes_annotated_tag_using_raw_tag_oid() {
-    let mut scratch = Scratch::new();
-    setup_annotated_tag(&mut scratch);
-
-    let view_id = scratch.fixture.idx.current_view().unwrap();
-    let current_view = View::decode(&scratch.fixture.repo.store().get(view_id).unwrap()).unwrap();
-    assert!(current_view.tag(b"v1.0").is_some());
-    record_tag_view(&mut scratch, Vec::new());
-
-    interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
-    make_marker_legacy(&scratch);
-
-    scratch.resume().unwrap();
-
-    let check = real_git(
-        scratch.fixture.repo.root(),
-        &["rev-parse", "--verify", "-q", "refs/tags/v1.0"],
-    );
-    assert!(
-        !check.status.success(),
-        "annotated tag should be deleted after legacy recovery"
-    );
-    assert!(!marker_path(&scratch.fixture.repo).exists());
-}
-
+mod annotated_tag_recovery_tests;
 mod recovery_baseline_tests;
