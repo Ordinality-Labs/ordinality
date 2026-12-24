@@ -49,4 +49,5 @@ mod prop_history_targets;
 mod prop_merkle;
 mod prop_onramp_digest;
 mod prop_store;
+mod spec_coverage;
 mod unit;
