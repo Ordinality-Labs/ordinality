@@ -1,3 +1,5 @@
+use std::io;
+
 use super::*;
 use crate::commands::diff::DiffChangeKind;
 
