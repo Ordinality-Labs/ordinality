@@ -602,6 +602,8 @@ fn do_undo(ord: &OrdHarness, state: &mut CaseState, step: StepContext) -> bool {
             yes: false,
             force: false,
             dry_run: false,
+            stat: false,
+            patch: false,
             exclude: Vec::new(),
             paths: Vec::new(),
         },
