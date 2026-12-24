@@ -152,7 +152,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
                 obj.field_str("schema", RESTORE_JSON_SCHEMA);
                 obj.field_bool("dry_run", false);
                 obj.field_str("op_id", &op.render());
-                obj.field_str("from", &plan.source_label);
+                obj.field_str("from", args.from.as_deref().unwrap_or(&plan.source_label));
                 obj.field_str("working_copy", &restored.render());
                 obj.field_array("paths", |arr| {
                     for p in &plan.resolved_paths {
@@ -205,7 +205,7 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
                 w.object(|obj| {
                     obj.field_str("schema", RESTORE_JSON_SCHEMA);
                     obj.field_bool("dry_run", true);
-                    obj.field_str("from", &plan.source_label);
+                    obj.field_str("from", args.from.as_deref().unwrap_or(&plan.source_label));
                     obj.field_array("paths", |arr| {
                         for p in &plan.resolved_paths {
                             arr.str(&String::from_utf8_lossy(p));
