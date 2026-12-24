@@ -37,6 +37,8 @@ struct OwnedHandle(HANDLE);
 
 impl OwnedHandle {
     fn open_current_process_token(access: u32) -> io::Result<Self> {
+        #[cfg(test)]
+        OPEN_PROCESS_TOKEN_COUNT.fetch_add(1, Ordering::Relaxed);
         let mut handle: HANDLE = ptr::null_mut();
         // SAFETY: `GetCurrentProcess` returns a pseudo-handle valid for the
         // calling process (which must not be closed). `handle` is a valid
@@ -111,10 +113,34 @@ impl Drop for LocalBuf {
     }
 }
 
-/// Owned, 4-byte aligned copy of a validated Windows security identifier (SID).
-#[derive(Debug)]
+/// Maximum number of 32-bit words needed to store any valid Windows SID
+/// (`SECURITY_MAX_SID_SIZE` = 68 bytes = 17 `u32` words).
+const MAX_SID_WORDS: usize = 17;
+const _: () =
+    assert!(SECURITY_MAX_SID_SIZE as usize == MAX_SID_WORDS.saturating_mul(size_of::<u32>()));
+
+/// Owned, 4-byte aligned inline copy of a validated Windows security
+/// identifier (SID).
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Sid {
-    words: Vec<u32>,
+    words: [u32; MAX_SID_WORDS],
+    len: u32,
+}
+
+fn validate_sid_len(len: u32) -> io::Result<u32> {
+    if len == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Windows SID has zero length",
+        ));
+    }
+    if len > SECURITY_MAX_SID_SIZE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Windows SID length exceeds SECURITY_MAX_SID_SIZE",
+        ));
+    }
+    Ok(len)
 }
 
 impl Sid {
@@ -122,9 +148,15 @@ impl Sid {
         self.words.as_ptr().cast_mut().cast()
     }
 
-    /// Copies a validated raw `PSID` into an owned, 4-byte aligned buffer.
+    #[cfg(test)]
+    pub(crate) fn byte_len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// Copies a validated raw `PSID` into an owned, 4-byte aligned stack buffer.
     ///
-    /// Returns an `InvalidData` error if `source` is null or fails `IsValidSid`.
+    /// Returns an `InvalidData` error if `source` is null, fails `IsValidSid`,
+    /// or has a length outside `1..=SECURITY_MAX_SID_SIZE`.
     fn copy_from_raw(source: PSID) -> io::Result<Self> {
         if source.is_null() {
             return Err(io::Error::new(
@@ -144,31 +176,24 @@ impl Sid {
         }
         // SAFETY: `IsValidSid(source)` succeeded above, so `GetLengthSid` is
         // valid on `source`.
-        let len = unsafe { GetLengthSid(source) };
-        let len_usize = usize::try_from(len).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "Windows SID length overflow")
-        })?;
-        if len_usize == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Windows SID has zero length",
-            ));
-        }
-        let word_count = len_usize.div_ceil(size_of::<u32>());
-        let mut words = vec![0u32; word_count];
-        // SAFETY: `words` is 4-byte aligned and holds at least `len` writable
-        // bytes (`word_count * 4 >= len`), and `source` is a valid SID of
-        // length `len`.
+        let len = validate_sid_len(unsafe { GetLengthSid(source) })?;
+        let mut words = [0u32; MAX_SID_WORDS];
+        // SAFETY: `words` is 4-byte aligned and holds `SECURITY_MAX_SID_SIZE`
+        // (`>= len`) writable bytes, and `source` is a valid SID of length
+        // `len`.
         let ok = unsafe { CopySid(len, words.as_mut_ptr().cast(), source) };
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { words })
+        Ok(Self { words, len })
     }
 }
 
 impl PartialEq for Sid {
     fn eq(&self, other: &Self) -> bool {
+        if self.len != other.len {
+            return false;
+        }
         // SAFETY: Both `self` and `other` hold valid, initialized, 4-byte
         // aligned SIDs produced by `CopySid` or `CreateWellKnownSid`.
         unsafe { EqualSid(self.as_psid(), other.as_psid()) != 0 }
@@ -200,15 +225,54 @@ fn token_user_sid_from_buf(buf: &[u64]) -> io::Result<Sid> {
 
 static CURRENT_PROCESS_SID: OnceLock<Sid> = OnceLock::new();
 static CURRENT_PROCESS_SID_INIT: Mutex<()> = Mutex::new(());
+static BUILTIN_ADMINISTRATORS_SID: OnceLock<Sid> = OnceLock::new();
+static BUILTIN_ADMINISTRATORS_SID_INIT: Mutex<()> = Mutex::new(());
+static CURRENT_TOKEN_IS_ADMIN_MEMBER: OnceLock<bool> = OnceLock::new();
+static CURRENT_TOKEN_IS_ADMIN_MEMBER_INIT: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 static PROCESS_SID_QUERY_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static OPEN_PROCESS_TOKEN_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static GET_TOKEN_INFORMATION_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static BUILTIN_ADMIN_SID_QUERY_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static ADMIN_MEMBER_QUERY_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// Returns how many times the current process token SID has been queried from
 /// Windows in this process.
 #[cfg(test)]
 pub(crate) fn process_sid_query_count() -> usize {
     PROCESS_SID_QUERY_COUNT.load(Ordering::Relaxed)
+}
+
+/// Returns how many times `OpenProcessToken` has been invoked in this process.
+#[cfg(test)]
+pub(crate) fn open_process_token_count() -> usize {
+    OPEN_PROCESS_TOKEN_COUNT.load(Ordering::Relaxed)
+}
+
+/// Returns how many times `GetTokenInformation` has been invoked in this
+/// process.
+#[cfg(test)]
+pub(crate) fn get_token_information_count() -> usize {
+    GET_TOKEN_INFORMATION_COUNT.load(Ordering::Relaxed)
+}
+
+/// Returns how many times `CreateWellKnownSid` for `BUILTIN\Administrators`
+/// has been invoked in this process.
+#[cfg(test)]
+pub(crate) fn builtin_admin_sid_query_count() -> usize {
+    BUILTIN_ADMIN_SID_QUERY_COUNT.load(Ordering::Relaxed)
+}
+
+/// Returns how many times administrator token membership has been queried via
+/// `DuplicateToken` and `CheckTokenMembership` in this process.
+#[cfg(test)]
+pub(crate) fn admin_member_query_count() -> usize {
+    ADMIN_MEMBER_QUERY_COUNT.load(Ordering::Relaxed)
 }
 
 /// Returns the cached user SID of the current process access token.
@@ -247,6 +311,8 @@ fn query_current_process_sid() -> io::Result<Sid> {
     // SAFETY: `token.as_raw()` is an open token handle with `TOKEN_QUERY`.
     // `stack_buf` is 8-byte aligned and holds `stack_bytes` writable bytes.
     // `needed` is a valid writable `u32` out-parameter.
+    #[cfg(test)]
+    GET_TOKEN_INFORMATION_COUNT.fetch_add(1, Ordering::Relaxed);
     let ok = unsafe {
         GetTokenInformation(
             token.as_raw(),
@@ -283,6 +349,8 @@ fn query_current_process_sid() -> io::Result<Sid> {
         // SAFETY: `token.as_raw()` is an open token handle with `TOKEN_QUERY`.
         // `buf` holds `buf_bytes` writable bytes (`buf_bytes >= needed > 0`).
         // `needed` is a valid writable `u32` out-parameter.
+        #[cfg(test)]
+        GET_TOKEN_INFORMATION_COUNT.fetch_add(1, Ordering::Relaxed);
         let ok = unsafe {
             GetTokenInformation(
                 token.as_raw(),
@@ -304,17 +372,34 @@ fn query_current_process_sid() -> io::Result<Sid> {
     }
 }
 
-/// Returns the well-known `BUILTIN\Administrators` SID.
-pub(crate) fn builtin_administrators_sid() -> io::Result<Sid> {
-    let mut len = SECURITY_MAX_SID_SIZE;
-    let max_words = usize::try_from(len)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "SID buffer length overflow"))?
-        .div_ceil(size_of::<u32>());
-    let mut words = vec![0u32; max_words];
+/// Returns the cached well-known `BUILTIN\Administrators` SID.
+///
+/// The SID is fixed for the process lifetime, so caching avoids repeated
+/// `CreateWellKnownSid` calls. Transient errors are not cached.
+pub(crate) fn builtin_administrators_sid() -> io::Result<&'static Sid> {
+    if let Some(sid) = BUILTIN_ADMINISTRATORS_SID.get() {
+        return Ok(sid);
+    }
+    let _guard = BUILTIN_ADMINISTRATORS_SID_INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(sid) = BUILTIN_ADMINISTRATORS_SID.get() {
+        return Ok(sid);
+    }
+    let sid = query_builtin_administrators_sid()?;
+    Ok(BUILTIN_ADMINISTRATORS_SID.get_or_init(|| sid))
+}
 
-    // SAFETY: `words` is 4-byte aligned and holds at least `len`
-    // (`SECURITY_MAX_SID_SIZE`) writable bytes. Passing null for `domainsid`
-    // requests the local well-known `BUILTIN\Administrators` SID.
+fn query_builtin_administrators_sid() -> io::Result<Sid> {
+    #[cfg(test)]
+    BUILTIN_ADMIN_SID_QUERY_COUNT.fetch_add(1, Ordering::Relaxed);
+
+    let mut len = SECURITY_MAX_SID_SIZE;
+    let mut words = [0u32; MAX_SID_WORDS];
+
+    // SAFETY: `words` is 4-byte aligned and holds `SECURITY_MAX_SID_SIZE`
+    // writable bytes. Passing null for `domainsid` requests the local
+    // well-known `BUILTIN\Administrators` SID.
     let ok = unsafe {
         CreateWellKnownSid(
             WinBuiltinAdministratorsSid,
@@ -326,15 +411,12 @@ pub(crate) fn builtin_administrators_sid() -> io::Result<Sid> {
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
-    let used_words = usize::try_from(len)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "SID length overflow"))?
-        .div_ceil(size_of::<u32>());
-    words.truncate(used_words);
-    Ok(Sid { words })
+    let len = validate_sid_len(len)?;
+    Ok(Sid { words, len })
 }
 
 /// Checks whether the current process token is an enabled member of `sid`.
-pub(crate) fn current_token_is_member_of(sid: &Sid) -> io::Result<bool> {
+fn current_token_is_member_of(sid: &Sid) -> io::Result<bool> {
     let process_token = OwnedHandle::open_current_process_token(TOKEN_QUERY | TOKEN_DUPLICATE)?;
     let impersonation_token = process_token.duplicate_impersonation()?;
     let mut is_member: BOOL = 0;
@@ -351,12 +433,27 @@ pub(crate) fn current_token_is_member_of(sid: &Sid) -> io::Result<bool> {
     Ok(is_member != 0)
 }
 
-/// Checks whether the current process token is an enabled member of
-/// `BUILTIN\Administrators`.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Returns whether the current process token is an enabled member of
+/// `BUILTIN\Administrators`, cached for the lifetime of this process.
+///
+/// Uses `DuplicateToken(SecurityImpersonation)` and `CheckTokenMembership` so
+/// UAC split-token administrator checks remain exact. Transient errors are not
+/// cached.
 pub(crate) fn current_token_is_admin_member() -> io::Result<bool> {
+    if let Some(&is_member) = CURRENT_TOKEN_IS_ADMIN_MEMBER.get() {
+        return Ok(is_member);
+    }
+    let _guard = CURRENT_TOKEN_IS_ADMIN_MEMBER_INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(&is_member) = CURRENT_TOKEN_IS_ADMIN_MEMBER.get() {
+        return Ok(is_member);
+    }
+    #[cfg(test)]
+    ADMIN_MEMBER_QUERY_COUNT.fetch_add(1, Ordering::Relaxed);
     let administrators = builtin_administrators_sid()?;
-    current_token_is_member_of(&administrators)
+    let is_member = current_token_is_member_of(administrators)?;
+    Ok(*CURRENT_TOKEN_IS_ADMIN_MEMBER.get_or_init(|| is_member))
 }
 
 /// Reads the owner SID from an open file or directory handle opened with
@@ -440,4 +537,38 @@ pub(crate) fn parse_sid(text: &str) -> io::Result<Sid> {
     }
     let raw_sid = LocalBuf::new(raw_sid, "ConvertStringSidToSidW")?;
     Sid::copy_from_raw(raw_sid.as_ptr())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{align_of, size_of};
+
+    #[test]
+    fn sid_is_inline_copy_4_byte_aligned_and_bounds_checked() {
+        fn assert_copy<T: Copy>() {}
+        assert_copy::<Sid>();
+        assert!(align_of::<Sid>() >= align_of::<u32>());
+        assert!(size_of::<Sid>() >= SECURITY_MAX_SID_SIZE as usize);
+
+        assert_eq!(
+            validate_sid_len(0).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            validate_sid_len(SECURITY_MAX_SID_SIZE).unwrap(),
+            SECURITY_MAX_SID_SIZE
+        );
+        assert_eq!(
+            validate_sid_len(SECURITY_MAX_SID_SIZE + 1)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let everyone = parse_sid("S-1-1-0").unwrap();
+        let copy = everyone;
+        assert_eq!(everyone, copy);
+        assert!(everyone.byte_len() > 0 && everyone.byte_len() <= SECURITY_MAX_SID_SIZE as usize);
+    }
 }
