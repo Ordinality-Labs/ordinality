@@ -1,5 +1,6 @@
 //! Shared helpers for `pqvcs-cli` workspace crates.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs;
@@ -142,6 +143,70 @@ pub fn write_error(text: &str) {
 pub fn write_warning(text: &str) {
     let line = format_warning_line(text, stderr_color_enabled());
     crate::stderr::write_line(&line);
+}
+
+/// Strips the Windows verbatim path prefix (`\\?\` for drive paths and
+/// `\\?\UNC\` for UNC paths) so paths returned by [`std::fs::canonicalize`]
+/// can be passed to external tools such as Git on Windows.
+///
+/// Non-drive, non-UNC verbatim paths (such as `\\?\Volume{...}\`) and
+/// already-normal paths are returned unchanged. On non-Windows targets this
+/// returns `Cow::Borrowed(path)`.
+pub fn strip_windows_verbatim_prefix(path: &Path) -> Cow<'_, Path> {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+        let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        match strip_windows_verbatim_wide(&wide) {
+            Some(stripped) => Cow::Owned(PathBuf::from(OsString::from_wide(&stripped))),
+            None => Cow::Borrowed(path),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Cow::Borrowed(path)
+    }
+}
+
+/// Pure UTF-16 implementation of Windows verbatim prefix stripping, compiled on
+/// Windows and in tests so cross-platform test suites cover all prefix forms.
+#[cfg(any(windows, test))]
+fn strip_windows_verbatim_wide(wide: &[u16]) -> Option<Vec<u16>> {
+    const BACKSLASH: u16 = b'\\' as u16;
+    const SLASH: u16 = b'/' as u16;
+    const COLON: u16 = b':' as u16;
+    const VERBATIM_PREFIX: [u16; 4] = [BACKSLASH, BACKSLASH, b'?' as u16, BACKSLASH];
+
+    let rest = wide.strip_prefix(&VERBATIM_PREFIX)?;
+
+    // `\\?\C:\...`, `\\?\C:/...`, or `\\?\C:` -> `C:\...`, `C:/...`, or `C:`.
+    if let [drive, colon, tail @ ..] = rest {
+        let is_ascii_alpha = (u16::from(b'A')..=u16::from(b'Z')).contains(drive)
+            || (u16::from(b'a')..=u16::from(b'z')).contains(drive);
+        let valid_after_colon = tail.first().is_none_or(|&c| c == BACKSLASH || c == SLASH);
+        if is_ascii_alpha && *colon == COLON && valid_after_colon {
+            return Some(rest.to_vec());
+        }
+    }
+
+    // `\\?\UNC\server\share...` (case-insensitive `UNC`) -> `\\server\share...`.
+    if let [u, n, c, sep, tail @ ..] = rest {
+        let is_unc = (*u == u16::from(b'U') || *u == u16::from(b'u'))
+            && (*n == u16::from(b'N') || *n == u16::from(b'n'))
+            && (*c == u16::from(b'C') || *c == u16::from(b'c'))
+            && (*sep == BACKSLASH || *sep == SLASH);
+        if is_unc && !tail.is_empty() {
+            let mut out = Vec::with_capacity(tail.len().saturating_add(2));
+            out.push(BACKSLASH);
+            out.push(BACKSLASH);
+            out.extend_from_slice(tail);
+            return Some(out);
+        }
+    }
+
+    None
 }
 
 /// Strips `root` from `path`, returning the repository-relative remainder.
@@ -445,5 +510,73 @@ mod tests {
                 Some(Path::new("file.txt"))
             );
         }
+    }
+
+    #[test]
+    fn strip_windows_verbatim_wide_handles_drive_unc_and_unmodified_paths() {
+        let strip_str = |s: &str| {
+            let wide: Vec<u16> = s.encode_utf16().collect();
+            strip_windows_verbatim_wide(&wide).map(|out| String::from_utf16(&out).unwrap())
+        };
+
+        // Verbatim drive paths (uppercase, lowercase, forward slash, bare drive).
+        assert_eq!(
+            strip_str(r"\\?\C:\Users\runner\work\.git\worktrees\wt1"),
+            Some(r"C:\Users\runner\work\.git\worktrees\wt1".to_owned())
+        );
+        assert_eq!(
+            strip_str(r"\\?\c:\work\.git"),
+            Some(r"c:\work\.git".to_owned())
+        );
+        assert_eq!(strip_str(r"\\?\D:/work"), Some(r"D:/work".to_owned()));
+        assert_eq!(strip_str(r"\\?\C:"), Some(r"C:".to_owned()));
+
+        // Verbatim UNC paths (uppercase and lowercase).
+        assert_eq!(
+            strip_str(r"\\?\UNC\server\share\repo\.git"),
+            Some(r"\\server\share\repo\.git".to_owned())
+        );
+        assert_eq!(
+            strip_str(r"\\?\unc\server\share"),
+            Some(r"\\server\share".to_owned())
+        );
+
+        // Non-drive, non-UNC verbatim paths must remain untouched.
+        assert_eq!(strip_str(r"\\?\Volume{1234-5678}\repo"), None);
+        assert_eq!(strip_str(r"\\?\GLOBALROOT\Device\HarddiskVolume1"), None);
+        assert_eq!(strip_str(r"\\?\pipe\ord-test"), None);
+
+        // Malformed or short verbatim prefixes must remain untouched.
+        assert_eq!(strip_str(r"\\?\"), None);
+        assert_eq!(strip_str(r"\\?\C"), None);
+        assert_eq!(strip_str(r"\\?\C:foo"), None);
+        assert_eq!(strip_str(r"\\?\1:\foo"), None);
+        assert_eq!(strip_str(r"\\?\UNC\"), None);
+
+        // Already-normal paths must remain untouched.
+        assert_eq!(strip_str(r"C:\Users\runner\work"), None);
+        assert_eq!(strip_str(r"\\server\share\repo"), None);
+        assert_eq!(strip_str("/tmp/work/.git/worktrees/wt1"), None);
+
+        // Unpaired UTF-16 surrogates are preserved intact.
+        let mut wide: Vec<u16> = r"\\?\C:\dir\".encode_utf16().collect();
+        wide.push(0xD800);
+        let mut expected: Vec<u16> = r"C:\dir\".encode_utf16().collect();
+        expected.push(0xD800);
+        assert_eq!(strip_windows_verbatim_wide(&wide), Some(expected));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn strip_windows_verbatim_prefix_simplifies_canonicalized_path() {
+        let f = crate::ops::test_support::fixture();
+        let canon = std::fs::canonicalize(f.repo.root()).unwrap();
+        let simplified = strip_windows_verbatim_prefix(&canon);
+        let text = simplified.to_string_lossy();
+        assert!(
+            !text.starts_with(r"\\?\"),
+            "canonicalized path should have verbatim prefix stripped: {text}"
+        );
+        assert_eq!(std::fs::canonicalize(simplified.as_ref()).unwrap(), canon);
     }
 }

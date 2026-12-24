@@ -1,0 +1,12 @@
+[package]
+name = "pqvcs-path-guard"
+description = "Sans-I/O portable path-segment guards for repository aliases and Windows/HFS+ reserved names"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
