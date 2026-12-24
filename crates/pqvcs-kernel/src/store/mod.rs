@@ -22,15 +22,16 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::error::KernelError;
-use crate::hash::ObjectId;
+use crate::hash::{HashAlgorithm, ObjectId};
+use crate::object::check_object;
 
 /// Upper bound on worker threads used by parallel batch operations.
 const MAX_PARALLEL_WORKERS: usize = 16;
 
 /// A validated, canonically encoded object paired with its precomputed [`ObjectId`].
 ///
-/// Constructed only within `pqvcs-kernel` so external callers cannot forge
-/// unvalidated bytes or mismatched digests.
+/// Constructed only through validating constructors within `pqvcs-kernel` so
+/// external callers cannot forge unvalidated bytes or mismatched digests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedObject {
     id: ObjectId,
@@ -38,6 +39,16 @@ pub struct PreparedObject {
 }
 
 impl PreparedObject {
+    /// Validates canonical object bytes (length bound and framing) and computes
+    /// their [`ObjectId`] under `alg`.
+    pub fn prepare(alg: HashAlgorithm, bytes: Vec<u8>) -> Result<Self, KernelError> {
+        let len = u64::try_from(bytes.len()).map_err(|_| fs::object_too_large())?;
+        fs::check_object_len(len)?;
+        check_object(&bytes)?;
+        let id = ObjectId::of_encoded(alg, &bytes);
+        Ok(Self { id, bytes })
+    }
+
     /// Wraps already-validated canonical object bytes and their matching Object_ID.
     #[doc(hidden)]
     pub fn new_validated(id: ObjectId, bytes: Vec<u8>) -> Self {

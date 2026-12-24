@@ -217,6 +217,28 @@ fn canonical_form_is_two_byte_strings() {
 }
 
 #[test]
+fn digest_slices_matches_contiguous_digest() {
+    let pattern = sum_input("pattern");
+    let cases: [&[&[u8]]; 5] = [
+        &[],
+        &[b""],
+        &[b"abc"],
+        &[b"a", b"", b"bc"],
+        &[&pattern[..19], &pattern[19..65_536], &pattern[65_536..]],
+    ];
+    for alg in HashAlgorithm::ALL {
+        for slices in cases {
+            let contiguous: Vec<u8> = slices.iter().flat_map(|s| s.iter().copied()).collect();
+            assert_eq!(alg.digest_slices(slices), alg.digest(&contiguous));
+            assert_eq!(
+                ObjectId::of_encoded_slices(alg, slices),
+                ObjectId::of_encoded(alg, &contiguous)
+            );
+        }
+    }
+}
+
+#[test]
 fn decode_rejects_unknown_algorithm_and_wrong_length() {
     for (name, len) in [(&b"sha256"[..], 32usize), (b"sha384", 47), (b"sha512", 48)] {
         let mut e = Encoder::new(DomainTag::BLOB);

@@ -51,6 +51,27 @@ pub struct FileManifest {
     pub chunks: Vec<(ObjectId, u64)>,
 }
 
+/// Fixed 19-byte canonical header length for [`DomainTag::CHUNK`]:
+/// `b"pqvcs/chunk/v1\0"` (15 bytes) followed by a 4-byte big-endian payload length.
+#[doc(hidden)]
+pub const CHUNK_HEADER_LEN: usize = 19;
+
+/// Builds the canonical 19-byte [`DomainTag::CHUNK`] header for a payload of
+/// `content_len` bytes, matching [`Encoder::bytes`].
+///
+/// Returns [`KernelError::InvalidParams`] if `content_len` exceeds `u32::MAX`.
+#[doc(hidden)]
+pub fn chunk_header(content_len: usize) -> Result<[u8; CHUNK_HEADER_LEN], KernelError> {
+    let len = u32::try_from(content_len).map_err(|_| {
+        KernelError::InvalidParams("byte string or list longer than u32::MAX can't be encoded")
+    })?;
+    let [b0, b1, b2, b3] = len.to_be_bytes();
+    Ok([
+        b'p', b'q', b'v', b'c', b's', b'/', b'c', b'h', b'u', b'n', b'k', b'/', b'v', b'1', 0, b0,
+        b1, b2, b3,
+    ])
+}
+
 /// Exact encoded size for a single-bytes record (`tag`, NUL, 4-byte length, `content`),
 /// or `0` if `content_len` exceeds `u32::MAX` (so `Encoder::bytes` reports
 /// [`KernelError::InvalidParams`] without an oversized allocation).

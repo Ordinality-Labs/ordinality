@@ -32,7 +32,7 @@ pub mod small_blob;
 
 use cdc::{CdcConfig, ReaderCdc, SliceCdc};
 use pipeline::{
-    prepare_chunk, run_pipelined_chunks, run_pipelined_owned_chunks, slice_chunk,
+    hash_chunk, prepare_chunk, run_pipelined_chunks, run_pipelined_owned_chunks, slice_chunk,
     store_chunks_serial, store_owned_chunks_serial,
 };
 pub use reader::{open_file, read_file_prefix, FileReader};
@@ -204,9 +204,8 @@ pub fn store_file(
             if available <= 1 {
                 store_chunks_serial(store, alg, iter)?
             } else {
-                let worker_count = available.saturating_sub(1).max(1);
-                run_pipelined_chunks(store, alg, iter, worker_count, |_, content| {
-                    prepare_chunk(alg, content)
+                run_pipelined_chunks(store, alg, iter, available, |_, content| {
+                    hash_chunk(alg, content)
                 })?
             }
         }

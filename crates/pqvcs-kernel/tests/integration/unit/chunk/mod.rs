@@ -11,7 +11,7 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::object::{check_object, encode_content, Blob, Chunk, FileManifest, ObjectKind};
 use pqvcs_kernel::store::ObjectStore;
 
-use pipeline::{prepare_chunk, run_pipelined_chunks, slice_chunk, store_chunks_serial};
+use pipeline::{hash_chunk, prepare_chunk, run_pipelined_chunks, slice_chunk, store_chunks_serial};
 
 use pqvcs_kernel::chunk::*;
 

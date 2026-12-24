@@ -192,7 +192,7 @@ fn run_pipelined_chunks_reports_lowest_index_error_deterministically() {
             let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &idx.to_be_bytes());
             return Err(KernelError::NotFound(id));
         }
-        prepare_chunk(HashAlgorithm::Sha384, content)
+        hash_chunk(HashAlgorithm::Sha384, content)
     })
     .unwrap_err();
 
@@ -215,7 +215,7 @@ fn run_pipelined_chunks_propagates_worker_panic_without_deadlock() {
         if idx == 5 {
             panic!("synthetic worker panic for deadlock regression test");
         }
-        prepare_chunk(HashAlgorithm::Sha384, content)
+        hash_chunk(HashAlgorithm::Sha384, content)
     })
     .unwrap_err();
 

@@ -3,8 +3,51 @@ use std::collections::BTreeMap;
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
 
 use super::{Interference, Marker};
+use crate::git::index::ResetTarget;
 use crate::git::refs::GitState;
 use pqvcs_cli_core::error::CliError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum PendingStage {
+    Capture,
+    Reset,
+    Mark,
+}
+
+impl PendingStage {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Capture => "capture",
+            Self::Reset => "reset",
+            Self::Mark => "mark",
+        }
+    }
+
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "capture" => Some(Self::Capture),
+            "reset" => Some(Self::Reset),
+            "mark" => Some(Self::Mark),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct PendingIndex {
+    #[doc(hidden)]
+    pub stage: PendingStage,
+    #[doc(hidden)]
+    pub target: Option<ResetTarget>,
+    #[doc(hidden)]
+    pub sparse: Vec<Vec<u8>>,
+    /// The staged tree the capture before a pending reset decided about; the
+    /// retry resets only an index that still holds it.
+    #[doc(hidden)]
+    pub staged: Option<GitId>,
+}
 
 pub(super) fn copy_state(state: &GitState) -> GitState {
     GitState {

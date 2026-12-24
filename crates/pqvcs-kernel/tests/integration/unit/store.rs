@@ -330,3 +330,23 @@ fn put_prepared_batch_rejects_mismatched_algorithm_without_partial_writes() {
     assert!(!batch.contains(&good_id).unwrap());
     batch.finish().unwrap();
 }
+
+#[test]
+fn prepared_object_prepare_validates_and_hashes_once() {
+    let err = PreparedObject::prepare(
+        HashAlgorithm::Sha384,
+        b"not-valid-canonical-object".to_vec(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, KernelError::Decode(_)), "got {err:?}");
+
+    let bytes = Chunk {
+        content: b"prepared-payload".to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let expected_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes);
+    let prepared = PreparedObject::prepare(HashAlgorithm::Sha384, bytes.clone()).unwrap();
+    assert_eq!(prepared.id(), &expected_id);
+    assert_eq!(prepared.as_bytes(), bytes.as_slice());
+}
