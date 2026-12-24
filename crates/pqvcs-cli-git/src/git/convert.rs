@@ -120,7 +120,7 @@ impl Stats {
 
 /// Whether conversion for `attrs` must be delegated to Git (`filter`, `ident`,
 /// or `working-tree-encoding`).
-pub fn asks_git(attrs: &PathAttrs) -> bool {
+pub(crate) fn asks_git(attrs: &PathAttrs) -> bool {
     attrs.filter.is_some() || attrs.ident || attrs.encoding.is_some()
 }
 
@@ -625,7 +625,7 @@ fn os_str<'a>(bytes: &'a [u8], what: &'static str) -> Result<&'a OsStr, CliError
 
 /// Answers [`Cleaned::AskGit`] at export: store the filtered blob and return
 /// its ID, converted under `attrs`, the exported Tree's attributes.
-pub fn clean_with_git(
+pub(crate) fn clean_with_git(
     git: &Git,
     scratch: &mut AttributeScratch,
     attrs: &Attributes,
@@ -669,7 +669,7 @@ impl Drop for StagedCleanup {
 /// scratch work tree. Paths that are unsafe for the host filesystem, name
 /// `.gitattributes`, or cannot be staged cleanly fall back to per-file
 /// [`clean_with_git`].
-pub fn clean_batch_with_git(
+pub(crate) fn clean_batch_with_git(
     git: &Git,
     scratch: &mut AttributeScratch,
     attrs: &Attributes,
@@ -775,7 +775,7 @@ pub fn clean_batch_with_git(
 /// persistent [`FilteredCatFile`] batch process whenever `path` can use
 /// line-delimited batch framing, and falls back to single-file `cat-file
 /// --filters` otherwise.
-pub fn smudge_with_attributes(
+pub(crate) fn smudge_with_attributes(
     git: &Git,
     scratch: &mut AttributeScratch,
     attrs: &Attributes,
