@@ -19,9 +19,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::real_os_fault_runner::{
-    evaluate_real_os_fault_run_parts, RealOsCanonicalVersion, RealOsCrashOracleReport,
-    RealOsFaultError, RealOsFaultRunParts, RealOsFenceEvidence, RealOsReadOnlyEvidence,
-    RealOsRecoveredObject, RealOsRecoveryView, RealOsWriteStage, MAX_REAL_OS_CANONICAL_VERSIONS,
+    RealOsCanonicalOracle, RealOsCanonicalVersion, RealOsCrashOracleReport, RealOsFaultError,
+    RealOsFaultObservation, RealOsFenceEvidence, RealOsReadOnlyEvidence, RealOsRecoveredObject,
+    RealOsRecoveryView, RealOsWriteStage, MAX_REAL_OS_CANONICAL_VERSIONS,
 };
 use pqvcs_server_error::define_positioned_error;
 
@@ -715,8 +715,9 @@ fn validate_artifact_consistency(
     Ok(())
 }
 
-fn validate_row(
-    canonical_versions: &[RealOsCanonicalVersion],
+fn validate_row<'a>(
+    canonical_versions: &'a [RealOsCanonicalVersion],
+    canonical_oracle: &mut Option<RealOsCanonicalOracle<'a>>,
     row: &RealCrashRunEvidence,
     position: usize,
 ) -> Result<RealCrashRowReport, RealCrashMatrixError> {
@@ -736,16 +737,24 @@ fn validate_row(
     }
     validate_lane_facts(row.facts, position)?;
     validate_artifact_consistency(row, position)?;
-    let oracle = evaluate_real_os_fault_run_parts(&RealOsFaultRunParts {
-        versions: canonical_versions,
-        target_version: row.target_version,
-        stage: row.stage,
-        view: RealOsRecoveryView::DurableCrash,
-        recovered: row.recovered.as_ref(),
-        read_only: row.read_only,
-        fence: row.fence,
-    })
-    .map_err(|source| RealCrashMatrixError::oracle_failure(position, source))?;
+    let oracle_state = match canonical_oracle {
+        Some(existing) => existing,
+        None => {
+            let initialized = RealOsCanonicalOracle::new(canonical_versions)
+                .map_err(|source| RealCrashMatrixError::oracle_failure(position, source))?;
+            canonical_oracle.insert(initialized)
+        }
+    };
+    let oracle = oracle_state
+        .evaluate(&RealOsFaultObservation {
+            target_version: row.target_version,
+            stage: row.stage,
+            view: RealOsRecoveryView::DurableCrash,
+            recovered: row.recovered.as_ref(),
+            read_only: row.read_only,
+            fence: row.fence,
+        })
+        .map_err(|source| RealCrashMatrixError::oracle_failure(position, source))?;
     Ok(RealCrashRowReport {
         lane: row.facts.lane(),
         filesystem: row.facts.filesystem(),
@@ -857,6 +866,7 @@ pub fn verify_real_crash_matrix(
     let requirements = required_real_crash_rows();
     let mut seen = BTreeSet::new();
     let mut validated = BTreeMap::new();
+    let mut canonical_oracle = None;
     for (position, row) in input.rows.iter().enumerate() {
         let key = evidence_key(row);
         if !seen.insert(key) {
@@ -866,7 +876,12 @@ pub fn verify_real_crash_matrix(
                 position,
             ));
         }
-        let report = validate_row(&input.canonical_versions, row, position)?;
+        let report = validate_row(
+            &input.canonical_versions,
+            &mut canonical_oracle,
+            row,
+            position,
+        )?;
         validated.insert(key, report);
     }
     for (ordinal, requirement) in requirements.iter().copied().enumerate() {
@@ -924,62 +939,4 @@ pub fn verify_real_crash_matrix(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn required_rows_are_closed_unique_and_complete() {
-        let rows = required_real_crash_rows();
-        assert_eq!(rows.len(), REAL_CRASH_TOTAL_ROWS);
-        assert_eq!(
-            rows.iter()
-                .map(|row| row.key())
-                .collect::<BTreeSet<_>>()
-                .len(),
-            REAL_CRASH_TOTAL_ROWS
-        );
-        assert_eq!(
-            rows.iter()
-                .filter(|row| row.lane == RealCrashLane::Simulation)
-                .count(),
-            REAL_CRASH_ROWS_PER_CONFIGURATION
-        );
-        for lane in [RealCrashLane::DmFlakey, RealCrashLane::PowerCut] {
-            for filesystem in RealCrashFilesystem::all() {
-                assert_eq!(
-                    rows.iter()
-                        .filter(|row| row.lane == lane && row.filesystem == Some(filesystem))
-                        .count(),
-                    REAL_CRASH_ROWS_PER_CONFIGURATION
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn write_class_targets_are_exact_and_distinct() {
-        assert_eq!(RealCrashWriteClass::InitialCreate.target_index(3), Some(0));
-        assert_eq!(
-            RealCrashWriteClass::EventReplacement.target_index(3),
-            Some(1)
-        );
-        assert_eq!(RealCrashWriteClass::CompletionSeal.target_index(3), Some(2));
-        for class in RealCrashWriteClass::all() {
-            assert_eq!(class.target_index(2), None);
-        }
-    }
-
-    #[test]
-    fn labels_are_stable() {
-        assert_eq!(
-            RealCrashWriteClass::CompletionSeal.as_str(),
-            "completion-seal"
-        );
-        assert_eq!(RealCrashLane::DmFlakey.as_str(), "dm-flakey");
-        assert_eq!(RealCrashFilesystem::Btrfs.as_str(), "btrfs");
-        assert_eq!(
-            DurabilityProfileEnablement::NotGrantedByCrashEvidence.id(),
-            "not-granted-by-crash-evidence"
-        );
-    }
-}
+mod tests;

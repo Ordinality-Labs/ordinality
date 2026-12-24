@@ -266,7 +266,6 @@ _CARGO_TEST_WEIGHT: float = 25.0
 _MAX_BATCH_CHUNK: int = 4
 
 _MODULE_TEST_WEIGHTS: dict[str, float] = {
-    "test_prune_nextest_archive": 8.0,
     "test_ci_runner": 6.0,
     "test_check_static_workers": 5.0,
     "test_githooks": 4.0,

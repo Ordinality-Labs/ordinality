@@ -111,7 +111,6 @@ def expected_check_outputs(
         for lane, enabled in (
             ("NoDefaultTests", no_default),
             ("FaultTests", fault),
-            ("E5", e5),
         )
         if enabled
     ]
@@ -711,7 +710,7 @@ class CiScopeTest(CiScopeWorkerPlanMixin, unittest.TestCase):
                 self.assertEqual(gha_out["fault"], "false")
                 self.assertEqual(gha_out["no_default"], "false")
                 self.assertEqual(gha_out["linux_secondary_lanes"], '["E5"]')
-                self.assertEqual(gha_out["windows_secondary_lanes"], '["E5"]')
+                self.assertEqual(gha_out["windows_secondary_lanes"], "[]")
 
                 codeql_gha_out = self.run_gha_mode(
                     repo,
@@ -2914,8 +2913,8 @@ elif "files" in payload:
         named = [line.strip() for line in invocations if "-ActiveUnitsFile" in line]
         self.assertEqual(
             len(named),
-            3,
-            f"expected three Windows compile jobs to pass -ActiveUnitsFile, got: {invocations}",
+            4,
+            f"expected four Windows check.ps1 invocations across three compile jobs to pass -ActiveUnitsFile (including E5 in windows_static), got: {invocations}",
         )
         for line in named:
             self.assertIn(
@@ -3552,10 +3551,12 @@ elif "files" in payload:
                     ),
                     "",
                 )
-                self.assertEqual(
-                    save_if,
-                    "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'",
+                expected_save_if = (
+                    "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'"
                 )
+                if job_name == "windows_build":
+                    expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
+                self.assertEqual(save_if, expected_save_if)
 
         # Read-only PR dry-run cache pruning job must not request actions: write.
         dry_run_body = self._extract_check_workflow_job_body(
@@ -3894,12 +3895,22 @@ elif "files" in payload:
             workflow_text, "windows_secondary"
         )
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')",
             windows_secondary,
         )
         self.assertIn(
             "lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_lanes || '[]') }}",
             windows_secondary,
+        )
+        windows_static = self._extract_check_workflow_job_body(
+            workflow_text, "windows_static"
+        )
+        self.assertIn(
+            "      - name: Run Windows E5 checks\n"
+            "        if: needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'\n"
+            "        shell: pwsh\n"
+            '        run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
+            windows_static,
         )
         for removed_job in ("windows_fault_build", "windows_fault"):
             self.assertNotIn(f"\n  {removed_job}:\n", workflow_text)
@@ -4233,7 +4244,7 @@ elif "files" in payload:
                 0,
             ),
             (
-                "e5_only_with_fault_disabled_passes",
+                "e5_only_covered_by_windows_static_with_windows_secondary_skipped_passes",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
@@ -4241,16 +4252,16 @@ elif "files" in payload:
                     "SCOPE_FAULT": "false",
                     "SCOPE_NO_DEFAULT": "false",
                     "SCOPE_E5": "true",
-                    "WINDOWS_SECONDARY_LANES": '["E5"]',
+                    "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_STATIC_RESULT": "success",
-                    "WINDOWS_SECONDARY_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 0,
             ),
             (
-                "e5_enabled_but_windows_secondary_skipped_fails",
+                "e5_enabled_but_windows_static_failed_fails",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
@@ -4258,9 +4269,9 @@ elif "files" in payload:
                     "SCOPE_FAULT": "false",
                     "SCOPE_NO_DEFAULT": "false",
                     "SCOPE_E5": "true",
-                    "WINDOWS_SECONDARY_LANES": '["E5"]',
+                    "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_STATIC_RESULT": "failure",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
@@ -4905,11 +4916,12 @@ elif "files" in payload:
         self.assertIn("id: rust_toolchain_windows", win_resolve)
         self.assertIn("if: runner.environment == 'github-hosted' && runner.os == 'Windows'", win_resolve)
         self.assertIn("shell: pwsh", win_resolve)
+        self.assertIn("RUNNER_ARCH: ${{ runner.arch }}", win_resolve)
         self.assertIn("$env:RUSTUP_HOME", win_resolve)
         self.assertIn("$env:USERPROFILE", win_resolve)
-        self.assertIn("RUNNER_TEMP", win_resolve)
-        self.assertIn("rustc -vV", win_resolve)
+        self.assertNotIn("rustc -vV", win_resolve)
         self.assertIn("x86_64-pc-windows-msvc", win_resolve)
+        self.assertIn("aarch64-pc-windows-msvc", win_resolve)
         self.assertIn("GITHUB_OUTPUT", win_resolve)
         self.assertNotRegex(win_resolve, r"(?i)\$host\s*=")
 
@@ -4933,7 +4945,8 @@ elif "files" in payload:
         self.assertIn("shell: pwsh", win_install)
         self.assertNotIn("runner.environment", win_install)
         self.assertIn("rustup toolchain install", win_install)
-        self.assertIn("rustc --version", win_install)
+        self.assertIn("$rustcVersion = & rustc --version 2>$null", win_install)
+        self.assertIn("$rustcVersion | Write-Output", win_install)
         self.assertIn("cargo --version", win_install)
         self.assertIn("$LASTEXITCODE", win_install)
 
