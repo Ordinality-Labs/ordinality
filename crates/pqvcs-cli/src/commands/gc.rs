@@ -32,7 +32,7 @@ use temp_cleanup::{
 };
 
 /// Default retention window (in days) for `<log>.discarded-<unix-ms>-<offset>` sidecars.
-pub(crate) const DEFAULT_KEEP_DISCARDED_DAYS: u64 = 7;
+pub const DEFAULT_KEEP_DISCARDED_DAYS: u64 = 7;
 
 const MS_PER_DAY: u64 = 86_400_000;
 

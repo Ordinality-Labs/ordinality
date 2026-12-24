@@ -155,7 +155,7 @@ pub mod process {
     use pqvcs_cli_core::error::CliError;
 
     /// Names the point and action.
-    pub(crate) const FAULT_ENV: &str = "ORD_TEST_FAULT";
+    pub const FAULT_ENV: &str = "ORD_TEST_FAULT";
     /// The directory for the `.reached` and `.release` files.
     pub const FAULT_DIR_ENV: &str = "ORD_TEST_FAULT_DIR";
     /// The exit status of an injected exit.
