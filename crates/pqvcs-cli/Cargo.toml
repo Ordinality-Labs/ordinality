@@ -96,6 +96,7 @@ pqvcs-proof-verifier = { path = "../pqvcs-proof-verifier", default-features = fa
 pqvcs-wire.workspace = true
 pqvcs-wire-proofs.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 thiserror.workspace = true
