@@ -143,7 +143,7 @@ HOME_DIRECT_CONTROLS = (
     ("working-copy-list", 'id="file-tree-list"'),
     ("unified-diff-view", 'id="diff-container"'),
     ("ord-verb-toolbar", 'class="ord-verb-btn'),
-    ("clickable-dag-nodes", 'class="dag-node'),
+    ("clickable-dag-nodes", 'id="dag-svg"'),
     ("timeline-scrubber", 'id="timeline-scrubber"'),
 )
 

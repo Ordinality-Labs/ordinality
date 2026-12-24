@@ -638,9 +638,10 @@ def verify_dag_zoom_resize_and_keyboard_scroll(
     page.locator("#timeline-scrubber").dispatch_event("input")
     assert_selected_node_visible_in_container("scrub to #4092")
 
-    # Running ord undo --run 8f2a scrolls back to #4090 and keeps it visible
+    # Running ord undo --run 8f2a from #4092 scrolls back to parent #4091 and keeps it visible
     page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
-    assert_selected_node_visible_in_container("ord undo --run 8f2a (#4090)")
+    assert page.locator("#wc-head-label").text_content() == "HEAD: #4091"
+    assert_selected_node_visible_in_container("ord undo --run 8f2a (#4091)")
 
     if screenshots_dir is not None:
         screenshots_dir.mkdir(parents=True, exist_ok=True)
@@ -843,7 +844,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
             assert "Duration::seconds(15)" in (page.locator("#diff-lines").text_content() or "")
 
-            # 5. Live ord verb buttons & command input
+            # 5. Live ord verb buttons, dynamic ord save graph expansion, & target-aware ord undo
             page.locator(".ord-verb-btn[data-ord-cmd='ord status']").click()
             status_announcement = wait_for_live_text(page, "#ord-live-status", "ord status exited 0")
             assert "{" not in status_announcement, "ord status live announcement must not recite raw JSON"
@@ -862,20 +863,115 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert "sha384:" in proof_out
             wait_for_live_text(page, "#ord-live-status", "Proof OK (offline)")
 
+            # ord save mutates revision graph, expands scrubber max/readout, updates HEAD, and appears in ord log
+            assert page.locator(".dag-node").count() == 4
+            assert page.locator("#timeline-scrubber").get_attribute("max") == "3"
             page.locator(".ord-verb-btn[data-ord-cmd='ord save']").click()
             save_out = page.locator("#command-output-pre").text_content() or ""
             assert "Saved local snapshot #4093" in save_out
             assert "2 modified files" in save_out
             wait_for_live_text(page, "#ord-live-status", "Saved local snapshot #4093")
+            assert page.locator(".dag-node").count() == 5
+            assert page.locator(".dag-node[data-id='#4093']").count() == 1
+            assert page.locator("#timeline-scrubber").get_attribute("max") == "4"
+            assert page.locator("#scrubber-readout").text_content() == "Rev 5 / 5 (#4093)"
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #4093"
+            assert "#4093 Local Snapshot" in (page.locator("#selected-revision-summary").text_content() or "")
+            assert page.locator("#hunk-status-badge").text_content() == "MODIFIED"
 
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "home-workbench-after-save.png"), full_page=False)
+
+            page.locator(".ord-verb-btn[data-ord-cmd='ord log']").click()
+            log_after_save = page.locator("#command-output-pre").text_content() or ""
+            assert log_after_save.splitlines()[0].startswith("@ #4093 Local Snapshot"), (
+                f"Expected #4093 Local Snapshot at top of ord log, got: {log_after_save}"
+            )
+
+            # 5b. Repository switching loads distinct workspace state and preserves session edits on return
+            page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #2203"
+            assert page.locator("#active-file-label").text_content() == "crates/sdk/src/verify.rs"
+            assert "ord-proof-v0" in (page.locator("#diff-lines").text_content() or "")
+            assert page.locator(".dag-node").count() == 3
+            assert page.locator(".dag-node[data-id='#2203']").count() == 1
+            assert page.locator("#timeline-scrubber").get_attribute("max") == "2"
+            assert page.locator("#scrubber-readout").text_content() == "Rev 3 / 3 (#2203)"
+            sdk_json = json.loads(page.locator("#command-output-pre").text_content() or "{}")
+            assert sdk_json["repo"] == "my-team/core-sdk"
+            assert sdk_json["branch"] == "main"
+            assert sdk_json["head"] == "#2203"
+            assert "staged" not in sdk_json
+            assert sdk_json["modified"] == ["crates/sdk/src/signer.rs", "crates/sdk/src/verify.rs"]
+
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "home-workbench-core-sdk.png"), full_page=False)
+
+            page.locator("#repo-selector").select_option("my-team/app-repo@feat/auth-v2")
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #5103"
+            assert page.locator("#active-file-label").text_content() == "src/auth/oauth2.rs"
+            assert page.locator(".dag-node").count() == 3
+            assert page.locator("#scrubber-readout").text_content() == "Rev 3 / 3 (#5103)"
+
+            # Switching back to my-team/app-repo@main restores #4093 snapshot from earlier in session
+            page.locator("#repo-selector").select_option("my-team/app-repo@main")
+            assert page.locator(".dag-node").count() == 5
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #4093"
+            assert page.locator("#scrubber-readout").text_content() == "Rev 5 / 5 (#4093)"
+
+            # 5c. Target-aware ord undo --run 8f2a from #4092 reverts #4092 and moves HEAD to #4091 (leaving #4091 active)
+            page.locator(".dag-node[data-id='#4092']").click()
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #4092"
             page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
-            undo_out = page.locator("#command-output-pre").text_content() or ""
-            assert "Reverted Agent Run #8f2a" in undo_out
-            assert page.locator("#wc-head-label").text_content() == "HEAD: #4090"
-            wait_for_live_text(page, "#ord-live-status", "Reverted Agent Run #8f2a")
+            undo_4092_out = page.locator("#command-output-pre").text_content() or ""
+            assert "Reverted Human Checkpoint (#4092)" in undo_4092_out
+            assert "#4091" in undo_4092_out
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #4091"
+            assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
+            assert "is-reverted" in (page.locator(".dag-node[data-id='#4092']").get_attribute("class") or "")
+            assert "is-reverted" not in (page.locator(".dag-node[data-id='#4091']").get_attribute("class") or "")
+            wait_for_live_text(page, "#ord-live-status", "Reverted Human Checkpoint (#4092)")
+
+            page.locator(".ord-verb-btn[data-ord-cmd='ord log']").click()
+            log_after_undo = page.locator("#command-output-pre").text_content() or ""
+            assert "o #4092 Human Checkpoint [human:dan] [reverted]" in log_after_undo
+            assert "@ #4091 Agent Run #8f2a [agent:refactor-bot] (HEAD)" in log_after_undo
 
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "home-workbench-after-undo.png"), full_page=False)
+
+            # Attempting ord undo --run 8f2a on already-reverted #4092 returns exit 1
+            page.locator(".dag-node[data-id='#4092']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 1"
+            assert "already reverted" in (page.locator("#command-output-pre").text_content() or "")
+            wait_for_live_text(page, "#ord-live-alert", "already reverted")
+
+            # Attempting ord undo --run 8f2a on root revision #4089 returns exit 1
+            page.locator(".dag-node[data-id='#4089']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 1"
+            assert "root revision #4089" in (page.locator("#command-output-pre").text_content() or "")
+            wait_for_live_text(page, "#ord-live-alert", "root revision #4089")
+
+            # Repeated ord save (>5 nodes) scrolls only inside .svg-dag-container with zero page overflow
+            page.locator(".dag-node[data-id='#4093']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord save']").click()
+            assert page.locator(".dag-node").count() == 6
+            assert page.locator("#scrubber-readout").text_content() == "Rev 6 / 6 (#4094)"
+            scroll_metrics = page.evaluate(
+                """() => {
+                    const container = document.querySelector('.svg-dag-container');
+                    return {
+                        pageOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+                        containerOverflow: container.scrollWidth > container.clientWidth,
+                    };
+                }"""
+            )
+            assert not scroll_metrics["pageOverflow"], f"Page overflowed horizontally at 6 DAG nodes: {scroll_metrics}"
+            assert scroll_metrics["containerOverflow"], (
+                f"Expected .svg-dag-container to scroll horizontally when >5 nodes exist: {scroll_metrics}"
+            )
 
             # 6. Triggering exit 1 error announces assertively via role="alert" without moving focus
             page.locator("#command-palette-input").fill("ord unknown-cmd")
