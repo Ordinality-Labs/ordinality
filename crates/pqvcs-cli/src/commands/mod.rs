@@ -705,18 +705,7 @@ pub(crate) fn finish_with_context(
         if let Some(ctx) = ctx.as_deref_mut() {
             ctx.invalidate_export_pending();
         }
-        let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
-        let desired_head = ctx
-            .as_deref_mut()
-            .and_then(BridgeContext::take_desired_head);
-        pqvcs_cli_git::git::sync::export_with_observed_and_head(
-            repo,
-            idx,
-            signer,
-            &mapping,
-            observed,
-            desired_head.as_ref(),
-        )?;
+        crate::git::sync::export_with_context(repo, idx, signer, &mapping, ctx.as_deref_mut())?;
         if let Some(ctx) = ctx {
             ctx.invalidate_after_export();
         }
@@ -728,7 +717,7 @@ pub(crate) fn finish_with_context(
 
 /// Runs an explicit Git export for `ord git sync`, bypassing the fast-path
 /// View/mapping gate so deferred ref updates retry once a blocking Git
-/// operation finishes, reusing a cached [`Mapping`] from `ctx` when valid.
+/// operation finishes, reusing cached [`BridgeContext`] state when valid.
 pub(crate) fn finish_sync_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -751,13 +740,12 @@ pub(crate) fn finish_sync_with_context(
     if let Some(ctx) = ctx.as_deref_mut() {
         ctx.invalidate_export_pending();
     }
-    let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
-    let summary = crate::git::sync::export_with_observed_and_policy(
+    let summary = crate::git::sync::export_with_context_and_policy(
         repo,
         idx,
         signer,
         &mapping,
-        observed,
+        ctx.as_deref_mut(),
         unavailable_policy,
     )?;
     if let Some(ctx) = ctx {
