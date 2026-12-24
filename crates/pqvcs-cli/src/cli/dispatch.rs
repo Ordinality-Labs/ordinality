@@ -540,7 +540,10 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
             idx = idx.saturating_add(1);
             continue;
         }
-        if matches!(text, "-C" | "-R" | "--repository" | "--color" | "--time") {
+        if matches!(
+            text,
+            "-C" | "-R" | "--repository" | "--color" | "--time" | "--lock-timeout"
+        ) {
             let next = args.get(idx.saturating_add(1))?;
             if is_hyphen_prefixed(next) {
                 return None;
@@ -552,6 +555,7 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
             .strip_prefix("--repository=")
             .or_else(|| text.strip_prefix("--color="))
             .or_else(|| text.strip_prefix("--time="))
+            .or_else(|| text.strip_prefix("--lock-timeout="))
         {
             let _ = rest;
             idx = idx.saturating_add(1);

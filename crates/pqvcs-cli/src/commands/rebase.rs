@@ -79,7 +79,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return rebase_dry_run(args, ctx);
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;

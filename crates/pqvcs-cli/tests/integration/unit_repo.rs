@@ -44,6 +44,7 @@ fn sample() -> Config {
         pre_save_hook: None,
         allow_tracked_pre_save_hook: false,
         git_pre_commit_hook: false,
+        lock_timeout_ms: None,
     }
 }
 

@@ -14,7 +14,7 @@ use std::fs::OpenOptions;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
@@ -40,14 +40,19 @@ const MAX_CONFIG_LEN: u64 = 4096;
 /// Pre-sized buffer capacity for reading `config` (`MAX_CONFIG_LEN + 1`).
 const CONFIG_READ_CAP: usize = 4097;
 const _: () = assert!(CONFIG_READ_CAP as u64 == MAX_CONFIG_LEN.saturating_add(1));
-/// How long a command waits for the lock (Requirement 6.8).
+/// How long a command waits for the lock by default (Requirement 6.8).
 const LOCK_WAIT: Duration = Duration::from_secs(30);
-/// How often a waiting command retries the lock.
-#[cfg(not(test))]
-const LOCK_POLL: Duration = Duration::from_millis(100);
-/// Shorter retry cadence in unit tests so lock-contention tests stay fast.
-#[cfg(test)]
-const LOCK_POLL: Duration = Duration::from_millis(5);
+/// Initial lock retry backoff interval in milliseconds.
+const LOCK_BACKOFF_INITIAL_MS: u64 = 5;
+/// Maximum lock retry backoff interval in milliseconds.
+const LOCK_BACKOFF_MAX_MS: u64 = 100;
+/// Sidecar file inside `.ord` holding best-effort write-lock holder metadata.
+const LOCK_INFO_FILE: &str = "lock.info";
+/// Strict byte cap when reading `.ord/lock.info` to prevent memory abuse.
+const MAX_LOCK_INFO_LEN: u64 = 512;
+/// Pre-sized buffer capacity for reading `lock.info` (`MAX_LOCK_INFO_LEN + 1`).
+const LOCK_INFO_READ_CAP: usize = 513;
+const _: () = assert!(LOCK_INFO_READ_CAP as u64 == MAX_LOCK_INFO_LEN.saturating_add(1));
 /// Test-only: the lock wait in milliseconds, in place of 30 seconds.
 pub const LOCK_WAIT_ENV: &str = "ORD_TEST_LOCK_WAIT_MS";
 
@@ -102,6 +107,8 @@ pub struct Config {
     /// Whether colocated repositories also execute their Git `pre-commit` hook
     /// before `ord save` (opt-in, default `false`).
     pub git_pre_commit_hook: bool,
+    /// Optional lock wait timeout in milliseconds; when unset, defaults to 30 seconds.
+    pub lock_timeout_ms: Option<u64>,
 }
 
 impl Config {
@@ -139,6 +146,11 @@ impl Config {
         if self.git_pre_commit_hook {
             rendered.push_str("git_pre_commit_hook = true\n");
         }
+        if let Some(lock_timeout_ms) = self.lock_timeout_ms {
+            rendered.push_str("lock_timeout_ms = ");
+            rendered.push_str(&lock_timeout_ms.to_string());
+            rendered.push('\n');
+        }
         rendered
     }
 
@@ -174,6 +186,7 @@ impl Config {
         let mut pre_save_hook = None;
         let mut allow_tracked_pre_save_hook = None;
         let mut git_pre_commit_hook = None;
+        let mut lock_timeout_ms = None;
         for line in body.split('\n') {
             let Some((key, value)) = line.split_once(" = ") else {
                 return Err(bad(line, ""));
@@ -229,6 +242,9 @@ impl Config {
                 "git_pre_commit_hook" => git_pre_commit_hook
                     .replace(parse_bool_setting(value).ok_or_else(invalid)?)
                     .is_some(),
+                "lock_timeout_ms" => lock_timeout_ms
+                    .replace(parse_size(value).ok_or_else(invalid)?)
+                    .is_some(),
                 _ => return Err(invalid()),
             };
             if repeated {
@@ -250,6 +266,7 @@ impl Config {
             pre_save_hook,
             allow_tracked_pre_save_hook: allow_tracked_pre_save_hook.unwrap_or(false),
             git_pre_commit_hook: git_pre_commit_hook.unwrap_or(false),
+            lock_timeout_ms,
         })
     }
 }
@@ -307,6 +324,16 @@ pub struct Repo {
     _lock: File,
 }
 
+impl Drop for Repo {
+    fn drop(&mut self) {
+        if self.mode == LockMode::Write {
+            // Remove sidecar holder metadata while `_lock` is still held so
+            // clean exits do not leave stale metadata behind.
+            let _ = fs::remove_file(self.dir.join(LOCK_INFO_FILE));
+        }
+    }
+}
+
 impl Repo {
     /// Creates a repository in `root` with an empty Operation_Log, an empty
     /// Object_Store, `signers/`, `runs/` and the lock file, and returns it
@@ -355,7 +382,7 @@ impl Repo {
             let _ = fs::remove_dir_all(&temp);
             return Err(e);
         }
-        Self::open_dir(root, &target, LockMode::Write, lock_wait(None))
+        Self::open_dir(root, &target, LockMode::Write, None, Some("init"))
     }
 
     /// Discovers the nearest `.ord` repository directory above `cwd` without
@@ -428,14 +455,20 @@ impl Repo {
 
     /// Opens the repository nearest to `cwd`, walking up through its parents,
     /// and takes the lock (Requirements 6.6 to 6.8). [`CliError::NoRepository`]
-    /// if there is none; [`CliError::Locked`] after the lock wait, 30 seconds
-    /// unless [`LOCK_WAIT_ENV`] shortens it.
+    /// if there is none; [`CliError::Locked`] after the resolved lock wait.
     pub fn open(cwd: &Path, mode: LockMode) -> Result<Self, CliError> {
-        let wait = lock_wait(std::env::var(LOCK_WAIT_ENV).ok().as_deref());
-        Self::open_with(cwd, mode, wait)
+        Self::open_with_options(cwd, mode, None, None)
     }
 
-    fn open_with(cwd: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
+    /// Opens the repository nearest to `cwd` with an optional CLI lock timeout
+    /// override and command label recorded in `.ord/lock.info` when holding
+    /// [`LockMode::Write`].
+    pub fn open_with_options(
+        cwd: &Path,
+        mode: LockMode,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
+    ) -> Result<Self, CliError> {
         #[cfg(unix)]
         let uid = rustix::process::geteuid().as_raw();
         #[cfg(unix)]
@@ -446,13 +479,19 @@ impl Repo {
         let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
         #[cfg(not(any(unix, windows)))]
         let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
-        Self::open_checked(cwd, mode, wait, check_owner)
+        Self::open_checked(cwd, mode, lock_timeout, command, check_owner)
+    }
+
+    #[cfg(test)]
+    fn open_with(cwd: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
+        Self::open_with_options(cwd, mode, Some(wait), None)
     }
 
     fn open_checked(
         cwd: &Path,
         mode: LockMode,
-        wait: Duration,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
         mut check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
     ) -> Result<Self, CliError> {
         let cwd = normalize_cwd(cwd)?;
@@ -504,13 +543,20 @@ impl Repo {
                     lock_file,
                 },
                 mode,
-                wait,
+                lock_timeout,
+                command,
             );
         }
         Err(CliError::NoRepository)
     }
 
-    fn open_dir(root: &Path, dir: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
+    fn open_dir(
+        root: &Path,
+        dir: &Path,
+        mode: LockMode,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
+    ) -> Result<Self, CliError> {
         let config_path = dir.join("config");
         let (config_file, _) = open_file_nofollow(&config_path, FileAccess::Read)
             .map_err(|e| io_err(&config_path, e))?;
@@ -531,7 +577,8 @@ impl Repo {
                 lock_file,
             },
             mode,
-            wait,
+            lock_timeout,
+            command,
         )
     }
 
@@ -540,12 +587,28 @@ impl Repo {
         dir: &Path,
         files: OpenedRepoFiles,
         mode: LockMode,
-        wait: Duration,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
     ) -> Result<Self, CliError> {
         // Config first, so a repository that must not run is refused without
         // waiting for its lock.
         let config = read_config_from_file(&files.config_path, files.config_file)?;
-        let lock = lock_open_file(&files.lock_path, files.lock_file, mode, wait)?;
+        let wait = resolve_lock_wait(
+            lock_timeout,
+            std::env::var(LOCK_WAIT_ENV).ok().as_deref(),
+            config.lock_timeout_ms,
+        );
+        let lock_info_path = dir.join(LOCK_INFO_FILE);
+        let lock = lock_open_file(
+            &files.lock_path,
+            &lock_info_path,
+            files.lock_file,
+            mode,
+            wait,
+        )?;
+        if mode == LockMode::Write {
+            write_lock_info(dir, &lock_info_path, command);
+        }
         Ok(Self {
             root: root.to_path_buf(),
             dir: dir.to_path_buf(),
@@ -1326,6 +1389,7 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
         pre_save_hook: None,
         allow_tracked_pre_save_hook: false,
         git_pre_commit_hook: false,
+        lock_timeout_ms: None,
     };
     create_flushed(&temp.join("config"), config.render().as_bytes())?;
     // An empty file is an empty Operation_Log.
@@ -1397,15 +1461,139 @@ mod lock_would_block_hook {
     }
 }
 
-/// Takes the lock on an already-opened lock file, retrying every 100 ms until
-/// `wait` is up.
+/// Best-effort lock-holder metadata parsed from `.ord/lock.info`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct LockHolderInfo {
+    pid: Option<u32>,
+    command: Option<String>,
+    timestamp: Option<u64>,
+}
+
+/// Computes the jittered backoff sleep duration and the next base interval (ms).
+///
+/// Uses equal jitter within `[base_ms / 2, base_ms]` (at least 1 ms), clamps
+/// the sleep to `remaining`, and doubles `base_ms` up to [`LOCK_BACKOFF_MAX_MS`].
+fn next_backoff_sleep(base_ms: u64, rand_u64: u64, remaining: Duration) -> (Duration, u64) {
+    let cap_ms = base_ms.clamp(LOCK_BACKOFF_INITIAL_MS, LOCK_BACKOFF_MAX_MS);
+    let half_ms = cap_ms / 2;
+    let span = cap_ms.saturating_sub(half_ms).saturating_add(1);
+    let jittered_ms = half_ms
+        .saturating_add(rand_u64.checked_rem(span).unwrap_or(0))
+        .max(1);
+    let sleep = Duration::from_millis(jittered_ms).min(remaining);
+    let next_base = cap_ms.saturating_mul(2).min(LOCK_BACKOFF_MAX_MS);
+    (sleep, next_base)
+}
+
+/// Atomically writes write-lock holder metadata to `.ord/lock.info` (best-effort).
+fn write_lock_info(repo_dir: &Path, lock_info_path: &Path, command: Option<&str>) {
+    let mut payload = format!("pid = {}\n", std::process::id());
+    if let Some(cmd) = command {
+        let sanitized: String = cmd
+            .chars()
+            .filter(|c| !matches!(c, '\n' | '\r' | '\0'))
+            .collect();
+        if !sanitized.is_empty() {
+            payload.push_str("command = ");
+            payload.push_str(&sanitized);
+            payload.push('\n');
+        }
+    }
+    if let Ok(since_epoch) = SystemTime::now().duration_since(UNIX_EPOCH) {
+        payload.push_str(&format!("timestamp = {}\n", since_epoch.as_secs()));
+    }
+    if payload.len() as u64 > MAX_LOCK_INFO_LEN {
+        return;
+    }
+    let Ok((temp_path, mut file)) =
+        temp_name::create_temp_file(repo_dir, |suffix| format!("lock.info.tmp-{suffix}"))
+    else {
+        return;
+    };
+    if file.write_all(payload.as_bytes()).is_err() {
+        drop(file);
+        let _ = fs::remove_file(&temp_path);
+        return;
+    }
+    drop(file);
+    if pqvcs_kernel::atomic_rename::rename_with_retry(&temp_path, lock_info_path).is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+}
+
+/// Reads and parses `.ord/lock.info` without following symlinks and with a
+/// strict [`MAX_LOCK_INFO_LEN`] byte cap. Any error or malformed content falls
+/// back to an empty [`LockHolderInfo`].
+fn read_lock_info(lock_info_path: &Path) -> LockHolderInfo {
+    let Ok((file, _)) = open_file_nofollow(lock_info_path, FileAccess::Read) else {
+        return LockHolderInfo::default();
+    };
+    let mut bytes = Vec::with_capacity(LOCK_INFO_READ_CAP);
+    if file
+        .take(MAX_LOCK_INFO_LEN.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return LockHolderInfo::default();
+    }
+    if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_LOCK_INFO_LEN) {
+        return LockHolderInfo::default();
+    }
+    parse_lock_info(&bytes).unwrap_or_default()
+}
+
+fn parse_lock_info(bytes: &[u8]) -> Option<LockHolderInfo> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    if body.is_empty() {
+        return None;
+    }
+    let mut pid = None;
+    let mut command = None;
+    let mut timestamp = None;
+    for line in body.split('\n') {
+        let (key, value) = line.split_once(" = ")?;
+        let repeated = match key {
+            "pid" => {
+                if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                pid.replace(value.parse::<u32>().ok()?).is_some()
+            }
+            "command" => {
+                if value.is_empty() {
+                    return None;
+                }
+                command.replace(value.to_owned()).is_some()
+            }
+            "timestamp" => timestamp.replace(parse_size(value)?).is_some(),
+            _ => return None,
+        };
+        if repeated {
+            return None;
+        }
+    }
+    if pid.is_none() && command.is_none() && timestamp.is_none() {
+        return None;
+    }
+    Some(LockHolderInfo {
+        pid,
+        command,
+        timestamp,
+    })
+}
+
+/// Takes the lock on an already-opened lock file, using jittered exponential
+/// backoff starting at 5 ms and doubling up to 100 ms until `wait` is up.
 fn lock_open_file(
     path: &Path,
+    lock_info_path: &Path,
     file: File,
     mode: LockMode,
     wait: Duration,
 ) -> Result<File, CliError> {
     let started = Instant::now();
+    let mut backoff_ms = LOCK_BACKOFF_INITIAL_MS;
     loop {
         let tried = match mode {
             LockMode::Write => file.try_lock(),
@@ -1416,21 +1604,44 @@ fn lock_open_file(
             Err(TryLockError::WouldBlock) => {
                 #[cfg(test)]
                 lock_would_block_hook::notify();
-                if started.elapsed() >= wait {
-                    return Err(CliError::Locked);
+                let elapsed = started.elapsed();
+                if elapsed >= wait {
+                    let holder = read_lock_info(lock_info_path);
+                    return Err(CliError::Locked {
+                        waited: elapsed,
+                        holder_pid: holder.pid,
+                        holder_command: holder.command,
+                        holder_timestamp: holder.timestamp,
+                    });
                 }
-                std::thread::sleep(LOCK_POLL.min(wait.saturating_sub(started.elapsed())));
+                let remaining = wait.saturating_sub(elapsed);
+                let rand_val = getrandom::u64().unwrap_or(0);
+                let (sleep_dur, next_ms) = next_backoff_sleep(backoff_ms, rand_val, remaining);
+                backoff_ms = next_ms;
+                std::thread::sleep(sleep_dur);
             }
             Err(TryLockError::Error(e)) => return Err(io_err(path, e)),
         }
     }
 }
 
-/// The lock wait: [`LOCK_WAIT_ENV`]'s milliseconds if it is set to a number,
-/// else 30 seconds.
-fn lock_wait(var: Option<&str>) -> Duration {
-    var.and_then(|v| v.parse().ok())
-        .map_or(LOCK_WAIT, Duration::from_millis)
+/// Resolves the lock wait timeout with precedence:
+/// CLI flag -> [`LOCK_WAIT_ENV`] -> `.ord/config` `lock_timeout_ms` -> 30s default.
+fn resolve_lock_wait(
+    cli_override: Option<Duration>,
+    env_var: Option<&str>,
+    config_ms: Option<u64>,
+) -> Duration {
+    if let Some(wait) = cli_override {
+        return wait;
+    }
+    if let Some(ms) = env_var.and_then(|v| v.parse::<u64>().ok()) {
+        return Duration::from_millis(ms);
+    }
+    if let Some(ms) = config_ms {
+        return Duration::from_millis(ms);
+    }
+    LOCK_WAIT
 }
 
 /// Whether anything, a dangling link included, is at `path`.

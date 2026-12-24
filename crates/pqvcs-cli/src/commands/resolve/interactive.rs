@@ -49,7 +49,7 @@ fn load_wizard_file_snapshot(
     ctx: &RunContext,
     path: &[u8],
 ) -> Result<Option<WizardFileSnapshot>, CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = crate::commands::open_index_read_only(&repo)?;
     let wc = load_working_copy(&repo, &idx)?;
     let Some(entry) = wc.flat.get(path).filter(|e| e.kind == EntryKind::Conflict) else {
@@ -68,7 +68,7 @@ fn load_wizard_file_snapshot(
 }
 
 fn load_wizard_preview(ctx: &RunContext, path: &[u8]) -> Result<String, CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = crate::commands::open_index_read_only(&repo)?;
     let wc = load_working_copy(&repo, &idx)?;
     let Some(entry) = wc.flat.get(path).filter(|e| e.kind == EntryKind::Conflict) else {
@@ -94,7 +94,7 @@ pub(super) fn resolve_interactive_in(
     // Load the deterministic list of conflicted paths under LockMode::Read and
     // drop the repository handle before interacting with the user.
     let target_paths = {
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let repo = ctx.open_repo(LockMode::Read)?;
         let idx = crate::commands::open_index_read_only(&repo)?;
         let wc = load_working_copy(&repo, &idx)?;
         let conflicts = conflict_entries(&wc.flat);
@@ -282,7 +282,7 @@ fn run_wizard_mergetool(
     let (tool, configured_cmd) = resolve_configured_tool(ctx, None)?;
     mergetool::validate_tool(&tool, configured_cmd.as_deref())?;
     let target_rev = {
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let repo = ctx.open_repo(LockMode::Read)?;
         let idx = crate::commands::open_index_read_only(&repo)?;
         load_working_copy(&repo, &idx)?.rev_id
     };
@@ -327,7 +327,7 @@ fn commit_wizard_resolution(
     expected_conflict_id: &ObjectId,
     mode: ResolutionMode,
 ) -> Result<(String, CheckoutReport), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     crate::commands::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = crate::commands::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
@@ -470,7 +470,7 @@ pub(super) fn show_conflicts(
             "--show requires at least one conflicted path (or pass --all)".to_owned(),
         ));
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = crate::commands::open_index_read_only(&repo)?;
     let target = load_target_revision(&repo, &idx, rev_expr)?;
     let conflicts = conflict_entries(&target.flat);

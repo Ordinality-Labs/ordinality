@@ -362,7 +362,7 @@ fn render_conflict_list(
     rev_expr: Option<&str>,
     raw_paths: &[PathBuf],
 ) -> Result<String, CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let target = load_target_revision(&repo, &idx, rev_expr)?;
     let conflicts = conflict_entries(&target.flat);
@@ -486,7 +486,7 @@ fn extract_side(
             "--extract requires exactly one conflicted path".to_owned(),
         ));
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
     let Some(req_path) = paths.first() else {
@@ -572,7 +572,7 @@ fn apply_resolution(
             "{flag} requires at least one conflicted path (or pass --all)"
         )));
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
@@ -778,7 +778,7 @@ fn resolve_configured_tool(
     }
 
     let config_mergetool = {
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let repo = ctx.open_repo(LockMode::Read)?;
         repo.config().mergetool.clone()
     };
     if let Some(name) = config_mergetool
@@ -835,7 +835,7 @@ fn apply_tool_workflow(
 
     let key_store = KeyStore::device_default()?;
     let (mut current_target_rev, is_wc, resolved_paths, snapshot_op) = {
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let repo = ctx.open_repo(LockMode::Write)?;
         super::undo::refuse_git_in_progress(&repo, force)?;
         let mut idx = super::open_index_write(&repo)?;
         let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
@@ -965,7 +965,7 @@ fn prepare_tool_file(
     is_wc: bool,
     path: &[u8],
 ) -> Result<PreparedToolFile, CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let target = load_revision_by_id(&repo, &idx, target_rev)?;
     let entry = target
@@ -1048,7 +1048,7 @@ fn commit_tool_resolution(
     resolved_kind: EntryKind,
     merged_bytes: &[u8],
 ) -> Result<(ObjectId, Option<CheckoutReport>), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;

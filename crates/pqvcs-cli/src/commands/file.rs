@@ -142,7 +142,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         Some(spec) => Some(parse_line_range(spec)?),
         None => None,
     };
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let names = tree_path::repo_names(
         repo.root(),
         ctx.work_dir(),
@@ -349,7 +349,7 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
 
 /// Prints the verified raw bytes of a file at a revision to stdout.
 pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let names = tree_path::repo_names(
         repo.root(),
         ctx.work_dir(),
@@ -388,7 +388,7 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Lists tracked files in a revision tree in deterministic sorted order.
 pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let filters = normalize_path_filters(
         repo.root(),
         ctx.work_dir(),
@@ -450,7 +450,7 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// Searches tracked text files in a revision tree for a pattern.
 pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let matcher = PatternMatcher::compile(&args.pattern, args.fixed_strings, args.ignore_case)?;
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let filters = normalize_path_filters(
         repo.root(),
         ctx.work_dir(),

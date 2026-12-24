@@ -47,7 +47,7 @@ pub struct StatusArgs {
 
 /// Snapshots the working copy and shows what changed.
 pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let (mut idx, open_report) = OpIndex::open(&repo)?;
     let mut warnings = Vec::new();
     if open_report.discarded_tail_bytes != 0 {

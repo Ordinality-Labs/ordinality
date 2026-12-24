@@ -129,7 +129,7 @@ pub struct VerifyArgs {
 /// Checks the repository around the resolved context directory under the read
 /// lock, without a Snapshot, and prints the summary (Requirement 16).
 pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let show_progress = !args.json && io::stderr().is_terminal();
     let summary = verify_repo_with_progress(&repo, &mut |step| {
         if show_progress {

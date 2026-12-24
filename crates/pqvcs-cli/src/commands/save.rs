@@ -80,7 +80,7 @@ fn save_with_terminal(
 ) -> Result<(), CliError> {
     let (message, repo) = if args.message.is_none() && is_terminal {
         let (editor_spec, template, repo_root, config, colocated, signer_kind) = {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = ctx.open_repo(LockMode::Read)?;
             let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
                 crate::hooks::SignerKind::Agent
             } else {
@@ -140,10 +140,10 @@ fn save_with_terminal(
         } else if crate::hooks::has_pre_save_hooks(&repo_root, &config, colocated)? {
             crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
         }
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let repo = ctx.open_repo(LockMode::Write)?;
         (Some(prompted), repo)
     } else {
-        let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let mut repo = ctx.open_repo(LockMode::Write)?;
         let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
             crate::hooks::SignerKind::Agent
         } else {
@@ -162,7 +162,7 @@ fn save_with_terminal(
                 // Drop `repo` and its write lock before running any hook subprocess.
                 drop(repo);
                 crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
-                repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+                repo = ctx.open_repo(LockMode::Write)?;
             }
         }
         (args.message.clone(), repo)

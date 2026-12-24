@@ -5,7 +5,7 @@ use clap::{Command as ClapCommand, CommandFactory, Parser};
 use super::dispatch::{
     build_scoped_command, parse_cli_from, scan_stage_one, NestedChild, TopCommand,
 };
-use super::{match_fast_path, Cli, FastPath};
+use super::{expand_cli_aliases, match_fast_path, parse_lock_timeout, Cli, FastPath};
 
 fn os_args(items: &[&str]) -> Vec<OsString> {
     items.iter().map(OsString::from).collect()
@@ -257,6 +257,12 @@ fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
         &["--repository=.", "status"],
         &["--color", "never", "--no-pager", "--time", "iso", "status"],
         &["--color=always", "--time=relative", "status", "--no-pager"],
+        &["--lock-timeout", "500ms", "status"],
+        &["--lock-timeout=10s", "status"],
+        &["status", "--lock-timeout", "2m"],
+        &["--lock-timeout", "250", "config", "get", "lock_timeout_ms"],
+        &["--lock-timeout"],
+        &["--lock-timeout", "bad", "status"],
         &["config", "-C", ".", "get", "format"],
         &["-C", ".", "config", "get", "format", "--json"],
         &["config", "get", "format", "-C", "."],
@@ -343,4 +349,98 @@ fn non_fast_path_commands_build_scoped_tree_not_full_tree() {
             "expected scoped tree of {expected_subcommands} subcommands for {args:?}, got {scoped_count} (full={full_count})"
         );
     }
+}
+
+#[test]
+fn parse_lock_timeout_supports_ms_s_m_and_plain_milliseconds() {
+    use std::time::Duration;
+
+    assert_eq!(parse_lock_timeout("0").unwrap(), Duration::from_millis(0));
+    assert_eq!(
+        parse_lock_timeout("250").unwrap(),
+        Duration::from_millis(250)
+    );
+    assert_eq!(
+        parse_lock_timeout("500ms").unwrap(),
+        Duration::from_millis(500)
+    );
+    assert_eq!(parse_lock_timeout("10s").unwrap(), Duration::from_secs(10));
+    assert_eq!(parse_lock_timeout("2m").unwrap(), Duration::from_secs(120));
+
+    for bad in [
+        "",
+        "-5",
+        "5msx",
+        "ms",
+        "s",
+        "m",
+        "1.5s",
+        "abc",
+        "999999999999999999999m",
+    ] {
+        assert!(
+            parse_lock_timeout(bad).is_err(),
+            "expected error for {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn expand_cli_aliases_skips_lock_timeout_flag() {
+    use pqvcs_kernel::crypto::keys::Profile;
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use std::fs;
+
+    let tmp = pqvcs_cli_core::test_tmp::temp_root().join(format!(
+        "pqvcs-cli-alias-lock-timeout-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let repo = crate::repo::Repo::init(&tmp, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    fs::write(
+        crate::prefs::local_preferences_path(repo.dir()),
+        "alias.st = status --json\n",
+    )
+    .unwrap();
+    drop(repo);
+
+    let tmp_str = tmp.to_str().unwrap();
+    let expanded = expand_cli_aliases(os_args(&[
+        "ord",
+        "-C",
+        tmp_str,
+        "--lock-timeout",
+        "500ms",
+        "st",
+    ]))
+    .unwrap();
+    assert_eq!(
+        expanded,
+        os_args(&[
+            "ord",
+            "-C",
+            tmp_str,
+            "--lock-timeout",
+            "500ms",
+            "status",
+            "--json"
+        ])
+    );
+
+    let expanded_eq =
+        expand_cli_aliases(os_args(&["ord", "--lock-timeout=2s", "-C", tmp_str, "st"])).unwrap();
+    assert_eq!(
+        expanded_eq,
+        os_args(&[
+            "ord",
+            "--lock-timeout=2s",
+            "-C",
+            tmp_str,
+            "status",
+            "--json"
+        ])
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
 }

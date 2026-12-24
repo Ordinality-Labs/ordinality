@@ -156,9 +156,10 @@ enum ConfigKey {
     PreSaveHook,
     AllowTrackedPreSaveHook,
     GitPreCommitHook,
+    LockTimeoutMs,
 }
 
-const ALL_STORAGE_KEYS: [ConfigKey; 12] = [
+const ALL_STORAGE_KEYS: [ConfigKey; 13] = [
     ConfigKey::Format,
     ConfigKey::Repository,
     ConfigKey::Hash,
@@ -171,6 +172,7 @@ const ALL_STORAGE_KEYS: [ConfigKey; 12] = [
     ConfigKey::PreSaveHook,
     ConfigKey::AllowTrackedPreSaveHook,
     ConfigKey::GitPreCommitHook,
+    ConfigKey::LockTimeoutMs,
 ];
 
 impl ConfigKey {
@@ -188,6 +190,7 @@ impl ConfigKey {
             "pre_save_hook" => Some(Self::PreSaveHook),
             "allow_tracked_pre_save_hook" => Some(Self::AllowTrackedPreSaveHook),
             "git_pre_commit_hook" => Some(Self::GitPreCommitHook),
+            "lock_timeout_ms" => Some(Self::LockTimeoutMs),
             _ => None,
         }
     }
@@ -206,6 +209,7 @@ impl ConfigKey {
             Self::PreSaveHook => "pre_save_hook",
             Self::AllowTrackedPreSaveHook => "allow_tracked_pre_save_hook",
             Self::GitPreCommitHook => "git_pre_commit_hook",
+            Self::LockTimeoutMs => "lock_timeout_ms",
         }
     }
 
@@ -218,6 +222,7 @@ impl ConfigKey {
                 | Self::PreSaveHook
                 | Self::AllowTrackedPreSaveHook
                 | Self::GitPreCommitHook
+                | Self::LockTimeoutMs
         )
     }
 
@@ -242,7 +247,8 @@ impl ConfigKey {
             | Self::Mergetool
             | Self::PreSaveHook
             | Self::AllowTrackedPreSaveHook
-            | Self::GitPreCommitHook => None,
+            | Self::GitPreCommitHook
+            | Self::LockTimeoutMs => None,
         }
     }
 
@@ -260,6 +266,10 @@ impl ConfigKey {
             Self::PreSaveHook => config.pre_save_hook.clone().unwrap_or_default(),
             Self::AllowTrackedPreSaveHook => config.allow_tracked_pre_save_hook.to_string(),
             Self::GitPreCommitHook => config.git_pre_commit_hook.to_string(),
+            Self::LockTimeoutMs => config
+                .lock_timeout_ms
+                .map(|ms| ms.to_string())
+                .unwrap_or_default(),
         }
     }
 
@@ -277,6 +287,7 @@ impl ConfigKey {
             Self::PreSaveHook => Json::opt_text(config.pre_save_hook.as_deref()),
             Self::AllowTrackedPreSaveHook => Json::Bool(config.allow_tracked_pre_save_hook),
             Self::GitPreCommitHook => Json::Bool(config.git_pre_commit_hook),
+            Self::LockTimeoutMs => config.lock_timeout_ms.map_or(Json::Null, Json::Number),
         }
     }
 }
@@ -331,7 +342,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
         ConfigScope::Local => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = ctx.open_repo(LockMode::Read)?;
             let cfg = repo.config();
             let local_prefs = read_preferences_if_exists(&local_preferences_path(repo.dir()))?;
             if args.json {
@@ -380,6 +391,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                         "git_pre_commit_hook",
                         ConfigKey::GitPreCommitHook.json_value(cfg),
                     ),
+                    ("lock_timeout_ms", ConfigKey::LockTimeoutMs.json_value(cfg)),
                     ("entries", Json::Array(entries)),
                     ("scope", Json::text(PrefScope::Local.as_str())),
                 ]);
@@ -391,7 +403,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
         ConfigScope::Auto => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = ctx.open_repo(LockMode::Read)?;
             let cfg = repo.config();
             let layered = LayeredPreferences::load(Some(repo.dir()))?;
             let pref_entries = layered.effective_entries();
@@ -441,6 +453,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                         "git_pre_commit_hook",
                         ConfigKey::GitPreCommitHook.json_value(cfg),
                     ),
+                    ("lock_timeout_ms", ConfigKey::LockTimeoutMs.json_value(cfg)),
                     ("entries", Json::Array(entries)),
                     ("scope", Json::text("merged")),
                 ]);
@@ -468,7 +481,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "repository storage config keys are not available in --global scope",
             ));
         }
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let repo = ctx.open_repo(LockMode::Read)?;
         let cfg = repo.config();
         if args.json {
             let data = if scope == ConfigScope::Local {
@@ -503,7 +516,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
             (value, PrefScope::Global)
         }
         ConfigScope::Local => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = ctx.open_repo(LockMode::Read)?;
             let prefs = read_preferences_if_exists(&local_preferences_path(repo.dir()))?;
             let value = prefs
                 .get(&pref_key)
@@ -541,6 +554,7 @@ enum ParsedUpdate {
     PreSaveHook(String),
     AllowTrackedPreSaveHook(bool),
     GitPreCommitHook(bool),
+    LockTimeoutMs(u64),
 }
 
 fn validate_pref_value(
@@ -619,6 +633,9 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ConfigKey::GitPreCommitHook => ParsedUpdate::GitPreCommitHook(
                 parse_bool_setting(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
             ),
+            ConfigKey::LockTimeoutMs => ParsedUpdate::LockTimeoutMs(
+                parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
             _ => {
                 return Err(CliError::ConfigImmutable {
                     key: key.as_str(),
@@ -627,7 +644,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         };
 
-        let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let mut repo = ctx.open_repo(LockMode::Write)?;
         let mut updated = repo.config().clone();
         match update {
             ParsedUpdate::MaxNewFileSize(size) => updated.max_new_file_size = size,
@@ -640,6 +657,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 updated.allow_tracked_pre_save_hook = enabled
             }
             ParsedUpdate::GitPreCommitHook(enabled) => updated.git_pre_commit_hook = enabled,
+            ParsedUpdate::LockTimeoutMs(ms) => updated.lock_timeout_ms = Some(ms),
         }
         repo.write_config(updated)?;
 
@@ -668,7 +686,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             (PrefScope::Global, args.value.clone())
         }
         ConfigScope::Local | ConfigScope::Auto => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            let repo = ctx.open_repo(LockMode::Write)?;
             let path = local_preferences_path(repo.dir());
             let mut prefs = read_preferences_if_exists(&path)?;
             let layered = LayeredPreferences::load(Some(repo.dir()))?;
@@ -712,7 +730,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         }
 
-        let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let mut repo = ctx.open_repo(LockMode::Write)?;
         let mut updated = repo.config().clone();
         match key {
             ConfigKey::MaxNewFileSize => updated.max_new_file_size = DEFAULT_MAX_NEW_FILE_SIZE,
@@ -723,6 +741,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ConfigKey::PreSaveHook => updated.pre_save_hook = None,
             ConfigKey::AllowTrackedPreSaveHook => updated.allow_tracked_pre_save_hook = false,
             ConfigKey::GitPreCommitHook => updated.git_pre_commit_hook = false,
+            ConfigKey::LockTimeoutMs => updated.lock_timeout_ms = None,
             _ => {}
         }
         repo.write_config(updated)?;
@@ -751,7 +770,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             PrefScope::Global
         }
         ConfigScope::Local | ConfigScope::Auto => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            let repo = ctx.open_repo(LockMode::Write)?;
             let path = local_preferences_path(repo.dir());
             let mut prefs = read_preferences_if_exists(&path)?;
             if prefs.unset(&pref_key).is_some() {
@@ -780,11 +799,11 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (target_path, active_scope) = match scope {
         ConfigScope::Global => (global_preferences_path()?, PrefScope::Global),
         ConfigScope::Local => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = ctx.open_repo(LockMode::Read)?;
             (local_preferences_path(repo.dir()), PrefScope::Local)
         }
         ConfigScope::Auto => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = ctx.open_repo(LockMode::Read)?;
             (repo.dir().join("config"), PrefScope::Repo)
         }
     };

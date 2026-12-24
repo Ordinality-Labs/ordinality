@@ -99,7 +99,7 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Opens the repository with its writing lock and locates the key store.
 fn open_write(ctx: &RunContext) -> Result<(Repo, OpIndex, KeyStore), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     Ok((repo, idx, key_store))
@@ -110,7 +110,7 @@ fn open_write(ctx: &RunContext) -> Result<(Repo, OpIndex, KeyStore), CliError> {
 /// Reads under the shared lock, like `ord log`, and warns on stderr if `.git`
 /// has moved ahead of the last sync without mutating the repository.
 fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let mapping = crate::git::mapping::load(&repo, &idx)?;
@@ -227,7 +227,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
     drop(repo);
     git.run_interactive(&git_args)?;
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let mut post_bridge = super::BridgeContext::default();
@@ -313,7 +313,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     drop(repo);
     git.run_interactive(&git_args)?;
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let mut post_bridge = super::BridgeContext::default();
