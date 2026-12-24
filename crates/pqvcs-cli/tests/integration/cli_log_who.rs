@@ -2217,3 +2217,49 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
     // 10. Read-only guarantee: `.ord/` was not mutated.
     assert_eq!(listing(&ord.work().join(".ord")), ord_dir_before);
 }
+
+#[test]
+fn log_ops_skips_preferences_and_log_revset_uses_preloaded_aliases() {
+    let ord = OrdHarness::new("log-prefs-lazy");
+    ok(ord.run(["init", "--no-git"]));
+    std::fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
+    ok(ord.run(["save", "-m", "first commit"]));
+    std::fs::write(ord.work().join("b.txt"), b"world\n").unwrap();
+    ok(ord.run(["save", "-m", "second commit"]));
+
+    ok(ord.run([
+        "config",
+        "set",
+        "--local",
+        "revset-alias.first",
+        "description(\"first commit\")",
+    ]));
+
+    let by_alias = lines(&ok(ord.run(["log", "--no-graph", "-r", "first"])));
+    assert_eq!(by_alias.len(), 1, "{by_alias:?}");
+    assert!(by_alias[0].contains("first commit"), "{by_alias:?}");
+
+    let all_with_alias = lines(&ok(ord.run(["log", "--no-graph", "--all", "-r", "first"])));
+    assert!(
+        all_with_alias.iter().any(|l| l.contains("first commit")),
+        "{all_with_alias:?}"
+    );
+
+    // Corrupt both local and global preferences files; `ord log -r @` fails when
+    // loading preferences, while `ord log --ops` skips preference I/O and succeeds.
+    std::fs::write(
+        ord.work().join(".ord").join("preferences"),
+        "invalid pref syntax\n",
+    )
+    .unwrap();
+    let global_dir = ord.dir().join("config-home");
+    std::fs::create_dir_all(&global_dir).unwrap();
+    std::fs::write(global_dir.join("preferences"), "invalid pref syntax\n").unwrap();
+
+    let rev_log_fail = ord.run(["log", "-r", "@"]);
+    assert!(!rev_log_fail.status.success());
+
+    let ops_out = lines(&ok(ord.run(["log", "--ops"])));
+    assert!(ops_out.iter().any(|l| l.contains("save")), "{ops_out:?}");
+    assert!(ops_out.iter().any(|l| l.contains("init")), "{ops_out:?}");
+}

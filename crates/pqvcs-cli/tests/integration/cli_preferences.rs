@@ -1062,3 +1062,160 @@ fn core_editor_config_round_trips_global_and_local_without_mutating_storage_conf
         storage_config_before
     );
 }
+
+#[test]
+fn config_path_skips_repo_lock_and_config_parse() {
+    use pqvcs_cli::repo::{LockMode, Repo, LOCK_WAIT_ENV};
+
+    let ord = OrdHarness::new("prefs-path-locked");
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+
+    // Hold an exclusive write lock on `.ord/lock` so any `Repo::open` would fail
+    // immediately with `LOCK_WAIT_ENV=0`.
+    let _write_lock = Repo::open(&ord.work(), LockMode::Write).unwrap();
+
+    let expected_repo_config = ord.work().join(".ord").join("config");
+    let expected_local_prefs = ord.work().join(".ord").join("preferences");
+
+    let mut auto_cmd = ord.command(["config", "path"]);
+    auto_cmd.env(LOCK_WAIT_ENV, "0");
+    let auto_out = auto_cmd.output().unwrap();
+    assert_eq!(auto_out.status.code(), Some(0), "{}", stderr(&auto_out));
+    assert_eq!(
+        stdout(&auto_out).trim(),
+        expected_repo_config.display().to_string()
+    );
+
+    let mut auto_json_cmd = ord.command(["config", "path", "--json"]);
+    auto_json_cmd.env(LOCK_WAIT_ENV, "0");
+    let auto_json_out = auto_json_cmd.output().unwrap();
+    assert_eq!(
+        auto_json_out.status.code(),
+        Some(0),
+        "{}",
+        stderr(&auto_json_out)
+    );
+    assert!(
+        stdout(&auto_json_out).contains("\"command\":\"config path\",\"ok\":true")
+            && stdout(&auto_json_out).contains("\"scope\":\"repo\""),
+        "{}",
+        stdout(&auto_json_out)
+    );
+
+    let mut local_cmd = ord.command(["config", "path", "--local"]);
+    local_cmd.env(LOCK_WAIT_ENV, "0");
+    let local_out = local_cmd.output().unwrap();
+    assert_eq!(local_out.status.code(), Some(0), "{}", stderr(&local_out));
+    assert_eq!(
+        stdout(&local_out).trim(),
+        expected_local_prefs.display().to_string()
+    );
+
+    let mut local_json_cmd = ord.command(["config", "path", "--local", "--json"]);
+    local_json_cmd.env(LOCK_WAIT_ENV, "0");
+    let local_json_out = local_json_cmd.output().unwrap();
+    assert_eq!(
+        local_json_out.status.code(),
+        Some(0),
+        "{}",
+        stderr(&local_json_out)
+    );
+    assert!(
+        stdout(&local_json_out).contains("\"command\":\"config path\",\"ok\":true")
+            && stdout(&local_json_out).contains("\"scope\":\"local\""),
+        "{}",
+        stdout(&local_json_out)
+    );
+
+    // Outside a repository, `ord config path` still fails with NoRepository.
+    let outside = TestDir::new("prefs-path-outside");
+    let outside_auto = ord
+        .command_in(outside.path(), ["config", "path"])
+        .output()
+        .unwrap();
+    assert_ne!(outside_auto.status.code(), Some(0));
+    let outside_local = ord
+        .command_in(outside.path(), ["config", "path", "--local"])
+        .output()
+        .unwrap();
+    assert_ne!(outside_local.status.code(), Some(0));
+}
+
+#[test]
+fn local_merge_tool_set_reuses_local_prefs_and_falls_back_to_global() {
+    let ord = OrdHarness::new("prefs-merge-tool-fallback");
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+
+    // Setting `merge.tool = custom` without any `merge.tool_cmd` fails.
+    let fail_custom = ord.run(["config", "set", "--local", "merge.tool", "custom"]);
+    assert_ne!(fail_custom.status.code(), Some(0));
+
+    // Defining `merge.tool_cmd` globally allows local `merge.tool = custom`.
+    let set_global_cmd = ord.run([
+        "config",
+        "set",
+        "--global",
+        "merge.tool_cmd",
+        "mymerge {base} {local} {remote} {output}",
+    ]);
+    assert_eq!(
+        set_global_cmd.status.code(),
+        Some(0),
+        "{}",
+        stderr(&set_global_cmd)
+    );
+    let set_local_custom = ord.run(["config", "set", "--local", "merge.tool", "custom"]);
+    assert_eq!(
+        set_local_custom.status.code(),
+        Some(0),
+        "{}",
+        stderr(&set_local_custom)
+    );
+
+    // Clear local `merge.tool` and global `merge.tool_cmd`, then define local `merge.tool_cmd`.
+    assert_eq!(
+        ord.run(["config", "unset", "--local", "merge.tool"])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run(["config", "unset", "--global", "merge.tool_cmd"])
+            .status
+            .code(),
+        Some(0)
+    );
+    let set_local_cmd = ord.run([
+        "config",
+        "set",
+        "--local",
+        "merge.tool_cmd",
+        "localmerge {base} {local} {remote} {output}",
+    ]);
+    assert_eq!(
+        set_local_cmd.status.code(),
+        Some(0),
+        "{}",
+        stderr(&set_local_cmd)
+    );
+
+    // Corrupt global preferences; local `merge.tool = custom` and unrelated local
+    // preference keys must still succeed without reading global preferences.
+    let global_prefs = ord.dir().join("config-home").join("preferences");
+    fs::write(&global_prefs, "corrupt line without equals\n").unwrap();
+
+    let set_local_custom_again = ord.run(["config", "set", "--local", "merge.tool", "custom"]);
+    assert_eq!(
+        set_local_custom_again.status.code(),
+        Some(0),
+        "{}",
+        stderr(&set_local_custom_again)
+    );
+    let set_local_editor = ord.run(["config", "set", "--local", "core.editor", "vim"]);
+    assert_eq!(
+        set_local_editor.status.code(),
+        Some(0),
+        "{}",
+        stderr(&set_local_editor)
+    );
+}

@@ -160,6 +160,7 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
         .revisions(&RevisionQuery {
             limit: 10,
             revision: Some("author(\"bad@example.invalid\")"),
+            revset_aliases: None,
             all: false,
             no_graph: true,
             format: LogFormat::Text,
@@ -183,6 +184,7 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
         .revisions(&RevisionQuery {
             limit: 10,
             revision: None,
+            revset_aliases: None,
             all: true,
             no_graph: true,
             format: LogFormat::Text,
@@ -206,6 +208,7 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
         .revisions(&RevisionQuery {
             limit: 10,
             revision: Some("author(\"other device\")"),
+            revset_aliases: None,
             all: false,
             no_graph: true,
             format: LogFormat::Text,
@@ -407,6 +410,7 @@ fn log_and_who_read_each_git_record_at_most_once() {
         .revisions(&RevisionQuery {
             limit: 5,
             revision: None,
+            revset_aliases: None,
             all: false,
             no_graph: true,
             format: LogFormat::Text,
@@ -535,6 +539,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
         .revisions(&RevisionQuery {
             limit: 5,
             revision: None,
+            revset_aliases: None,
             all: false,
             no_graph: false,
             format: LogFormat::Text,
@@ -570,6 +575,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
         .revisions(&RevisionQuery {
             limit: 5,
             revision: None,
+            revset_aliases: None,
             all: true,
             no_graph: true,
             format: LogFormat::Text,
@@ -602,6 +608,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
         .revisions(&RevisionQuery {
             limit: 2,
             revision: None,
+            revset_aliases: None,
             all: false,
             no_graph: true,
             format: LogFormat::Text,
@@ -637,6 +644,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
         .revisions(&RevisionQuery {
             limit: 2,
             revision: None,
+            revset_aliases: None,
             all: false,
             no_graph: false,
             format: LogFormat::Text,
@@ -674,6 +682,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
         .revisions(&RevisionQuery {
             limit: 10,
             revision: Some("mid..@"),
+            revset_aliases: None,
             all: false,
             no_graph: true,
             format: LogFormat::Text,
@@ -705,6 +714,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
         .revisions(&RevisionQuery {
             limit: 2,
             revision: None,
+            revset_aliases: None,
             all: false,
             no_graph: true,
             format: LogFormat::Text,
@@ -738,6 +748,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
         .revisions(&RevisionQuery {
             limit: 2,
             revision: None,
+            revset_aliases: None,
             all: false,
             no_graph: true,
             format: LogFormat::Text,

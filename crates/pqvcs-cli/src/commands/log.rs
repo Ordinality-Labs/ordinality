@@ -20,7 +20,7 @@
 //! This command reads; it does not verify. A tampered Operation_Log can name
 //! a signer it was not signed by, and `ord verify` is what finds that.
 
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, IsTerminal, Read};
@@ -173,7 +173,6 @@ pub struct LogArgs {
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let prefs = LayeredPreferences::load(Some(repo.dir()))?;
     let paths: Vec<Vec<Vec<u8>>> = args
         .paths
         .iter()
@@ -219,6 +218,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         };
         listing.operations(&query)?
     } else {
+        let prefs = LayeredPreferences::load(Some(repo.dir()))?;
         let is_terminal = io::stdout().is_terminal();
         let no_color_unset = crate::env::var_os("NO_COLOR").is_none();
         let render_options = resolve_render_options(
@@ -235,6 +235,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             None if !args.all => configured_revset.as_deref(),
             None => None,
         };
+        let revset_aliases = effective_revision.is_some().then(|| prefs.revset_aliases());
         let configured_template = prefs
             .configured_get(&PrefKey::LogTemplate)
             .map(|(v, _)| v.to_owned());
@@ -245,6 +246,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         let query = RevisionQuery {
             limit,
             revision: effective_revision,
+            revset_aliases: revset_aliases.as_ref(),
             all: args.all,
             no_graph: args.no_graph,
             format: args.format,
@@ -268,6 +270,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
 struct RevisionQuery<'a> {
     limit: usize,
     revision: Option<&'a str>,
+    revset_aliases: Option<&'a BTreeMap<String, String>>,
     all: bool,
     no_graph: bool,
     format: LogFormat,
@@ -560,17 +563,34 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         let (repo, store, idx) = (self.repo, self.store, self.idx);
+        let empty_aliases = BTreeMap::new();
+        let revset_aliases = query.revset_aliases.unwrap_or(&empty_aliases);
         let mut changes: HashMap<ObjectId, Change> = HashMap::new();
         let mut selected = if query.all {
             let mut set = revset::all_reachable_cached(repo, store, idx, &mut changes)?;
             if let Some(expr) = query.revision {
-                let extra =
-                    revset::resolve_log_set_cached(repo, store, idx, expr, self, &mut changes)?;
+                let extra = revset::resolve_log_set_cached(
+                    repo,
+                    store,
+                    idx,
+                    expr,
+                    revset_aliases,
+                    self,
+                    &mut changes,
+                )?;
                 set.extend(extra);
             }
             set
         } else if let Some(expr) = query.revision {
-            revset::resolve_log_set_cached(repo, store, idx, expr, self, &mut changes)?
+            revset::resolve_log_set_cached(
+                repo,
+                store,
+                idx,
+                expr,
+                revset_aliases,
+                self,
+                &mut changes,
+            )?
         } else {
             match &view {
                 Some(view) => {

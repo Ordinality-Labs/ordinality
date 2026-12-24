@@ -671,10 +671,20 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
             let path = local_preferences_path(repo.dir());
             let mut prefs = read_preferences_if_exists(&path)?;
-            let layered = LayeredPreferences::load(Some(repo.dir()))?;
-            let existing_cmd = layered
-                .configured_get(&PrefKey::MergeToolCmd)
-                .map(|(v, _)| v.to_owned());
+            let existing_cmd = if pref_key == PrefKey::MergeTool {
+                if let Some(cmd) = prefs.get(&PrefKey::MergeToolCmd) {
+                    Some(cmd.to_owned())
+                } else {
+                    match global_preferences_path() {
+                        Ok(global_path) => read_preferences_if_exists(&global_path)?
+                            .get(&PrefKey::MergeToolCmd)
+                            .map(str::to_owned),
+                        Err(_) => None,
+                    }
+                }
+            } else {
+                None
+            };
             validate_pref_value(&pref_key, &args.value, existing_cmd.as_deref())?;
             prefs.set(pref_key.clone(), args.value.clone())?;
             write_preferences(&path, &prefs)?;
@@ -780,12 +790,12 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (target_path, active_scope) = match scope {
         ConfigScope::Global => (global_preferences_path()?, PrefScope::Global),
         ConfigScope::Local => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-            (local_preferences_path(repo.dir()), PrefScope::Local)
+            let repo_dir = Repo::discover_dir(ctx.repo_dir())?.ok_or(CliError::NoRepository)?;
+            (local_preferences_path(&repo_dir), PrefScope::Local)
         }
         ConfigScope::Auto => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-            (repo.dir().join("config"), PrefScope::Repo)
+            let repo_dir = Repo::discover_dir(ctx.repo_dir())?.ok_or(CliError::NoRepository)?;
+            (repo_dir.join("config"), PrefScope::Repo)
         }
     };
     let display = target_path.display().to_string();
