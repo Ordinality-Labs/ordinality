@@ -34,6 +34,7 @@ use crate::commands::rehearse::{self, RehearseCommand};
 use crate::commands::resolve::{self, ResolveArgs};
 use crate::commands::restore::{self, RestoreArgs};
 use crate::commands::save::{self, SaveArgs};
+use crate::commands::show::{self, ShowArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
@@ -111,6 +112,8 @@ enum Command {
     Status(StatusArgs),
     /// Show line-level changes in the working copy or between revisions.
     Diff(DiffArgs),
+    /// Show revision metadata, signer provenance, and diff output.
+    Show(ShowArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
@@ -294,6 +297,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Init(_) => "init",
         Command::Status(_) => "status",
         Command::Diff(_) => "diff",
+        Command::Show(_) => "show",
         Command::Save(_) => "save",
         Command::Rebase(_) => "rebase",
         Command::Merge(_) => "merge",
@@ -376,6 +380,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Rehearse(cmd) => match cmd {
             RehearseCommand::Inventory(_) => "rehearse inventory",
             RehearseCommand::Pairs(_) => "rehearse pairs",
+            RehearseCommand::Pr(_) => "rehearse pr",
         },
     }
 }
@@ -419,6 +424,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
         Command::Diff(a) => diff::diff(a, &ctx),
+        Command::Show(a) => show::show(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),

@@ -15,6 +15,7 @@ mod cli_key;
 mod cli_log_who;
 mod cli_preferences;
 mod cli_presentation;
+mod cli_proof_warrant;
 mod cli_restore;
 mod cli_save;
 mod cli_status;
