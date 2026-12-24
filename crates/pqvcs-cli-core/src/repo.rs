@@ -27,18 +27,16 @@ use crate::wc::portable::Normalization;
 use crate::workspace::{WorkspaceHandle, WORKSPACE_LINK_FILE};
 
 mod config;
-
 use self::config::FORMAT;
 pub use self::config::{
     bad, is_valid_tool_selector, parse_bool_setting, parse_hook_command, parse_size, Config,
+    DEFAULT_AUTO_PACK_LOOSE_BYTES, DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
     DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
     MERGETOOL_PRESET_NAMES,
 };
 
 /// The repository directory's name (`Repo_Dir`).
 const REPO_DIR: &str = ".ord";
-/// Prefix of the temporary directory `init` builds in.
-const INIT_PREFIX: &str = ".ord-init-";
 /// A config longer than this is refused unread: the real one is under 200 bytes.
 const MAX_CONFIG_LEN: u64 = 4096;
 /// Pre-sized buffer capacity for reading `config` (`MAX_CONFIG_LEN + 1`).
@@ -375,7 +373,7 @@ impl Repo {
 
 /// Creates a unique sibling temporary file in `.ord` for atomic config writes.
 fn make_config_temp(repo_dir: &Path) -> Result<(PathBuf, File), CliError> {
-    temp_name::create_temp_file(repo_dir, |suffix| format!("config.tmp-{suffix}"))
+    temp_name::create_prefixed_temp_file(repo_dir, temp_name::CONFIG_TEMP_PREFIX)
         .map_err(|(path, source)| CliError::io(path, source))
 }
 
@@ -1014,7 +1012,7 @@ fn unclaim(target: &Path) {
 
 /// Creates a new `.ord-init-<suffix>` directory in `root`, never reusing one.
 fn make_init_dir(root: &Path) -> Result<PathBuf, CliError> {
-    temp_name::create_temp_dir(root, |suffix| format!("{INIT_PREFIX}{suffix}"))
+    temp_name::create_prefixed_temp_dir(root, temp_name::INIT_DIR_PREFIX)
         .map_err(|(path, source)| CliError::io(path, source))
 }
 
@@ -1040,6 +1038,8 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
         git_hooks: false,
         git_pre_push_hook: false,
         hook_timeout_seconds: DEFAULT_HOOK_TIMEOUT_SECONDS,
+        auto_pack_loose_objects: DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
+        auto_pack_loose_bytes: DEFAULT_AUTO_PACK_LOOSE_BYTES,
     };
     create_flushed(&temp.join("config"), config.render().as_bytes())?;
     // An empty file is an empty Operation_Log.

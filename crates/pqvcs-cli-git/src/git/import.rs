@@ -29,7 +29,9 @@ use super::drift::{
 use super::mapping::Mapping;
 use super::objects::{parse_tree, CatFile, GitTreeEntry};
 use super::refs::{self, GitState};
-use super::{MAX_GIT_CONFIG_BYTES, MAX_SHALLOW_FILE_BYTES};
+use super::{
+    git_unavailable_error, GitUnavailablePolicy, MAX_GIT_CONFIG_BYTES, MAX_SHALLOW_FILE_BYTES,
+};
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
@@ -63,10 +65,14 @@ fn print_warning(message: &str) {
 }
 
 mod fast_files;
+mod stale;
 use fast_files::{
     fast_files_state_with_mapping, load_cached_sync_point_with_bridge, load_mapping_with_bridge,
-    resolve_fast_state, state_is_stale, FastFilesRead,
+    resolve_fast_state, FastFilesRead,
 };
+#[cfg(test)]
+use stale::has_pending_import_with_mapping;
+pub use stale::{has_pending_import, warn_if_git_stale, warn_if_git_stale_with_mapping};
 
 fn load<T: Canonical>(object_store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&object_store.get(id)?).map_err(KernelError::from)?)
@@ -1233,18 +1239,22 @@ pub struct ImportSummary {
     pub commits: usize,
     /// Parked Git refs created during import (for example, `refs/ord/parked/main/1`).
     pub parked_refs: Vec<Vec<u8>>,
+    /// Whether import was skipped because Git was unavailable or refused ownership.
+    pub unavailable: bool,
 }
 
 impl ImportSummary {
-    /// Returns `true` when no commits were imported and no refs were parked.
+    /// Returns `true` when no commits were imported, no refs were parked, and
+    /// Git did not degrade as unavailable.
     pub fn is_empty(&self) -> bool {
-        self.commits == 0 && self.parked_refs.is_empty()
+        self.commits == 0 && self.parked_refs.is_empty() && !self.unavailable
     }
 
     /// Merges another import summary into this one.
     pub fn extend(&mut self, other: Self) {
         self.commits = self.commits.saturating_add(other.commits);
         self.parked_refs.extend(other.parked_refs);
+        self.unavailable |= other.unavailable;
     }
 }
 
@@ -1656,105 +1666,10 @@ fn copy_state(state: &GitState) -> GitState {
     }
 }
 
-/// Reports whether colocated Git refs or `HEAD` have drifted from the last
-/// recorded sync point and would be imported by `commands::prepare`.
-///
-/// Strictly read-only: never invokes mutating Git commands or writes to `.ord/`.
-/// Returns `Ok(false)` if the repository is not colocated or if Git is
-/// unavailable or refuses ownership.
-pub fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> {
-    has_pending_import_inner(repo, idx, None)
-}
-
-/// Like [`has_pending_import`], but reuses an already-loaded [`Mapping`]
-/// instead of reading `.ord/git/mapping-cache` again.
-pub(crate) fn has_pending_import_with_mapping(
-    repo: &Repo,
-    idx: &OpIndex,
-    mapping: &Mapping,
-) -> Result<bool, CliError> {
-    has_pending_import_inner(repo, idx, Some(mapping))
-}
-
-fn has_pending_import_inner(
-    repo: &Repo,
-    idx: &OpIndex,
-    existing_mapping: Option<&Mapping>,
-) -> Result<bool, CliError> {
-    if !super::colocate::is_colocated(repo) {
-        return Ok(false);
-    }
-    let dot_git = super::colocate::validate_dot_git(repo.root())?;
-    let mut loaded_mapping: Option<Mapping> = None;
-    let mut cached_sync: Option<GitSyncRecord> = None;
-    if existing_mapping.is_none() && !idx.git_sync_entries().is_empty() {
-        match super::mapping::load_cached_sync_point(repo, idx)? {
-            Some(sync) => cached_sync = Some(sync),
-            None => loaded_mapping = Some(super::mapping::load_read_only(repo, idx)?),
-        }
-    }
-    let mapping_ref = existing_mapping.or(loaded_mapping.as_ref());
-    let effective_sync = mapping_ref
-        .and_then(Mapping::sync_point)
-        .or(cached_sync.as_ref());
-    let mut fast_fallback = None;
-    if let Some(bridge) = super::colocate::read_config(repo)? {
-        match fast_files_state_with_mapping(
-            repo,
-            &dot_git,
-            bridge.object_format,
-            mapping_ref,
-            effective_sync,
-        ) {
-            FastFilesRead::State(state) => {
-                return Ok(state_is_stale(&state, effective_sync));
-            }
-            FastFilesRead::Fallback { git_dir, format } => {
-                fast_fallback = Some((git_dir, format));
-            }
-            FastFilesRead::Skipped => {}
-        }
-    }
-    let (git, cfg) = match config::find_and_read_read_only(repo) {
-        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
-        Ok(FoundGitConfig::Unavailable(_)) | Err(CliError::GitOwnershipRefused(_)) => {
-            return Ok(false);
-        }
-        Err(error) => return Err(error),
-    };
-    let state = resolve_fast_state(&git, &cfg, mapping_ref, effective_sync, None, fast_fallback)?;
-    if let Some(sync) = effective_sync {
-        if same_state_for_sync(repo, idx, mapping_ref, &state, sync, None, false)? {
-            return Ok(false);
-        }
-    }
-    Ok(!(effective_sync.is_none()
-        && state.refs.is_empty()
-        && matches!(state.head, HeadState::Unborn(_))))
-}
-
-/// Checks whether colocated `.git` `HEAD` or managed refs moved past the last
-/// recorded `GitSyncRecord` without mutating `.ord`, the working copy,
-/// or `.git`, and writes a warning to `stderr` when stale.
-pub fn warn_if_git_stale(repo: &Repo, idx: &OpIndex) {
-    if matches!(has_pending_import(repo, idx), Ok(true)) {
-        print_warning(
-            "colocated Git state has moved since the last sync; run 'ord git sync' to update",
-        );
-    }
-}
-
-/// Like [`warn_if_git_stale`], but reuses an already-loaded [`Mapping`] so
-/// callers such as `ord git mapping` read `.ord/git/mapping-cache` at most once.
-pub fn warn_if_git_stale_with_mapping(repo: &Repo, idx: &OpIndex, mapping: &Mapping) {
-    if matches!(
-        has_pending_import_with_mapping(repo, idx, mapping),
-        Ok(true)
-    ) {
-        print_warning(
-            "colocated Git state has moved since the last sync; run 'ord git sync' to update",
-        );
-    }
+enum ImportOutcome {
+    NotColocated,
+    Unavailable,
+    Synced(GitState, ImportSummary),
 }
 
 fn import_impl(
@@ -1764,13 +1679,14 @@ fn import_impl(
     baseline: Option<&GitSyncRecord>,
     publish: Option<&GitSyncRecord>,
     mut ctx: Option<&mut crate::bridge_context::BridgeContext>,
-) -> Result<Option<(GitState, ImportSummary)>, CliError> {
+    policy: GitUnavailablePolicy,
+) -> Result<ImportOutcome, CliError> {
     let colocated = match ctx.as_deref_mut() {
         Some(ctx) => ctx.is_colocated(repo),
         None => super::colocate::is_colocated(repo),
     };
     if !colocated {
-        return Ok(None);
+        return Ok(ImportOutcome::NotColocated);
     }
     let dot_git = match ctx.as_deref_mut() {
         Some(ctx) => ctx.validated_dot_git(repo)?,
@@ -1818,7 +1734,7 @@ fn import_impl(
                             }
                             ctx.set_git_state(state.clone());
                         }
-                        return Ok(Some((state, ImportSummary::default())));
+                        return Ok(ImportOutcome::Synced(state, ImportSummary::default()));
                     }
                     fast_state = Some((dot_git, bridge.object_format, state));
                 }
@@ -1846,18 +1762,24 @@ fn import_impl(
     let (git, cfg) = match found {
         Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
         Ok(FoundGitConfig::Unavailable(unavailable)) => {
+            if matches!(policy, GitUnavailablePolicy::Fail) {
+                return Err(git_unavailable_error(unavailable.0));
+            }
             print_warning(&format!(
                 "Git bridge is off for this command ({}); install or repair Git 2.34 or newer, then run 'ord git sync'",
                 unavailable.0
             ));
-            return Ok(None);
+            return Ok(ImportOutcome::Unavailable);
         }
         Err(CliError::GitOwnershipRefused(message)) => {
+            if matches!(policy, GitUnavailablePolicy::Fail) {
+                return Err(CliError::GitOwnershipRefused(message));
+            }
             print_warning(&format!(
                 "Git bridge is off for this command: Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
                 escape(message.trim().as_bytes())
             ));
-            return Ok(None);
+            return Ok(ImportOutcome::Unavailable);
         }
         Err(error) => return Err(error),
     };
@@ -1879,7 +1801,7 @@ fn import_impl(
                 ctx.set_config(cfg);
                 ctx.set_git_state(state.clone());
             }
-            return Ok(Some((state, ImportSummary::default())));
+            return Ok(ImportOutcome::Synced(state, ImportSummary::default()));
         }
     }
     if effective_sync.is_none()
@@ -1894,7 +1816,7 @@ fn import_impl(
             ctx.set_config(cfg);
             ctx.set_git_state(state.clone());
         }
-        return Ok(Some((state, ImportSummary::default())));
+        return Ok(ImportOutcome::Synced(state, ImportSummary::default()));
     }
     let mapping = match mapping {
         Some(mapping) => mapping,
@@ -1910,6 +1832,7 @@ fn import_impl(
             .iter()
             .map(|parked| parked.git_ref.clone())
             .collect(),
+        unavailable: false,
     };
     let (sync_head, sync_refs) = if let Some(publish) = publish {
         (publish.head.clone(), publish.refs().to_vec())
@@ -1957,7 +1880,18 @@ fn import_impl(
         ctx.set_config(cfg);
         ctx.set_git_state(observed.clone());
     }
-    Ok(Some((observed, summary)))
+    Ok(ImportOutcome::Synced(observed, summary))
+}
+
+fn outcome_to_summary(outcome: ImportOutcome) -> ImportSummary {
+    match outcome {
+        ImportOutcome::NotColocated => ImportSummary::default(),
+        ImportOutcome::Unavailable => ImportSummary {
+            unavailable: true,
+            ..ImportSummary::default()
+        },
+        ImportOutcome::Synced(_, summary) => summary,
+    }
 }
 
 /// Imports Git-side changes using the command's signer.
@@ -1966,7 +1900,15 @@ pub fn import(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
 ) -> Result<(), CliError> {
-    import_impl(repo, idx, signer, None, None, None)?;
+    import_impl(
+        repo,
+        idx,
+        signer,
+        None,
+        None,
+        None,
+        GitUnavailablePolicy::WarnAndContinue,
+    )?;
     Ok(())
 }
 
@@ -1977,22 +1919,35 @@ pub fn import_with_summary(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
 ) -> Result<ImportSummary, CliError> {
-    Ok(import_impl(repo, idx, signer, None, None, None)?
-        .map(|(_, summary)| summary)
-        .unwrap_or_default())
+    Ok(outcome_to_summary(import_impl(
+        repo,
+        idx,
+        signer,
+        None,
+        None,
+        None,
+        GitUnavailablePolicy::WarnAndContinue,
+    )?))
 }
 
-/// Imports Git-side changes using the command's signer, populating `ctx` with
-/// any `Mapping`, `Git`, `GitConfig`, and `GitState` read during the import.
-pub(crate) fn import_with_context(
+/// Imports Git-side changes using the command's signer and the requested
+/// unavailability policy, populating `ctx` with any cached Git state.
+pub fn import_with_context_and_policy(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
     ctx: &mut crate::bridge_context::BridgeContext,
+    policy: GitUnavailablePolicy,
 ) -> Result<ImportSummary, CliError> {
-    Ok(import_impl(repo, idx, signer, None, None, Some(ctx))?
-        .map(|(_, summary)| summary)
-        .unwrap_or_default())
+    Ok(outcome_to_summary(import_impl(
+        repo,
+        idx,
+        signer,
+        None,
+        None,
+        Some(ctx),
+        policy,
+    )?))
 }
 
 /// Imports against a transient recovery baseline. The recorded Sync_Point is
@@ -2004,7 +1959,15 @@ pub(crate) fn import_with_baseline(
     signer: &(impl SignerProvider + ?Sized),
     baseline: Option<&GitSyncRecord>,
 ) -> Result<(), CliError> {
-    import_impl(repo, idx, signer, baseline, None, None)?;
+    import_impl(
+        repo,
+        idx,
+        signer,
+        baseline,
+        None,
+        None,
+        GitUnavailablePolicy::WarnAndContinue,
+    )?;
     Ok(())
 }
 
@@ -2019,8 +1982,12 @@ pub(crate) fn import_transient(
     signer: &(impl SignerProvider + ?Sized),
     baseline: Option<&GitSyncRecord>,
     publish: Option<&GitSyncRecord>,
+    policy: GitUnavailablePolicy,
 ) -> Result<Option<(GitState, ImportSummary)>, CliError> {
-    import_impl(repo, idx, signer, baseline, publish, None)
+    match import_impl(repo, idx, signer, baseline, publish, None, policy)? {
+        ImportOutcome::Synced(observed, summary) => Ok(Some((observed, summary))),
+        ImportOutcome::NotColocated | ImportOutcome::Unavailable => Ok(None),
+    }
 }
 
 #[cfg(test)]

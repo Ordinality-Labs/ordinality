@@ -660,10 +660,11 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             revset::resolve_log_set_cached(repo, store, idx, expr, self, &mut changes)?
         } else {
             match &view {
-                Some(view) => {
-                    let wc_rev = repo.workspace_revision(view)?.clone();
-                    revset::ancestors_of_cached(store, [wc_rev], &mut changes)?
-                }
+                Some(view) => revset::ancestors_of_cached(
+                    store,
+                    [repo.workspace_revision(view)?.clone()],
+                    &mut changes,
+                )?,
                 None => return Ok(empty_format_output(query.format)),
             }
         };
@@ -784,31 +785,21 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         view: &View,
         query: &RevisionQuery<'_>,
     ) -> Result<String, CliError> {
-        let mut roots = Vec::with_capacity(if query.all {
-            view.branches()
-                .len()
-                .saturating_add(view.tags().len())
-                .saturating_add(1)
-        } else {
-            1
-        });
         let wc_rev = self
             .repo
             .workspace_revision(view)
             .unwrap_or(&view.working_copy)
             .clone();
-        roots.push(wc_rev.clone());
+        let mut roots = vec![wc_rev.clone()];
         if query.all {
             roots.push(view.working_copy.clone());
-            for (_, rev) in view.branches() {
-                roots.push(rev.clone());
-            }
-            for (_, rev) in view.tags() {
-                roots.push(rev.clone());
-            }
-            for (_, rev) in self.ensure_git_mapping()?.remote_branches() {
-                roots.push(rev);
-            }
+            roots.extend(
+                view.branches()
+                    .iter()
+                    .chain(view.tags())
+                    .map(|(_, r)| r.clone()),
+            );
+            roots.extend(self.ensure_git_mapping()?.remote_branches().into_values());
         }
 
         let grep_needle = query.grep.map(str::to_lowercase);

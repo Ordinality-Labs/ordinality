@@ -12,8 +12,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::json::JsonWriter;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
+use pqvcs_kernel::store::ObjectStore;
 
 use crate::display::escape;
 use crate::error::CliError;
@@ -820,6 +822,60 @@ pub fn discover_workspaces(shared_ord_dir: &Path) -> Result<Vec<DiscoveredWorksp
         }
     }
     Ok(out)
+}
+
+pub(crate) struct LinkedViewRebaser {
+    latest: Option<pqvcs_kernel::history::View>,
+}
+
+impl LinkedViewRebaser {
+    pub(crate) fn load(
+        repo: &crate::repo::Repo,
+        previous_view: Option<&pqvcs_kernel::hash::ObjectId>,
+    ) -> Result<Self, CliError> {
+        let latest = if repo.is_linked_workspace() {
+            previous_view
+                .map(|id| {
+                    pqvcs_kernel::history::View::decode(&repo.store().get(id)?)
+                        .map_err(|e| CliError::Kernel(e.into()))
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        Ok(Self { latest })
+    }
+
+    pub(crate) fn previous_or_load(
+        &self,
+        repo: &crate::repo::Repo,
+        previous_view: Option<&pqvcs_kernel::hash::ObjectId>,
+    ) -> Result<Option<pqvcs_kernel::history::View>, CliError> {
+        if let Some(view) = &self.latest {
+            return Ok(Some(view.clone()));
+        }
+        previous_view
+            .map(|id| {
+                pqvcs_kernel::history::View::decode(&repo.store().get(id)?)
+                    .map_err(|e| CliError::Kernel(e.into()))
+            })
+            .transpose()
+    }
+
+    pub(crate) fn effective<'a>(
+        &mut self,
+        repo: &crate::repo::Repo,
+        proposed: &'a pqvcs_kernel::history::View,
+        same_view: bool,
+    ) -> Result<std::borrow::Cow<'a, pqvcs_kernel::history::View>, CliError> {
+        if let Some(ref latest) = self.latest {
+            let rebased = rebase_linked_view(repo, latest, proposed, same_view)?;
+            self.latest = Some(rebased.clone());
+            Ok(std::borrow::Cow::Owned(rebased))
+        } else {
+            Ok(std::borrow::Cow::Borrowed(proposed))
+        }
+    }
 }
 
 pub(crate) fn rebase_linked_view(
