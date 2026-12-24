@@ -411,4 +411,181 @@ fn diff_cannot_be_shadowed_by_user_alias() {
 
     let set_alias = ord.run(["config", "set", "alias.diff", "status"]);
     assert_ne!(set_alias.status.code(), Some(0));
+    let set_show_alias = ord.run(["config", "set", "alias.show", "status"]);
+    assert_ne!(set_show_alias.status.code(), Some(0));
+}
+
+#[test]
+fn show_displays_metadata_provenance_and_diff_options() {
+    let ord = OrdHarness::new("show-e2e");
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    fs::write(ord.work().join("alpha.txt"), b"hello old world\nline2\n").unwrap();
+    fs::write(ord.work().join("beta.txt"), b"beta1\n").unwrap();
+    let s1 = ord.run(["save", "-m", "first commit"]);
+    assert_eq!(s1.status.code(), Some(0), "{}", stderr(&s1));
+
+    fs::write(ord.work().join("alpha.txt"), b"hello new world\nline2\n").unwrap();
+    fs::write(ord.work().join("beta.txt"), b"beta1\nbeta2\n").unwrap();
+    let s2 = ord.run(["save", "-m", "second commit"]);
+    assert_eq!(s2.status.code(), Some(0), "{}", stderr(&s2));
+
+    // Unsaved working-copy edit visible on default `ord show` (`@`).
+    fs::write(ord.work().join("alpha.txt"), b"hello latest world\nline2\n").unwrap();
+    let ord_before = snapshot_dir_bytes(&ord.work().join(".ord"));
+
+    let show_wc = ord.run(["--color=never", "show"]);
+    assert_eq!(show_wc.status.code(), Some(0), "{}", stderr(&show_wc));
+    let wc_text = stdout(&show_wc);
+    assert!(wc_text.contains("Change:"), "{wc_text}");
+    assert!(wc_text.contains("Revision:"), "{wc_text}");
+    assert!(wc_text.contains("Signer:"), "{wc_text}");
+    assert!(
+        wc_text.contains("diff --ord a/alpha.txt b/alpha.txt"),
+        "{wc_text}"
+    );
+    assert!(wc_text.contains("+hello latest world"), "{wc_text}");
+
+    // `ord show @-` shows the saved commit with description, stat, word-diff, and path filter.
+    let show_prev = ord.run(["--color=never", "show", "@-", "--word-diff", "alpha.txt"]);
+    assert_eq!(show_prev.status.code(), Some(0), "{}", stderr(&show_prev));
+    let prev_text = stdout(&show_prev);
+    assert!(prev_text.contains("second commit"), "{prev_text}");
+    assert!(prev_text.contains("[-old-]{+new+}"), "{prev_text}");
+    assert!(!prev_text.contains("beta.txt"), "{prev_text}");
+
+    // `ord show @- --stat` omits full patch body.
+    let show_stat = ord.run(["--color=never", "show", "@-", "--stat"]);
+    assert_eq!(show_stat.status.code(), Some(0), "{}", stderr(&show_stat));
+    let stat_text = stdout(&show_stat);
+    assert!(stat_text.contains("M alpha.txt"), "{stat_text}");
+    assert!(stat_text.contains("M beta.txt"), "{stat_text}");
+    assert!(!stat_text.contains("diff --ord"), "{stat_text}");
+
+    // `ord show @- --json` emits valid CLI v1 envelope.
+    let show_json = ord.run(["show", "@-", "--json"]);
+    assert_eq!(show_json.status.code(), Some(0), "{}", stderr(&show_json));
+    let json_text = stdout(&show_json);
+    assert!(json_text.contains("\"command\":\"show\""), "{json_text}");
+    assert!(
+        json_text.contains("\"description\":\"second commit\""),
+        "{json_text}"
+    );
+    assert!(json_text.contains("\"signer\":"), "{json_text}");
+    assert!(json_text.contains("\"files\":["), "{json_text}");
+
+    // Read-only guarantee: `.ord/` was not mutated.
+    assert_eq!(
+        ord_before,
+        snapshot_dir_bytes(&ord.work().join(".ord")),
+        ".ord/ must not be mutated by ord show"
+    );
+}
+
+#[test]
+fn diff_word_diff_renames_and_copies() {
+    let ord = OrdHarness::new("diff-word-rename-copy");
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    let base_body = b"line one\nline two\nline three\nline four\nline five\n";
+    let keep_body = b"keep alpha\nkeep beta\nkeep gamma\n";
+    fs::write(ord.work().join("orig.txt"), base_body).unwrap();
+    fs::write(ord.work().join("keep.txt"), keep_body).unwrap();
+    let s1 = ord.run(["save", "-m", "base"]);
+    assert_eq!(s1.status.code(), Some(0), "{}", stderr(&s1));
+
+    // Rename orig.txt -> moved.txt with a small edit, and copy keep.txt -> cloned.txt.
+    fs::remove_file(ord.work().join("orig.txt")).unwrap();
+    fs::write(
+        ord.work().join("moved.txt"),
+        b"line one\nline TWO\nline three\nline four\nline five\n",
+    )
+    .unwrap();
+    fs::write(ord.work().join("cloned.txt"), keep_body).unwrap();
+
+    // Word diff on a modified file.
+    let wd = ord.run(["--color=never", "diff", "-M", "--word-diff"]);
+    assert_eq!(wd.status.code(), Some(0), "{}", stderr(&wd));
+    let wd_text = stdout(&wd);
+    assert!(wd_text.contains("rename from orig.txt"), "{wd_text}");
+    assert!(wd_text.contains("rename to moved.txt"), "{wd_text}");
+    assert!(wd_text.contains("similarity index "), "{wd_text}");
+    assert!(wd_text.contains("[-two-]{+TWO+}"), "{wd_text}");
+
+    // Copy detection with `-c` / `--find-copies`.
+    let cp = ord.run(["--color=never", "diff", "-M", "--find-copies"]);
+    assert_eq!(cp.status.code(), Some(0), "{}", stderr(&cp));
+    let cp_text = stdout(&cp);
+    assert!(cp_text.contains("copy from keep.txt"), "{cp_text}");
+    assert!(cp_text.contains("copy to cloned.txt"), "{cp_text}");
+    assert!(cp_text.contains("similarity index 100%"), "{cp_text}");
+
+    // JSON output includes `old_path` and `similarity` for renamed/copied entries.
+    let js = ord.run(["diff", "-M", "-c", "--json"]);
+    assert_eq!(js.status.code(), Some(0), "{}", stderr(&js));
+    let js_text = stdout(&js);
+    assert!(js_text.contains("\"change\":\"renamed\""), "{js_text}");
+    assert!(js_text.contains("\"old_path\":\"orig.txt\""), "{js_text}");
+    assert!(js_text.contains("\"change\":\"copied\""), "{js_text}");
+    assert!(js_text.contains("\"old_path\":\"keep.txt\""), "{js_text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn diff_external_tool_creates_private_temp_files_and_cleans_up() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let ord = OrdHarness::new("diff-ext-tool");
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    fs::write(ord.work().join("notes.txt"), b"before\n").unwrap();
+    let s1 = ord.run(["save", "-m", "v1"]);
+    assert_eq!(s1.status.code(), Some(0), "{}", stderr(&s1));
+    fs::write(ord.work().join("notes.txt"), b"after\n").unwrap();
+
+    // Fake difftool script that records dir/file permissions, paths, and contents.
+    let report_path = ord.dir().join("difftool-report.txt");
+    let script_path = ord.dir().join("fake-difftool.sh");
+    let script = format!(
+        "#!/bin/sh\nset -eu\nLEFT=\"$1\"\nRIGHT=\"$2\"\nDIR=\"$(dirname \"$LEFT\")\"\nDIR_MODE=\"$(stat -c '%a' \"$DIR\")\"\nLEFT_MODE=\"$(stat -c '%a' \"$LEFT\")\"\nRIGHT_MODE=\"$(stat -c '%a' \"$RIGHT\")\"\n{{\n  echo \"DIR=$DIR\"\n  echo \"DIR_MODE=$DIR_MODE\"\n  echo \"LEFT_MODE=$LEFT_MODE\"\n  echo \"RIGHT_MODE=$RIGHT_MODE\"\n  echo \"LEFT_CONTENT=$(cat \"$LEFT\")\"\n  echo \"RIGHT_CONTENT=$(cat \"$RIGHT\")\"\n}} > \"{}\"\n",
+        report_path.display()
+    );
+    fs::write(&script_path, script).unwrap();
+    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let tool_spec = format!("{} $LOCAL $REMOTE", script_path.display());
+    let out = ord.run(["diff", "--tool", &tool_spec]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+
+    let report = fs::read_to_string(&report_path).unwrap();
+    assert!(report.contains("DIR_MODE=700"), "{report}");
+    assert!(report.contains("LEFT_MODE=600"), "{report}");
+    assert!(report.contains("RIGHT_MODE=600"), "{report}");
+    assert!(report.contains("LEFT_CONTENT=before"), "{report}");
+    assert!(report.contains("RIGHT_CONTENT=after"), "{report}");
+
+    // Verify temp directory was cleaned up after tool exited.
+    let temp_dir_line = report
+        .lines()
+        .find_map(|l| l.strip_prefix("DIR="))
+        .expect("DIR= line");
+    assert!(
+        !std::path::Path::new(temp_dir_line).exists(),
+        "temp dir {temp_dir_line} should have been cleaned up"
+    );
+
+    // Verify `$ORD_DIFFTOOL` env var works when `--tool` is not explicitly passed.
+    fs::remove_file(&report_path).unwrap();
+    let env_out = ord
+        .command(["diff"])
+        .env("ORD_DIFFTOOL", &tool_spec)
+        .output()
+        .unwrap();
+    assert_eq!(env_out.status.code(), Some(0), "{}", stderr(&env_out));
+    let env_report = fs::read_to_string(&report_path).unwrap();
+    assert!(env_report.contains("LEFT_CONTENT=before"), "{env_report}");
+    assert!(env_report.contains("RIGHT_CONTENT=after"), "{env_report}");
 }
