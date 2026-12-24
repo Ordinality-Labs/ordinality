@@ -303,7 +303,8 @@ fn open_without_oplog_check_skips_oplog_until_op_index_verifies_it() {
 
     // Config-only open and directory discovery succeed without checking oplog.
     assert_eq!(Repo::discover_dir(&dir.0).unwrap(), Some(ord));
-    let read_repo = Repo::open_without_oplog_check(&dir.0, LockMode::Read).unwrap();
+    let read_repo =
+        Repo::open_without_oplog_check_with_options(&dir.0, LockMode::Read, None, None).unwrap();
     let err = crate::ops::OpIndex::open_read_only(&read_repo).unwrap_err();
     assert!(
         matches!(
@@ -315,7 +316,8 @@ fn open_without_oplog_check_skips_oplog_until_op_index_verifies_it() {
     );
     drop(read_repo);
 
-    let write_repo = Repo::open_without_oplog_check(&dir.0, LockMode::Write).unwrap();
+    let write_repo =
+        Repo::open_without_oplog_check_with_options(&dir.0, LockMode::Write, None, None).unwrap();
     let err = crate::ops::OpIndex::open(&write_repo).unwrap_err();
     assert!(
         matches!(

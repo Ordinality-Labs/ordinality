@@ -260,11 +260,6 @@ impl Repo {
         Self::open_with_options_and_oplog_check(cwd, mode, lock_timeout, command, OplogCheck::Defer)
     }
 
-    #[cfg(test)]
-    pub(crate) fn open_without_oplog_check(cwd: &Path, mode: LockMode) -> Result<Self, CliError> {
-        Self::open_without_oplog_check_with_options(cwd, mode, None, None)
-    }
-
     fn open_with_options_and_oplog_check(
         cwd: &Path,
         mode: LockMode,
