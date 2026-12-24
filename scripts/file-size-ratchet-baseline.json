@@ -15,7 +15,7 @@
     "crates/pqvcs-cli-git/src/git/refs.rs": 1563,
     "crates/pqvcs-cli-git/src/git/sync.rs": 2474,
     "crates/pqvcs-cli-wc/src/wc/checkout.rs": 3427,
-    "crates/pqvcs-cli-wc/src/wc/scan.rs": 1297,
+    "crates/pqvcs-cli-wc/src/wc/scan.rs": 1196,
     "crates/pqvcs-cli/src/commands/agent.rs": 1867,
     "crates/pqvcs-cli/src/commands/hosted.rs": 1383,
     "crates/pqvcs-cli/src/commands/log.rs": 1909,
@@ -242,7 +242,7 @@
     "crates/pqvcs-wire/src/protected_proof/tests.rs": 1300,
     "docs/m4/test_python_replay.py": 1229,
     "scripts/automation/test_ci_scope.py": 4949,
-    "scripts/automation/test_githooks.py": 3018,
+    "scripts/automation/test_githooks.py": 2780,
     "scripts/automation/test_prune_target_cache.py": 1925,
     "scripts/test_artifact_schemas.py": 1334
   }

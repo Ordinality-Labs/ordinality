@@ -816,6 +816,19 @@ Merges every candidate onto one pinned base, then every pair of candidates, in m
 - `--overlay-cap-mib` (default 1024) bounds the new objects held in memory. Reaching it stops the run with `complete: false` and the reason; finished pairs are kept.
 - The same input gives byte-identical output. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse pairs"`) whose `data.schema` is `pqvcs/rehearsal/v1` (`docs/m9/schemas/rehearsal-v1.schema.json`).
 - The corpus replay compares the result with `git merge-tree` and lists every disagreement: `python docs/m9/corpus_tool.py replay --adapter rehearsal [--corpus trail]`.
+
+### `ord workspace <add | list | show | relink | forget | doctor>`
+
+Manages native local-only linked workspaces that share one primary repository's object store (`.ord/objects`) and operation log (`.ord/oplog`) while isolating each workspace's working copy, `wc-state`, `checkout-pending`, and per-workspace lock.
+
+Subcommands:
+
+- `ord workspace add <name> <path> [--rev <rev>] [--owner <owner>] [--target <target>] [--json]`: creates a linked workspace at `<path>` with a durable 16-byte random ID, a `<path>/.ord/workspace-link` pointer (`pqvcs/workspace-link/v1`), state under `<shared>/.ord/workspaces/<id-hex>/`, and a local `workspace:<name>` branch in the current `View`. Git colocation stays bound exclusively to the primary workspace, and `workspace:*` branches are never exported to Git refs.
+- `ord workspace list [--json]`: lists the primary workspace and all registered linked workspaces with ID, name, role, owner, root, integration target, and status.
+- `ord workspace show [<name>] [--json]`: shows detailed metadata, current revision, branch, and path status for `<name>` (or the currently opened workspace when omitted).
+- `ord workspace relink <name> <path> [--json]`: updates a moved linked workspace's recorded root path and rewrites `<path>/.ord/workspace-link` atomically while preserving its durable 16-byte ID.
+- `ord workspace forget <name> [--force] [--delete-root] [--json]`: removes a linked workspace registration and its `workspace:<name>` branch. Refuses to forget the primary workspace or any linked workspace with unsaved files or unpublished revisions unless a human passes `--force` (refused inside `ord agent` runs), which records a recovery journal and an automatic `RESCUE` snapshot first.
+- `ord workspace doctor [--json]`: runs strictly read-only (`LockMode::Read`) workspace and orphan-work diagnostics using an in-memory scan overlay and non-blocking lock probes without mutating repository files. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"workspace doctor"`) whose `data.schema` is `pqvcs/orphan-report/v1` (`docs/m9/schemas/orphan-report-v1.schema.json`).
 ||||||| 1f7e7988
 
 ## What `verify` proves

@@ -705,7 +705,7 @@ name = "pqvcs-cli-core"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "mldsa-context"]
+features = ["default", "fault-injection", "mldsa-context"]
 
 [[package]]
 name = "pqvcs-cli-git"

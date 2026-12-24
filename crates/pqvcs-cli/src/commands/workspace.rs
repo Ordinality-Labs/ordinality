@@ -15,6 +15,7 @@
 //!   health diagnosis (`pqvcs/orphan-report/v1`).
 
 pub mod doctor;
+mod doctor_helpers;
 pub mod render;
 
 use std::fs::{self, OpenOptions, TryLockError};
