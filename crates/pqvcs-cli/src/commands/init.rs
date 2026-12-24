@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::encoding::Canonical;
@@ -21,6 +22,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::write_warning;
+use crate::json;
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, LockMode, Repo};
@@ -30,6 +32,9 @@ use crate::wc::scan;
 use crate::wc::tree::{flatten, EmptyDirs};
 
 const KEY_PREFIX_CHARS: usize = 12;
+
+/// Stable schema tag for `ord init --json` payloads.
+pub(crate) const INIT_JSON_SCHEMA: &str = "pqvcs/init/v1";
 
 /// Arguments of `ord init`.
 #[derive(Debug, Args)]
@@ -46,6 +51,9 @@ pub struct InitArgs {
     /// Use SHA-512 instead of SHA-384 for object IDs.
     #[arg(long)]
     pub sha512: bool,
+    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
+    #[arg(long)]
+    pub json: bool,
     /// Directory to initialize (defaults to the current directory).
     #[arg(value_name = "DIRECTORY")]
     pub directory: Option<PathBuf>,
@@ -54,6 +62,7 @@ pub struct InitArgs {
 /// Creates a repository in the target directory (defaulting to the current
 /// directory), records its init Operation and takes the first Snapshot.
 pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
     let hash = if args.sha512 {
         HashAlgorithm::Sha512
     } else {
@@ -73,7 +82,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     if exists(&target)? {
         return Err(CliError::RepositoryExists(target));
     }
-    let key_store = KeyStore::device_default()?;
+    let key_store = ctx.key_store()?;
     ensure_key_store_outside_repo(&root, &key_store)?;
     let preflight = if !args.no_git {
         crate::git::colocate::preflight_init(&root)?
@@ -89,7 +98,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
     let staged_repo = staging.join(".ord");
-    if let Err(source) = fs::rename(&staged_repo, &target) {
+    if let Err(source) = rename_with_retry(&staged_repo, &target) {
         let error = match exists(&target) {
             Ok(true) => CliError::RepositoryExists(target.clone()),
             _ => CliError::io(target.as_path(), source),
@@ -101,7 +110,15 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| CliError::io(staging.as_path(), source))?;
-        finish_snapshot(&root, &signer, !args.no_git, preflight, ctx.presentation())
+        finish_snapshot(
+            &root,
+            &op,
+            &signer,
+            !args.no_git,
+            preflight,
+            args.json,
+            ctx.presentation(),
+        )
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -179,9 +196,11 @@ fn build_repository(
 /// warning names the explicit retry command (Requirement 4).
 fn finish_snapshot(
     cwd: &Path,
+    init_op: &ObjectId,
     signer: &crate::keys::Signer,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
+    as_json: bool,
     presentation: crate::term::Presentation,
 ) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
@@ -215,11 +234,37 @@ fn finish_snapshot(
         Profile::Default => "default",
         Profile::Strict => "strict",
     };
-    let key_prefix: String = hex::encode(signer.key().key_id().as_bytes())
-        .chars()
-        .take(KEY_PREFIX_CHARS)
-        .collect();
+    let hash_name = match repo.config().hash {
+        HashAlgorithm::Sha384 => "sha384",
+        HashAlgorithm::Sha512 => "sha512",
+    };
+    let full_key_id = hex::encode(signer.key().key_id().as_bytes());
+    let key_prefix: String = full_key_id.chars().take(KEY_PREFIX_CHARS).collect();
     let tracked_files = count_tracked_files(&repo, &idx)?;
+    if as_json {
+        super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))?;
+        let git_status_code = if !colocate {
+            "off_no_git"
+        } else if colocated {
+            "active"
+        } else {
+            "off_git_unavailable"
+        };
+        let out = json::success_stream("init", 320, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", INIT_JSON_SCHEMA);
+                obj.field_str("root", &repo.root().to_string_lossy());
+                obj.field_str("op_id", &init_op.render());
+                obj.field_bool("colocated", colocated);
+                obj.field_str("git_colocation", git_status_code);
+                obj.field_str("signing_profile", profile);
+                obj.field_str("hash", hash_name);
+                obj.field_str("device_key_id", &full_key_id);
+                obj.field_u64("tracked_files", tracked_files as u64);
+            });
+        });
+        return crate::term::print_direct(&out);
+    }
     let mut text = format_init_summary(
         repo.root(),
         git_status,

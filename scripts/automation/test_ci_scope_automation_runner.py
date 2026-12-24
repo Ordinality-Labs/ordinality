@@ -517,6 +517,8 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 [".github/workflows/check.yml"],
                 [
+                    "test_aws_lc_prefix",
+                    "test_ci_scope_push_doctest",
                     "test_ci_scope_secondary_lanes",
                     "test_ci_scope_workflow_contracts",
                     "test_ci_scope_workflows",
@@ -532,6 +534,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 [".github/workflows/repro.yml"],
                 [
+                    "test_aws_lc_prefix",
                     "test_repro_paths",
                     "test_required_checks",
                     "test_storefront_audit",
@@ -557,6 +560,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope",
                     "test_ci_scope_automation_runner",
                     "test_ci_scope_gha_events",
+                    "test_ci_scope_push_doctest",
                     "test_ci_scope_secondary_lanes",
                     "test_ci_scope_workflow_contracts",
                     "test_ci_scope_workflows",
@@ -573,6 +577,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_check_debuginfo",
                     "test_check_static_workers",
+                    "test_ci_scope_push_doctest",
                     "test_generate_firewall_graph",
                     "test_gha_sccache_and_scoped_caches",
                     "test_githooks",

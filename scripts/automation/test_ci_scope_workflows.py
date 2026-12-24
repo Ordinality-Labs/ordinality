@@ -35,8 +35,8 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         named = [line.strip() for line in invocations if "-ActiveUnitsFile" in line]
         self.assertEqual(
             len(named),
-            4,
-            f"expected four Windows check.ps1 invocations across three compile jobs to pass -ActiveUnitsFile (including E5 in windows_static), got: {invocations}",
+            5,
+            f"expected five Windows check.ps1 invocations across three compile jobs to pass -ActiveUnitsFile (including doctests and E5 in windows_static), got: {invocations}",
         )
         for line in named:
             self.assertIn(
@@ -183,6 +183,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         for job_name in (
             "windows_build",
+            "windows_static",
             "windows_secondary_build",
             "windows_secondary_shard",
             "windows_shard",
@@ -192,10 +193,10 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'",
                     self._extract_check_workflow_job_body(workflow_text, job_name),
                 )
-        self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.windows_rust == 'true' || needs.scope.outputs.static_scripts == 'true')",
-            self._extract_check_workflow_job_body(workflow_text, "windows_static"),
-        )
+        linux_static_body = self._extract_check_workflow_job_body(workflow_text, "linux_static")
+        self.assertIn('scripts/check.sh --ci-static --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}"', linux_static_body)
+        windows_static_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
+        self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT"', windows_static_body)
 
         linux_gate = self._extract_check_workflow_job_body(workflow_text, "linux")
         self.assertIn(
@@ -431,7 +432,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             ("rust_ready_pr_fails_when_automation_fails", rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
         ]
 
-        self.run_gate_script_cases(gate_script, cases, base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV}, use_github_output=True, subtest_key="case")
+        self.run_gate_script_cases(gate_script, cases, base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV, "SCOPE_DOCTEST": "false"}, use_github_output=True, subtest_key="case")
 
     def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")

@@ -87,6 +87,7 @@ def expected_check_outputs(
     fault: bool | None = None,
     no_default: bool | None = None,
     e5: bool | None = None,
+    doctest: bool | None = None,
 ) -> dict[str, str]:
     linux_rust = rust if linux_rust is None else linux_rust
     windows_rust = rust if windows_rust is None else windows_rust
@@ -95,10 +96,12 @@ def expected_check_outputs(
         fault = False if fault is None else fault
         no_default = False if no_default is None else no_default
         e5 = False if e5 is None else e5
+        doctest = False if doctest is None else doctest
     else:
         fault = True if fault is None else fault
         no_default = True if no_default is None else no_default
         e5 = True if e5 is None else e5
+        doctest = True if doctest is None else doctest
     linux_lanes = [
         lane
         for lane, enabled in (
@@ -125,6 +128,7 @@ def expected_check_outputs(
         "fault": "true" if fault else "false",
         "no_default": "true" if no_default else "false",
         "e5": "true" if e5 else "false",
+        "doctest": "true" if doctest else "false",
         "linux_secondary_lanes": json.dumps(linux_lanes, separators=(",", ":")),
         "windows_secondary_lanes": json.dumps(windows_lanes, separators=(",", ":")),
     }
@@ -240,19 +244,19 @@ class CiScopeTestBase(unittest.TestCase):
 
     def classify_graph_in_process(self, paths: list[str]) -> dict[str, str]:
         lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(self._workspace_graph, paths)
-        return {k: ("true" if lanes[k] else "false") for k in ("fault", "no_default", "e5")}
+        return {k: ("true" if lanes[k] else "false") for k in ("fault", "no_default", "e5", "doctest")}
 
     def evaluate_check_pr_in_process(self, rel_paths: list[str]) -> dict[str, str]:
         s = self.run_classify_stdin("\n".join(rel_paths) + "\n", mode="check", include_metadata=True)
         deps_on = s["deps"] == "true"
         gha_rust = s["rust"] == "true" or deps_on
-        lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(self._workspace_graph, rel_paths) if gha_rust else {"fault": False, "no_default": False, "e5": False}
+        lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(self._workspace_graph, rel_paths) if gha_rust else {"fault": False, "no_default": False, "e5": False, "doctest": False}
         return expected_check_outputs(
             gha_rust, s["actions"] == "true",
             linux_rust=True if deps_on else s["linux_rust"] == "true",
             windows_rust=True if deps_on else s["windows_rust"] == "true",
             cache_pruning=s["cache_pruning"] == "true", sign_action=s["sign_action"] == "true",
-            fault=lanes["fault"], no_default=lanes["no_default"], e5=lanes["e5"],
+            fault=lanes["fault"], no_default=lanes["no_default"], e5=lanes["e5"], doctest=lanes["doctest"],
         )
 
     def run_gate_script_cases(
@@ -347,6 +351,7 @@ class CiScopeTestBase(unittest.TestCase):
                 "fault",
                 "no_default",
                 "e5",
+                "doctest",
                 "linux_secondary_lanes",
                 "windows_secondary_lanes",
             }

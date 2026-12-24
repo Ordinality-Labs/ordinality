@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "std::fs::rename", reason = "Use pqvcs_kernel::atomic_rename::atomic_publish_file or pqvcs_kernel::atomic_rename::rename_with_retry for crash-safe, cross-platform atomic renames." },
+]

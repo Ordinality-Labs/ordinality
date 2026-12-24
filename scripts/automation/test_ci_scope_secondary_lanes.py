@@ -25,6 +25,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "fault: ${{ steps.scope.outputs.fault }}",
             "no_default: ${{ steps.scope.outputs.no_default }}",
             "e5: ${{ steps.scope.outputs.e5 }}",
+            "doctest: ${{ steps.scope.outputs.doctest }}",
             "linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}",
             "windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}",
             "windows_secondary_build_lanes: ${{ steps.scope.outputs.windows_secondary_build_lanes }}",
@@ -166,6 +167,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "SCOPE_FAULT": "",
                     "SCOPE_NO_DEFAULT": "",
                     "SCOPE_E5": "",
+                    "SCOPE_DOCTEST": "",
                     "LINUX_SECONDARY_LANES": "",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
@@ -340,7 +342,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
 
         self.run_gate_script_cases(
             linux_gate_script, list(linux_cases),
-            base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV},
+            base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV, "SCOPE_DOCTEST": "false"},
             use_github_output=True, subtest_key="linux_gate_case",
         )
 
@@ -635,6 +637,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "SCOPE_FAULT": "",
                     "SCOPE_NO_DEFAULT": "",
                     "SCOPE_E5": "",
+                    "SCOPE_DOCTEST": "",
                     "WINDOWS_SECONDARY_LANES": "",
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_STATIC_RESULT": "success",
@@ -662,7 +665,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                 0,
             ),
             (
-                "static_scripts_only_with_windows_static_skipped_fails",
+                "static_scripts_only_with_windows_static_skipped_passes",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
@@ -677,7 +680,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "WINDOWS_SECONDARY_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "skipped",
                 },
-                1,
+                0,
             ),
             (
                 "static_scripts_only_with_windows_static_failure_fails",
@@ -702,12 +705,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         self.run_gate_script_cases(
             windows_gate_script,
             [(label, env_overrides, expected_rc, None) for label, env_overrides, expected_rc in windows_cases],
-            base_env={
-                "WINDOWS_SECONDARY_BUILD_RESULT": "skipped",
-                "WINDOWS_SECONDARY_SHARD_RESULT": "skipped",
-                "SCOPE_SENTRY_SIDECAR": "false",
-                "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
-            },
+            base_env={"SCOPE_DOCTEST": "false", "WINDOWS_SECONDARY_BUILD_RESULT": "skipped", "WINDOWS_SECONDARY_SHARD_RESULT": "skipped", "SCOPE_SENTRY_SIDECAR": "false", "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped"},
             use_github_output=False,
             subtest_key="windows_gate_case",
         )

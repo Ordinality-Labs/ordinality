@@ -32,7 +32,7 @@
 #                                       promotes rust=true, linux_rust=true, and
 #                                       windows_rust=true so E5 binary replay runs,
 #                                       and fault, no_default,
-#                                       e5, linux_secondary_lanes, and
+#                                       e5, doctest, linux_secondary_lanes, and
 #                                       windows_secondary_lanes are also emitted)
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
 #                                       Reads newline-delimited paths from stdin and prints
@@ -148,7 +148,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            scripts/automation/*|scripts/ci-runner/*|Dockerfile|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/linux-shard-weights.json|.config/windows-shard-weights.json|scripts/update-windows-shard-weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/guard_git.py|scripts/privacy-guard.py|scripts/naming-guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check-cli-docs-coverage.py|scripts/check-file-size-ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check-wildcard-reexports.py|scripts/generate-firewall-graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/repro.yml|.github/workflows/bencher.yml|.github/workflows/ruleset-drift.yml|.github/workflows/stitch-loop-sync.yml|.github/workflows/storefront-drift.yml|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|.spannercgignore|infra/pulumi/esc/ordinality-dev.yaml|actions/setup-rust-toolchain/action.yml|actions/cargo-registry-cache/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|Cargo.toml|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*)
+            scripts/automation/*|scripts/ci-runner/*|Dockerfile|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/linux-shard-weights.json|.config/windows-shard-weights.json|scripts/update-windows-shard-weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/naming-guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check-cli-docs-coverage.py|scripts/check-file-size-ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check-wildcard-reexports.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/generate-firewall-graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/repro.yml|.github/workflows/bencher.yml|.github/workflows/ruleset-drift.yml|.github/workflows/stitch-loop-sync.yml|.github/workflows/storefront-drift.yml|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|.spannercgignore|infra/pulumi/esc/ordinality-dev.yaml|actions/setup-rust-toolchain/action.yml|actions/cargo-registry-cache/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|Cargo.toml|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*)
                 automation=true
                 path_automation=true
                 ;;
@@ -236,6 +236,11 @@ classify_paths() {
                     linux_rust=true
                     path_rust=true
                     ;;
+                scripts/aws-lc-prefix.py)
+                    linux_rust=true
+                    windows_rust=true
+                    path_rust=true
+                    ;;
                 scripts/check.ps1|scripts/sccache-probe.ps1|.config/windows-shard-weights.json|actions/configure-windows-lld-link/action.yml)
                     windows_rust=true
                     path_rust=true
@@ -298,7 +303,7 @@ classify_paths() {
             promote_tier "high-risk-core"
         elif [[ "$path" =~ ^crates/[^/]+/(tests|benches|examples)/ ]]; then
             promote_tier "tests-only"
-        elif [[ "$path" =~ ^crates/(pqvcs-crypto|pqvcs-kernel|pqvcs-keystore|pqvcs-wire|pqvcs-server-(admission|concealment|core|foundation|governance|hosted|identity|ops|proofs)|pqvcs-sync)/ ]]; then
+        elif [[ "$path" =~ ^crates/(pqvcs-crypto|pqvcs-kernel|pqvcs-keystore|pqvcs-wire|pqvcs-wire-proofs|pqvcs-server-(admission|concealment|core|foundation|governance|hosted|identity|ops|proofs)|pqvcs-sync)/ ]]; then
             promote_tier "high-risk-core"
         elif [[ "$path" =~ ^crates/[^/]+/ ]]; then
             promote_tier "crate-local"
@@ -594,7 +599,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         affected_crates=""
     else
         classify_paths "$changed"
-        if [[ "${EVENT_NAME:-}" == "pull_request" && "$can_diff" == true ]]; then
+        if [[ ( "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ) && "$can_diff" == true ]]; then
             can_scope_secondary=true
         fi
     fi
@@ -621,10 +626,12 @@ if [[ "$mode" == "check" ]]; then
         fault=false
         no_default=false
         e5=false
+        doctest=false
     else
         fault=true
         no_default=true
         e5=true
+        doctest=true
         if [[ "$can_scope_secondary" == true ]]; then
             script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
             graph_helper="${script_dir}/ci-scope-graph.py"
@@ -639,20 +646,24 @@ if [[ "$mode" == "check" ]]; then
                     parsed_fault=""
                     parsed_no_default=""
                     parsed_e5=""
+                    parsed_doctest=""
                     while IFS='=' read -r k v; do
                         v="${v%$'\r'}"
                         case "$k" in
                             fault) parsed_fault="$v" ;;
                             no_default) parsed_no_default="$v" ;;
                             e5) parsed_e5="$v" ;;
+                            doctest) parsed_doctest="$v" ;;
                         esac
                     done <<< "$graph_out"
                     if [[ ( "$parsed_fault" == "true" || "$parsed_fault" == "false" ) &&
                           ( "$parsed_no_default" == "true" || "$parsed_no_default" == "false" ) &&
-                          ( "$parsed_e5" == "true" || "$parsed_e5" == "false" ) ]]; then
+                          ( "$parsed_e5" == "true" || "$parsed_e5" == "false" ) &&
+                          ( "$parsed_doctest" == "true" || "$parsed_doctest" == "false" ) ]]; then
                         fault="$parsed_fault"
                         no_default="$parsed_no_default"
                         e5="$parsed_e5"
+                        doctest="$parsed_doctest"
                     fi
                 fi
             fi
@@ -686,7 +697,7 @@ if [[ "$mode" == "check" ]]; then
     windows_secondary_build_lanes="$(build_json_array "${windows_build_lanes[@]}")"
     windows_secondary_shards="$(build_json_raw_array "${windows_shard_entries[@]}")"
 
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action sentry_sidecar=$sentry_sidecar pulumi=$pulumi tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes windows_secondary_build_lanes=$windows_secondary_build_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action sentry_sidecar=$sentry_sidecar pulumi=$pulumi tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes windows_secondary_build_lanes=$windows_secondary_build_lanes"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
     echo "linux_rust=$gha_linux_rust" >> "$GITHUB_OUTPUT"
     echo "windows_rust=$gha_windows_rust" >> "$GITHUB_OUTPUT"
@@ -707,6 +718,7 @@ if [[ "$mode" == "check" ]]; then
     echo "fault=$fault" >> "$GITHUB_OUTPUT"
     echo "no_default=$no_default" >> "$GITHUB_OUTPUT"
     echo "e5=$e5" >> "$GITHUB_OUTPUT"
+    echo "doctest=$doctest" >> "$GITHUB_OUTPUT"
     echo "linux_secondary_lanes=$linux_secondary_lanes" >> "$GITHUB_OUTPUT"
     echo "windows_secondary_lanes=$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
     echo "windows_secondary_build_lanes=$windows_secondary_build_lanes" >> "$GITHUB_OUTPUT"

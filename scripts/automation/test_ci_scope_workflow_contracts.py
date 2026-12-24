@@ -173,22 +173,22 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
 
     def test_check_mode_pr_secondary_lane_closures_against_real_workspace(self) -> None:
         cases = (
-            ("sim_tests_only", ["crates/pqvcs-server-sim/tests/pr545.rs"], False, False, False),
-            ("bench_crate_only", ["crates/pqvcs-bench/src/lib.rs"], False, False, False),
-            ("hosted_service_no_doctest", ["crates/pqvcs-hosted-service/src/lib.rs"], False, False, False),
-            ("hosted_store_no_doctest", ["crates/pqvcs-hosted-store/src/lib.rs"], False, False, False),
-            ("sim_lib_no_doctest_dep", ["crates/pqvcs-server-sim/src/lib.rs"], False, False, False),
-            ("concealment_doctest", ["crates/pqvcs-server-concealment/src/lib.rs"], False, False, True),
-            ("server_ops_e5", ["crates/pqvcs-server-ops/src/lib.rs"], False, False, True),
-            ("wire_test_support_dev_dep_of_e5_root", ["crates/pqvcs-wire-test-support/src/lib.rs"], False, False, True),
-            ("sign_no_default_only", ["crates/pqvcs-sign/src/lib.rs"], False, True, False),
-            ("cli_fault_and_no_default", ["crates/pqvcs-cli/src/main.rs"], True, True, False),
-            ("kernel_fault_and_no_default_decoupled_from_e5", ["crates/pqvcs-kernel/src/lib.rs"], True, True, False),
-            ("wire_all_closures", ["crates/pqvcs-wire/src/lib.rs"], True, True, True),
-            ("sim_tests_plus_readme", ["crates/pqvcs-server-sim/tests/pr545.rs", "README.md"], False, False, False),
-            ("sim_tests_plus_ci_scope_fails_closed", ["crates/pqvcs-server-sim/tests/pr545.rs", "scripts/ci-scope.sh"], True, True, True),
+            ("sim_tests_only", ["crates/pqvcs-server-sim/tests/pr545.rs"], False, False, False, False),
+            ("bench_crate_only", ["crates/pqvcs-bench/src/lib.rs"], False, False, False, False),
+            ("hosted_service_no_doctest", ["crates/pqvcs-hosted-service/src/lib.rs"], False, False, False, False),
+            ("hosted_store_no_doctest", ["crates/pqvcs-hosted-store/src/lib.rs"], False, False, False, False),
+            ("sim_lib_no_doctest_dep", ["crates/pqvcs-server-sim/src/lib.rs"], False, False, False, False),
+            ("concealment_doctest", ["crates/pqvcs-server-concealment/src/lib.rs"], False, False, True, True),
+            ("server_ops_e5", ["crates/pqvcs-server-ops/src/lib.rs"], False, False, True, False),
+            ("wire_test_support_dev_dep_of_e5_root", ["crates/pqvcs-wire-test-support/src/lib.rs"], False, False, True, False),
+            ("sign_no_default_only", ["crates/pqvcs-sign/src/lib.rs"], False, True, False, False),
+            ("cli_fault_and_no_default", ["crates/pqvcs-cli/src/main.rs"], True, True, False, False),
+            ("kernel_fault_and_no_default_decoupled_from_e5", ["crates/pqvcs-kernel/src/lib.rs"], True, True, False, False),
+            ("wire_all_closures", ["crates/pqvcs-wire/src/lib.rs"], True, True, True, True),
+            ("sim_tests_plus_readme", ["crates/pqvcs-server-sim/tests/pr545.rs", "README.md"], False, False, False, False),
+            ("sim_tests_plus_ci_scope_fails_closed", ["crates/pqvcs-server-sim/tests/pr545.rs", "scripts/ci-scope.sh"], True, True, True, True),
         )
-        for label, rel_paths, exp_fault, exp_no_default, exp_e5 in cases:
+        for label, rel_paths, exp_fault, exp_no_default, exp_e5, exp_doctest in cases:
             expected = expected_check_outputs(
                 True,
                 False,
@@ -196,6 +196,7 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
                 fault=exp_fault,
                 no_default=exp_no_default,
                 e5=exp_e5,
+                doctest=exp_doctest,
             )
             with self.subTest(case=label):
                 self.assertEqual(self.evaluate_check_pr_in_process(rel_paths), expected)
@@ -211,7 +212,7 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
                     )
                     self.assertEqual(out, expected)
 
-    def test_check_mode_pr_doctest_enabled_crate_and_dev_dep_trigger_e5(self) -> None:
+    def test_check_mode_pr_doctest_enabled_crate_and_dev_dep_trigger_doctest_without_e5(self) -> None:
         repo, _ = self.init_workspace_repo()
         hosted_manifest = repo / "crates" / "pqvcs-hosted-service" / "Cargo.toml"
         hosted_manifest.write_text(
@@ -229,7 +230,7 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
                 lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(
                     mutated_graph, [rel_path]
                 )
-                self.assertEqual(lanes, {"fault": False, "no_default": False, "e5": True})
+                self.assertEqual(lanes, {"fault": False, "no_default": False, "e5": False, "doctest": True})
 
         # Verify end-to-end GHA check mode on the mutated workspace repo.
         git(repo, "add", "crates/pqvcs-hosted-service/Cargo.toml")
@@ -258,7 +259,8 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
                 sign_action=False,
                 fault=False,
                 no_default=False,
-                e5=True,
+                e5=False,
+                doctest=True,
             ),
         )
 
@@ -319,7 +321,7 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
             )
             self.assertEqual(
                 parse_kv(graph_ok.stdout),
-                {"fault": "false", "no_default": "false", "e5": "false"},
+                {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
             )
 
         with self.subTest(case="graph_cli_invalid_repo_root"):
@@ -348,12 +350,12 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
         )
         self.assertEqual(out, expected_check_outputs(True, False, fault=True, no_default=True, e5=True))
 
-    def test_check_mode_non_pr_events_always_enable_all_secondary_lanes(self) -> None:
+    def test_check_mode_push_scoping_and_fail_closed_events(self) -> None:
         repo = self._workspace_template_repo
         base = self._workspace_base_sha
         head = self._workspace_pr_shas["sim_tests_only"]
 
-        # Push to main with an isolated crate change still runs all secondary lanes.
+        # Linear push to main with an isolated crate change scopes secondary lanes via ci-scope-graph.py.
         bin_dir, config_path, _ = self.install_gh_json_stub()
         config_path.write_text(
             json.dumps(
@@ -390,79 +392,69 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
             },
             mode="check",
         )
-        self.assertEqual(push_out, expected_check_outputs(True, False, fault=True, no_default=True, e5=True))
+        self.assertEqual(push_out, expected_check_outputs(True, False, fault=False, no_default=False, e5=False, doctest=False))
 
-        # workflow_dispatch and schedule always fail closed with all secondary lanes enabled.
+        # workflow_dispatch and schedule always fail closed with all secondary lanes and doctests enabled.
         for event in ("workflow_dispatch", "schedule"):
             with self.subTest(event=event):
                 out = self.run_gha_mode(
                     repo,
-                    {
-                        "EVENT_NAME": event,
-                        "BASE_SHA": head,
-                        "HEAD_SHA": head,
-                    },
+                    {"EVENT_NAME": event, "BASE_SHA": head, "HEAD_SHA": head},
                     mode="check",
                 )
                 self.assertEqual(
                     out,
-                    expected_check_outputs(True, True, cache_pruning=True, fault=True, no_default=True, e5=True),
+                    expected_check_outputs(True, True, cache_pruning=True, fault=True, no_default=True, e5=True, doctest=True),
                 )
 
     def test_static_jobs_check_preinstalled_cargo_deny_before_cache(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        for job_name in ("linux_static", "windows_static"):
-            with self.subTest(job=job_name):
-                job_match = re.search(rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", workflow_text, flags=re.MULTILINE | re.DOTALL)
-                self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
-                assert job_match is not None
-                job_body = job_match.group(1)
-                preinstalled_pos = job_body.find("- name: Check preinstalled cargo-deny")
-                cache_pos = job_body.find("- name: Cache cargo-deny")
-                install_pos = job_body.find("- name: Install cargo-deny")
-                self.assertGreater(preinstalled_pos, -1)
-                self.assertGreater(cache_pos, preinstalled_pos)
-                self.assertGreater(install_pos, cache_pos)
-                cache_step = re.search(r"^      - name: Cache cargo-deny\n(.*?)(?=^      - |\Z)", job_body, flags=re.MULTILINE | re.DOTALL)
-                self.assertIsNotNone(cache_step)
-                assert cache_step is not None
-                cache_lines = {line.strip() for line in cache_step.group(1).splitlines()}
-                self.assertIn("id: cargo_deny_cache", cache_lines)
-                self.assertIn("if: runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'", cache_lines)
-                install_step = re.search(r"^      - name: Install cargo-deny\n(.*?)(?=^      - |\Z)", job_body, flags=re.MULTILINE | re.DOTALL)
-                self.assertIsNotNone(install_step)
-                assert install_step is not None
-                install_lines = {line.strip() for line in install_step.group(1).splitlines()}
-                self.assertIn("if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'", install_lines)
+        linux_body = self._extract_check_workflow_job_body(workflow_text, "linux_static")
+        preinstalled_pos = linux_body.find("- name: Check preinstalled cargo-deny")
+        cache_pos = linux_body.find("- name: Cache cargo-deny")
+        install_pos = linux_body.find("- name: Install cargo-deny")
+        self.assertGreater(preinstalled_pos, -1)
+        self.assertGreater(cache_pos, preinstalled_pos)
+        self.assertGreater(install_pos, cache_pos)
+        cache_step = re.search(r"^      - name: Cache cargo-deny\n(.*?)(?=^      - |\Z)", linux_body, flags=re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(cache_step)
+        assert cache_step is not None
+        cache_lines = {line.strip() for line in cache_step.group(1).splitlines()}
+        self.assertIn("id: cargo_deny_cache", cache_lines)
+        self.assertIn("if: runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'", cache_lines)
+        install_step = re.search(r"^      - name: Install cargo-deny\n(.*?)(?=^      - |\Z)", linux_body, flags=re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(install_step)
+        assert install_step is not None
+        install_lines = {line.strip() for line in install_step.group(1).splitlines()}
+        self.assertIn("if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'", install_lines)
+        windows_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
+        self.assertNotIn("cargo-deny", windows_body)
 
     def test_static_jobs_cache_cargo_deny_advisory_db(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        for job_name, run_step_name in (("linux_static", "Run Linux static checks"), ("windows_static", "Run Windows static checks")):
-            with self.subTest(job=job_name):
-                job_match = re.search(rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", workflow_text, flags=re.MULTILINE | re.DOTALL)
-                self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
-                assert job_match is not None
-                job_body = job_match.group(1)
-                restore_pos = job_body.find("- name: Restore cargo-deny advisory-db cache")
-                run_pos = job_body.find(f"- name: {run_step_name}")
-                save_pos = job_body.find("- name: Save cargo-deny advisory-db cache")
-                self.assertGreater(restore_pos, -1)
-                self.assertGreater(run_pos, restore_pos)
-                self.assertGreater(save_pos, run_pos)
-                restore_step = re.search(r"^      - name: Restore cargo-deny advisory-db cache\n(.*?)(?=^      - |\Z)", job_body, flags=re.MULTILINE | re.DOTALL)
-                assert restore_step is not None
-                restore_lines = {line.strip() for line in restore_step.group(1).splitlines()}
-                self.assertIn("id: cargo_deny_advisory_db_cache", restore_lines)
-                self.assertIn("if: runner.environment == 'github-hosted'", restore_lines)
-                self.assertIn("path: ~/.cargo/advisory-dbs", restore_lines)
-                self.assertIn("key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ needs.scope.outputs.cache_bucket }}", restore_lines)
-                self.assertIn("cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-", restore_lines)
-                save_step = re.search(r"^      - name: Save cargo-deny advisory-db cache\n(.*?)(?=^      - |\Z)", job_body, flags=re.MULTILINE | re.DOTALL)
-                assert save_step is not None
-                save_lines = {line.strip() for line in save_step.group(1).splitlines()}
-                self.assertIn("if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo_deny_advisory_db_cache.outputs.cache-hit != 'true'", save_lines)
-                self.assertIn("path: ~/.cargo/advisory-dbs", save_lines)
-                self.assertIn("key: ${{ steps.cargo_deny_advisory_db_cache.outputs.cache-primary-key }}", save_lines)
+        linux_body = self._extract_check_workflow_job_body(workflow_text, "linux_static")
+        restore_pos = linux_body.find("- name: Restore cargo-deny advisory-db cache")
+        run_pos = linux_body.find("- name: Run Linux static checks")
+        save_pos = linux_body.find("- name: Save cargo-deny advisory-db cache")
+        self.assertGreater(restore_pos, -1)
+        self.assertGreater(run_pos, restore_pos)
+        self.assertGreater(save_pos, run_pos)
+        restore_step = re.search(r"^      - name: Restore cargo-deny advisory-db cache\n(.*?)(?=^      - |\Z)", linux_body, flags=re.MULTILINE | re.DOTALL)
+        assert restore_step is not None
+        restore_lines = {line.strip() for line in restore_step.group(1).splitlines()}
+        self.assertIn("id: cargo_deny_advisory_db_cache", restore_lines)
+        self.assertIn("if: runner.environment == 'github-hosted'", restore_lines)
+        self.assertIn("path: ~/.cargo/advisory-dbs", restore_lines)
+        self.assertIn("key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ needs.scope.outputs.cache_bucket }}", restore_lines)
+        self.assertIn("cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-", restore_lines)
+        save_step = re.search(r"^      - name: Save cargo-deny advisory-db cache\n(.*?)(?=^      - |\Z)", linux_body, flags=re.MULTILINE | re.DOTALL)
+        assert save_step is not None
+        save_lines = {line.strip() for line in save_step.group(1).splitlines()}
+        self.assertIn("if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo_deny_advisory_db_cache.outputs.cache-hit != 'true'", save_lines)
+        self.assertIn("path: ~/.cargo/advisory-dbs", save_lines)
+        self.assertIn("key: ${{ steps.cargo_deny_advisory_db_cache.outputs.cache-primary-key }}", save_lines)
+        windows_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
+        self.assertNotIn("advisory-db", windows_body)
 
     def test_non_rust_paths_and_static_scripts_scope_and_allowlist(self) -> None:
         non_rust_paths = (
@@ -530,7 +522,7 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
         # when paired with a crate-local change that needs no secondary lanes.
         for path in (*non_rust_paths, *static_script_paths):
             with self.subTest(graph_allowlist_path=path):
-                self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]), {"fault": "false", "no_default": "false", "e5": "false"})
+                self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]), {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"})
 
         # Preserve existing Rust and dependency coverage for artifacts/* and sidecars/sentry-telemetry/Cargo.{toml,lock}.
         artifact_out = self.run_classify_stdin("artifacts/m5-handoff/m5-handoff-packet.schema.json\n", mode="check", include_metadata=True)
@@ -573,9 +565,9 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
             in_replay = graph._matches_any(path, graph.E5_BINARY_REPLAY_PATTERNS)
             if is_non_rust:
                 if in_fail_closed:
-                    if self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]) != {"fault": "true", "no_default": "true", "e5": "true"}:
+                    if self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]) != {"fault": "true", "no_default": "true", "e5": "true", "doctest": "true"}:
                         fail_closed_leaks.append(path)
-                elif not in_allowlist or self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]) != {"fault": "false", "no_default": "false", "e5": "false"}:
+                elif not in_allowlist or self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]) != {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"}:
                     missing_from_allowlist.append(path)
             elif in_allowlist and not in_fail_closed and not in_replay:
                 unexpected_allowlisted.append(path)
@@ -595,12 +587,12 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
             with self.subTest(synced_script=synced_script):
                 self.assertEqual(
                     self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", synced_script]),
-                    {"fault": "false", "no_default": "false", "e5": "false"},
+                    {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
                 )
 
         self.assertEqual(
             self.classify_graph_in_process(["crates/pqvcs-server-ops/src/lib.rs", "scripts/naming-guard-baseline.json"]),
-            {"fault": "false", "no_default": "false", "e5": "true"},
+            {"fault": "false", "no_default": "false", "e5": "true", "doctest": "false"},
         )
 
     def test_macos_rust_scope_and_workflow_contract(self) -> None:
@@ -818,7 +810,7 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
                 )
                 self.assertEqual(
                     parse_kv(graph_proc.stdout),
-                    {"fault": "false", "no_default": "false", "e5": "false"},
+                    {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
                 )
 
 

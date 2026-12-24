@@ -339,7 +339,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 )
                 self.assertEqual(
                     self.classify_graph_in_process([binary_replay_path]),
-                    {"fault": "false", "no_default": "false", "e5": "true"},
+                    {"fault": "false", "no_default": "false", "e5": "true", "doctest": "false"},
                 )
 
                 git(repo, "checkout", "-B", f"binary-replay-{idx}", base)
