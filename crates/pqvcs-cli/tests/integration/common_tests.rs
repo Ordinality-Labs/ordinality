@@ -188,6 +188,17 @@ mod test_dir_tests {
     }
 
     #[test]
+    fn hist_new_uses_shared_hist_signer() {
+        use pqvcs_cli_test_support::common::fixture::{Hist, HistSigner};
+        use pqvcs_kernel::crypto::Profile;
+        use pqvcs_kernel::hash::HashAlgorithm;
+
+        let dir = TestDir::new("hist-signer-check");
+        let h = Hist::new(dir.path(), HashAlgorithm::Sha384, Profile::Default);
+        assert!(matches!(h.device, HistSigner::Shared(_)));
+    }
+
+    #[test]
     fn shard_indices_partitions_range_without_drops_or_duplicates() {
         for shards in [4usize, 8] {
             for total in [0u32, 1, 3, 4, 8, 10, 100, 256] {
