@@ -27,6 +27,8 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "e5: ${{ steps.scope.outputs.e5 }}",
             "linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}",
             "windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}",
+            "windows_secondary_build_lanes: ${{ steps.scope.outputs.windows_secondary_build_lanes }}",
+            "windows_secondary_shards: ${{ steps.scope.outputs.windows_secondary_shards }}",
         ):
             self.assertIn(expected, scope_body)
 
@@ -65,16 +67,17 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             upload_archive_match.group(1),
         )
 
-        windows_secondary = self._extract_check_workflow_job_body(
-            workflow_text, "windows_secondary"
+        for job_name, expected in (
+            ("windows_secondary_build", "lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_build_lanes || '[]') }}"),
+            ("windows_secondary_shard", "entry: ${{ fromJSON(needs.scope.outputs.windows_secondary_shards || '[]') }}"),
+        ):
+            self.assertIn(expected, self._extract_check_workflow_job_body(workflow_text, job_name))
+        windows_secondary_build = self._extract_check_workflow_job_body(
+            workflow_text, "windows_secondary_build"
         )
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')",
-            windows_secondary,
-        )
-        self.assertIn(
-            "lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_lanes || '[]') }}",
-            windows_secondary,
+            windows_secondary_build,
         )
         windows_static = self._extract_check_workflow_job_body(
             workflow_text, "windows_static"
@@ -86,7 +89,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             '        run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
             windows_static,
         )
-        for removed_job in ("windows_fault_build", "windows_fault"):
+        for removed_job in ("windows_fault_build", "windows_fault", "windows_secondary"):
             self.assertNotIn(f"\n  {removed_job}:\n", workflow_text)
 
         # Exercise check (linux) gate script with per-lane combinations.
@@ -412,7 +415,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                 1,
             ),
             (
-                "fault_only_enabled_and_windows_secondary_succeeded_passes",
+                "fault_only_enabled_and_build_and_shard_succeeded_passes",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
@@ -423,13 +426,15 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "WINDOWS_SECONDARY_LANES": '["FaultTests"]',
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_STATIC_RESULT": "success",
-                    "WINDOWS_SECONDARY_RESULT": "success",
+                    "WINDOWS_SECONDARY_BUILD_RESULT": "success",
+                    "WINDOWS_SECONDARY_SHARD_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 0,
             ),
             (
-                "fault_only_enabled_but_windows_secondary_skipped_fails",
+                "fault_only_enabled_but_build_skipped_fails",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
@@ -457,7 +462,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_STATIC_RESULT": "success",
-                    "WINDOWS_SECONDARY_RESULT": "failure",
+                    "WINDOWS_SECONDARY_BUILD_RESULT": "failure",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 1,
@@ -697,7 +702,12 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         self.run_gate_script_cases(
             windows_gate_script,
             [(label, env_overrides, expected_rc, None) for label, env_overrides, expected_rc in windows_cases],
-            base_env={"SCOPE_SENTRY_SIDECAR": "false", "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped"},
+            base_env={
+                "WINDOWS_SECONDARY_BUILD_RESULT": "skipped",
+                "WINDOWS_SECONDARY_SHARD_RESULT": "skipped",
+                "SCOPE_SENTRY_SIDECAR": "false",
+                "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
+            },
             use_github_output=False,
             subtest_key="windows_gate_case",
         )

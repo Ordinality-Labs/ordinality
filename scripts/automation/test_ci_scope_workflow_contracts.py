@@ -60,7 +60,15 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
 
         # All six compile jobs plus macos must run Prepare & Prune with active-units,
         # while keeping Save target cache strictly main-push-only.
-        for job_name in ("linux_build", "linux_static", "linux_secondary", "windows_build", "windows_static", "windows_secondary", "macos"):
+        for job_name in (
+            "linux_build",
+            "linux_static",
+            "linux_secondary",
+            "windows_build",
+            "windows_static",
+            "windows_secondary_build",
+            "macos",
+        ):
             with self.subTest(compile_job=job_name):
                 body = self._extract_check_workflow_job_body(workflow_text, job_name)
                 pr_clause = (
@@ -673,8 +681,14 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
     def test_compile_jobs_disable_debuginfo(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         compile_jobs = (
-            "linux_build", "linux_static", "linux_secondary", "linux_sentry_sidecar",
-            "windows_build", "windows_static", "windows_secondary", "windows_sentry_sidecar",
+            "linux_build",
+            "linux_static",
+            "linux_secondary",
+            "linux_sentry_sidecar",
+            "windows_build",
+            "windows_static",
+            "windows_secondary_build",
+            "windows_sentry_sidecar",
             "macos",
         )
         for job_name in compile_jobs:

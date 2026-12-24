@@ -524,6 +524,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_docs_static_scope",
                     "test_gha_sccache_and_scoped_caches",
                     "test_required_checks",
+                    "test_windows_secondary_sharding",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
                 ],
@@ -562,6 +563,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_docs_static_scope",
                     "test_githooks",
                     "test_naming_guard",
+                    "test_windows_secondary_sharding",
                 ],
             ),
             ([".githooks/pre-commit"], ["test_githooks", "test_githooks_zero_diff"]),
@@ -585,6 +587,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_check_static_workers",
                     "test_generate_firewall_graph",
                     "test_sparse_registry_config",
+                    "test_windows_secondary_sharding",
                 ],
             ),
             (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_githooks"]),
@@ -622,7 +625,12 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
             (
                 ["Cargo.toml"],
-                ["test_ci_scope_workflow_contracts", "test_repro_paths", "test_stitch_snapshot"],
+                [
+                    "test_ci_scope_workflow_contracts",
+                    "test_repro_paths",
+                    "test_stitch_snapshot",
+                    "test_windows_secondary_sharding",
+                ],
             ),
             (["README.md", "AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (

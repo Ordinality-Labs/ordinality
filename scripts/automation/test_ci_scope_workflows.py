@@ -48,7 +48,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         compile_jobs = (
             "windows_build",
             "windows_static",
-            "windows_secondary",
+            "windows_secondary_build",
         )
         for job_name in compile_jobs:
             with self.subTest(job=job_name):
@@ -183,7 +183,8 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         for job_name in (
             "windows_build",
-            "windows_secondary",
+            "windows_secondary_build",
+            "windows_secondary_shard",
             "windows_shard",
         ):
             with self.subTest(windows_job=job_name):
@@ -345,7 +346,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         windows_body = self._extract_check_workflow_job_body(workflow_text, "windows")
         self.assertIn(
-            "needs: [scope, windows_build, windows_static, windows_secondary, windows_shard, windows_sentry_sidecar]",
+            "needs: [scope, windows_build, windows_static, windows_secondary_build, windows_secondary_shard, windows_shard, windows_sentry_sidecar]",
             windows_body,
         )
 
