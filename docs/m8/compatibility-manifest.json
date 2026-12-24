@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 61413,
-      "sha384": "sha384:ec2a89ac59fb5163b8680ab18f48c56121bed3fdecb141f1d9dfe93b4b65055d2e47a8b0f34378c87269fdc10e92a482",
+      "bytes": 61371,
+      "sha384": "sha384:7402318047d39d5b9e1cd0fd122fb19480e25e8c87beb64d3bf60cb08d6e90859f91ec6eb04c4c1bc2333e10f6140317",
       "notes": "M2 local daily-driver formats"
     },
     {
@@ -1076,8 +1076,8 @@
       "path": "docs/m6/local_baseline.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 31767,
-      "sha384": "sha384:0e36d52f956032ec2ca9e2c140513b05d32d2564480535a650df8a123117babbcb415862e6fbce826388d38ccd1aaf9c",
+      "bytes": 31783,
+      "sha384": "sha384:421ca1f958bea28da5f9b6095bd92cecc4692d06f4efea25f712d4bfe09b379a925a54fa5db21ada6510363a63abfe6f",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {

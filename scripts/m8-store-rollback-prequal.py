@@ -605,6 +605,8 @@ def main() -> int:
             "--locked",
             "-p",
             "pqvcs-hosted-store",
+            "--features",
+            "postgres",
             "--test",
             "m8_transaction_live_postgres",
             "--",

@@ -199,29 +199,7 @@ pub(crate) struct ProducedProof {
     pub(crate) ord_invocations: usize,
 }
 
-pub(crate) fn collect_signer_files(repo: &Path) -> Vec<(String, Vec<u8>)> {
-    let signers_dir = repo.join(".ord/signers");
-    let mut files = Vec::new();
-    for entry in fs::read_dir(&signers_dir).unwrap() {
-        let entry = entry.unwrap();
-        let path = entry.path();
-        if path.is_file() {
-            files.push((
-                entry.file_name().to_string_lossy().into_owned(),
-                fs::read(&path).unwrap(),
-            ));
-        }
-    }
-    files.sort_by(|left, right| left.0.cmp(&right.0));
-    files
-}
-
-pub(crate) fn write_signer_files(files: &[(String, Vec<u8>)], directory: &Path) {
-    fs::create_dir_all(directory).unwrap();
-    for (name, bytes) in files {
-        fs::write(directory.join(name), bytes).unwrap();
-    }
-}
+pub(crate) use crate::m6_cache::{collect_signer_files, write_signer_files};
 
 fn ord_in(work: &Path, keys: &Path, sign_keys: &Path, args: &[&str]) -> Output {
     crate::common::hosted::ord_in(&ord_binary(), work, keys, sign_keys, args)

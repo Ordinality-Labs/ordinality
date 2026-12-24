@@ -491,7 +491,6 @@ if [ "$needs_docs_static" = "true" ]; then
     step "documentation honesty check" without_hook_git_environment "$python_bin" -m unittest discover -s scripts -p 'test_doc_honesty.py'
     step "CLI user-guide documentation coverage" without_hook_git_environment "$python_bin" scripts/check-cli-docs-coverage.py
     step "prototype suite audit" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py
-    step "action-log workbench prototype audit" without_hook_git_environment "$python_bin" docs/prototypes/action-log-workbench/prototype_audit.py
 fi
 
 if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ] || [ "$needs_m8_lab" = "true" ]; then
