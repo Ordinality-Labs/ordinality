@@ -38,5 +38,6 @@ mod common;
 mod common_tests;
 mod golden_wc_state;
 mod undo_run;
+mod undo_run_preview;
 #[cfg(windows)]
 mod wc_windows;
