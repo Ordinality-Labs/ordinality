@@ -36,7 +36,12 @@ mod close;
 mod metadata;
 mod policy;
 mod scope;
-use close::agent_close;
+#[cfg(test)]
+use close::end_run;
+use close::{
+    agent_close, delegation_expired, end_unlaunched_run, finalize_after_child_exit,
+    resolve_child_exit_after_end,
+};
 pub(crate) use close::{close_dead_runs, AgentCloseArgs};
 use metadata::{
     append_metadata_json, exit_code_for_metadata, format_list_summary, format_run_status_label,
@@ -45,8 +50,7 @@ use metadata::{
 pub(crate) use policy::AgentPolicyArgs;
 use policy::{agent_policy, check_args, resolve_agent_policy};
 use scope::{
-    append_scope_json, build_delegation_patterns, delegation_scope_patterns,
-    enforce_view_diff_scope, write_scope_lines,
+    append_scope_json, build_delegation_patterns, delegation_scope_patterns, write_scope_lines,
 };
 pub(crate) use scope::{enforce_agent_scope, uncovered_paths};
 
@@ -184,6 +188,9 @@ pub(crate) struct AgentArgs {
     /// Clear inherited preference and profile deny paths for this run only.
     #[arg(long = "no-default-deny")]
     pub no_default_deny: bool,
+    /// Preserve the child process exit status even if the delegation expires before the run closes.
+    #[arg(long = "allow-expired-exit")]
+    pub allow_expired_exit: bool,
     /// The command to run, after `--`.
     #[arg(last = true, required = true)]
     pub command: Vec<OsString>,
@@ -334,11 +341,11 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
             if SystemClock.now() < expiry {
                 match end_unlaunched_run(&repo, &mut idx, &agent) {
                     Ok(()) => {}
-                    Err(CliError::AgentWindow) => delegation_expired(),
+                    Err(CliError::AgentWindow) => delegation_expired(None),
                     Err(e) => eprintln!("ord: warning: could not end the agent run: {e}"),
                 }
             } else {
-                delegation_expired();
+                delegation_expired(None);
             }
             drop(agent);
             drop(active);
@@ -361,28 +368,36 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         guard.clear_child();
     }
 
-    // Step 6: reopen the repository, take the end Snapshot and record the
-    // end Operation, both as the Agent_Key. When the Delegation expired while
-    // the child ran, nothing more is recorded and the next writing command
-    // closes the run as dead.
+    // Step 6: reopen the repository, record child exit metadata, then take the
+    // end Snapshot and record the end Operation as the Agent_Key. When the
+    // Delegation expired before or during end_run, nothing more is recorded and
+    // the next writing command closes the run as dead.
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    run_metadata.exit_code = Some(exit_code_for_metadata(status));
-    write_run_metadata(&repo, &run, &run_metadata)?;
-    let mut idx = super::open_index_write(&repo)?;
-    if SystemClock.now() < expiry {
-        end_run(&repo, &mut idx, &agent)?;
-    } else {
-        delegation_expired();
-    }
+    let child_exit_code = exit_code_for_metadata(status);
+    let exit_status = status.code().unwrap_or(1);
+    let end_result = finalize_after_child_exit(
+        &repo,
+        &run,
+        &mut run_metadata,
+        &agent,
+        expiry,
+        SystemClock.now(),
+        child_exit_code,
+    );
 
     // The key is dropped before the lock is released and before a nonzero
-    // status exits the process.
+    // status or error exits the process.
     drop(agent);
     drop(active);
-    drop(idx);
     drop(repo);
     drop(signal_guard);
-    Ok(status.code().unwrap_or(1))
+
+    resolve_child_exit_after_end(
+        end_result,
+        child_exit_code,
+        exit_status,
+        args.allow_expired_exit,
+    )
 }
 
 /// The writing-command preparation needed at `ord agent` start. Pending and
@@ -420,9 +435,6 @@ fn recovery_needed(repo: &Repo) -> Result<bool, CliError> {
         .values()
         .any(|r| matches!(r.state, PathState::Pending { .. })))
 }
-
-mod end;
-use end::end_run;
 
 /// Creates `.ord/runs/<Run_ID hex>/active` and holds its exclusive lock in
 /// the returned open file (Requirement 13.9).
@@ -506,20 +518,6 @@ fn current_view(repo: &Repo, idx: &OpIndex) -> Result<View, CliError> {
         "the repository has no init operation",
     ))?;
     Ok(View::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
-}
-
-/// Records the run end Operation for a run whose command could not be
-/// started. No Snapshot is taken: nothing ran, so no working-copy change
-/// belongs to the run, and a later writing command never closes it as dead.
-fn end_unlaunched_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
-    let view = current_view(repo, idx)?;
-    record(repo, idx, agent, op_type::RUN_END, &view, &[], None)?;
-    Ok(())
-}
-
-/// Says why step 6 recorded nothing.
-fn delegation_expired() {
-    eprintln!("ord: the agent run's delegation expired; recording no end operation");
 }
 
 /// Maximum file size (in bytes) for computing line-level diffstats in `agent show`.
@@ -1126,8 +1124,8 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "{}",
                 style.header(&format!("changed ({}):", diffs.len()))
             );
-            render_stat_entries(&mut out, diffs, "  ");
-            render_stat_summary(&mut out, diffs);
+            render_stat_entries_styled(&mut out, diffs, "  ", style);
+            render_stat_summary_styled(&mut out, diffs, style);
         }
     } else {
         let _ = writeln!(
@@ -1160,7 +1158,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         if let Some(diffs) = &diffs {
             if !diffs.is_empty() {
                 out.push('\n');
-                render_patches(&mut out, diffs);
+                render_patches_styled(&mut out, diffs, style);
             }
         }
     }
@@ -1204,14 +1202,14 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
     }
-    super::log::print(&out)
+    super::log::print_paged(&out, ctx)
 }
 
 mod diff;
 pub(crate) use diff::filter_changed_paths;
 use diff::{
-    agent_diff, compute_run_diffs, diff_files_json, diff_summary_json, render_patches,
-    render_stat_entries, render_stat_summary,
+    agent_diff, compute_run_diffs, diff_files_json, diff_summary_json, render_patches_styled,
+    render_stat_entries_styled, render_stat_summary_styled,
 };
 
 fn style_file_action(action: FileAction, style: crate::term::Style) -> String {

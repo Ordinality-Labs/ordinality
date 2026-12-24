@@ -10,12 +10,14 @@ use crate::git::binary::Git;
 use crate::git::colocate;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::refs::{GitState, RefUpdate};
+use crate::git::{git_unavailable_error, GitUnavailablePolicy};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Repo;
 
 pub(super) fn resolve_git_and_config(
     repo: &Repo,
     ctx: Option<&mut BridgeContext>,
+    policy: GitUnavailablePolicy,
 ) -> Result<Option<(Git, GitConfig)>, CliError> {
     let (cached_git, cached_cfg) = match ctx {
         Some(ctx) => (ctx.take_git(), ctx.take_config()),
@@ -30,6 +32,9 @@ pub(super) fn resolve_git_and_config(
         (Some(git), None) => match config::read(&git, repo) {
             Ok(cfg) => Ok(Some((git, cfg))),
             Err(CliError::GitOwnershipRefused(message)) => {
+                if matches!(policy, GitUnavailablePolicy::Fail) {
+                    return Err(CliError::GitOwnershipRefused(message));
+                }
                 print_git_ownership_refused(&message);
                 Ok(None)
             }
@@ -39,6 +44,9 @@ pub(super) fn resolve_git_and_config(
             let git = match Git::find(repo.root()) {
                 Ok(git) => git,
                 Err(unavailable) => {
+                    if matches!(policy, GitUnavailablePolicy::Fail) {
+                        return Err(git_unavailable_error(unavailable.0));
+                    }
                     print_git_unavailable(unavailable.0);
                     return Ok(None);
                 }
@@ -50,10 +58,16 @@ pub(super) fn resolve_git_and_config(
         (None, None) => match config::find_and_read(repo) {
             Ok(FoundGitConfig::Ready(git, cfg)) => Ok(Some((git, *cfg))),
             Ok(FoundGitConfig::Unavailable(unavailable)) => {
+                if matches!(policy, GitUnavailablePolicy::Fail) {
+                    return Err(git_unavailable_error(unavailable.0));
+                }
                 print_git_unavailable(unavailable.0);
                 Ok(None)
             }
             Err(CliError::GitOwnershipRefused(message)) => {
+                if matches!(policy, GitUnavailablePolicy::Fail) {
+                    return Err(CliError::GitOwnershipRefused(message));
+                }
                 print_git_ownership_refused(&message);
                 Ok(None)
             }
