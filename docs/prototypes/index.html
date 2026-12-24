@@ -276,7 +276,7 @@
                 </div>
                 <div class="card-footer">
                   <span id="bridge-table-summary">Showing 3 of 3 tracked bridge revisions</span>
-                  <span>Click any row to inspect tree &amp; ref state</span>
+                  <span>Click or press Enter/Space on any row to inspect tree &amp; ref state</span>
                 </div>
               </section>
 
@@ -896,11 +896,12 @@
         </div>
         <button type="button" class="btn btn-sm" id="close-cli-btn">Close</button>
       </div>
-      <div class="cli-drawer-body" id="cli-log-entries"></div>
+      <div class="cli-drawer-body" id="cli-log-entries" tabindex="0" role="region" aria-label="ord CLI command log output"></div>
     </aside>
   </div>
 
   <script src="./live-announcer.js"></script>
+  <script src="./keyboard-widgets.js"></script>
   <script src="./fixtures.js"></script>
   <script src="./app.js"></script>
 </body>
