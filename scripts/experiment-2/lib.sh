@@ -979,12 +979,69 @@ e2e_normalize_file() {
     fi
 }
 
-e2e_file_manifest() {
-    local root="$1"
-    (
-        cd "$root" || exit 1
-        local all_paths=() all_rels=() all_kinds=() reg_paths=()
-        local path local_rel
+# Probe once per shell whether `find` supports GNU `-printf`.
+e2e_probe_find_printf() {
+    if [ -z "${E2E_FIND_HAS_PRINTF:-}" ]; then
+        local out
+        if out="$(find . -maxdepth 0 -printf '%y' 2>/dev/null)" && [ "${out%$'\r'}" = "d" ]; then
+            E2E_FIND_HAS_PRINTF=1
+        else
+            E2E_FIND_HAS_PRINTF=0
+        fi
+    fi
+}
+
+# Probe once per shell whether `git for-each-ref` supports `--exclude` (Git >= 2.45).
+e2e_probe_git_for_each_ref_exclude() {
+    local repo="${1:-.}"
+    if [ -z "${E2E_GIT_FOR_EACH_REF_EXCLUDE:-}" ]; then
+        if git -C "$repo" for-each-ref --exclude='refs/ord/*' --count=0 >/dev/null 2>&1; then
+            E2E_GIT_FOR_EACH_REF_EXCLUDE=1
+        else
+            E2E_GIT_FOR_EACH_REF_EXCLUDE=0
+        fi
+    fi
+}
+
+e2e_file_manifest_cwd() {
+    local all_paths=() all_rels=() all_kinds=() all_targets=() reg_paths=() modes=() hashes=()
+    local path local_rel
+
+    if [ "${E2E_FIND_HAS_PRINTF:-0}" = "1" ]; then
+        local rec rest ftype fmode ftarget
+        while IFS= read -r -d '' rec; do
+            rec="${rec%$'\r'}"
+            path="${rec%%$'\t'*}"
+            local_rel="${path#./}"
+            [ "$local_rel" = "." ] && continue
+            rest="${rec#*$'\t'}"
+            ftype="${rest%%$'\t'*}"
+            rest="${rest#*$'\t'}"
+            fmode="${rest%%$'\t'*}"
+            ftarget="${rest#*$'\t'}"
+            all_rels+=("$local_rel")
+            case "$ftype" in
+                l)
+                    all_kinds+=("L")
+                    all_targets+=("${ftarget%$'\r'}")
+                    ;;
+                f)
+                    all_kinds+=("F")
+                    all_targets+=("")
+                    reg_paths+=("$path")
+                    modes+=("${fmode%$'\r'}")
+                    ;;
+                d)
+                    all_kinds+=("D")
+                    all_targets+=("")
+                    ;;
+                *)
+                    all_kinds+=("O")
+                    all_targets+=("")
+                    ;;
+            esac
+        done < <(find . \( -name .git -o -name .ord \) -prune -o -printf '%p\t%y\t%m\t%l\0' 2>/dev/null | LC_ALL=C sort -z)
+    else
         while IFS= read -r -d '' path; do
             local_rel="${path#./}"
             [ "$local_rel" = "." ] && continue
@@ -1001,20 +1058,21 @@ e2e_file_manifest() {
                 all_kinds+=("O")
             fi
         done < <(find . \( -name .git -o -name .ord \) -prune -o -print0 2>/dev/null | LC_ALL=C sort -z)
+    fi
 
-        local modes=() hashes=()
-        local reg_count="${#reg_paths[@]}"
-        if [ "$reg_count" -gt 0 ]; then
-            local chunk_size=500 offset=0 chunk_end chunk_len line
-            local chunk=() chunk_modes=() chunk_hashes=()
-            while [ "$offset" -lt "$reg_count" ]; do
-                chunk_end=$((offset + chunk_size))
-                if [ "$chunk_end" -gt "$reg_count" ]; then
-                    chunk_end="$reg_count"
-                fi
-                chunk_len=$((chunk_end - offset))
-                chunk=("${reg_paths[@]:offset:chunk_len}")
+    local reg_count="${#reg_paths[@]}"
+    if [ "$reg_count" -gt 0 ]; then
+        local chunk_size=500 offset=0 chunk_end chunk_len line
+        local chunk=() chunk_modes=() chunk_hashes=()
+        while [ "$offset" -lt "$reg_count" ]; do
+            chunk_end=$((offset + chunk_size))
+            if [ "$chunk_end" -gt "$reg_count" ]; then
+                chunk_end="$reg_count"
+            fi
+            chunk_len=$((chunk_end - offset))
+            chunk=("${reg_paths[@]:offset:chunk_len}")
 
+            if [ "${E2E_FIND_HAS_PRINTF:-0}" != "1" ]; then
                 chunk_modes=()
                 while IFS= read -r line; do
                     chunk_modes+=("${line%$'\r'}")
@@ -1023,69 +1081,113 @@ e2e_file_manifest() {
                     chunk_modes=()
                     local p m
                     for p in "${chunk[@]}"; do
-                        m="$(stat -c '%a' -- "$p" 2>/dev/null || printf '?')" || exit 1
+                        m="$(stat -c '%a' -- "$p" 2>/dev/null || printf '?')" || return 1
                         chunk_modes+=("${m%$'\r'}")
                     done
                 fi
                 modes+=("${chunk_modes[@]}")
+            fi
 
+            chunk_hashes=()
+            while IFS= read -r line; do
+                chunk_hashes+=("${line%% *}")
+            done < <(sha256sum -- "${chunk[@]}" 2>/dev/null)
+            if [ "${#chunk_hashes[@]}" -ne "$chunk_len" ]; then
                 chunk_hashes=()
-                while IFS= read -r line; do
-                    chunk_hashes+=("${line%% *}")
-                done < <(sha256sum -- "${chunk[@]}" 2>/dev/null)
-                if [ "${#chunk_hashes[@]}" -ne "$chunk_len" ]; then
-                    chunk_hashes=()
-                    local p h
-                    for p in "${chunk[@]}"; do
-                        h="$(sha256sum -- "$p" 2>/dev/null | awk 'NR == 1 { print $1 }')" || exit 1
-                        chunk_hashes+=("$h")
-                    done
-                fi
-                hashes+=("${chunk_hashes[@]}")
+                local p h
+                for p in "${chunk[@]}"; do
+                    h="$(sha256sum -- "$p" 2>/dev/null | awk 'NR == 1 { print $1 }')" || return 1
+                    chunk_hashes+=("$h")
+                done
+            fi
+            hashes+=("${chunk_hashes[@]}")
 
-                offset="$chunk_end"
-            done
-        fi
-
-        local i reg_i=0 kind target
-        for ((i = 0; i < ${#all_paths[@]}; i++)); do
-            kind="${all_kinds[i]}"
-            case "$kind" in
-                L)
-                    target="$(readlink "${all_paths[i]}")" || exit 1
-                    printf 'L %s -> %s\n' "${all_rels[i]}" "$target"
-                    ;;
-                F)
-                    printf 'F %s %s %s\n' "${modes[reg_i]}" "${hashes[reg_i]}" "${all_rels[i]}"
-                    reg_i=$((reg_i + 1))
-                    ;;
-                D)
-                    printf 'D %s\n' "${all_rels[i]}"
-                    ;;
-                *)
-                    printf 'O %s\n' "${all_rels[i]}"
-                    ;;
-            esac
+            offset="$chunk_end"
         done
-    )
+    fi
+
+    local i reg_i=0 kind target
+    for ((i = 0; i < ${#all_rels[@]}; i++)); do
+        kind="${all_kinds[i]}"
+        case "$kind" in
+            L)
+                if [ "${E2E_FIND_HAS_PRINTF:-0}" = "1" ]; then
+                    target="${all_targets[i]}"
+                else
+                    target="$(readlink "${all_paths[i]}")" || return 1
+                fi
+                printf 'L %s -> %s\n' "${all_rels[i]}" "$target"
+                ;;
+            F)
+                printf 'F %s %s %s\n' "${modes[reg_i]}" "${hashes[reg_i]}" "${all_rels[i]}"
+                reg_i=$((reg_i + 1))
+                ;;
+            D)
+                printf 'D %s\n' "${all_rels[i]}"
+                ;;
+            *)
+                printf 'O %s\n' "${all_rels[i]}"
+                ;;
+        esac
+    done
+}
+
+e2e_file_manifest() {
+    local root="$1"
+    e2e_probe_find_printf
+    if [ "$root" = "." ]; then
+        e2e_file_manifest_cwd
+    else
+        (
+            cd "$root" || exit 1
+            e2e_file_manifest_cwd
+        )
+    fi
 }
 
 e2e_capture_state() {
     local repo="$1" out="$2"
+    e2e_probe_git_for_each_ref_exclude "$repo"
+    e2e_probe_find_printf
     (
         cd "$repo" || exit 1
         {
             printf '[head]\n'
-            git symbolic-ref -q HEAD || printf '<detached-or-unborn>\n'
-            git rev-parse --verify HEAD 2>/dev/null || printf '<no-head>\n'
+            local head_out head_oid head_ref
+            if head_out="$(git rev-parse HEAD --symbolic-full-name HEAD 2>/dev/null)" && [ "$head_out" != "${head_out#*$'\n'}" ]; then
+                head_oid="${head_out%%$'\n'*}"
+                head_ref="${head_out#*$'\n'}"
+                head_oid="${head_oid%$'\r'}"
+                head_ref="${head_ref%$'\r'}"
+                if [ -z "$head_ref" ] || [ "$head_ref" = "HEAD" ]; then
+                    head_ref='<detached-or-unborn>'
+                fi
+                printf '%s\n%s\n' "$head_ref" "$head_oid"
+            else
+                git symbolic-ref -q HEAD || printf '<detached-or-unborn>\n'
+                printf '<no-head>\n'
+            fi
+
             printf '[refs]\n'
-            git for-each-ref --format='%(refname) %(objectname) %(objecttype)' 2>/dev/null | grep -v '^refs/ord/' || true
-            printf '[index]\n'
-            git ls-files --stage || exit 1
-            printf '[index-tags]\n'
-            git ls-files -t || exit 1
+            if [ "${E2E_GIT_FOR_EACH_REF_EXCLUDE:-0}" = "1" ]; then
+                git for-each-ref --exclude='refs/ord/*' --format='%(refname) %(objectname) %(objecttype)' 2>/dev/null || true
+            else
+                git for-each-ref --format='%(refname) %(objectname) %(objecttype)' 2>/dev/null | grep -v '^refs/ord/' || true
+            fi
+
+            local ls_out index_stage="" index_tags="" ls_line
+            ls_out="$(git ls-files --stage -t)" || exit 1
+            if [ -n "$ls_out" ]; then
+                while IFS= read -r ls_line; do
+                    ls_line="${ls_line%$'\r'}"
+                    index_stage+="${ls_line#* }"$'\n'
+                    index_tags+="${ls_line%% *} ${ls_line#*$'\t'}"$'\n'
+                done <<< "$ls_out"
+            fi
+            printf '[index]\n%s[index-tags]\n%s' "$index_stage" "$index_tags"
+
             printf '[files]\n'
-            e2e_file_manifest . || exit 1
+            e2e_file_manifest_cwd || exit 1
         }
     ) >"$out" 2>"$out.err"
 }
@@ -1337,6 +1439,11 @@ e2e_run_command_matrix() {
         planned_cats+=("$category")
         planned_rows+=("$E2E_WORK/rows/commands/$(printf '%03d' "$index")-$cmd")
     done < "$commands_file"
+
+    e2e_probe_find_printf
+    if [ -n "${E2E_GIT_BIN:-}" ] && [ -e "${E2E_ROOT:-}/.git" ]; then
+        e2e_probe_git_for_each_ref_exclude "$E2E_ROOT"
+    fi
 
     local i row_index
     if [ "$jobs" -le 1 ]; then
