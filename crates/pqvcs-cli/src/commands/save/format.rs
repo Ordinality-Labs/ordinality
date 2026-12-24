@@ -5,7 +5,31 @@ use std::path::Path;
 use crate::display::escape;
 use crate::term::Style;
 
+#[cfg(test)]
 pub(super) fn format_save_confirmation(
+    short_id: &str,
+    added: usize,
+    modified: usize,
+    deleted: usize,
+    description: &[u8],
+    proof_path: Option<&Path>,
+    style: Style,
+) -> String {
+    format_save_confirmation_with_verb(
+        "saved",
+        short_id,
+        added,
+        modified,
+        deleted,
+        description,
+        proof_path,
+        style,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn format_save_confirmation_with_verb(
+    verb: &str,
     short_id: &str,
     added: usize,
     modified: usize,
@@ -16,7 +40,7 @@ pub(super) fn format_save_confirmation(
 ) -> String {
     let mut text = format!(
         "{} {} ({}, {}, {})",
-        style.ok("saved"),
+        style.ok(verb),
         style.change_id_unique(short_id),
         style.added(&format!("{added} added")),
         style.modified(&format!("{modified} modified")),

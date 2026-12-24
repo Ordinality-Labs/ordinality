@@ -5,6 +5,7 @@ mod cli_apply;
 mod cli_branch_switch;
 mod cli_config_discovery;
 mod cli_context_and_config;
+mod cli_daily_vcs;
 mod cli_diff;
 mod cli_doctor_gc;
 mod cli_dsl_diagnostics;
