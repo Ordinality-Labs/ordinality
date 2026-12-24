@@ -211,10 +211,7 @@ fn remove_marker(repo: &Repo) -> Result<(), CliError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(CliError::io(path.as_path(), e)),
     }
-    if let Some(parent) = path.parent() {
-        flush_dir(parent)?;
-    }
-    Ok(())
+    path.parent().map_or(Ok(()), flush_dir)
 }
 
 fn parse_object_id(value: &str) -> Result<ObjectId, CliError> {
@@ -2091,9 +2088,11 @@ fn finish_interrupted_refs(
             }
         }
     } else {
-        // Legacy markers carry no observed refs; fall back to the previous Sync_Point.
+        // Legacy markers carry no observed refs. Keep them readable and use
+        // the previous Sync_Point exactly as recovery did before the keys existed.
         let previous_refs = previous.map(sync_ref_map).unwrap_or_default();
-        let mut names: BTreeSet<_> = previous_refs.keys().cloned().collect();
+        let mut names = BTreeSet::new();
+        names.extend(previous_refs.keys().cloned());
         names.extend(planned_refs.keys().cloned());
         let no_previous = previous.is_none();
         for name in names {
