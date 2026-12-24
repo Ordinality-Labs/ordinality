@@ -389,6 +389,7 @@ fn records_text_binary_and_mode_conflicts() {
             (b"text.txt", EntryKind::File, b"a\nb\n"),
             (b"bin.dat", EntryKind::File, b"\x00\x01"),
             (b"script.sh", EntryKind::File, b"echo hi\n"),
+            (b"link_or_file", EntryKind::File, b"target\n"),
         ],
     );
     let ours = store_tree(
@@ -397,6 +398,7 @@ fn records_text_binary_and_mode_conflicts() {
             (b"text.txt", EntryKind::File, b"a\nours\n"),
             (b"bin.dat", EntryKind::File, b"\x00\x02"),
             (b"script.sh", EntryKind::Executable, b"echo hi\n"),
+            (b"link_or_file", EntryKind::Symlink, b"target\n"),
         ],
     );
     let theirs = store_tree(
@@ -405,6 +407,7 @@ fn records_text_binary_and_mode_conflicts() {
             (b"text.txt", EntryKind::File, b"a\ntheirs\n"),
             (b"bin.dat", EntryKind::File, b"\x00\x03"),
             (b"script.sh", EntryKind::File, b"echo bye\n"),
+            (b"link_or_file", EntryKind::File, b"other\n"),
         ],
     );
 
@@ -413,11 +416,17 @@ fn records_text_binary_and_mode_conflicts() {
         res.conflicts,
         vec![
             b"bin.dat".to_vec(),
-            b"script.sh".to_vec(),
+            b"link_or_file".to_vec(),
             b"text.txt".to_vec(),
         ]
     );
     let flat = flatten_tree(&store, &res.tree).unwrap();
+    // Non-conflicting mode + text change on script.sh merges cleanly.
+    assert_eq!(flat[b"script.sh".as_slice()].kind, EntryKind::Executable);
+    assert_eq!(
+        read_file(&store, &flat[b"script.sh".as_slice()].target).unwrap(),
+        b"echo bye\n"
+    );
     for path in &res.conflicts {
         let entry = &flat[path];
         assert_eq!(entry.kind, EntryKind::Conflict);
@@ -883,4 +892,74 @@ fn cancels_matching_terms_and_collapses_when_resolved() {
     );
     assert!(replayed.conflicts.is_empty());
     assert_eq!(replayed.tree, resolved);
+}
+
+#[test]
+fn merges_non_conflicting_mode_and_text_changes_cleanly() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+
+    // 1. Ours edits text, theirs adds +x (and edits a disjoint line).
+    let base = store_tree(
+        &store,
+        &[(b"run.sh", EntryKind::File, b"#!/bin/sh\na\nb\nc\nd\n")],
+    );
+    let ours = store_tree(
+        &store,
+        &[(b"run.sh", EntryKind::File, b"#!/bin/sh\na-ours\nb\nc\nd\n")],
+    );
+    let theirs = store_tree(
+        &store,
+        &[(
+            b"run.sh",
+            EntryKind::Executable,
+            b"#!/bin/sh\na\nb\nc\nd-theirs\n",
+        )],
+    );
+    let res = assert_differential_eq(&store, &base, &ours, &theirs, ConflictOrigin::Merge);
+    assert!(res.conflicts.is_empty());
+    let flat = flatten_tree(&store, &res.tree).unwrap();
+    assert_eq!(flat[b"run.sh".as_slice()].kind, EntryKind::Executable);
+    assert_eq!(
+        read_file(&store, &flat[b"run.sh".as_slice()].target).unwrap(),
+        b"#!/bin/sh\na-ours\nb\nc\nd-theirs\n"
+    );
+
+    // 2. Ours removes +x, theirs edits text -> resolves to File with theirs's text.
+    let base2 = store_tree(&store, &[(b"tool.sh", EntryKind::Executable, b"v1\n")]);
+    let ours2 = store_tree(&store, &[(b"tool.sh", EntryKind::File, b"v1\n")]);
+    let theirs2 = store_tree(&store, &[(b"tool.sh", EntryKind::Executable, b"v2\n")]);
+    let res2 = assert_differential_eq(&store, &base2, &ours2, &theirs2, ConflictOrigin::Merge);
+    assert!(res2.conflicts.is_empty());
+    let flat2 = flatten_tree(&store, &res2.tree).unwrap();
+    assert_eq!(flat2[b"tool.sh".as_slice()].kind, EntryKind::File);
+    assert_eq!(
+        read_file(&store, &flat2[b"tool.sh".as_slice()].target).unwrap(),
+        b"v2\n"
+    );
+
+    // 3. Both sides add +x with disjoint text edits -> resolves to Executable.
+    let base3 = store_tree(&store, &[(b"both.sh", EntryKind::File, b"1\n2\n3\n")]);
+    let ours3 = store_tree(
+        &store,
+        &[(b"both.sh", EntryKind::Executable, b"1-o\n2\n3\n")],
+    );
+    let theirs3 = store_tree(
+        &store,
+        &[(b"both.sh", EntryKind::Executable, b"1\n2\n3-t\n")],
+    );
+    let res3 = assert_differential_eq(&store, &base3, &ours3, &theirs3, ConflictOrigin::Merge);
+    assert!(res3.conflicts.is_empty());
+    let flat3 = flatten_tree(&store, &res3.tree).unwrap();
+    assert_eq!(flat3[b"both.sh".as_slice()].kind, EntryKind::Executable);
+    assert_eq!(
+        read_file(&store, &flat3[b"both.sh".as_slice()].target).unwrap(),
+        b"1-o\n2\n3-t\n"
+    );
+
+    // 4. Conflicting text with a mode change still records a conflict.
+    let base4 = store_tree(&store, &[(b"c.sh", EntryKind::File, b"line\n")]);
+    let ours4 = store_tree(&store, &[(b"c.sh", EntryKind::Executable, b"ours\n")]);
+    let theirs4 = store_tree(&store, &[(b"c.sh", EntryKind::File, b"theirs\n")]);
+    let res4 = assert_differential_eq(&store, &base4, &ours4, &theirs4, ConflictOrigin::Merge);
+    assert_eq!(res4.conflicts, vec![b"c.sh".to_vec()]);
 }
