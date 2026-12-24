@@ -14,9 +14,9 @@
 //! - `ord workspace doctor` — strictly read-only orphan-work and workspace
 //!   health diagnosis (`pqvcs/orphan-report/v1`).
 
-pub mod doctor;
+mod doctor;
 mod doctor_helpers;
-pub mod render;
+mod render;
 
 use std::fs::{self, OpenOptions, TryLockError};
 use std::io;
@@ -41,8 +41,8 @@ use crate::repo::{flush_dir, LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
 use crate::wc::scan;
-use crate::workspace::durability::{cleanup_stale_temps, write_atomic_b1_b3};
-use crate::workspace::{
+use pqvcs_cli_core::workspace::durability::{cleanup_stale_temps, write_atomic_b1_b3};
+use pqvcs_cli_core::workspace::{
     default_owner, discover_workspaces, validate_workspace_name, workspace_branch_name,
     workspace_lock_path, workspace_state_dir, workspace_state_path, DiscoveredWorkspace,
     RecoveryJournal, WorkspaceId, WorkspaceLink, WorkspaceRole, WorkspaceState, RECOVERY_DIR,
@@ -58,7 +58,7 @@ use render::{
 
 /// Subcommands of `ord workspace`.
 #[derive(Debug, Subcommand)]
-pub enum WorkspaceCommand {
+pub(crate) enum WorkspaceCommand {
     /// Create a new linked local workspace sharing this repository's history.
     Add(WorkspaceAddArgs),
     /// List the primary workspace and all linked workspaces.
@@ -75,87 +75,87 @@ pub enum WorkspaceCommand {
 
 /// Arguments of `ord workspace add`.
 #[derive(Debug, Args)]
-pub struct WorkspaceAddArgs {
+pub(crate) struct WorkspaceAddArgs {
     /// Unique workspace name (cannot be `"primary"` or start with `"workspace:"`).
     #[arg(value_name = "NAME")]
-    pub name: String,
+    pub(crate) name: String,
     /// Directory path for the new linked workspace root.
     #[arg(value_name = "PATH")]
-    pub path: PathBuf,
+    pub(crate) path: PathBuf,
     /// Revision or revset to base the new workspace on (defaults to current `@`).
     #[arg(short = 'r', long = "rev", value_name = "REV")]
-    pub rev: Option<String>,
+    pub(crate) rev: Option<String>,
     /// Owner label for this workspace (defaults to current OS user).
     #[arg(long = "owner", value_name = "OWNER")]
-    pub owner: Option<String>,
+    pub(crate) owner: Option<String>,
     /// Integration target branch name (defaults to `"main"`).
     #[arg(long = "target", value_name = "BRANCH")]
-    pub target: Option<String>,
+    pub(crate) target: Option<String>,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord workspace list`.
 #[derive(Debug, Args)]
-pub struct WorkspaceListArgs {
+pub(crate) struct WorkspaceListArgs {
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord workspace show`.
 #[derive(Debug, Args)]
-pub struct WorkspaceShowArgs {
+pub(crate) struct WorkspaceShowArgs {
     /// Optional workspace name or ID (defaults to the current workspace).
     #[arg(value_name = "NAME")]
-    pub name: Option<String>,
+    pub(crate) name: Option<String>,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord workspace relink`.
 #[derive(Debug, Args)]
-pub struct WorkspaceRelinkArgs {
+pub(crate) struct WorkspaceRelinkArgs {
     /// Workspace name or 32-hex ID to relink.
     #[arg(value_name = "NAME")]
-    pub name: String,
+    pub(crate) name: String,
     /// New root directory path for the workspace.
     #[arg(value_name = "PATH")]
-    pub path: PathBuf,
+    pub(crate) path: PathBuf,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord workspace forget`.
 #[derive(Debug, Args)]
-pub struct WorkspaceForgetArgs {
+pub(crate) struct WorkspaceForgetArgs {
     /// Linked workspace name or 32-hex ID to forget.
     #[arg(value_name = "NAME")]
-    pub name: String,
+    pub(crate) name: String,
     /// Human-only override: record a RESCUE snapshot first and force removal.
     #[arg(long)]
-    pub force: bool,
+    pub(crate) force: bool,
     /// Also delete the linked workspace's root directory from disk.
     #[arg(long = "delete-root")]
-    pub delete_root: bool,
+    pub(crate) delete_root: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord workspace doctor`.
 #[derive(Debug, Args)]
-pub struct WorkspaceDoctorArgs {
+pub(crate) struct WorkspaceDoctorArgs {
     /// Write the `pqvcs/orphan-report/v1` JSON envelope instead of text.
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Dispatches `ord workspace <subcommand>`.
-pub fn workspace(command: &WorkspaceCommand, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn workspace(command: &WorkspaceCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         WorkspaceCommand::Add(args) => add(args, ctx),
         WorkspaceCommand::List(args) => list(args, ctx),

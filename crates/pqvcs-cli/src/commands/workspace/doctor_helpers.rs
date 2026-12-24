@@ -16,7 +16,7 @@ use crate::commands::agent::read_run_workspace_marker;
 use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
-use crate::workspace::is_workspace_branch;
+use pqvcs_cli_core::workspace::is_workspace_branch;
 
 /// Non-blocking lock probe: opens an existing lock file read-only/read-write
 /// without creating it, checks whether it is a symlink or currently held.

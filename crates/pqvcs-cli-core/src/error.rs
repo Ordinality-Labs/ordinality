@@ -63,7 +63,7 @@ pub enum CliError {
     #[error("nothing to save")]
     NothingToSave,
     /// `--no-verify` was passed during an `ord agent` session.
-    #[error("refusing --no-verify during an agent run: pre-save hooks are mandatory for agents")]
+    #[error("refusing --no-verify during an agent run: repository hooks are mandatory for agents")]
     AgentNoVerify,
     /// A pre-save hook could not be validated, started, or exited non-zero.
     #[error(
@@ -97,8 +97,9 @@ pub enum CliError {
     RestoreFromWorkingCopy,
     /// A file inspection command targeted a conflicted path.
     #[error(
-        "path is conflicted: {}; run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
-        crate::display::escape(.0)
+        "path is conflicted: {}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {}` to inspect conflict sides",
+        crate::display::escape(.0),
+        crate::display::shell_quote(&crate::display::escape(.0))
     )]
     PathConflicted(Vec<u8>),
     /// `ord file annotate` / `ord blame` was given a binary file.
@@ -488,9 +489,24 @@ mod tests {
         let shown = err.to_string();
         assert!(shown.contains("src/app\\x1b[31m\\x0a.rs"), "{shown}");
         assert!(shown.contains("ord resolve --list"), "{shown}");
-        assert!(shown.contains("ord resolve --extract"), "{shown}");
+        assert!(
+            shown.contains("ord resolve --extract <dest> --side <side> 'src/app\\x1b[31m\\x0a.rs'"),
+            "{shown}"
+        );
         assert!(!shown.contains(['\n', '\x1b']));
         assert_eq!(err.stable_kind(), "path_conflicted");
+
+        let spaced = CliError::PathConflicted(b"dir/my file.txt".to_vec()).to_string();
+        assert!(
+            spaced.contains("ord resolve --extract <dest> --side <side> 'dir/my file.txt'"),
+            "{spaced}"
+        );
+
+        let plain = CliError::PathConflicted(b"conflict.txt".to_vec()).to_string();
+        assert!(
+            plain.contains("ord resolve --extract <dest> --side <side> conflict.txt"),
+            "{plain}"
+        );
     }
 
     #[test]

@@ -457,6 +457,7 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
                         }
                         None
                     }
+                    Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
                     Err(CliError::AgentWindow) => {
                         delegation_expired();
                         return Ok(());
@@ -471,6 +472,7 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
                 Err(error) => return Err(error),
             }
         }
+        Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
         Err(CliError::AgentWindow) => {
             delegation_expired();
             return Ok(());
@@ -575,7 +577,7 @@ fn write_run_workspace_marker(repo: &Repo, run: &[u8; 16]) -> Result<(), CliErro
         Some(ws) => ws.id.to_hex(),
         None => "primary".to_owned(),
     };
-    crate::workspace::durability::write_atomic_b1_b3(&path, value.as_bytes())
+    pqvcs_cli_core::workspace::durability::write_atomic_b1_b3(&path, value.as_bytes())
 }
 
 /// Reads the owning workspace identifier from `.ord/runs/<Run_ID hex>/workspace`.

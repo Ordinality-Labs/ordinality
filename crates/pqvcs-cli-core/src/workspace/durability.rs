@@ -17,11 +17,12 @@ use crate::temp_name;
 /// Environment variable used by `fault-injection` crash-corpus tests to abort
 /// at a named durability boundary (`workspace_b1`, `workspace_b2`,
 /// `workspace_b3`, `workspace_b4`).
-pub const WORKSPACE_FAULT_ENV: &str = "ORD_TEST_WORKSPACE_FAULT";
+#[cfg(feature = "fault-injection")]
+pub(crate) const WORKSPACE_FAULT_ENV: &str = "ORD_TEST_WORKSPACE_FAULT";
 
 /// Durability boundary identifiers for fault-injection testing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Boundary {
+pub(crate) enum Boundary {
     /// After writing and syncing the temporary file, before renaming into place.
     B1,
     /// After renaming the temporary file over the target, before flushing the directory.
@@ -34,7 +35,8 @@ pub enum Boundary {
 
 impl Boundary {
     /// Stable environment token name for this boundary.
-    pub const fn env_token(self) -> &'static str {
+    #[cfg(feature = "fault-injection")]
+    pub(crate) const fn env_token(self) -> &'static str {
         match self {
             Self::B1 => "workspace_b1",
             Self::B2 => "workspace_b2",
@@ -54,7 +56,7 @@ impl Boundary {
 ///
 /// In normal builds this is a zero-cost no-op.
 #[cfg(feature = "fault-injection")]
-pub fn hit_boundary(boundary: Boundary, tag: &str) {
+pub(crate) fn hit_boundary(boundary: Boundary, tag: &str) {
     let Ok(spec) = std::env::var(WORKSPACE_FAULT_ENV) else {
         return;
     };
@@ -72,7 +74,7 @@ pub fn hit_boundary(boundary: Boundary, tag: &str) {
 /// No-op in builds without `fault-injection`.
 #[cfg(not(feature = "fault-injection"))]
 #[inline]
-pub fn hit_boundary(_boundary: Boundary, _tag: &str) {}
+pub(crate) fn hit_boundary(_boundary: Boundary, _tag: &str) {}
 
 /// Writes `bytes` to `target` using durability boundaries B1, B2, and B3:
 ///

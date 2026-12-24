@@ -19,9 +19,9 @@ use crate::display::escape;
 use crate::error::CliError;
 
 /// Reserved branch prefix for linked workspace heads in `View`.
-pub const WORKSPACE_BRANCH_PREFIX: &str = "workspace:";
+pub(crate) const WORKSPACE_BRANCH_PREFIX: &str = "workspace:";
 /// Reserved branch prefix as raw bytes.
-pub const WORKSPACE_BRANCH_PREFIX_BYTES: &[u8] = b"workspace:";
+pub(crate) const WORKSPACE_BRANCH_PREFIX_BYTES: &[u8] = b"workspace:";
 /// File name of the link file inside a linked workspace's `.ord/` directory.
 pub const WORKSPACE_LINK_FILE: &str = "workspace-link";
 /// Directory under `<shared>/.ord/` holding per-workspace state directories.
@@ -29,25 +29,23 @@ pub const WORKSPACES_DIR: &str = "workspaces";
 /// File name of the workspace state file inside `<shared>/.ord/workspaces/<id>/`.
 pub const WORKSPACE_STATE_FILE: &str = "state";
 /// File name of the per-workspace lock file inside `<shared>/.ord/workspaces/<id>/`.
-pub const WORKSPACE_LOCK_FILE: &str = "lock";
+pub(crate) const WORKSPACE_LOCK_FILE: &str = "lock";
 /// Directory under `<shared>/.ord/` holding multi-step recovery journals.
 pub const RECOVERY_DIR: &str = "recovery";
 
 /// Schema identifier for `workspace-link`.
-pub const WORKSPACE_LINK_SCHEMA: &str = "pqvcs/workspace-link/v1";
+pub(crate) const WORKSPACE_LINK_SCHEMA: &str = "pqvcs/workspace-link/v1";
 /// Schema identifier for workspace state files.
-pub const WORKSPACE_STATE_SCHEMA: &str = "pqvcs/workspace-state/v1";
+pub(crate) const WORKSPACE_STATE_SCHEMA: &str = "pqvcs/workspace-state/v1";
 /// Schema identifier for multi-step recovery journals.
 pub const RECOVERY_JOURNAL_SCHEMA: &str = "pqvcs/recovery-journal/v1";
-/// Schema identifier for `ord workspace doctor --json` payloads.
-pub const ORPHAN_REPORT_SCHEMA: &str = "pqvcs/orphan-report/v1";
 
 /// Maximum byte length of `workspace-link` (4 KiB).
 pub const MAX_WORKSPACE_LINK_BYTES: usize = 4_096;
 /// Maximum byte length of other local workspace files (64 KiB).
-pub const MAX_LOCAL_WORKSPACE_FILE_BYTES: usize = 65_536;
+pub(crate) const MAX_LOCAL_WORKSPACE_FILE_BYTES: usize = 65_536;
 /// Maximum UTF-8 byte length of a workspace name.
-pub const MAX_WORKSPACE_NAME_BYTES: usize = 128;
+pub(crate) const MAX_WORKSPACE_NAME_BYTES: usize = 128;
 
 /// A durable 16-byte random workspace identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -649,7 +647,7 @@ pub fn reject_reserved_branch_name(branch: &[u8]) -> Result<(), CliError> {
 }
 
 /// Path to `<shared>/.ord/workspaces`.
-pub fn workspaces_dir(shared_ord_dir: &Path) -> PathBuf {
+pub(crate) fn workspaces_dir(shared_ord_dir: &Path) -> PathBuf {
     shared_ord_dir.join(WORKSPACES_DIR)
 }
 
@@ -705,7 +703,7 @@ pub fn detect_foreign_path(recorded_root: &str) -> Option<ForeignPathDiagnosis> 
 
 /// Platform-parameterized helper for [`detect_foreign_path`], exposed for
 /// deterministic cross-OS unit tests on both Linux and Windows.
-pub fn detect_foreign_path_for_os(
+pub(crate) fn detect_foreign_path_for_os(
     recorded_root: &str,
     host_is_windows: bool,
 ) -> Option<ForeignPathDiagnosis> {
@@ -827,6 +825,30 @@ pub fn discover_workspaces(shared_ord_dir: &Path) -> Result<Vec<DiscoveredWorksp
         }
     }
     Ok(out)
+}
+
+pub(crate) fn rebase_linked_view(
+    repo: &crate::repo::Repo,
+    latest_view: &pqvcs_kernel::history::View,
+    proposed_view: &pqvcs_kernel::history::View,
+    same_view: bool,
+) -> Result<pqvcs_kernel::history::View, CliError> {
+    if same_view {
+        return Ok(latest_view.clone());
+    }
+    let Some(ws) = repo.workspace() else {
+        return Ok(proposed_view.clone());
+    };
+    let mut branches = latest_view.branches().to_vec();
+    branches.retain(|(name, _)| name.as_slice() != ws.branch.as_slice());
+    if let Some(new_rev) = proposed_view.branch(&ws.branch) {
+        branches.push((ws.branch.clone(), new_rev.clone()));
+    }
+    Ok(pqvcs_kernel::history::View::new_with_tags(
+        latest_view.working_copy.clone(),
+        branches,
+        latest_view.tags().to_vec(),
+    )?)
 }
 
 #[cfg(test)]

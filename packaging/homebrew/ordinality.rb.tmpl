@@ -1,0 +1,46 @@
+class Ordinality < Formula
+  desc "Post-quantum signed version control and offline artifact verification CLI"
+  homepage "https://github.com/__REPO__"
+  version "__VERSION__"
+  license "Apache-2.0"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/__REPO__/releases/download/__TAG__/ord-__TAG__-aarch64-apple-darwin.tar.gz"
+      sha256 "__ORD_MACOS_ARM64_SHA256__"
+
+      resource "pqvcs-sign" do
+        url "https://github.com/__REPO__/releases/download/__TAG__/pqvcs-sign-__TAG__-aarch64-apple-darwin.tar.gz"
+        sha256 "__SIGN_MACOS_ARM64_SHA256__"
+      end
+    end
+  end
+
+  on_linux do
+    on_intel do
+      url "https://github.com/__REPO__/releases/download/__TAG__/ord-__TAG__-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "__ORD_LINUX_X64_SHA256__"
+
+      resource "pqvcs-sign" do
+        url "https://github.com/__REPO__/releases/download/__TAG__/pqvcs-sign-__TAG__-x86_64-unknown-linux-gnu.tar.gz"
+        sha256 "__SIGN_LINUX_X64_SHA256__"
+      end
+    end
+  end
+
+  def install
+    bin.install "ord"
+    bin.install_symlink "ord" => "ordinality"
+
+    resource("pqvcs-sign").stage do
+      bin.install "pqvcs-sign"
+    end
+  end
+
+  test do
+    output = shell_output("#{bin}/ordinality version --json")
+    assert_match '"product":"Ordinality"', output
+    assert_match '"ok":true', output
+    assert_match version.to_s, shell_output("#{bin}/pqvcs-sign --version")
+  end
+end

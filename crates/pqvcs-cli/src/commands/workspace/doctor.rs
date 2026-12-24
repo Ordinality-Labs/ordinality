@@ -26,7 +26,7 @@ use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
-use crate::workspace::{
+use pqvcs_cli_core::workspace::{
     detect_foreign_path, discover_workspaces, workspace_branch_name, workspace_lock_path,
     workspace_state_dir, DiscoveredWorkspace, RecoveryJournal, WorkspaceLink, WorkspaceState,
     MAX_WORKSPACE_LINK_BYTES, RECOVERY_DIR, RECOVERY_JOURNAL_SCHEMA, WORKSPACE_LINK_FILE,
@@ -34,11 +34,11 @@ use crate::workspace::{
 
 /// Schema identifier for the `ord workspace doctor --json` payload inside
 /// `ordinality.cli.v1`.
-pub const ORPHAN_REPORT_SCHEMA: &str = "pqvcs/orphan-report/v1";
+pub(super) const ORPHAN_REPORT_SCHEMA: &str = "pqvcs/orphan-report/v1";
 
 /// Severity of a diagnostic finding in [`OrphanReport`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Severity {
+pub(super) enum Severity {
     /// Potential issue or unexported work that the user should review.
     Warning,
     /// Structural error, damaged file, or blocked recovery state.
@@ -48,7 +48,7 @@ pub enum Severity {
 impl Severity {
     /// Stable lowercase JSON/text label.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Warning => "warning",
             Self::Error => "error",
@@ -58,77 +58,71 @@ impl Severity {
 
 /// One diagnostic finding reported by `ord workspace doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DoctorFinding {
+pub(super) struct DoctorFinding {
     /// Machine-readable orphan/diagnostic class.
-    pub kind: String,
+    pub(super) kind: String,
     /// `"warning"` or `"error"`.
-    pub severity: Severity,
+    pub(super) severity: Severity,
     /// Owning workspace name (`"primary"` or linked workspace name, or `None`
     /// if the state file itself is unreadable).
-    pub workspace_name: Option<String>,
+    pub(super) workspace_name: Option<String>,
     /// Owning workspace ID hex (`"primary"` or 32-hex ID, or dir name if damaged).
-    pub workspace_id: Option<String>,
+    pub(super) workspace_id: Option<String>,
     /// Human-readable description of what happened.
-    pub summary: String,
+    pub(super) summary: String,
     /// What data or state was kept/preserved.
-    pub preserved: String,
+    pub(super) preserved: String,
     /// Exact recovery command the user can run.
-    pub recovery_command: String,
+    pub(super) recovery_command: String,
     /// Optional relevant path (escaped when displayed).
-    pub path: Option<String>,
+    pub(super) path: Option<String>,
 }
 
 /// Health summary for one workspace entry in [`OrphanReport`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceDoctorSummary {
+pub(super) struct WorkspaceDoctorSummary {
     /// `"primary"` or 32-hex ID (or directory name if damaged).
-    pub id: String,
+    pub(super) id: String,
     /// Workspace name (or directory name if damaged).
-    pub name: String,
+    pub(super) name: String,
     /// `"primary"` or `"linked"`.
-    pub role: String,
+    pub(super) role: String,
     /// Recorded root path.
-    pub root: String,
+    pub(super) root: String,
     /// Owner string (`None` for primary or damaged).
-    pub owner: Option<String>,
+    pub(super) owner: Option<String>,
     /// Integration target (`None` for primary or damaged).
-    pub integration_target: Option<String>,
+    pub(super) integration_target: Option<String>,
     /// Current revision hex if known.
-    pub revision: Option<String>,
+    pub(super) revision: Option<String>,
     /// `"ok"`, `"warning"`, or `"error"`.
-    pub status: String,
+    pub(super) status: String,
 }
 
 /// Full read-only report emitted by `ord workspace doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OrphanReport {
+pub(super) struct OrphanReport {
     /// Always [`ORPHAN_REPORT_SCHEMA`].
-    pub schema: &'static str,
+    pub(super) schema: &'static str,
     /// Shared repository root path.
-    pub primary_root: String,
+    pub(super) primary_root: String,
     /// Inspected workspaces (primary first, then linked sorted by name/id).
-    pub workspaces: Vec<WorkspaceDoctorSummary>,
+    pub(super) workspaces: Vec<WorkspaceDoctorSummary>,
     /// All findings detected across primary and linked workspaces.
-    pub findings: Vec<DoctorFinding>,
+    pub(super) findings: Vec<DoctorFinding>,
 }
 
 impl OrphanReport {
     /// Returns `true` when any finding has [`Severity::Error`].
     #[must_use]
-    pub fn has_errors(&self) -> bool {
+    pub(super) fn has_errors(&self) -> bool {
         self.findings.iter().any(|f| f.severity == Severity::Error)
-    }
-
-    /// Returns `true` when there are any findings at all.
-    #[must_use]
-    pub fn has_findings(&self) -> bool {
-        !self.findings.is_empty()
     }
 }
 
 /// Runs the strictly read-only doctor inspection across the primary workspace
 /// and all linked workspaces registered under `<shared>/.ord/workspaces/`.
-pub fn run_doctor(repo: &Repo, idx: &OpIndex) -> Result<OrphanReport, CliError> {
+pub(super) fn run_doctor(repo: &Repo, idx: &OpIndex) -> Result<OrphanReport, CliError> {
     let mut findings = Vec::new();
     let mut workspaces = Vec::new();
 
@@ -307,7 +301,7 @@ pub fn run_doctor(repo: &Repo, idx: &OpIndex) -> Result<OrphanReport, CliError> 
 
 /// Checks only a specific linked workspace for orphan work (used by
 /// `ord workspace forget` before refusing or rescuing).
-pub fn diagnose_single_workspace(
+pub(super) fn diagnose_single_workspace(
     repo: &Repo,
     idx: &OpIndex,
     state: &WorkspaceState,

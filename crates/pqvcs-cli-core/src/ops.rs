@@ -15,7 +15,7 @@
 //! Op_IDs and head hashes are hashes of signed payloads only, never of
 //! signature bytes (Requirement 5.7; E1).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyId;
@@ -31,6 +31,13 @@ use pqvcs_kernel::KernelError;
 use crate::error::CliError;
 use crate::keys::{ensure_signer_file, Signer};
 use crate::repo::{LockMode, Repo};
+use crate::wc::tree::TreeCache;
+
+mod scope;
+pub use scope::{
+    collect_operation_changed_paths, delegation_scope_patterns, enforce_agent_scope,
+    uncovered_paths,
+};
 
 /// One Operation as the index keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -545,30 +552,6 @@ pub fn record_batch(
     })
 }
 
-fn rebase_linked_view(
-    repo: &Repo,
-    latest_view: &View,
-    proposed_view: &View,
-    same_view: bool,
-) -> Result<View, CliError> {
-    if same_view {
-        return Ok(latest_view.clone());
-    }
-    let Some(ws) = repo.workspace() else {
-        return Ok(proposed_view.clone());
-    };
-    let mut branches = latest_view.branches().to_vec();
-    branches.retain(|(name, _)| name.as_slice() != ws.branch.as_slice());
-    if let Some(new_rev) = proposed_view.branch(&ws.branch) {
-        branches.push((ws.branch.clone(), new_rev.clone()));
-    }
-    Ok(View::new_with_tags(
-        latest_view.working_copy.clone(),
-        branches,
-        latest_view.tags().to_vec(),
-    )?)
-}
-
 fn record_batch_locked(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -615,6 +598,19 @@ fn record_batch_locked(
     } else {
         None
     };
+    let mut previous_view_obj = if is_agent {
+        if let Some(ref view) = latest_decoded_view {
+            Some(view.clone())
+        } else {
+            match previous_view.as_ref() {
+                Some(id) => Some(View::decode(&store.get(id)?).map_err(KernelError::from)?),
+                None => None,
+            }
+        }
+    } else {
+        None
+    };
+    let mut tree_cache = is_agent.then(|| TreeCache::new(store));
     let mut validated = Vec::with_capacity(ops.len());
     let mut unstored_views: Vec<Vec<u8>> = Vec::new();
     for spec in ops {
@@ -645,7 +641,8 @@ fn record_batch_locked(
         }
 
         let effective_view = if let Some(ref latest) = latest_decoded_view {
-            let rebased = rebase_linked_view(repo, latest, spec.view, shape.same_view)?;
+            let rebased =
+                crate::workspace::rebase_linked_view(repo, latest, spec.view, shape.same_view)?;
             latest_decoded_view = Some(rebased.clone());
             std::borrow::Cow::Owned(rebased)
         } else {
@@ -698,6 +695,31 @@ fn record_batch_locked(
             }
         }
 
+        if let (Some((not_before, expiry)), Some(cache)) = (agent_window, tree_cache.as_mut()) {
+            let now = SystemClock.now();
+            if now < not_before || now >= expiry {
+                return Err(CliError::AgentWindow);
+            }
+            let created_changes = match &git_sync {
+                Some((_, sync)) => sync.revisions.as_slice(),
+                None => spec.created,
+            };
+            let mut changed_paths = BTreeSet::new();
+            collect_operation_changed_paths(
+                store,
+                cache,
+                previous_view_obj.as_ref(),
+                &effective_view,
+                created_changes,
+                &mut changed_paths,
+            )?;
+            let paths: Vec<Vec<u8>> = changed_paths.into_iter().collect();
+            enforce_agent_scope(repo, signer, &paths, now)?;
+        }
+
+        if is_agent {
+            previous_view_obj = Some(effective_view.into_owned());
+        }
         previous_view = Some(view_id);
         validated.push(ValidatedOp {
             op_type: spec.op_type,
@@ -716,8 +738,14 @@ fn record_batch_locked(
     }
 
     // Store any views that were not already flushed by the caller's batch.
-    for encoded_view in &unstored_views {
-        store.put(encoded_view)?;
+    // `record_batch` already holds `.ord/lock` in `LockMode::Write`, so open
+    // the store batch directly without re-acquiring the shared lock.
+    if !unstored_views.is_empty() {
+        let batch = store.batch();
+        for encoded_view in &unstored_views {
+            batch.put(encoded_view)?;
+        }
+        batch.finish()?;
     }
 
     // Step 2: signer file, sign chained records, and append durably in one batch.

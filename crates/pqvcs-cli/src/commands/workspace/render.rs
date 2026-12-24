@@ -9,31 +9,31 @@ use super::doctor::OrphanReport;
 
 /// Summary row for `ord workspace list` / `show` / `add` / `relink`.
 #[derive(Debug, Clone)]
-pub struct WorkspaceView {
+pub(super) struct WorkspaceView {
     /// `"primary"` or 32-hex ID.
-    pub id: String,
+    pub(super) id: String,
     /// Workspace name (`"primary"` or linked name).
-    pub name: String,
+    pub(super) name: String,
     /// `"primary"` or `"linked"`.
-    pub role: String,
+    pub(super) role: String,
     /// Absolute root path.
-    pub root: String,
+    pub(super) root: String,
     /// Owner label (linked workspaces).
-    pub owner: Option<String>,
+    pub(super) owner: Option<String>,
     /// Integration target (linked workspaces).
-    pub integration_target: Option<String>,
+    pub(super) integration_target: Option<String>,
     /// Creation timestamp in ms (linked workspaces).
-    pub created_ms: Option<u64>,
+    pub(super) created_ms: Option<u64>,
     /// Current revision hex if known.
-    pub revision: Option<String>,
+    pub(super) revision: Option<String>,
     /// Whether this workspace is the currently opened one.
-    pub current: bool,
+    pub(super) current: bool,
     /// Optional damage notice when a linked state file could not be parsed.
-    pub damaged: Option<String>,
+    pub(super) damaged: Option<String>,
 }
 
 /// Renders one workspace record as a [`Json`] object.
-pub fn workspace_view_to_json(ws: &WorkspaceView) -> Json {
+pub(super) fn workspace_view_to_json(ws: &WorkspaceView) -> Json {
     Json::Object(vec![
         ("id", Json::text(&ws.id)),
         ("name", Json::text(&ws.name)),
@@ -60,7 +60,7 @@ pub fn workspace_view_to_json(ws: &WorkspaceView) -> Json {
 }
 
 /// Formats `ord workspace list` in human-readable text.
-pub fn render_list_text(workspaces: &[WorkspaceView]) -> String {
+pub(super) fn render_list_text(workspaces: &[WorkspaceView]) -> String {
     let mut out = String::new();
     for ws in workspaces {
         let marker = if ws.current { "*" } else { " " };
@@ -91,7 +91,7 @@ pub fn render_list_text(workspaces: &[WorkspaceView]) -> String {
 }
 
 /// Formats `ord workspace list --json`.
-pub fn render_list_json(workspaces: &[WorkspaceView]) -> String {
+pub(super) fn render_list_json(workspaces: &[WorkspaceView]) -> String {
     json::success(
         "workspace list",
         Json::Object(vec![(
@@ -102,7 +102,7 @@ pub fn render_list_json(workspaces: &[WorkspaceView]) -> String {
 }
 
 /// Formats `ord workspace show` in human-readable text.
-pub fn render_show_text(ws: &WorkspaceView) -> String {
+pub(super) fn render_show_text(ws: &WorkspaceView) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "name:               {}", escape(ws.name.as_bytes()));
     let _ = writeln!(out, "id:                 {}", ws.id);
@@ -128,12 +128,12 @@ pub fn render_show_text(ws: &WorkspaceView) -> String {
 }
 
 /// Formats `ord workspace show --json`.
-pub fn render_show_json(ws: &WorkspaceView) -> String {
+pub(super) fn render_show_json(ws: &WorkspaceView) -> String {
     json::success("workspace show", workspace_view_to_json(ws))
 }
 
 /// Formats `ord workspace add` in human-readable text.
-pub fn render_add_text(ws: &WorkspaceView) -> String {
+pub(super) fn render_add_text(ws: &WorkspaceView) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -150,12 +150,12 @@ pub fn render_add_text(ws: &WorkspaceView) -> String {
 }
 
 /// Formats `ord workspace add --json`.
-pub fn render_add_json(ws: &WorkspaceView) -> String {
+pub(super) fn render_add_json(ws: &WorkspaceView) -> String {
     json::success("workspace add", workspace_view_to_json(ws))
 }
 
 /// Formats `ord workspace relink` in human-readable text.
-pub fn render_relink_text(ws: &WorkspaceView) -> String {
+pub(super) fn render_relink_text(ws: &WorkspaceView) -> String {
     format!(
         "relinked workspace '{}' ({}) to {}\n",
         escape(ws.name.as_bytes()),
@@ -165,12 +165,12 @@ pub fn render_relink_text(ws: &WorkspaceView) -> String {
 }
 
 /// Formats `ord workspace relink --json`.
-pub fn render_relink_json(ws: &WorkspaceView) -> String {
+pub(super) fn render_relink_json(ws: &WorkspaceView) -> String {
     json::success("workspace relink", workspace_view_to_json(ws))
 }
 
 /// Formats `ord workspace forget` in human-readable text.
-pub fn render_forget_text(
+pub(super) fn render_forget_text(
     name: &str,
     id: &str,
     forced: bool,
@@ -196,7 +196,7 @@ pub fn render_forget_text(
 }
 
 /// Formats `ord workspace forget --json`.
-pub fn render_forget_json(
+pub(super) fn render_forget_json(
     name: &str,
     id: &str,
     forced: bool,
@@ -216,7 +216,7 @@ pub fn render_forget_json(
 }
 
 /// Formats `ord workspace doctor` in human-readable text.
-pub fn render_doctor_text(report: &OrphanReport) -> String {
+pub(super) fn render_doctor_text(report: &OrphanReport) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -275,7 +275,7 @@ pub fn render_doctor_text(report: &OrphanReport) -> String {
 
 /// Formats `ord workspace doctor --json` (`pqvcs/orphan-report/v1` inside
 /// `ordinality.cli.v1`).
-pub fn render_doctor_json(report: &OrphanReport) -> String {
+pub(super) fn render_doctor_json(report: &OrphanReport) -> String {
     let workspaces_json = report
         .workspaces
         .iter()
