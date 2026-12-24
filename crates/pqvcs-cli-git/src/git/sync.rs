@@ -2234,46 +2234,6 @@ fn export_recorded_sync(idx: &OpIndex, marker: &Marker) -> Option<ObjectId> {
         .or_else(|| operation_recorded_sync(idx, marker))
 }
 
-struct RecoveryBaseline {
-    sync: Option<GitSyncRecord>,
-    reconciled: bool,
-}
-
-/// The baseline for interference not yet reconciled with the View. While only
-/// the index is pending, every sync after `exported` is a recovery import;
-/// using its published state (or `exported` itself when it already matches
-/// `planned`) keeps post-export Git edits from being compared with the
-/// export's original pre-transaction state again.
-fn recovery_interference_baseline(
-    repo: &Repo,
-    idx: &OpIndex,
-    marker: &Marker,
-    previous: Option<&GitSyncRecord>,
-    planned: &GitSyncRecord,
-) -> Result<RecoveryBaseline, CliError> {
-    if let Some(exported) = &marker.exported {
-        if let Some(latest) = idx.git_syncs().last() {
-            if latest != exported {
-                return load(repo, latest).map(|sync| RecoveryBaseline {
-                    sync: Some(sync),
-                    reconciled: true,
-                });
-            }
-        }
-        let exported_sync: GitSyncRecord = load(repo, exported)?;
-        if same_git_state(&state_from_sync(&exported_sync), &state_from_sync(planned)) {
-            return Ok(RecoveryBaseline {
-                sync: Some(exported_sync),
-                reconciled: true,
-            });
-        }
-    }
-    Ok(RecoveryBaseline {
-        sync: previous.cloned(),
-        reconciled: false,
-    })
-}
-
 /// Imports Git-side changes after export recovery and before the Snapshot,
 /// populating `ctx` with any Git state read during import.
 pub fn import_before_snapshot_with_context(

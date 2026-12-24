@@ -13,8 +13,8 @@ use super::{
     copy_state, detect_interference, export_recorded_sync, finish_interrupted_refs, head_commit,
     import_interference_if_needed, load, marker_exists, marker_observed_state, parse_marker,
     perform_index_update, planned_interference, print_git_ownership_refused, print_git_unavailable,
-    print_warning, record_export_operation, recovery_interference_baseline, remove_marker,
-    state_from_sync, sync_ref_map, write_marker,
+    print_warning, record_export_operation, remove_marker, same_git_state, state_from_sync,
+    sync_ref_map, write_marker, Marker,
 };
 
 /// Whether `.ord/git/export-pending` is currently present on disk.
@@ -290,4 +290,44 @@ fn resume_export_with_policy(
         ctx.invalidate_after_export();
     }
     Ok(())
+}
+
+struct RecoveryBaseline {
+    sync: Option<GitSyncRecord>,
+    reconciled: bool,
+}
+
+/// The baseline for interference not yet reconciled with the View. While only
+/// the index is pending, every sync after `exported` is a recovery import;
+/// using its published state (or `exported` itself when it already matches
+/// `planned`) keeps post-export Git edits from being compared with the
+/// export's original pre-transaction state again.
+fn recovery_interference_baseline(
+    repo: &Repo,
+    idx: &OpIndex,
+    marker: &Marker,
+    previous: Option<&GitSyncRecord>,
+    planned: &GitSyncRecord,
+) -> Result<RecoveryBaseline, CliError> {
+    if let Some(exported) = &marker.exported {
+        if let Some(latest) = idx.git_syncs().last() {
+            if latest != exported {
+                return load(repo, latest).map(|sync| RecoveryBaseline {
+                    sync: Some(sync),
+                    reconciled: true,
+                });
+            }
+        }
+        let exported_sync: GitSyncRecord = load(repo, exported)?;
+        if same_git_state(&state_from_sync(&exported_sync), &state_from_sync(planned)) {
+            return Ok(RecoveryBaseline {
+                sync: Some(exported_sync),
+                reconciled: true,
+            });
+        }
+    }
+    Ok(RecoveryBaseline {
+        sync: previous.cloned(),
+        reconciled: false,
+    })
 }
