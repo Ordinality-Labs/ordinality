@@ -1,7 +1,9 @@
 # Verify Ordinality .ocp proof bundles offline with `ord proof verify`.
-# Builds `pqvcs-cli` (`ord`) from this repository's own source, caches the
-# pinned Rust toolchain and build outputs by default (proof verification uses
-# no signing secrets), and verifies every matching `.ocp` file offline.
+# By default, downloads the matching prebuilt `ord` GitHub Release binary,
+# verifies its SHA-256 digest against `SHA256SUMS` and its GitHub build
+# provenance attestation, and verifies every matching `.ocp` file offline.
+# Set `build-from-source: "true"` to compile `pqvcs-cli` (`ord`) from this
+# repository's own source (with optional Cargo caching).
 #
 # Security rules kept by this file:
 # - every input reaches shell scripts through env:, never inline interpolation;
@@ -9,7 +11,7 @@
 # - proof verification runs strictly offline without network access or
 #   repository write locks.
 name: Verify Ordinality proofs
-description: Build `ord` from source (with optional Cargo caching) and verify `.ocp` proof bundles offline with `ord proof verify`.
+description: Download and verify a prebuilt `ord` release binary (or build from source) and verify `.ocp` proof bundles offline with `ord proof verify`.
 
 inputs:
   files:
@@ -35,8 +37,24 @@ inputs:
     description: "true prints the raw `ord proof verify --json` output for each file to step logs; false prints a concise summary."
     required: false
     default: "false"
+  version:
+    description: "Ordinality release tag to download (e.g. v0.1.0 or latest). Empty uses this action's semver tag ref when present, else latest."
+    required: false
+    default: ""
+  build-from-source:
+    description: "true compiles `ord` from this repository's source instead of downloading a prebuilt GitHub Release binary (useful for forks or unreleased commits)."
+    required: false
+    default: "false"
+  verify-attestation:
+    description: "true verifies the downloaded release archive's GitHub build provenance attestation via gh attestation verify."
+    required: false
+    default: "true"
+  token:
+    description: "GitHub token used when verifying build provenance attestations via gh."
+    required: false
+    default: ${{ github.token }}
   cache:
-    description: "true caches the compiled `ord` release binary (and, if not already installed, the pinned Rust toolchain) via SHA-pinned `actions/cache`."
+    description: "true caches the compiled `ord` release binary (and, if not already installed, the pinned Rust toolchain) via SHA-pinned `actions/cache` when `build-from-source: true`."
     required: false
     default: "true"
 
@@ -64,11 +82,42 @@ runs:
         INPUT_EVALUATION_TIME: ${{ inputs.evaluation-time }}
         INPUT_JSON: ${{ inputs.json }}
         INPUT_CACHE: ${{ inputs.cache }}
+        INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+        INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
       run: '"$GITHUB_ACTION_PATH/run.sh" --validate-only'
+
+    - name: Download and verify prebuilt ord
+      id: download
+      if: inputs.build-from-source != 'true'
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
+        ACTION_REF: ${{ github.action_ref }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        version="$INPUT_VERSION"
+        if [[ -z "$version" ]]; then
+          if [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.+-]+)?$ ]]; then
+            version="$ACTION_REF"
+          else
+            version="latest"
+          fi
+        fi
+        dest="$RUNNER_TEMP/ord-verify-proof-prebuilt"
+        bin="$(
+          "$GITHUB_ACTION_PATH/../../scripts/fetch-release-binary.sh" \
+            --tool ord \
+            --dest "$dest" \
+            --version "$version" \
+            --verify-attestation "$INPUT_VERIFY_ATTESTATION"
+        )"
+        echo "bin=$bin" >> "$GITHUB_OUTPUT"
 
     - name: Resolve cache keys and toolchain path
       id: cache_keys
-      if: inputs.cache == 'true'
+      if: inputs.build-from-source == 'true' && inputs.cache == 'true'
       shell: bash
       run: |
         set -euo pipefail
@@ -115,7 +164,7 @@ runs:
 
     - name: Restore pqvcs-cli build cache
       id: build_cache
-      if: inputs.cache == 'true'
+      if: inputs.build-from-source == 'true' && inputs.cache == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/ord-verify-proof-target/release/ord
@@ -124,6 +173,7 @@ runs:
     - name: Restore pinned Rust toolchain cache
       id: toolchain_cache
       if: >-
+        inputs.build-from-source == 'true' &&
         inputs.cache == 'true' &&
         steps.build_cache.outputs.cache-hit != 'true' &&
         steps.cache_keys.outputs.toolchain-dir != '' &&
@@ -133,8 +183,9 @@ runs:
         path: ${{ steps.cache_keys.outputs.toolchain-dir }}
         key: ord-verify-proof-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.toolchain-hash }}
 
-    - name: Build ord (pqvcs-cli)
+    - name: Build ord (pqvcs-cli, from source)
       id: build
+      if: inputs.build-from-source == 'true'
       shell: bash
       env:
         BUILD_CACHE_HIT: ${{ steps.build_cache.outputs.cache-hit }}
@@ -159,6 +210,7 @@ runs:
 
     - name: Save pinned Rust toolchain cache
       if: >-
+        inputs.build-from-source == 'true' &&
         inputs.cache == 'true' &&
         steps.build_cache.outputs.cache-hit != 'true' &&
         steps.cache_keys.outputs.toolchain-dir != '' &&
@@ -173,6 +225,7 @@ runs:
 
     - name: Save pqvcs-cli build cache
       if: >-
+        inputs.build-from-source == 'true' &&
         inputs.cache == 'true' &&
         steps.build_cache.outputs.cache-hit != 'true' &&
         (github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
@@ -193,5 +246,7 @@ runs:
         INPUT_EVALUATION_TIME: ${{ inputs.evaluation-time }}
         INPUT_JSON: ${{ inputs.json }}
         INPUT_CACHE: ${{ inputs.cache }}
-        ORD_BIN: ${{ steps.build.outputs.bin }}
+        INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+        INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
+        ORD_BIN: ${{ steps.download.outputs.bin || steps.build.outputs.bin }}
       run: '"$GITHUB_ACTION_PATH/run.sh"'
