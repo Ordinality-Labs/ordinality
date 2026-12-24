@@ -326,7 +326,8 @@ fn helpers() {
 fn clean_snapshot_skips_noop_wc_state_save_and_upgrades_freshness() {
     let mut f = setup();
     write(&f, "a.txt", b"hello");
-    // Set mtime 10s in the past so SystemClock.now() is past FAST_PATH_MARGIN_NS.
+    // Set mtime 10s in the past so SystemClock.now() is past FAST_PATH_MARGIN_NS,
+    // and let ctime settle past FINGERPRINT_FAST_PATH_MARGIN_NS.
     let past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
     fs::OpenOptions::new()
         .write(true)
@@ -334,13 +335,14 @@ fn clean_snapshot_skips_noop_wc_state_save_and_upgrades_freshness() {
         .unwrap()
         .set_modified(past)
         .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
 
     // First snapshot: creates wc-state and records the file.
     let report = snap(&mut f);
     assert!(report.op.is_some());
     let saved = state(&f);
     let rec = saved.records.get(&b"a.txt"[..]).unwrap().clone();
-    assert!(saved.is_fresh(&rec, rec.size, rec.mtime_ns));
+    assert!(saved.is_fresh(&rec, rec.size, rec.mtime_ns, rec.fingerprint));
 
     // Clean second snapshot: wc-state exists, records match, already fresh -> skip save.
     let _ = pqvcs_cli_core::repo::dir_flush_log::take();
@@ -356,7 +358,7 @@ fn clean_snapshot_skips_noop_wc_state_save_and_upgrades_freshness() {
     // Simulate a wc-state written right at the file's mtime (not yet fresh).
     let mut stale_written = saved.clone();
     stale_written.written_ms = rec.mtime_ns / 1_000_000;
-    assert!(!stale_written.is_fresh(&rec, rec.size, rec.mtime_ns));
+    assert!(!stale_written.is_fresh(&rec, rec.size, rec.mtime_ns, rec.fingerprint));
     stale_written.save(&f.repo).unwrap();
 
     // Snapshot now sees the record newly satisfy WcState::is_fresh -> saves wc-state.
@@ -370,7 +372,7 @@ fn clean_snapshot_skips_noop_wc_state_save_and_upgrades_freshness() {
     );
     let upgraded = state(&f);
     assert!(upgraded.written_ms > stale_written.written_ms);
-    assert!(upgraded.is_fresh(&rec, rec.size, rec.mtime_ns));
+    assert!(upgraded.is_fresh(&rec, rec.size, rec.mtime_ns, rec.fingerprint));
 
     // Missing wc-state on disk must still be written even with no tree change.
     fs::remove_file(crate::wc::state::path(&f.repo)).unwrap();
@@ -379,6 +381,75 @@ fn clean_snapshot_skips_noop_wc_state_save_and_upgrades_freshness() {
     assert!(report.op.is_none());
     assert!(crate::wc::state::path(&f.repo).exists());
     assert!(!pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
+}
+
+#[test]
+fn incremental_edit_and_freshness_flip_append_journal_without_base_rewrite() {
+    let mut f = setup();
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    for i in 0..60usize {
+        let name = format!("f{i:03}.txt");
+        write(&f, &name, format!("content-{i}").as_bytes());
+        fs::OpenOptions::new()
+            .write(true)
+            .open(root(&f).join(&name))
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+    }
+
+    // First snapshot writes the base `.ord/wc-state` with no journal.
+    let report = snap(&mut f);
+    assert!(report.op.is_some());
+    let base_path = crate::wc::state::path(&f.repo);
+    let jpath = crate::wc::state::journal_path(&f.repo);
+    assert!(base_path.exists());
+    assert!(!jpath.exists());
+    let base_bytes = fs::read(&base_path).unwrap();
+
+    // 1-file edit appends a small delta frame to `.ord/wc-state.journal` with
+    // zero full `.ord/wc-state` rewrites.
+    write(&f, "f000.txt", b"edited-content-0");
+    let report = snap(&mut f);
+    assert!(report.op.is_some());
+    assert_eq!(
+        fs::read(&base_path).unwrap(),
+        base_bytes,
+        "1-file edit must not rewrite base wc-state"
+    );
+    assert!(jpath.exists(), "1-file edit must create journal");
+    let jlen_after_edit = fs::metadata(&jpath).unwrap().len();
+    assert!(
+        jlen_after_edit < 512,
+        "1-file edit journal should be small, got {jlen_after_edit}"
+    );
+
+    // Wait past FAST_PATH_MARGIN_NS (2s) and run a clean scan: must append a
+    // 17-byte timestamp-only delta frame with zero base rewrites and zero
+    // `.ord` directory flushes (journal already exists).
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    let _ = pqvcs_cli_core::repo::dir_flush_log::take();
+    let report = snap(&mut f);
+    assert!(report.op.is_none());
+    assert_eq!(fs::read(&base_path).unwrap(), base_bytes);
+    assert!(
+        pqvcs_cli_core::repo::dir_flush_log::take().is_empty(),
+        "timestamp-only append to existing journal must not flush .ord"
+    );
+    let jlen_after_flip = fs::metadata(&jpath).unwrap().len();
+    assert_eq!(
+        jlen_after_flip,
+        jlen_after_edit + 17,
+        "timestamp-only frame must be 17 bytes"
+    );
+
+    // Subsequent clean scan performs zero disk writes and zero dir flushes.
+    let _ = pqvcs_cli_core::repo::dir_flush_log::take();
+    let report = snap(&mut f);
+    assert!(report.op.is_none());
+    assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
+    assert_eq!(fs::metadata(&jpath).unwrap().len(), jlen_after_flip);
+    assert_eq!(fs::read(&base_path).unwrap(), base_bytes);
 }
 
 #[test]
@@ -605,6 +676,119 @@ fn symlink_fast_path_respects_racy_margin_and_non_symlink_records() {
     );
 }
 
+mod batch;
+
+#[test]
+fn add_excludes_uses_pre_resolved_excludes_and_falls_back_when_unset() {
+    let make_colocated = || {
+        let f = setup();
+        let root = root(&f);
+        write(&f, ".ord/git/config", b"format = 1\n");
+        fs::create_dir_all(root.join(".git").join("info")).unwrap();
+        write(&f, ".git/info/exclude", b"*.frominfo\n");
+
+        let cfg_excludes = root.join(".git").join("cfg-excludes");
+        fs::write(&cfg_excludes, b"*.fromcfg\n").unwrap();
+        let cfg_path = cfg_excludes.display().to_string().replace('\\', "/");
+        write(
+            &f,
+            ".git/config",
+            format!("[core]\n\texcludesFile = {cfg_path}\n").as_bytes(),
+        );
+
+        let cached_excludes = root.join(".git").join("cached-excludes");
+        fs::write(&cached_excludes, b"*.fromcache\n").unwrap();
+
+        write(&f, "a.fromcfg", b"1");
+        write(&f, "b.fromcache", b"2");
+        write(&f, "c.frominfo", b"3");
+        write(&f, "d.keep", b"4");
+        (
+            f,
+            cached_excludes,
+            root.join(".git").join("info").join("exclude"),
+        )
+    };
+
+    // 1. Pre-resolved `Some([ExcludesFile, InfoExclude])`: skips `.git/config`,
+    //    applies `cached_excludes` and `.git/info/exclude`.
+    let (mut f, cached_excludes, info_exclude) = make_colocated();
+    let rules_cached = GitWcRules {
+        excludes: Some(vec![
+            (ExcludeSource::ExcludesFile, cached_excludes),
+            (ExcludeSource::InfoExclude, info_exclude),
+        ]),
+        ..GitWcRules::default()
+    };
+    let (report, _) =
+        snapshot_with_rules(&f.repo, &mut f.idx, &f.device, &[], &[], rules_cached, None).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let t = tree(&f);
+    assert!(
+        t.contains_key("a.fromcfg"),
+        "cached excludes must skip .git/config"
+    );
+    assert!(
+        !t.contains_key("b.fromcache"),
+        "cached excludes file must be applied"
+    );
+    assert!(
+        !t.contains_key("c.frominfo"),
+        ".git/info/exclude must still be applied"
+    );
+    assert!(t.contains_key("d.keep"));
+
+    // 2. Pre-resolved `Some([InfoExclude])` (e.g. `core.excludesFile = ""`):
+    //    skips `.git/config` and applies only `.git/info/exclude`.
+    let (mut f, _, info_exclude) = make_colocated();
+    let rules_disabled = GitWcRules {
+        excludes: Some(vec![(ExcludeSource::InfoExclude, info_exclude)]),
+        ..GitWcRules::default()
+    };
+    let (report, _) = snapshot_with_rules(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &[],
+        &[],
+        rules_disabled,
+        None,
+    )
+    .unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let t = tree(&f);
+    assert!(
+        t.contains_key("a.fromcfg"),
+        "disabled cached excludes must skip .git/config"
+    );
+    assert!(t.contains_key("b.fromcache"));
+    assert!(!t.contains_key("c.frominfo"));
+    assert!(t.contains_key("d.keep"));
+
+    // 3. Default `GitWcRules` (`excludes: None`): falls back to reading
+    //    `.git/config` via `git_excludes`.
+    let (mut f, _, _) = make_colocated();
+    let (report, _) = snapshot_with_rules(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &[],
+        &[],
+        GitWcRules::default(),
+        None,
+    )
+    .unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let t = tree(&f);
+    assert!(
+        !t.contains_key("a.fromcfg"),
+        "fallback must read core.excludesFile from .git/config"
+    );
+    assert!(t.contains_key("b.fromcache"));
+    assert!(!t.contains_key("c.frominfo"));
+    assert!(t.contains_key("d.keep"));
+}
+
 #[test]
 fn scan_honors_pre_resolved_excludes_file_from_git_wc_rules() {
     let mut f = setup();
@@ -628,4 +812,116 @@ fn scan_honors_pre_resolved_excludes_file_from_git_wc_rules() {
         !entries.contains_key("hidden.secret"),
         "scan should honor ExcludeSource::ExcludesFile passed via GitWcRules"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn subsecond_fingerprint_avoids_rehash_within_one_second_and_verifies_wc_state() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut f = setup();
+    write(&f, "large.bin", &vec![b'x'; 256 * 1024]);
+    let meta = fs::symlink_metadata(root(&f).join("large.bin")).unwrap();
+    let has_subsec = !crate::wc::state::mtime_ns(&meta).is_multiple_of(1_000_000_000);
+    if !has_subsec {
+        return;
+    }
+
+    // Let the file's mtime/ctime settle past the 1 ms fingerprint margin (well inside 2s).
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    reset_file_open_count();
+    let report = snap(&mut f);
+    assert!(report.op.is_some());
+    assert_eq!(file_open_count(), 1);
+
+    // Immediate clean scan (< 1s): must not open/re-hash or rewrite wc-state.
+    let saved = state(&f);
+    reset_file_open_count();
+    let _ = pqvcs_cli_core::repo::dir_flush_log::take();
+    let report = snap(&mut f);
+    assert!(report.op.is_none());
+    assert_eq!(
+        file_open_count(),
+        0,
+        "sub-second fingerprint fast path must not re-open unchanged files"
+    );
+    assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
+    assert_eq!(state(&f), saved);
+
+    // Fast stat verifier succeeds on unchanged working copy.
+    assert!(verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
+
+    // Detects added unignored file.
+    write(&f, "extra.txt", b"new");
+    assert!(!verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
+    fs::remove_file(root(&f).join("extra.txt")).unwrap();
+    assert!(verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
+
+    // Detects mode change (`chmod +x`).
+    fs::set_permissions(
+        root(&f).join("large.bin"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    assert!(!verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
+
+    // Detects deleted file.
+    fs::remove_file(root(&f).join("large.bin")).unwrap();
+    assert!(!verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
+}
+
+#[test]
+fn scan_honors_ignore_case_from_git_wc_rules() {
+    let mut f = setup();
+    write(&f, ".gitignore", b".env\nbuild/\n*.log\n!KEEP.LOG\n");
+    write(&f, ".ENV", b"secret");
+    write(&f, "Build/out.txt", b"artifact");
+    write(&f, "app.LOG", b"log");
+    write(&f, "keep.log", b"kept");
+    write(&f, "src/lib.rs", b"code");
+
+    // With `ignore_case: true`, mixed-case `.ENV`, `Build/out.txt`, and `app.LOG`
+    // are ignored while `keep.log` is re-included by `!KEEP.LOG`.
+    let rules_ci = GitWcRules {
+        ignore_case: true,
+        ..GitWcRules::default()
+    };
+    let (report, _) =
+        snapshot_with_rules(&f.repo, &mut f.idx, &f.device, &[], &[], rules_ci, None).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let entries = tree(&f);
+    assert!(!entries.contains_key(".ENV"));
+    assert!(!entries.contains_key("Build/out.txt"));
+    assert!(!entries.contains_key("app.LOG"));
+    assert!(entries.contains_key("keep.log"));
+    assert!(entries.contains_key("src/lib.rs"));
+
+    // With `ignore_case: false`, those mixed-case paths are tracked.
+    let mut f_cs = setup();
+    write(&f_cs, ".gitignore", b".env\nbuild/\n*.log\n!KEEP.LOG\n");
+    write(&f_cs, ".ENV", b"secret");
+    write(&f_cs, "Build/out.txt", b"artifact");
+    write(&f_cs, "app.LOG", b"log");
+    write(&f_cs, "keep.log", b"kept");
+
+    let rules_cs = GitWcRules {
+        ignore_case: false,
+        ..GitWcRules::default()
+    };
+    let (report, _) = snapshot_with_rules(
+        &f_cs.repo,
+        &mut f_cs.idx,
+        &f_cs.device,
+        &[],
+        &[],
+        rules_cs,
+        None,
+    )
+    .unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let entries_cs = tree(&f_cs);
+    assert!(entries_cs.contains_key(".ENV"));
+    assert!(entries_cs.contains_key("Build/out.txt"));
+    assert!(entries_cs.contains_key("app.LOG"));
+    assert!(!entries_cs.contains_key("keep.log"));
 }

@@ -16,13 +16,12 @@ use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Change;
-use pqvcs_kernel::record::LocalOperationRecord;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::log::{
-    hex_prefix, prefix, print, read_workload, warn_unreadable_key, Listing, CHANGE_PREFIX,
-    HEX_PREFIX, RUN_PREFIX,
+    device_key, hex_prefix, prefix, print, read_workload, warn_unreadable_key, Listing,
+    CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX,
 };
 use super::verify::{self, Summary as VerifySummary};
 use super::RunContext;
@@ -62,8 +61,23 @@ pub struct ProvenanceArgs {
     #[arg(value_name = "REVSET")]
     pub revset: String,
     /// Output format (`text`, `markdown`, or `json`).
-    #[arg(long, value_enum, default_value_t = ProvenanceFormat::Text)]
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = ProvenanceFormat::Text,
+        conflicts_with = "json"
+    )]
     pub format: ProvenanceFormat,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long, conflicts_with = "format")]
+    pub json: bool,
+}
+
+impl ProvenanceArgs {
+    /// Whether JSON output is active (via `--json` or `--format json`).
+    pub const fn is_json(&self) -> bool {
+        self.json || matches!(self.format, ProvenanceFormat::Json)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +110,7 @@ struct AgentGroup {
 struct ProvenanceReport {
     revset: String,
     verification: VerifySummary,
+    warnings: Vec<String>,
     human_signers: Vec<HumanGroup>,
     agent_runs: Vec<AgentGroup>,
 }
@@ -122,24 +137,51 @@ impl ProvenanceReport {
 /// Runs `ord provenance <REVSET>` under a shared read lock without taking a
 /// working-copy snapshot.
 pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let is_json = args.is_json();
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let verification = verify::verify_repo(&repo)?;
+    let mut warnings = Vec::new();
     if let Some(warning) = verify::tail_warning(&verification.report) {
-        eprintln!("ord: warning: {warning}");
+        if is_json {
+            warnings.push(warning);
+        } else {
+            eprintln!("ord: warning: {warning}");
+        }
     }
-    let idx = super::open_index_read_only(&repo)?;
-    let you = warn_unreadable_key(&repo);
+    let idx = if is_json {
+        OpIndex::open_read_only(&repo)?.0
+    } else {
+        super::open_index_read_only(&repo)?
+    };
+    let you = if is_json {
+        match pqvcs_keystore::KeyStore::device_default().and_then(|store| device_key(&repo, &store))
+        {
+            Ok(key) => key.map(|(id, _)| id),
+            Err(e) => {
+                warnings.push(format!(
+                    "can't read the device key, so no signer is shown as you: {e}"
+                ));
+                None
+            }
+        }
+    } else {
+        warn_unreadable_key(&repo)
+    };
     let mut listing = Listing::open(&repo, &idx, |_| you)?;
     let selected = revset::resolve_set(&repo, &idx, &args.revset, &mut listing)?;
 
-    let report = collect_report(&repo, &idx, you, &args.revset, &selected, verification)?;
+    let mut report = collect_report(&repo, &idx, you, &args.revset, &selected, verification)?;
+    report.warnings = warnings;
 
-    let output = match args.format {
-        ProvenanceFormat::Text => render_text(&report),
-        ProvenanceFormat::Markdown => render_markdown(&report),
-        ProvenanceFormat::Json => json::success("provenance", report_json(&report)),
-    };
-    print(&output)
+    if is_json {
+        print(&json::success("provenance", report_json(&report)))
+    } else {
+        let output = match args.format {
+            ProvenanceFormat::Markdown => render_markdown(&report),
+            ProvenanceFormat::Text | ProvenanceFormat::Json => render_text(&report),
+        };
+        crate::term::print_human(&output, ctx.presentation())
+    }
 }
 
 fn collect_report(
@@ -235,9 +277,14 @@ fn collect_report(
     }
     agent_runs.sort_by(|a, b| a.run_id.cmp(&b.run_id));
 
+    let mut warnings = Vec::new();
+    if let Some(warning) = verify::tail_warning(&verification.report) {
+        warnings.push(warning);
+    }
     Ok(ProvenanceReport {
         revset: revset_expr.to_owned(),
         verification,
+        warnings,
         human_signers,
         agent_runs,
     })
@@ -266,11 +313,10 @@ fn lookup_workload(
     let corrupt = || KernelError::Corrupt {
         index: u64::try_from(position).unwrap_or(u64::MAX),
     };
-    let stored = idx.records().get(position).ok_or_else(corrupt)?;
-    let record = stored
-        .to_signed::<LocalOperationRecord>()
-        .and_then(|signed| signed.decode_record())
-        .map_err(|_| corrupt())?;
+    let record = idx.operation(position).map_err(|err| match err {
+        KernelError::Io(source) => CliError::Kernel(KernelError::Io(source)),
+        _ => corrupt().into(),
+    })?;
     Ok(record
         .delegation
         .as_deref()
@@ -613,6 +659,16 @@ fn report_json(report: &ProvenanceReport) -> Json {
                 ),
             ]),
         ),
+        (
+            "warnings",
+            Json::Array(
+                report
+                    .warnings
+                    .iter()
+                    .map(|warning| Json::text(warning.clone()))
+                    .collect(),
+            ),
+        ),
         ("advisory_note", Json::text(ADVISORY_NOTE)),
         (
             "summary",
@@ -666,6 +722,7 @@ mod tests {
                     unrecovered_tail_offset: 0,
                 },
             },
+            warnings: Vec::new(),
             human_signers: vec![HumanGroup {
                 key_id: human_key,
                 is_you: true,

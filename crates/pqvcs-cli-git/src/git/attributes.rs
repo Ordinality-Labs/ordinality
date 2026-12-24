@@ -1,9 +1,9 @@
 //! Git attributes used at the import and export boundary.
 
 use std::borrow::Cow;
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::io::{self, ErrorKind};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use pqvcs_kernel::chunk::read_file;
@@ -15,6 +15,7 @@ use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, 
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::binary::Git;
 use super::config::{Eol, GitConfig};
 use super::objects::{parse_tree, CatFile};
 use super::MAX_ATTRIBUTES_FILE_BYTES;
@@ -25,6 +26,9 @@ use pqvcs_cli_core::wc::tree::{
     join, validate_ord_tree_budget_cached, TreeBudget, TreeCache, TreeStats,
 };
 use pqvcs_cli_core::CliError;
+
+mod scope;
+use self::scope::activates_delegated;
 
 /// Parsed attribute rules for one tree.
 #[derive(Debug)]
@@ -499,119 +503,64 @@ impl Attributes {
         Ok(attrs)
     }
 
+    /// Loads working-tree attribute rules from `core.attributesFile`, root
+    /// `.gitattributes`, ancestor `.gitattributes` files for `dirs`, and
+    /// `$GIT_DIR/info/attributes`.
+    ///
+    /// Returns an error if `core.attributesFile` requires Git path expansion
+    /// (`~` or `%(prefix)/`), if any attribute file fails to read or exceeds
+    /// [`MAX_ATTRIBUTES_FILE_BYTES`], or if a directory in `tracked_attr_dirs`
+    /// is missing its working-tree `.gitattributes`.
+    pub(crate) fn from_work_tree<'a>(
+        git: &Git,
+        cfg: &GitConfig,
+        dirs: impl IntoIterator<Item = &'a [u8]>,
+        tracked_attr_dirs: &HashSet<Vec<u8>>,
+    ) -> Result<Self, CliError> {
+        let mut attrs = Self::new(cfg.ignorecase);
+        let work_tree = git.work_tree();
+        if let Some(file) = &cfg.attributes_file {
+            if needs_git_path_expansion(file) {
+                return Err(CliError::GitData(
+                    "core.attributesFile requires Git path expansion",
+                ));
+            }
+            let global = read_optional(&work_tree.join(file), true)?;
+            if !global.is_empty() {
+                attrs.add_file(b"", &global);
+            }
+        }
+        let root_tracked = tracked_attr_dirs.contains(b"".as_slice());
+        if let Some(contents) =
+            read_work_tree_attr_file(&work_tree.join(".gitattributes"), root_tracked)?
+        {
+            attrs.add_file(b"", &contents);
+        }
+        let mut seen = HashSet::new();
+        for dir in dirs {
+            if dir.is_empty() || !seen.insert(dir) {
+                continue;
+            }
+            let rel = relative_attr_dir(dir)?;
+            let tracked = if cfg.ignorecase {
+                tracked_attr_dirs.contains(&dir.to_ascii_lowercase())
+            } else {
+                tracked_attr_dirs.contains(dir)
+            };
+            let attr_path = work_tree.join(rel).join(".gitattributes");
+            if let Some(contents) = read_work_tree_attr_file(&attr_path, tracked)? {
+                attrs.add_file(dir, &contents);
+            }
+        }
+        let info = read_optional(&git.git_dir().join("info").join("attributes"), false)?;
+        attrs.info = attrs.parse(&info, true);
+        Ok(attrs)
+    }
+
     /// The raw `.gitattributes` files of the tree, keyed by their directory
     /// (empty for the root, otherwise `/`-separated without a trailing `/`).
     pub fn tree_files(&self) -> &[(Vec<u8>, Vec<u8>)] {
         &self.tree_files
-    }
-
-    /// Reports whether `self` and `other` were loaded from identical
-    /// `.gitattributes`, global attributes, and `.git/info/attributes` sources.
-    pub(crate) fn same_attr_sources(&self, other: &Self) -> bool {
-        self.tree_files == other.tree_files
-            && self.global_bytes == other.global_bytes
-            && self.info_bytes == other.info_bytes
-    }
-
-    /// Reports whether subtrees exported/imported under `other` can be reused
-    /// unchanged under `self`.
-    pub fn reusable_with(&self, other: &Self) -> bool {
-        self.same_attr_sources(other) && !self.has_delegated_rules() && !other.has_delegated_rules()
-    }
-
-    fn has_root_delegated_rules(&self) -> bool {
-        self.info
-            .iter()
-            .flat_map(|rule| &rule.assignments)
-            .any(activates_delegated)
-            || self.macros.values().flatten().any(activates_delegated)
-            || self.delegated_file_dirs.iter().any(Vec::is_empty)
-    }
-
-    /// Reports whether any loaded rule or macro can activate a delegated Git
-    /// conversion attribute (`filter`, `ident`, or `working-tree-encoding`).
-    pub fn has_delegated_rules(&self) -> bool {
-        self.has_root_delegated_rules() || !self.delegated_file_dirs.is_empty()
-    }
-
-    /// Reports whether any loaded rule or macro assigns `filter=lfs`.
-    pub fn has_lfs_filter(&self) -> bool {
-        self.any_assignment(|assignment| {
-            assignment.name.as_slice() == b"filter"
-                && matches!(&assignment.value, Value::String(value) if value.as_slice() == b"lfs")
-        })
-    }
-
-    fn any_assignment(&self, predicate: impl Fn(&Assignment) -> bool) -> bool {
-        self.info
-            .iter()
-            .flat_map(|rule| &rule.assignments)
-            .any(&predicate)
-            || self
-                .files
-                .values()
-                .flatten()
-                .flat_map(|rule| &rule.assignments)
-                .any(&predicate)
-            || self.macros.values().flatten().any(predicate)
-    }
-
-    /// Reports whether any delegated rule (`filter`, `ident`, or
-    /// `working-tree-encoding`) can apply to `dir` or any descendant of `dir`.
-    pub(crate) fn has_delegated_rules_in_subtree(&self, dir: &[u8]) -> bool {
-        self.has_root_delegated_rules()
-            || self
-                .delegated_file_dirs
-                .iter()
-                .any(|scope| dir_contains(scope, dir) || dir_contains(dir, scope))
-    }
-
-    /// Reports whether any delegated rule (`filter`, `ident`, or
-    /// `working-tree-encoding`) can apply to files directly inside `dir`
-    /// (i.e. rules scoped to `dir`, an ancestor of `dir`, `.git/info/attributes`,
-    /// global attributes, or root macros).
-    pub(crate) fn has_delegated_rules_for_dir(&self, dir: &[u8]) -> bool {
-        self.has_root_delegated_rules()
-            || self
-                .delegated_file_dirs
-                .iter()
-                .any(|scope| dir_contains(scope, dir))
-    }
-
-    /// Reports whether any opaque delegated rule for export (a `filter`
-    /// attribute that is not classified as deterministic under `cfg`) can apply
-    /// to `dir` or any descendant of `dir`.
-    pub(crate) fn has_opaque_delegated_rules_in_subtree(
-        &self,
-        dir: &[u8],
-        cfg: &GitConfig,
-    ) -> bool {
-        let is_opaque = |assignment: &Assignment| {
-            assignment.name == b"filter"
-                && match &assignment.value {
-                    Value::Set => true,
-                    Value::String(name) => {
-                        !super::convert::is_deterministic_clean_filter(name, cfg)
-                    }
-                    Value::Unset | Value::Reset => false,
-                }
-        };
-        if self
-            .info
-            .iter()
-            .flat_map(|rule| &rule.assignments)
-            .any(is_opaque)
-            || self.macros.values().flatten().any(is_opaque)
-        {
-            return true;
-        }
-        self.files.iter().any(|(scope, rules)| {
-            (dir_contains(scope, dir) || dir_contains(dir, scope))
-                && rules
-                    .iter()
-                    .flat_map(|rule| &rule.assignments)
-                    .any(is_opaque)
-        })
     }
 
     /// Resolves attributes independently, from highest to lowest precedence.
@@ -721,19 +670,6 @@ impl Attributes {
     }
 }
 
-fn activates_delegated(assignment: &Assignment) -> bool {
-    matches!(
-        assignment.name.as_slice(),
-        b"filter" | b"ident" | b"working-tree-encoding"
-    ) && matches!(assignment.value, Value::Set | Value::String(_))
-}
-
-fn dir_contains(ancestor: &[u8], path: &[u8]) -> bool {
-    ancestor.is_empty()
-        || path == ancestor
-        || (path.starts_with(ancestor) && path.get(ancestor.len()) == Some(&b'/'))
-}
-
 fn read_optional(path: &Path, follow_symlinks: bool) -> Result<Vec<u8>, CliError> {
     #[cfg(test)]
     record_disk_attribute_read();
@@ -761,6 +697,71 @@ fn read_optional(path: &Path, follow_symlinks: bool) -> Result<Vec<u8>, CliError
             source,
         }),
     }
+}
+
+fn needs_git_path_expansion(file: &Path) -> bool {
+    let bytes = file.as_os_str().as_encoded_bytes();
+    bytes.first() == Some(&b'~') || bytes.starts_with(b"%(prefix)/")
+}
+
+fn read_work_tree_attr_file(path: &Path, must_exist: bool) -> Result<Option<Vec<u8>>, CliError> {
+    #[cfg(test)]
+    record_disk_attribute_read();
+    match read_bounded(path, MAX_ATTRIBUTES_FILE_BYTES) {
+        Ok(BoundedFile::Bytes(bytes)) => Ok(Some(bytes)),
+        Ok(BoundedFile::NotFound) if !must_exist => Ok(None),
+        Ok(BoundedFile::NotFound) => Err(CliError::Io {
+            path: path.to_owned(),
+            source: io::Error::new(
+                ErrorKind::NotFound,
+                "tracked .gitattributes is missing from working tree",
+            ),
+        }),
+        Ok(BoundedFile::NotRegular) => Err(CliError::Io {
+            path: path.to_owned(),
+            source: io::Error::new(ErrorKind::InvalidData, "expected a regular file"),
+        }),
+        Ok(BoundedFile::TooLarge) => Err(CliError::Io {
+            path: path.to_owned(),
+            source: io::Error::new(
+                ErrorKind::InvalidData,
+                "Git attributes file exceeds size limit",
+            ),
+        }),
+        Err(source) => Err(CliError::Io {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+fn relative_attr_dir(bytes: &[u8]) -> Result<PathBuf, CliError> {
+    #[cfg(unix)]
+    let path = {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        Path::new(OsStr::from_bytes(bytes))
+    };
+    #[cfg(not(unix))]
+    let path = Path::new(
+        std::str::from_utf8(bytes)
+            .map_err(|_| CliError::GitData("attribute directory path is not valid UTF-8"))?,
+    );
+
+    if path.as_os_str().is_empty() {
+        return Err(CliError::GitData("attribute directory path is empty"));
+    }
+    for component in path.components() {
+        match component {
+            Component::Normal(_) => {}
+            _ => {
+                return Err(CliError::GitData(
+                    "attribute directory path contains non-normal component",
+                ));
+            }
+        }
+    }
+    Ok(path.to_path_buf())
 }
 
 fn blank(byte: u8) -> bool {

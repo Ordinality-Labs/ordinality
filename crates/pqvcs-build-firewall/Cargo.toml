@@ -20,6 +20,3 @@ provenance = ["dep:aws-lc-rs"]
 
 [dependencies]
 aws-lc-rs = { workspace = true, optional = true }
-
-[target.'cfg(unix)'.dependencies]
-rustix.workspace = true

@@ -482,6 +482,7 @@ impl ConnBackend for PgBackend {
 }
 
 /// Bounded pool of authenticated TLS PostgreSQL connections.
+#[derive(Clone)]
 pub(crate) struct ConnectionPool {
     core: Arc<PoolCore<PgBackend>>,
 }
