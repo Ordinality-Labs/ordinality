@@ -72,7 +72,7 @@ impl<'a> Ctx<'a> {
                 }
                 Ok(_) => return Ok(Disk::Blocked(a.to_vec())),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Disk::Absent),
-                Err(e) => return Err(io_err(&abs, e)),
+                Err(e) => return Err(CliError::io(abs.as_path(), e)),
             }
         }
         let Some(abs) = abs_path(root, path) else {
@@ -97,7 +97,7 @@ impl<'a> Ctx<'a> {
         let m = match fs::symlink_metadata(&abs) {
             Ok(m) => m,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Disk::Absent),
-            Err(e) => return Err(io_err(&abs, e)),
+            Err(e) => return Err(CliError::io(abs.as_path(), e)),
         };
         #[cfg(not(unix))]
         if self.is_alias(path)? {
@@ -298,7 +298,10 @@ impl<'a> Ctx<'a> {
                         false,
                     ),
                     Err(Errno::NOENT) => Ok(Disk::Absent),
-                    Err(e) => Err(io_err(&abs_path_or_root(root, path), io::Error::from(e))),
+                    Err(e) => Err(CliError::io(
+                        abs_path_or_root(root, path),
+                        io::Error::from(e),
+                    )),
                 };
             }
 
@@ -326,8 +329,8 @@ impl<'a> Ctx<'a> {
                 FsMode::empty(),
             ) {
                 Ok(fd) => {
-                    let st =
-                        fstat(&fd).map_err(|e| io_err(&abs_path_or_root(root, path), e.into()))?;
+                    let st = fstat(&fd)
+                        .map_err(|e| CliError::io(abs_path_or_root(root, path), e.into()))?;
                     #[allow(clippy::unnecessary_cast)]
                     let ft = FileType::from_raw_mode(st.st_mode as _);
                     if ft == FileType::RegularFile {
@@ -411,12 +414,16 @@ impl<'a> Ctx<'a> {
                             true,
                         ),
                         Err(Errno::NOENT) => Ok(Disk::Absent),
-                        Err(err) => {
-                            Err(io_err(&abs_path_or_root(root, path), io::Error::from(err)))
-                        }
+                        Err(err) => Err(CliError::io(
+                            abs_path_or_root(root, path),
+                            io::Error::from(err),
+                        )),
                     }
                 }
-                Err(e) => Err(io_err(&abs_path_or_root(root, path), io::Error::from(e))),
+                Err(e) => Err(CliError::io(
+                    abs_path_or_root(root, path),
+                    io::Error::from(e),
+                )),
             }
         }
     }
@@ -577,7 +584,7 @@ impl<'a> Ctx<'a> {
     /// Removes a file or link the source Tree had at `path` (Requirement 9.12).
     pub(super) fn remove(&mut self, path: &[u8]) -> Result<(), CliError> {
         let Some(abs) = abs_path(self.root(), path) else {
-            self.next.records.remove(path);
+            self.next_remove(path);
             return Ok(());
         };
         let mut waits = BACKOFF_MS.iter();
@@ -588,7 +595,7 @@ impl<'a> Ctx<'a> {
                 return Ok(());
             };
             if !disk.is_absent() && self.actual_disk_path(path)?.is_some() {
-                self.next.records.remove(path);
+                self.next_remove(path);
                 return Ok(());
             }
             let (dir_link, readonly) = match &disk {
@@ -599,7 +606,7 @@ impl<'a> Ctx<'a> {
                     return Ok(());
                 }
                 _ => {
-                    self.next.records.remove(path);
+                    self.next_remove(path);
                     return Ok(());
                 }
             };
@@ -615,7 +622,7 @@ impl<'a> Ctx<'a> {
                     #[cfg(any(unix, windows))]
                     self.prepass_files.remove(path);
                     self.note_dirty_parent(&abs);
-                    self.next.records.remove(path);
+                    self.next_remove(path);
                     self.note_listing(path, false);
                     self.report.removed.push(path.to_vec());
                     return Ok(());
@@ -626,7 +633,7 @@ impl<'a> Ctx<'a> {
                     }
                     #[cfg(any(unix, windows))]
                     self.prepass_files.remove(path);
-                    self.next.records.remove(path);
+                    self.next_remove(path);
                     self.note_listing(path, false);
                     return Ok(());
                 }
@@ -642,7 +649,7 @@ impl<'a> Ctx<'a> {
                     self.pending(path, None, state::reason::IN_USE);
                     return Ok(());
                 }
-                Err(e) => return Err(io_err(&abs, e)),
+                Err(e) => return Err(CliError::io(abs.as_path(), e)),
             }
         }
     }
@@ -679,7 +686,7 @@ impl<'a> Ctx<'a> {
                     #[cfg(any(unix, windows))]
                     self.prepass_files.remove(path);
                     self.note_dirty_parent(&abs);
-                    self.next.records.remove(path);
+                    self.next_remove(path);
                     self.note_listing(path, false);
                     self.report.removed.push(path.to_vec());
                     return Ok(true);
@@ -704,7 +711,7 @@ impl<'a> Ctx<'a> {
                     }
                     return Ok(false);
                 }
-                Err(e) => return Err(io_err(&abs, e)),
+                Err(e) => return Err(CliError::io(abs.as_path(), e)),
             }
         }
     }
@@ -802,16 +809,20 @@ impl<'a> Ctx<'a> {
         abs: &Path,
         target: &ObjectId,
         exec: bool,
-    ) -> Result<Result<(PathBuf, File), io::Error>, CliError> {
+    ) -> Result<Result<(PathBuf, File, usize), io::Error>, CliError> {
         struct TrackedWriter<'a> {
             file: &'a mut File,
+            written: usize,
             write_err: Option<io::Error>,
         }
 
         impl Write for TrackedWriter<'_> {
             fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
                 match self.file.write(buf) {
-                    Ok(n) => Ok(n),
+                    Ok(n) => {
+                        self.written = self.written.saturating_add(n);
+                        Ok(n)
+                    }
                     Err(e) => {
                         let kind = e.kind();
                         let msg = e.to_string();
@@ -899,9 +910,11 @@ impl<'a> Ctx<'a> {
 
         let mut writer = TrackedWriter {
             file: &mut file,
+            written: 0,
             write_err: None,
         };
         let stream_res = read_file_to_writer(self.store(), target, &mut writer);
+        let written = writer.written;
         let write_err = writer.write_err;
         if let Err(err) = stream_res {
             drop(file);
@@ -921,6 +934,6 @@ impl<'a> Ctx<'a> {
             cleanup(self);
             return Ok(Err(e));
         }
-        Ok(Ok((temp, file)))
+        Ok(Ok((temp, file, written)))
     }
 }

@@ -34,8 +34,8 @@ pub(super) fn current_token_is_admin_member() -> io::Result<bool> {
 fn read_owner(path: &Path) -> Result<Option<crate::windows_owner::Sid>, CliError> {
     use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 
-    let handle = security_handle(path, READ_CONTROL).map_err(|e| io_err(path, e))?;
-    crate::windows_owner::file_owner_sid(&handle).map_err(|e| io_err(path, e))
+    let handle = security_handle(path, READ_CONTROL).map_err(|e| CliError::io(path, e))?;
+    crate::windows_owner::file_owner_sid(&handle).map_err(|e| CliError::io(path, e))
 }
 
 #[cfg(windows)]

@@ -583,12 +583,12 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
 
 #[test]
 fn config_mergetool_set_get_unset_list_and_validation() {
-    let sor = OrdHarness::shared("config-mergetool");
-    let init = sor.run(["init", "--no-git"]);
+    let ord = OrdHarness::shared("config-mergetool");
+    let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     // Unset by default.
-    let get_default = sor.run(["config", "get", "mergetool"]);
+    let get_default = ord.run(["config", "get", "mergetool"]);
     assert_eq!(
         get_default.status.code(),
         Some(0),
@@ -597,7 +597,7 @@ fn config_mergetool_set_get_unset_list_and_validation() {
     );
     assert_eq!(stdout(&get_default), "\n");
 
-    let get_default_json = sor.run(["config", "get", "mergetool", "--json"]);
+    let get_default_json = ord.run(["config", "get", "mergetool", "--json"]);
     assert_eq!(get_default_json.status.code(), Some(0));
     assert_eq!(
         stdout(&get_default_json),
@@ -605,16 +605,16 @@ fn config_mergetool_set_get_unset_list_and_validation() {
     );
 
     // Setting a valid preset persists to .ord/config and shows in list/get.
-    let set = sor.run(["config", "set", "mergetool", "meld"]);
+    let set = ord.run(["config", "set", "mergetool", "meld"]);
     assert_eq!(set.status.code(), Some(0), "{}", stderr(&set));
     assert_eq!(stdout(&set), "mergetool = meld\n");
-    assert_no_config_temps(&sor.work());
+    assert_no_config_temps(&ord.work());
 
-    let disk = fs::read(sor.work().join(".ord/config")).unwrap();
+    let disk = fs::read(ord.work().join(".ord/config")).unwrap();
     let parsed = Config::parse(&disk).unwrap();
     assert_eq!(parsed.mergetool.as_deref(), Some("meld"));
 
-    let list = sor.run(["config", "list"]);
+    let list = ord.run(["config", "list"]);
     assert_eq!(list.status.code(), Some(0));
     assert!(
         stdout(&list).contains("mergetool = meld\n"),
@@ -622,7 +622,7 @@ fn config_mergetool_set_get_unset_list_and_validation() {
         stdout(&list)
     );
 
-    let list_json = sor.run(["config", "list", "--json"]);
+    let list_json = ord.run(["config", "list", "--json"]);
     assert_eq!(list_json.status.code(), Some(0));
     assert!(
         stdout(&list_json).contains("\"mergetool\":\"meld\""),
@@ -631,20 +631,20 @@ fn config_mergetool_set_get_unset_list_and_validation() {
     );
 
     // Invalid mergetool value is rejected without modifying .ord/config.
-    let before_bad = fs::read(sor.work().join(".ord/config")).unwrap();
+    let before_bad = fs::read(ord.work().join(".ord/config")).unwrap();
     for bad_val in ["", "not_a_tool", "meld --flag"] {
-        let bad = sor.run(["config", "set", "mergetool", bad_val]);
+        let bad = ord.run(["config", "set", "mergetool", bad_val]);
         assert_eq!(bad.status.code(), Some(1), "bad mergetool={bad_val}");
     }
     assert_eq!(
-        fs::read(sor.work().join(".ord/config")).unwrap(),
+        fs::read(ord.work().join(".ord/config")).unwrap(),
         before_bad
     );
 
     // Unset clears mergetool from .ord/config.
-    let unset = sor.run(["config", "unset", "mergetool"]);
+    let unset = ord.run(["config", "unset", "mergetool"]);
     assert_eq!(unset.status.code(), Some(0), "{}", stderr(&unset));
-    let disk_after = fs::read(sor.work().join(".ord/config")).unwrap();
+    let disk_after = fs::read(ord.work().join(".ord/config")).unwrap();
     let parsed_after = Config::parse(&disk_after).unwrap();
     assert_eq!(parsed_after.mergetool, None);
     assert!(
@@ -723,6 +723,51 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
     );
     assert_eq!(stdout(&set_pre_push), "git_pre_push_hook = true\n");
 
+    let set_commit_msg = ord.run(["config", "set", "commit_msg_hook", "echo msg"]);
+    assert_eq!(
+        set_commit_msg.status.code(),
+        Some(0),
+        "{}",
+        stderr(&set_commit_msg)
+    );
+    assert_eq!(stdout(&set_commit_msg), "commit_msg_hook = echo msg\n");
+
+    let set_post_save = ord.run(["config", "set", "post_save_hook", "echo post"]);
+    assert_eq!(
+        set_post_save.status.code(),
+        Some(0),
+        "{}",
+        stderr(&set_post_save)
+    );
+    assert_eq!(stdout(&set_post_save), "post_save_hook = echo post\n");
+
+    let set_pre_push_cmd = ord.run(["config", "set", "pre_push_hook", "echo push"]);
+    assert_eq!(
+        set_pre_push_cmd.status.code(),
+        Some(0),
+        "{}",
+        stderr(&set_pre_push_cmd)
+    );
+    assert_eq!(stdout(&set_pre_push_cmd), "pre_push_hook = echo push\n");
+
+    let set_allow_all = ord.run(["config", "set", "allow_tracked_hooks", "true"]);
+    assert_eq!(
+        set_allow_all.status.code(),
+        Some(0),
+        "{}",
+        stderr(&set_allow_all)
+    );
+    assert_eq!(stdout(&set_allow_all), "allow_tracked_hooks = true\n");
+
+    let set_timeout = ord.run(["config", "set", "hook_timeout_seconds", "12"]);
+    assert_eq!(
+        set_timeout.status.code(),
+        Some(0),
+        "{}",
+        stderr(&set_timeout)
+    );
+    assert_eq!(stdout(&set_timeout), "hook_timeout_seconds = 12\n");
+
     let list_json = ord.run(["config", "list", "--json"]);
     assert_eq!(list_json.status.code(), Some(0), "{}", stderr(&list_json));
     let list_text = stdout(&list_json);
@@ -731,7 +776,23 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
         "{list_text}"
     );
     assert!(
+        list_text.contains("\"commit_msg_hook\":\"echo msg\""),
+        "{list_text}"
+    );
+    assert!(
+        list_text.contains("\"post_save_hook\":\"echo post\""),
+        "{list_text}"
+    );
+    assert!(
+        list_text.contains("\"pre_push_hook\":\"echo push\""),
+        "{list_text}"
+    );
+    assert!(
         list_text.contains("\"allow_tracked_pre_save_hook\":true"),
+        "{list_text}"
+    );
+    assert!(
+        list_text.contains("\"allow_tracked_hooks\":true"),
         "{list_text}"
     );
     assert!(
@@ -743,10 +804,16 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
         list_text.contains("\"git_pre_push_hook\":true"),
         "{list_text}"
     );
+    assert!(
+        list_text.contains("\"hook_timeout_seconds\":12"),
+        "{list_text}"
+    );
 
     // Invalid values are rejected without corrupting config.
     let bad_tracked = ord.run(["config", "set", "allow_tracked_pre_save_hook", "yes"]);
     assert_eq!(bad_tracked.status.code(), Some(1));
+    let bad_all = ord.run(["config", "set", "allow_tracked_hooks", "yes"]);
+    assert_eq!(bad_all.status.code(), Some(1));
     let bad_bool = ord.run(["config", "set", "git_pre_commit_hook", "yes"]);
     assert_eq!(bad_bool.status.code(), Some(1));
     let bad_git_hooks = ord.run(["config", "set", "git_hooks", "yes"]);
@@ -755,10 +822,26 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
     assert_eq!(bad_pre_push.status.code(), Some(1));
     let bad_cmd = ord.run(["config", "set", "pre_save_hook", "   "]);
     assert_eq!(bad_cmd.status.code(), Some(1));
+    let bad_timeout = ord.run(["config", "set", "hook_timeout_seconds", "-5"]);
+    assert_eq!(bad_timeout.status.code(), Some(1));
 
     // Unset restores defaults and omits optional lines from rendered config.
     let unset_hook = ord.run(["config", "unset", "pre_save_hook"]);
     assert_eq!(unset_hook.status.code(), Some(0), "{}", stderr(&unset_hook));
+    assert_eq!(
+        ord.run(["config", "unset", "commit_msg_hook"])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run(["config", "unset", "post_save_hook"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run(["config", "unset", "pre_push_hook"]).status.code(),
+        Some(0)
+    );
     let unset_tracked = ord.run(["config", "unset", "allow_tracked_pre_save_hook"]);
     assert_eq!(
         unset_tracked.status.code(),
@@ -770,6 +853,9 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
         stdout(&unset_tracked),
         "allow_tracked_pre_save_hook = false\n"
     );
+    let unset_all = ord.run(["config", "unset", "allow_tracked_hooks"]);
+    assert_eq!(unset_all.status.code(), Some(0), "{}", stderr(&unset_all));
+    assert_eq!(stdout(&unset_all), "allow_tracked_hooks = false\n");
     let unset_git = ord.run(["config", "unset", "git_pre_commit_hook"]);
     assert_eq!(unset_git.status.code(), Some(0), "{}", stderr(&unset_git));
     assert_eq!(stdout(&unset_git), "git_pre_commit_hook = false\n");
@@ -789,14 +875,36 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
         stderr(&unset_pre_push)
     );
     assert_eq!(stdout(&unset_pre_push), "git_pre_push_hook = false\n");
+    let unset_timeout = ord.run(["config", "unset", "hook_timeout_seconds"]);
+    assert_eq!(
+        unset_timeout.status.code(),
+        Some(0),
+        "{}",
+        stderr(&unset_timeout)
+    );
+    assert_eq!(
+        stdout(&unset_timeout),
+        format!(
+            "hook_timeout_seconds = {}\n",
+            pqvcs_cli::repo::DEFAULT_HOOK_TIMEOUT_SECONDS
+        )
+    );
 
     let disk = fs::read(ord.work().join(".ord/config")).unwrap();
     let parsed = Config::parse(&disk).unwrap();
     assert_eq!(parsed.pre_save_hook, None);
+    assert_eq!(parsed.commit_msg_hook, None);
+    assert_eq!(parsed.post_save_hook, None);
+    assert_eq!(parsed.pre_push_hook, None);
     assert!(!parsed.allow_tracked_pre_save_hook);
+    assert!(!parsed.allow_tracked_hooks);
     assert!(!parsed.git_pre_commit_hook);
     assert!(!parsed.git_hooks);
     assert!(!parsed.git_pre_push_hook);
+    assert_eq!(
+        parsed.hook_timeout_seconds,
+        pqvcs_cli::repo::DEFAULT_HOOK_TIMEOUT_SECONDS
+    );
     assert_no_config_temps(&ord.work());
 }
 

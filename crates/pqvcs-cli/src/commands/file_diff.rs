@@ -8,11 +8,15 @@
 
 use std::fmt::Write as _;
 
+use crate::display::{escape, escape_preserving_tabs};
 use crate::wc::merge::split_lines;
 use crate::wc::myers::collect_matches;
 
 /// Default number of unchanged context lines around each unified diff hunk.
 pub(crate) const DEFAULT_CONTEXT_LINES: usize = 3;
+
+/// Maximum display width (in Unicode scalar values) for enclosing hunk context headers.
+const MAX_HUNK_CONTEXT_CHARS: usize = 80;
 
 /// Line-level unified diff and statistics for two UTF-8 text byte slices.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,10 +149,17 @@ pub(crate) fn diff_text_lines(before: &[u8], after: &[u8], context: usize) -> Te
             None => 0,
         };
 
-        let _ = writeln!(
-            hunks,
-            "@@ -{old_start},{old_count} +{new_start},{new_count} @@"
-        );
+        if let Some(header) = find_hunk_context(&old_lines, first_old) {
+            let _ = writeln!(
+                hunks,
+                "@@ -{old_start},{old_count} +{new_start},{new_count} @@ {header}"
+            );
+        } else {
+            let _ = writeln!(
+                hunks,
+                "@@ -{old_start},{old_count} +{new_start},{new_count} @@"
+            );
+        }
         for op in slice {
             match *op {
                 EditOp::Equal(oi, _) => {
@@ -490,14 +501,152 @@ pub(crate) fn compute_similarity(before: &[u8], after: &[u8]) -> u8 {
 
 fn push_diff_line(out: &mut String, prefix: char, line: &[u8]) {
     out.push(prefix);
-    let text = String::from_utf8_lossy(line);
-    if let Some(stripped) = text.strip_suffix('\n') {
-        out.push_str(stripped);
+    if let Some(stripped) = line.strip_suffix(b"\n") {
+        out.push_str(&escape_preserving_tabs(stripped));
         out.push('\n');
     } else {
-        out.push_str(&text);
+        out.push_str(&escape_preserving_tabs(line));
         out.push('\n');
         out.push_str("\\ No newline at end of file\n");
+    }
+}
+
+/// Scans backward from `first_old` to find the nearest enclosing function,
+/// type, or Markdown heading line, returning a trimmed, escaped, and width-capped
+/// header suitable for appending after `@@ ... @@ `.
+fn find_hunk_context(old_lines: &[&[u8]], first_old: Option<usize>) -> Option<String> {
+    let start_idx = first_old?;
+    let mut idx = start_idx;
+    while idx > 0 {
+        idx = idx.saturating_sub(1);
+        let Some(raw) = old_lines.get(idx) else {
+            continue;
+        };
+        if is_hunk_context_line(raw) {
+            let text = String::from_utf8_lossy(raw);
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let escaped = escape(trimmed.as_bytes());
+            return Some(truncate_chars(&escaped, MAX_HUNK_CONTEXT_CHARS));
+        }
+    }
+    None
+}
+
+/// Returns `true` when `raw` looks like a function, type, module, or Markdown
+/// heading declaration.
+fn is_hunk_context_line(raw: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(raw);
+    let no_nl = text.trim_end_matches(['\r', '\n']);
+    if no_nl.is_empty() {
+        return false;
+    }
+
+    // Markdown ATX heading at column 0: 1..=6 `#` followed by space and non-empty text.
+    if no_nl.starts_with('#') {
+        let hashes = no_nl.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) {
+            if let Some(rest) = no_nl.get(hashes..) {
+                if rest.starts_with(' ') && !rest.trim().is_empty() {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    let trimmed = no_nl.trim_start();
+    if trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with('*')
+        || trimmed.starts_with("--")
+    {
+        return false;
+    }
+
+    // Strip up to 4 visibility / qualifier prefixes (e.g. `pub(crate) async unsafe`).
+    let mut rest = trimmed;
+    for _ in 0..4 {
+        if let Some(after_pub) = rest.strip_prefix("pub(") {
+            if let Some(close) = after_pub.find(')') {
+                let next_idx = close.saturating_add(1);
+                if let Some(tail) = after_pub.get(next_idx..) {
+                    let tail = tail.trim_start();
+                    if !tail.is_empty() {
+                        rest = tail;
+                        continue;
+                    }
+                }
+            }
+        }
+        let mut stripped_any = false;
+        for prefix in [
+            "pub ",
+            "export ",
+            "default ",
+            "async ",
+            "unsafe ",
+            "const ",
+            "static ",
+            "extern ",
+            "private ",
+            "public ",
+            "protected ",
+            "internal ",
+            "abstract ",
+            "virtual ",
+            "override ",
+            "final ",
+            "inline ",
+        ] {
+            if let Some(tail) = rest.strip_prefix(prefix) {
+                rest = tail.trim_start();
+                stripped_any = true;
+                break;
+            }
+        }
+        if !stripped_any {
+            break;
+        }
+    }
+
+    const CONTEXT_KEYWORDS: &[&str] = &[
+        "fn ",
+        "struct ",
+        "enum ",
+        "trait ",
+        "impl ",
+        "impl<",
+        "mod ",
+        "type ",
+        "macro_rules! ",
+        "def ",
+        "class ",
+        "function ",
+        "interface ",
+        "func ",
+        "namespace ",
+        "module ",
+        "protocol ",
+        "extension ",
+        "actor ",
+    ];
+    CONTEXT_KEYWORDS.iter().any(|kw| rest.starts_with(kw))
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        let keep = max_chars.saturating_sub(3);
+        let mut out: String = prefix.chars().take(keep).collect();
+        out.push_str("...");
+        out
+    } else {
+        prefix
     }
 }
 
@@ -622,6 +771,171 @@ mod tests {
         assert_eq!(
             match_lines(&big_old_refs, &big_new_refs),
             vec![(0, 0), (4_201, 4_201)]
+        );
+    }
+
+    #[test]
+    fn diff_text_lines_appends_enclosing_function_type_and_markdown_context() {
+        let rust_before = "\
+pub(crate) async fn compute(x: i32) -> i32 {
+    let a = x + 1;
+    let b = a * 2;
+    let c = b + 3;
+    let d = c + 4;
+    let e = d + 5;
+    e
+}
+";
+        let rust_after = "\
+pub(crate) async fn compute(x: i32) -> i32 {
+    let a = x + 1;
+    let b = a * 2;
+    let c = b + 3;
+    let d = c + 4;
+    let e = d + 99;
+    e
+}
+";
+        let rust_diff = diff_text_lines(rust_before.as_bytes(), rust_after.as_bytes(), 1);
+        assert!(
+            rust_diff
+                .hunks
+                .starts_with("@@ -5,3 +5,3 @@ pub(crate) async fn compute(x: i32) -> i32 {\n"),
+            "{}",
+            rust_diff.hunks
+        );
+
+        let md_before = "# Top\n\n## Details\n\nline 1\nline 2\nline 3\nline 4\nold\n";
+        let md_after = "# Top\n\n## Details\n\nline 1\nline 2\nline 3\nline 4\nnew\n";
+        let md_diff = diff_text_lines(md_before.as_bytes(), md_after.as_bytes(), 1);
+        assert!(
+            md_diff.hunks.starts_with("@@ -8,2 +8,2 @@ ## Details\n"),
+            "{}",
+            md_diff.hunks
+        );
+    }
+
+    #[test]
+    fn diff_text_lines_escapes_and_truncates_hunk_context_headers() {
+        let long_name = "a".repeat(120);
+        let before = format!(
+            "fn \x1b[31m{long_name}() {{\n    let l1 = 1;\n    let l2 = 2;\n    let l3 = 3;\n    let l4 = 4;\n    l4\n}}\n"
+        );
+        let after = format!(
+            "fn \x1b[31m{long_name}() {{\n    let l1 = 1;\n    let l2 = 2;\n    let l3 = 3;\n    let l4 = 9;\n    l4\n}}\n"
+        );
+        let diff = diff_text_lines(before.as_bytes(), after.as_bytes(), 1);
+        let header_line = diff.hunks.lines().next().unwrap();
+        assert!(
+            !header_line.as_bytes().contains(&0x1b),
+            "raw ESC leaked in hunk header: {header_line}"
+        );
+        let ctx = header_line.split_once(" @@ ").unwrap().1;
+        assert!(ctx.starts_with("fn \\x1b[31m"), "{ctx}");
+        assert!(ctx.ends_with("..."), "{ctx}");
+        assert_eq!(ctx.chars().count(), MAX_HUNK_CONTEXT_CHARS);
+    }
+
+    #[test]
+    fn diff_text_lines_escapes_ansi_bidi_crlf_and_invalid_utf8_while_preserving_tabs_and_utf8() {
+        let before = "\told\x1b[31m\nkeep café 日本語\n".as_bytes();
+        let after = "new\t\u{202e}spoof\\path\r\nkeep café 日本語\n"
+            .as_bytes()
+            .iter()
+            .copied()
+            .chain(*b"raw\xff\xfe")
+            .collect::<Vec<u8>>();
+
+        let diff = diff_text_lines(before, &after, DEFAULT_CONTEXT_LINES);
+        assert_eq!(diff.deletions, 1);
+        assert_eq!(diff.insertions, 2);
+        assert!(!diff.hunks.contains('\x1b'));
+        assert!(!diff.hunks.contains('\u{202e}'));
+        assert!(!diff.hunks.contains('\r'));
+        assert_eq!(
+            diff.hunks,
+            concat!(
+                "@@ -1,2 +1,3 @@\n",
+                "-\told\\x1b[31m\n",
+                "+new\t\\xe2\\x80\\xaespoof\\\\path\\x0d\n",
+                " keep café 日本語\n",
+                "+raw\\xff\\xfe\n",
+                "\\ No newline at end of file\n",
+            )
+        );
+    }
+
+    #[test]
+    fn render_patches_styled_does_not_double_escape_hunk_lines() {
+        use crate::commands::diff::{
+            render_patches, render_patches_styled, DiffChangeKind, FileDiff,
+        };
+        use crate::term::Style;
+        use pqvcs_kernel::history::EntryKind;
+
+        let before = b"\tctx\\dir\n\x1b[31mold\r\n";
+        let after = "\tctx\\dir\n\t\u{202e}new\\val\r\n".as_bytes();
+        let text_diff = diff_text_lines(before, after, DEFAULT_CONTEXT_LINES);
+        let patch = format!(
+            "diff --ord a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n{}",
+            text_diff.hunks
+        );
+        let diffs = vec![FileDiff {
+            path: b"f.txt".to_vec(),
+            old_path: None,
+            similarity: None,
+            change: DiffChangeKind::Modified,
+            before_kind: Some(EntryKind::File),
+            after_kind: Some(EntryKind::File),
+            binary: false,
+            insertions: Some(text_diff.insertions),
+            deletions: Some(text_diff.deletions),
+            patch: Some(patch),
+        }];
+
+        let mut plain_raw = String::new();
+        render_patches(&mut plain_raw, &diffs);
+
+        let mut plain_styled = String::new();
+        render_patches_styled(&mut plain_styled, &diffs, Style::plain());
+        assert_eq!(plain_styled, plain_raw);
+        assert!(plain_styled.contains(" \tctx\\\\dir\n"), "{plain_styled}");
+        assert!(
+            plain_styled.contains("-\\x1b[31mold\\x0d\n"),
+            "{plain_styled}"
+        );
+        assert!(
+            plain_styled.contains("+\t\\xe2\\x80\\xaenew\\\\val\\x0d\n"),
+            "{plain_styled}"
+        );
+        assert!(!plain_styled.contains("\\\\\\\\"));
+        assert!(!plain_styled.contains("\\\\x1b"));
+
+        let mut colored = String::new();
+        render_patches_styled(&mut colored, &diffs, Style::colored());
+        assert!(colored.contains("\x1b["), "{colored}");
+        assert!(colored.contains(" \tctx\\\\dir\n"), "{colored}");
+        assert!(!colored.contains("\\\\\\\\"), "{colored}");
+        assert!(!colored.contains("\\\\x1b"), "{colored}");
+        let mut stripped = String::with_capacity(colored.len());
+        let mut chars = colored.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\x1b' && chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if c == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                stripped.push(ch);
+            }
+        }
+        assert_eq!(stripped, plain_styled);
+        assert!(stripped.contains("-\\x1b[31mold\\x0d\n"), "{stripped}");
+        assert!(
+            stripped.contains("+\t\\xe2\\x80\\xaenew\\\\val\\x0d\n"),
+            "{stripped}"
         );
     }
 
