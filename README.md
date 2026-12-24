@@ -7,9 +7,10 @@
 
 > **Early developer preview.** Ordinality is local-first preview software under
 > active development—no server, no daemon, and no production hosted service.
-> This is a source-only preview for building, inspecting, and evaluating the
-> implementation; it is not a numbered release, a production-readiness claim,
-> or a compatibility promise.
+> Checksummed `v0.1.0-preview.N` prerelease binaries (Linux and Windows) and the
+> GHCR evaluation container are provided for inspecting and evaluating the
+> implementation; this is not a numbered stable release, a production-readiness
+> claim, or a compatibility promise.
 
 Ordinality lets a team turn coding agents loose in parallel without giving up
 control of Git. It sits alongside an ordinary `.git` repository—without
@@ -56,21 +57,27 @@ coding agent, creates and verifies a portable proof bundle offline, and rolls
 back the agent run in one command:
 
 ```console
-$ ord init
-initialized ord repository
-$ ord agent --name coder -- sh -c 'printf "fn add(a: i32, b: i32) -> i32 { a + b }\n" > lib.rs && ord save -m "add helper"'
-saved urnnqrypyxvknszzvwynvmxopowrvomn: add helper
-proof /tmp/ord-demo.E8U0hU/repo/.ord/objects/sha384/04/e547fd741e629f5932f8b35548281ea637ce978bc013e0e4a30e62aaf367b156dfa46d02c4636ce687663e9c8dd181
-$ printf 'release notes\n' > NOTES.md && ord proof create -m "add notes" --output notes.ocp
-proof /tmp/ord-demo.E8U0hU/repo/notes.ocp
-$ ord proof verify notes.ocp
+$ export ORD="${ORD:-ordinality}"   # or path to target/release/ord
+$ "$ORD" init
+initialized ord repository at /tmp/ord-demo.7B8HHZ/repo
+  git colocation: active
+  signing profile: default
+  device key: 97c468267181
+  tracked files: 0
+next: ord status, ord save -m "<message>", ord verify
+$ "$ORD" agent --name coder -- sh -c 'printf "fn add(a: i32, b: i32) -> i32 { a + b }\n" > lib.rs && "$ORD" save -m "add helper"'
+saved pmqoruur (1 added, 0 modified, 0 deleted): add helper
+proof /tmp/ord-demo.7B8HHZ/repo/.ord/objects/sha384/e0/32c12b6bc89442e583246cc3a1b91a1f297095f7a9e13c7a04092fcaf20090b88da7bf8bb94ee4a76a550c05293a6e
+$ printf 'release notes\n' > NOTES.md && "$ORD" proof create -m "add notes" --output notes.ocp
+proof /tmp/ord-demo.7B8HHZ/repo/notes.ocp
+$ "$ORD" proof verify notes.ocp
 proof accepted
-$ ord agent list
-dc1b867b  ended   2026-12-22T00:07:23Z  2026-12-22T00:07:24Z  5 ops  local:coder
-$ ord undo --run dc1b867b --yes
+$ "$ORD" agent list
+2e7f0427  ended   2026-12-24T07:29:44Z  2026-12-24T07:29:44Z  0s       5 ops  local:coder  sh -c 'printf "fn add(a: i32, b: i32) -> i32 { a + b }\\n" > lib.rs &...
+$ "$ORD" undo --run 2e7f0427 --yes
 remove lib.rs
 1 path to undo: 0 revert, 1 remove, 0 restore, 0 conflict
-undid agent run dc1b867b08551005a822c134434a93e6
+undid agent run 2e7f0427c89c12b6be27a73dcadba115
 ```
 
 Want to see the full positive and negative path—including an out-of-scope agent
@@ -94,6 +101,205 @@ replace Git, your forge, or your artifact-signing pipeline.
 | **Signed operation history** | Every operation is signed and append-only in the local trust kernel | Optional per-commit GPG/SSH signatures; no signed operation log | Operation log for undo, not cryptographically signed | Signs build artifacts/attestations, not VCS operations |
 | **Agent-run rollback** | Built-in per-run tracking and `ord undo --run <prefix>` | Manual `git revert` / `git reset` across commits | Operation undo (`jj op undo`), no per-agent-run scope | Not applicable |
 | **Offline proof receipts** | Portable `.ocp` bundles verified offline without repo or network access | No portable authorization/merge/durability receipt | No portable proof receipt | Online Rekor transparency log by default (offline bundles require separate setup) |
+
+## Install prebuilt binaries
+
+Tagged GitHub Releases publish prebuilt `ord` and `pqvcs-sign` archives for
+Linux (`x86_64-unknown-linux-gnu`), Windows (`x86_64-pc-windows-msvc`), and
+Apple Silicon macOS (`aarch64-apple-darwin`) along with `SHA256SUMS` and GitHub
+build provenance attestations (`actions/attest-build-provenance`). Installing a
+prebuilt release does not require Rust `1.100.1`, CMake, Xcode Command Line
+Tools, or Visual Studio C++ Build Tools.
+
+### Homebrew (Apple Silicon macOS and Linux `x86_64`)
+
+```console
+brew tap Ordinality-Labs/tap
+brew install ordinality
+ordinality version --json
+```
+
+The Homebrew formula (`packaging/homebrew/ordinality.rb.tmpl`, rendered
+automatically on each tagged release) installs `ord`, the collision-free
+`ordinality` symlink, and `pqvcs-sign`.
+
+### Collision-aware installer scripts (Linux, Apple Silicon macOS, and Windows)
+
+`ord` is a short name that may already be used by unrelated software. The
+installers download the matching GitHub Release archive, verify its SHA-256
+digest against `SHA256SUMS`, validate `ord version --json`, and refuse to
+overwrite or shadow an unrelated `ord` on `PATH`. Pass `--alias-only` /
+`-AliasOnly` to install only the explicit `ordinality` command, `--version TAG`
+/ `-Version TAG` to pin a release, or `--upgrade` / `-Upgrade` to upgrade an
+existing Ordinality install.
+
+On Linux and Apple Silicon macOS:
+
+```console
+scripts/install-ord.sh --alias-only
+ordinality version --json
+```
+
+On Windows (PowerShell 7):
+
+```powershell
+pwsh scripts/install-ord.ps1 -AliasOnly
+ordinality version --json
+```
+
+`scripts/install-ord.ps1` installs into `%LOCALAPPDATA%\Ordinality\bin` by
+default (override with `-Prefix DIR`), supports `-Version TAG`, `-Bin PATH`,
+`-FromSource`, and `-Upgrade`, verifies SHA-256 digests and binary identity
+through `ord version --json`, and refuses to overwrite or shadow an unrelated
+`ord` on `PATH`. If `%LOCALAPPDATA%\Ordinality\bin` is not yet on your `PATH`,
+add it or invoke the installed binary by its full path.
+
+### Verify release provenance
+
+Every tagged release includes `SHA256SUMS` and GitHub build provenance
+attestations. To verify a downloaded archive independently:
+
+```console
+sha256sum -c --ignore-missing SHA256SUMS
+gh attestation verify ord-<tag>-<target>.tar.gz --repo Ordinality-Labs/ordinality
+```
+
+## Evaluate in a container
+
+If you prefer an isolated Linux environment without installing anything locally
+(or if you are on Intel macOS, which is not supported natively), pull and run
+the published Linux evaluation container from GHCR (no repository clone
+required):
+
+```console
+docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
+docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-demo
+docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview
+```
+
+You can also pin a specific preview tag (such as
+`ghcr.io/ordinality-labs/ordinality:v0.1.0-preview.1`) or build the container
+locally from the repository root with `docker build -t ordinality-eval .`.
+
+For native Linux (`x86_64`) and Windows (`x86_64`) evaluation without a local
+Rust toolchain, download the platform archive and `SHA256SUMS.txt` from the
+latest `v0.1.0-preview.N` GitHub Prerelease on
+[`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases)
+and verify the checksum before running `ord` or `pqvcs-sign`.
+
+The container builds `pqvcs-cli` and `pqvcs-sign` with the pinned Rust 1.100.1
+toolchain and includes `ord`, `ordinality`, `pqvcs-sign`, `ord-demo`, `git`,
+`bash`, and `python3` ready for the disposable-repository quickstart. The
+bundled `ord-demo` wrapper runs the five-minute proof demo under
+`/opt/ordinality`; pass `--network=none` so Step 6's offline verification
+succeeds cleanly when container seccomp restricts `unshare`. VS Code Dev
+Containers and GitHub Codespaces users can also open the repository directly
+using `.devcontainer/devcontainer.json` and run `bash scripts/m5-demo-contract.sh`
+immediately—`/usr/local/bin/ord` is already on `PATH` (if container seccomp
+restricts `unshare`, run with `--network=none` or `--offline-runner`).
+
+## Build from source
+
+Use a local source build when contributing, evaluating unreleased commits, or
+running on a platform without a prebuilt release archive.
+
+Prerequisites:
+
+- A Rust toolchain managed by [rustup](https://rustup.rs/). The repository
+  pins Rust 1.100.1 in `rust-toolchain.toml` and rustup uses that pin.
+- Git 2.34 or newer for Git colocation.
+- Python 3 (`python3` or `python`) for the Linux quickstart JSON parsing,
+  local validation scripts, and tracked Git hooks.
+- On Linux and Apple Silicon macOS, `cmake`, a C compiler (for example, `gcc`
+  or `clang`, required to build `aws-lc-sys`), and Bash (plus Xcode Command
+  Line Tools on macOS) for source builds, `scripts/install-ord.sh`, and
+  `scripts/check.sh`.
+- On native Windows, Visual Studio 2022 Build Tools with the **Desktop
+  development with C++** workload, including the MSVC x64 compiler and linker,
+  plus PowerShell 7 (`pwsh`) for `scripts/install-ord.ps1` and
+  `scripts/check.ps1`.
+- `cargo-deny` for the complete validation script. `cargo-nextest` is used
+  when installed; the scripts fall back to `cargo test` when it is absent.
+
+Build the two command-line tools:
+
+```console
+rustup toolchain install
+cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
+```
+
+The binaries are then:
+
+```text
+target/release/ord              # Linux / macOS
+target/release/pqvcs-sign       # Linux / macOS
+target\release\ord.exe          # Windows
+target\release\pqvcs-sign.exe   # Windows
+```
+
+To build and install from local source with the collision-aware installer, pass
+`--from-source` (or `-FromSource` on PowerShell), or pass `--bin PATH` /
+`-Bin PATH` to install an already-built binary:
+
+On Linux / macOS:
+
+```console
+scripts/install-ord.sh --bin target/release/ord --alias-only
+# or build and install in one step with: scripts/install-ord.sh --from-source --alias-only
+ordinality version --json
+```
+
+On native Windows (PowerShell 7):
+
+```powershell
+pwsh scripts/install-ord.ps1 -Bin target\release\ord.exe -AliasOnly
+# or build and install in one step with: pwsh scripts/install-ord.ps1 -FromSource -AliasOnly
+ordinality version --json
+```
+
+Pass `--with-sign` (Linux / macOS) or `-WithSign` (Windows) to also install
+`pqvcs-sign` alongside `ordinality` (or override its source path with
+`--sign-bin PATH` / `-SignBin PATH`). `scripts/install-ord.ps1` installs into
+`%LOCALAPPDATA%\Ordinality\bin` by default (override with `-Prefix DIR`),
+supports `-Bin PATH`, `-FromSource`, `-Version TAG`, `-WithSign`, `-SignBin PATH`,
+and `-Upgrade`, verifies binary identity through `ord version --json` (and
+`pqvcs-sign --version --json`), warns if the install directory is not on `PATH`,
+and refuses to overwrite or shadow an unrelated `ord` on `PATH`. If the install
+directory is not yet on your `PATH`, add it or invoke the installed binary by its
+full path.
+
+Run the complete local validation suite on Linux with:
+
+```console
+cargo install --locked cargo-deny --version 0.22.3      # once, if not already installed
+cargo install --locked cargo-nextest --version 0.9.152   # optional but recommended
+scripts/check.sh
+```
+
+On Windows, run:
+
+```powershell
+pwsh scripts/check.ps1
+```
+
+Add `-Quick` to the Windows command for a shorter validation loop.
+
+Enable the repository's tracked Git hooks once per clone (`.githooks/pre-commit`
+and `.githooks/pre-push`). Both hooks always run `scripts/privacy-guard.py`
+and path-scope Rust, dependency, workflow, and automation checks via
+`scripts/ci-scope.sh`—running formatting, build-firewall, Clippy, `cargo-deny`,
+action-pin, and automation checks on commit, and the matching checks plus
+targeted worker checks (`scripts/check.sh --worker` or
+`pwsh scripts/check.ps1 -Worker` with `PROPTEST_CASES=16`) on push when Rust
+paths change (set `ORD_FULL_PREPUSH=1` to run the full validation suite):
+
+```console
+scripts/install-hooks.sh        # Linux
+```
+
+```powershell
+pwsh scripts/install-hooks.ps1  # Windows
+```
 
 ## Command reference
 
@@ -190,180 +396,9 @@ and Git colocation.
   Developer notarization are not supported in the initial release milestone;
   crates.io publication (`publish = false`) and GitHub Marketplace listings
   remain out of scope.
-
-## Install prebuilt binaries
-
-Tagged GitHub Releases publish prebuilt `ord` and `pqvcs-sign` archives for
-Linux (`x86_64-unknown-linux-gnu`), Windows (`x86_64-pc-windows-msvc`), and
-Apple Silicon macOS (`aarch64-apple-darwin`) along with `SHA256SUMS` and GitHub
-build provenance attestations (`actions/attest-build-provenance`). Installing a
-prebuilt release does not require Rust `1.100.1`, CMake, Xcode Command Line
-Tools, or Visual Studio C++ Build Tools.
-
-### Homebrew (Apple Silicon macOS and Linux `x86_64`)
-
-```console
-brew tap Ordinality-Labs/tap
-brew install ordinality
-ordinality version --json
-```
-
-The Homebrew formula (`packaging/homebrew/ordinality.rb.tmpl`, rendered
-automatically on each tagged release) installs `ord`, the collision-free
-`ordinality` symlink, and `pqvcs-sign`.
-
-### Collision-aware installer scripts (Linux, Apple Silicon macOS, and Windows)
-
-`ord` is a short name that may already be used by unrelated software. The
-installers download the matching GitHub Release archive, verify its SHA-256
-digest against `SHA256SUMS`, validate `ord version --json`, and refuse to
-overwrite or shadow an unrelated `ord` on `PATH`. Pass `--alias-only` /
-`-AliasOnly` to install only the explicit `ordinality` command, `--version TAG`
-/ `-Version TAG` to pin a release, or `--upgrade` / `-Upgrade` to upgrade an
-existing Ordinality install.
-
-On Linux and Apple Silicon macOS:
-
-```console
-scripts/install-ord.sh --alias-only
-ordinality version --json
-```
-
-On Windows (PowerShell 7):
-
-```powershell
-pwsh scripts/install-ord.ps1 -AliasOnly
-ordinality version --json
-```
-
-`scripts/install-ord.ps1` installs into `%LOCALAPPDATA%\Ordinality\bin` by
-default (override with `-Prefix DIR`), supports `-Version TAG`, `-Bin PATH`,
-`-FromSource`, and `-Upgrade`, verifies SHA-256 digests and binary identity
-through `ord version --json`, and refuses to overwrite or shadow an unrelated
-`ord` on `PATH`. If `%LOCALAPPDATA%\Ordinality\bin` is not yet on your `PATH`,
-add it or invoke the installed binary by its full path.
-
-### Verify release provenance
-
-Every tagged release includes `SHA256SUMS` and GitHub build provenance
-attestations. To verify a downloaded archive independently:
-
-```console
-sha256sum -c --ignore-missing SHA256SUMS
-gh attestation verify ord-<tag>-<target>.tar.gz --repo Ordinality-Labs/ordinality
-```
-
-## Evaluate in a container
-
-If you prefer an isolated Linux environment without installing anything locally
-(or if you are on Intel macOS, which is not supported natively), build and run
-the Linux evaluation container from the repository root:
-
-```console
-docker build -t ordinality-eval .
-docker run --rm ordinality-eval ord version --json
-docker run --rm --network=none ordinality-eval ord-demo
-docker run --rm -it ordinality-eval
-```
-
-The container builds `pqvcs-cli` and `pqvcs-sign` with the pinned Rust 1.100.1
-toolchain and includes `ord`, `ordinality`, `pqvcs-sign`, `ord-demo`, `git`,
-`bash`, and `python3` ready for the disposable-repository quickstart. The
-bundled `ord-demo` wrapper runs the five-minute proof demo under
-`/opt/ordinality`; pass `--network=none` so Step 6's offline verification
-succeeds cleanly when container seccomp restricts `unshare`. VS Code Dev
-Containers and GitHub Codespaces users can also open the repository directly
-using `.devcontainer/devcontainer.json` and run `bash scripts/m5-demo-contract.sh`
-immediately—`/usr/local/bin/ord` is already on `PATH` (if container seccomp
-restricts `unshare`, run with `--network=none` or `--offline-runner`).
-
-## Build from source
-
-Use a local source build when contributing, evaluating unreleased commits, or
-running on a platform without a prebuilt release archive.
-
-Prerequisites:
-
-- A Rust toolchain managed by [rustup](https://rustup.rs/). The repository
-  pins Rust 1.100.1 in `rust-toolchain.toml` and rustup uses that pin.
-- Git 2.34 or newer for Git colocation.
-- Python 3 (`python3` or `python`) for the Linux quickstart JSON parsing,
-  local validation scripts, and tracked Git hooks.
-- On Linux and Apple Silicon macOS, Bash (and Xcode Command Line Tools on
-  macOS) for source builds, `scripts/install-ord.sh`, and `scripts/check.sh`.
-- On native Windows, Visual Studio 2022 Build Tools with the **Desktop
-  development with C++** workload, including the MSVC x64 compiler and linker,
-  plus PowerShell 7 (`pwsh`) for `scripts/install-ord.ps1` and
-  `scripts/check.ps1`.
-- `cargo-deny` for the complete validation script. `cargo-nextest` is used
-  when installed; the scripts fall back to `cargo test` when it is absent.
-
-Build the two command-line tools:
-
-```console
-rustup toolchain install
-cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
-```
-
-The binaries are then:
-
-```text
-target/release/ord              # Linux / macOS
-target/release/pqvcs-sign       # Linux / macOS
-target\release\ord.exe          # Windows
-target\release\pqvcs-sign.exe   # Windows
-```
-
-To build and install from local source with the collision-aware installer, pass
-`--from-source` (or `-FromSource` on PowerShell), or pass `--bin PATH` /
-`-Bin PATH` to install an already-built binary:
-
-On Linux / macOS:
-
-```console
-scripts/install-ord.sh --from-source --alias-only
-ordinality version --json
-```
-
-On native Windows (PowerShell 7):
-
-```powershell
-pwsh scripts/install-ord.ps1 -FromSource -AliasOnly
-ordinality version --json
-```
-
-Run the complete local validation suite on Linux with:
-
-```console
-cargo install --locked cargo-deny --version 0.22.3      # once, if not already installed
-cargo install --locked cargo-nextest --version 0.9.152   # optional but recommended
-scripts/check.sh
-```
-
-On Windows, run:
-
-```powershell
-pwsh scripts/check.ps1
-```
-
-Add `-Quick` to the Windows command for a shorter validation loop.
-
-Enable the repository's tracked Git hooks once per clone (`.githooks/pre-commit`
-and `.githooks/pre-push`). Both hooks always run `scripts/privacy-guard.py`
-and path-scope Rust, dependency, workflow, and automation checks via
-`scripts/ci-scope.sh`—running formatting, build-firewall, Clippy, `cargo-deny`,
-action-pin, and automation checks on commit, and the matching checks plus
-targeted worker checks (`scripts/check.sh --worker` or
-`pwsh scripts/check.ps1 -Worker` with `PROPTEST_CASES=16`) on push when Rust
-paths change (set `ORD_FULL_PREPUSH=1` to run the full validation suite):
-
-```console
-scripts/install-hooks.sh        # Linux
-```
-
-```powershell
-pwsh scripts/install-hooks.ps1  # Windows
-```
+- Preview prereleases (`v0.1.0-preview.N`) and the GHCR evaluation container
+  are early developer previews only; no numbered stable release, crates.io
+  package, GitHub Marketplace listing, or production migration path is offered.
 
 ## Disposable-repository quickstart
 
