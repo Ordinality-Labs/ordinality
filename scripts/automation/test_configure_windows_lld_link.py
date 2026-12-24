@@ -90,6 +90,10 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
         "pwsh is required to execute configure-windows-lld-link discovery script",
     )
     def test_pwsh_discovery_order_and_env_handling(self) -> None:
+        pwsh_exe = shutil.which("pwsh")
+        self.assertIsNotNone(pwsh_exe, "pwsh must be available")
+        assert pwsh_exe is not None
+
         action_text = ACTION_FILE.read_text(encoding="utf-8")
         run_match = re.search(r"      run: \|\n((?:        .*\n|\n)+)", action_text)
         self.assertIsNotNone(run_match, "could not extract pwsh run block from action.yml")
@@ -159,9 +163,11 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
             if extra_env:
                 env.update(extra_env)
 
+            script_path = case_root / "configure.ps1"
+            script_path.write_text(script_body + "\n", encoding="utf-8")
+
             proc = subprocess.run(
-                ["pwsh", "-NoProfile", "-Command", "-"],
-                input=script_body,
+                [pwsh_exe, "-NoProfile", "-File", str(script_path)],
                 env=env,
                 capture_output=True,
                 text=True,
