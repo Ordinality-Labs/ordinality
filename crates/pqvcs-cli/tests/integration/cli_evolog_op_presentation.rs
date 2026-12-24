@@ -37,6 +37,7 @@ fn ok(out: std::process::Output, context: &str) -> String {
     stdout(&out)
 }
 
+#[cfg(unix)]
 fn inspect_ops(ord: &OrdHarness) -> Vec<pqvcs_cli::ops::IndexedOp> {
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
