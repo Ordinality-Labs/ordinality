@@ -7,8 +7,11 @@ use pqvcs_hosted_net::{
     CancellationToken, HostedRequest, HostedResponse, PeerCredential, ServiceConfig,
     ServiceListener, TransportError,
 };
+#[cfg(feature = "postgres")]
 use pqvcs_hosted_service::ControlPlaneService;
+#[cfg(feature = "postgres")]
 use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
+#[cfg(feature = "postgres")]
 use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -35,27 +38,38 @@ fn run(args: Vec<String>) -> Result<(), TransportError> {
         peers,
     };
     if has_flag(&args, "--control-plane") {
-        let connection = parse_value(&args, "--postgres")?.ok_or_else(|| {
-            TransportError::Rejected("--control-plane requires --postgres".into())
-        })?;
-        let scope = parse_scope(&args)?;
-        let store_config = StoreConfig::new(connection)
-            .map_err(|_| TransportError::Rejected("invalid --postgres configuration".into()))?;
-        let store = PgHostedStore::new(store_config, scope).map_err(|error| {
-            TransportError::Rejected(format!("cannot open hosted store: {error}"))
-        })?;
-        if has_flag(&args, "--install-schema") {
-            store.install_schema().map_err(|error| {
-                TransportError::Rejected(format!("cannot install hosted schema: {error}"))
+        #[cfg(feature = "postgres")]
+        {
+            let connection = parse_value(&args, "--postgres")?.ok_or_else(|| {
+                TransportError::Rejected("--control-plane requires --postgres".into())
             })?;
+            let scope = parse_scope(&args)?;
+            let store_config = StoreConfig::new(connection)
+                .map_err(|_| TransportError::Rejected("invalid --postgres configuration".into()))?;
+            let store = PgHostedStore::new(store_config, scope).map_err(|error| {
+                TransportError::Rejected(format!("cannot open hosted store: {error}"))
+            })?;
+            if has_flag(&args, "--install-schema") {
+                store.install_schema().map_err(|error| {
+                    TransportError::Rejected(format!("cannot install hosted schema: {error}"))
+                })?;
+            }
+            let service = ControlPlaneService::open(store)?;
+            let listener = ServiceListener::bind(config, service)?;
+            eprintln!(
+                "pqvcs-hosted-service control plane listening on {}",
+                listener.local_addr()?
+            );
+            return listener.serve_until(&CancellationToken::new());
         }
-        let service = ControlPlaneService::open(store)?;
-        let listener = ServiceListener::bind(config, service)?;
-        eprintln!(
-            "pqvcs-hosted-service control plane listening on {}",
-            listener.local_addr()?
-        );
-        return listener.serve_until(&CancellationToken::new());
+        #[cfg(not(feature = "postgres"))]
+        {
+            let _ = config;
+            return Err(TransportError::Rejected(
+                "--control-plane requires building pqvcs-hosted-service with `--features postgres`"
+                    .into(),
+            ));
+        }
     }
     if !has_flag(&args, "--echo") {
         return Err(TransportError::Rejected(
@@ -73,6 +87,7 @@ fn run(args: Vec<String>) -> Result<(), TransportError> {
     listener.serve_until(&CancellationToken::new())
 }
 
+#[cfg(feature = "postgres")]
 fn parse_scope(args: &[String]) -> Result<HostedScope, TransportError> {
     let team = hex16(&required(args, "--scope-team")?)?;
     let repository = hex16(&required(args, "--scope-repository")?)?;
@@ -93,10 +108,12 @@ fn parse_scope(args: &[String]) -> Result<HostedScope, TransportError> {
         .map_err(|error| TransportError::Rejected(error.to_string()))
 }
 
+#[cfg(feature = "postgres")]
 fn required(args: &[String], name: &str) -> Result<String, TransportError> {
     parse_value(args, name)?.ok_or_else(|| TransportError::Rejected(format!("missing {name}")))
 }
 
+#[cfg(feature = "postgres")]
 fn hex16(text: &str) -> Result<[u8; 16], TransportError> {
     if text.len() != 32 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(TransportError::Rejected(

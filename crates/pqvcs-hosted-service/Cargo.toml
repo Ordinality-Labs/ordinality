@@ -13,6 +13,7 @@ doctest = false
 [features]
 default = ["mldsa-context"]
 mldsa-context = ["pqvcs-kernel/mldsa-context"]
+postgres = ["pqvcs-hosted-store/postgres", "dep:serde_json"]
 
 [dependencies]
 aws-lc-rs.workspace = true
@@ -26,7 +27,7 @@ pqvcs-server-identity.workspace = true
 pqvcs-server-ops.workspace = true
 pqvcs-server-proofs.workspace = true
 pqvcs-wire.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
@@ -35,6 +36,7 @@ rustix.workspace = true
 hex.workspace = true
 pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
 rcgen.workspace = true
+serde_json.workspace = true
 
 [[bin]]
 name = "pqvcs-hosted-service"
@@ -45,12 +47,14 @@ bench = false
 [[bin]]
 name = "pqvcs-m8-production-service"
 path = "src/bin/pqvcs_m8_production_service.rs"
+required-features = ["postgres"]
 test = false
 bench = false
 
 [[bin]]
 name = "pqvcs-m8-production-adapter"
 path = "src/bin/pqvcs_m8_production_adapter.rs"
+required-features = ["postgres"]
 test = false
 bench = false
 
