@@ -242,6 +242,59 @@ file_manifest_parity() {
 }
 check 'e2e_file_manifest matches per-file baseline byte for byte' file_manifest_parity
 
+capture_config_hooks_parity() {
+    ref_capture_config_hooks() {
+        local repo="$1" out="$2"
+        (
+            cd "$repo" || exit 1
+            {
+                printf '[config]\n'
+                if [ -f .git/config ]; then
+                    cat .git/config || exit 1
+                else
+                    printf '<missing>\n'
+                fi
+                printf '[hooks]\n'
+                if [ -d .git/hooks ]; then
+                    find .git/hooks -type f -print0 2>/dev/null | LC_ALL=C sort -z | while IFS= read -r -d '' hook; do
+                        mode="$(stat -c '%a' -- "$hook" 2>/dev/null || printf '?')" || exit 1
+                        hash="$(sha256sum -- "$hook" 2>/dev/null | awk 'NR == 1 { print $1 }')" || exit 1
+                        printf '%s %s %s\n' "$mode" "$hash" "$hook"
+                    done
+                else
+                    printf '<no hooks directory>\n'
+                fi
+            }
+        ) >"$out" 2>"$out.err"
+    }
+
+    # 1. Repo with default .sample hooks, custom executable hook, and space in filename
+    local repo_full="$tmp/hooks-full"
+    command git init -q "$repo_full"
+    printf '#!/bin/sh\nexit 0\n' > "$repo_full/.git/hooks/pre-commit"
+    chmod +x "$repo_full/.git/hooks/pre-commit" 2>/dev/null || true
+    printf '#!/bin/sh\necho spaced\n' > "$repo_full/.git/hooks/custom hook.sh"
+    ref_capture_config_hooks "$repo_full" "$tmp/hooks-full.expected"
+    e2e_capture_config_hooks "$repo_full" "$tmp/hooks-full.actual"
+    cmp -s "$tmp/hooks-full.expected" "$tmp/hooks-full.actual" || return 1
+
+    # 2. Empty .git/hooks directory (must succeed under set -u)
+    local repo_empty="$tmp/hooks-empty"
+    mkdir -p "$repo_empty/.git/hooks"
+    printf '[core]\n\trepositoryformatversion = 0\n' > "$repo_empty/.git/config"
+    ref_capture_config_hooks "$repo_empty" "$tmp/hooks-empty.expected"
+    e2e_capture_config_hooks "$repo_empty" "$tmp/hooks-empty.actual"
+    cmp -s "$tmp/hooks-empty.expected" "$tmp/hooks-empty.actual" || return 1
+
+    # 3. Missing .git/hooks directory and missing .git/config
+    local repo_missing="$tmp/hooks-missing"
+    mkdir -p "$repo_missing/.git"
+    ref_capture_config_hooks "$repo_missing" "$tmp/hooks-missing.expected"
+    e2e_capture_config_hooks "$repo_missing" "$tmp/hooks-missing.actual"
+    cmp -s "$tmp/hooks-missing.expected" "$tmp/hooks-missing.actual"
+}
+check 'e2e_capture_config_hooks matches per-file baseline byte for byte' capture_config_hooks_parity
+
 file_state_ledger_parity() {
     local dir="$tmp/ledger-repo"
     mkdir -p "$dir"
