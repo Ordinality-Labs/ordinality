@@ -120,17 +120,22 @@ pub fn init_git_on_branch(ord: &OrdHarness, branch: &str) {
     append_git_config(ord, "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n");
 }
 
-/// Appends raw Git config text directly to `.git/config` in `ord.work()`.
-pub fn append_git_config(ord: &OrdHarness, config: &str) {
+/// Appends raw Git config text directly to `.git/config` under `root`.
+pub fn append_git_config_at(root: &Path, config: &str) {
     use std::fs::OpenOptions;
     use std::io::Write;
 
     OpenOptions::new()
         .append(true)
-        .open(ord.work().join(".git/config"))
+        .open(root.join(".git/config"))
         .expect("open scratch .git/config")
         .write_all(config.as_bytes())
         .expect("append scratch .git/config");
+}
+
+/// Appends raw Git config text directly to `.git/config` in `ord.work()`.
+pub fn append_git_config(ord: &OrdHarness, config: &str) {
+    append_git_config_at(&ord.work(), config);
 }
 
 /// Initializes the scratch Git repository on `main` and sets its local

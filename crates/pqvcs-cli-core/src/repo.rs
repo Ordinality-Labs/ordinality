@@ -99,11 +99,36 @@ pub struct Config {
     /// Whether colocated repositories also execute their Git `pre-commit` hook
     /// before `ord save` (opt-in, default `false`).
     pub git_pre_commit_hook: bool,
+    /// Opt-in bridge for colocated Git `pre-commit`, `prepare-commit-msg`,
+    /// `commit-msg`, and `pre-push` hooks (default `false`).
+    pub git_hooks: bool,
+    /// Opt-in Git `pre-push` hook during `ord git push` (default `false`).
+    pub git_pre_push_hook: bool,
     /// Optional lock wait timeout in milliseconds; when unset, defaults to 30 seconds.
     pub lock_timeout_ms: Option<u64>,
 }
 
 impl Config {
+    /// Whether colocated Git `pre-commit` hook bridging is enabled.
+    pub fn git_pre_commit_enabled(&self) -> bool {
+        self.git_hooks || self.git_pre_commit_hook
+    }
+    /// Whether colocated Git `prepare-commit-msg` hook bridging is enabled.
+    pub fn git_prepare_commit_msg_enabled(&self) -> bool {
+        self.git_hooks
+    }
+    /// Whether colocated Git `commit-msg` hook bridging is enabled.
+    pub fn git_commit_msg_enabled(&self) -> bool {
+        self.git_hooks
+    }
+    /// Whether colocated Git `pre-push` hook bridging is enabled.
+    pub fn git_pre_push_enabled(&self) -> bool {
+        self.git_hooks || self.git_pre_push_hook
+    }
+    /// Whether any colocated Git save-time hook is enabled.
+    pub fn has_any_git_save_hook_enabled(&self) -> bool {
+        self.git_hooks || self.git_pre_commit_hook
+    }
     /// The config text: the keys of Requirement 6.2 in order, LF endings,
     /// followed by any non-default optional hook settings.
     pub fn render(&self) -> String {
@@ -132,12 +157,18 @@ impl Config {
             rendered.push_str(command);
             rendered.push('\n');
         }
-        if self.allow_tracked_pre_save_hook {
-            rendered.push_str("allow_tracked_pre_save_hook = true\n");
-        }
-        if self.git_pre_commit_hook {
-            rendered.push_str("git_pre_commit_hook = true\n");
-        }
+        let mut push_flag = |on, text| {
+            if on {
+                rendered.push_str(text);
+            }
+        };
+        push_flag(
+            self.allow_tracked_pre_save_hook,
+            "allow_tracked_pre_save_hook = true\n",
+        );
+        push_flag(self.git_pre_commit_hook, "git_pre_commit_hook = true\n");
+        push_flag(self.git_hooks, "git_hooks = true\n");
+        push_flag(self.git_pre_push_hook, "git_pre_push_hook = true\n");
         if let Some(lock_timeout_ms) = self.lock_timeout_ms {
             rendered.push_str("lock_timeout_ms = ");
             rendered.push_str(&lock_timeout_ms.to_string());
@@ -178,12 +209,19 @@ impl Config {
         let mut pre_save_hook = None;
         let mut allow_tracked_pre_save_hook = None;
         let mut git_pre_commit_hook = None;
+        let mut git_hooks = None;
+        let mut git_pre_push_hook = None;
         let mut lock_timeout_ms = None;
         for line in body.split('\n') {
             let Some((key, value)) = line.split_once(" = ") else {
                 return Err(bad(line, ""));
             };
             let invalid = || bad(key, value);
+            let set_bool = |slot: &mut Option<bool>| -> Result<bool, CliError> {
+                Ok(slot
+                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
+                    .is_some())
+            };
             let repeated = match key {
                 "format" => format
                     .replace((value == "1").then_some(FORMAT).ok_or_else(invalid)?)
@@ -201,9 +239,7 @@ impl Config {
                         _ => return Err(invalid()),
                     })
                     .is_some(),
-                "case_insensitive" => case_insensitive
-                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
-                    .is_some(),
+                "case_insensitive" => set_bool(&mut case_insensitive)?,
                 "normalization" => normalization
                     .replace(match value {
                         "none" => Normalization::None,
@@ -215,9 +251,7 @@ impl Config {
                 "max_new_file_size" => max_new_file_size
                     .replace(parse_size(value).ok_or_else(invalid)?)
                     .is_some(),
-                "git_provenance_trailers" => git_provenance_trailers
-                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
-                    .is_some(),
+                "git_provenance_trailers" => set_bool(&mut git_provenance_trailers)?,
                 "mergetool" => mergetool
                     .replace(
                         is_valid_tool_selector(value)
@@ -228,12 +262,10 @@ impl Config {
                 "pre_save_hook" => pre_save_hook
                     .replace(parse_hook_command(value).ok_or_else(invalid)?)
                     .is_some(),
-                "allow_tracked_pre_save_hook" => allow_tracked_pre_save_hook
-                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
-                    .is_some(),
-                "git_pre_commit_hook" => git_pre_commit_hook
-                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
-                    .is_some(),
+                "allow_tracked_pre_save_hook" => set_bool(&mut allow_tracked_pre_save_hook)?,
+                "git_pre_commit_hook" => set_bool(&mut git_pre_commit_hook)?,
+                "git_hooks" => set_bool(&mut git_hooks)?,
+                "git_pre_push_hook" => set_bool(&mut git_pre_push_hook)?,
                 "lock_timeout_ms" => lock_timeout_ms
                     .replace(parse_size(value).ok_or_else(invalid)?)
                     .is_some(),
@@ -258,6 +290,8 @@ impl Config {
             pre_save_hook,
             allow_tracked_pre_save_hook: allow_tracked_pre_save_hook.unwrap_or(false),
             git_pre_commit_hook: git_pre_commit_hook.unwrap_or(false),
+            git_hooks: git_hooks.unwrap_or(false),
+            git_pre_push_hook: git_pre_push_hook.unwrap_or(false),
             lock_timeout_ms,
         })
     }
@@ -1381,6 +1415,8 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
         pre_save_hook: None,
         allow_tracked_pre_save_hook: false,
         git_pre_commit_hook: false,
+        git_hooks: false,
+        git_pre_push_hook: false,
         lock_timeout_ms: None,
     };
     create_flushed(&temp.join("config"), config.render().as_bytes())?;

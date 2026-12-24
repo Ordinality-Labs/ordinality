@@ -94,6 +94,7 @@ fn large_loose_blob_spans_stored_blocks_and_git_reads_it() {
         let objects = scratch.0.join(".git").join("objects");
         let writer = LooseWriter::new(objects.clone(), format);
         let id = writer.write(GitObjectType::Blob, &body).unwrap();
+        writer.flush().unwrap();
         let hex = hex::encode(id.bytes());
         assert_eq!(scratch.git(&["cat-file", "blob", &hex]), body);
         let _ = scratch.git(&["fsck", "--strict"]);
@@ -162,6 +163,7 @@ fn cat_file_reuses_one_batch_for_loose_objects_in_both_formats() {
         })
         .unwrap();
         let commit_id = writer.write(GitObjectType::Commit, &commit).unwrap();
+        writer.flush().unwrap();
         let missing_id = git_object_id(format, GitObjectType::Blob, b"not written");
 
         let git = Git::find(&scratch.0).unwrap();
@@ -255,6 +257,7 @@ fn cat_file_check_detects_loose_packed_and_missing_objects() {
         })
         .unwrap();
         let commit_id = writer.write(GitObjectType::Commit, &commit).unwrap();
+        writer.flush().unwrap();
         let missing_id = git_object_id(format, GitObjectType::Blob, b"never written");
         let _ = scratch.git(&[
             "update-ref",
@@ -308,6 +311,7 @@ fn loose_write_never_replaces_an_existing_path() {
 
     let writer = LooseWriter::new(objects, format);
     assert_eq!(writer.write(GitObjectType::Blob, body).unwrap(), id);
+    writer.flush().unwrap();
     assert_eq!(fs::read(path).unwrap(), b"already present");
     assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
 }

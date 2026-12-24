@@ -156,10 +156,12 @@ enum ConfigKey {
     PreSaveHook,
     AllowTrackedPreSaveHook,
     GitPreCommitHook,
+    GitHooks,
+    GitPrePushHook,
     LockTimeoutMs,
 }
 
-const ALL_STORAGE_KEYS: [ConfigKey; 13] = [
+const ALL_STORAGE_KEYS: [ConfigKey; 15] = [
     ConfigKey::Format,
     ConfigKey::Repository,
     ConfigKey::Hash,
@@ -172,6 +174,8 @@ const ALL_STORAGE_KEYS: [ConfigKey; 13] = [
     ConfigKey::PreSaveHook,
     ConfigKey::AllowTrackedPreSaveHook,
     ConfigKey::GitPreCommitHook,
+    ConfigKey::GitHooks,
+    ConfigKey::GitPrePushHook,
     ConfigKey::LockTimeoutMs,
 ];
 
@@ -190,6 +194,8 @@ impl ConfigKey {
             "pre_save_hook" => Some(Self::PreSaveHook),
             "allow_tracked_pre_save_hook" => Some(Self::AllowTrackedPreSaveHook),
             "git_pre_commit_hook" => Some(Self::GitPreCommitHook),
+            "git_hooks" => Some(Self::GitHooks),
+            "git_pre_push_hook" => Some(Self::GitPrePushHook),
             "lock_timeout_ms" => Some(Self::LockTimeoutMs),
             _ => None,
         }
@@ -209,6 +215,8 @@ impl ConfigKey {
             Self::PreSaveHook => "pre_save_hook",
             Self::AllowTrackedPreSaveHook => "allow_tracked_pre_save_hook",
             Self::GitPreCommitHook => "git_pre_commit_hook",
+            Self::GitHooks => "git_hooks",
+            Self::GitPrePushHook => "git_pre_push_hook",
             Self::LockTimeoutMs => "lock_timeout_ms",
         }
     }
@@ -222,6 +230,8 @@ impl ConfigKey {
                 | Self::PreSaveHook
                 | Self::AllowTrackedPreSaveHook
                 | Self::GitPreCommitHook
+                | Self::GitHooks
+                | Self::GitPrePushHook
                 | Self::LockTimeoutMs
         )
     }
@@ -248,6 +258,8 @@ impl ConfigKey {
             | Self::PreSaveHook
             | Self::AllowTrackedPreSaveHook
             | Self::GitPreCommitHook
+            | Self::GitHooks
+            | Self::GitPrePushHook
             | Self::LockTimeoutMs => None,
         }
     }
@@ -266,6 +278,8 @@ impl ConfigKey {
             Self::PreSaveHook => config.pre_save_hook.clone().unwrap_or_default(),
             Self::AllowTrackedPreSaveHook => config.allow_tracked_pre_save_hook.to_string(),
             Self::GitPreCommitHook => config.git_pre_commit_hook.to_string(),
+            Self::GitHooks => config.git_hooks.to_string(),
+            Self::GitPrePushHook => config.git_pre_push_hook.to_string(),
             Self::LockTimeoutMs => config
                 .lock_timeout_ms
                 .map(|ms| ms.to_string())
@@ -287,6 +301,8 @@ impl ConfigKey {
             Self::PreSaveHook => Json::opt_text(config.pre_save_hook.as_deref()),
             Self::AllowTrackedPreSaveHook => Json::Bool(config.allow_tracked_pre_save_hook),
             Self::GitPreCommitHook => Json::Bool(config.git_pre_commit_hook),
+            Self::GitHooks => Json::Bool(config.git_hooks),
+            Self::GitPrePushHook => Json::Bool(config.git_pre_push_hook),
             Self::LockTimeoutMs => config.lock_timeout_ms.map_or(Json::Null, Json::Number),
         }
     }
@@ -391,6 +407,11 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                         "git_pre_commit_hook",
                         ConfigKey::GitPreCommitHook.json_value(cfg),
                     ),
+                    ("git_hooks", ConfigKey::GitHooks.json_value(cfg)),
+                    (
+                        "git_pre_push_hook",
+                        ConfigKey::GitPrePushHook.json_value(cfg),
+                    ),
                     ("lock_timeout_ms", ConfigKey::LockTimeoutMs.json_value(cfg)),
                     ("entries", Json::Array(entries)),
                     ("scope", Json::text(PrefScope::Local.as_str())),
@@ -452,6 +473,11 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                     (
                         "git_pre_commit_hook",
                         ConfigKey::GitPreCommitHook.json_value(cfg),
+                    ),
+                    ("git_hooks", ConfigKey::GitHooks.json_value(cfg)),
+                    (
+                        "git_pre_push_hook",
+                        ConfigKey::GitPrePushHook.json_value(cfg),
                     ),
                     ("lock_timeout_ms", ConfigKey::LockTimeoutMs.json_value(cfg)),
                     ("entries", Json::Array(entries)),
@@ -516,8 +542,8 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
             (value, PrefScope::Global)
         }
         ConfigScope::Local => {
-            let repo = ctx.open_repo(LockMode::Read)?;
-            let prefs = read_preferences_if_exists(&local_preferences_path(repo.dir()))?;
+            let repo_dir = Repo::discover_dir(ctx.repo_dir())?.ok_or(CliError::NoRepository)?;
+            let prefs = read_preferences_if_exists(&local_preferences_path(&repo_dir))?;
             let value = prefs
                 .get(&pref_key)
                 .ok_or_else(|| bad(&args.key, "not set"))?
@@ -554,6 +580,8 @@ enum ParsedUpdate {
     PreSaveHook(String),
     AllowTrackedPreSaveHook(bool),
     GitPreCommitHook(bool),
+    GitHooks(bool),
+    GitPrePushHook(bool),
     LockTimeoutMs(u64),
 }
 
@@ -633,6 +661,12 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ConfigKey::GitPreCommitHook => ParsedUpdate::GitPreCommitHook(
                 parse_bool_setting(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
             ),
+            ConfigKey::GitHooks => ParsedUpdate::GitHooks(
+                parse_bool_setting(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
+            ConfigKey::GitPrePushHook => ParsedUpdate::GitPrePushHook(
+                parse_bool_setting(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
             ConfigKey::LockTimeoutMs => ParsedUpdate::LockTimeoutMs(
                 parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
             ),
@@ -657,6 +691,8 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 updated.allow_tracked_pre_save_hook = enabled
             }
             ParsedUpdate::GitPreCommitHook(enabled) => updated.git_pre_commit_hook = enabled,
+            ParsedUpdate::GitHooks(enabled) => updated.git_hooks = enabled,
+            ParsedUpdate::GitPrePushHook(enabled) => updated.git_pre_push_hook = enabled,
             ParsedUpdate::LockTimeoutMs(ms) => updated.lock_timeout_ms = Some(ms),
         }
         repo.write_config(updated)?;
@@ -689,7 +725,11 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             let repo = ctx.open_repo(LockMode::Write)?;
             let path = local_preferences_path(repo.dir());
             let mut prefs = read_preferences_if_exists(&path)?;
-            let layered = LayeredPreferences::load(Some(repo.dir()))?;
+            let global = match global_preferences_path() {
+                Ok(global_path) => read_preferences_if_exists(&global_path)?,
+                Err(_) => Preferences::new(),
+            };
+            let layered = LayeredPreferences::from_layers(global, prefs.clone());
             let existing_cmd = layered
                 .configured_get(&PrefKey::MergeToolCmd)
                 .map(|(v, _)| v.to_owned());
@@ -741,6 +781,8 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ConfigKey::PreSaveHook => updated.pre_save_hook = None,
             ConfigKey::AllowTrackedPreSaveHook => updated.allow_tracked_pre_save_hook = false,
             ConfigKey::GitPreCommitHook => updated.git_pre_commit_hook = false,
+            ConfigKey::GitHooks => updated.git_hooks = false,
+            ConfigKey::GitPrePushHook => updated.git_pre_push_hook = false,
             ConfigKey::LockTimeoutMs => updated.lock_timeout_ms = None,
             _ => {}
         }
@@ -799,12 +841,12 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (target_path, active_scope) = match scope {
         ConfigScope::Global => (global_preferences_path()?, PrefScope::Global),
         ConfigScope::Local => {
-            let repo = ctx.open_repo(LockMode::Read)?;
-            (local_preferences_path(repo.dir()), PrefScope::Local)
+            let repo_dir = Repo::discover_dir(ctx.repo_dir())?.ok_or(CliError::NoRepository)?;
+            (local_preferences_path(&repo_dir), PrefScope::Local)
         }
         ConfigScope::Auto => {
-            let repo = ctx.open_repo(LockMode::Read)?;
-            (repo.dir().join("config"), PrefScope::Repo)
+            let repo_dir = Repo::discover_dir(ctx.repo_dir())?.ok_or(CliError::NoRepository)?;
+            (repo_dir.join("config"), PrefScope::Repo)
         }
     };
     let display = target_path.display().to_string();

@@ -705,6 +705,24 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
     assert_eq!(set_git.status.code(), Some(0), "{}", stderr(&set_git));
     assert_eq!(stdout(&set_git), "git_pre_commit_hook = true\n");
 
+    let set_git_hooks = ord.run(["config", "set", "git_hooks", "true"]);
+    assert_eq!(
+        set_git_hooks.status.code(),
+        Some(0),
+        "{}",
+        stderr(&set_git_hooks)
+    );
+    assert_eq!(stdout(&set_git_hooks), "git_hooks = true\n");
+
+    let set_pre_push = ord.run(["config", "set", "git_pre_push_hook", "true"]);
+    assert_eq!(
+        set_pre_push.status.code(),
+        Some(0),
+        "{}",
+        stderr(&set_pre_push)
+    );
+    assert_eq!(stdout(&set_pre_push), "git_pre_push_hook = true\n");
+
     let list_json = ord.run(["config", "list", "--json"]);
     assert_eq!(list_json.status.code(), Some(0), "{}", stderr(&list_json));
     let list_text = stdout(&list_json);
@@ -720,12 +738,21 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
         list_text.contains("\"git_pre_commit_hook\":true"),
         "{list_text}"
     );
+    assert!(list_text.contains("\"git_hooks\":true"), "{list_text}");
+    assert!(
+        list_text.contains("\"git_pre_push_hook\":true"),
+        "{list_text}"
+    );
 
     // Invalid values are rejected without corrupting config.
     let bad_tracked = ord.run(["config", "set", "allow_tracked_pre_save_hook", "yes"]);
     assert_eq!(bad_tracked.status.code(), Some(1));
     let bad_bool = ord.run(["config", "set", "git_pre_commit_hook", "yes"]);
     assert_eq!(bad_bool.status.code(), Some(1));
+    let bad_git_hooks = ord.run(["config", "set", "git_hooks", "yes"]);
+    assert_eq!(bad_git_hooks.status.code(), Some(1));
+    let bad_pre_push = ord.run(["config", "set", "git_pre_push_hook", "yes"]);
+    assert_eq!(bad_pre_push.status.code(), Some(1));
     let bad_cmd = ord.run(["config", "set", "pre_save_hook", "   "]);
     assert_eq!(bad_cmd.status.code(), Some(1));
 
@@ -746,12 +773,30 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
     let unset_git = ord.run(["config", "unset", "git_pre_commit_hook"]);
     assert_eq!(unset_git.status.code(), Some(0), "{}", stderr(&unset_git));
     assert_eq!(stdout(&unset_git), "git_pre_commit_hook = false\n");
+    let unset_git_hooks = ord.run(["config", "unset", "git_hooks"]);
+    assert_eq!(
+        unset_git_hooks.status.code(),
+        Some(0),
+        "{}",
+        stderr(&unset_git_hooks)
+    );
+    assert_eq!(stdout(&unset_git_hooks), "git_hooks = false\n");
+    let unset_pre_push = ord.run(["config", "unset", "git_pre_push_hook"]);
+    assert_eq!(
+        unset_pre_push.status.code(),
+        Some(0),
+        "{}",
+        stderr(&unset_pre_push)
+    );
+    assert_eq!(stdout(&unset_pre_push), "git_pre_push_hook = false\n");
 
     let disk = fs::read(ord.work().join(".ord/config")).unwrap();
     let parsed = Config::parse(&disk).unwrap();
     assert_eq!(parsed.pre_save_hook, None);
     assert!(!parsed.allow_tracked_pre_save_hook);
     assert!(!parsed.git_pre_commit_hook);
+    assert!(!parsed.git_hooks);
+    assert!(!parsed.git_pre_push_hook);
     assert_no_config_temps(&ord.work());
 }
 
