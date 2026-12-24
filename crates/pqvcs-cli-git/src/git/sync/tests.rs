@@ -24,13 +24,13 @@ impl IndexRetryWaitGuard {
     }
 }
 
-struct Scratch {
-    fixture: Fixture,
+pub(super) struct Scratch {
+    pub(super) fixture: Fixture,
     _env: EnvGuard,
 }
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut env = EnvGuard::new();
         let mut fixture = fixture();
         let home = fixture.repo.dir().join("test-home");
@@ -50,7 +50,7 @@ impl Scratch {
         scratch
     }
 
-    fn git(&self, args: &[&str]) -> Vec<u8> {
+    pub(super) fn git(&self, args: &[&str]) -> Vec<u8> {
         let out = real_git(self.fixture.repo.root(), args);
         assert!(out.status.success(), "git {args:?}: {out:?}");
         out.stdout
@@ -60,7 +60,7 @@ impl Scratch {
         self.save_tree(tag, &Tree::empty());
     }
 
-    fn save_tree(&mut self, tag: u8, tree: &Tree) -> ObjectId {
+    pub(super) fn save_tree(&mut self, tag: u8, tree: &Tree) -> ObjectId {
         let tree = store(&self.fixture.repo, tree).unwrap();
         let tip = store(
             &self.fixture.repo,
@@ -139,7 +139,7 @@ impl Scratch {
             .then(|| String::from_utf8(out.stdout).unwrap().trim().to_owned())
     }
 
-    fn export(&mut self) -> Result<(), CliError> {
+    pub(super) fn export(&mut self) -> Result<(), CliError> {
         let mapping = mapping::load(&self.fixture.repo, &self.fixture.idx).unwrap();
         export(
             &self.fixture.repo,
@@ -2280,7 +2280,7 @@ fn git_with_stdin(root: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
     out.stdout
 }
 
-fn empty_marker(sync: ObjectId) -> Marker {
+pub(super) fn empty_marker(sync: ObjectId) -> Marker {
     Marker {
         sync,
         from: None,
@@ -2941,10 +2941,10 @@ fn filter_updates_defers_all_branch_refs_during_git_operation_even_when_detached
     assert_eq!(kept.len(), 2);
 }
 
-type TestFileSpec<'a> = (&'a str, &'a [u8]);
-type TestDirSpec<'a> = (&'a str, &'a [TestFileSpec<'a>]);
+pub(super) type TestFileSpec<'a> = (&'a str, &'a [u8]);
+pub(super) type TestDirSpec<'a> = (&'a str, &'a [TestFileSpec<'a>]);
 
-fn build_nested_tree(repo: &Repo, dirs: &[TestDirSpec<'_>]) -> Tree {
+pub(super) fn build_nested_tree(repo: &Repo, dirs: &[TestDirSpec<'_>]) -> Tree {
     let mut root_entries = Vec::new();
     for (dir_name, files) in dirs {
         let mut dir_entries = Vec::new();
@@ -2974,7 +2974,7 @@ fn build_nested_tree(repo: &Repo, dirs: &[TestDirSpec<'_>]) -> Tree {
     Tree::new(root_entries).unwrap()
 }
 
-fn read_nested_tree_file(repo: &Repo, tree_id: &ObjectId, path: &[&[u8]]) -> Vec<u8> {
+pub(super) fn read_nested_tree_file(repo: &Repo, tree_id: &ObjectId, path: &[&[u8]]) -> Vec<u8> {
     let mut current = tree_id.clone();
     let (last, parents) = path.split_last().expect("non-empty path");
     for dir in parents {
@@ -2987,7 +2987,7 @@ fn read_nested_tree_file(repo: &Repo, tree_id: &ObjectId, path: &[&[u8]]) -> Vec
     pqvcs_kernel::chunk::read_file(repo.store(), &entry.target).unwrap()
 }
 
-fn git_write_tree(scratch: &Scratch) -> GitId {
+pub(super) fn git_write_tree(scratch: &Scratch) -> GitId {
     let hex_id = String::from_utf8(scratch.git(&["write-tree"]))
         .unwrap()
         .trim()
@@ -3651,3 +3651,4 @@ mod annotated_tag_recovery_tests;
 mod case_fold_tests;
 mod marker_retry_tests;
 mod recovery_baseline_tests;
+mod rescue_reuse_tests;
