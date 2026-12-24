@@ -132,7 +132,7 @@ fn save_with_terminal(
                 pre_scan,
                 verified_key_store,
             ) = {
-                let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+                let repo = ctx.open_repo(LockMode::Read)?;
                 let (signer_kind, verified_key_store) = resolve_signer_kind(ctx, &repo, key_store)?;
                 if args.no_verify && signer_kind == crate::hooks::SignerKind::Agent {
                     return Err(CliError::AgentNoVerify);
@@ -158,7 +158,7 @@ fn save_with_terminal(
                             "save needs the init operation first",
                         ))?;
                         let view = load_view(&overlay, &view_id)?;
-                        let current = load_change(&overlay, &view.working_copy)?;
+                        let current = load_change(&overlay, repo.workspace_working_copy(&view)?)?;
                         (view, current)
                     }
                 };
@@ -260,7 +260,7 @@ fn save_with_terminal(
                 (final_message, draft_guard, hooks_ran)
             };
             let pre_editor_scan = (!hooks_ran).then_some(pre_scan);
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            let repo = ctx.open_repo(LockMode::Write)?;
             (
                 Some(final_message),
                 repo,
@@ -270,7 +270,7 @@ fn save_with_terminal(
                 verified_key_store,
             )
         } else {
-            let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            let mut repo = ctx.open_repo(LockMode::Write)?;
             let (signer_kind, verified_key_store) = resolve_signer_kind(ctx, &repo, key_store)?;
             let mut resolved_message = args.message.clone();
             if args.no_verify {
@@ -306,7 +306,7 @@ fn save_with_terminal(
                     if !final_msg.is_empty() || resolved_message.is_some() {
                         resolved_message = Some(final_msg);
                     }
-                    repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+                    repo = ctx.open_repo(LockMode::Write)?;
                 }
             }
             (
@@ -376,7 +376,7 @@ fn save_with_terminal(
                     "save needs the init operation first",
                 ))?;
             let view = load_view(repo.store(), &view_id)?;
-            let working_copy_rev = view.working_copy.clone();
+            let working_copy_rev = repo.workspace_working_copy(&view)?.clone();
             let current = load_change(repo.store(), &working_copy_rev)?;
             (view, working_copy_rev, current)
         }
@@ -692,6 +692,7 @@ fn stage_save_objects_with_trees_in_batch(
     let described = store.put(&described_change.encode()?)?;
     let (next, next_view) = stage_saved_revision_with_next_tree(
         store,
+        repo.workspace_name().as_bytes(),
         view,
         &described,
         &described_change,
@@ -783,7 +784,15 @@ pub(super) fn record_saved_revision(
 ) -> Result<RecordedSave, CliError> {
     let attached = attached_sync_point_branch(repo, idx)?;
     let (next, next_view) = repo.with_store_batch(|batch| {
-        stage_saved_revision(batch, view, saved_revision, saved_change, &attached, now)
+        stage_saved_revision(
+            batch,
+            repo.workspace_name().as_bytes(),
+            view,
+            saved_revision,
+            saved_change,
+            &attached,
+            now,
+        )
     })?;
     let op = record(
         repo,
@@ -799,6 +808,7 @@ pub(super) fn record_saved_revision(
 
 fn stage_saved_revision(
     store: &dyn ObjectStore,
+    workspace_name: &[u8],
     view: &View,
     saved_revision: &ObjectId,
     saved_change: &Change,
@@ -807,6 +817,7 @@ fn stage_saved_revision(
 ) -> Result<(ObjectId, View), CliError> {
     stage_saved_revision_with_next_tree(
         store,
+        workspace_name,
         view,
         saved_revision,
         saved_change,
@@ -816,8 +827,10 @@ fn stage_saved_revision(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stage_saved_revision_with_next_tree(
     store: &dyn ObjectStore,
+    workspace_name: &[u8],
     view: &View,
     saved_revision: &ObjectId,
     saved_change: &Change,
@@ -841,7 +854,13 @@ fn stage_saved_revision_with_next_tree(
         branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
         branches.push((branch, saved_revision.clone()));
     }
-    let next_view = View::new_with_tags(next.clone(), branches, view.tags().to_vec())?;
+    let next_view = View::new_with_workspaces(
+        view.working_copy.clone(),
+        branches,
+        view.tags().to_vec(),
+        view.workspaces().to_vec(),
+    )?
+    .with_workspace_revision(workspace_name, next.clone())?;
     store.put(&next_view.encode()?)?;
     Ok((next, next_view))
 }
@@ -879,7 +898,8 @@ pub(crate) fn attached_sync_point_branch(
             None => SyncPointBranch::DefaultMain,
         });
     }
-    let in_progress = crate::git::index::in_progress(&repo.root().join(".git"))?.is_some();
+    let git_dir = crate::git::colocate::resolve_git_dirs(repo.root())?.git_dir;
+    let in_progress = crate::git::index::in_progress(&git_dir)?.is_some();
     if let Some(local_head) = local_head {
         return Ok(match local_head {
             crate::head::LocalHead::Attached(name) => SyncPointBranch::Attached {

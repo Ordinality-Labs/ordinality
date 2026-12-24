@@ -21,7 +21,7 @@ use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::history::Change;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -41,7 +41,7 @@ use crate::helpers::load_view;
 use crate::json::{self, Json};
 use crate::keys::{ensure_key_store_outside_repo, LazySigner};
 use crate::ops::record;
-use crate::repo::{LockMode, Repo};
+use crate::repo::LockMode;
 use crate::wc::checkout;
 
 use self::parser::{parse_patch, FilePatch};
@@ -140,7 +140,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let key_store = KeyStore::device_default()?;
-    let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let mut repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
 
     let now = SystemClock.now();
@@ -190,7 +190,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
                 if !final_msg.is_empty() || resolved_message.is_some() {
                     resolved_message = Some(final_msg);
                 }
-                repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+                repo = ctx.open_repo(LockMode::Write)?;
                 refuse_git_in_progress(&repo, args.force)?;
             }
         }
@@ -281,10 +281,14 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             .collect();
         (op, Some(short_change))
     } else {
+        let active_wc = repo
+            .workspace_working_copy(&view)
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
+            .clone();
         let updated_change = Change {
             id: plan.current.id,
             parents: plan.current.parents.clone(),
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![active_wc],
             tree: new_tree.clone(),
             description: plan.current.description.clone(),
             time: SystemClock.now(),
@@ -293,12 +297,9 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             .store()
             .put(&updated_change.encode().map_err(CliError::from)?)
             .map_err(|e| after_snapshot(snapshot_op.as_ref(), e.into()))?;
-        let next_view = View::new_with_tags(
-            updated_rev.clone(),
-            view.branches().to_vec(),
-            view.tags().to_vec(),
-        )
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e.into()))?;
+        let next_view = view
+            .with_workspace_revision(repo.workspace_name().as_bytes(), updated_rev.clone())
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e.into()))?;
 
         if needs_checkout {
             checkout::begin(&repo, &old_tree, &new_tree)
