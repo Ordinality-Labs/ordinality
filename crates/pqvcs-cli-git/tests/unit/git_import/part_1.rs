@@ -717,6 +717,7 @@ fn cached_tree_budget_still_enforces_depth_and_path_byte_limits() {
             .unwrap();
         wrapped = writer.write(GitObjectType::Tree, &body).unwrap();
     }
+    writer.flush().unwrap();
     assert!(matches!(
         validate_git_tree_budget(
             &mut reader,
@@ -749,6 +750,7 @@ fn cached_tree_budget_still_enforces_depth_and_path_byte_limits() {
             &pqvcs_cli_git::git::objects::tree_body(&wide_entries).unwrap(),
         )
         .unwrap();
+    writer.flush().unwrap();
     validate_git_tree_budget(
         &mut reader,
         ObjectFormat::Sha1,

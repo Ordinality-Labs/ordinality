@@ -491,7 +491,8 @@ fn seed_special_wc_state(repo: &Repo, before: &BTreeMap<Vec<u8>, Entry>) -> Vec<
 }
 
 fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
-    match fast_files_state_with_mapping(repo, format, None) {
+    let dot_git = pqvcs_cli_git::git::colocate::validate_dot_git(repo.root()).ok()?;
+    match fast_files_state_with_mapping(repo, &dot_git, format, None, None) {
         FastFilesRead::State(state) => Some(state),
         FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
     }
@@ -500,3 +501,4 @@ fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Opt
 mod part_1;
 mod part_2;
 mod part_3;
+mod sync_point_tests;

@@ -46,7 +46,7 @@ pub(crate) fn validate_git_dir(git_dir: &Path) -> Result<(), CliError> {
         Err(source) if source.kind() == io::ErrorKind::NotFound => Err(CliError::NotColocatable(
             ".git directory is missing in colocated repository",
         )),
-        Err(source) => Err(io_err(git_dir, source)),
+        Err(source) => Err(CliError::io(git_dir, source)),
     }
 }
 
@@ -108,23 +108,24 @@ pub fn read_config(repo: &Repo) -> Result<Option<BridgeConfig>, CliError> {
             Err(CliError::GitData(".ord/git/config is not a regular file"))
         }
         Ok(BoundedFile::TooLarge) => Err(CliError::GitData(".ord/git/config exceeds size limit")),
-        Err(source) => Err(io_err(&path, source)),
+        Err(source) => Err(CliError::io(path.as_path(), source)),
     }
 }
 
-/// Validated Git binary and configuration discovered during [`preflight_init`],
-/// reused by [`colocate_with_preflight`] so `ord init --git` runs discovery and
-/// `git config --list` once.
+/// Validated Git binary and optional configuration discovered during
+/// [`preflight_init`], reused by [`colocate_with_preflight`] so `ord init --git`
+/// runs discovery and `git config --list` once.
 #[derive(Debug)]
 pub struct PreflightGit {
     git: Git,
-    probed: config::ProbedConfig,
+    probed: Option<config::ProbedConfig>,
 }
 
 /// Runs the deterministic Git layout and history refusals of [`colocate`]
 /// that need no Repository, so `ord init` can refuse before it publishes
 /// `.ord` and `ord init --no-git` works right after a refusal. An unusable
-/// Git binary or a missing `.git` passes: init handles those later.
+/// Git binary passes as `Ok(None)`; a missing `.git` returns the discovered
+/// `Git` handle so `colocate_after_init` skips a second discovery pass.
 pub fn preflight_init(root: &Path) -> Result<Option<PreflightGit>, CliError> {
     let Ok(git) = Git::find(root) else {
         return Ok(None);
@@ -147,8 +148,10 @@ pub fn preflight_init(root: &Path) -> Result<Option<PreflightGit>, CliError> {
                 ".git is not a directory; run `ord init --no-git` to skip colocation",
             ))
         }
-        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(io_err(&dot_git, source)),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            return Ok(Some(PreflightGit { git, probed: None }));
+        }
+        Err(source) => return Err(CliError::io(dot_git.as_path(), source)),
     }
     // Reading the configuration runs Git's ownership check before the
     // history probe, which names the Git directory explicitly.
@@ -156,7 +159,10 @@ pub fn preflight_init(root: &Path) -> Result<Option<PreflightGit>, CliError> {
     if let Some(layout) = UnsupportedLayout::of(probed.config()) {
         return Err(CliError::NotColocatable(layout.reason(true)));
     }
-    Ok(Some(PreflightGit { git, probed }))
+    Ok(Some(PreflightGit {
+        git,
+        probed: Some(probed),
+    }))
 }
 
 /// A Git configuration colocation refuses (Requirement 4.5), checked before
@@ -201,9 +207,11 @@ pub fn colocate(repo: &Repo) -> Result<BridgeConfig, CliError> {
     colocate_with_preflight(repo, None).map(|(bridge, _, _)| bridge)
 }
 
-fn ensure_dot_git_for_colocate(git: &Git, root: &Path, dot_git: &Path) -> Result<(), CliError> {
+/// Ensures `<root>/.git` exists as a local directory, running `git init -b main`
+/// if it is missing. Returns `Ok(true)` when this call created `.git`.
+fn ensure_dot_git_for_colocate(git: &Git, root: &Path, dot_git: &Path) -> Result<bool, CliError> {
     match fs::symlink_metadata(dot_git) {
-        Ok(meta) if is_real_dir_metadata(&meta) => Ok(()),
+        Ok(meta) if is_real_dir_metadata(&meta) => Ok(false),
         Ok(meta) if meta.file_type().is_symlink() => Err(CliError::NotColocatable(
             ".git is a symlink; expected a local .git directory",
         )),
@@ -212,9 +220,10 @@ fn ensure_dot_git_for_colocate(git: &Git, root: &Path, dot_git: &Path) -> Result
         )),
         Ok(_) => Err(CliError::NotColocatable(".git is not a directory")),
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            git.init(&[OsStr::new("-b"), OsStr::new("main")], root)
+            git.init(&[OsStr::new("-b"), OsStr::new("main")], root)?;
+            Ok(true)
         }
-        Err(source) => Err(io_err(dot_git, source)),
+        Err(source) => Err(CliError::io(dot_git, source)),
     }
 }
 
@@ -230,37 +239,59 @@ pub fn colocate_with_preflight(
         return Ok((existing, None, None));
     }
     let dot_git = repo.root().join(".git");
-    let (git, git_config) = if let Some(PreflightGit { git, probed }) = preflight {
-        ensure_dot_git_for_colocate(&git, repo.root(), &dot_git)?;
-        if let Some(layout) = UnsupportedLayout::of(probed.config()) {
-            return Err(CliError::NotColocatable(layout.reason(false)));
-        }
-        config::write_probed_cache(repo, &probed)?;
-        (git, probed.into_config())
-    } else {
-        let (git, git_config) = match fs::symlink_metadata(&dot_git) {
-            Ok(meta) if is_real_dir_metadata(&meta) => match config::find_and_read(repo)? {
-                FoundGitConfig::Ready(git, git_config) => (git, *git_config),
-                FoundGitConfig::Unavailable(unavailable) => {
-                    return Err(CliError::NotColocatable(unavailable.0));
-                }
-            },
-            _ => {
-                let git = Git::find(repo.root())
-                    .map_err(|unavailable| CliError::NotColocatable(unavailable.0))?;
-                ensure_dot_git_for_colocate(&git, repo.root(), &dot_git)?;
-                let git_config = config::read(&git, repo)?;
-                (git, git_config)
+    let (git, git_config) = match preflight {
+        Some(PreflightGit {
+            git,
+            probed: Some(probed),
+        }) => {
+            ensure_dot_git_for_colocate(&git, repo.root(), &dot_git)?;
+            if let Some(layout) = UnsupportedLayout::of(probed.config()) {
+                return Err(CliError::NotColocatable(layout.reason(false)));
             }
-        };
-        if let Some(layout) = UnsupportedLayout::of(&git_config) {
-            return Err(CliError::NotColocatable(layout.reason(false)));
+            config::write_probed_cache(repo, &probed)?;
+            (git, probed.into_config())
         }
-        (git, git_config)
+        Some(PreflightGit { git, probed: None }) => {
+            let created_dot_git = ensure_dot_git_for_colocate(&git, repo.root(), &dot_git)?;
+            let git_config = if created_dot_git {
+                config::read_after_init(&git, repo)?
+            } else {
+                config::read(&git, repo)?
+            };
+            if let Some(layout) = UnsupportedLayout::of(&git_config) {
+                return Err(CliError::NotColocatable(layout.reason(false)));
+            }
+            (git, git_config)
+        }
+        None => {
+            let (git, git_config) = match fs::symlink_metadata(&dot_git) {
+                Ok(meta) if is_real_dir_metadata(&meta) => match config::find_and_read(repo)? {
+                    FoundGitConfig::Ready(git, git_config) => (git, *git_config),
+                    FoundGitConfig::Unavailable(unavailable) => {
+                        return Err(CliError::NotColocatable(unavailable.0));
+                    }
+                },
+                _ => {
+                    let git = Git::find(repo.root())
+                        .map_err(|unavailable| CliError::NotColocatable(unavailable.0))?;
+                    let created_dot_git = ensure_dot_git_for_colocate(&git, repo.root(), &dot_git)?;
+                    let git_config = if created_dot_git {
+                        config::read_after_init(&git, repo)?
+                    } else {
+                        config::read(&git, repo)?
+                    };
+                    (git, git_config)
+                }
+            };
+            if let Some(layout) = UnsupportedLayout::of(&git_config) {
+                return Err(CliError::NotColocatable(layout.reason(false)));
+            }
+            (git, git_config)
+        }
     };
     let bridge_dir = repo.dir().join("git");
     let no_hooks = bridge_dir.join("no-hooks");
-    fs::create_dir_all(&no_hooks).map_err(|source| io_err(&no_hooks, source))?;
+    fs::create_dir_all(&no_hooks).map_err(|source| CliError::io(no_hooks.as_path(), source))?;
     git.init(
         &[OsStr::new("--bare"), OsStr::new("--template=")],
         &repo.dir().join(".git"),
@@ -285,9 +316,9 @@ fn add_exclude(dot_git: &Path) -> Result<(), CliError> {
     let mut existing = Vec::new();
     Read::take(&mut file, (MAX_EXCLUDE_BYTES as u64).saturating_add(1))
         .read_to_end(&mut existing)
-        .map_err(|source| io_err(&path, source))?;
+        .map_err(|source| CliError::io(path.as_path(), source))?;
     if existing.len() > MAX_EXCLUDE_BYTES {
-        return Err(io_err(
+        return Err(CliError::io(
             &path,
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -309,7 +340,7 @@ fn add_exclude(dot_git: &Path) -> Result<(), CliError> {
     addition.push(b'\n');
     file.write_all(&addition)
         .and_then(|()| file.sync_all())
-        .map_err(|source| io_err(&path, source))
+        .map_err(|source| CliError::io(path.as_path(), source))
 }
 
 /// Validates `.git/info` without following symlinks and opens `.git/info/exclude`
@@ -326,10 +357,10 @@ fn open_exclude_file(dot_git: &Path, exclude_path: &Path) -> Result<File, CliErr
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )
-    .map_err(|source| io_err(dot_git, io::Error::from(source)))?;
+    .map_err(|source| CliError::io(dot_git, io::Error::from(source)))?;
     match mkdirat(&dot_git_fd, "info", Mode::RWXU | Mode::RWXG | Mode::RWXO) {
         Ok(()) | Err(Errno::EXIST) => {}
-        Err(source) => return Err(io_err(&info, io::Error::from(source))),
+        Err(source) => return Err(CliError::io(info.as_path(), io::Error::from(source))),
     }
     let info_fd = openat(
         &dot_git_fd,
@@ -337,7 +368,7 @@ fn open_exclude_file(dot_git: &Path, exclude_path: &Path) -> Result<File, CliErr
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )
-    .map_err(|source| io_err(&info, io::Error::from(source)))?;
+    .map_err(|source| CliError::io(info.as_path(), io::Error::from(source)))?;
     let exclude_fd = openat(
         &info_fd,
         "exclude",
@@ -349,13 +380,13 @@ fn open_exclude_file(dot_git: &Path, exclude_path: &Path) -> Result<File, CliErr
             | OFlags::CLOEXEC,
         Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::WGRP | Mode::ROTH | Mode::WOTH,
     )
-    .map_err(|source| io_err(exclude_path, io::Error::from(source)))?;
+    .map_err(|source| CliError::io(exclude_path, io::Error::from(source)))?;
     let file = File::from(exclude_fd);
     let metadata = file
         .metadata()
-        .map_err(|source| io_err(exclude_path, source))?;
+        .map_err(|source| CliError::io(exclude_path, source))?;
     if !metadata.is_file() {
-        return Err(io_err(
+        return Err(CliError::io(
             exclude_path,
             io::Error::new(io::ErrorKind::InvalidData, "expected a regular file"),
         ));
@@ -375,16 +406,16 @@ fn open_exclude_file(dot_git: &Path, exclude_path: &Path) -> Result<File, CliErr
     match fs::symlink_metadata(&info) {
         Ok(meta) => {
             if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return Err(io_err(
+                return Err(CliError::io(
                     &info,
                     io::Error::new(io::ErrorKind::InvalidData, "expected a directory"),
                 ));
             }
         }
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&info).map_err(|source| io_err(&info, source))?;
+            fs::create_dir(&info).map_err(|source| CliError::io(info.as_path(), source))?;
         }
-        Err(source) => return Err(io_err(&info, source)),
+        Err(source) => return Err(CliError::io(info.as_path(), source)),
     }
     let file = OpenOptions::new()
         .read(true)
@@ -392,12 +423,12 @@ fn open_exclude_file(dot_git: &Path, exclude_path: &Path) -> Result<File, CliErr
         .create(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(exclude_path)
-        .map_err(|source| io_err(exclude_path, source))?;
+        .map_err(|source| CliError::io(exclude_path, source))?;
     let metadata = file
         .metadata()
-        .map_err(|source| io_err(exclude_path, source))?;
+        .map_err(|source| CliError::io(exclude_path, source))?;
     if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(io_err(
+        return Err(CliError::io(
             exclude_path,
             io::Error::new(io::ErrorKind::InvalidData, "expected a regular file"),
         ));
@@ -413,27 +444,27 @@ fn open_exclude_file(dot_git: &Path, exclude_path: &Path) -> Result<File, CliErr
     match fs::symlink_metadata(&info) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => {
-            return Err(io_err(
+            return Err(CliError::io(
                 &info,
                 io::Error::new(io::ErrorKind::InvalidData, "expected a directory"),
             ));
         }
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&info).map_err(|source| io_err(&info, source))?;
+            fs::create_dir(&info).map_err(|source| CliError::io(info.as_path(), source))?;
         }
-        Err(source) => return Err(io_err(&info, source)),
+        Err(source) => return Err(CliError::io(info.as_path(), source)),
     }
     let file = OpenOptions::new()
         .read(true)
         .append(true)
         .create(true)
         .open(exclude_path)
-        .map_err(|source| io_err(exclude_path, source))?;
+        .map_err(|source| CliError::io(exclude_path, source))?;
     let metadata = file
         .metadata()
-        .map_err(|source| io_err(exclude_path, source))?;
+        .map_err(|source| CliError::io(exclude_path, source))?;
     if !metadata.is_file() {
-        return Err(io_err(
+        return Err(CliError::io(
             exclude_path,
             io::Error::new(io::ErrorKind::InvalidData, "expected a regular file"),
         ));
@@ -445,19 +476,20 @@ fn open_exclude_file(dot_git: &Path, exclude_path: &Path) -> Result<File, CliErr
 fn write_config(bridge_dir: &Path, bridge: &BridgeConfig) -> Result<(), CliError> {
     let temporary = bridge_dir.join("config.tmp");
     let path = bridge_dir.join("config");
-    let mut file = File::create(&temporary).map_err(|source| io_err(&temporary, source))?;
+    let mut file =
+        File::create(&temporary).map_err(|source| CliError::io(temporary.as_path(), source))?;
     if let Err(source) = file
         .write_all(render_config(bridge).as_bytes())
         .and_then(|()| file.sync_all())
     {
         drop(file);
         let _ = fs::remove_file(&temporary);
-        return Err(io_err(&temporary, source));
+        return Err(CliError::io(temporary.as_path(), source));
     }
     drop(file);
     if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&temporary, &path) {
         let _ = fs::remove_file(&temporary);
-        return Err(io_err(&path, source));
+        return Err(CliError::io(path.as_path(), source));
     }
     flush_dir(bridge_dir)
 }
@@ -503,12 +535,5 @@ fn format_name(format: ObjectFormat) -> &'static str {
     match format {
         ObjectFormat::Sha1 => "sha1",
         ObjectFormat::Sha256 => "sha256",
-    }
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
     }
 }

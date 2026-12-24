@@ -31,37 +31,49 @@ use crate::differential_harness::{
     canonical_case_inventory_digest, BarDimension, BarEvaluation, BarKind, BlindCaseInventoryEntry,
     DifferentialRunOutcome, DifferentialRunReport, PairwiseRelation,
 };
-use pqvcs_server_error::error::ErrorClass;
 use pqvcs_server_foundation::seams::{AdapterKind, AdapterProfile};
 use pqvcs_server_identity::hard_authorization::PolicyScope;
 use pqvcs_server_ops::rule_manifest::RuleTier;
 use pqvcs_server_ops::scan_input::MAX_LOGICAL_BYTES;
 
 /// Schema version of a promotion report.
+#[doc(hidden)]
 pub const PROMOTION_SCHEMA_VERSION: &str = "m4-detector-promotion/v1";
 /// Required schema version of separated confidence evidence.
+#[doc(hidden)]
 pub const CONFIDENCE_SCHEMA_VERSION: &str = "m4-detector-confidence/v1";
 /// RC-15 minimum dogfood duration in whole weeks.
+#[doc(hidden)]
 pub const MIN_DOGFOOD_WEEKS: u64 = 4;
 /// RC-15 minimum independent benign lands.
+#[doc(hidden)]
 pub const MIN_INDEPENDENT_BENIGN_LANDS: u64 = 600;
 /// RC-15 minimum frozen supported synthetic positives.
+#[doc(hidden)]
 pub const MIN_ADVERSE_SUPPORTED_POSITIVES: u64 = 300;
 /// RC-15 minimum independent hard negatives.
+#[doc(hidden)]
 pub const MIN_INDEPENDENT_HARD_NEGATIVES: u64 = 1;
 /// Minimum precision, 98% in parts per million.
+#[doc(hidden)]
 pub const MIN_PRECISION_PPM: u64 = 980_000;
 /// Minimum recall, 99% in parts per million.
+#[doc(hidden)]
 pub const MIN_RECALL_PPM: u64 = 990_000;
 /// Maximum exact one-sided 95% benign upper bound, 2% in parts per million.
+#[doc(hidden)]
 pub const MAX_BENIGN_UPPER_BOUND_PPM: u64 = 20_000;
 /// Finite exact-arithmetic sample bound.
+#[doc(hidden)]
 pub const MAX_DOGFOOD_SAMPLES: u64 = 10_000;
 /// Maximum metric rows for one engine.
+#[doc(hidden)]
 pub const MAX_METRIC_ROWS: usize = 1_024;
 /// Maximum divergence explanations.
+#[doc(hidden)]
 pub const MAX_DIVERGENCE_EXPLANATIONS: usize = 1_024;
 /// Maximum printable identifier bytes.
+#[doc(hidden)]
 pub const MAX_IDENTIFIER_BYTES: usize = 255;
 
 const COMPARATOR_TOOL: &[u8] = b"gitleaks";
@@ -69,6 +81,7 @@ const COMPARATOR_VERSION: &[u8] = b"8.30.1";
 
 /// Stable promotion error kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[doc(hidden)]
 pub enum PromotionErrorKind {
     /// Input is malformed.
     MalformedInput,
@@ -86,6 +99,7 @@ pub enum PromotionErrorKind {
 
 impl PromotionErrorKind {
     /// Stable machine-readable code.
+    #[doc(hidden)]
     pub fn code(self) -> &'static str {
         match self {
             Self::MalformedInput => "ERR_PROMOTION_MALFORMED_INPUT",
@@ -96,21 +110,11 @@ impl PromotionErrorKind {
             Self::CountOverflow => "ERR_PROMOTION_COUNT_OVERFLOW",
         }
     }
-
-    /// Canonical broad error class.
-    pub const fn class(self) -> ErrorClass {
-        match self {
-            Self::MalformedInput => ErrorClass::InvalidInput,
-            Self::BoundExceeded | Self::CountOverflow => ErrorClass::ResourceExhausted,
-            Self::EvidenceScopeMismatch | Self::InconsistentEvidence | Self::DuplicateEntry => {
-                ErrorClass::Conflict
-            }
-        }
-    }
 }
 
 /// Typed promotion error. Positions are numeric indexes only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct PromotionError {
     /// Error kind.
     pub kind: PromotionErrorKind,
@@ -189,6 +193,7 @@ fn ratio_ppm(numerator: u64, denominator: u64) -> Option<u64> {
 
 /// Exact immutable manifest pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ManifestPin {
     /// Printable manifest identifier.
     pub manifest_id: Vec<u8>,
@@ -198,6 +203,7 @@ pub struct ManifestPin {
 
 /// Exact input coverage, size and timeout policy being calibrated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct DetectorInputPolicy {
     /// Binary inputs are declared in coverage.
     pub binary_coverage: bool,
@@ -274,6 +280,7 @@ impl DetectorInputPolicy {
 
 /// Exact detector subject. Any change resets the promotion gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct DetectorPromotionSubject {
     /// Engine identifier exactly as authorized by signed policy.
     pub engine_id: Vec<u8>,
@@ -366,6 +373,7 @@ impl DetectorPromotionSubject {
 }
 
 /// Canonical digest binding all promotion evidence to the exact subject.
+#[doc(hidden)]
 pub fn detector_promotion_subject_digest(
     subject: &DetectorPromotionSubject,
 ) -> Result<[u8; 48], PromotionError> {
@@ -377,6 +385,7 @@ pub fn detector_promotion_subject_digest(
 
 /// Exact promotion bars. Values may be stricter than, but never weaker than, RC-15.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct DetectorPromotionBars {
     /// Minimum dogfood weeks.
     pub min_dogfood_weeks: u64,
@@ -397,6 +406,7 @@ pub struct DetectorPromotionBars {
 }
 impl DetectorPromotionBars {
     /// Exact RC-15 floor.
+    #[doc(hidden)]
     pub const fn spec_minimum() -> Self {
         Self {
             min_dogfood_weeks: MIN_DOGFOOD_WEEKS,
@@ -434,6 +444,7 @@ impl DetectorPromotionBars {
 
 /// Separated redacted outcome counts. Skips and unknowns are never clean.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct OutcomeCounts {
     /// True positives.
     pub true_positives: u64,
@@ -487,19 +498,17 @@ impl OutcomeCounts {
 
 /// Mutually exclusive evidence populations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[doc(hidden)]
 pub enum CalibrationPopulation {
     /// Inert synthetic positive fixtures.
     InertSyntheticPositive,
     /// Independently labelled held-out corpus.
     IndependentHoldout,
-    /// Independent hard-negative fixtures.
-    IndependentHardNegative,
-    /// Live operational dogfood candidates.
-    OperationalDogfood,
 }
 
 /// One redacted metric row for one family/cohort/population/tier partition.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct RuleFamilyCohortCounts {
     /// Printable rule-family identifier.
     pub family_id: Vec<u8>,
@@ -515,6 +524,7 @@ pub struct RuleFamilyCohortCounts {
 
 /// Host-attested provenance facts for the exact calibration corpus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct CorpusProvenance {
     /// Immutable corpus-manifest digest; must equal the differential case manifest.
     pub corpus_manifest_digest: [u8; 48],
@@ -536,17 +546,15 @@ pub struct CorpusProvenance {
 
 /// How dependent dogfood retries or clustered lands were handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[doc(hidden)]
 pub enum DependentClusterHandling {
     /// No dependent retries or clustered candidates are present.
     NoDependentClusters,
-    /// Dependent candidates were replaced with fresh independent candidates.
-    ReplacedWithIndependentCandidates,
-    /// The denominator was adjusted by a predeclared cluster-aware method.
-    ClusterAwareCounting,
 }
 
 /// Benign dogfood evidence for the exact confidence bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct BenignDogfoodEvidence {
     /// Covered whole dogfood weeks.
     pub dogfood_weeks: u64,
@@ -572,6 +580,7 @@ pub struct BenignDogfoodEvidence {
 
 /// Frozen adverse-set evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct FrozenAdverseEvidence {
     /// SHA-384 of the frozen adverse-set manifest.
     pub adverse_manifest_digest: [u8; 48],
@@ -589,6 +598,7 @@ pub struct FrozenAdverseEvidence {
 
 /// Operational precision evidence, separate from the benign confidence bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct OperationalPrecisionEvidence {
     /// Operationally confirmed true-positive holds.
     pub true_positive_holds: u64,
@@ -602,6 +612,7 @@ pub struct OperationalPrecisionEvidence {
 
 /// Initial calibration or independent post-failure rerun lineage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum CalibrationLineage {
     /// Initial evidence with no prior failing evaluation.
     Initial,
@@ -618,6 +629,7 @@ pub enum CalibrationLineage {
 
 /// Separated confidence evidence for one exact subject.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ConfidenceEvidence {
     /// Must be `m4-detector-confidence/v1`.
     pub schema_version: String,
@@ -647,6 +659,7 @@ pub struct ConfidenceEvidence {
 
 /// Host-attested external artifact fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ExternalArtifactFact {
     /// SHA-384 of the attestation artifact.
     pub artifact_digest: [u8; 48],
@@ -656,6 +669,7 @@ pub struct ExternalArtifactFact {
 
 /// One explained divergence for a rule/relation pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct DivergenceExplanation {
     /// Rule identifier from the differential report.
     pub rule_id: Vec<u8>,
@@ -669,6 +683,7 @@ pub struct DivergenceExplanation {
 
 /// Promotion-specific facts supplementing the closed differential report.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct DifferentialPromotionFacts {
     /// Comparator adapter equivalence is independently established.
     pub adapter_equivalence: ExternalArtifactFact,
@@ -690,6 +705,7 @@ pub struct DifferentialPromotionFacts {
 
 /// Founder approval evidence for enforcement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct FounderApproval {
     /// Whether the founder approved enforcement.
     pub approved: bool,
@@ -701,6 +717,7 @@ pub struct FounderApproval {
 
 /// Complete sans-I/O promotion input.
 #[derive(Debug)]
+#[doc(hidden)]
 pub struct DetectorPromotionInput<'a> {
     /// Exact subject being considered.
     pub subject: &'a DetectorPromotionSubject,
@@ -718,6 +735,7 @@ pub struct DetectorPromotionInput<'a> {
 
 /// Closed promotion-gate dimensions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[doc(hidden)]
 pub enum PromotionGate {
     /// Differential run met its recorded bars.
     DifferentialBars,
@@ -785,6 +803,7 @@ pub enum PromotionGate {
 
 /// One numeric or boolean gate evaluation. Boolean gates use zero/one actual values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct GateEvaluation {
     /// Gate dimension.
     pub gate: PromotionGate,
@@ -798,6 +817,7 @@ pub struct GateEvaluation {
 
 /// Overall promotion result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[doc(hidden)]
 pub enum PromotionOutcome {
     /// Every conjunctive gate passed.
     Promoted,
@@ -807,6 +827,7 @@ pub enum PromotionOutcome {
 
 /// Enforcement decision conveyed to the detector-policy layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[doc(hidden)]
 pub enum EnforcementDecision {
     /// The exact calibrated subject may enforce.
     MayEnforce,
@@ -816,6 +837,7 @@ pub enum EnforcementDecision {
 
 /// Aggregate counts for one population/tier pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct PopulationMetrics {
     /// Evidence population.
     pub population: CalibrationPopulation,
@@ -831,6 +853,7 @@ pub struct PopulationMetrics {
 
 /// Aggregate counts for one family or cohort inside one population/tier pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct MetricAggregate {
     /// Family or cohort identifier.
     pub id: Vec<u8>,
@@ -844,6 +867,7 @@ pub struct MetricAggregate {
 
 /// Separated redacted metrics rollup for one engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct EngineMetricsRollup {
     /// Pooled rows by population and tier.
     pub pooled: Vec<PopulationMetrics>,
@@ -855,6 +879,7 @@ pub struct EngineMetricsRollup {
 
 /// Redacted confidence evidence rollup.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ConfidenceRollup {
     /// Selected embedded-engine metrics.
     pub selected: EngineMetricsRollup,
@@ -872,6 +897,7 @@ pub struct ConfidenceRollup {
 
 /// Redacted differential summary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct DifferentialPromotionSummary {
     /// Closed paired cases.
     pub paired_cases: u64,
@@ -891,13 +917,10 @@ pub struct DifferentialPromotionSummary {
 
 /// Complete redacted promotion report. It carries digests, counts and identifiers only.
 #[derive(Debug, Clone)]
+#[doc(hidden)]
 pub struct DetectorPromotionReport {
     /// Report schema version.
     pub schema_version: String,
-    /// Canonical exact-subject digest.
-    pub subject_digest: [u8; 48],
-    /// Exact bars used.
-    pub bars: DetectorPromotionBars,
     /// Differential summary.
     pub differential: DifferentialPromotionSummary,
     /// Confidence rollup.
@@ -911,6 +934,7 @@ pub struct DetectorPromotionReport {
 }
 impl DetectorPromotionReport {
     /// Whether this report permits enforcement.
+    #[doc(hidden)]
     pub const fn permits_enforcement(&self) -> bool {
         matches!(self.enforcement, EnforcementDecision::MayEnforce)
     }
@@ -2145,6 +2169,7 @@ fn bool_gate(evaluations: &mut Vec<GateEvaluation>, gate: PromotionGate, passed:
 /// Malformed or internally inconsistent evidence is a typed error. Well-formed evidence
 /// that fails a substantive bar returns [`PromotionOutcome::ShadowAdvisoryOnly`], with
 /// every gate still evaluated and reported.
+#[doc(hidden)]
 pub fn evaluate_detector_promotion(
     input: &DetectorPromotionInput<'_>,
 ) -> Result<DetectorPromotionReport, PromotionError> {
@@ -2512,8 +2537,6 @@ pub fn evaluate_detector_promotion(
     };
     Ok(DetectorPromotionReport {
         schema_version: PROMOTION_SCHEMA_VERSION.to_string(),
-        subject_digest,
-        bars: input.bars,
         differential: DifferentialPromotionSummary {
             paired_cases: report.paired_cases,
             comparable_cases: report.comparable_cases,

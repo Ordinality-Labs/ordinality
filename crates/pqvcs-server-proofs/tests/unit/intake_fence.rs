@@ -9,13 +9,6 @@ use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_proofs::intake_fence::*;
 use pqvcs_wire::signer_roster::Operator;
 
-fn id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
-
 fn id_tuple(fill: u8) -> (Vec<u8>, Vec<u8>) {
     (b"sha384".to_vec(), vec![fill; 48])
 }
@@ -70,9 +63,9 @@ fn leaf(serial: u64, fill: u8) -> IntakeLeaf {
     IntakeLeaf {
         serial,
         lineage: [fill; 16],
-        stop_payload: id(fill.wrapping_add(1)),
-        issue_j_head: id(fill.wrapping_add(2)),
-        policy: id(fill.wrapping_add(3)),
+        stop_payload: TypedId::sha384_filled(fill.wrapping_add(1)),
+        issue_j_head: TypedId::sha384_filled(fill.wrapping_add(2)),
+        policy: TypedId::sha384_filled(fill.wrapping_add(3)),
     }
 }
 
@@ -86,7 +79,7 @@ fn ticket(serial: u64, fill: u8) -> MonitorTicket {
         roster_epoch: 7,
         new_size: leaf.serial + 1,
         leaf,
-        new_root: id(9),
+        new_root: TypedId::sha384_filled(9),
     }
 }
 
@@ -110,7 +103,7 @@ fn profiles() -> ProfileSet {
     ProfileSet::all()
 }
 
-struct TestHash;
+pub(super) struct TestHash;
 
 impl NativeDigest for TestHash {
     fn digest(&self, algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
@@ -143,7 +136,7 @@ fn splitmix(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-fn hash(alg: HashAlg, bytes: &[u8]) -> Vec<u8> {
+pub(super) fn hash(alg: HashAlg, bytes: &[u8]) -> Vec<u8> {
     TestHash.digest(alg.name(), bytes).unwrap()
 }
 
@@ -170,12 +163,12 @@ fn response(fill: u8) -> IntakeResponse {
         roster_epoch: 7,
         nonce: [5; 16],
         intake_size: 2,
-        intake_root: id(11),
+        intake_root: TypedId::sha384_filled(11),
         note_digest32: [12; 32],
-        j_head: id(13),
+        j_head: TypedId::sha384_filled(13),
         cut_size: 44,
-        cut_root: id(14),
-        policy: id(15),
+        cut_root: TypedId::sha384_filled(14),
+        policy: TypedId::sha384_filled(15),
         lo_ms: 10,
         hi_ms: 20,
     }
@@ -205,7 +198,7 @@ fn pins<'a>(roster: &'a Roster, profiles: &'a ProfileSet) -> MonitorPins<'a> {
     }
 }
 
-fn package(role: u64) -> DenyPackage {
+pub(super) fn package(role: u64) -> DenyPackage {
     DenyPackage {
         role,
         signer: [role as u8; 48],
@@ -214,7 +207,7 @@ fn package(role: u64) -> DenyPackage {
     }
 }
 
-fn deny(fence: u64, prev_hash: Vec<u8>, fill: u8) -> DenyEntry {
+pub(super) fn deny(fence: u64, prev_hash: Vec<u8>, fill: u8) -> DenyEntry {
     DenyEntry {
         domain: [1; 16],
         fence,

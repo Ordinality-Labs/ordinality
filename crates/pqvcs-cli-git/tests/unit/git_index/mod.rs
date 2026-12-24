@@ -146,6 +146,8 @@ fn test_config(sparse_checkout: bool) -> GitConfig {
         sparse_checkout,
         worktree: None,
         bare: false,
+        hooks_path: None,
+        lfs_storage: None,
         filters: std::collections::BTreeMap::new(),
     }
 }
@@ -282,3 +284,4 @@ fn debug_entry(scratch: &Scratch, path: &str) -> String {
 
 mod part_1;
 mod part_2;
+mod skip_worktree_prune;

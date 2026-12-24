@@ -26,8 +26,9 @@ use crate::crypto::sign::{ParsedVerifyKey, VerifyScratch};
 use crate::crypto::{verify_signature, KeyId, Profile, PublicKey, Signature};
 use crate::encoding::{Canonical, Decoder, DomainTag};
 use crate::error::{DecodeError, DelegationError, KernelError, SigError};
+pub(crate) use crate::identity::VerifiedDelegation;
 use crate::identity::{
-    verify_delegation, Approval, KeyState, KeyStateModel, KeyStateUndo, RecoveryPolicy,
+    verify_decoded_delegation, Approval, KeyState, KeyStateModel, KeyStateUndo, RecoveryPolicy,
     MAX_DELEGATION_MS,
 };
 use crate::record::{
@@ -37,30 +38,6 @@ use crate::record::{
 
 /// Default maximum number of verified delegations cached in memory per log.
 pub(crate) const DEFAULT_DELEGATION_CACHE_CAPACITY: usize = 1024;
-
-/// A delegation entry whose signature and duration have been verified, cached
-/// with its decoded record, delegator Key_ID, and pre-parsed agent verify key.
-#[derive(Debug, Clone)]
-#[doc(hidden)]
-pub struct VerifiedDelegation {
-    pub(crate) record: DelegationRecord,
-    pub(crate) delegator: KeyId,
-    pub(crate) agent_key: Arc<ParsedVerifyKey>,
-}
-
-impl VerifiedDelegation {
-    /// Builds a cached entry from a verified [`DelegationRecord`], parsing its
-    /// agent public key once for repeated signature verification.
-    pub(crate) fn new(record: DelegationRecord) -> Self {
-        let delegator = record.delegator;
-        let agent_key = Arc::new(ParsedVerifyKey::from_public_key(&record.agent_public_key));
-        Self {
-            record,
-            delegator,
-            agent_key,
-        }
-    }
-}
 
 /// Bounded, deterministic FIFO cache of verified delegations keyed by Entry_ID.
 ///
@@ -134,7 +111,8 @@ pub enum RecordType {
 #[doc(hidden)]
 pub struct IdentityState {
     pub(crate) policy: RecoveryPolicy,
-    pub(crate) model: KeyStateModel,
+    #[doc(hidden)]
+    pub model: KeyStateModel,
     /// Every key a header can name: added keys and policy admin keys.
     by_header: HashMap<SignedHeader, PublicKey>,
     /// Accepted approvals, by the Entry_ID they approve.
@@ -147,6 +125,19 @@ pub enum IdentityChangeToApply {
     /// An identity record to commit to the key-state model.
     Record(Box<IdentityRecord>),
     Approval(Vec<u8>, Approval),
+}
+
+/// An identity-log entry whose payload was decoded and whose signature was
+/// verified off-lock, ready for in-order authorization inside `commit_batch`.
+pub(crate) enum PreverifiedIdentityEntry {
+    Identity {
+        record: Box<IdentityRecord>,
+        signer: KeyId,
+    },
+    Approval {
+        record: ApprovalRecord,
+        approver: KeyId,
+    },
 }
 
 /// O(1) rollback payload for a tentative [`IdentityChangeToApply::Record`].
@@ -182,6 +173,20 @@ impl IdentityState {
     /// Looks up a known key (policy admin key or previously added key) by header.
     pub(crate) fn key_by_header(&self, header: &SignedHeader) -> Option<&PublicKey> {
         self.by_header.get(header)
+    }
+
+    /// Builds a read-mostly map of pre-parsed verification handles for every
+    /// known signer (policy admin keys and previously added keys).
+    pub(crate) fn parsed_signers(&self) -> HashMap<SignedHeader, Arc<ParsedVerifyKey>> {
+        self.by_header
+            .iter()
+            .map(|(header, pk)| {
+                (
+                    header.clone(),
+                    Arc::new(ParsedVerifyKey::from_public_key(pk)),
+                )
+            })
+            .collect()
     }
 
     /// Runs post-signature authorization for an identity record at `index`.
@@ -550,6 +555,20 @@ pub fn check_header_binding(
     Ok(())
 }
 
+/// Verifies an already-decoded identity or approval payload against a
+/// pre-parsed signer key from the read-mostly identity signer mirror.
+pub(crate) fn verify_decoded_identity_with_key(
+    header: &SignedHeader,
+    key: &ParsedVerifyKey,
+    payload: &[u8],
+    sig: &Signature,
+) -> Result<(), KernelError> {
+    check_header_binding(header, key, sig)?;
+    let mut scratch = VerifyScratch::new()?;
+    key.verify_signature(&mut scratch, payload, sig)?;
+    Ok(())
+}
+
 /// Checks the declared profile ID right after the tag (Requirement 9.5).
 #[doc(hidden)]
 pub fn check_profile(payload: &[u8], tag: DomainTag, profile: Profile) -> Result<(), KernelError> {
@@ -602,8 +621,8 @@ fn require_valid(
 ///
 /// Matches steps 3-5 of [`verify_payload`] without re-decoding the payload;
 /// callers must already have checked the domain tag and profile (for example
-/// via [`decode_repo_entry`]).
-fn verify_decoded_payload(
+/// via [`decode_repo_entry`] or [`decode_identity_entry`]).
+pub(crate) fn verify_decoded_payload(
     header: &SignedHeader,
     profile: Profile,
     pk: &PublicKey,
@@ -662,7 +681,9 @@ pub fn authorize_decoded_delegation(
     if delegation.expiry.saturating_sub(delegation.not_before) > MAX_DELEGATION_MS {
         return Err(DelegationError::TooLong.into());
     }
-    Ok(VerifiedDelegation::new(delegation))
+    Ok(VerifiedDelegation::from_verified(
+        delegation, profile, payload,
+    ))
 }
 
 /// Decodes and verifies a stored delegation entry on a cache miss (for example,
@@ -676,12 +697,26 @@ pub fn verify_stored_delegation(
     identity_position: u64,
 ) -> Result<Arc<VerifiedDelegation>, KernelError> {
     // An earlier entry of another record type is not a delegation.
-    let named = signed
-        .decode_record()
+    let decoded = signed
+        .decode_payload()
         .map_err(|_| KernelError::from(DelegationError::Missing))?;
-    let delegator = resolve(keys, &named.delegator, identity_position)?;
-    let d = verify_delegation(signed, profile, &delegator)?;
-    Ok(Arc::new(VerifiedDelegation::new(d)))
+    let delegator = resolve(keys, &decoded.record.delegator, identity_position)?;
+    let parsed = ParsedVerifyKey::from_public_key(&delegator);
+    let mut scratch = VerifyScratch::new().map_err(|_| DelegationError::BadSignature)?;
+    verify_decoded_delegation(
+        &decoded.header,
+        &decoded.record,
+        &signed.payload,
+        &signed.signature,
+        profile,
+        &parsed,
+        &mut scratch,
+    )?;
+    Ok(Arc::new(VerifiedDelegation::from_verified(
+        decoded.record,
+        profile,
+        &signed.payload,
+    )))
 }
 
 /// Runs all server-time-independent checks for a delegated action against a
@@ -703,18 +738,18 @@ pub fn preverify_cached_delegated_action(
     keys: &dyn KeyResolver,
     identity_position: u64,
 ) -> Result<(), KernelError> {
-    let _delegator = resolve(keys, &delegation.delegator, identity_position)?;
-    require_valid(keys, &delegation.delegator, identity_position)?;
-    if action.actor != delegation.agent_key.key_id() {
+    let delegator_id = delegation.delegator();
+    let _delegator = resolve(keys, &delegator_id, identity_position)?;
+    require_valid(keys, &delegator_id, identity_position)?;
+    if action.actor != delegation.agent_key_id() {
         return Err(DelegationError::NotCovered {
             reason: "agent key",
         }
         .into());
     }
-    check_header_binding(header, &delegation.agent_key, sig)?;
+    let agent_key = delegation.agent_verify_key();
+    check_header_binding(header, agent_key, sig)?;
     let mut scratch = VerifyScratch::new()?;
-    delegation
-        .agent_key
-        .verify_signature(&mut scratch, payload, sig)?;
+    agent_key.verify_signature(&mut scratch, payload, sig)?;
     Ok(())
 }

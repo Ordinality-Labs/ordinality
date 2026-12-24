@@ -5,6 +5,7 @@ use pqvcs_kernel::git::{GitCommitRecord, GitLink, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, Conflict, MultiConflict, Tree, View};
 
+use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::object::*;
 
@@ -478,4 +479,22 @@ fn inspect_object_returns_decoded_structured_objects() {
         inspect_object(&link.encode().unwrap()),
         Ok(InspectedObject::GitLink(link))
     );
+}
+
+#[test]
+fn pre_prefixed_content_buf_matches_encode_content() {
+    for payload in [vec![], b"hello".to_vec(), vec![0xCD; 4_096]] {
+        for tag in [Blob::TAG, Chunk::TAG] {
+            let mut buf = pre_prefixed_content_buf(tag, payload.len()).unwrap();
+            buf.extend_from_slice(&payload);
+            let len = finish_pre_prefixed_content(&mut buf, tag).unwrap();
+            assert_eq!(len, payload.len() as u64);
+            assert_eq!(buf, encode_content(tag, &payload).unwrap());
+        }
+    }
+    let mut short = vec![0u8; 4];
+    assert!(matches!(
+        finish_pre_prefixed_content(&mut short, Blob::TAG),
+        Err(KernelError::InvalidParams(_))
+    ));
 }

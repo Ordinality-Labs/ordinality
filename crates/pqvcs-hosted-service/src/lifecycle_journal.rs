@@ -148,149 +148,358 @@ impl AuditAtomicCommitter for LifecycleAtomicCommitter<'_> {
     }
 }
 
-impl<S> LifecycleWorker<S>
+pub(super) type PublishedArchiveService = Arc<RwLock<Option<(u64, Arc<HostedArchiveService>)>>>;
+
+/// Shared read-only handle for concurrent [`LifecycleWorker`] export
+/// downloads and audit-chain snapshots without acquiring the mutation mutex.
+#[derive(Clone)]
+pub struct LifecycleReadHandle<S> {
+    pub(super) store: S,
+    pub(super) subject: Vec<u8>,
+    pub(super) published_service: PublishedArchiveService,
+    pub(super) published_time: Arc<RwLock<Option<CachedTimeHighWater>>>,
+    pub(super) time_commit_lock: Arc<Mutex<()>>,
+    pub(super) published_audit_chains: Arc<RwLock<BTreeMap<[u8; 48], AuditChain>>>,
+}
+
+impl<S> LifecycleReadHandle<S>
+where
+    S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore + Clone,
+{
+    /// Returns a snapshot of the latest published lifecycle audit chains.
+    pub fn audit_chains(&self) -> BTreeMap<[u8; 48], AuditChain> {
+        self.published_audit_chains
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    /// Downloads a frozen export using a shared read snapshot of the archive
+    /// service and a cloned store handle (sharing `PgHostedStore`'s internal
+    /// connection pool) without blocking on in-flight lifecycle mutations.
+    pub fn download_export_checked(
+        &self,
+        caller: HostedCaller,
+        scope: &HostedScope,
+        export_request_id: &HostedRequestId,
+        time: TrustedServiceTime,
+        scope_service: &HostedScopeService,
+    ) -> Result<HostOutcome<ExportArtifact>, LifecycleError> {
+        let interval = trusted_interval(time)?;
+        let mut store = self.store.clone();
+        advance_trusted_time_shared(
+            &mut store,
+            &self.published_time,
+            &self.time_commit_lock,
+            interval,
+        )?;
+        let service = self.load_or_hydrate_service(&mut store)?;
+        Ok(service.download_export(
+            caller,
+            scope,
+            export_request_id,
+            interval.end_ms(),
+            scope_service,
+            &mut store,
+        ))
+    }
+
+    fn load_or_hydrate_service(
+        &self,
+        store: &mut S,
+    ) -> Result<Arc<HostedArchiveService>, LifecycleError> {
+        if let Ok(guard) = self.published_service.read() {
+            if let Some((_, service)) = guard.as_ref() {
+                return Ok(Arc::clone(service));
+            }
+        }
+        let hydrated = hydrate_service_from_store(store, &self.subject)?;
+        let revision = hydrated.revision;
+        let service = Arc::new(hydrated.service);
+        if let Ok(mut guard) = self.published_service.write() {
+            let should_install = guard
+                .as_ref()
+                .is_none_or(|(current_rev, _)| *current_rev < revision);
+            if should_install {
+                *guard = Some((revision, Arc::clone(&service)));
+            } else if let Some((_, existing)) = guard.as_ref() {
+                return Ok(Arc::clone(existing));
+            }
+        }
+        Ok(service)
+    }
+}
+
+fn hydrate_service_from_store<S>(
+    store: &mut S,
+    subject: &[u8],
+) -> Result<CachedArchiveState, LifecycleError>
 where
     S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore,
 {
-    fn hydrate_service(&mut self) -> Result<CachedArchiveState, LifecycleError> {
-        match self.store.load_journal(&self.subject)? {
-            None => {
+    match store.load_journal(subject)? {
+        None => {
+            let mut service = HostedArchiveService::new();
+            service.enable_delta_capture();
+            Ok(CachedArchiveState {
+                service,
+                revision: 0,
+                fence: FenceToken::new(0),
+                checkpoint_seq: 0,
+                entry_count: 0,
+                chain_hash: [0u8; 48],
+                legacy_snapshot: false,
+            })
+        }
+        Some(snapshot) if snapshot.head.bytes.starts_with(LIFECYCLE_JOURNAL_HEAD_TAG) => {
+            let (checkpoint_seq, entry_count, expected_chain_hash) =
+                parse_lifecycle_journal_head(&snapshot.head.bytes)?;
+            if entry_count != snapshot.head.revision {
+                return Err(LifecycleError::Store(StorageFailure::Corrupted));
+            }
+            if entry_count == 0 {
+                if checkpoint_seq != 0
+                    || expected_chain_hash != [0u8; 48]
+                    || !snapshot.entries.is_empty()
+                {
+                    return Err(LifecycleError::Store(StorageFailure::Corrupted));
+                }
                 let mut service = HostedArchiveService::new();
                 service.enable_delta_capture();
-                Ok(CachedArchiveState {
+                return Ok(CachedArchiveState {
                     service,
-                    revision: 0,
-                    fence: FenceToken::new(0),
+                    revision: snapshot.head.revision,
+                    fence: snapshot.head.fence,
                     checkpoint_seq: 0,
                     entry_count: 0,
                     chain_hash: [0u8; 48],
                     legacy_snapshot: false,
-                })
+                });
             }
-            Some(snapshot) if snapshot.head.bytes.starts_with(LIFECYCLE_JOURNAL_HEAD_TAG) => {
-                let (checkpoint_seq, entry_count, expected_chain_hash) =
-                    parse_lifecycle_journal_head(&snapshot.head.bytes)?;
-                if entry_count != snapshot.head.revision {
+
+            let mut service;
+            let mut chain_hash = [0u8; 48];
+            let mut last_seq;
+            let mut iter = snapshot.entries.into_iter().peekable();
+
+            if checkpoint_seq > 0 {
+                while iter.peek().is_some_and(|e| e.sequence < checkpoint_seq) {
+                    iter.next();
+                }
+                let Some(cp_entry) = iter.next() else {
+                    return Err(LifecycleError::Store(StorageFailure::Corrupted));
+                };
+                if cp_entry.sequence != checkpoint_seq {
                     return Err(LifecycleError::Store(StorageFailure::Corrupted));
                 }
-                if entry_count == 0 {
-                    if checkpoint_seq != 0
-                        || expected_chain_hash != [0u8; 48]
-                        || !snapshot.entries.is_empty()
-                    {
-                        return Err(LifecycleError::Store(StorageFailure::Corrupted));
-                    }
-                    let mut service = HostedArchiveService::new();
-                    service.enable_delta_capture();
-                    return Ok(CachedArchiveState {
-                        service,
-                        revision: snapshot.head.revision,
-                        fence: snapshot.head.fence,
-                        checkpoint_seq: 0,
-                        entry_count: 0,
-                        chain_hash: [0u8; 48],
-                        legacy_snapshot: false,
-                    });
-                }
-
-                let mut service;
-                let mut chain_hash = [0u8; 48];
-                let mut last_seq;
-                let mut iter = snapshot.entries.into_iter().peekable();
-
-                if checkpoint_seq > 0 {
-                    while iter.peek().is_some_and(|e| e.sequence < checkpoint_seq) {
-                        iter.next();
-                    }
-                    let Some(cp_entry) = iter.next() else {
-                        return Err(LifecycleError::Store(StorageFailure::Corrupted));
-                    };
-                    if cp_entry.sequence != checkpoint_seq {
-                        return Err(LifecycleError::Store(StorageFailure::Corrupted));
-                    }
-                    service = HostedArchiveService::decode_checkpoint(&cp_entry.payload)
-                        .map_err(|_| LifecycleError::Store(StorageFailure::Corrupted))?;
-                    chain_hash = next_lifecycle_journal_chain_hash(&chain_hash, &cp_entry.payload);
-                    last_seq = checkpoint_seq;
-                } else {
-                    if iter.peek().is_none() {
-                        return Err(LifecycleError::Store(StorageFailure::Corrupted));
-                    }
-                    service = HostedArchiveService::new();
-                    last_seq = 0;
-                }
-
-                for entry in iter {
-                    if entry.sequence <= last_seq {
-                        return Err(LifecycleError::Store(StorageFailure::Corrupted));
-                    }
-                    last_seq = entry.sequence;
-                    chain_hash = next_lifecycle_journal_chain_hash(&chain_hash, &entry.payload);
-                    let deltas = HostedArchiveService::decode_deltas(&entry.payload)
-                        .map_err(|_| LifecycleError::Store(StorageFailure::Corrupted))?;
-                    for delta in &deltas {
-                        service
-                            .apply_delta(delta)
-                            .map_err(|_| LifecycleError::Store(StorageFailure::Corrupted))?;
-                    }
-                }
-
-                if last_seq != entry_count || chain_hash != expected_chain_hash {
+                service = HostedArchiveService::decode_checkpoint(&cp_entry.payload)
+                    .map_err(|_| LifecycleError::Store(StorageFailure::Corrupted))?;
+                chain_hash = next_lifecycle_journal_chain_hash(&chain_hash, &cp_entry.payload);
+                last_seq = checkpoint_seq;
+            } else {
+                if iter.peek().is_none() {
                     return Err(LifecycleError::Store(StorageFailure::Corrupted));
                 }
-                service.enable_delta_capture();
-                Ok(CachedArchiveState {
-                    service,
-                    revision: snapshot.head.revision,
-                    fence: snapshot.head.fence,
-                    checkpoint_seq,
-                    entry_count,
-                    chain_hash,
-                    legacy_snapshot: false,
-                })
+                service = HostedArchiveService::new();
+                last_seq = 0;
             }
-            Some(snapshot) => {
-                if !snapshot.entries.is_empty() {
+
+            for entry in iter {
+                if entry.sequence <= last_seq {
                     return Err(LifecycleError::Store(StorageFailure::Corrupted));
                 }
-                let mut service =
-                    HostedArchiveService::decode_state_snapshot(&snapshot.head.bytes)?;
-                service.migrate_legacy_exports(&mut self.store)?;
-                service.enable_delta_capture();
-                Ok(CachedArchiveState {
-                    service,
-                    revision: snapshot.head.revision,
-                    fence: snapshot.head.fence,
-                    checkpoint_seq: 0,
-                    entry_count: snapshot.head.revision,
-                    chain_hash: [0u8; 48],
-                    legacy_snapshot: true,
-                })
+                last_seq = entry.sequence;
+                chain_hash = next_lifecycle_journal_chain_hash(&chain_hash, &entry.payload);
+                let deltas = HostedArchiveService::decode_deltas(&entry.payload)
+                    .map_err(|_| LifecycleError::Store(StorageFailure::Corrupted))?;
+                for delta in &deltas {
+                    service
+                        .apply_delta(delta)
+                        .map_err(|_| LifecycleError::Store(StorageFailure::Corrupted))?;
+                }
+            }
+
+            if last_seq != entry_count || chain_hash != expected_chain_hash {
+                return Err(LifecycleError::Store(StorageFailure::Corrupted));
+            }
+            service.enable_delta_capture();
+            Ok(CachedArchiveState {
+                service,
+                revision: snapshot.head.revision,
+                fence: snapshot.head.fence,
+                checkpoint_seq,
+                entry_count,
+                chain_hash,
+                legacy_snapshot: false,
+            })
+        }
+        Some(snapshot) => {
+            if !snapshot.entries.is_empty() {
+                return Err(LifecycleError::Store(StorageFailure::Corrupted));
+            }
+            let mut service = HostedArchiveService::decode_state_snapshot(&snapshot.head.bytes)?;
+            service.migrate_legacy_exports(store)?;
+            service.enable_delta_capture();
+            Ok(CachedArchiveState {
+                service,
+                revision: snapshot.head.revision,
+                fence: snapshot.head.fence,
+                checkpoint_seq: 0,
+                entry_count: snapshot.head.revision,
+                chain_hash: [0u8; 48],
+                legacy_snapshot: true,
+            })
+        }
+    }
+}
+
+fn load_time_high_water_from_store<S: HostedStateStore>(
+    store: &mut S,
+) -> Result<(u64, Option<pqvcs_hosted_store::StateSnapshot>), LifecycleError> {
+    match store.load(ARCHIVE_TIME_SUBJECT)? {
+        Some(snapshot) => {
+            let bytes: [u8; 8] = snapshot
+                .bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| malformed("service time high-water"))?;
+            Ok((u64::from_be_bytes(bytes), Some(snapshot)))
+        }
+        None => Ok((0, None)),
+    }
+}
+
+fn advance_trusted_time_shared<S: HostedStateStore>(
+    store: &mut S,
+    published_time: &RwLock<Option<CachedTimeHighWater>>,
+    time_commit_lock: &Mutex<()>,
+    interval: pqvcs_server_foundation::time::TimeIntervalMs,
+) -> Result<CachedTimeHighWater, LifecycleError> {
+    if let Ok(guard) = published_time.read() {
+        if let Some(cached) = *guard {
+            if interval.end_ms() < cached.high_water_ms {
+                return Err(LifecycleError::TimeRegressed);
+            }
+            if interval.end_ms() == cached.high_water_ms {
+                return Ok(cached);
             }
         }
+    }
+    let _commit_guard = time_commit_lock
+        .lock()
+        .map_err(|_| LifecycleError::Store(StorageFailure::Busy))?;
+    for _ in 0..MAX_COMMIT_ROUNDS {
+        let cached_opt = published_time
+            .read()
+            .map_err(|_| LifecycleError::Store(StorageFailure::Busy))?
+            .as_ref()
+            .copied();
+        let (high_water, revision, fence, has_snapshot) = match cached_opt {
+            Some(cached) => (cached.high_water_ms, cached.revision, cached.fence, true),
+            None => {
+                let (high_water, snapshot) = load_time_high_water_from_store(store)?;
+                match snapshot {
+                    Some(state) => {
+                        let loaded = CachedTimeHighWater {
+                            high_water_ms: high_water,
+                            revision: state.revision,
+                            fence: state.fence,
+                        };
+                        if let Ok(mut w) = published_time.write() {
+                            *w = Some(loaded);
+                        }
+                        (high_water, state.revision, state.fence, true)
+                    }
+                    None => (0, 0, FenceToken::new(0), false),
+                }
+            }
+        };
+        if interval.end_ms() < high_water {
+            return Err(LifecycleError::TimeRegressed);
+        }
+        let next_high_water = high_water.max(interval.end_ms());
+        if next_high_water == high_water && has_snapshot {
+            return Ok(CachedTimeHighWater {
+                high_water_ms: high_water,
+                revision,
+                fence,
+            });
+        }
+        let next_fence = FenceToken::new(fence.get().saturating_add(1));
+        let bytes = next_high_water.to_be_bytes();
+        let audit = logical_digest(b"lifecycle-time-audit", &bytes);
+        match store.commit(
+            ARCHIVE_TIME_SUBJECT,
+            revision,
+            fence,
+            next_fence,
+            &bytes,
+            &audit,
+            &[],
+        ) {
+            Ok(committed) => {
+                let updated = CachedTimeHighWater {
+                    high_water_ms: next_high_water,
+                    revision: committed.revision,
+                    fence: committed.fence,
+                };
+                if let Ok(mut w) = published_time.write() {
+                    *w = Some(updated);
+                }
+                return Ok(updated);
+            }
+            Err(
+                StorageFailure::GenerationMismatch { .. } | StorageFailure::FenceMismatch { .. },
+            ) => {
+                if let Ok(mut w) = published_time.write() {
+                    *w = None;
+                }
+                continue;
+            }
+            Err(error) => {
+                if let Ok(mut w) = published_time.write() {
+                    *w = None;
+                }
+                return Err(LifecycleError::Store(error));
+            }
+        }
+    }
+    Err(LifecycleError::Store(StorageFailure::Busy))
+}
+
+impl<S> LifecycleWorker<S>
+where
+    S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore,
+{
+    pub(super) fn publish_cached_service(&self) {
+        if let Ok(mut guard) = self.published_service.write() {
+            *guard = self
+                .cached_service
+                .as_ref()
+                .map(|cached| (cached.revision, Arc::new(cached.service.clone())));
+        }
+    }
+
+    pub(super) fn publish_audit_chains(&self) {
+        if let Ok(mut guard) = self.published_audit_chains.write() {
+            *guard = self
+                .operations_audit
+                .as_ref()
+                .map(|state| state.chains.clone())
+                .unwrap_or_default();
+        }
+    }
+
+    fn hydrate_service(&mut self) -> Result<CachedArchiveState, LifecycleError> {
+        hydrate_service_from_store(&mut self.store, &self.subject)
     }
 
     pub(super) fn ensure_cached_service(&mut self) -> Result<(), LifecycleError> {
         if self.cached_service.is_none() {
             self.cached_service = Some(self.hydrate_service()?);
+            self.publish_cached_service();
         }
         Ok(())
-    }
-
-    fn load_time_high_water(
-        &mut self,
-    ) -> Result<(u64, Option<pqvcs_hosted_store::StateSnapshot>), LifecycleError> {
-        match self.store.load(ARCHIVE_TIME_SUBJECT)? {
-            Some(snapshot) => {
-                let bytes: [u8; 8] = snapshot
-                    .bytes
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| malformed("service time high-water"))?;
-                Ok((u64::from_be_bytes(bytes), Some(snapshot)))
-            }
-            None => Ok((0, None)),
-        }
     }
 
     /// Persistently advances the trusted-time high-water mark before a checked
@@ -302,65 +511,14 @@ where
         &mut self,
         interval: pqvcs_server_foundation::time::TimeIntervalMs,
     ) -> Result<(), LifecycleError> {
-        for _ in 0..MAX_COMMIT_ROUNDS {
-            let (high_water, revision, fence, has_snapshot) = match self.cached_time {
-                Some(cached) => (cached.high_water_ms, cached.revision, cached.fence, true),
-                None => {
-                    let (high_water, snapshot) = self.load_time_high_water()?;
-                    match snapshot {
-                        Some(state) => {
-                            self.cached_time = Some(CachedTimeHighWater {
-                                high_water_ms: high_water,
-                                revision: state.revision,
-                                fence: state.fence,
-                            });
-                            (high_water, state.revision, state.fence, true)
-                        }
-                        None => (0, 0, FenceToken::new(0), false),
-                    }
-                }
-            };
-            if interval.end_ms() < high_water {
-                return Err(LifecycleError::TimeRegressed);
-            }
-            let next_high_water = high_water.max(interval.end_ms());
-            if next_high_water == high_water && has_snapshot {
-                return Ok(());
-            }
-            let next_fence = FenceToken::new(fence.get().saturating_add(1));
-            let bytes = next_high_water.to_be_bytes();
-            let audit = logical_digest(b"lifecycle-time-audit", &bytes);
-            match self.store.commit(
-                ARCHIVE_TIME_SUBJECT,
-                revision,
-                fence,
-                next_fence,
-                &bytes,
-                &audit,
-                &[],
-            ) {
-                Ok(committed) => {
-                    self.cached_time = Some(CachedTimeHighWater {
-                        high_water_ms: next_high_water,
-                        revision: committed.revision,
-                        fence: committed.fence,
-                    });
-                    return Ok(());
-                }
-                Err(
-                    StorageFailure::GenerationMismatch { .. }
-                    | StorageFailure::FenceMismatch { .. },
-                ) => {
-                    self.cached_time = None;
-                    continue;
-                }
-                Err(error) => {
-                    self.cached_time = None;
-                    return Err(LifecycleError::Store(error));
-                }
-            }
-        }
-        Err(LifecycleError::Store(StorageFailure::Busy))
+        let updated = advance_trusted_time_shared(
+            &mut self.store,
+            &self.published_time,
+            &self.time_commit_lock,
+            interval,
+        )?;
+        self.cached_time = Some(updated);
+        Ok(())
     }
 
     fn reload_durable_audit_chains(&mut self) -> Result<(), LifecycleError> {
@@ -382,6 +540,7 @@ where
         if let Some(audit_state) = self.operations_audit.as_mut() {
             audit_state.chains = chains;
         }
+        self.publish_audit_chains();
         Ok(())
     }
 
@@ -485,6 +644,7 @@ where
                         || cached.fence != success.receipt.fence
                 }) {
                     self.cached_service = None;
+                    self.publish_cached_service();
                 }
                 let local_audit_count = self
                     .operations_audit
@@ -726,6 +886,7 @@ where
             }
             CommitOutcome::InertRetry(success) => {
                 self.cached_service = None;
+                self.publish_cached_service();
                 self.reload_durable_audit_chains()?;
                 decode_stored_outcome(&success.receipt.result, decode)
             }
@@ -738,6 +899,8 @@ where
                     cached.chain_hash = next_chain_hash;
                     cached.legacy_snapshot = false;
                 }
+                self.publish_cached_service();
+                self.publish_audit_chains();
                 Ok(outcome)
             }
         }

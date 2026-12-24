@@ -269,4 +269,5 @@ fn mixed_ruleset() -> AuthorizedRuleSet<'static> {
     )
 }
 
+mod cache_tests;
 mod part_1;

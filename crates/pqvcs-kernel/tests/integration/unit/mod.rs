@@ -6,6 +6,7 @@ mod atomic_rename;
 mod chunk;
 mod clock;
 mod crypto_backend_backend_tests;
+mod crypto_jws;
 mod crypto_keys_backend_tests;
 #[cfg(feature = "mldsa-context")]
 mod crypto_mldsa_ctx;

@@ -34,7 +34,6 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::detector_provider_adapter::ActualUseFact;
-use pqvcs_server_error::error::ErrorClass;
 use pqvcs_server_foundation::rec_codec::{Ctx, HashAlg, TypedId};
 use pqvcs_server_identity::hard_authorization::{
     evaluate_land_authorization_with_evaluated_detectors, validate_delta, AuthorizationError,
@@ -47,6 +46,7 @@ use pqvcs_wire::policy::{Policy, Rule};
 
 /// A candidate-inline item that can never participate in the server decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[doc(hidden)]
 pub enum InlineBypassKind {
     /// A client-supplied `policyreceipt/v1` or inline duplicate decision.
     PolicyReceipt,
@@ -72,6 +72,7 @@ pub enum InlineBypassKind {
 /// facts when true; absence of the facts must be established by the server
 /// adapter before it supplies the evidence.
 #[derive(Debug, Clone, Copy)]
+#[doc(hidden)]
 pub struct DetectorEvidence<'a> {
     /// Decoded scan output.
     pub scan: &'a ScanEvidence,
@@ -99,6 +100,7 @@ pub struct DetectorEvidence<'a> {
 
 /// Coarse status of detector evidence after validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[doc(hidden)]
 pub enum ScanStatus {
     /// The active signed policy has no detector binding.
     NotRequired,
@@ -114,6 +116,7 @@ pub enum ScanStatus {
 
 /// Validated outcome for one policy detector binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct DetectorReport {
     /// Zero-based policy rule index of the detector binding.
     pub rule_index: usize,
@@ -136,6 +139,7 @@ pub struct DetectorReport {
 /// Detector validation summary. It contains identifiers, digests, counts and
 /// paths only; scan findings never carry raw secret bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ScanReport {
     /// Overall status.
     pub status: ScanStatus,
@@ -149,6 +153,7 @@ pub struct ScanReport {
 
 /// Successful quarantine-trigger evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct QuarantineReport {
     /// Hard-authorization decision over the derived actual delta.
     pub decision: PolicyDecision,
@@ -158,6 +163,7 @@ pub struct QuarantineReport {
 
 /// Why trigger evaluation refused before or after hard authorization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[doc(hidden)]
 pub enum TriggerErrorKind {
     /// The candidate carried inline decision/scan material or scanner control.
     InlineBypass,
@@ -187,6 +193,7 @@ pub enum TriggerErrorKind {
 
 impl TriggerErrorKind {
     /// Stable machine-readable refusal code.
+    #[doc(hidden)]
     pub const fn code(self) -> &'static str {
         match self {
             Self::InlineBypass => "ERR_QUARANTINE_INLINE_BYPASS",
@@ -208,26 +215,11 @@ impl TriggerErrorKind {
             Self::MissingRequiredEvidence => "ERR_QUARANTINE_MISSING_REQUIRED_EVIDENCE",
         }
     }
-
-    /// Broad canonical error class.
-    pub const fn class(self) -> ErrorClass {
-        match self {
-            Self::InvalidScanEvidence | Self::DuplicateDetectorEvidence => ErrorClass::InvalidInput,
-            Self::ScanScopeMismatch => ErrorClass::Conflict,
-            Self::InlineBypass
-            | Self::DetectorProviderHadSigningCapability
-            | Self::LiveVerificationUsed
-            | Self::LiveVerificationNotEstablished
-            | Self::InlineSuppressionApplied
-            | Self::InlineSuppressionNotEstablished
-            | Self::SecretNotHeld
-            | Self::MissingRequiredEvidence => ErrorClass::Policy,
-        }
-    }
 }
 
 /// Exact trigger-evaluation refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[doc(hidden)]
 pub struct TriggerError {
     kind: TriggerErrorKind,
     position: usize,
@@ -239,23 +231,21 @@ impl TriggerError {
     }
 
     /// Refusal kind.
+    #[doc(hidden)]
     pub const fn kind(self) -> TriggerErrorKind {
         self.kind
     }
 
     /// Zero-based item relevant to the refusal.
+    #[doc(hidden)]
     pub const fn position(self) -> usize {
         self.position
     }
 
     /// Stable machine-readable refusal code.
+    #[doc(hidden)]
     pub const fn code(self) -> &'static str {
         self.kind.code()
-    }
-
-    /// Broad canonical error class.
-    pub const fn class(self) -> ErrorClass {
-        self.kind.class()
     }
 }
 
@@ -269,29 +259,12 @@ impl std::error::Error for TriggerError {}
 
 /// Error returned by quarantine-trigger evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[doc(hidden)]
 pub enum QuarantineError {
     /// Detector/trigger composition refusal.
     Trigger(TriggerError),
     /// Hard-authorization refusal after the delta facts were derived.
     Authorization(AuthorizationError),
-}
-
-impl QuarantineError {
-    /// Stable machine-readable refusal code.
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::Trigger(error) => error.code(),
-            Self::Authorization(error) => error.code(),
-        }
-    }
-
-    /// Broad canonical error class.
-    pub const fn class(self) -> ErrorClass {
-        match self {
-            Self::Trigger(error) => error.class(),
-            Self::Authorization(error) => error.class(),
-        }
-    }
 }
 
 impl fmt::Display for QuarantineError {
@@ -320,6 +293,7 @@ impl From<TriggerError> for QuarantineError {
 /// Evaluation input. Every reference names server-authenticated pre-state or
 /// pipeline data; no field is a candidate claim of authority.
 #[derive(Debug, Clone)]
+#[doc(hidden)]
 pub struct QuarantineInput<'a> {
     /// Land authorization input whose delta is the server-recomputed actual delta.
     pub land: LandAuthorizationInput<'a>,
@@ -685,6 +659,7 @@ fn missing_evidence_covers_entry(
 /// authorization over the derived delta. The returned `Held` decision is only
 /// a trigger decision; opening, releasing, expiring or vetoing the durable
 /// hold remains the separate hold-lifecycle boundary.
+#[doc(hidden)]
 pub fn evaluate_quarantine_triggers(
     input: QuarantineInput<'_>,
 ) -> Result<QuarantineReport, QuarantineError> {

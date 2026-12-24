@@ -230,10 +230,9 @@ fn observe(
         ord_agent_run: None,
     })
     .unwrap();
-    let git = scratch
-        .writer()
-        .write(GitObjectType::Commit, &body)
-        .unwrap();
+    let writer = scratch.writer();
+    let git = writer.write(GitObjectType::Commit, &body).unwrap();
+    writer.flush().unwrap();
     let record = GitCommitRecord::with_boundary_parents(
         git.clone(),
         body,
@@ -291,6 +290,7 @@ fn collect_object_files(objects_dir: &std::path::Path) -> BTreeSet<std::path::Pa
     out
 }
 
+mod case_fold_tests;
 mod part_1;
 mod part_2;
 mod part_3;

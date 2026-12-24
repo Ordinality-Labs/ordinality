@@ -45,6 +45,7 @@ use pqvcs_wire::policy::Policy;
 /// authority package. Cryptographic verification belongs to the caller; this
 /// reducer re-checks the projected authority facts against replayed state.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct VerifiedReview {
     /// Key that signed the verdict.
     pub key: [u8; 48],
@@ -60,6 +61,7 @@ pub struct VerifiedReview {
 
 /// Inputs shared by admission of one verdict.
 #[derive(Debug, Clone)]
+#[doc(hidden)]
 pub struct ReviewAdmissionInput<'a> {
     /// Exact replayed journal/roster pre-state.
     pub prestate: &'a Prestate,
@@ -100,6 +102,7 @@ pub struct ReviewAdmissionInput<'a> {
 ///
 /// Only the carry-forward replay reducer can create an externally usable value.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ReviewCarryRelation {
     /// Original signed candidate ID.
     source_candidate: TypedId,
@@ -126,11 +129,13 @@ impl ReviewCarryRelation {
     }
 
     /// Returns the reviewed source candidate ID.
+    #[doc(hidden)]
     pub fn source_candidate(&self) -> &TypedId {
         &self.source_candidate
     }
 
     /// Returns the replayed relation for the bound target and policy scope.
+    #[doc(hidden)]
     pub fn relation(&self) -> Relation {
         self.relation
     }
@@ -138,6 +143,7 @@ impl ReviewCarryRelation {
 
 /// Inputs for evaluating journaled review state.
 #[derive(Debug, Clone)]
+#[doc(hidden)]
 pub struct ReviewEvaluationInput<'a> {
     /// Complete expected signed context, including journal and target log.
     pub expected_ctx: Ctx,
@@ -165,6 +171,7 @@ pub struct ReviewEvaluationInput<'a> {
 
 /// Exact review-admission failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum ReviewAdmissionError {
     /// The record codec refused profile, capability, carry, binding or expiry shape.
     Codec(RecordError),
@@ -207,6 +214,7 @@ pub enum ReviewAdmissionError {
 
 impl ReviewAdmissionError {
     /// Stable machine-readable refusal code.
+    #[doc(hidden)]
     pub fn code(&self) -> &'static str {
         match self {
             Self::Codec(_) => "ERR_REVIEW_CODEC",
@@ -258,6 +266,7 @@ struct GenerationKey {
 /// One journaled review action. Withdrawals and superseded verdicts remain in
 /// history even though they are not current votes.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ReviewJournalEntry {
     /// Account that signed the verdict.
     pub account: [u8; 16],
@@ -303,6 +312,7 @@ struct AppliedReview {
 
 /// What one admission did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum ReviewEffect {
     /// An affirmative review became the account's current verdict.
     ApproveInstalled,
@@ -314,6 +324,7 @@ pub enum ReviewEffect {
 
 /// Admission result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ReviewAdmissionOutcome {
     /// State transition applied by a new journal entry.
     pub effect: ReviewEffect,
@@ -323,6 +334,7 @@ pub struct ReviewAdmissionOutcome {
 
 /// Current evaluation of one subject/generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum ReviewEvaluationStatus {
     /// No current unexpired veto is present, but quorum is not yet established.
     Pending,
@@ -334,6 +346,7 @@ pub enum ReviewEvaluationStatus {
 
 /// Evaluation report. Only `Approved` may be consumed by a release gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ReviewEvaluation {
     /// Current status.
     pub status: ReviewEvaluationStatus,
@@ -351,6 +364,7 @@ pub struct ReviewEvaluation {
 /// accepted entry. Admissions and evaluations in another context are refused.
 /// A refused admission mutates nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ReviewAdmission {
     context: Option<Ctx>,
     generations: BTreeMap<GenerationKey, GenerationReviews>,
@@ -388,6 +402,7 @@ const fn live(record: &CurrentReview, window: AcceptanceWindow) -> bool {
 
 impl ReviewAdmission {
     /// Empty journal-derived review state.
+    #[doc(hidden)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -398,6 +413,7 @@ impl ReviewAdmission {
     /// authoritatively selected validity, active human review key, prior-policy
     /// account eligibility, authoritative self-review exclusions and withdrawal
     /// shape. Nothing changes when an error is returned.
+    #[doc(hidden)]
     pub fn admit(
         &mut self,
         input: &ReviewAdmissionInput<'_>,
@@ -560,6 +576,7 @@ impl ReviewAdmission {
 
     /// Evaluates current journaled review state for one exact subject and
     /// generation. Veto history comes solely from this reducer's journal state.
+    #[doc(hidden)]
     pub fn evaluate(
         &self,
         input: &ReviewEvaluationInput<'_>,
@@ -760,6 +777,7 @@ impl ReviewAdmission {
     }
 
     /// Ordered journaled history for one exact subject/generation.
+    #[doc(hidden)]
     pub fn history(
         &self,
         expected_ctx: &Ctx,
@@ -779,6 +797,7 @@ impl ReviewAdmission {
     }
 
     /// Current verdict payload ID for `account`, whether approve or veto.
+    #[doc(hidden)]
     pub fn current_verdict_id(
         &self,
         expected_ctx: &Ctx,

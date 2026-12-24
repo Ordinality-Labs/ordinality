@@ -194,6 +194,7 @@ fn foreign_entries_survive_until_shadowed_and_missing_ones_block_dependent_refs(
             .unwrap(),
         )
         .unwrap();
+    writer.flush().unwrap();
     let foreign = ForeignEntry {
         path: b"foreign/keep".to_vec(),
         mode: 0o100644,
@@ -252,7 +253,9 @@ fn missing_boundary_commit_leaves_ref_at_observed_value() {
     let mut scratch = Scratch::new();
     let empty = store(&scratch.fixture.repo, &Tree::empty()).unwrap();
     let revision = scratch.revision(1, &empty, &[]);
-    let root = scratch.writer().write(GitObjectType::Tree, b"").unwrap();
+    let writer = scratch.writer();
+    let root = writer.write(GitObjectType::Tree, b"").unwrap();
+    writer.flush().unwrap();
     let boundary = GitId::new(FORMAT, &[9; 20]).unwrap();
     let view = init_view(&scratch);
     let old = observe(
@@ -742,6 +745,7 @@ fn missing_parent_blob_reexports_and_non_blob_parent_fails() {
             .unwrap(),
         )
         .unwrap();
+    writer.flush().unwrap();
     let bad_commit = observe(&mut corrupt, &old_wc, &parent_rev, bad_root, vec![], vec![]);
     corrupt.git(&["update-ref", "refs/heads/main", &git_hex(&bad_commit)]);
     corrupt.git(&["gc", "--prune=now", "--quiet"]);

@@ -255,3 +255,43 @@ fn signed_integers_handle_negative_zero_and_boundaries() {
         "{\"exit_code\":-1073741819,\"codes\":[0,-1,137]}"
     );
 }
+
+#[test]
+fn error_envelope_stream_matches_dom_error_envelope() {
+    let dom = error_envelope(
+        "ordinality.test.v1",
+        "sign",
+        "output_exists",
+        "exists",
+        vec![("signed", Json::Array(vec![Json::text("a")]))],
+    );
+    let streamed = error_envelope_stream(
+        "ordinality.test.v1",
+        "sign",
+        "output_exists",
+        "exists",
+        256,
+        |err| {
+            err.field_array("signed", |arr| {
+                arr.str("a");
+            });
+        },
+    );
+    assert_eq!(streamed, dom);
+}
+
+#[test]
+fn render_presizes_buffer_for_small_envelopes() {
+    let value = Json::Object(vec![
+        ("schema", Json::text("ordinality.test.v1")),
+        ("command", Json::text("version")),
+        ("ok", Json::Bool(true)),
+        ("data", Json::Object(vec![("product", Json::text("ord"))])),
+    ]);
+    let rendered = value.render();
+    assert!(rendered.capacity() >= 256);
+    assert_eq!(
+            rendered,
+            "{\"schema\":\"ordinality.test.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"ord\"}}"
+        );
+}

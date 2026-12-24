@@ -545,7 +545,9 @@ fn git_write_tree(scratch: &Scratch) -> GitId {
     GitId::new(ObjectFormat::Sha1, &hex::decode(hex_id).unwrap()).unwrap()
 }
 
+mod case_fold_tests;
 mod part_1;
 mod part_2;
 mod part_3;
 mod part_4;
+mod recovery_baseline_tests;

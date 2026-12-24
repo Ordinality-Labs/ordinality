@@ -94,7 +94,7 @@ fn parked_numbering_avoids_foo_and_foo_slash_1_collisions_in_both_orders() {
     assert_eq!(a.git_ref, b"refs/ord/parked/foo/1");
     assert_eq!(b.branch, b"parked:foo/1:1");
     assert_eq!(b.git_ref, b"refs/ord/parked/foo%2F1/1");
-    assert!(!ref_paths_collide(&a.git_ref, &b.git_ref));
+    assert!(!ref_paths_collide(&a.git_ref, &b.git_ref, false));
 
     let mut nested_first = ParkedNumbering::default();
     let c = nested_first.allocate(b"foo/1");
@@ -103,7 +103,7 @@ fn parked_numbering_avoids_foo_and_foo_slash_1_collisions_in_both_orders() {
     assert_eq!(c.git_ref, b"refs/ord/parked/foo%2F1/1");
     assert_eq!(d.branch, b"parked:foo:1");
     assert_eq!(d.git_ref, b"refs/ord/parked/foo/1");
-    assert!(!ref_paths_collide(&c.git_ref, &d.git_ref));
+    assert!(!ref_paths_collide(&c.git_ref, &d.git_ref, false));
 }
 
 #[test]
@@ -161,4 +161,107 @@ fn parked_message_escapes_git_derived_text() {
         "parked parked:feature\\x0ax:2 (git ref refs/ord/parked/feature\\x0ax/2): line one\\x1b[31m; get it back with 'ord restore --from zzyxwvut' or 'git cherry-pick 'refs/ord/parked/feature\\x0ax/2''"
     );
     assert!(!message.contains(['\x1b', '\n']));
+}
+
+#[test]
+fn base_for_ref_maps_tags_to_distinct_namespace_without_branch_collision() {
+    assert_eq!(base_for_ref(b"refs/heads/v1"), Some(b"v1".to_vec()));
+    assert_eq!(base_for_ref(b"refs/tags/v1"), Some(b"tags/v1".to_vec()));
+    assert_eq!(
+        base_for_ref(b"refs/tags/release/v1"),
+        Some(b"tags/release/v1".to_vec())
+    );
+    assert_eq!(base_for_ref(b"refs/tags/"), None);
+
+    let mut numbering = ParkedNumbering::default();
+    let branch_parked = numbering.allocate(&base_for_ref(b"refs/heads/v1").unwrap());
+    let tag_parked = numbering.allocate(&base_for_ref(b"refs/tags/v1").unwrap());
+    assert_eq!(branch_parked.branch, b"parked:v1:1");
+    assert_eq!(branch_parked.git_ref, b"refs/ord/parked/v1/1");
+    assert_eq!(tag_parked.branch, b"parked:tags/v1:1");
+    assert_eq!(tag_parked.git_ref, b"refs/ord/parked/tags%2Fv1/1");
+    assert_ne!(branch_parked.branch, tag_parked.branch);
+    assert_ne!(branch_parked.git_ref, tag_parked.git_ref);
+    assert_eq!(
+        branch_for_ref(&tag_parked.git_ref),
+        Some(tag_parked.branch.clone())
+    );
+    assert_eq!(
+        ref_for_branch(&tag_parked.branch),
+        tag_parked.git_ref.clone()
+    );
+    assert_eq!(base_for_ref(&tag_parked.git_ref), Some(b"tags/v1".to_vec()));
+}
+
+#[test]
+fn parked_numbering_folds_keys_when_ignorecase_is_true() {
+    let mut numbering = ParkedNumbering::new(true);
+    numbering.observe_ref(b"refs/ord/parked/Main/1");
+    let allocated = numbering.allocate(b"main");
+    assert_eq!(allocated.branch, b"parked:main:2");
+    assert_eq!(allocated.git_ref, b"refs/ord/parked/main/2");
+
+    let next = numbering.allocate(b"MAIN");
+    assert_eq!(next.branch, b"parked:MAIN:3");
+    assert_eq!(next.git_ref, b"refs/ord/parked/MAIN/3");
+
+    numbering.observe_branch(b"parked:Feature:4");
+    let feature = numbering.allocate(b"feature");
+    assert_eq!(feature.branch, b"parked:feature:5");
+    assert_eq!(feature.git_ref, b"refs/ord/parked/feature/5");
+
+    // Unicode simple-uppercase folding matches `fold_key`.
+    numbering.observe_ref("refs/ord/parked/Café/1".as_bytes());
+    let unicode = numbering.allocate("café".as_bytes());
+    assert_eq!(unicode.branch, "parked:café:2".as_bytes());
+    assert_eq!(unicode.git_ref, "refs/ord/parked/café/2".as_bytes());
+}
+
+#[test]
+fn parked_numbering_keeps_exact_bytes_when_ignorecase_is_false() {
+    let mut numbering = ParkedNumbering::new(false);
+    numbering.observe_ref(b"refs/ord/parked/Main/1");
+    numbering.observe_ref(b"refs/ord/parked/Foo/1/2");
+
+    let main = numbering.allocate(b"main");
+    assert_eq!(main.branch, b"parked:main:1");
+    assert_eq!(main.git_ref, b"refs/ord/parked/main/1");
+
+    let upper = numbering.allocate(b"Main");
+    assert_eq!(upper.branch, b"parked:Main:2");
+    assert_eq!(upper.git_ref, b"refs/ord/parked/Main/2");
+
+    let foo = numbering.allocate(b"foo");
+    assert_eq!(foo.branch, b"parked:foo:1");
+    assert_eq!(foo.git_ref, b"refs/ord/parked/foo/1");
+}
+
+#[test]
+fn parked_numbering_skips_case_colliding_prefix_refs_when_ignorecase_is_true() {
+    assert!(ref_paths_collide(
+        b"refs/ord/parked/Foo/1",
+        b"refs/ord/parked/foo/1",
+        true
+    ));
+    assert!(ref_paths_collide(
+        b"refs/ord/parked/Foo/1",
+        b"refs/ord/parked/foo/1/2",
+        true
+    ));
+    assert!(ref_paths_collide(
+        b"refs/ord/parked/foo/1/2",
+        b"refs/ord/parked/Foo/1",
+        true
+    ));
+    assert!(!ref_paths_collide(
+        b"refs/ord/parked/Foo/1",
+        b"refs/ord/parked/foo/1/2",
+        false
+    ));
+
+    let mut numbering = ParkedNumbering::new(true);
+    numbering.observe_ref(b"refs/ord/parked/Foo/1/2");
+    let allocated = numbering.allocate(b"foo");
+    assert_eq!(allocated.branch, b"parked:foo:2");
+    assert_eq!(allocated.git_ref, b"refs/ord/parked/foo/2");
 }

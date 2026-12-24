@@ -507,6 +507,7 @@ fn oversized_packed_refs_falls_back_cleanly() {
         false,
         packed_len - 1,
         None,
+        None,
         &mut budget,
     )
     .unwrap();
@@ -553,6 +554,7 @@ fn loose_ref_entry_budget_exhaustion_falls_back() {
         false,
         MAX_PACKED_REFS_BYTES,
         None,
+        None,
         &mut tight_budget,
     )
     .unwrap();
@@ -591,6 +593,7 @@ fn loose_lightweight_tags_flat_and_nested_use_fast_path() {
             stored_body.as_bytes(),
         )
         .unwrap();
+    writer.flush().unwrap();
     let stored_hex = hex::encode(stored.bytes());
 
     git_ok(&scratch, &["tag", "v1.0", &first_hex]);
@@ -644,7 +647,8 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
 
     // Without Mapping, an unmapped packed commit falls back cleanly.
     let without_mapping =
-        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None).unwrap();
+        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None, None)
+            .unwrap();
     assert!(
         matches!(without_mapping, FastRead::Fallback),
         "unmapped packed commit must fall back, got {without_mapping:?}"
@@ -671,6 +675,7 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
         ObjectFormat::Sha1,
         false,
         Some(&mapping),
+        None,
     )
     .unwrap();
     let FastRead::State(state) = with_mapping else {
@@ -728,16 +733,34 @@ fn loose_lightweight_tag_overrides_packed_annotated_tag_and_clears_raw_tag_oids(
 
 #[test]
 fn loose_annotated_non_commit_and_symbolic_tags_fall_back() {
-    // 1. Loose annotated tag
+    // 1. Loose annotated tag targeting a commit stays on the fast path.
     {
         let scratch = init_scratch("loose-annotated-tag");
-        commit_file(&scratch, "a", "first");
+        let head = commit_file(&scratch, "a", "first");
         git_ok(&scratch, &["tag", "-a", "v1.0", "-m", "annotated"]);
+        let tag_oid = parse_git_id(
+            ObjectFormat::Sha1,
+            output_text(&git_ok(&scratch, &["rev-parse", "refs/tags/v1.0"])).as_bytes(),
+        )
+        .unwrap();
         let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
-        assert!(
-            matches!(res, FastRead::Fallback),
-            "loose annotated tag must fall back, got {res:?}"
+        let FastRead::State(fast) = res else {
+            panic!("commit-targeting loose annotated tag must stay on fast path, got {res:?}");
+        };
+        assert_eq!(ref_get(&fast.refs, b"refs/tags/v1.0"), Some(&head));
+        assert_eq!(
+            ref_get(&fast.raw_tag_oids, b"refs/tags/v1.0"),
+            Some(&tag_oid)
         );
+        assert_eq!(fast.raw_ref_oid(b"refs/tags/v1.0"), Some(&tag_oid));
+
+        if let Some(git) = find_git(&scratch) {
+            let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+            let fallback = read_state_fallback(&scratch.git_dir(), &cfg, &git).unwrap();
+            assert_eq!(fast.head, fallback.head);
+            assert_eq!(fast.refs, fallback.refs);
+            assert_eq!(fast.raw_tag_oids, fallback.raw_tag_oids);
+        }
     }
 
     // 2. Loose tag pointing to a blob

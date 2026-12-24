@@ -55,16 +55,6 @@ pub fn open_read_only(path: &Path) -> io::Result<File> {
     open(path, false)
 }
 
-/// Opens an existing regular file for reading while following symlinks, without
-/// blocking on non-regular files such as FIFOs.
-///
-/// On Unix this uses `O_RDONLY | O_NONBLOCK | O_CLOEXEC` and verifies
-/// `metadata.is_file()` on the opened descriptor. On Windows this opens the
-/// target and verifies `metadata.is_file()`.
-pub fn open_read_only_following_symlinks(path: &Path) -> io::Result<File> {
-    open_following_symlinks(path)
-}
-
 /// Reads an existing regular file up to `max_bytes` without following symlinks
 /// or blocking on non-regular files such as FIFOs.
 ///
@@ -77,10 +67,59 @@ pub fn read_bounded(path: &Path, max_bytes: u64) -> io::Result<BoundedFile> {
 /// Reads an existing regular file up to `max_bytes` while following symlinks,
 /// without blocking on non-regular files such as FIFOs or devices.
 ///
-/// Built on [`open_read_only_following_symlinks`] plus `metadata.len()` and
-/// `Read::take(max_bytes + 1)` checks.
+/// Opens the target non-blockingly and verifies `metadata.is_file()`, then
+/// applies `metadata.len()` and `Read::take(max_bytes + 1)` checks so
+/// oversized or concurrently growing files cannot allocate past the cap.
 pub fn read_bounded_following_symlinks(path: &Path, max_bytes: u64) -> io::Result<BoundedFile> {
     read_bounded_inner(path, max_bytes, true)
+}
+
+/// Reads an already-opened [`File`] up to `max_bytes`, preallocating capacity
+/// from `size_hint` (plus one byte for the EOF probe) capped at
+/// `max_bytes.saturating_add(1)` via `try_reserve_exact`.
+///
+/// When `size_hint` is `None`, queries `file.metadata()` on a best-effort basis
+/// to size the initial buffer. Returns `Ok(Some(bytes))` when the file fits
+/// within `max_bytes`, or `Ok(None)` when either the size hint or the bytes
+/// read exceed `max_bytes`.
+pub fn read_bounded_from_file(
+    file: File,
+    size_hint: Option<u64>,
+    max_bytes: u64,
+) -> io::Result<Option<Vec<u8>>> {
+    let hint = size_hint.or_else(|| file.metadata().ok().map(|meta| meta.len()));
+    read_bounded_from_reader(file, hint, max_bytes)
+}
+
+#[doc(hidden)]
+pub fn read_bounded_from_reader<R: Read>(
+    reader: R,
+    size_hint: Option<u64>,
+    max_bytes: u64,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut data = Vec::new();
+    if let Some(len) = size_hint {
+        if len > max_bytes {
+            return Ok(None);
+        }
+        let reserve_len = len.saturating_add(1).min(max_bytes.saturating_add(1));
+        let cap = usize::try_from(reserve_len).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "file length exceeds addressable memory",
+            )
+        })?;
+        data.try_reserve_exact(cap)
+            .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
+    }
+    reader
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut data)?;
+    if u64::try_from(data.len()).is_ok_and(|len| len <= max_bytes) {
+        Ok(Some(data))
+    } else {
+        Ok(None)
+    }
 }
 
 fn read_bounded_inner(
@@ -101,25 +140,9 @@ fn read_bounded_inner(
         }
         Err(err) => return Err(err),
     };
-    let len = metadata.len();
-    if len > max_bytes {
-        return Ok(BoundedFile::TooLarge);
-    }
-    let cap = usize::try_from(len).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::OutOfMemory,
-            "file length exceeds addressable memory",
-        )
-    })?;
-    let mut data = Vec::new();
-    data.try_reserve_exact(cap)
-        .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut data)?;
-    if u64::try_from(data.len()).is_ok_and(|len| len <= max_bytes) {
-        Ok(BoundedFile::Bytes(data))
-    } else {
-        Ok(BoundedFile::TooLarge)
+    match read_bounded_from_file(file, Some(metadata.len()), max_bytes)? {
+        Some(data) => Ok(BoundedFile::Bytes(data)),
+        None => Ok(BoundedFile::TooLarge),
     }
 }
 
@@ -153,10 +176,6 @@ fn is_not_regular_error(path: &Path, err: &io::Error, follow_symlinks: bool) -> 
 
 pub(crate) fn open(path: &Path, writable: bool) -> io::Result<File> {
     open_with_metadata(path, writable).map(|(file, _)| file)
-}
-
-fn open_following_symlinks(path: &Path) -> io::Result<File> {
-    open_following_symlinks_with_metadata(path).map(|(file, _)| file)
 }
 
 #[cfg(unix)]

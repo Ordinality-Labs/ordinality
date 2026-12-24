@@ -38,7 +38,8 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
     // Repack all objects so `first` is no longer loose and not referenced by any branch.
     git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
     let without_mapping =
-        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None).unwrap();
+        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None, None)
+            .unwrap();
     assert!(
         matches!(without_mapping, FastRead::Fallback),
         "packed tag to unmapped packed commit must fall back, got {without_mapping:?}"
@@ -65,6 +66,7 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
         ObjectFormat::Sha1,
         false,
         Some(&mapping),
+        None,
     )
     .unwrap();
     let FastRead::State(state) = with_mapping else {
@@ -148,6 +150,7 @@ fn loose_tag_depth_and_budget_exhaustion_fall_back() {
             ObjectFormat::Sha1,
             false,
             MAX_PACKED_REFS_BYTES,
+            None,
             None,
             &mut tight_budget,
         )
@@ -686,4 +689,16 @@ fn flush_barriers_skips_unchanged_historical_reftable_files() {
             "newly created reftable {path:?} must be fsynced: {synced:?}"
         );
     }
+}
+
+#[test]
+fn unmanaged_refs_legacy_parked_file_is_ignored() {
+    let scratch = init_scratch("legacy-parked-file");
+    let id = commit_file(&scratch, "x", "x");
+    let legacy_dir = scratch.git_dir().join("refs").join(concat!("s", "or"));
+    fs::create_dir_all(&legacy_dir).unwrap();
+    fs::write(legacy_dir.join("parked"), hex::encode(id.bytes())).unwrap();
+    let state = files_state(&scratch);
+    assert!(ref_get(&state.refs, b"refs/ord/parked").is_none());
+    assert_eq!(ref_get(&state.refs, b"refs/heads/main"), Some(&id));
 }

@@ -203,7 +203,7 @@ fn policy_epoch_and_signed_close_bracket_are_enforced() {
 #[test]
 fn extra_time_material_is_rejected_as_unused_evidence() {
     let fixture = Fixture::new();
-    let extra_body = time_body(100, 200, 7, &typed_id(0x61));
+    let extra_body = time_body(100, 200, 7, &TypedId::sha384_filled(0x61));
     let extra = item(VARIANT_TIME_MATERIAL, &extra_body);
     let mut items = vec![
         fixture.covering_item.clone(),

@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use super::super::binary::Git;
 use super::super::config::{GitConfig, RefStorage};
-use super::{io_err, loose_ref_path, valid_update_name, HeadUpdate, RefUpdate};
+use super::{loose_ref_path, valid_update_name, HeadUpdate, RefUpdate};
 use pqvcs_cli_core::repo::flush_dir;
 use pqvcs_cli_core::CliError;
 
@@ -136,7 +136,7 @@ fn sync_file_if_present(path: &Path) -> Result<(), CliError> {
                 file_sync_log::record(path);
                 file.sync_all()
             })
-            .map_err(|error| io_err(path, error)),
+            .map_err(|error| CliError::io(path, error)),
         Ok(_) => Ok(()),
         Err(error)
             if matches!(
@@ -146,7 +146,7 @@ fn sync_file_if_present(path: &Path) -> Result<(), CliError> {
         {
             Ok(())
         }
-        Err(error) => Err(io_err(path, error)),
+        Err(error) => Err(CliError::io(path, error)),
     }
 }
 
@@ -233,7 +233,8 @@ where
                 match fs::read_dir(&tables) {
                     Ok(entries) => {
                         for entry in entries {
-                            let entry = entry.map_err(|error| io_err(&tables, error))?;
+                            let entry =
+                                entry.map_err(|error| CliError::io(tables.as_path(), error))?;
                             let file_name = entry.file_name();
                             if file_name == OsStr::new("tables.list") {
                                 continue;
@@ -241,7 +242,7 @@ where
                             let path = entry.path();
                             if entry
                                 .file_type()
-                                .map_err(|error| io_err(&path, error))?
+                                .map_err(|error| CliError::io(path.as_path(), error))?
                                 .is_file()
                             {
                                 let should_sync = match before_tables {
@@ -264,7 +265,7 @@ where
                             error.kind(),
                             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                         ) => {}
-                    Err(error) => return Err(io_err(&tables, error)),
+                    Err(error) => return Err(CliError::io(tables.as_path(), error)),
                 }
                 dirs.insert(tables);
             }
@@ -283,7 +284,7 @@ where
                     error.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                 ) => {}
-            Err(error) => return Err(io_err(&dir, error)),
+            Err(error) => return Err(CliError::io(dir.as_path(), error)),
         }
     }
     Ok(())

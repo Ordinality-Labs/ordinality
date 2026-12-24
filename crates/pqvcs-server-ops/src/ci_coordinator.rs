@@ -15,19 +15,19 @@ use pqvcs_server_foundation::rec_codec::{RecordError, TypedId};
 
 /// Why a provider run produced no result for the candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum ProviderFailure {
     /// The provider was unreachable or refused the job.
     Unavailable,
     /// The provider run timed out.
     TimedOut,
-    /// The provider or an operator cancelled the run.
-    Cancelled,
     /// The runner could not complete the check (statement outcome `error`).
     RunnerError,
 }
 
 /// What the provider reported for one run.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum ProviderReport {
     /// The run ended without a statement.
     Failed(ProviderFailure),
@@ -37,6 +37,7 @@ pub enum ProviderReport {
 
 /// The provider's identity for one run and the toolchain it actually used.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ProviderRun {
     /// Provider-assigned run ID.
     pub run_id: Vec<u8>,
@@ -46,6 +47,7 @@ pub struct ProviderRun {
 
 /// One request: its digest and the inputs a result must cover.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct Request {
     /// Digest of the whole request.
     pub digest: TypedId,
@@ -55,6 +57,7 @@ pub struct Request {
 
 /// Result of a bound run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum Verdict {
     /// Fresh pass by an enrolled runner.
     Passed,
@@ -68,6 +71,7 @@ pub enum Verdict {
 
 /// A refused binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum CoordinatorError {
     /// The run is already bound to another request.
     RunRebound,
@@ -81,12 +85,14 @@ pub enum CoordinatorError {
 
 /// Run-to-request bindings; each run belongs to exactly one request.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct Coordinator {
     runs: BTreeMap<Vec<u8>, TypedId>,
 }
 
 impl Coordinator {
     /// An empty coordinator.
+    #[doc(hidden)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -96,6 +102,7 @@ impl Coordinator {
     /// A provider failure binds the run and returns `ProviderFailed`. A statement
     /// must name the run's toolchain, an enrolled runner and exactly the request's
     /// inputs. Nothing is recorded when this returns an error.
+    #[doc(hidden)]
     pub fn bind(
         &mut self,
         request: &Request,
@@ -130,6 +137,7 @@ impl Coordinator {
     }
 
     /// The request a run is bound to, if any.
+    #[doc(hidden)]
     pub fn request_of(&self, run_id: &[u8]) -> Option<&TypedId> {
         self.runs.get(run_id)
     }

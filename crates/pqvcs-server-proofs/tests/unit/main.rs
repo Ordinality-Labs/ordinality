@@ -4,6 +4,7 @@ mod bootstrap_validator;
 mod bounded_proof_harness;
 mod change_proof;
 mod cold_trust;
+mod deny_entry_tests;
 mod durable_acceptance;
 mod external_pin;
 mod genesis_container;

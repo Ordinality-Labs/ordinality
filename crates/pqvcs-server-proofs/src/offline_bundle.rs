@@ -165,11 +165,6 @@ impl LocalProofArtifact {
     pub fn temporary_path(&self) -> &StoragePath {
         &self.temporary_path
     }
-
-    /// Lowercase hexadecimal SHA-384 digest for stable CLI output.
-    pub fn proof_digest_hex(&self) -> String {
-        artifact_hex(&self.proof_digest)
-    }
 }
 
 struct StagedSpoolBytes<'a, S: OfflineBundleExportSpool + ?Sized> {
@@ -446,11 +441,6 @@ pub fn prepare_local_proof_artifact(
     attempt: u64,
 ) -> Result<LocalProofArtifact, OfflineBundleError> {
     Ok(prepare_local_proof_artifact_with_bundle(envelope_bytes, attempt)?.0)
-}
-
-/// Alias emphasizing that the returned digest is the user-visible artifact ID.
-pub fn local_proof_artifact_id(envelope_bytes: &[u8]) -> Result<[u8; 48], OfflineBundleError> {
-    Ok(prepare_local_proof_artifact(envelope_bytes, 0)?.proof_id)
 }
 
 /// Emits one accepted local proof to the default digest-addressed OCP path.

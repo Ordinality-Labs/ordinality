@@ -1,4 +1,6 @@
 use super::*;
+use fastcdc::v2020;
+use pqvcs_kernel::chunk::cdc::{rounded_log2, select_masks};
 
 #[test]
 fn store_file_pipelined_matches_serial_and_single_chunk_manifests() {
@@ -40,7 +42,7 @@ fn store_file_pipelined_matches_serial_and_single_chunk_manifests() {
         params.min as usize,
         params.avg as usize,
         params.max as usize,
-        params.level().unwrap(),
+        v2020::Normalization::Level1,
     );
     let serial_chunks = store_chunks_serial(
         &serial_store,
@@ -232,7 +234,8 @@ fn store_file_reader_uses_put_batch_and_read_file_to_writer_uses_get_batch() {
         inner: MemoryStore,
         put_calls: Cell<usize>,
         put_batch_calls: Cell<usize>,
-        max_put_batch: Cell<usize>,
+        put_prepared_batch_calls: Cell<usize>,
+        max_put_prepared_batch: Cell<usize>,
         get_calls: Cell<usize>,
         get_batch_calls: Cell<usize>,
         max_get_batch: Cell<usize>,
@@ -244,7 +247,8 @@ fn store_file_reader_uses_put_batch_and_read_file_to_writer_uses_get_batch() {
                 inner: MemoryStore::new(HashAlgorithm::Sha384),
                 put_calls: Cell::new(0),
                 put_batch_calls: Cell::new(0),
-                max_put_batch: Cell::new(0),
+                put_prepared_batch_calls: Cell::new(0),
+                max_put_prepared_batch: Cell::new(0),
                 get_calls: Cell::new(0),
                 get_batch_calls: Cell::new(0),
                 max_get_batch: Cell::new(0),
@@ -254,7 +258,8 @@ fn store_file_reader_uses_put_batch_and_read_file_to_writer_uses_get_batch() {
         fn reset_counts(&self) {
             self.put_calls.set(0);
             self.put_batch_calls.set(0);
-            self.max_put_batch.set(0);
+            self.put_prepared_batch_calls.set(0);
+            self.max_put_prepared_batch.set(0);
             self.get_calls.set(0);
             self.get_batch_calls.set(0);
             self.max_get_batch.set(0);
@@ -278,9 +283,18 @@ fn store_file_reader_uses_put_batch_and_read_file_to_writer_uses_get_batch() {
 
         fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
             self.put_batch_calls.set(self.put_batch_calls.get() + 1);
-            self.max_put_batch
-                .set(self.max_put_batch.get().max(encoded.len()));
             self.inner.put_batch(encoded)
+        }
+
+        fn put_prepared_batch(
+            &self,
+            objects: Vec<pqvcs_kernel::store::PreparedObject>,
+        ) -> Result<Vec<ObjectId>, KernelError> {
+            self.put_prepared_batch_calls
+                .set(self.put_prepared_batch_calls.get() + 1);
+            self.max_put_prepared_batch
+                .set(self.max_put_prepared_batch.get().max(objects.len()));
+            self.inner.put_prepared_batch(objects)
         }
 
         fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
@@ -323,12 +337,18 @@ fn store_file_reader_uses_put_batch_and_read_file_to_writer_uses_get_batch() {
         store_file_reader(&store, HashAlgorithm::Sha384, reader, &params).unwrap();
     assert_eq!(stream_id, expected_id);
     assert_eq!(stream_len, data.len() as u64);
-    assert!(
-        store.put_batch_calls.get() >= 2,
-        "expected multiple put_batch windows, got {}",
-        store.put_batch_calls.get()
+    assert_eq!(
+        store.put_batch_calls.get(),
+        0,
+        "store_file_reader should use put_prepared_batch, not put_batch"
     );
-    assert!(store.max_put_batch.get() <= MAX_BATCH_CHUNKS);
+    assert!(
+        store.put_prepared_batch_calls.get() >= 2,
+        "expected multiple put_prepared_batch windows, got {}",
+        store.put_prepared_batch_calls.get()
+    );
+    assert!(store.max_put_prepared_batch.get() <= MAX_BATCH_CHUNKS);
+    assert_eq!(store.put_calls.get(), 1, "only root manifest uses put");
     assert_eq!(
         store.inner.get(&stream_id).unwrap(),
         ref_store.get(&expected_id).unwrap()
@@ -373,6 +393,12 @@ fn store_file_reader_uses_put_batch_and_read_file_to_writer_uses_get_batch() {
     .unwrap();
     assert_eq!(single_len, single_data.len() as u64);
     assert_eq!(store.put_batch_calls.get(), 0);
+    assert_eq!(store.put_prepared_batch_calls.get(), 0);
+    assert_eq!(
+        store.put_calls.get(),
+        2,
+        "single-chunk manifest uses put for chunk and manifest"
+    );
 
     store.reset_counts();
     let mut single_out = Vec::new();
@@ -387,19 +413,31 @@ fn store_file_reader_uses_put_batch_and_read_file_to_writer_uses_get_batch() {
 fn store_file_reader_and_read_file_to_writer_batch_error_paths() {
     use std::cell::Cell;
 
-    struct ShortPutBatchStore(MemoryStore);
+    struct ShortPutBatchStore {
+        inner: MemoryStore,
+        put_batch_calls: Cell<usize>,
+    }
     impl ObjectStore for ShortPutBatchStore {
         fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.0.put(encoded)
+            self.inner.put(encoded)
         }
         fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.0.get(id)
+            self.inner.get(id)
         }
         fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.0.contains(id)
+            self.inner.contains(id)
         }
         fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
-            let mut ids = self.0.put_batch(encoded)?;
+            self.put_batch_calls.set(self.put_batch_calls.get() + 1);
+            let mut ids = self.inner.put_batch(encoded)?;
+            ids.pop();
+            Ok(ids)
+        }
+        fn put_prepared_batch(
+            &self,
+            objects: Vec<pqvcs_kernel::store::PreparedObject>,
+        ) -> Result<Vec<ObjectId>, KernelError> {
+            let mut ids = self.inner.put_prepared_batch(objects)?;
             ids.pop();
             Ok(ids)
         }
@@ -446,8 +484,11 @@ fn store_file_reader_and_read_file_to_writer_batch_error_paths() {
     let data = filler(2 * MIB);
     let params = ChunkerParams::default();
 
-    // Short put_batch response -> InvalidParams.
-    let short_put = ShortPutBatchStore(MemoryStore::new(HashAlgorithm::Sha384));
+    // Short put_prepared_batch response -> InvalidParams, with zero put_batch calls.
+    let short_put = ShortPutBatchStore {
+        inner: MemoryStore::new(HashAlgorithm::Sha384),
+        put_batch_calls: Cell::new(0),
+    };
     assert!(matches!(
         store_file_reader(
             &short_put,
@@ -457,6 +498,7 @@ fn store_file_reader_and_read_file_to_writer_batch_error_paths() {
         ),
         Err(KernelError::InvalidParams(_))
     ));
+    assert_eq!(short_put.put_batch_calls.get(), 0);
 
     // Wrong hash algorithm from store -> InvalidParams.
     let wrong_alg = MemoryStore::new(HashAlgorithm::Sha512);
@@ -549,4 +591,32 @@ fn store_file_reader_and_read_file_to_writer_batch_error_paths() {
         read_file_to_writer(&fs_store, &fs_id, &mut out),
         Err(KernelError::Integrity(ref bad)) if *bad == corrupt_low
     ));
+}
+
+#[test]
+fn integer_mask_selection_matches_fastcdc_across_all_average_sizes() {
+    use fastcdc::v2020::Normalization;
+
+    let levels = [
+        (0u8, Normalization::Level0),
+        (1u8, Normalization::Level1),
+        (2u8, Normalization::Level2),
+        (3u8, Normalization::Level3),
+    ];
+
+    for avg in v2020::AVERAGE_MIN..=v2020::AVERAGE_MAX {
+        let expected_bits = (avg as f64).log2().round() as u32;
+        assert_eq!(
+            rounded_log2(avg).unwrap(),
+            expected_bits,
+            "rounded_log2 mismatch at avg={avg}"
+        );
+        for (norm_u8, norm_enum) in levels {
+            assert_eq!(
+                select_masks(avg, norm_u8).unwrap(),
+                v2020::select_masks(avg, norm_enum),
+                "select_masks mismatch at avg={avg}, level={norm_u8}"
+            );
+        }
+    }
 }

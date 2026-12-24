@@ -12,6 +12,7 @@ use crate::ci_coordinator::Verdict;
 
 /// Role of a job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum JobRole {
     /// Runs the candidate's code. Untrusted.
     Candidate,
@@ -21,6 +22,7 @@ pub enum JobRole {
 
 /// A secret a job may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum Secret {
     /// The runner signing key.
     SigningKey,
@@ -30,6 +32,7 @@ pub enum Secret {
 
 /// One declared job.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct Job {
     /// Unique job name.
     pub name: String,
@@ -47,6 +50,7 @@ pub struct Job {
 
 /// A declared workflow.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct Workflow {
     /// Jobs in declaration order.
     pub jobs: Vec<Job>,
@@ -54,6 +58,7 @@ pub struct Workflow {
 
 /// A refused workflow. Each carries the job name it concerns.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum WorkflowError {
     /// Two jobs share a name.
     DuplicateJob(String),
@@ -77,18 +82,21 @@ pub enum WorkflowError {
 
 /// Proof that a workflow passed [`validate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct Validated {
     attester: String,
 }
 
 impl Validated {
     /// Name of the attester job.
+    #[doc(hidden)]
     pub fn attester(&self) -> &str {
         &self.attester
     }
 }
 
 /// Checks the separation rules; the first failure wins.
+#[doc(hidden)]
 pub fn validate(workflow: &Workflow, enrolled: &[[u8; 16]]) -> Result<Validated, WorkflowError> {
     let mut seen = BTreeSet::new();
     for job in &workflow.jobs {
@@ -148,6 +156,7 @@ pub fn validate(workflow: &Workflow, enrolled: &[[u8; 16]]) -> Result<Validated,
 
 /// What the attester does with a coordinator verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum AttestDecision {
     /// Sign a statement for the completed run.
     Sign,
@@ -156,6 +165,7 @@ pub enum AttestDecision {
 }
 
 /// A provider failure is never attested; every completed run is.
+#[doc(hidden)]
 pub fn attest_decision(_workflow: &Validated, verdict: Verdict) -> AttestDecision {
     match verdict {
         Verdict::ProviderFailed(_) => AttestDecision::Withhold,

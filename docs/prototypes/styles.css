@@ -50,6 +50,7 @@ button:focus-visible,
 a:focus-visible,
 input:focus-visible,
 select:focus-visible,
+textarea:focus-visible,
 [tabindex]:focus-visible,
 [contenteditable="true"]:focus-visible {
   outline: 2px solid var(--accent);
@@ -70,34 +71,38 @@ pre,
   overflow-x: hidden;
 }
 
-/* ── Top Navigation Bar (48px) ─────────────────────────────────────────── */
+/* ── Top Navigation Bar (min 48px) ─────────────────────────────────────── */
 
 .topbar {
   position: sticky;
   top: 0;
   z-index: 30;
   width: 100%;
-  height: 48px;
+  min-height: 48px;
+  height: auto;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
   padding: 0 12px;
 }
 
 .topbar-left {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  height: 100%;
+  gap: 4px 12px;
+  min-height: 48px;
+  height: auto;
   min-width: 0;
 }
 
 .brand {
   font-size: 16px;
-  line-height: 22px;
+  line-height: 1.375;
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--ink);
@@ -110,9 +115,10 @@ pre,
 
 .primary-nav {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 4px;
-  height: 100%;
+  height: auto;
   min-width: 0;
 }
 
@@ -120,7 +126,7 @@ pre,
   display: inline-flex;
   align-items: center;
   font-size: 11px;
-  line-height: 16px;
+  line-height: 1.45;
   font-weight: 500;
   color: var(--ink-muted);
   text-decoration: none;
@@ -144,8 +150,10 @@ pre,
 
 .topbar-right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .repo-pill {
@@ -158,7 +166,7 @@ pre,
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   font-size: 11px;
-  line-height: 16px;
+  line-height: 1.45;
   color: var(--ink);
   white-space: nowrap;
 }
@@ -303,15 +311,19 @@ pre,
   justify-content: center;
   gap: 6px;
   padding: 4px 10px;
-  height: 30px;
+  min-height: 30px;
+  height: auto;
   font-size: 12px;
-  line-height: 16px;
+  line-height: 1.35;
   font-weight: 500;
   border-radius: var(--radius-sm);
   border: 1px solid var(--control-border, #64748B);
   background: var(--panel);
   color: var(--ink);
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  text-align: center;
 }
 
 .btn:hover {
@@ -331,14 +343,16 @@ pre,
 }
 
 .btn-sm {
-  height: 24px;
+  min-height: 24px;
+  height: auto;
   padding: 2px 7px;
   font-size: 11px;
 }
 
 .btn-full {
   width: 100%;
-  height: 34px;
+  min-height: 34px;
+  height: auto;
   font-size: 13px;
 }
 
@@ -511,6 +525,43 @@ pre,
   color: var(--accent);
 }
 
+.header-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+.header-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--panel);
+  border: 1px solid var(--control-border, #64748B);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.header-toggle-btn:hover {
+  background: var(--surface-low);
+  border-color: var(--control-border-hover, #475569);
+}
+
+.header-toggle-btn.is-active {
+  background: var(--accent-tint);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.header-toggle-btn[hidden] {
+  display: none;
+}
+
 .diff-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -559,7 +610,7 @@ pre,
 
 .diff-code {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 20px;
   overflow-x: auto;
 }
@@ -571,22 +622,60 @@ pre,
 
 .code-line {
   display: flex;
+  align-items: flex-start;
   white-space: pre;
 }
 
 .code-line-num {
-  width: 28px;
+  width: 24px;
   flex-shrink: 0;
   text-align: right;
-  padding-right: 6px;
+  padding-right: 5px;
   color: var(--ink-subtle);
   background: var(--surface-low);
   user-select: none;
 }
 
+.code-line-picker {
+  width: 18px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 20px;
+  padding-left: 3px;
+}
+
+.diff-line-checkbox {
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
 .code-line-text {
-  padding: 0 8px;
+  padding: 0 6px;
   color: var(--ink);
+}
+
+.diff-grid.is-wrapped .code-line {
+  white-space: pre-wrap;
+  align-items: stretch;
+}
+
+.diff-grid.is-wrapped .code-line-picker {
+  align-items: flex-start;
+  padding-top: 4px;
+}
+
+.diff-grid.is-wrapped .code-line-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .code-line.is-base-diff {
@@ -714,6 +803,11 @@ pre,
 }
 
 .hunk-card-editor {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  resize: vertical;
   margin: 0;
   padding: 10px;
   font-family: var(--font-mono);
@@ -725,15 +819,20 @@ pre,
   overflow-x: auto;
 }
 
+textarea.hunk-card-editor:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .hunk-card.is-pending .hunk-card-editor {
   color: var(--ink-muted);
   background: var(--surface);
 }
 
-/* Right Proof Pane (340px) */
+/* Right Proof Pane (compact 260px, collapsible) */
 
 .resolver-right {
-  width: 340px;
+  width: 260px;
   flex-shrink: 0;
   background: var(--panel);
   display: flex;
@@ -741,10 +840,49 @@ pre,
   justify-content: space-between;
 }
 
+.resolver-workbench.is-proof-collapsed .resolver-right {
+  display: none;
+}
+
+.resolver-workbench.is-proof-collapsed .resolver-center {
+  border-right: none;
+}
+
 .proof-cmd-strip {
-  padding: 8px 12px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.proof-rail-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  width: 100%;
+}
+
+.proof-rail-actions .btn-sm {
+  flex: 1 1 auto;
+  padding: 2px 5px;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.proof-rail-status {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--accent);
+  min-height: 15px;
+}
+
+.proof-rail-status.is-warn {
+  color: var(--warn);
 }
 
 .kv-table {
@@ -1035,6 +1173,11 @@ pre,
 
 .data-table tbody tr:hover {
   background: var(--surface-low);
+}
+
+.data-table tbody tr:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .data-table tbody tr td:first-child {

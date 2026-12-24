@@ -48,6 +48,7 @@ use pqvcs_wire::policy::{Policy, Rule};
 /// snapshots, not client scope claims. The caller remains responsible for
 /// binding them to the signed candidate preimage identified by `candidate`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ReplayedCandidate {
     /// Typed ID of the exact signed candidate preimage.
     pub candidate: TypedId,
@@ -59,6 +60,7 @@ pub struct ReplayedCandidate {
 
 /// Inputs for carry-forward replay.
 #[derive(Debug, Clone)]
+#[doc(hidden)]
 pub struct CarryForwardInput<'a> {
     /// Candidate originally reviewed.
     pub source: &'a ReplayedCandidate,
@@ -76,6 +78,7 @@ pub struct CarryForwardInput<'a> {
 
 /// Exact carry-forward replay refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum CarryForwardError {
     /// The signed prior policy or its exact scope could not be replayed.
     Authorization(AuthorizationError),
@@ -97,6 +100,7 @@ pub enum CarryForwardError {
 
 impl CarryForwardError {
     /// Stable machine-readable refusal code.
+    #[doc(hidden)]
     pub fn code(&self) -> &'static str {
         match self {
             Self::Authorization(_) => "ERR_CARRY_FORWARD_AUTHORIZATION",
@@ -259,6 +263,7 @@ fn replay_impl(input: &CarryForwardInput<'_>) -> Result<ReviewCarryRelation, Car
 /// justified carry relation. Detector policy rules remain fail-closed here;
 /// the quarantine composition can use the crate-internal evaluated-detector
 /// form after it has actually evaluated those rules.
+#[doc(hidden)]
 pub fn replay_carry_forward(
     input: &CarryForwardInput<'_>,
 ) -> Result<ReviewCarryRelation, CarryForwardError> {

@@ -145,5 +145,8 @@ fn assert_no_temp_files(root: &Path) {
     }
 }
 
+mod batch_delegation;
+mod batch_tests;
 mod part_1;
 mod part_2;
+mod snapshot_tests;

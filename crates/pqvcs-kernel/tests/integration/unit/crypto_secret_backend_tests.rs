@@ -454,3 +454,81 @@ fn from_text_with_key_pair_matches_from_text_and_validates() {
         assert!(matches!(loaded, Err(KernelError::ContextUnavailable)));
     }
 }
+
+#[test]
+fn metadata_from_text_decodes_without_key_expansion_and_enforces_checks() {
+    for profile in Profile::ALL {
+        let (pair, secret) = KeyPair::generate_exportable(profile).unwrap();
+        let text = secret.to_text().unwrap();
+        let t = text.as_str();
+        for ok in [t.to_owned(), format!("{t}\n"), format!("{t}\r\n")] {
+            assert_eq!(
+                SecretKey::metadata_from_text(&ok).unwrap(),
+                (pair.key_id(), pair.alg())
+            );
+        }
+    }
+
+    // A syntactically valid record whose stored Key_ID does not match the
+    // private seed succeeds in metadata_from_text (proving key_pair() is
+    // not called), while from_text and from_text_with_key_pair still reject
+    // the mismatch.
+    let (_, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    let mut id_changed = secret.encode().unwrap();
+    *id_changed.last_mut().unwrap() ^= 1;
+    let expected_mismatched_id = SecretKey::decode(id_changed.as_slice()).unwrap().key_id();
+    assert_ne!(expected_mismatched_id, secret.key_id());
+    let mismatched_text = text_of(id_changed.as_slice());
+    assert_eq!(
+        SecretKey::metadata_from_text(&mismatched_text).unwrap(),
+        (expected_mismatched_id, secret.alg())
+    );
+    assert!(is_secret_key_error(SecretKey::from_text(&mismatched_text)));
+    assert!(is_secret_key_error(SecretKey::from_text_with_key_pair(
+        &mismatched_text
+    )));
+
+    // Invalid framing, bad hex, oversized text, and malformed ECDSA scalars
+    // are rejected with KernelError::SecretKey and never leak private bytes.
+    let (_, sk) = rfc("composite");
+    let seed = &sk[..MLDSA_SEED_LEN];
+    let zero_scalar_bytes = encoding(
+        SigAlgorithm::InterimMlDsa87EcdsaP384.id(),
+        &[seed, &form(&[0u8; 48])].concat(),
+        &[0; 48],
+    );
+    let text = secret.to_text().unwrap();
+    let t = text.as_str();
+    let bad_cases = [
+        "not-a-key".to_owned(),
+        format!("{t}\n\n"),
+        t.to_uppercase(),
+        format!("{SECRET_KEY_TEXT_PREFIX}zz"),
+        format!(
+            "{SECRET_KEY_TEXT_PREFIX}{}",
+            "00".repeat(MAX_ENCODED_LEN + 1)
+        ),
+        text_of(&zero_scalar_bytes),
+    ];
+    let seed_hex = hex::encode(&secret.private.as_slice()[..MLDSA_SEED_LEN]);
+    for bad in &bad_cases {
+        let err = SecretKey::metadata_from_text(bad).unwrap_err();
+        assert!(matches!(err, KernelError::SecretKey(_)), "{bad:?}: {err:?}");
+        assert!(!format!("{err}").contains(&seed_hex));
+        assert!(!format!("{err:?}").contains(&seed_hex));
+    }
+
+    // An RFC-bound composite key returns ContextUnavailable in an interim build.
+    let rfc_bytes = rfc_composite_encoding(SigAlgorithm::CompositeMlDsa87EcdsaP384);
+    let rfc_key_id = SecretKey::decode(&rfc_bytes).unwrap().key_id();
+    let rfc_text = text_of(&rfc_bytes);
+    let loaded = SecretKey::metadata_from_text(&rfc_text);
+    if cfg!(feature = "mldsa-context") {
+        assert_eq!(
+            loaded.unwrap(),
+            (rfc_key_id, SigAlgorithm::CompositeMlDsa87EcdsaP384)
+        );
+    } else {
+        assert!(matches!(loaded, Err(KernelError::ContextUnavailable)));
+    }
+}

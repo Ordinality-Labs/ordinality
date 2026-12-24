@@ -145,7 +145,7 @@ fn stale_prior_head_regressing_cover_is_refused_at18() {
     fixture.prior_target = TrustedNativeHead {
         payload: stale_id,
         size: (TARGET_SIZE + 1) as u64,
-        root: typed_id(root.to_vec()),
+        root: TypedId::sha384(root.to_vec()),
     };
     let capsule = capsule_bytes(1, SEQ, INDEX, &heads, &fixture.proofs);
     let err = verify_capsule(&fixture, &capsule, &[], &[]).expect_err("stale prior");
@@ -575,7 +575,7 @@ fn historical_head_payload_must_match_need_exactly() {
         kind: CheckpointKind::Repo,
         repo: Some(REPO),
         publication_position: fixture.prior_target_position,
-        payload: typed_id(vec![0xee; 48]),
+        payload: TypedId::sha384(vec![0xee; 48]),
     };
     let err = verify_capsule(&fixture, &capsule, &[need], &[]).expect_err("payload mismatch");
     assert_eq!(err.kind, RolePathErrorKind::ScopeMismatch);

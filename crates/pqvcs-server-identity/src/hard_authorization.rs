@@ -904,6 +904,7 @@ fn evaluate_land_authorization_impl(
 /// and the actual merged delta. Detector rules remain unsupported at this
 /// boundary: callers must use the quarantine-trigger composition rather than
 /// treating an unevaluated detector as clean.
+#[doc(hidden)]
 pub fn evaluate_land_authorization(
     input: LandAuthorizationInput<'_>,
 ) -> Result<PolicyDecision, AuthorizationError> {

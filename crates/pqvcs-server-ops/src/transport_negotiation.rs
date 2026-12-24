@@ -10,18 +10,24 @@
 //! floor, then application protocol. Every refusal maps to HTTP `426`.
 
 /// The TLS 1.3 wire version.
+#[doc(hidden)]
 pub const TLS_1_3: u16 = 0x0304;
 /// The `X25519MLKEM768` named group.
+#[doc(hidden)]
 pub const GROUP_X25519_MLKEM768: u16 = 0x11EC;
 /// ALPN identifier for HTTP/2.
+#[doc(hidden)]
 pub const ALPN_H2: &[u8] = b"h2";
 /// ALPN identifier for HTTP/1.1.
+#[doc(hidden)]
 pub const ALPN_HTTP11: &[u8] = b"http/1.1";
 /// HTTP status for every transport refusal.
+#[doc(hidden)]
 pub const DOWNGRADE_STATUS: u16 = 426;
 
 /// The pinned transport policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct TransportPolicy {
     /// Pinned transport profile.
     pub profile: u64,
@@ -35,6 +41,7 @@ pub struct TransportPolicy {
 
 /// What the handshake produced, as reported by the adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct Handshake {
     /// Negotiated TLS version.
     pub tls_version: u16,
@@ -54,6 +61,7 @@ pub struct Handshake {
 
 /// Application protocol selected after a successful negotiation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum Protocol {
     /// HTTP/2.
     Http2,
@@ -63,6 +71,7 @@ pub enum Protocol {
 
 /// A refused negotiation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum TransportRefusal {
     /// Early data (0-RTT) was used.
     EarlyData,
@@ -83,21 +92,8 @@ pub enum TransportRefusal {
 }
 
 impl TransportRefusal {
-    /// Stable machine-readable code.
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::EarlyData => "ERR_TRANSPORT_EARLY_DATA",
-            Self::TlsVersion => "ERR_TRANSPORT_TLS_VERSION",
-            Self::UnsupportedGroup => "ERR_TRANSPORT_GROUP",
-            Self::Profile => "ERR_TRANSPORT_PROFILE",
-            Self::CertificatePin => "ERR_TRANSPORT_CERT_PIN",
-            Self::FloorDowngrade => "ERR_TRANSPORT_FLOOR",
-            Self::Alpn => "ERR_TRANSPORT_ALPN",
-            Self::TicketBinding => "ERR_TRANSPORT_TICKET",
-        }
-    }
-
     /// HTTP status; always `426`.
+    #[doc(hidden)]
     pub const fn http_status(self) -> u16 {
         DOWNGRADE_STATUS
     }
@@ -105,6 +101,7 @@ impl TransportRefusal {
 
 /// The parameters a session ticket is bound to (requirement 14.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct TicketBinding {
     /// Negotiated group.
     pub group: u16,
@@ -120,6 +117,7 @@ pub struct TicketBinding {
 
 /// A successful negotiation.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct Negotiated {
     /// Selected application protocol.
     pub protocol: Protocol,
@@ -130,9 +128,11 @@ pub struct Negotiated {
 }
 
 /// The only provider the policy allows.
+#[doc(hidden)]
 pub const PROVIDER: &str = "aws-lc-rs";
 
 /// Checks a handshake against the pinned policy. Pure: a refusal changes nothing.
+#[doc(hidden)]
 pub fn negotiate(policy: &TransportPolicy, hs: &Handshake) -> Result<Negotiated, TransportRefusal> {
     if hs.early_data {
         return Err(TransportRefusal::EarlyData);
@@ -174,6 +174,7 @@ pub fn negotiate(policy: &TransportPolicy, hs: &Handshake) -> Result<Negotiated,
 
 /// A resumed session is accepted only when its ticket binding equals the
 /// binding the current policy and handshake would produce.
+#[doc(hidden)]
 pub fn check_resume(ticket: &TicketBinding, current: &Negotiated) -> Result<(), TransportRefusal> {
     if *ticket == current.binding {
         Ok(())

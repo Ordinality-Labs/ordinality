@@ -85,9 +85,8 @@ fn delegation_cache_populated_on_commit_and_not_on_failed_persist() {
         .unwrap()
         .contains_key(&d3_id));
     assert!(!concurrent
-        .lock_log()
+        .read_state()
         .unwrap()
-        .state
         .delegations
         .contains_key(&d3_id));
 }
@@ -215,14 +214,16 @@ fn concurrent_cache_miss_fallback_for_replayed_and_in_flight_delegation() {
     let concurrent = ConcurrentActionLog::new(inner);
     assert_eq!(concurrent.read_delegation_cache().unwrap().len(), 0);
 
-    // First delegated action misses cache, runs sequentially, and syncs mirror.
+    // First delegated action misses cache, loads and verifies via single-flight
+    // off-lock, syncs mirror, and commits via append_batch.
     let mut a1 = action(agent.key_id(), Some(d_env.entry_id.clone()), &[b"src/1"]);
     a1.client_time = 1;
     let s1 = signed(&a1, &agent);
     concurrent
         .append(&s1.payload, &s1.signature, w.keys(), w.position())
         .unwrap();
-    assert_eq!(append_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(append_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(batch_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(get_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(concurrent
         .read_delegation_cache()
@@ -236,8 +237,8 @@ fn concurrent_cache_miss_fallback_for_replayed_and_in_flight_delegation() {
     concurrent
         .append(&s2.payload, &s2.signature, w.keys(), w.position())
         .unwrap();
-    assert_eq!(append_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(batch_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(append_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(batch_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(get_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     // Missing delegation returns DelegationError::Missing.
@@ -729,7 +730,9 @@ fn close_batch_rejects_wrong_profile_without_locking_log() {
 
     // Even while `self.log` is held, profile validation fails immediately
     // without blocking on `self.log` or `self.queue`.
-    let _log_guard = concurrent.log.lock().unwrap();
+    let _state_guard = concurrent.state.write().unwrap();
+    let _storage_guard = concurrent.storage.lock().unwrap();
+    let _clock_guard = concurrent.clock.lock().unwrap();
     match concurrent.close_batch(&wrong_key) {
         Err(KernelError::ProfileMismatch { expected, found }) => {
             assert_eq!(expected, Profile::Default);

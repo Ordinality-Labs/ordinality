@@ -123,3 +123,102 @@ fn read_bounded_rejects_fifo_and_symlinks_without_blocking() {
         BoundedFile::NotRegular
     );
 }
+
+#[test]
+fn read_bounded_from_file_enforces_exact_cap_and_handles_stale_or_missing_hints() {
+    let dir = TempDir::new();
+    let file_path = dir.path().join("payload");
+    let payload = vec![0xAB; 7_819];
+    fs::write(&file_path, &payload).unwrap();
+
+    // Exact cap succeeds with len + 1 capacity and no reallocation.
+    let file = open_read_only(&file_path).unwrap();
+    let bytes = read_bounded_from_file(file, Some(payload.len() as u64), 7_819)
+        .unwrap()
+        .expect("exact cap should succeed");
+    assert_eq!(bytes, payload);
+    assert_eq!(bytes.capacity(), payload.len() + 1);
+
+    // Exceeding max_bytes by 1 byte is rejected with accurate size_hint.
+    let file = open_read_only(&file_path).unwrap();
+    assert_eq!(
+        read_bounded_from_file(file, Some(payload.len() as u64), 7_818).unwrap(),
+        None
+    );
+
+    // Exceeding max_bytes by 1 byte is rejected even with a stale smaller hint
+    // (simulating concurrent growth after metadata()).
+    let file = open_read_only(&file_path).unwrap();
+    assert_eq!(
+        read_bounded_from_file(file, Some(7_818), 7_818).unwrap(),
+        None
+    );
+
+    // Missing size_hint queries file.metadata() and still preallocates + rejects +1 byte.
+    let file = open_read_only(&file_path).unwrap();
+    let bytes = read_bounded_from_file(file, None, 7_819)
+        .unwrap()
+        .expect("exact cap with None hint should succeed");
+    assert_eq!(bytes.len(), 7_819);
+    assert_eq!(bytes.capacity(), 7_820);
+
+    let file = open_read_only(&file_path).unwrap();
+    assert_eq!(read_bounded_from_file(file, None, 7_818).unwrap(), None);
+
+    // Empty file with zero cap succeeds.
+    let empty_path = dir.path().join("empty");
+    fs::write(&empty_path, b"").unwrap();
+    let file = open_read_only(&empty_path).unwrap();
+    assert_eq!(
+        read_bounded_from_file(file, Some(0), 0).unwrap(),
+        Some(Vec::new())
+    );
+}
+
+#[test]
+fn read_bounded_preallocates_len_plus_one_and_completes_in_two_reads() {
+    for &len in &[97usize, 260, 7_819] {
+        let payload = vec![b'x'; len];
+        let mut reader = CountingReader::new(&payload);
+        let bytes = read_bounded_from_reader(&mut reader, Some(len as u64), 65_536)
+            .unwrap()
+            .expect("payload within limit");
+        assert_eq!(bytes.len(), len);
+        assert_eq!(
+            reader.reads, 2,
+            "expected 1 data read + 1 EOF probe for {len}-byte payload"
+        );
+        assert_eq!(
+            bytes.capacity(),
+            len + 1,
+            "expected exact len + 1 preallocation with zero reallocations for {len}-byte payload"
+        );
+    }
+}
+
+struct CountingReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    reads: usize,
+}
+
+impl<'a> CountingReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            pos: 0,
+            reads: 0,
+        }
+    }
+}
+
+impl std::io::Read for CountingReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reads += 1;
+        let remaining = &self.data[self.pos..];
+        let n = remaining.len().min(buf.len());
+        buf[..n].copy_from_slice(&remaining[..n]);
+        self.pos += n;
+        Ok(n)
+    }
+}

@@ -276,5 +276,7 @@ fn corrupt_sig(sig: &Signature) -> Signature {
     Signature::new(sig.alg(), bytes)
 }
 
+mod batch_tests;
+mod parallel_tests;
 mod part_1;
 mod part_2;

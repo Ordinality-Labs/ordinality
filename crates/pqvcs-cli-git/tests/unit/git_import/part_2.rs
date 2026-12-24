@@ -28,6 +28,7 @@ fn parsed_git_tree_cache_enforces_entry_and_tree_bounds() {
     let t2 = make_tree(2, "b");
     let t3 = make_tree(2, "c");
     let huge = make_tree(6, "huge");
+    writer.flush().unwrap();
 
     let git_bin = Git::find(&root).unwrap();
     let mut reader = CatFile::start_without_replacements(&git_bin).unwrap();

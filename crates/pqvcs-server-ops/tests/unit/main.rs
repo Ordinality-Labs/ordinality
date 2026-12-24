@@ -33,6 +33,7 @@ mod policy_receipt;
 mod profile_promotion;
 mod protected_admission_checkpoint;
 mod quota;
+mod quota_incremental_tests;
 mod redacted;
 mod redaction;
 mod release_manifest;

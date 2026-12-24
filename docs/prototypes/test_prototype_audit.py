@@ -9,29 +9,47 @@ import unittest
 from pathlib import Path
 
 PROTOTYPES_DIR = Path(__file__).resolve().parent
+_LEGACY_TOKEN = "s" + "or"
 if str(PROTOTYPES_DIR) not in sys.path:
     sys.path.insert(0, str(PROTOTYPES_DIR))
 
 from prototype_audit import (
     ASSET_FILES,
+    StructuralA11yParser,
     audit,
+    audit_cli_commands,
+    audit_core_suite_structure,
+    audit_forbidden_crypto,
     audit_home_workbench,
+    audit_html_icon_and_wordmark_a11y,
     audit_html_text,
+    audit_prototype_html_a11y,
     audit_token_contrast,
     audit_walkthrough_pages,
     contrast_ratio,
+    load_ord_cli_schema,
     main,
     run_audit,
+    validate_ord_command,
 )
 
 
 class PrototypeAuditTest(unittest.TestCase):
-    def test_shipped_1280px_prototypes_have_zero_clutter_and_zero_sor(self) -> None:
-        results, total_clutter, total_sor, total_unshipped = run_audit([PROTOTYPES_DIR])
-        names = [res.path.name for res in results]
-        self.assertEqual(names, ["Home.html", "HowItWorks.html", "TryIt.html", "index.html"])
+    def test_shipped_1280px_prototypes_have_zero_clutter_and_zero_legacy_naming(self) -> None:
+        results, total_clutter, total_legacy_naming, total_unshipped = run_audit([PROTOTYPES_DIR])
+        rel_paths = [res.path.relative_to(PROTOTYPES_DIR).as_posix() for res in results]
+        self.assertEqual(
+            rel_paths,
+            [
+                "Home.html",
+                "HowItWorks.html",
+                "TryIt.html",
+                "action-log-workbench/index.html",
+                "index.html",
+            ],
+        )
         self.assertEqual(total_clutter, 0)
-        self.assertEqual(total_sor, 0)
+        self.assertEqual(total_legacy_naming, 0)
         self.assertEqual(total_unshipped, 0)
         self.assertEqual(main([str(PROTOTYPES_DIR)]), 0)
 
@@ -54,6 +72,10 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertEqual(report["decorative_clutter_count"], 0)
         self.assertEqual(report["a11y_error_count"], 0)
         self.assertEqual(report["contrast_error_count"], 0)
+        self.assertEqual(report["crypto_violation_count"], 0)
+        self.assertEqual(report["cli_error_count"], 0)
+        self.assertEqual(report["staging_violation_count"], 0)
+        self.assertGreater(report["cli_commands"]["checked_command_count"], 0)
         self.assertIn("tokens.css", ASSET_FILES)
         self.assertEqual(main(["--json"]), 0)
 
@@ -70,16 +92,64 @@ class PrototypeAuditTest(unittest.TestCase):
                 self.assertEqual(res.clutter_counts[key], 1)
                 self.assertEqual(res.clutter_total, 1)
 
-    def test_rejects_legacy_sor_and_unshipped_claims(self) -> None:
-        snippet = """
-        <code>sor init</code>
-        <code>sor forge --port 8080</code>
+    def test_rejects_legacy_naming_and_unshipped_claims(self) -> None:
+        snippet = f"""
+        <code>{_LEGACY_TOKEN} init</code>
+        <code>{_LEGACY_TOKEN} forge --port 8080</code>
         <h3>CNSA 2.0 Strict</h3>
         """
         res = audit_html_text(Path("legacy.html"), snippet)
-        self.assertEqual(res.legacy_sor, 2)
+        self.assertEqual(res.legacy_naming, 2)
         self.assertEqual(res.unshipped_counts["forge-server"], 1)
         self.assertEqual(res.unshipped_counts["unverified-compliance"], 1)
+
+    def test_rejects_outdated_crypto_primitives_in_html_and_home_workbench(self) -> None:
+        html_cases = [
+            ("Ed25519", "<dt>Ed25519 Signature Status</dt>"),
+            ("BLAKE3", "<span>BLAKE3 tree hash match</span>"),
+            ("b3:", "<code>b3:9a1c4f02e8d1a7b6</code>"),
+        ]
+        for label, snippet in html_cases:
+            with self.subTest(html_primitive=label):
+                res = audit_html_text(Path("outdated.html"), snippet)
+                self.assertEqual(res.unshipped_counts["outdated-crypto"], 1)
+                self.assertEqual(res.unshipped_total, 1)
+
+        # Ensure hex strings and CSS colors do not trigger false positives for b3:
+        safe_snippet = (
+            '<div style="color: #b3b3b3;">'
+            "<code>sha384:deadb3:1234</code>"
+            "<span>ML-DSA-87 + ECDSA P-384</span>"
+            "</div>"
+        )
+        safe_res = audit_html_text(Path("safe.html"), safe_snippet)
+        self.assertEqual(safe_res.unshipped_counts["outdated-crypto"], 0)
+        self.assertEqual(safe_res.unshipped_total, 0)
+
+        # Verify audit_home_workbench rejects Ed25519, BLAKE3, and b3: in Home workbench files
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "Home.html").write_text(
+                '<select id="repo-selector"></select>'
+                '<input id="command-palette-input">'
+                '<ul id="file-tree-list"></ul>'
+                '<div id="diff-container"></div>'
+                '<button class="ord-verb-btn"></button>'
+                '<div class="dag-node"></div>'
+                '<input id="timeline-scrubber">',
+                encoding="utf-8",
+            )
+            (tmp / "home-fixtures.js").write_text(
+                "const rev = { proofDigest: 'b3:9a1c4f02e8d1a7b6' };\n",
+                encoding="utf-8",
+            )
+            (tmp / "home-workbench.js").write_text(
+                "const msg = 'Proof OK (offline): Ed25519 signature + BLAKE3 tree digest';\n",
+                encoding="utf-8",
+            )
+            report = audit_home_workbench(tmp)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["honesty_violation_count"], 3)
 
     def test_home_workbench_replaces_canned_swaps_with_direct_controls(self) -> None:
         report = audit_home_workbench(PROTOTYPES_DIR)
@@ -104,11 +174,11 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertEqual(report["canned_swap_count"], 3)
             self.assertGreater(len(report["direct_controls_missing"]), 0)
 
-    def test_main_raises_assertion_error_when_clutter_or_sor_present(self) -> None:
+    def test_main_raises_assertion_error_when_clutter_or_legacy_naming_present(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             bad = Path(tmpdir) / "Bad.html"
             bad.write_text(
-                '<div class="backdrop-blur-md shadow-2xl">sor status</div>',
+                f'<div class="backdrop-blur-md shadow-2xl">{_LEGACY_TOKEN} status</div>',
                 encoding="utf-8",
             )
             with self.assertRaises(AssertionError):
@@ -116,7 +186,13 @@ class PrototypeAuditTest(unittest.TestCase):
 
     def test_live_announcer_wired_across_all_four_prototypes(self) -> None:
         self.assertTrue((PROTOTYPES_DIR / "live-announcer.js").exists())
-        for name in ("Home.html", "HowItWorks.html", "TryIt.html", "index.html"):
+        for name in (
+            "Home.html",
+            "HowItWorks.html",
+            "TryIt.html",
+            "index.html",
+            "action-log-workbench/index.html",
+        ):
             html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
             self.assertIn("live-announcer.js", html, f"{name} must include live-announcer.js")
         report = audit()
@@ -199,6 +275,109 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertEqual(report["error_count"], 1)
             self.assertIn("--line-num", report["errors"][0])
 
+    def test_rejects_forbidden_secondary_crypto_tokens_recursively(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "index.html").write_text(
+                "<p>Verified with ML-DSA-87 + ECDSA P-384 and SHA-384.</p>\n",
+                encoding="utf-8",
+            )
+            clean_report = audit_forbidden_crypto(tmp)
+            self.assertTrue(clean_report["passed"], clean_report)
+            self.assertEqual(clean_report["violation_count"], 0)
+
+            nested = tmp / "action-log-workbench"
+            nested.mkdir()
+            (nested / "index.html").write_text(
+                "<span>Ed25519 Signature Status</span>\n"
+                "<code>blake3:8f2a9c41</code>\n"
+                "<code>b3:deadbeef</code>\n"
+                "<p>Uses ed25519-dalek and BLAKE3.</p>\n",
+                encoding="utf-8",
+            )
+            bad_report = audit_forbidden_crypto(tmp)
+            self.assertFalse(bad_report["passed"])
+            self.assertGreaterEqual(bad_report["violation_count"], 5)
+            files_hit = {v["file"] for v in bad_report["violations"]}
+            self.assertIn("action-log-workbench/index.html", files_hit)
+
+    def test_rejects_invalid_ord_cli_commands_and_accepts_shipped_commands(self) -> None:
+        global_flags, commands = load_ord_cli_schema()
+        invalid_commands = [
+            "ord resolve --3way",
+            "ord proof verify --offline .ord/proofs/pcc_8f2a9c41.ocp",
+            "ord git sync --dry-run c_8f2a9c41",
+            "ord git sync c_8f2a9c41",
+            "ord git park c_8f2a9c41",
+            "ord diff --bridge c_8f2a9c41",
+            "ord log --bridge",
+            "ord log --limit 20",
+            "ord agent run --warrant",
+            "ord undo --dry-run op_91f4c2",
+            "ord undo --run",
+        ]
+        for cmd in invalid_commands:
+            with self.subTest(invalid_cmd=cmd):
+                err = validate_ord_command(cmd, global_flags, commands)
+                self.assertIsNotNone(err, f"Expected `{cmd}` to be rejected")
+
+        valid_commands = [
+            "ord init --git",
+            "ord status --json",
+            "ord resolve --show",
+            "ord resolve --take ours src/auth/token.rs",
+            "ord resolve --mark-resolved src/auth/token.rs",
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp",
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json",
+            "ord git mapping",
+            "ord git sync",
+            "ord diff -r c_8f2a9c41",
+            "ord log --all",
+            "ord log -n 20",
+            'ord agent --scope "src/auth/*" -- claude "update ttl clock"',
+            "ord undo --dry-run --op op_91f4c2",
+            "ord undo --run 8f2a",
+        ]
+        for cmd in valid_commands:
+            with self.subTest(valid_cmd=cmd):
+                err = validate_ord_command(cmd, global_flags, commands)
+                self.assertIsNone(err, f"Expected `{cmd}` to be accepted, got: {err}")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            nested = tmp / "action-log-workbench"
+            nested.mkdir()
+            (nested / "index.html").write_text(
+                '<code>ord resolve --3way</code>\n'
+                '<button data-ord-cmd="ord git park c_8f2a9c41">Park</button>\n',
+                encoding="utf-8",
+            )
+            cli_report = audit_cli_commands(tmp)
+            self.assertFalse(cli_report["passed"])
+            self.assertEqual(cli_report["error_count"], 2)
+
+    def test_home_workbench_rejects_git_staging_ui_tokens(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "Home.html").write_text(
+                '<select id="repo-selector"></select>'
+                '<input id="command-palette-input" />'
+                '<ul id="file-tree-list"></ul>'
+                '<div id="diff-container"></div>'
+                '<button class="ord-verb-btn"></button>'
+                '<g class="dag-node"></g>'
+                '<input id="timeline-scrubber" />'
+                '<span id="staged-counter">1/3 staged</span>'
+                '<input class="stage-checkbox" type="checkbox" />'
+                '<button>Stage Hunk</button>',
+                encoding="utf-8",
+            )
+            (tmp / "home-fixtures.js").write_text("const staged = true;\n", encoding="utf-8")
+            (tmp / "home-workbench.js").write_text("const label = 'Unstage Hunk';\n", encoding="utf-8")
+            report = audit_home_workbench(tmp)
+            self.assertFalse(report["passed"])
+            self.assertGreaterEqual(report["staging_violation_count"], 5)
+
     def test_walkthrough_pages_pass_offline_nav_and_disclosure_audit(self) -> None:
         report = audit_walkthrough_pages(PROTOTYPES_DIR)
         self.assertTrue(report["passed"], report)
@@ -247,6 +426,127 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertGreaterEqual(report["external_cdn_count"], 1)
             self.assertGreaterEqual(report["nav_error_count"], 1)
             self.assertGreaterEqual(report["disclosure_error_count"], 1)
+
+    def test_core_suite_structural_a11y_checks_pass_on_shipped_files(self) -> None:
+        html_text = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")
+        app_js_text = (PROTOTYPES_DIR / "app.js").read_text(encoding="utf-8")
+        layout_css_text = (PROTOTYPES_DIR / "workbench-layout.css").read_text(encoding="utf-8")
+        errors = audit_core_suite_structure(html_text, app_js_text, layout_css_text)
+        self.assertEqual(errors, [], errors)
+
+    def test_core_suite_structural_a11y_rejects_regressions(self) -> None:
+        bad_html = """<!DOCTYPE html>
+        <html lang="en"><body>
+          <header><a href="#top">Brand</a><nav aria-label="Empty"><span>crumb</span></nav></header>
+          <main>
+            <section class="view-panel" data-view-panel="demo">
+              <h2 class="section-label">Heading without H1</h2>
+              <div class="section-label">Fake Heading</div>
+              <span class="section-label">Fake Span Heading</span>
+              <h4>Skipped Level</h4>
+            </section>
+          </main>
+        </body></html>
+        """
+        bad_js = """
+        function switchView(name) {
+          state.activeView = name;
+        }
+        var dynamic = '<div class="section-label">DYNAMIC</div>';
+        """
+        bad_css = ".other { display: block; }"
+        errors = audit_core_suite_structure(bad_html, bad_js, bad_css)
+        joined = "\n".join(errors)
+        self.assertIn("skip-link", joined)
+        self.assertIn('id="main-content"', joined)
+        self.assertIn("linkless <nav>", joined)
+        self.assertIn("non-heading .section-label", joined)
+        self.assertIn("must contain exactly 1 <h1>", joined)
+        self.assertIn("skips heading level", joined)
+        self.assertIn("document.title", joined)
+        self.assertIn("dynamic .section-label", joined)
+        self.assertIn(".sr-only", joined)
+
+    def test_structural_parser_detects_nested_aside_and_div_in_button(self) -> None:
+        bad_html = """<html><body>
+          <main id="main-content" tabindex="-1">
+            <aside><button type="button"><div>Bad</div></button></aside>
+          </main>
+        </body></html>"""
+        parser = StructuralA11yParser()
+        parser.feed(bad_html)
+        self.assertEqual(parser.aside_in_main_count, 1)
+        self.assertEqual(parser.div_in_button_count, 1)
+
+    def test_shipped_prototypes_pass_icon_ligature_and_wordmark_a11y(self) -> None:
+        self.assertEqual(audit_prototype_html_a11y(PROTOTYPES_DIR), [])
+        walkthrough_css = (PROTOTYPES_DIR / "walkthrough-chrome.css").read_text(encoding="utf-8")
+        self.assertIn(".sr-only", walkthrough_css)
+        for name in ("HowItWorks.html", "TryIt.html"):
+            html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
+            self.assertEqual(html.count('<span class="sr-only">Ordinality</span>'), 2, name)
+            self.assertEqual(html.count('<span aria-hidden="true">rdinality</span>'), 2, name)
+
+    def test_rejects_unhidden_material_symbols_ligatures_and_allows_accessible_icons(self) -> None:
+        bad_html = (
+            '<a href="TryIt.html">Try Locally '
+            '<span class="material-symbols-outlined">arrow_forward</span></a>\n'
+            '<button><span class="material-symbols-outlined" aria-hidden="false">bolt</span></button>\n'
+            '<span class="material-symbols-outlined" role="img">info</span>\n'
+        )
+        errors = audit_html_icon_and_wordmark_a11y("Sample.html", bad_html)
+        self.assertEqual(len(errors), 3, errors)
+        for err in errors:
+            self.assertIn("material-symbols-outlined", err)
+
+        good_html = (
+            '<a href="TryIt.html">Try Locally '
+            '<span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span></a>\n'
+            '<span class="material-symbols-outlined" role="img" aria-label="Verified">check_circle</span>\n'
+        )
+        self.assertEqual(audit_html_icon_and_wordmark_a11y("Sample.html", good_html), [])
+
+    def test_rejects_truncated_rdinality_wordmarks_and_accepts_sr_only_wordmark(self) -> None:
+        truncated_html = (
+            '<span class="ord-brand-wordmark">'
+            '<svg aria-hidden="true"></svg>'
+            "<span>rdinality</span>"
+            "</span>"
+        )
+        errors = audit_html_icon_and_wordmark_a11y("Wordmark.html", truncated_html)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(any('missing aria-hidden="true"' in err for err in errors))
+        self.assertTrue(any('<span class="sr-only">Ordinality</span>' in err for err in errors))
+
+        missing_sr_only = (
+            '<span class="ord-brand-wordmark">'
+            '<svg aria-hidden="true"></svg>'
+            '<span aria-hidden="true">rdinality</span>'
+            "</span>"
+        )
+        sr_errors = audit_html_icon_and_wordmark_a11y("Wordmark.html", missing_sr_only)
+        self.assertEqual(len(sr_errors), 1, sr_errors)
+        self.assertIn('<span class="sr-only">Ordinality</span>', sr_errors[0])
+
+        unhidden_rdinality = (
+            '<span class="ord-brand-wordmark">'
+            '<span class="sr-only">Ordinality</span>'
+            '<svg aria-hidden="true"></svg>'
+            "<span>rdinality</span>"
+            "</span>"
+        )
+        hidden_errors = audit_html_icon_and_wordmark_a11y("Wordmark.html", unhidden_rdinality)
+        self.assertEqual(len(hidden_errors), 1, hidden_errors)
+        self.assertIn('missing aria-hidden="true"', hidden_errors[0])
+
+        valid_wordmark = (
+            '<span class="ord-brand-wordmark">'
+            '<span class="sr-only">Ordinality</span>'
+            '<svg aria-hidden="true"></svg>'
+            '<span aria-hidden="true">rdinality</span>'
+            "</span>"
+        )
+        self.assertEqual(audit_html_icon_and_wordmark_a11y("Wordmark.html", valid_wordmark), [])
 
     def test_sticky_header_scroll_padding_tokens_and_opt_in(self) -> None:
         tokens_css = (PROTOTYPES_DIR / "tokens.css").read_text(encoding="utf-8")

@@ -73,3 +73,6 @@ impl io::Read for ShortReader<'_> {
 
 mod part_1;
 mod part_2;
+mod pipeline_tests;
+mod reader_tests;
+mod small_blob_tests;

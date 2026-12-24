@@ -50,14 +50,19 @@ use pqvcs_wire::roster_transition::{
 use pqvcs_wire::signer_roster::{Roster, MAX_ORIGIN_BYTES};
 
 /// One qualification shadow window is at most thirty minutes.
+#[doc(hidden)]
 pub const M8_SHADOW_WINDOW_MAX_MS: u64 = 1_800_000;
 /// Legacy unprotected writer generation used before activation.
+#[doc(hidden)]
 pub const LEGACY_WRITER_VERSION: u64 = 1;
 /// First protected candidate writer generation.
+#[doc(hidden)]
 pub const PROTECTED_WRITER_VERSION: u64 = 2;
 /// Proposed M8 candidate-unit complete transition-package ceiling.
+#[doc(hidden)]
 pub const M8_UNIT_TRANSITION_PACKAGE_BYTES: usize = 262_144;
 /// Maximum active role instances in one rollout inventory.
+#[doc(hidden)]
 pub const MAX_ROLLOUT_INVENTORY_INSTANCES: usize = 1024;
 
 const CHECKPOINT_EVIDENCE_MAX_BYTES: usize = MAX_TRANSITION_EVIDENCE_BYTES;
@@ -99,6 +104,7 @@ fn quorum_valid(shape: &RosterQuorumShape) -> bool {
 
 /// Exact M8 failure returned by the migration and activation reducer.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum CutoverError {
     /// Typed input is outside the state-machine shape.
     MalformedInput(&'static str),
@@ -179,8 +185,6 @@ pub enum CutoverError {
     CheckpointOverlapMismatch(&'static str),
     /// Independent checkpoint authority evidence did not verify.
     CheckpointAuthorityInvalid,
-    /// A re-anchor was attempted without an installed checkpoint.
-    CheckpointNotInstalled,
     /// Migration or activation would discard pre-cut verification history.
     HistoryTruncated(&'static str),
     /// Retention claims a private signing key is needed for replay.
@@ -189,6 +193,7 @@ pub enum CutoverError {
 
 impl CutoverError {
     /// Stable machine-readable refusal code.
+    #[doc(hidden)]
     pub fn code(&self) -> &'static str {
         match self {
             Self::MalformedInput(_) => "ERR_M8_CUTOVER_MALFORMED",
@@ -219,7 +224,6 @@ impl CutoverError {
             Self::TransitionPackageTooLarge { .. } => "ERR_M8_TRANSITION_PACKAGE_BOUND",
             Self::CheckpointOverlapMismatch(_) => "ERR_M8_CHECKPOINT_OVERLAP",
             Self::CheckpointAuthorityInvalid => "ERR_M8_CHECKPOINT_AUTHORITY",
-            Self::CheckpointNotInstalled => "ERR_M8_CHECKPOINT_NOT_INSTALLED",
             Self::HistoryTruncated(_) => "ERR_M8_HISTORY_TRUNCATED",
             Self::PrivateKeyRetentionRequired => "ERR_M8_PRIVATE_KEY_RETENTION",
         }
@@ -236,6 +240,7 @@ impl Error for CutoverError {}
 
 /// One format capability in the proposed all-or-none compatibility unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[doc(hidden)]
 pub enum CompatibilityCapability {
     /// Inherited canonical witness-roster bootstrap package.
     WitnessRosterBootstrapV1,
@@ -257,6 +262,7 @@ pub enum CompatibilityCapability {
 
 impl CompatibilityCapability {
     /// Every required capability in deterministic order.
+    #[doc(hidden)]
     pub const ALL: [Self; 8] = [
         Self::WitnessRosterBootstrapV1,
         Self::HostedWitnessRequestV1,
@@ -269,6 +275,7 @@ impl CompatibilityCapability {
     ];
 
     /// Stable logical capability identifier, without a wire-tag NUL.
+    #[doc(hidden)]
     pub const fn wire_id(self) -> &'static [u8] {
         match self {
             Self::WitnessRosterBootstrapV1 => b"witness-roster-bootstrap/v1",
@@ -283,6 +290,7 @@ impl CompatibilityCapability {
     }
 
     /// Parses one exact logical capability identifier.
+    #[doc(hidden)]
     pub fn from_wire_id(bytes: &[u8]) -> Result<Self, CutoverError> {
         Self::ALL
             .iter()
@@ -298,6 +306,7 @@ impl CompatibilityCapability {
 /// obligation outside this type. New activation uses the strict algorithm or
 /// the RFC composite algorithm and compares component Key_IDs in exact order.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ProfilePin {
     profile: Profile,
     algorithm: Vec<u8>,
@@ -306,6 +315,7 @@ pub struct ProfilePin {
 
 impl ProfilePin {
     /// Validates a new-activation profile pin.
+    #[doc(hidden)]
     pub fn new(
         profile: Profile,
         algorithm: impl Into<Vec<u8>>,
@@ -344,21 +354,6 @@ impl ProfilePin {
         })
     }
 
-    /// Profile discriminant.
-    pub const fn profile(&self) -> Profile {
-        self.profile
-    }
-
-    /// Exact algorithm identifier.
-    pub fn algorithm(&self) -> &[u8] {
-        &self.algorithm
-    }
-
-    /// Exact ordered component Key_IDs.
-    pub fn key_ids(&self) -> &[[u8; 48]] {
-        &self.key_ids
-    }
-
     fn encode(&self, out: &mut Vec<u8>) {
         push_u64(out, u64::from(matches!(self.profile, Profile::Default)));
         push_bytes(out, &self.algorithm);
@@ -374,6 +369,7 @@ impl ProfilePin {
 /// The unit is all-or-none: there is no negotiated subset, independent
 /// downgrade or partial activation path.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct CompatibilityUnitPin {
     profile: ProfilePin,
     format_digests: BTreeMap<CompatibilityCapability, [u8; 48]>,
@@ -382,6 +378,7 @@ pub struct CompatibilityUnitPin {
 
 impl CompatibilityUnitPin {
     /// Constructs a unit pin from exactly the eight required nonzero format digests.
+    #[doc(hidden)]
     pub fn new(
         profile: ProfilePin,
         entries: &[(CompatibilityCapability, [u8; 48])],
@@ -417,23 +414,21 @@ impl CompatibilityUnitPin {
     }
 
     /// New-activation profile pin.
+    #[doc(hidden)]
     pub const fn profile(&self) -> &ProfilePin {
         &self.profile
     }
 
     /// Exact pinned digest of one required format.
+    #[doc(hidden)]
     pub fn format_digest(&self, capability: CompatibilityCapability) -> Option<&[u8; 48]> {
         self.format_digests.get(&capability)
-    }
-
-    /// Domain-separated digest of this complete unit pin.
-    pub const fn unit_digest(&self) -> [u8; 48] {
-        self.unit_digest
     }
 }
 
 /// Active rollout role that must be inventoried before shadowing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[doc(hidden)]
 pub enum PeerRole {
     /// Live reader.
     Reader,
@@ -461,6 +456,7 @@ impl PeerRole {
 
 /// One active role instance in the rollout inventory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[doc(hidden)]
 pub struct InventoryEntry {
     /// Stable process/instance identifier.
     pub instance: [u8; 16],
@@ -470,12 +466,14 @@ pub struct InventoryEntry {
 
 /// Complete active rollout inventory.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct RolloutInventory {
     entries: BTreeMap<[u8; 16], PeerRole>,
 }
 
 impl RolloutInventory {
     /// Validates unique instances and coverage of every active role family.
+    #[doc(hidden)]
     pub fn new(entries: Vec<InventoryEntry>) -> Result<Self, CutoverError> {
         if entries.is_empty() || entries.len() > MAX_ROLLOUT_INVENTORY_INSTANCES {
             return Err(CutoverError::InventoryIncomplete("inventory-bound"));
@@ -503,6 +501,7 @@ impl RolloutInventory {
     }
 
     /// Iterates in deterministic instance order.
+    #[doc(hidden)]
     pub fn iter(&self) -> impl Iterator<Item = ([u8; 16], PeerRole)> + '_ {
         self.entries
             .iter()
@@ -510,6 +509,7 @@ impl RolloutInventory {
     }
 
     /// Role of one instance, if inventoried.
+    #[doc(hidden)]
     pub fn role_of(&self, instance: &[u8; 16]) -> Option<PeerRole> {
         self.entries.get(instance).copied()
     }
@@ -519,6 +519,7 @@ impl RolloutInventory {
 /// instance. The transport or operator-channel boundary must authenticate this
 /// report before supplying it; the reducer checks exact pins but not transport identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct PeerCapabilityReport {
     instance: [u8; 16],
     capabilities: BTreeSet<CompatibilityCapability>,
@@ -531,6 +532,7 @@ pub struct PeerCapabilityReport {
 impl PeerCapabilityReport {
     /// Constructs one typed report. Missing capabilities are representable so
     /// activation can refuse a partial peer without mutating durable state.
+    #[doc(hidden)]
     pub fn new(
         instance: [u8; 16],
         capabilities: BTreeSet<CompatibilityCapability>,
@@ -558,11 +560,13 @@ impl PeerCapabilityReport {
     }
 
     /// Inventoried instance identifier.
+    #[doc(hidden)]
     pub const fn instance(&self) -> [u8; 16] {
         self.instance
     }
 
     /// Strictly ordered readiness sequence.
+    #[doc(hidden)]
     pub const fn ready_sequence(&self) -> u64 {
         self.ready_sequence
     }
@@ -599,6 +603,7 @@ impl PeerCapabilityReport {
 
 /// Outcome of the shadow/control comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum ShadowControlOutcome {
     /// Shadow reads matched the pinned control within the comparison contract.
     Matching,
@@ -608,6 +613,7 @@ pub enum ShadowControlOutcome {
 
 /// Typed shadow/control comparison evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ShadowControlComparison {
     outcome: ShadowControlOutcome,
     evidence_digest: [u8; 48],
@@ -615,6 +621,7 @@ pub struct ShadowControlComparison {
 
 impl ShadowControlComparison {
     /// Constructs comparison evidence with a nonzero digest of the compared transcripts.
+    #[doc(hidden)]
     pub fn new(
         outcome: ShadowControlOutcome,
         evidence_digest: [u8; 48],
@@ -629,18 +636,15 @@ impl ShadowControlComparison {
     }
 
     /// Comparison outcome.
+    #[doc(hidden)]
     pub const fn outcome(self) -> ShadowControlOutcome {
         self.outcome
-    }
-
-    /// Digest of the exact compared shadow/control transcripts.
-    pub const fn evidence_digest(self) -> [u8; 48] {
-        self.evidence_digest
     }
 }
 
 /// Readers-first readiness and shadow-control evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ShadowReadiness {
     reports: BTreeMap<[u8; 16], PeerCapabilityReport>,
     backup_restore_verified: bool,
@@ -651,6 +655,7 @@ impl ShadowReadiness {
     /// Collects unique readiness reports. Backup verification and the shadow
     /// control comparison remain typed evidence inputs; this reducer checks
     /// their presence and binding shape but does not infer them from a host.
+    #[doc(hidden)]
     pub fn new(
         reports: Vec<PeerCapabilityReport>,
         backup_restore_verified: bool,
@@ -707,6 +712,7 @@ impl ShadowReadiness {
     }
 
     /// Validates that readers may enter the bounded shadow window.
+    #[doc(hidden)]
     pub fn validate_shadow_admission(
         &self,
         inventory: &RolloutInventory,
@@ -716,6 +722,7 @@ impl ShadowReadiness {
     }
 
     /// Validates complete activation readiness for every inventoried role.
+    #[doc(hidden)]
     pub fn validate_activation(
         &self,
         inventory: &RolloutInventory,
@@ -748,6 +755,7 @@ impl ShadowReadiness {
 
 /// One canonical candidate transition package admitted to the activation unit.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct UnitTransitionPackagePin {
     digest: [u8; 48],
     bytes: usize,
@@ -755,11 +763,13 @@ pub struct UnitTransitionPackagePin {
 
 impl UnitTransitionPackagePin {
     /// SHA-384 of the complete canonical package bytes.
+    #[doc(hidden)]
     pub const fn digest(&self) -> [u8; 48] {
         self.digest
     }
 
     /// Complete package length in bytes.
+    #[doc(hidden)]
     pub const fn bytes(&self) -> usize {
         self.bytes
     }
@@ -770,6 +780,7 @@ impl UnitTransitionPackagePin {
 /// Structural decoding here does not verify authorization. It ensures that
 /// the narrower proposed M8 ceiling and canonical package shape are enforced
 /// before a package can participate in activation migration bookkeeping.
+#[doc(hidden)]
 pub fn validate_unit_transition_package(
     package_bytes: &[u8],
 ) -> Result<UnitTransitionPackagePin, CutoverError> {
@@ -789,6 +800,7 @@ pub fn validate_unit_transition_package(
 
 /// Migration bookkeeping facts extracted from a canonical transition package.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct TransitionLink {
     /// Predecessor roster epoch.
     pub from_epoch: u64,
@@ -822,6 +834,7 @@ impl TransitionLink {
     /// Extracts migration facts from a canonical package already authorized by
     /// the roster verifier. The successor policy and profile pins are supplied
     /// by that verified authorization context.
+    #[doc(hidden)]
     pub fn from_canonical_package(
         package_bytes: &[u8],
         successor_policy: RosterPolicyPin,
@@ -1027,6 +1040,7 @@ fn digest_retained_prefix(prefix: &RetainedTransitionPrefix) -> [u8; 48] {
 /// changes the verification starting point only; it never truncates retained
 /// public history or makes a private key a replay dependency.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct TransitionPathState {
     profile: ProfilePin,
     anchor: TransitionAnchor,
@@ -1036,6 +1050,7 @@ pub struct TransitionPathState {
 
 impl TransitionPathState {
     /// Constructs genesis bookkeeping from the exact canonical epoch-zero roster.
+    #[doc(hidden)]
     pub fn genesis_from_roster(
         roster_bytes: &[u8],
         scope: RosterEpochScope,
@@ -1085,21 +1100,25 @@ impl TransitionPathState {
     }
 
     /// Exact activation profile pin of this lineage.
+    #[doc(hidden)]
     pub const fn profile(&self) -> &ProfilePin {
         &self.profile
     }
 
     /// Number of transitions since the current trusted anchor.
+    #[doc(hidden)]
     pub fn verification_path_len(&self) -> usize {
         self.links.len()
     }
 
     /// Number of complete retained re-anchor prefixes.
+    #[doc(hidden)]
     pub fn retained_prefix_count(&self) -> usize {
         self.retained_prefixes.len()
     }
 
     /// Current roster epoch.
+    #[doc(hidden)]
     pub fn current_roster_epoch(&self) -> u64 {
         self.links
             .last()
@@ -1107,6 +1126,7 @@ impl TransitionPathState {
     }
 
     /// Current roster digest.
+    #[doc(hidden)]
     pub fn current_roster_digest(&self) -> [u8; 48] {
         self.links
             .last()
@@ -1114,6 +1134,7 @@ impl TransitionPathState {
     }
 
     /// Current transition ID, zero at genesis.
+    #[doc(hidden)]
     pub fn current_transition_id(&self) -> [u8; 48] {
         self.links
             .last()
@@ -1121,6 +1142,7 @@ impl TransitionPathState {
     }
 
     /// Current successor policy pin.
+    #[doc(hidden)]
     pub fn current_policy(&self) -> RosterPolicyPin {
         self.links
             .last()
@@ -1128,6 +1150,7 @@ impl TransitionPathState {
     }
 
     /// Current inclusive predecessor cut, absent at genesis.
+    #[doc(hidden)]
     pub fn current_cut(&self) -> Option<&RosterTransitionCut> {
         self.links
             .last()
@@ -1135,6 +1158,7 @@ impl TransitionPathState {
     }
 
     /// Current continuity floor.
+    #[doc(hidden)]
     pub fn current_continuity_floor(&self) -> u64 {
         self.links
             .last()
@@ -1165,6 +1189,7 @@ impl TransitionPathState {
     }
 
     /// Digest of the current replay outcome, independent of anchor choice.
+    #[doc(hidden)]
     pub fn current_outcome_digest(&self) -> [u8; 48] {
         sha384(&self.encode_current_state())
     }
@@ -1183,6 +1208,7 @@ impl TransitionPathState {
     }
 
     /// Digest covering every retained prefix plus the active bounded path.
+    #[doc(hidden)]
     pub fn retained_history_digest(&self) -> [u8; 48] {
         let mut bytes = b"pqvcs/m8-transition-history/v1\0".to_vec();
         push_u64(
@@ -1198,6 +1224,7 @@ impl TransitionPathState {
     }
 
     /// Whether the bookkeeping still starts at the genesis prefix.
+    #[doc(hidden)]
     pub fn history_is_complete_from_genesis(&self) -> bool {
         self.anchor.roster_epoch == 0
             || self
@@ -1207,6 +1234,7 @@ impl TransitionPathState {
     }
 
     /// Records one already roster-verified transition in the bounded path.
+    #[doc(hidden)]
     pub fn record_verified_transition(&mut self, link: TransitionLink) -> Result<(), CutoverError> {
         if self.links.len() >= MAX_TRANSITIONS_PER_PATH {
             return Err(CutoverError::TransitionChainBound {
@@ -1243,6 +1271,7 @@ impl TransitionPathState {
     }
 
     /// Constructs the exact checkpoint pin for the current state.
+    #[doc(hidden)]
     pub fn checkpoint_pin(&self) -> Result<TransitionCheckpoint, CutoverError> {
         let cut = self
             .current_cut()
@@ -1269,6 +1298,7 @@ impl TransitionPathState {
     }
 
     /// Verifies and explicitly installs a checkpoint overlap pin.
+    #[doc(hidden)]
     pub fn install_checkpoint(
         &self,
         checkpoint: &TransitionCheckpoint,
@@ -1348,6 +1378,7 @@ impl TransitionPathState {
 
     /// Re-anchors verification to an explicitly installed checkpoint while
     /// retaining the entire prior prefix. Exact retry is inert.
+    #[doc(hidden)]
     pub fn reanchor(
         &mut self,
         installed: &InstalledTransitionCheckpoint,
@@ -1426,6 +1457,7 @@ impl EncodePolicyPin for RosterPolicyPin {
 /// Exact typed checkpoint binding authority, scope, policy, roster, last
 /// transition, cut, quorum and continuity floor.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct TransitionCheckpoint {
     /// Stable roster lineage scope.
     pub scope: RosterEpochScope,
@@ -1449,6 +1481,7 @@ pub struct TransitionCheckpoint {
 
 /// Supplied overlap replay and export evidence for checkpoint installation.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct CheckpointOverlapProof {
     /// Outcome replayed from the previous independently trusted anchor.
     pub prior_anchor_outcome_digest: [u8; 48],
@@ -1463,6 +1496,7 @@ pub struct CheckpointOverlapProof {
 }
 
 /// Independent authority validation seam for checkpoint evidence.
+#[doc(hidden)]
 pub trait CheckpointAuthorityVerifier {
     /// Verifies exact public authority evidence for `checkpoint`.
     fn verify_checkpoint_authority(
@@ -1487,6 +1521,7 @@ where
 
 /// A checkpoint explicitly installed after authority and overlap verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct InstalledTransitionCheckpoint {
     checkpoint: TransitionCheckpoint,
     overlap: CheckpointOverlapProof,
@@ -1494,18 +1529,15 @@ pub struct InstalledTransitionCheckpoint {
 
 impl InstalledTransitionCheckpoint {
     /// Installed checkpoint pin.
+    #[doc(hidden)]
     pub const fn checkpoint(&self) -> &TransitionCheckpoint {
         &self.checkpoint
-    }
-
-    /// Overlap evidence accepted at installation.
-    pub const fn overlap(&self) -> &CheckpointOverlapProof {
-        &self.overlap
     }
 }
 
 /// Result of checkpoint re-anchoring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ReanchorReceipt {
     /// Whether this was an exact inert retry.
     pub inert: bool,
@@ -1515,6 +1547,7 @@ pub struct ReanchorReceipt {
 
 /// Half-open pinned shadow window `[start_ms, deadline_ms)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ShadowWindow {
     start_ms: u64,
     deadline_ms: u64,
@@ -1522,6 +1555,7 @@ pub struct ShadowWindow {
 
 impl ShadowWindow {
     /// Constructs a finite window no longer than the M8 qualification maximum.
+    #[doc(hidden)]
     pub fn new(start_ms: u64, deadline_ms: u64) -> Result<Self, CutoverError> {
         let duration = deadline_ms
             .checked_sub(start_ms)
@@ -1538,19 +1572,10 @@ impl ShadowWindow {
         })
     }
 
-    /// Inclusive window start in milliseconds.
-    pub const fn start_ms(self) -> u64 {
-        self.start_ms
-    }
-
     /// Exclusive deadline in milliseconds.
+    #[doc(hidden)]
     pub const fn deadline_ms(self) -> u64 {
         self.deadline_ms
-    }
-
-    /// Duration in milliseconds.
-    pub fn duration_ms(self) -> u64 {
-        self.deadline_ms.saturating_sub(self.start_ms)
     }
 
     fn validate_open(self, now_ms: u64) -> Result<(), CutoverError> {
@@ -1566,6 +1591,7 @@ impl ShadowWindow {
 
 /// Pinned cutover plan selected before shadowing starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct CutoverPlan {
     unit: CompatibilityUnitPin,
     window: ShadowWindow,
@@ -1576,6 +1602,7 @@ pub struct CutoverPlan {
 
 impl CutoverPlan {
     /// Validates one reviewed activation plan.
+    #[doc(hidden)]
     pub fn new(
         unit: CompatibilityUnitPin,
         window: ShadowWindow,
@@ -1599,26 +1626,31 @@ impl CutoverPlan {
     }
 
     /// Complete all-or-none compatibility unit.
+    #[doc(hidden)]
     pub const fn unit(&self) -> &CompatibilityUnitPin {
         &self.unit
     }
 
     /// Pinned finite shadow window.
+    #[doc(hidden)]
     pub const fn window(&self) -> ShadowWindow {
         self.window
     }
 
     /// Active rollout inventory.
+    #[doc(hidden)]
     pub const fn inventory(&self) -> &RolloutInventory {
         &self.inventory
     }
 
     /// Minimum writer generation after activation.
+    #[doc(hidden)]
     pub const fn minimum_writer_version(&self) -> u64 {
         self.minimum_writer_version
     }
 
     /// Digest of the reviewed window authorization.
+    #[doc(hidden)]
     pub const fn review_digest(&self) -> [u8; 48] {
         self.review_digest
     }
@@ -1626,6 +1658,7 @@ impl CutoverPlan {
 
 /// Durable cutover phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum CutoverPhase {
     /// No shadow attempt is open.
     Planned,
@@ -1641,6 +1674,7 @@ pub enum CutoverPhase {
 
 /// Reason a pre-activation attempt stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum AbortReason {
     /// Operator or safety control stopped the reviewed attempt.
     ManualAbort,
@@ -1657,6 +1691,7 @@ struct AbortRecord {
 
 /// Evidence dependency floor required for retained public verification history.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct HistoryRetentionFloor {
     /// Oldest retained policy epoch; must remain zero in this unit.
     pub oldest_policy_epoch: u64,
@@ -1676,6 +1711,7 @@ pub struct HistoryRetentionFloor {
 
 impl HistoryRetentionFloor {
     /// Required public evidence kinds for the policy shape.
+    #[doc(hidden)]
     pub fn required_dependency_kinds(strict_native_heads_required: bool) -> BTreeSet<EvidenceKind> {
         let mut kinds = BTreeSet::from([
             EvidenceKind::Anchor,
@@ -1696,6 +1732,7 @@ impl HistoryRetentionFloor {
     }
 
     /// Validates the no-truncation, public-only retention floor.
+    #[doc(hidden)]
     pub fn validate(&self) -> Result<(), CutoverError> {
         if self.oldest_policy_epoch != 0
             || self.oldest_roster_epoch != 0
@@ -1719,6 +1756,7 @@ impl HistoryRetentionFloor {
 
 /// One durable activation record installed by the atomic compare-and-swap.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ActivationRecord {
     /// Complete activated compatibility unit.
     pub unit: CompatibilityUnitPin,
@@ -1744,6 +1782,7 @@ pub struct ActivationRecord {
 
 /// One pending target intent whose disposition must be resolved before commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct PendingIntent {
     /// Canonical request digest.
     pub request_digest: [u8; 48],
@@ -1753,6 +1792,7 @@ pub struct PendingIntent {
 
 impl PendingIntent {
     /// Constructs a resolved intent.
+    #[doc(hidden)]
     pub fn resolved(request_digest: [u8; 48]) -> Self {
         Self {
             request_digest,
@@ -1761,6 +1801,7 @@ impl PendingIntent {
     }
 
     /// Constructs an unresolved intent.
+    #[doc(hidden)]
     pub fn unresolved(request_digest: [u8; 48]) -> Self {
         Self {
             request_digest,
@@ -1771,6 +1812,7 @@ impl PendingIntent {
 
 /// Durable cutover state. All fields are modified only by reducer methods.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct CutoverDurableState {
     generation: u64,
     writer_floor: u64,
@@ -1790,6 +1832,7 @@ impl Default for CutoverDurableState {
 
 impl CutoverDurableState {
     /// Initial pre-upgrade state with only the legacy writer floor.
+    #[doc(hidden)]
     pub const fn new() -> Self {
         Self {
             generation: 0,
@@ -1803,26 +1846,25 @@ impl CutoverDurableState {
     }
 
     /// Durable compare-and-swap generation.
+    #[doc(hidden)]
     pub const fn generation(&self) -> u64 {
         self.generation
     }
 
     /// Current durable minimum writer generation.
+    #[doc(hidden)]
     pub const fn writer_floor(&self) -> u64 {
         self.writer_floor
     }
 
     /// Current phase.
+    #[doc(hidden)]
     pub const fn phase(&self) -> CutoverPhase {
         self.phase
     }
 
-    /// Active or most recent pinned plan.
-    pub fn plan(&self) -> Option<&CutoverPlan> {
-        self.plan.as_ref()
-    }
-
     /// Durable activation record, if committed.
+    #[doc(hidden)]
     pub fn activation(&self) -> Option<&ActivationRecord> {
         self.activation.as_ref()
     }
@@ -1834,6 +1876,7 @@ impl CutoverDurableState {
     }
 
     /// Opens the pinned readers-first shadow window. Exact retry is inert.
+    #[doc(hidden)]
     pub fn open_shadow(
         &mut self,
         plan: CutoverPlan,
@@ -1870,6 +1913,7 @@ impl CutoverDurableState {
 
     /// Aborts before activation. The same finalized attempt cannot be reopened;
     /// a distinct reviewed window receives a distinct review digest.
+    #[doc(hidden)]
     pub fn abort_shadow(
         &mut self,
         reason: AbortReason,
@@ -1936,6 +1980,7 @@ impl CutoverDurableState {
     }
 
     /// Purely validates complete activation readiness without changing state.
+    #[doc(hidden)]
     pub fn validate_activation_readiness(
         &self,
         readiness: &ShadowReadiness,
@@ -1946,6 +1991,7 @@ impl CutoverDurableState {
     }
 
     /// Installs the pre-commit target drain fence. Exact retry is inert.
+    #[doc(hidden)]
     pub fn fence_target_for_activation(
         &mut self,
         readiness: &ShadowReadiness,
@@ -1974,6 +2020,7 @@ impl CutoverDurableState {
     /// conflict therefore leaves the input state unchanged. Exact commit
     /// retries are resolved by authoritative reread rather than by repeating
     /// the mutation.
+    #[doc(hidden)]
     pub fn commit_activation(
         &mut self,
         readiness: &ShadowReadiness,
@@ -2027,6 +2074,7 @@ impl CutoverDurableState {
     }
 
     /// Admits a write under the durable pre/post-cut writer floor.
+    #[doc(hidden)]
     pub fn admit_write(
         &self,
         request: &WriteRequest,
@@ -2097,6 +2145,7 @@ impl CutoverDurableState {
 
     /// Admits a read. Historical v1 reads remain available indefinitely;
     /// protected candidate reads require the complete unit capability floor.
+    #[doc(hidden)]
     pub fn admit_read(
         &self,
         class: ReadClass,
@@ -2138,6 +2187,7 @@ impl CutoverDurableState {
 
     /// Reports whether binary rollback is still compatible or activation has
     /// made recovery forward-only.
+    #[doc(hidden)]
     pub fn rollback_decision(&self) -> RollbackDecision {
         if let Some(activation) = self.activation.as_ref() {
             RollbackDecision::ForwardOnlyRequired {
@@ -2153,6 +2203,7 @@ impl CutoverDurableState {
 
 /// Receipt for opening a shadow window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct OpenShadowReceipt {
     /// Durable generation after the open, or the existing generation for retry.
     pub generation: u64,
@@ -2162,6 +2213,7 @@ pub struct OpenShadowReceipt {
 
 /// Receipt for aborting a shadow attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct AbortReceipt {
     /// Durable generation of the abort record.
     pub generation: u64,
@@ -2171,6 +2223,7 @@ pub struct AbortReceipt {
 
 /// Receipt for installing the target drain fence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct DrainFenceReceipt {
     /// Durable generation of the drain fence.
     pub generation: u64,
@@ -2180,6 +2233,7 @@ pub struct DrainFenceReceipt {
 
 /// Kind of write requested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum WriteClass {
     /// Historical unprotected v1 write path.
     LegacyV1,
@@ -2189,6 +2243,7 @@ pub enum WriteClass {
 
 /// One write admission request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum WriteRequest {
     /// A new logical write.
     New {
@@ -2206,6 +2261,7 @@ pub enum WriteRequest {
 
 /// Write admission result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum WriteAdmission {
     /// Unchanged authorized legacy path before activation.
     LegacyPreCut,
@@ -2217,6 +2273,7 @@ pub enum WriteAdmission {
 
 /// Kind of read requested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum ReadClass {
     /// Historical offline/live v1 read.
     HistoricalV1,
@@ -2226,6 +2283,7 @@ pub enum ReadClass {
 
 /// Read admission result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum ReadAdmission {
     /// Historical v1 evidence remains readable.
     HistoricalV1,
@@ -2237,6 +2295,7 @@ pub enum ReadAdmission {
 
 /// Rollback compatibility decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum RollbackDecision {
     /// Activation has not committed; compatible binary rollback may retain
     /// data and fences without rolling back history.
@@ -2253,6 +2312,7 @@ pub enum RollbackDecision {
 
 /// Resolution of an uncertain activation commit after authoritative reread.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum UncertainCommitResolution {
     /// The commit is durable even if its reply was lost; recovery is forward-only.
     ActivatedForwardOnly(Box<ActivationRecord>),
@@ -2261,6 +2321,7 @@ pub enum UncertainCommitResolution {
 }
 
 /// Resolves an uncertain commit only from authoritative state.
+#[doc(hidden)]
 pub fn resolve_uncertain_commit(
     authoritative_reread: Option<&CutoverDurableState>,
 ) -> Result<UncertainCommitResolution, CutoverError> {
@@ -2276,6 +2337,7 @@ pub fn resolve_uncertain_commit(
 
 /// Why a restored image remains quarantined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum RestoreQuarantine {
     /// No authoritative reread was available.
     MissingAuthoritativeReread,
@@ -2289,6 +2351,7 @@ pub enum RestoreQuarantine {
 
 /// Restore evaluation result.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum RestoreDisposition {
     /// Authoritative floors were retained and recovery may proceed forward.
     ForwardRecovered(Box<CutoverDurableState>),
@@ -2299,6 +2362,7 @@ pub enum RestoreDisposition {
 /// Compares a restored image with authoritative state. An activated
 /// authoritative floor is never lowered even when the reply or proof stream is
 /// missing; absence of reread is quarantine, never rollback.
+#[doc(hidden)]
 pub fn evaluate_restore(
     authoritative_reread: Option<&CutoverDurableState>,
     restored: &CutoverDurableState,

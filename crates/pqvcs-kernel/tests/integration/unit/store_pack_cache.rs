@@ -215,36 +215,121 @@ fn snapshot_reuses_cached_indexes_for_hits_and_misses() {
 }
 
 #[test]
-fn in_place_corrupt_cached_index_returns_invalid_data() {
+fn concurrent_misses_on_unchanged_dir_coalesce_to_at_most_one_rescan() {
+    let dir = TestDir::new("pack-cache-coalesce-miss");
+    let packs = dir.path().join("packs");
+    let pack_count: usize = 16;
+    for p in 0..pack_count {
+        let item = make_blob(format!("coalesce-pack-{p}").as_bytes());
+        pack::write_pack(&packs, HashAlgorithm::Sha384, vec![item]).unwrap();
+    }
+
+    let cache = Arc::new(PackCache::new(packs));
+    let _ = cache.snapshot().unwrap();
+    let rescans_before = cache.dir_rescan_count();
+    let idx_stats_before = cache.index_stat_count();
+
+    let thread_count: usize = 8;
+    let barrier = Arc::new(std::sync::Barrier::new(thread_count));
+    std::thread::scope(|scope| {
+        for t in 0..thread_count {
+            let cache = Arc::clone(&cache);
+            let barrier = Arc::clone(&barrier);
+            scope.spawn(move || {
+                let (missing_id, _) = make_blob(format!("missing-object-{t}").as_bytes());
+                barrier.wait();
+                assert_eq!(cache.get(&missing_id).unwrap(), None);
+            });
+        }
+    });
+
+    assert!(
+        cache.dir_rescan_count().saturating_sub(rescans_before) <= 1,
+        "expected at most 1 directory rescan, got {}",
+        cache.dir_rescan_count().saturating_sub(rescans_before)
+    );
+    assert_eq!(cache.index_stat_count().saturating_sub(idx_stats_before), 0);
+}
+
+#[test]
+fn in_place_corrupt_cached_index_detected_on_revalidate() {
     let dir = TestDir::new("pack-cache-inplace-corrupt");
     let packs = dir.path().join("packs");
     let (id, bytes) = make_blob(b"in-place-corrupt-blob");
-    let summary =
-        pack::write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), bytes)]).unwrap();
+    let summary = pack::write_pack(
+        &packs,
+        HashAlgorithm::Sha384,
+        vec![(id.clone(), bytes.clone())],
+    )
+    .unwrap();
 
     let cache = PackCache::new(packs);
     assert!(cache.contains(&id).unwrap());
     assert_eq!(cache.index_load_count(), 1);
 
-    // Corrupt the already-cached .idx file in place (changing its length so
-    // per-file metadata changes even on coarse mtime filesystems, without
+    // Corrupt the already-cached .idx file in place (changing its length without
     // modifying the parent directory's entry list or mtime).
     let mut idx = fs::read(&summary.idx_path).unwrap();
     idx.push(0xAA);
     fs::write(&summary.idx_path, &idx).unwrap();
 
+    // Steady-state lookups trust immutable content-addressed `.idx` files
+    // and serve from the verified in-memory index without re-stating `.idx`.
+    let idx_stats_before = cache.index_stat_count();
+    assert!(cache.contains(&id).unwrap());
+    assert_eq!(cache.get(&id).unwrap(), Some(bytes));
+    assert!(cache.snapshot().unwrap().contains(&id).unwrap());
+    assert_eq!(cache.index_stat_count(), idx_stats_before);
+
+    // Explicit revalidation re-stats cached `.idx` files and rejects corruption.
     for _ in 0..2 {
         assert!(matches!(
-            cache.contains(&id),
-            Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
-        ));
-        assert!(matches!(
-            cache.get(&id),
-            Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
-        ));
-        assert!(matches!(
-            cache.snapshot(),
+            cache.revalidate(),
             Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
         ));
     }
+}
+
+#[test]
+fn single_hits_perform_only_dir_stats_and_zero_index_stats() {
+    let dir = TestDir::new("pack-cache-single-hit-stats");
+    let packs = dir.path().join("packs");
+    let pack_count: usize = 16;
+    let total_objects: usize = 64;
+    let mut all_objects = Vec::with_capacity(total_objects);
+
+    for p in 0..pack_count {
+        let mut batch = Vec::new();
+        let mut i = p;
+        while i < total_objects {
+            let item = make_blob(format!("stat-hit-obj-{i}").as_bytes());
+            batch.push(item.clone());
+            all_objects.push(item);
+            i = i.saturating_add(pack_count);
+        }
+        pack::write_pack(&packs, HashAlgorithm::Sha384, batch).unwrap();
+    }
+
+    let cache = PackCache::new(packs);
+    // Warm the cache once.
+    let _ = cache.snapshot().unwrap();
+    assert_eq!(cache.index_load_count(), pack_count);
+
+    let dir_before = cache.dir_stat_count();
+    let idx_before = cache.index_stat_count();
+    let total_before = cache.metadata_stat_count();
+
+    for (id, expected) in &all_objects {
+        assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
+    }
+
+    assert_eq!(
+        cache.dir_stat_count().saturating_sub(dir_before),
+        total_objects
+    );
+    assert_eq!(cache.index_stat_count().saturating_sub(idx_before), 0);
+    assert_eq!(
+        cache.metadata_stat_count().saturating_sub(total_before),
+        total_objects
+    );
 }

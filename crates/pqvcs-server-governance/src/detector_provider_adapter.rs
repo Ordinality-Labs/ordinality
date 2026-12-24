@@ -38,8 +38,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::detector_engine::{
-    DetectorEngine, EngineMatch, EngineReport, EngineStatus, EngineUnknown, EngineUnknownKind,
-    DEFAULT_MAX_MATCHES,
+    CompiledRuleSet, DetectorEngine, EngineMatch, EngineReport, EngineStatus, EngineUnknown,
+    EngineUnknownKind, DEFAULT_MAX_MATCHES,
 };
 use crate::signed_rule_loader::AuthorizedRuleSet;
 use pqvcs_server_error::error::{DomainError, ErrorClass, RefusalReason};
@@ -57,10 +57,13 @@ use pqvcs_server_ops::scan_input::{
 };
 
 /// Default largest number of candidate files in one scan run.
+#[doc(hidden)]
 pub const DEFAULT_MAX_SCAN_FILES: usize = 4_096;
 /// Default largest number of byte chunks in one candidate file.
+#[doc(hidden)]
 pub const DEFAULT_MAX_CHUNKS_PER_FILE: usize = 1_024;
 /// Default largest number of unknown reasons accepted from one provider call.
+#[doc(hidden)]
 pub const DEFAULT_MAX_UNKNOWNS_PER_FILE: usize = 64;
 
 /// Bounds applied by the provider adapter.
@@ -412,20 +415,44 @@ pub trait DetectorProvider: SeamAdapter {
 /// The adapter still binds selection, input, output and crash behavior. Whether
 /// this provider is the policy-selected executable is established independently
 /// by [`ProviderSelection`] and later promotion evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// The provider caches at most one [`CompiledRuleSet`] keyed by the incoming
+/// ruleset's `(manifest_digest, engine_digest)` pair so multi-file scans avoid
+/// recompiling every rule per file. [`fmt::Debug`] emits only limits, counts,
+/// and digests, never NFA states or rule-pattern bytes.
+#[doc(hidden)]
 pub struct EmbeddedDetectorProvider {
     engine: DetectorEngine,
+    cached_rules: Option<CompiledRuleSet>,
+    #[cfg(debug_assertions)]
+    compile_count: usize,
+}
+
+impl fmt::Debug for EmbeddedDetectorProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmbeddedDetectorProvider")
+            .field("engine", &self.engine)
+            .field("cached_rules", &self.cached_rules)
+            .finish()
+    }
 }
 
 impl EmbeddedDetectorProvider {
     /// Creates an embedded provider around an engine with explicit limits.
+    #[doc(hidden)]
     pub const fn new(engine: DetectorEngine) -> Self {
-        Self { engine }
+        Self {
+            engine,
+            cached_rules: None,
+            #[cfg(debug_assertions)]
+            compile_count: 0,
+        }
     }
 
-    /// Engine used by this provider.
-    pub const fn engine(self) -> DetectorEngine {
-        self.engine
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub const fn compile_count(&self) -> usize {
+        self.compile_count
     }
 }
 
@@ -445,6 +472,21 @@ impl DetectorProvider for EmbeddedDetectorProvider {
         &mut self,
         request: ProviderScanRequest<'_, '_>,
     ) -> Result<ProviderFileResponse, ProviderRunFailure> {
+        let version = request.rules.version();
+        let cache_hit = self.cached_rules.as_ref().is_some_and(|cached| {
+            cached.manifest_digest() == version.manifest_digest
+                && cached.engine_digest() == version.engine_digest
+        });
+        if !cache_hit {
+            self.cached_rules = None;
+        }
+        let compiled = self.cached_rules.get_or_insert_with(|| {
+            #[cfg(debug_assertions)]
+            {
+                self.compile_count = self.compile_count.saturating_add(1);
+            }
+            self.engine.compile_rules(request.rules)
+        });
         let base = self.engine.limits();
         let max_matches = base.max_matches().min(request.output_bounds.max_matches);
         let adjusted = match crate::detector_engine::DetectorLimits::new(
@@ -457,7 +499,7 @@ impl DetectorProvider for EmbeddedDetectorProvider {
             Ok(limits) => limits,
             Err(_) => base,
         };
-        let report = DetectorEngine::new(adjusted).scan(request.rules, request.input);
+        let report = DetectorEngine::new(adjusted).scan_compiled(compiled, request.input);
         Ok(ProviderFileResponse::completed(report))
     }
 }

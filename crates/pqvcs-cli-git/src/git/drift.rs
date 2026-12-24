@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use pqvcs_kernel::hash::ObjectId;
 
 use pqvcs_cli_core::display::{escape, shell_quote};
+use pqvcs_cli_core::wc::portable::fold_key;
 
 /// Percent-encodes `%` and `/` in a parked branch segment so every newly
 /// created parked ref has exactly two path components under `refs/ord/parked/`.
@@ -66,7 +67,15 @@ fn parse_parked_ref(name: &[u8]) -> Option<(Vec<u8>, &[u8])> {
 }
 
 #[doc(hidden)]
-pub fn ref_paths_collide(left: &[u8], right: &[u8]) -> bool {
+pub fn ref_paths_collide(left: &[u8], right: &[u8], ignorecase: bool) -> bool {
+    let (left_folded, right_folded);
+    let (left, right) = if ignorecase {
+        left_folded = fold_key(left);
+        right_folded = fold_key(right);
+        (left_folded.as_slice(), right_folded.as_slice())
+    } else {
+        (left, right)
+    };
     left == right
         || right
             .strip_prefix(left)
@@ -131,10 +140,17 @@ pub fn base_for_parked_branch(branch: &[u8]) -> Option<&[u8]> {
     parked_parts(branch).map(|(base, _)| base)
 }
 
+/// The base name used to park displaced commits for a ref: `<branch>` for
+/// `refs/heads/<branch>`, `tags/<tag>` for `refs/tags/<tag>`, or the parked
+/// ref's own base for `refs/ord/parked/<encoded-base>/<n>`. `HEAD` is handled
+/// by the caller because it is not a key in the ref map.
 #[doc(hidden)]
 pub fn base_for_ref(name: &[u8]) -> Option<Vec<u8>> {
     if let Some(branch) = name.strip_prefix(b"refs/heads/") {
         return (!branch.is_empty()).then(|| branch.to_vec());
+    }
+    if let Some(tag) = name.strip_prefix(b"refs/tags/") {
+        return (!tag.is_empty()).then(|| [b"tags/", tag].concat());
     }
     let (branch, _) = parse_parked_ref(name)?;
     Some(branch)
@@ -206,11 +222,32 @@ pub struct ParkedName {
 #[derive(Debug, Default)]
 #[doc(hidden)]
 pub struct ParkedNumbering {
+    ignorecase: bool,
     highest: BTreeMap<Vec<u8>, Vec<u8>>,
     observed_refs: BTreeSet<Vec<u8>>,
 }
 
 impl ParkedNumbering {
+    /// Creates an empty tracker. When `ignorecase` is true (case-insensitive
+    /// Git `files` ref backend), branch and ref keys are folded with
+    /// [`fold_key`] so case-colliding parked refs advance the same counter.
+    #[doc(hidden)]
+    pub fn new(ignorecase: bool) -> Self {
+        Self {
+            ignorecase,
+            highest: BTreeMap::new(),
+            observed_refs: BTreeSet::new(),
+        }
+    }
+
+    fn key(&self, raw: &[u8]) -> Vec<u8> {
+        if self.ignorecase {
+            fold_key(raw)
+        } else {
+            raw.to_vec()
+        }
+    }
+
     /// Records one View branch if it is a well-formed Parked_Branch.
     #[doc(hidden)]
     pub fn observe_branch(&mut self, branch: &[u8]) {
@@ -242,19 +279,20 @@ impl ParkedNumbering {
         if raw_branch.is_empty() || number.is_empty() || !number.iter().all(u8::is_ascii_digit) {
             return;
         }
-        self.observed_refs.insert(name.to_vec());
+        self.observed_refs.insert(self.key(name));
         if let Some(base) = decode_parked_branch(raw_branch) {
             self.observe_number(&base, number);
         }
     }
 
     fn observe_number(&mut self, base: &[u8], number: &[u8]) {
+        let key = self.key(base);
         if self
             .highest
-            .get(base)
+            .get(&key)
             .is_none_or(|highest| decimal_gt(number, highest))
         {
-            self.highest.insert(base.to_vec(), number.to_vec());
+            self.highest.insert(key, number.to_vec());
         }
     }
 
@@ -263,21 +301,22 @@ impl ParkedNumbering {
     /// parked ref path, and records it so a second allocation is unique.
     #[doc(hidden)]
     pub fn allocate(&mut self, base: &[u8]) -> ParkedName {
+        let key = self.key(base);
         let mut number = self
             .highest
-            .get(base)
+            .get(&key)
             .map_or_else(|| b"1".to_vec(), |digits| increment_decimal(digits));
         let mut git_ref = parked_ref_for(base, &number);
         while self
             .observed_refs
             .iter()
-            .any(|existing| ref_paths_collide(&git_ref, existing))
+            .any(|existing| ref_paths_collide(&git_ref, existing, self.ignorecase))
         {
             number = increment_decimal(&number);
             git_ref = parked_ref_for(base, &number);
         }
-        self.highest.insert(base.to_vec(), number.clone());
-        self.observed_refs.insert(git_ref.clone());
+        self.highest.insert(key, number.clone());
+        self.observed_refs.insert(self.key(&git_ref));
         ParkedName {
             branch: [b"parked:", base, b":", &number].concat(),
             git_ref,

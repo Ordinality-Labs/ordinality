@@ -28,24 +28,25 @@ use crate::change_proof::{
     durability_digest, durability_record, DurabilityRecordFields, PccDurabilityFacts,
     PccDurabilityOutcome, PccRefusal, ProofRecord, PCC_MAX_OBJECTS,
 };
-use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::rec_codec::{
     put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind, MAX_RECORD_BYTES,
 };
 use pqvcs_server_foundation::storage::{
-    PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
-    DEFAULT_MAX_OBJECT_BYTES,
+    CreateExclusiveOutcome, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata,
+    StoragePath, DEFAULT_MAX_OBJECT_BYTES,
 };
 
 /// Canonical acceptance-record tag, including the terminating NUL.
+#[doc(hidden)]
 pub const DURABLE_ACCEPTANCE_TAG: &[u8] = b"pqvcs/durable-acceptance/v1\0";
 /// Append-receipt status emitted after the complete durability sequence.
+#[doc(hidden)]
 pub const DURABLE_ACCEPTANCE_STATUS_DURABLE: &[u8] = b"durable";
 /// Maximum encoded acceptance-record size. This is deliberately the M4 record
 /// codec bound rather than the much larger PCC envelope budget.
+#[doc(hidden)]
 pub const MAX_DURABLE_ACCEPTANCE_BYTES: usize = MAX_RECORD_BYTES;
-
-const MAX_READ_CHUNK_BYTES: usize = 65_536;
 
 /// Storage layout used by the durable-acceptance owner.
 ///
@@ -54,6 +55,7 @@ const MAX_READ_CHUNK_BYTES: usize = 65_536;
 /// prefixes must be non-root and mutually disjoint, and the head must not be
 /// below either prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct DurableAcceptancePaths {
     /// Prefix containing immutable payload objects named by their SHA-384 object ID.
     pub objects_prefix: StoragePath,
@@ -65,6 +67,7 @@ pub struct DurableAcceptancePaths {
 
 impl DurableAcceptancePaths {
     /// Validates a storage layout.
+    #[doc(hidden)]
     pub fn new(
         objects_prefix: StoragePath,
         staged_prefix: StoragePath,
@@ -87,11 +90,13 @@ impl DurableAcceptancePaths {
     }
 
     /// Content-addressed path for one payload object ID.
+    #[doc(hidden)]
     pub fn object_path(&self, object_id: &[u8; 48]) -> Result<StoragePath, DurableAcceptanceError> {
         content_path(&self.objects_prefix, object_id)
     }
 
     /// Content-addressed staged path for one operation ID.
+    #[doc(hidden)]
     pub fn staged_path(
         &self,
         operation_id: &[u8; 48],
@@ -102,6 +107,7 @@ impl DurableAcceptancePaths {
 
 /// Local bounds applied before storage-backend bounds are consulted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct DurableAcceptanceBudget {
     /// Maximum bytes in one payload object.
     pub max_object_bytes: usize,
@@ -131,6 +137,7 @@ impl Default for DurableAcceptanceBudget {
 /// are coalesced; duplicate IDs with different bytes are refused as conflicting
 /// input rather than silently selecting one preimage.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct DurableAcceptanceInput {
     /// Fixed-width writer identity bound into the generation receipt.
     pub writer: Vec<u8>,
@@ -153,6 +160,7 @@ pub struct CapturedDurableAcceptance {
 
 /// Why durable acceptance could not return an accepted receipt.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum DurableAcceptanceError {
     /// Input violates a fixed width, bound, canonical ordering or layout rule.
     InvalidInput(&'static str),
@@ -194,6 +202,7 @@ pub enum DurableAcceptanceError {
 
 impl DurableAcceptanceError {
     /// Stable machine-readable code.
+    #[doc(hidden)]
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidInput(_) => "ERR_DURABLE_ACCEPTANCE_INPUT",
@@ -248,6 +257,7 @@ struct PreparedAcceptance<'a> {
     objects: Vec<PreparedObject<'a>>,
     record_bytes: Vec<u8>,
     staged_path: StoragePath,
+    max_object_bytes: usize,
 }
 
 #[doc(hidden)]
@@ -454,6 +464,7 @@ fn prepare_acceptance<'a, S: StorageFs + ?Sized>(
         objects,
         record_bytes,
         staged_path,
+        max_object_bytes: budget.max_object_bytes,
     })
 }
 
@@ -471,22 +482,20 @@ impl ReadBuffers {
     }
 }
 
-fn read_width<S: StorageFs + ?Sized>(storage: &S) -> usize {
-    storage.max_read_bytes().min(MAX_READ_CHUNK_BYTES)
+fn read_width<S: StorageFs + ?Sized>(storage: &S, max_object_bytes: usize) -> usize {
+    storage.max_read_bytes().min(max_object_bytes)
 }
 
 fn read_exact_object<S: StorageFs + ?Sized>(
     storage: &mut S,
     path: &StoragePath,
     len: usize,
+    max_object_bytes: usize,
     buffers: &mut ReadBuffers,
 ) -> Result<(), StorageFailure> {
-    let width = read_width(storage);
+    let width = read_width(storage, max_object_bytes);
     if width == 0 {
         return Err(StorageFailure::Corrupted);
-    }
-    if buffers.scratch.len() < width {
-        buffers.scratch.resize(width, 0);
     }
     buffers.out.clear();
     buffers.out.reserve(len);
@@ -496,6 +505,9 @@ fn read_exact_object<S: StorageFs + ?Sized>(
             .checked_sub(buffers.out.len())
             .ok_or(StorageFailure::Corrupted)?;
         let chunk_len = remaining.min(width);
+        if buffers.scratch.len() < chunk_len {
+            buffers.scratch.resize(chunk_len, 0);
+        }
         let buf = buffers
             .scratch
             .get_mut(..chunk_len)
@@ -528,18 +540,16 @@ fn read_bounded_object<S: StorageFs + ?Sized>(
     path: &StoragePath,
     max_bytes: usize,
     expected_len: Option<usize>,
+    max_object_bytes: usize,
     buffers: &mut ReadBuffers,
 ) -> Result<(), StorageFailure> {
-    let width = read_width(storage);
+    let width = read_width(storage, max_object_bytes);
     if width == 0 {
         return Err(StorageFailure::Corrupted);
     }
     let hard_limit = max_bytes
         .checked_add(1)
         .ok_or(StorageFailure::BoundsExceeded)?;
-    if buffers.scratch.len() < width {
-        buffers.scratch.resize(width, 0);
-    }
     buffers.out.clear();
     if let Some(expected) = expected_len {
         buffers.out.reserve(expected.min(max_bytes));
@@ -556,6 +566,9 @@ fn read_bounded_object<S: StorageFs + ?Sized>(
             return Err(StorageFailure::BoundsExceeded);
         }
         let chunk_len = remaining.min(width);
+        if buffers.scratch.len() < chunk_len {
+            buffers.scratch.resize(chunk_len, 0);
+        }
         let buf = buffers
             .scratch
             .get_mut(..chunk_len)
@@ -586,10 +599,12 @@ fn read_bounded_object<S: StorageFs + ?Sized>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ensure_immutable_bytes<S: StorageFs + ?Sized>(
     storage: &mut S,
     path: &StoragePath,
     bytes: &[u8],
+    max_object_bytes: usize,
     error_stage: &'static str,
     conflict_field: &'static str,
     indeterminate_evidence: bool,
@@ -610,6 +625,7 @@ fn ensure_immutable_bytes<S: StorageFs + ?Sized>(
         storage,
         path,
         bytes,
+        max_object_bytes,
         error_stage,
         conflict_field,
         indeterminate_evidence,
@@ -632,16 +648,25 @@ fn sync_directory<S: StorageFs + ?Sized>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verify_immutable_bytes<S: StorageFs + ?Sized>(
     storage: &mut S,
     path: &StoragePath,
     bytes: &[u8],
+    max_object_bytes: usize,
     stage: &'static str,
     conflict_field: &'static str,
     indeterminate_evidence: bool,
     buffers: &mut ReadBuffers,
 ) -> Result<(), DurableAcceptanceError> {
-    match read_bounded_object(storage, path, bytes.len(), Some(bytes.len()), buffers) {
+    match read_bounded_object(
+        storage,
+        path,
+        bytes.len(),
+        Some(bytes.len()),
+        max_object_bytes,
+        buffers,
+    ) {
         Ok(()) => {}
         Err(StorageFailure::BoundsExceeded) => {
             return Err(DurableAcceptanceError::ConflictingBytes(conflict_field));
@@ -668,18 +693,42 @@ fn write_and_sync_pre_publication<S: StorageFs + ?Sized>(
     indeterminate_evidence: bool,
     buffers: &mut ReadBuffers,
 ) -> Result<(), DurableAcceptanceError> {
-    for object in &prepared.objects {
-        ensure_immutable_bytes(
-            storage,
-            &object.path,
-            object.bytes,
-            "object write",
-            "payload object",
-            indeterminate_evidence,
-            buffers,
-        )?;
-    }
     if !prepared.objects.is_empty() {
+        let batch: Vec<(&StoragePath, &[u8])> = prepared
+            .objects
+            .iter()
+            .map(|object| (&object.path, object.bytes))
+            .collect();
+        let outcomes = storage.create_exclusive_batch(&batch).map_err(|failure| {
+            if indeterminate_evidence {
+                indeterminate("object write", failure)
+            } else {
+                storage_error("object write", failure)
+            }
+        })?;
+        if outcomes.len() != prepared.objects.len() {
+            let failure =
+                StorageFailure::Backend(BackendError::new(BackendErrorKind::ProtocolViolation));
+            return Err(if indeterminate_evidence {
+                indeterminate("object write", failure)
+            } else {
+                storage_error("object write", failure)
+            });
+        }
+        for (object, outcome) in prepared.objects.iter().zip(outcomes) {
+            if outcome == CreateExclusiveOutcome::AlreadyExists {
+                verify_immutable_bytes(
+                    storage,
+                    &object.path,
+                    object.bytes,
+                    prepared.max_object_bytes,
+                    "object write",
+                    "payload object",
+                    indeterminate_evidence,
+                    buffers,
+                )?;
+            }
+        }
         sync_directory(
             storage,
             &paths.objects_prefix,
@@ -691,6 +740,7 @@ fn write_and_sync_pre_publication<S: StorageFs + ?Sized>(
                 storage,
                 &object.path,
                 object.bytes,
+                prepared.max_object_bytes,
                 "object data reread",
                 "payload object",
                 indeterminate_evidence,
@@ -703,6 +753,7 @@ fn write_and_sync_pre_publication<S: StorageFs + ?Sized>(
         storage,
         &prepared.staged_path,
         &prepared.record_bytes,
+        prepared.max_object_bytes,
         "staged acceptance write",
         "staged acceptance",
         indeterminate_evidence,
@@ -718,6 +769,7 @@ fn write_and_sync_pre_publication<S: StorageFs + ?Sized>(
         storage,
         &prepared.staged_path,
         &prepared.record_bytes,
+        prepared.max_object_bytes,
         "staged acceptance reread",
         "staged acceptance",
         indeterminate_evidence,
@@ -803,6 +855,7 @@ fn complete_exact_retry<S: StorageFs + ?Sized>(
         storage,
         &paths.acceptance_head,
         prepared.record_bytes.len(),
+        prepared.max_object_bytes,
         buffers,
     )
     .map_err(|failure| indeterminate("published acceptance reread", failure))?;
@@ -842,6 +895,7 @@ fn complete_exact_retry<S: StorageFs + ?Sized>(
 /// the generation/fence comparison, the error is
 /// [`DurableAcceptanceError::StaleWriter`] and the winner's head bytes are not
 /// modified by this writer.
+#[doc(hidden)]
 pub fn capture_durable_acceptance<S: StorageFs + ?Sized>(
     storage: &mut S,
     paths: &DurableAcceptancePaths,
@@ -862,6 +916,7 @@ pub fn capture_durable_acceptance<S: StorageFs + ?Sized>(
             &paths.acceptance_head,
             MAX_DURABLE_ACCEPTANCE_BYTES,
             None,
+            prepared.max_object_bytes,
             &mut buffers,
         )
         .map_err(|failure| storage_error("acceptance head reread", failure))?;
@@ -932,6 +987,7 @@ pub fn capture_durable_acceptance<S: StorageFs + ?Sized>(
         storage,
         &paths.acceptance_head,
         prepared.record_bytes.len(),
+        prepared.max_object_bytes,
         &mut buffers,
     )
     .map_err(|failure| indeterminate("published acceptance reread", failure))?;

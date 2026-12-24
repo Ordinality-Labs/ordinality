@@ -179,6 +179,8 @@ fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
         sparse_checkout: false,
         worktree: None,
         bare: false,
+        hooks_path: None,
+        lfs_storage: None,
         filters: std::collections::BTreeMap::new(),
     }
 }
@@ -328,6 +330,7 @@ fn assert_unmanaged_symbolic_head_resolution(name: &str, init_args: &[&str], sto
     assert_eq!(dangling_commit, None);
 }
 
+mod loose_tag_tests;
 mod part_1;
 mod part_2;
 mod part_3;

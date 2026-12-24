@@ -13,7 +13,9 @@ use pqvcs_server_error::error::{DomainError, RefusalReason};
 
 const LITERAL_PREFIX: &[u8] = b"pqvcs/";
 
-pub(crate) fn parse_reserved_tag<T: Copy>(
+#[cfg_attr(not(test), allow(dead_code))]
+#[doc(hidden)]
+pub fn parse_reserved_tag<T: Copy>(
     all: &[T],
     tag_of: fn(T) -> &'static str,
     text: &str,
@@ -106,7 +108,8 @@ pub struct ReservedRefusal {
 }
 
 impl ReservedRefusal {
-    pub(crate) const fn new(kind: ReservedRefusalKind, position: usize) -> Self {
+    #[doc(hidden)]
+    pub const fn new(kind: ReservedRefusalKind, position: usize) -> Self {
         Self { kind, position }
     }
 

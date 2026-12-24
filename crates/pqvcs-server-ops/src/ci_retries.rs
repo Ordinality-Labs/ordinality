@@ -10,6 +10,7 @@ use pqvcs_server_foundation::rec_codec::TypedId;
 
 /// Retry bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct RetryPolicy {
     /// Retries allowed after the first attempt.
     pub max_retries: u32,
@@ -21,6 +22,7 @@ pub struct RetryPolicy {
 
 /// What to do after a verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum RetryDecision {
     /// Run again for the same request after this delay.
     Retry {
@@ -35,6 +37,7 @@ pub enum RetryDecision {
 
 /// A refused retry step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum RetryError {
     /// The verdict is for a different request than the one being retried.
     RequestChanged,
@@ -42,6 +45,7 @@ pub enum RetryError {
 
 /// Retry state for one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct RetryTracker {
     request: TypedId,
     policy: RetryPolicy,
@@ -50,6 +54,7 @@ pub struct RetryTracker {
 
 impl RetryTracker {
     /// Starts tracking `request`.
+    #[doc(hidden)]
     pub fn new(request: TypedId, policy: RetryPolicy) -> Self {
         Self {
             request,
@@ -59,12 +64,14 @@ impl RetryTracker {
     }
 
     /// Retries used so far.
+    #[doc(hidden)]
     pub fn retries(&self) -> u32 {
         self.retries
     }
 
     /// Backoff before retry number `n` (0-based): `base << n`, capped. Overflow
     /// saturates at the cap.
+    #[doc(hidden)]
     pub fn delay_ms(&self, n: u32) -> u64 {
         let scaled = 1u64
             .checked_shl(n)
@@ -75,6 +82,7 @@ impl RetryTracker {
 
     /// Records `verdict` for `request` and decides. A verdict for another
     /// request is refused and changes nothing.
+    #[doc(hidden)]
     pub fn on_verdict(
         &mut self,
         request: &TypedId,
@@ -93,6 +101,7 @@ impl RetryTracker {
     }
 
     /// A late result counts only when it is for the request being tracked.
+    #[doc(hidden)]
     pub fn check_request(&self, request: &TypedId) -> Result<(), RetryError> {
         if *request == self.request {
             Ok(())

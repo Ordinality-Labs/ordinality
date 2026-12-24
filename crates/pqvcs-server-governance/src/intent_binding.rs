@@ -29,6 +29,7 @@ use pqvcs_server_ops::quota::{derive_closure_accounting, GroupCharge, QuotaError
 
 /// Whether evaluated signed policy requires an exact intent payload object.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum IntentPolicyRequirement {
     /// Policy does not require an intent object. A signed intent field remains
     /// optional, but if present it is still bound and accounted exactly.
@@ -43,6 +44,7 @@ pub enum IntentPolicyRequirement {
 }
 
 /// Evidence needed to bind one optional or policy-required intent object.
+#[doc(hidden)]
 pub struct IntentEvidenceInput<'a> {
     /// Exact evaluated policy requirement for this candidate.
     pub requirement: IntentPolicyRequirement,
@@ -69,6 +71,7 @@ impl fmt::Debug for IntentEvidenceInput<'_> {
 }
 
 /// Input for one closed-run agent Land whose optional intent must be bound.
+#[doc(hidden)]
 pub struct IntentBindingInput<'a> {
     /// Complete task-2.13 guard input. Authorization is evaluated before the
     /// companion intent evidence can become part of a successful verdict.
@@ -94,6 +97,7 @@ impl fmt::Debug for IntentBindingInput<'_> {
 
 /// A verified intent-object binding. This is evidence metadata only.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct IntentBinding {
     /// Typed object ID signed in action field 10.
     pub object: TypedId,
@@ -105,6 +109,7 @@ pub struct IntentBinding {
 
 impl IntentBinding {
     /// Intent is never authorization, regardless of its text or provenance.
+    #[doc(hidden)]
     pub const fn is_authorization(&self) -> bool {
         false
     }
@@ -112,6 +117,7 @@ impl IntentBinding {
 
 /// Successful composition of the closed-run guard and intent binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct IntentBoundGuardVerdict {
     /// Authorization and run-evidence verdict from the task-2.13 guard.
     pub guard: GuardVerdict,
@@ -121,6 +127,7 @@ pub struct IntentBoundGuardVerdict {
 
 impl IntentBoundGuardVerdict {
     /// Intent evidence never adds permission to the guard verdict.
+    #[doc(hidden)]
     pub const fn intent_is_authorization(&self) -> bool {
         false
     }
@@ -128,6 +135,7 @@ impl IntentBoundGuardVerdict {
 
 /// Why intent binding or its guarded composition failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum IntentBindingError {
     /// The typed ID does not match its declared hash algorithm width.
     InvalidIntentId,
@@ -170,6 +178,7 @@ pub enum IntentBindingError {
 
 impl IntentBindingError {
     /// Stable machine-readable refusal code.
+    #[doc(hidden)]
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidIntentId => "ERR_INTENT_BINDING_INVALID_ID",
@@ -192,6 +201,7 @@ impl IntentBindingError {
     }
 
     /// Broad canonical error class.
+    #[doc(hidden)]
     pub fn class(&self) -> ErrorClass {
         match self {
             Self::InvalidIntentId
@@ -319,6 +329,7 @@ fn bind_present_intent(
 /// Verifies the optional/policy-required intent object binding without
 /// treating the object as permission. The closed-run composition below also
 /// proves that the task-2.13 guard succeeds before this evidence is accepted.
+#[doc(hidden)]
 pub fn verify_intent_binding(
     input: IntentEvidenceInput<'_>,
 ) -> Result<Option<IntentBinding>, IntentBindingError> {
@@ -373,6 +384,7 @@ pub fn verify_intent_binding(
 /// Evaluates the complete closed-run guard first, then binds the companion
 /// intent object. There is no success path in which intent text substitutes
 /// for delegation, terminal evidence, policy evidence or quota accounting.
+#[doc(hidden)]
 pub fn guard_closed_agent_land_with_intent(
     input: IntentBindingInput<'_>,
 ) -> Result<IntentBoundGuardVerdict, IntentBindingError> {

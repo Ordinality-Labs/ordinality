@@ -45,7 +45,7 @@
 use std::fs::File;
 use std::io::BufReader;
 #[cfg(not(unix))]
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use super::frames::{self, frame_index, AppendState, Frame, OpenReport, TailRule};
@@ -64,13 +64,6 @@ pub struct FileLogStorage {
     #[doc(hidden)]
     pub end: u64,
     append_state: AppendState,
-}
-
-/// Reads the frame whose entry bytes are `len` long from the reader's position.
-#[cfg(not(unix))]
-fn read_frame<R: Read>(reader: &mut R, index: u64, len: u32) -> Result<StoredEntry, KernelError> {
-    let body = frames::read_frame(reader, index, len)?;
-    StoredEntry::decode(&body).map_err(|_| KernelError::Corrupt { index })
 }
 
 impl FileLogStorage {
@@ -102,6 +95,37 @@ impl FileLogStorage {
             opened.report,
         ))
     }
+
+    /// [`open`](Self::open), also returning each accepted frame's decoded
+    /// [`StoredEntry`] in log order.
+    ///
+    /// Entries are decoded once while the frames are scanned and checked, so
+    /// replaying callers such as [`ActionLog::open_file`](super::ActionLog::open_file)
+    /// do not reopen the file or re-check CRC32C a second time. Recovery and
+    /// corruption behavior is identical to [`open`](Self::open).
+    pub fn open_with_entries(
+        path: impl AsRef<Path>,
+    ) -> Result<(Self, OpenReport, Vec<StoredEntry>), KernelError> {
+        let path = path.as_ref().to_path_buf();
+        let frames::Opened {
+            file,
+            frames,
+            end,
+            bodies,
+            report,
+        } = frames::open(&path, TailRule::M1, |body| StoredEntry::decode(body).ok())?;
+        Ok((
+            Self {
+                path,
+                file,
+                frames,
+                end,
+                append_state: AppendState::default(),
+            },
+            report,
+            bodies,
+        ))
+    }
 }
 impl LogStorage for FileLogStorage {
     /// Writes the frame and `sync_data`s it before returning. If the write or
@@ -111,27 +135,18 @@ impl LogStorage for FileLogStorage {
     /// unchanged, and further appends are refused with
     /// [`KernelError::AppendStateUncertain`] until the log is reopened.
     fn append(&mut self, stored: &StoredEntry) -> Result<(), KernelError> {
-        let body = stored.encode()?;
-        frames::append(
-            &mut self.file,
-            &mut self.frames,
-            &mut self.end,
-            &mut self.append_state,
-            &body,
-        )
+        self.append_batch(std::slice::from_ref(stored))
     }
 
     fn append_batch(&mut self, entries: &[StoredEntry]) -> Result<(), KernelError> {
-        let mut bodies = Vec::with_capacity(entries.len());
-        for stored in entries {
-            bodies.push(stored.encode()?);
-        }
-        frames::append_batch(
+        frames::append_batch_with(
             &mut self.file,
             &mut self.frames,
             &mut self.end,
             &mut self.append_state,
-            &bodies,
+            entries,
+            StoredEntry::encoded_len_hint,
+            StoredEntry::encode_into,
         )
     }
 
@@ -144,17 +159,17 @@ impl LogStorage for FileLogStorage {
             .ok()
             .and_then(|i| self.frames.get(i))
             .ok_or_else(index_out_of_range)?;
+        let mut buf = Vec::new();
         #[cfg(unix)]
-        {
-            let body = frames::read_frame_at(&self.file, frame.offset, index, frame.len)?;
-            StoredEntry::decode(&body).map_err(|_| KernelError::Corrupt { index })
-        }
+        let body =
+            frames::read_frame_at_into(&self.file, &mut buf, frame.offset, index, frame.len)?;
         #[cfg(not(unix))]
-        {
+        let body = {
             let mut file = regular_file::open(&self.path, false)?;
             file.seek(SeekFrom::Start(frame.offset))?;
-            read_frame(&mut file, index, frame.len)
-        }
+            frames::read_frame_into(&mut file, &mut buf, index, frame.len)?
+        };
+        StoredEntry::decode(body).map_err(|_| KernelError::Corrupt { index })
     }
 
     fn iter(&self) -> Box<dyn Iterator<Item = Result<StoredEntry, KernelError>> + '_> {
