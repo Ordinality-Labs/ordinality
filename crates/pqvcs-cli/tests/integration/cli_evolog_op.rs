@@ -716,7 +716,7 @@ fn op_show_and_op_diff_refuse_ambiguous_op_id_prefixes() {
 
     let log_path = ord.work().join(".ord").join("oplog");
     let (mut log, _) = OpLogFile::open(&log_path).unwrap();
-    let duplicate = log.records().last().unwrap().clone();
+    let duplicate = log.get(log.len() - 1).unwrap();
     log.append(&duplicate).unwrap();
     drop(log);
 

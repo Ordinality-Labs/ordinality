@@ -107,18 +107,48 @@ impl StoredRecord {
     /// record type, signed header, header/signature algorithm match, then the
     /// record fields and their header checks.
     pub fn decode_signed_payload<T: Signable>(&self) -> Result<Payload<T>, DecodeError> {
-        let mut d = Decoder::new(&self.payload, T::TAG)?;
-        let header = SignedHeader::decode_from(&mut d)?;
-        if header.alg != self.signature.alg() {
-            return Err(DecodeError::InvalidValue {
-                field: "signature algorithm id",
-            });
-        }
-        let record = T::decode_fields(&mut d)?;
-        d.finish()?;
-        record.check_header(&header)?;
-        Ok(Payload { header, record })
+        decode_signed_payload_bytes(&self.payload, self.signature.alg())
     }
+
+    /// Validates a canonical `StoredRecord` frame body and decodes its signed
+    /// payload of type `T` directly from `bytes` without allocating `Vec<u8>`
+    /// copies of the payload or signature.
+    ///
+    /// Returns the borrowed canonical payload slice together with the decoded
+    /// [`Payload<T>`]. Applies the exact same container and header validation
+    /// order as [`StoredRecord::decode`] followed by
+    /// [`StoredRecord::decode_signed_payload`].
+    pub fn decode_borrowed_signed_payload<T: Signable>(
+        bytes: &[u8],
+    ) -> Result<(&[u8], Payload<T>), DecodeError> {
+        let mut d = Decoder::new(bytes, Self::TAG)?;
+        let payload = d.bytes()?;
+        let alg = d.bytes()?;
+        let _signature = d.bytes()?;
+        d.finish()?;
+        let alg = SigAlgorithm::from_id(alg).ok_or(DecodeError::InvalidValue {
+            field: "signature algorithm id",
+        })?;
+        let decoded = decode_signed_payload_bytes(payload, alg)?;
+        Ok((payload, decoded))
+    }
+}
+
+fn decode_signed_payload_bytes<T: Signable>(
+    payload: &[u8],
+    sig_alg: SigAlgorithm,
+) -> Result<Payload<T>, DecodeError> {
+    let mut d = Decoder::new(payload, T::TAG)?;
+    let header = SignedHeader::decode_from(&mut d)?;
+    if header.alg != sig_alg {
+        return Err(DecodeError::InvalidValue {
+            field: "signature algorithm id",
+        });
+    }
+    let record = T::decode_fields(&mut d)?;
+    d.finish()?;
+    record.check_header(&header)?;
+    Ok(Payload { header, record })
 }
 
 /// A signer's public key file: one Typed_Public_Key.

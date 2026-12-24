@@ -111,7 +111,7 @@ pub struct GcSummary {
     /// Whether the pre-prune orphan safety guard would block (or blocked) a non-`--force` run.
     pub guard_blocked: bool,
     /// Blocking orphan items reported by the shared read-only orphan scanner.
-    pub(crate) blocking_orphans: Vec<OrphanItem>,
+    pub blocking_orphans: Vec<OrphanItem>,
     /// Revision ID prefix of the `RESCUE` (9) operation recorded under `--force`, if any.
     pub rescued_revision: Option<String>,
 }

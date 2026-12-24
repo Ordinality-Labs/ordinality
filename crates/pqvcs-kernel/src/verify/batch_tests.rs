@@ -336,13 +336,57 @@ fn verify_local_ops_batches_pools_across_signers_chunks_and_preserves_precedence
     assert!(mixed_results[5].is_ok());
     assert!(mixed_results[6].is_ok());
 
-    // Confirm every batch matches verify_local_ops.
-    for ((ops, pk), batch_res) in mixed_batches.iter().zip(mixed_results.iter()) {
+    // Confirm every batch matches verify_local_ops and verify_local_ops_batches_decoded.
+    let decoded_payloads: Vec<Vec<crate::record::Payload<LocalOperationRecord>>> = mixed_batches
+        .iter()
+        .map(|(ops, _)| ops.iter().map(|op| op.decode_payload().unwrap()).collect())
+        .collect();
+    let borrowed_vecs: Vec<Vec<BorrowedLocalOp<'_>>> = mixed_batches
+        .iter()
+        .zip(&decoded_payloads)
+        .map(|((ops, _), payloads)| {
+            ops.iter()
+                .zip(payloads)
+                .map(|(signed, payload)| BorrowedLocalOp {
+                    signed,
+                    header: &payload.header,
+                    record: &payload.record,
+                })
+                .collect()
+        })
+        .collect();
+    let decoded_batches: Vec<(&[BorrowedLocalOp<'_>], &PublicKey)> = borrowed_vecs
+        .iter()
+        .zip(&mixed_batches)
+        .map(|(borrowed, (_, pk))| (borrowed.as_slice(), *pk))
+        .collect();
+    let decoded_results = v.verify_local_ops_batches_decoded(&decoded_batches);
+    assert_eq!(decoded_results.len(), mixed_results.len());
+
+    for (((ops, pk), batch_res), (decoded_res, borrowed)) in mixed_batches
+        .iter()
+        .zip(mixed_results.iter())
+        .zip(decoded_results.iter().zip(borrowed_vecs.iter()))
+    {
         let single_res = v.verify_local_ops(ops, pk);
+        let single_decoded = v.verify_local_ops_decoded(borrowed, pk);
         match (batch_res, single_res) {
             (Ok(()), Ok(())) => {}
             (Err((_, b)), Err(s)) => assert_eq!(b.to_string(), s.to_string()),
             (b, s) => panic!("mismatch: batch={b:?}, single={s:?}"),
+        }
+        match (batch_res, decoded_res) {
+            (Ok(()), Ok(())) => {}
+            (Err((bp, be)), Err((dp, de))) => {
+                assert_eq!(bp, dp);
+                assert_eq!(be.to_string(), de.to_string());
+            }
+            (b, d) => panic!("mismatch: batch={b:?}, decoded={d:?}"),
+        }
+        match (decoded_res, single_decoded) {
+            (Ok(()), Ok(())) => {}
+            (Err((_, de)), Err(se)) => assert_eq!(de.to_string(), se.to_string()),
+            (d, s) => panic!("mismatch: decoded_batch={d:?}, single_decoded={s:?}"),
         }
     }
 }

@@ -40,7 +40,7 @@ use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
-pub(crate) use store::collect_gc_roots;
+pub use store::collect_gc_roots;
 use store::{
     delete_shelf, load_all_shelves, load_shelf, shelf_exists, validate_shelf_name, write_shelf,
     ShelfManifest, SHELF_SCHEMA,
@@ -163,7 +163,7 @@ pub struct ShelveDropArgs {
 }
 
 /// Dispatches an `ord shelve` subcommand.
-pub(crate) fn shelve(command: &ShelveCommand, ctx: &RunContext) -> Result<(), CliError> {
+pub fn shelve(command: &ShelveCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         ShelveCommand::Push(args) => push(args, ctx),
         ShelveCommand::List(args) => list(args, ctx),
