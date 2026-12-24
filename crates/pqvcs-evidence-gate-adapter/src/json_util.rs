@@ -171,26 +171,30 @@ pub(crate) fn parse_vector_family<'a>(
 }
 
 pub(crate) fn read_json_file(path: &Path) -> Result<Value, AdapterError> {
+    read_json_file_with_limit(path, MAX_JSON_PACKET_BYTES)
+}
+
+fn read_json_file_with_limit(path: &Path, max_bytes: u64) -> Result<Value, AdapterError> {
     let file =
         pqvcs_kernel::regular_file::open_read_only(path).map_err(|error| input(path, error))?;
     let metadata = file.metadata().map_err(|error| input(path, error))?;
     if !metadata.is_file() {
         return Err(input(path, "expected a regular file"));
     }
-    if metadata.len() > MAX_JSON_PACKET_BYTES {
+    if metadata.len() > max_bytes {
         return Err(input(
             path,
-            format!("file exceeds maximum size of {MAX_JSON_PACKET_BYTES} bytes"),
+            format!("file exceeds maximum size of {max_bytes} bytes"),
         ));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_JSON_PACKET_BYTES.saturating_add(1))
+    file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|error| input(path, error))?;
-    if !u64::try_from(bytes.len()).is_ok_and(|len| len <= MAX_JSON_PACKET_BYTES) {
+    if !u64::try_from(bytes.len()).is_ok_and(|len| len <= max_bytes) {
         return Err(input(
             path,
-            format!("file exceeds maximum size of {MAX_JSON_PACKET_BYTES} bytes"),
+            format!("file exceeds maximum size of {max_bytes} bytes"),
         ));
     }
     let value: Value = serde_json::from_slice(&bytes).map_err(|error| input(path, error))?;
@@ -502,14 +506,16 @@ mod tests {
             std::env::temp_dir().join(format!("pqvcs-json-util-test-size-{}", std::process::id()));
         let at_limit_path = base.with_extension("at-limit.json");
         let over_limit_path = base.with_extension("over-limit.json");
+        let over_default_limit_path = base.with_extension("over-default-limit.json");
 
-        let max_len = usize::try_from(MAX_JSON_PACKET_BYTES).unwrap();
+        let small_limit = 64u64;
+        let max_len = usize::try_from(small_limit).unwrap();
         let mut at_limit_bytes = vec![b' '; max_len];
         at_limit_bytes[max_len - 2] = b'{';
         at_limit_bytes[max_len - 1] = b'}';
         fs::write(&at_limit_path, &at_limit_bytes).unwrap();
 
-        let parsed = read_json_file(&at_limit_path).unwrap();
+        let parsed = read_json_file_with_limit(&at_limit_path, small_limit).unwrap();
         assert_eq!(parsed, json!({}));
 
         let mut over_limit_bytes = vec![b' '; max_len + 1];
@@ -517,14 +523,26 @@ mod tests {
         over_limit_bytes[max_len] = b'}';
         fs::write(&over_limit_path, &over_limit_bytes).unwrap();
 
-        let err = read_json_file(&over_limit_path).unwrap_err();
+        let err = read_json_file_with_limit(&over_limit_path, small_limit).unwrap_err();
         assert!(matches!(err, AdapterError::Input(_)));
-        assert!(err.to_string().contains(&format!(
+        assert!(err
+            .to_string()
+            .contains(&format!("exceeds maximum size of {small_limit} bytes")));
+
+        assert_eq!(MAX_JSON_PACKET_BYTES, 16 * 1024 * 1024);
+        let sparse = fs::File::create(&over_default_limit_path).unwrap();
+        sparse.set_len(MAX_JSON_PACKET_BYTES + 1).unwrap();
+        drop(sparse);
+
+        let default_err = read_json_file(&over_default_limit_path).unwrap_err();
+        assert!(matches!(default_err, AdapterError::Input(_)));
+        assert!(default_err.to_string().contains(&format!(
             "exceeds maximum size of {MAX_JSON_PACKET_BYTES} bytes"
         )));
 
         let _ = fs::remove_file(&at_limit_path);
         let _ = fs::remove_file(&over_limit_path);
+        let _ = fs::remove_file(&over_default_limit_path);
     }
 
     #[cfg(unix)]

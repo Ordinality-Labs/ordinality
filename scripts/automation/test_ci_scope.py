@@ -195,7 +195,6 @@ class CiScopeTest(unittest.TestCase):
                 "deps",
                 "actions",
                 "action_pins",
-                "automation",
                 "cache_pruning",
                 "sign_action",
                 "fault",
@@ -1383,18 +1382,30 @@ class CiScopeTest(unittest.TestCase):
             ),
             ([".mergify.yml"], ["test_required_checks"]),
             (["scripts/automation/ruleset_sync.py"], ["test_required_checks"]),
-            ([".github/workflows/codeql.yml"], ["test_ci_scope"]),
+            ([".github/workflows/codeql.yml"], ["test_ci_scope", "test_workflow_cache_keys"]),
             ([".github/codeql/codeql-config.yml"], ["test_ci_scope"]),
             (
                 [".github/workflows/check.yml"],
-                ["test_ci_scope", "test_required_checks", "test_workflow_concurrency"],
+                [
+                    "test_ci_scope",
+                    "test_required_checks",
+                    "test_workflow_cache_keys",
+                    "test_workflow_concurrency",
+                ],
             ),
-            ([".github/workflows/repro.yml"], ["test_workflow_concurrency"]),
-            ([".github/workflows/bencher.yml"], ["test_workflow_concurrency"]),
+            (
+                [".github/workflows/repro.yml"],
+                ["test_workflow_cache_keys", "test_workflow_concurrency"],
+            ),
+            (
+                [".github/workflows/bencher.yml"],
+                ["test_workflow_cache_keys", "test_workflow_concurrency"],
+            ),
+            ([".github/workflows/nightly.yml"], ["test_workflow_cache_keys"]),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
-            (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks"]),
+            (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks", "test_naming_guard"]),
             ([".githooks/pre-commit"], ["test_githooks"]),
-            (["scripts/cargo-env.sh"], ["test_githooks"]),
+            (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_githooks"]),
             (
                 ["scripts/check.sh"],
                 [
@@ -1427,7 +1438,11 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/automation/stitch_snapshot.py"], ["test_stitch_snapshot"]),
             (["scripts/automation/test_diff_pe_summary.py"], ["test_diff_pe_summary"]),
             (["scripts/sccache-probe.sh"], ["test_ci_runner"]),
-            (["actions/setup-rust-toolchain/action.yml"], ["test_ci_scope"]),
+            (
+                ["actions/setup-rust-toolchain/action.yml"],
+                ["test_ci_scope", "test_workflow_cache_keys"],
+            ),
+            (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
             (["AGENTS.md"], ["test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
             (["Cargo.toml"], ["test_ci_scope", "test_stitch_snapshot"]),
@@ -2873,7 +2888,44 @@ elif "files" in payload:
         )
         self.assertNotIn("needs.scope.outputs.rust", windows_gate)
 
-    def test_check_workflow_runs_linux_automation_in_parallel_with_scope(self) -> None:
+    def test_check_mode_gha_emits_automation_and_m8_lab_outputs(self) -> None:
+        repo, base = self.init_repo()
+        pr_cases = (
+            ("docs-only-auto", "README.md", "docs update\n", "false", "false"),
+            ("auto-only", "scripts/automation/dummy.py", "# automation\n", "true", "false"),
+            ("m8-lab-only", "scripts/m8-lab/m8_lab.py", "# m8 lab\n", "false", "true"),
+        )
+        last_head = base
+        for branch, rel_path, content, exp_auto, exp_m8 in pr_cases:
+            with self.subTest(branch=branch):
+                git(repo, "checkout", "-B", branch, base)
+                target = repo / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+                git(repo, "add", rel_path)
+                git(repo, "commit", "-m", f"edit {rel_path}")
+                last_head = git(repo, "rev-parse", "HEAD")
+                out = self.run_gha_mode(
+                    repo,
+                    {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": last_head},
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual(out["automation"], exp_auto)
+                self.assertEqual(out["m8_lab"], exp_m8)
+                self.assertEqual(out["linux_rust"], "false")
+
+        for label, env_overrides in (
+            ("workflow_dispatch", {"EVENT_NAME": "workflow_dispatch"}),
+            ("zero_base_diff", {"EVENT_NAME": "pull_request", "BASE_SHA": ZERO_OID, "HEAD_SHA": last_head}),
+        ):
+            with self.subTest(fail_open=label):
+                out = self.run_gha_mode(repo, env_overrides, mode="check", include_metadata=True)
+                self.assertEqual(out["automation"], "true")
+                self.assertEqual(out["m8_lab"], "true")
+                self.assertEqual(out["linux_rust"], "true")
+
+    def test_check_workflow_gates_linux_automation_on_scope_outputs(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
         self.assertIsNone(
@@ -2892,16 +2944,10 @@ elif "files" in payload:
             return match.group(1)
 
         scope_body = job_body("scope")
-        for omitted_step in (
-            "Test worker helpers",
-            "Test M8 lab harness",
-            "Check M4 review risks",
-        ):
-            self.assertNotIn(
-                omitted_step,
-                scope_body,
-                f"scope must not run {omitted_step!r}",
-            )
+        for omitted_step in ("Test worker helpers", "Test M8 lab harness", "Check M4 review risks"):
+            self.assertNotIn(omitted_step, scope_body, f"scope must not run {omitted_step!r}")
+        self.assertIn("automation: ${{ steps.scope.outputs.automation }}", scope_body)
+        self.assertIn("m8_lab: ${{ steps.scope.outputs.m8_lab }}", scope_body)
         self.assertIn("fetch-depth: 1", scope_body)
         self.assertNotIn(
             "fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}",
@@ -2911,37 +2957,44 @@ elif "files" in payload:
         auto_body = job_body("linux_automation")
         auto_lines = {line.strip() for line in auto_body.splitlines()}
         self.assertIn("name: check (linux automation)", auto_lines)
+        self.assertIn("needs: [scope]", auto_lines)
         self.assertIn("runs-on: ubuntu-latest", auto_lines)
         self.assertIn("timeout-minutes: 5", auto_lines)
         self.assertIn(
-            "if: github.event_name != 'pull_request' || github.event.pull_request.draft != true",
+            "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.automation == 'true' || needs.scope.outputs.m8_lab == 'true' || (github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'))",
             auto_lines,
-        )
-        self.assertIsNone(
-            re.search(r"^    needs:", auto_body, flags=re.MULTILINE),
-            "linux_automation must not declare needs so it runs in parallel with scope",
         )
         self.assertIn(
             "fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}",
             auto_lines,
         )
-        self.assertIn("- name: Test worker helpers", auto_lines)
-        self.assertIn("run: python3 scripts/automation/run_tests.py", auto_lines)
-        self.assertIn("- name: Test M8 lab harness", auto_lines)
+
+        def auto_step_lines(step_name: str) -> set[str]:
+            step_match = re.search(
+                rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)",
+                auto_body,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(step_match, f"missing {step_name} step in linux_automation")
+            assert step_match is not None
+            return {line.strip() for line in step_match.group(1).splitlines()}
+
+        worker_lines = auto_step_lines("Test worker helpers")
+        self.assertIn("if: needs.scope.outputs.automation == 'true'", worker_lines)
+        self.assertIn("run: python3 scripts/automation/run_tests.py", worker_lines)
+
+        m8_lab_lines = auto_step_lines("Test M8 lab harness")
+        self.assertIn("if: needs.scope.outputs.m8_lab == 'true'", m8_lab_lines)
         self.assertIn(
             "run: python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'",
-            auto_lines,
+            m8_lab_lines,
         )
 
-        review_step = re.search(
-            r"^      - name: Check M4 review risks\n(.*?)(?=^      - |\Z)",
-            auto_body,
-            flags=re.MULTILINE | re.DOTALL,
+        review_lines = auto_step_lines("Check M4 review risks")
+        self.assertIn(
+            "if: github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'",
+            review_lines,
         )
-        self.assertIsNotNone(review_step, "missing Check M4 review risks step in linux_automation")
-        assert review_step is not None
-        review_lines = {line.strip() for line in review_step.group(1).splitlines()}
-        self.assertIn("if: github.event_name == 'pull_request'", review_lines)
         self.assertIn(
             'python3 scripts/automation/review_check.py --base HEAD^1 --head HEAD >> "$GITHUB_STEP_SUMMARY"',
             review_lines,
@@ -2954,10 +3007,10 @@ elif "files" in payload:
         needs_jobs = [item.strip() for item in needs_match.group(1).split(",")]
         self.assertIn("scope", needs_jobs)
         self.assertIn("linux_automation", needs_jobs)
-        self.assertIn(
-            "LINUX_AUTOMATION_RESULT: ${{ needs.linux_automation.result }}",
-            {line.strip() for line in linux_body.splitlines()},
-        )
+        linux_lines = {line.strip() for line in linux_body.splitlines()}
+        self.assertIn("SCOPE_AUTOMATION: ${{ needs.scope.outputs.automation }}", linux_lines)
+        self.assertIn("SCOPE_M8_LAB: ${{ needs.scope.outputs.m8_lab }}", linux_lines)
+        self.assertIn("LINUX_AUTOMATION_RESULT: ${{ needs.linux_automation.result }}", linux_lines)
 
         windows_body = job_body("windows")
         self.assertIn(
@@ -2977,271 +3030,64 @@ elif "files" in payload:
             for line in gate_run_match.group(1).splitlines()
         )
 
+        def non_rust_env(**overrides: str) -> dict[str, str]:
+            base_env = {
+                "EVENT_NAME": "pull_request",
+                "SCOPE_RESULT": "success",
+                "SCOPE_SKIP": "false",
+                "SCOPE_LINUX_RUST": "false",
+                "SCOPE_ACTIONS": "false",
+                "SCOPE_AUTOMATION": "false",
+                "SCOPE_M8_LAB": "false",
+                "SCOPE_SIGN_ACTION": "false",
+                "LINUX_AUTOMATION_RESULT": "skipped",
+                "LINUX_BUILD_RESULT": "skipped",
+                "LINUX_STATIC_RESULT": "skipped",
+                "LINUX_SECONDARY_RESULT": "skipped",
+                "LINUX_SHARD_RESULT": "skipped",
+                "LINUX_SIGN_ACTION_RESULT": "skipped",
+                "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+            }
+            base_env.update(overrides)
+            return base_env
+
+        def rust_env(**overrides: str) -> dict[str, str]:
+            base_env = non_rust_env(
+                SCOPE_LINUX_RUST="true",
+                SCOPE_FAULT="true",
+                SCOPE_NO_DEFAULT="true",
+                SCOPE_E5="true",
+                LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection","E5"]',
+                LINUX_AUTOMATION_RESULT="success",
+                LINUX_BUILD_RESULT="success",
+                LINUX_STATIC_RESULT="success",
+                LINUX_SECONDARY_RESULT="success",
+                LINUX_SHARD_RESULT="success",
+            )
+            base_env.update(overrides)
+            return base_env
+
         cases = [
             # (label, env_overrides, expected_rc, expected_verify)
-            (
-                "draft_pr_skips_automation_and_rust",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "true",
-                    "SCOPE_LINUX_RUST": "",
-                    "SCOPE_ACTIONS": "",
-                    "SCOPE_SIGN_ACTION": "",
-                    "LINUX_AUTOMATION_RESULT": "skipped",
-                    "LINUX_BUILD_RESULT": "skipped",
-                    "LINUX_STATIC_RESULT": "skipped",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
-                0,
-                "verify=false",
-            ),
-            (
-                "non_rust_ready_pr_passes_when_automation_succeeds",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "false",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "skipped",
-                    "LINUX_STATIC_RESULT": "skipped",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
-                0,
-                "verify=false",
-            ),
-            (
-                "non_rust_sign_action_pr_passes_when_sign_action_succeeds",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "false",
-                    "SCOPE_ACTIONS": "true",
-                    "SCOPE_SIGN_ACTION": "true",
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "skipped",
-                    "LINUX_STATIC_RESULT": "skipped",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_SIGN_ACTION_RESULT": "success",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "success",
-                },
-                0,
-                "verify=false",
-            ),
-            (
-                "non_rust_sign_action_pr_fails_when_sign_action_skipped",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "false",
-                    "SCOPE_ACTIONS": "true",
-                    "SCOPE_SIGN_ACTION": "true",
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "skipped",
-                    "LINUX_STATIC_RESULT": "skipped",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "success",
-                },
-                1,
-                None,
-            ),
-            (
-                "non_rust_actions_pr_fails_when_verify_proof_action_skipped",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "false",
-                    "SCOPE_ACTIONS": "true",
-                    "SCOPE_SIGN_ACTION": "true",
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "skipped",
-                    "LINUX_STATIC_RESULT": "skipped",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_SIGN_ACTION_RESULT": "success",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
-                1,
-                None,
-            ),
-            (
-                "non_rust_sign_action_pr_fails_when_sign_action_fails",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "false",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "true",
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "skipped",
-                    "LINUX_STATIC_RESULT": "skipped",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_SIGN_ACTION_RESULT": "failure",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
-                1,
-                None,
-            ),
-            (
-                "non_rust_ready_pr_fails_when_automation_fails",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "false",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
-                    "LINUX_AUTOMATION_RESULT": "failure",
-                    "LINUX_BUILD_RESULT": "skipped",
-                    "LINUX_STATIC_RESULT": "skipped",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
-                1,
-                None,
-            ),
-            (
-                "non_rust_ready_pr_fails_when_automation_cancelled",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "false",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
-                    "LINUX_AUTOMATION_RESULT": "cancelled",
-                    "LINUX_BUILD_RESULT": "skipped",
-                    "LINUX_STATIC_RESULT": "skipped",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
-                1,
-                None,
-            ),
-            (
-                "non_rust_ready_pr_fails_when_automation_skipped",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "false",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
-                    "LINUX_AUTOMATION_RESULT": "skipped",
-                    "LINUX_BUILD_RESULT": "skipped",
-                    "LINUX_STATIC_RESULT": "skipped",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "skipped",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
-                1,
-                None,
-            ),
-            (
-                "rust_ready_pr_passes_when_all_succeed_and_sign_action_skipped",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
-                    "SCOPE_FAULT": "true",
-                    "SCOPE_NO_DEFAULT": "true",
-                    "SCOPE_E5": "true",
-                    "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection","E5"]',
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
-                    "LINUX_SECONDARY_RESULT": "success",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
-                0,
-                "verify=true",
-            ),
-            (
-                "rust_and_sign_action_pr_passes_when_all_succeed",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "true",
-                    "SCOPE_FAULT": "true",
-                    "SCOPE_NO_DEFAULT": "true",
-                    "SCOPE_E5": "true",
-                    "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection","E5"]',
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
-                    "LINUX_SECONDARY_RESULT": "success",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_SIGN_ACTION_RESULT": "success",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
-                0,
-                "verify=true",
-            ),
-            (
-                "rust_and_sign_action_pr_fails_when_sign_action_fails",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "true",
-                    "SCOPE_FAULT": "true",
-                    "SCOPE_NO_DEFAULT": "true",
-                    "SCOPE_E5": "true",
-                    "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection","E5"]',
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
-                    "LINUX_SECONDARY_RESULT": "success",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_SIGN_ACTION_RESULT": "failure",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
-                1,
-                None,
-            ),
-            (
-                "rust_ready_pr_fails_when_automation_fails",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
-                    "SCOPE_FAULT": "true",
-                    "SCOPE_NO_DEFAULT": "true",
-                    "SCOPE_E5": "true",
-                    "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection","E5"]',
-                    "LINUX_AUTOMATION_RESULT": "failure",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
-                    "LINUX_SECONDARY_RESULT": "success",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
-                1,
-                None,
-            ),
+            ("draft_pr_skips_automation_and_rust", non_rust_env(SCOPE_SKIP="true", SCOPE_LINUX_RUST="", SCOPE_ACTIONS="", SCOPE_AUTOMATION="", SCOPE_M8_LAB="", SCOPE_SIGN_ACTION=""), 0, "verify=false"),
+            ("docs_only_pr_passes_when_automation_skipped", non_rust_env(), 0, "verify=false"),
+            ("non_rust_automation_pr_passes_when_automation_succeeds", non_rust_env(SCOPE_AUTOMATION="true", LINUX_AUTOMATION_RESULT="success"), 0, "verify=false"),
+            ("non_rust_automation_pr_fails_when_automation_skipped", non_rust_env(SCOPE_AUTOMATION="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
+            ("non_rust_m8_lab_pr_passes_when_automation_succeeds", non_rust_env(SCOPE_M8_LAB="true", LINUX_AUTOMATION_RESULT="success"), 0, "verify=false"),
+            ("non_rust_m8_lab_pr_fails_when_automation_skipped", non_rust_env(SCOPE_M8_LAB="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
+            ("non_rust_sign_action_pr_passes_when_sign_action_succeeds", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_RESULT="success"), 0, "verify=false"),
+            ("non_rust_sign_action_pr_fails_when_sign_action_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success"), 1, None),
+            ("non_rust_actions_pr_fails_when_verify_proof_action_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"), 1, None),
+            ("non_rust_sign_action_pr_fails_when_sign_action_fails", non_rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="failure"), 1, None),
+            ("non_rust_ready_pr_fails_when_automation_fails", non_rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
+            ("non_rust_ready_pr_fails_when_automation_cancelled", non_rust_env(LINUX_AUTOMATION_RESULT="cancelled"), 1, None),
+            ("rust_ready_pr_passes_when_all_succeed_and_sign_action_skipped", rust_env(), 0, "verify=true"),
+            ("rust_ready_pr_fails_when_automation_skipped", rust_env(LINUX_AUTOMATION_RESULT="skipped"), 1, None),
+            ("rust_push_without_automation_passes_when_automation_skipped", rust_env(EVENT_NAME="push", LINUX_AUTOMATION_RESULT="skipped"), 0, "verify=true"),
+            ("rust_push_with_m8_lab_fails_when_automation_skipped", rust_env(EVENT_NAME="push", SCOPE_M8_LAB="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
+            ("rust_and_sign_action_pr_passes_when_all_succeed", rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"), 0, "verify=true"),
+            ("rust_and_sign_action_pr_fails_when_sign_action_fails", rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="failure"), 1, None),
+            ("rust_ready_pr_fails_when_automation_fails", rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
         ]
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -3409,7 +3255,7 @@ elif "files" in payload:
         assert step_match is not None
         step_lines = [line.strip() for line in step_match.group(1).splitlines()]
         self.assertIn(
-            "key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}",
+            "key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}",
             step_lines,
         )
         self.assertIn(

@@ -147,7 +147,15 @@ fn load_key_file(path: &Path) -> Result<Vec<KeyId>, ToolError> {
         },
         other => other,
     })?;
-    let mut bytes = Vec::new();
+    let hinted = file
+        .metadata()
+        .ok()
+        .map(|meta| meta.len())
+        .filter(|&len| len > 0)
+        .map_or(1024, |len| len.saturating_add(32))
+        .min(KEY_FILE_READ_CAP);
+    let initial_cap = usize::try_from(hinted).unwrap_or(1024);
+    let mut bytes = Vec::with_capacity(initial_cap);
     Read::take(&mut file, KEY_FILE_READ_CAP)
         .read_to_end(&mut bytes)
         .map_err(|source| ToolError::KeyFile {
