@@ -431,7 +431,7 @@ fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let (report, _) = prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
     for warning in &report.warnings {
-        eprintln!("ord: warning: {warning}");
+        crate::helpers::write_warning(&warning.to_string());
     }
 
     let (target, view, from, to) = (|| -> Result<_, CliError> {

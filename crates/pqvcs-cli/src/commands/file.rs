@@ -538,9 +538,9 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         for path in &skipped_conflicted {
             let escaped = escape(path);
             let quoted = shell_quote(&escaped);
-            eprintln!(
-                "ord: warning: skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
-            );
+            crate::helpers::write_warning(&format!(
+                "skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
+            ));
         }
         return print(&out);
     }
@@ -574,9 +574,9 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     for path in &skipped_conflicted {
         let escaped = escape(path);
         let quoted = shell_quote(&escaped);
-        eprintln!(
-            "ord: warning: skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
-        );
+        crate::helpers::write_warning(&format!(
+            "skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
+        ));
     }
     print_paged(&out, ctx)
 }
