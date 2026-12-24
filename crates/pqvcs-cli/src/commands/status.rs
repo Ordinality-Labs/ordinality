@@ -25,7 +25,9 @@ use crate::git::binary::Git;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
-use crate::git::{colocate, index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
+#[cfg(test)]
+use crate::git::MAX_EXPORT_MARKER_BYTES;
+use crate::git::{index, lfs, submodule};
 use crate::helpers::{load_view, write_warning};
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
@@ -445,10 +447,10 @@ fn observe_git(
     idx: &OpIndex,
     bridge: &mut BridgeContext,
 ) -> Result<Option<GitObservation>, CliError> {
-    if !colocate::is_colocated(repo) {
+    if !bridge.probe_mut().is_colocated(repo) {
         return Ok(None);
     }
-    colocate::validate_dot_git(repo.root())?;
+    bridge.probe_mut().validate_dot_git(repo)?;
     let (git, config) = match (bridge.take_git(), bridge.take_config()) {
         (Some(git), Some(config)) => (git, config),
         (Some(git), None) => match config::read(&git, repo) {
@@ -484,7 +486,8 @@ fn observe_git(
         Some(state) => state.clone(),
         None => {
             if bridge.mapping(idx).is_none() {
-                let loaded = crate::git::mapping::load(repo, idx)?;
+                let bridge_cfg = bridge.probe_mut().bridge_config(repo)?;
+                let loaded = crate::git::mapping::load_with_bridge_config(repo, idx, bridge_cfg)?;
                 bridge.set_mapping(idx, loaded);
             }
             let mapping = bridge.mapping(idx);
@@ -511,7 +514,7 @@ fn observe_git(
     if bridge.bridge_marked().is_none() {
         bridge.set_bridge_marked(bridge_marked.clone());
     }
-    let pending_index = pending_index_update(repo)?;
+    let pending_index = bridge.probe_mut().pending_index_update(repo)?;
     bridge.set_git(git);
     bridge.set_config(config.clone());
     Ok(Some(GitObservation::Active {
@@ -615,22 +618,9 @@ fn observe_upstream(git: &Git, state: &GitState) -> Option<UpstreamStatus> {
     })
 }
 
-/// Whether `.ord/git/export-pending` records a pending Git index update.
+#[cfg(test)]
 fn pending_index_update(repo: &Repo) -> Result<bool, CliError> {
-    let path = repo.dir().join("git").join("export-pending");
-    match read_bounded(&path, MAX_EXPORT_MARKER_BYTES) {
-        Ok(BoundedFile::Bytes(bytes)) => Ok(bytes
-            .split(|byte| *byte == b'\n')
-            .any(|line| line == b"index = pending")),
-        Ok(BoundedFile::NotFound) => Ok(false),
-        Ok(BoundedFile::NotRegular) => Err(CliError::GitData(
-            ".ord/git/export-pending is not a regular file",
-        )),
-        Ok(BoundedFile::TooLarge) => Err(CliError::GitData(
-            ".ord/git/export-pending exceeds size limit",
-        )),
-        Err(source) => Err(CliError::Io { path, source }),
-    }
+    crate::bridge_context::ColocatedProbe::default().pending_index_update(repo)
 }
 
 /// Writes the `git:` section. Every byte string Git supplied is escaped.

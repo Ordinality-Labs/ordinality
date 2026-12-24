@@ -63,7 +63,10 @@ fn print_warning(message: &str) {
 }
 
 mod fast_files;
-use fast_files::{fast_files_state_with_mapping, same_git_dir, FastFilesRead};
+use fast_files::{
+    fast_files_state_with_mapping, fast_files_state_with_validated_git_dir, same_git_dir,
+    FastFilesRead,
+};
 
 fn load<T: Canonical>(object_store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&object_store.get(id)?).map_err(KernelError::from)?)
@@ -1730,20 +1733,36 @@ fn import_impl(
     publish: Option<&GitSyncRecord>,
     mut ctx: Option<&mut crate::bridge_context::BridgeContext>,
 ) -> Result<Option<(GitState, ImportSummary)>, CliError> {
-    if !super::colocate::is_colocated(repo) {
+    let colocated = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.probe_mut().is_colocated(repo),
+        None => super::colocate::is_colocated(repo),
+    };
+    if !colocated {
         return Ok(None);
     }
-    super::colocate::validate_dot_git(repo.root())?;
+    let dot_git = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.probe_mut().validate_dot_git(repo)?,
+        None => super::colocate::validate_dot_git(repo.root())?,
+    };
+    let bridge_cfg = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.probe_mut().bridge_config(repo)?,
+        None => super::colocate::read_config(repo)?,
+    };
     let mapping = match ctx.as_deref_mut().and_then(|c| c.take_mapping(idx)) {
         Some(mapping) => mapping,
-        None => super::mapping::load(repo, idx)?,
+        None => super::mapping::load_with_bridge_config(repo, idx, bridge_cfg)?,
     };
     let effective_sync = baseline.or_else(|| mapping.sync_point());
     let mut fast_state = None;
     let mut fast_fallback = None;
     if baseline.is_none() {
-        if let Some(bridge) = super::colocate::read_config(repo)? {
-            match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
+        if let Some(bridge) = bridge_cfg {
+            match fast_files_state_with_validated_git_dir(
+                repo,
+                dot_git.clone(),
+                bridge.object_format,
+                Some(&mapping),
+            ) {
                 FastFilesRead::State(state) => {
                     if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
                         if let Some(ctx) = ctx.as_deref_mut() {
@@ -1752,7 +1771,7 @@ fn import_impl(
                         }
                         return Ok(Some((state, ImportSummary::default())));
                     }
-                    fast_state = Some((repo.root().join(".git"), bridge.object_format, state));
+                    fast_state = Some((dot_git, bridge.object_format, state));
                 }
                 FastFilesRead::Fallback { git_dir, format } => {
                     fast_fallback = Some((git_dir, format));

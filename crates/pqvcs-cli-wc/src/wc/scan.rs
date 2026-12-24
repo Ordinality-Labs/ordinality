@@ -21,7 +21,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::wc::file_kind;
-use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
+use crate::wc::ignore::{git_excludes, git_excludes_for_colocated, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
 use crate::wc::state::{
     fingerprint_of_metadata, mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState,
@@ -326,7 +326,7 @@ pub fn scan_revision_with_store_and_rules(
     };
     // Requirement 5.1: a Repository with a Colocated_Git also reads Git's own
     // exclude files, below every `.gitignore`.
-    let excludes_read = scan.add_excludes(repo.root(), repo.dir());
+    let excludes_read = scan.add_excludes(repo.root(), repo.dir(), git_rules.colocated_git);
     // Steps 1 to 3.
     if excludes_read {
         scan.walk(repo.root(), b"", false)?;
@@ -492,9 +492,14 @@ impl Scan<'_> {
     /// missing, so the files it would keep out could come in, and the caller
     /// keeps the whole working copy as it was instead, as for an unreadable
     /// `.gitignore`.
-    fn add_excludes(&mut self, root: &Path, ord_dir: &Path) -> bool {
-        let Some(files) = git_excludes(root, ord_dir) else {
-            return true;
+    fn add_excludes(&mut self, root: &Path, ord_dir: &Path, colocated_git: Option<bool>) -> bool {
+        let files = match colocated_git {
+            Some(false) => return true,
+            Some(true) => git_excludes_for_colocated(root),
+            None => match git_excludes(root, ord_dir) {
+                Some(files) => files,
+                None => return true,
+            },
         };
         for (source, path) in &files {
             let read = match source {

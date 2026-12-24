@@ -253,20 +253,40 @@ pub(crate) fn cached_version(root: &Path, exe: &Path) -> Option<(u32, u32, u32)>
     cache_key_matches(&cache, &binary).then_some(cache.version)
 }
 
+/// A validated `.ord/git/config-cache` reading together with the cached Git
+/// executable and version when `selected_executable()` matched the cache's
+/// binary path, so callers can construct [`Git`] without re-reading the cache.
+#[derive(Debug, Clone)]
+pub(crate) struct ValidatedConfigCache {
+    pub(crate) config: GitConfig,
+    pub(crate) git_version: Option<(PathBuf, (u32, u32, u32))>,
+}
+
 /// Reads a still-valid cached configuration without starting Git. The cache
 /// ties its version to the Git binary's file key, so an unchanged binary and
 /// unchanged configuration inputs make the cached version the binary's
 /// version. Returns `Ok(None)` when anything does not match; the caller can
 /// then use [`read`] for a fresh reading. Fails closed if `.git` is invalid or
 /// the cached configuration describes an unsupported layout.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn read_cache_valid(repo: &Repo) -> Result<Option<GitConfig>, CliError> {
     super::colocate::validate_dot_git(repo.root())?;
+    Ok(read_cache_valid_validated(repo)?.map(|cached| cached.config))
+}
+
+/// Like [`read_cache_valid`], assuming the caller has already validated
+/// `<repo.root()>/.git`, and also returning the cached `(exe, version)` pair
+/// when `selected_executable()` matches the cache's binary path.
+pub(crate) fn read_cache_valid_validated(
+    repo: &Repo,
+) -> Result<Option<ValidatedConfigCache>, CliError> {
     let cache_path = repo.dir().join("git").join("config-cache");
     let Some(cache) = read_cache(&cache_path) else {
         return Ok(None);
     };
-    if let Some(selected) = super::binary::selected_executable() {
-        if selected != cache.binary.path {
+    let selected = super::binary::selected_executable();
+    if let Some(selected) = selected.as_ref() {
+        if *selected != cache.binary.path {
             return Ok(None);
         }
     }
@@ -277,7 +297,11 @@ pub(crate) fn read_cache_valid(repo: &Repo) -> Result<Option<GitConfig>, CliErro
         return Ok(None);
     }
     super::colocate::validate_supported_layout(&cache.config)?;
-    Ok(Some(cache.config))
+    let git_version = selected.map(|exe| (exe, cache.version));
+    Ok(Some(ValidatedConfigCache {
+        config: cache.config,
+        git_version,
+    }))
 }
 
 /// Whether the non-version parts of a cache key still match the filesystem

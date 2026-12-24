@@ -958,3 +958,31 @@ fn lazy_signer_validates_eagerly_and_defers_key_creation_until_resolve() {
     assert!(notice2.is_empty());
     assert_eq!(first_id, second_id);
 }
+
+#[test]
+fn lazy_signer_verified_key_store_witness_matches_only_verified_pair() {
+    let dir = TestDir::new();
+    let root_a = dir.0.join("wc-a");
+    let root_b = dir.0.join("wc-b");
+    fs::create_dir(&root_a).unwrap();
+    fs::create_dir(&root_b).unwrap();
+    let repo_a = Repo::init(&root_a, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let repo_b = Repo::init(&root_b, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let store_a = KeyStore::file(dir.0.join("keys-a"));
+    let store_b = KeyStore::file(dir.0.join("keys-b"));
+
+    let lazy = LazySigner::from_env(&repo_a, &store_a, NOW, no_env).unwrap();
+    let witness = SignerProvider::verified_key_store(&lazy)
+        .expect("LazySigner must carry a VerifiedKeyStore witness");
+    assert!(witness.matches(repo_a.root(), &store_a));
+    assert!(!witness.matches(repo_b.root(), &store_a));
+    assert!(!witness.matches(repo_a.root(), &store_b));
+    assert!(!witness.matches(repo_b.root(), &store_b));
+
+    let mut notice = Vec::new();
+    let signer = lazy.resolve_with_notice(&mut notice).unwrap();
+    assert!(
+        SignerProvider::verified_key_store(signer).is_none(),
+        "raw Signer must not attest keystore location"
+    );
+}

@@ -292,6 +292,7 @@ fn folded_skip_paths_match_case_and_normalization_variants_without_duplicates() 
     let rules = GitWcRules {
         symlinks_as_files: cfg!(windows),
         sparse: vec![b"Sparse/Hidden.txt".to_vec()],
+        ..GitWcRules::default()
     };
     let (report, _) =
         snapshot_with_rules(&f.repo, &mut f.idx, &f.device, &[], &[], rules, None).unwrap();

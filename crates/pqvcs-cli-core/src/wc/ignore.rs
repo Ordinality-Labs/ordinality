@@ -385,15 +385,21 @@ pub fn git_excludes(root: &Path, sor_dir: &Path) -> Option<Vec<(ExcludeSource, P
     {
         return None;
     }
+    Some(git_excludes_for_colocated(root))
+}
+
+/// Like [`git_excludes`], for callers that have already verified `<root>/.git`
+/// is a real local directory and `<sor_dir>/git/config` is a real regular file.
+pub fn git_excludes_for_colocated(root: &Path) -> Vec<(ExcludeSource, PathBuf)> {
     let mut files = Vec::with_capacity(2);
-    if let Some(path) = user_excludes_file(root) {
+    if let Some(path) = user_excludes_file_colocated(root) {
         files.push((ExcludeSource::ExcludesFile, path));
     }
     files.push((
         ExcludeSource::InfoExclude,
         root.join(".git").join("info").join("exclude"),
     ));
-    Some(files)
+    files
 }
 
 /// What Git's configuration says about `core.excludesFile`.
@@ -407,8 +413,17 @@ enum ExcludesSetting {
 
 /// The file `core.excludesFile` names: the value Git's configuration files
 /// set, or Git's default when none does.
+#[cfg_attr(not(test), allow(dead_code))]
 fn user_excludes_file(root: &Path) -> Option<PathBuf> {
-    match configured_excludes_file(root) {
+    user_excludes_file_inner(root, false)
+}
+
+fn user_excludes_file_colocated(root: &Path) -> Option<PathBuf> {
+    user_excludes_file_inner(root, true)
+}
+
+fn user_excludes_file_inner(root: &Path, dot_git_verified: bool) -> Option<PathBuf> {
+    match configured_excludes_file_inner(root, dot_git_verified) {
         Some(ExcludesSetting::File(path)) => Some(path),
         Some(ExcludesSetting::Off) => None,
         None => default_excludes_file(),
@@ -423,9 +438,14 @@ fn user_excludes_file(root: &Path) -> Option<PathBuf> {
 /// `git -c` or GIT_CONFIG_* options would override is not seen.`
 ///
 /// The last `core.excludesFile` set, later files winning as Git orders them.
+#[cfg_attr(not(test), allow(dead_code))]
 fn configured_excludes_file(root: &Path) -> Option<ExcludesSetting> {
+    configured_excludes_file_inner(root, false)
+}
+
+fn configured_excludes_file_inner(root: &Path, dot_git_verified: bool) -> Option<ExcludesSetting> {
     let mut value = None;
-    let files = config_files(root);
+    let files = config_files_inner(root, dot_git_verified);
     for (file, follow_symlinks) in &files {
         let read = if *follow_symlinks {
             read_bounded_following_symlinks(file, MAX_GIT_CONFIG_BYTES)
@@ -449,7 +469,7 @@ fn configured_excludes_file(root: &Path) -> Option<ExcludesSetting> {
 /// The boolean indicates whether symlinks are followed: system and user-level
 /// global config files may be symlinks (for example, managed dotfiles), while
 /// the repository-local `.git/config` is untrusted and must not follow symlinks.
-fn config_files(root: &Path) -> Vec<(PathBuf, bool)> {
+fn config_files_inner(root: &Path, dot_git_verified: bool) -> Vec<(PathBuf, bool)> {
     let mut files = Vec::new();
     // Ignore `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_GLOBAL` to match
     // `REMOVED_ENVIRONMENT` in `git/binary.rs`.
@@ -463,7 +483,7 @@ fn config_files(root: &Path) -> Vec<(PathBuf, bool)> {
         files.push((home.join(".gitconfig"), true));
     }
     let dot_git = root.join(".git");
-    if crate::helpers::is_real_dir(&dot_git) {
+    if dot_git_verified || crate::helpers::is_real_dir(&dot_git) {
         files.push((dot_git.join("config"), false));
     }
     files

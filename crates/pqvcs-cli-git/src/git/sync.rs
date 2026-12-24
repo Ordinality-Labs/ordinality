@@ -2222,7 +2222,19 @@ pub fn resume_export(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
 ) -> Result<(), CliError> {
-    resume_export_with_policy(repo, idx, signer, false)
+    resume_export_with_policy(repo, idx, signer, false, None)
+}
+
+/// Same as [`resume_export`], reusing [`BridgeContext`]'s [`ColocatedProbe`]
+/// for the `.ord/git/export-pending` check and invalidating cached bridge state
+/// only when recovery actually runs.
+pub fn resume_export_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    ctx: &mut crate::bridge_context::BridgeContext,
+) -> Result<(), CliError> {
+    resume_export_with_policy(repo, idx, signer, false, Some(ctx))
 }
 
 /// Resumes an interrupted export for a recovery command (`ord undo`,
@@ -2234,7 +2246,19 @@ pub fn resume_export_for_recovery(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
 ) -> Result<(), CliError> {
-    resume_export_with_policy(repo, idx, signer, true)
+    resume_export_with_policy(repo, idx, signer, true, None)
+}
+
+/// Same as [`resume_export_for_recovery`], reusing [`BridgeContext`]'s
+/// [`ColocatedProbe`] for the `.ord/git/export-pending` check and invalidating
+/// cached bridge state only when recovery actually runs.
+pub fn resume_export_for_recovery_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    ctx: &mut crate::bridge_context::BridgeContext,
+) -> Result<(), CliError> {
+    resume_export_with_policy(repo, idx, signer, true, Some(ctx))
 }
 
 fn resume_export_with_policy(
@@ -2242,10 +2266,28 @@ fn resume_export_with_policy(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
     allow_supersede_ref_conflict: bool,
+    mut ctx: Option<&mut crate::bridge_context::BridgeContext>,
 ) -> Result<(), CliError> {
-    if !marker_exists(repo) {
+    let has_marker = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.probe_mut().has_pending_export(repo),
+        None => marker_exists(repo),
+    };
+    if !has_marker {
         return Ok(());
     }
+    let result = resume_export_marker(repo, idx, signer, allow_supersede_ref_conflict);
+    if let Some(ctx) = ctx {
+        ctx.invalidate_after_export();
+    }
+    result
+}
+
+fn resume_export_marker(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    allow_supersede_ref_conflict: bool,
+) -> Result<(), CliError> {
     super::colocate::validate_dot_git(repo.root())?;
     let (git, cfg) = match config::find_and_read(repo) {
         Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
