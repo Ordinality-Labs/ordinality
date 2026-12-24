@@ -912,6 +912,26 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(err_proc.returncode, 1, err_proc.stdout + err_proc.stderr)
         self.assertIn("failed to delete cache 6003", err_proc.stderr)
 
+    def _cache_entry(self, cid: int, ref: str, key: str, created: str, accessed: str, size: int) -> dict[str, object]:
+        return {"id": cid, "ref": ref, "key": key, "created_at": created, "last_accessed_at": accessed, "size_in_bytes": size}
+
+    def test_daily_bucket_keys_group_by_lane_and_keep_newest_day(self) -> None:
+        tc, lock, p1, p2, mf, src = ("a" * 64, "b" * 64, "c" * 64, "d" * 64, "e" * 64, "f" * 64)
+        caches = [
+            # Linux build: legacy source-hashed entry + two daily-bucket entries -> keep newest day (7003)
+            self._cache_entry(7001, "refs/heads/main", f"rust-target-build-Linux-X64-{tc}-{lock}-{p1}-{src}", "2026-12-21T12:00:00Z", "2026-12-21T12:00:00Z", 310_000_000),
+            self._cache_entry(7002, "refs/heads/main", f"rust-target-build-Linux-X64-{tc}-{lock}-{p2}-{mf}-2026-12-22", "2026-12-22T01:00:00Z", "2026-12-22T23:00:00Z", 310_000_000),
+            self._cache_entry(7003, "refs/heads/main", f"rust-target-build-Linux-X64-{tc}-{lock}-{p2}-{mf}-2026-12-23", "2026-12-23T00:15:00Z", "2026-12-23T00:15:00Z", 310_000_000),
+            # Windows NoDefaultTests: two daily-bucket entries -> keep newest day (7102)
+            self._cache_entry(7101, "refs/heads/main", f"rust-target-NoDefaultTests-Windows-X64-{tc}-{lock}-{p2}-{mf}-2026-12-22", "2026-12-22T02:00:00Z", "2026-12-22T18:00:00Z", 200_000_000),
+            self._cache_entry(7102, "refs/heads/main", f"rust-target-NoDefaultTests-Windows-X64-{tc}-{lock}-{p2}-{mf}-2026-12-23", "2026-12-23T00:20:00Z", "2026-12-23T00:20:00Z", 200_000_000),
+        ]
+        env, deleted_log = self.make_gh_stub(caches)
+        proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", "2026-12-23T12:00:00Z")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(set(deleted_ids), {"7001", "7002", "7101"})
+
     def test_classify_and_prune_action_build_caches(self) -> None:
         mod = _load_prune_gha_module()
         for key, expected_group in (
@@ -922,42 +942,33 @@ cat "{caches_file.as_posix()}"
         ):
             self.assertEqual(mod.classify_cache_key(key), ("action-build", expected_group))
         for unmanaged in (
-            "ord-verify-proof-build-Linux-X64",
-            "pqvcs-sign-build-Linux-X64",
-            "pqvcs-build-firewall-Linux-X64",
-            "ord-verify-proof-toolchain-Linux-X64-tc1",
-            "rust-toolchain-Linux-X64-1.100.1",
-            "mold-Linux-X64-3.0.0",
-            "cargo-deny-Linux-X64-0.22.3",
-            "gitleaks-cache-Linux-X64-8.24.3",
-            "cargo-nextest-Linux-X64-0.9.152",
+            "ord-verify-proof-build-Linux-X64", "pqvcs-sign-build-Linux-X64", "pqvcs-build-firewall-Linux-X64",
+            "ord-verify-proof-toolchain-Linux-X64-tc1", "rust-toolchain-Linux-X64-1.100.1", "mold-Linux-X64-3.0.0",
+            "cargo-deny-Linux-X64-0.22.3", "gitleaks-cache-Linux-X64-8.24.3", "cargo-nextest-Linux-X64-0.9.152",
         ):
             self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
         self.assertIn("action-build", mod.FAMILY_ORDER)
         self.assertNotIn("ord-verify-proof-toolchain", mod.FAMILY_ORDER)
 
-        def entry(cid: int, ref: str, key: str, ts: str, size: int) -> dict[str, object]:
-            return {"id": cid, "ref": ref, "key": key, "created_at": ts, "last_accessed_at": ts, "size_in_bytes": size}
-
         caches = [
             # Three ord-verify-proof-build-Linux-X64-* on main -> keep newest (7003), delete 7001 and 7002
-            entry(7001, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "2026-12-19T01:00:00Z", 69_000_000),
-            entry(7002, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src2", "2026-12-20T01:00:00Z", 69_000_000),
-            entry(7003, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src3", "2026-12-21T01:00:00Z", 69_000_000),
+            self._cache_entry(7001, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "2026-12-19T01:00:00Z", "2026-12-19T01:00:00Z", 69_000_000),
+            self._cache_entry(7002, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src2", "2026-12-20T01:00:00Z", "2026-12-20T01:00:00Z", 69_000_000),
+            self._cache_entry(7003, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src3", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 69_000_000),
             # Two pqvcs-sign-build-Linux-X64-* on main -> keep newest (7012), delete 7011
-            entry(7011, "refs/heads/main", "pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "2026-12-19T01:00:00Z", 45_000_000),
-            entry(7012, "refs/heads/main", "pqvcs-sign-build-Linux-X64-tc1-lock1-src2", "2026-12-21T01:00:00Z", 45_000_000),
+            self._cache_entry(7011, "refs/heads/main", "pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "2026-12-19T01:00:00Z", "2026-12-19T01:00:00Z", 45_000_000),
+            self._cache_entry(7012, "refs/heads/main", "pqvcs-sign-build-Linux-X64-tc1-lock1-src2", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 45_000_000),
             # Two pqvcs-build-firewall-Linux-X64-* on main -> keep newest (7022), delete 7021
-            entry(7021, "refs/heads/main", "pqvcs-build-firewall-Linux-X64-hash1", "2026-12-19T01:00:00Z", 20_000_000),
-            entry(7022, "refs/heads/main", "pqvcs-build-firewall-Linux-X64-hash2", "2026-12-21T01:00:00Z", 20_000_000),
+            self._cache_entry(7021, "refs/heads/main", "pqvcs-build-firewall-Linux-X64-hash1", "2026-12-19T01:00:00Z", "2026-12-19T01:00:00Z", 20_000_000),
+            self._cache_entry(7022, "refs/heads/main", "pqvcs-build-firewall-Linux-X64-hash2", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 20_000_000),
             # Single stale pqvcs-sign-build-macOS-ARM64-* (> 5d inactive) -> expired by --main-max-age-days
-            entry(7031, "refs/heads/main", "pqvcs-sign-build-macOS-ARM64-tc1-lock1-src1", "2026-12-14T01:00:00Z", 40_000_000),
+            self._cache_entry(7031, "refs/heads/main", "pqvcs-sign-build-macOS-ARM64-tc1-lock1-src1", "2026-12-14T01:00:00Z", "2026-12-14T01:00:00Z", 40_000_000),
             # Pinned ord-verify-proof-toolchain-* and rust-toolchain-* on main -> NEVER deleted (even if old)
-            entry(7101, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc1", "2026-11-20T01:00:00Z", 209_000_000),
-            entry(7102, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc2", "2026-12-14T01:00:00Z", 209_000_000),
-            entry(7301, "refs/heads/main", "rust-toolchain-Linux-X64-1.100.1", "2026-11-20T00:00:00Z", 209_000_000),
+            self._cache_entry(7101, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc1", "2026-11-20T01:00:00Z", "2026-11-20T01:00:00Z", 209_000_000),
+            self._cache_entry(7102, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc2", "2026-12-14T01:00:00Z", "2026-12-14T01:00:00Z", 209_000_000),
+            self._cache_entry(7301, "refs/heads/main", "rust-toolchain-Linux-X64-1.100.1", "2026-11-20T00:00:00Z", "2026-11-20T00:00:00Z", 209_000_000),
             # Closed PR verify-proof build cache -> deleted as stale-pr
-            entry(7201, "refs/pull/555/merge", "ord-verify-proof-build-Linux-X64-tc1-lock1-prsrc", "2026-12-21T00:00:00Z", 69_000_000),
+            self._cache_entry(7201, "refs/pull/555/merge", "ord-verify-proof-build-Linux-X64-tc1-lock1-prsrc", "2026-12-21T00:00:00Z", "2026-12-21T00:00:00Z", 69_000_000),
         ]
 
         env, deleted_log = self.make_gh_stub(caches, pr_states={555: "closed"})
