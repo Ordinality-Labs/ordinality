@@ -790,6 +790,7 @@ dependencies = [
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-wire",
+ "pqvcs-wire-proofs",
  "proptest",
  "rustix",
  "thiserror",
@@ -805,7 +806,7 @@ dependencies = [
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
- "pqvcs-wire",
+ "pqvcs-wire-proofs",
  "rustix",
  "thiserror",
  "unicode-normalization",
@@ -1081,6 +1082,7 @@ dependencies = [
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-wire",
+ "pqvcs-wire-proofs",
  "pqvcs-wire-test-support",
  "zeroize",
 ]
@@ -1094,6 +1096,7 @@ dependencies = [
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-wire",
+ "pqvcs-wire-proofs",
  "pqvcs-wire-test-support",
 ]
 
@@ -1108,6 +1111,7 @@ dependencies = [
  "pqvcs-server-ops",
  "pqvcs-server-qualification",
  "pqvcs-wire",
+ "pqvcs-wire-proofs",
  "pqvcs-wire-test-support",
  "serde_json",
 ]
@@ -1137,10 +1141,28 @@ dependencies = [
  "pqvcs-server-ops",
  "pqvcs-server-proofs",
  "pqvcs-server-qualification",
- "pqvcs-server-sim",
+ "pqvcs-server-sim-test-support",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
  "serde_json",
+]
+
+[[package]]
+name = "pqvcs-server-sim-test-support"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-server-admission",
+ "pqvcs-server-concealment",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-governance",
+ "pqvcs-server-hosted",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops",
+ "pqvcs-server-proofs",
+ "pqvcs-server-sim",
+ "pqvcs-wire",
 ]
 
 [[package]]
@@ -1152,11 +1174,15 @@ dependencies = [
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
- "pqvcs-sign",
+ "pqvcs-sign-test-support",
  "proptest",
  "thiserror",
  "zeroize",
 ]
+
+[[package]]
+name = "pqvcs-sign-test-support"
+version = "0.1.0"
 
 [[package]]
 name = "pqvcs-test-git-shim"
@@ -1168,6 +1194,17 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "pqvcs-server-error",
+ "pqvcs-wire-test-support",
+ "serde_json",
+]
+
+[[package]]
+name = "pqvcs-wire-proofs"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-server-error",
+ "pqvcs-wire",
  "pqvcs-wire-test-support",
  "serde_json",
 ]

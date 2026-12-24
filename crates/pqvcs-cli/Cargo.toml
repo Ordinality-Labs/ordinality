@@ -91,6 +91,7 @@ pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 # Device_Key files (M2 Requirement 1.1), with features passed on as above.
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-wire.workspace = true
+pqvcs-wire-proofs.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 getrandom.workspace = true

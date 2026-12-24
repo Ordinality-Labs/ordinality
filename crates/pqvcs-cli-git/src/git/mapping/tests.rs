@@ -1,4 +1,6 @@
 mod git_tests {
+    use std::fs::{self, File};
+
     use pqvcs_kernel::git::{git_object_id, GitObjectType, HeadState, ObjectFormat, Origin};
     use pqvcs_kernel::history::{ChangeId, View};
     use pqvcs_kernel::record::op_type;
@@ -737,5 +739,61 @@ mod git_tests {
         // Only sync2, rec2, and rev2 Change should be read (3 objects, not sync1/rec1/rev1).
         assert_eq!(counted_tail.reads.get(), 3);
         assert_eq!(fs::read(cache_path(&f.repo)).unwrap(), cache_bytes);
+    }
+
+    #[test]
+    fn write_cache_retries_transient_busy_errors_and_cleans_up_temp_on_failure() {
+        use std::cell::Cell;
+        use std::io;
+        use std::rc::Rc;
+
+        use crate::git::atomic_write::TestRenameHookGuard;
+
+        let mut f = fixture();
+        let wc = init(&mut f);
+        let rev = revision(&f.repo, ChangeId([71; 16]), None, b"rev");
+        let (git1, rec1) = store_commit(&f, &rev, "c1", Origin::Observed);
+        let sync1 = GitSyncRecord::new(
+            FORMAT,
+            HeadState::Detached(git1),
+            vec![],
+            vec![rec1],
+            vec![rev.clone()],
+        )
+        .unwrap();
+        let view1 = view(&wc, Some(&rev));
+        let sync_id = record_sync(&mut f, op_type::GIT_IMPORT, &view1, &sync1);
+        let mapping = load(&f.repo, &f.idx).unwrap();
+        let path = cache_path(&f.repo);
+        let expected = encode_cache(&f.repo, 1, &sync_id, &mapping).unwrap();
+
+        let attempts = Rc::new(Cell::new(0usize));
+        let attempts_hook = Rc::clone(&attempts);
+        let guard = TestRenameHookGuard::install(move |from, to| {
+            let n = attempts_hook.get() + 1;
+            attempts_hook.set(n);
+            if n <= 2 {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            } else {
+                fs::rename(from, to)
+            }
+        });
+        write_cache(&f.repo, 1, &sync_id, &mapping).unwrap();
+        drop(guard);
+        assert_eq!(attempts.get(), 3);
+        assert_eq!(fs::read(&path).unwrap(), expected);
+
+        let guard = TestRenameHookGuard::install(|_, _| {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        });
+        assert!(write_cache(&f.repo, 2, &sync_id, &mapping).is_err());
+        drop(guard);
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        let leftover: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp-"))
+            .collect();
+        assert!(leftover.is_empty(), "leftover temp files: {leftover:?}");
     }
 }
