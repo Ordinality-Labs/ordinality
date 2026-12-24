@@ -109,6 +109,7 @@ fail_open_all() {
     needs_action_pins=true
     needs_automation=true
     needs_m8_lab=true
+    needs_docs_static=true
     rust_fail_open=true
 }
 
@@ -132,6 +133,7 @@ classify_diff() {
     parsed_action_pins=""
     parsed_automation=""
     parsed_m8_lab=""
+    parsed_docs_static=""
     for line in $scope_out; do
         case "$line" in
             rust=true|rust=false) parsed_rust="${line#rust=}" ;;
@@ -141,9 +143,10 @@ classify_diff() {
             action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
             automation=true|automation=false) parsed_automation="${line#automation=}" ;;
             m8_lab=true|m8_lab=false) parsed_m8_lab="${line#m8_lab=}" ;;
+            docs_static=true|docs_static=false) parsed_docs_static="${line#docs_static=}" ;;
         esac
     done
-    if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ]; then
+    if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ] || [ -z "$parsed_docs_static" ]; then
         return 1
     fi
     if is_windows_host; then
@@ -165,6 +168,9 @@ classify_diff() {
     fi
     if [ "$parsed_m8_lab" = "true" ]; then
         needs_m8_lab=true
+    fi
+    if [ "$parsed_docs_static" = "true" ]; then
+        needs_docs_static=true
     fi
     return 0
 }
@@ -200,6 +206,7 @@ needs_deps=false
 needs_action_pins=false
 needs_automation=false
 needs_m8_lab=false
+needs_docs_static=false
 
 if ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
     fail_open_all
@@ -289,8 +296,8 @@ if [ "$has_non_delete_push" = "true" ]; then
     step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py
 fi
 
-if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ]; then
-    printf '==> [pre-push] no Rust, dependency, workflow, automation, or M8 lab files changed; skipping remaining checks\n'
+if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_docs_static" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, or docs files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -299,6 +306,13 @@ if [ -z "${python_bin:-}" ]; then
         printf 'FAILED [pre-push]: Python (python3 or python) is required for privacy, action-pin, automation, and isolated full checks but was not found on PATH.\n' >&2
         exit 1
     fi
+fi
+
+if [ "$needs_docs_static" = "true" ]; then
+    step "documentation honesty check" without_hook_git_environment "$python_bin" -m unittest discover -s scripts -p 'test_doc_honesty.py'
+    step "CLI user-guide documentation coverage" without_hook_git_environment "$python_bin" scripts/check-cli-docs-coverage.py
+    step "prototype suite audit" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py
+    step "action-log workbench prototype audit" without_hook_git_environment "$python_bin" docs/prototypes/action-log-workbench/prototype_audit.py
 fi
 
 if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ] || [ "$needs_m8_lab" = "true" ]; then

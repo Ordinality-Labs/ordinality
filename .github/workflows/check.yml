@@ -35,6 +35,7 @@ jobs:
       macos_rust: ${{ steps.scope.outputs.macos_rust }}
       static_scripts: ${{ steps.scope.outputs.static_scripts }}
       conformance_static: ${{ steps.scope.outputs.conformance_static }}
+      docs_static: ${{ steps.scope.outputs.docs_static }}
       actions: ${{ steps.scope.outputs.actions }}
       cache_pruning: ${{ steps.scope.outputs.cache_pruning }}
       sign_action: ${{ steps.scope.outputs.sign_action }}
@@ -122,6 +123,25 @@ jobs:
             exit 1
           fi
           python3 -m unittest "${m8_static_suites[@]}"
+
+  linux_docs_static:
+    name: check (linux docs static)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.docs_static == 'true' && needs.scope.outputs.linux_rust != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Run documentation honesty, CLI coverage, and prototype audits
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
+          python3 scripts/check-cli-docs-coverage.py
+          python3 docs/prototypes/prototype_audit.py
+          python3 docs/prototypes/action-log-workbench/prototype_audit.py
 
   linux_build:
     name: check (linux build)
@@ -771,7 +791,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_build, linux_static, linux_secondary, linux_shard, linux_sign_action, linux_verify_proof_action, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_build, linux_static, linux_secondary, linux_shard, linux_sign_action, linux_verify_proof_action, prune_target_caches_dry_run]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -786,6 +806,7 @@ jobs:
           SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}
           SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}
           SCOPE_CONFORMANCE_STATIC: ${{ needs.scope.outputs.conformance_static }}
+          SCOPE_DOCS_STATIC: ${{ needs.scope.outputs.docs_static }}
           SCOPE_ACTIONS: ${{ needs.scope.outputs.actions }}
           SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_SIGN_ACTION: ${{ needs.scope.outputs.sign_action }}
@@ -795,6 +816,7 @@ jobs:
           LINUX_SECONDARY_LANES: ${{ needs.scope.outputs.linux_secondary_lanes }}
           LINUX_AUTOMATION_RESULT: ${{ needs.linux_automation.result }}
           LINUX_CONFORMANCE_STATIC_RESULT: ${{ needs.linux_conformance_static.result }}
+          LINUX_DOCS_STATIC_RESULT: ${{ needs.linux_docs_static.result }}
           LINUX_BUILD_RESULT: ${{ needs.linux_build.result }}
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
@@ -803,9 +825,10 @@ jobs:
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, actions=$SCOPE_ACTIONS, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, actions=$SCOPE_ACTIONS, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
+          echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
@@ -854,6 +877,7 @@ jobs:
           if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$LINUX_AUTOMATION_RESULT" == "skipped" || "$LINUX_AUTOMATION_RESULT" == "success" ) &&
                   ( "$LINUX_CONFORMANCE_STATIC_RESULT" == "skipped" || "$LINUX_CONFORMANCE_STATIC_RESULT" == "success" ) &&
+                  ( "$LINUX_DOCS_STATIC_RESULT" == "skipped" || "$LINUX_DOCS_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
@@ -887,8 +911,19 @@ jobs:
                 linux_conformance_static_ok=true
               fi
             fi
+            linux_docs_static_ok=false
+            if [[ "$SCOPE_DOCS_STATIC" == "true" ]]; then
+              if [[ "$LINUX_DOCS_STATIC_RESULT" == "success" ]]; then
+                linux_docs_static_ok=true
+              fi
+            else
+              if [[ "$LINUX_DOCS_STATIC_RESULT" == "skipped" || "$LINUX_DOCS_STATIC_RESULT" == "success" ]]; then
+                linux_docs_static_ok=true
+              fi
+            fi
             if [[ "$LINUX_AUTOMATION_RESULT" == "success" &&
                   "$linux_conformance_static_ok" == "true" &&
+                  "$linux_docs_static_ok" == "true" &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   "$linux_static_ok" == "true" &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
@@ -904,6 +939,9 @@ jobs:
             fi
             if [[ "$linux_conformance_static_ok" != "true" ]]; then
               echo "linux_conformance_static failed, was cancelled, or was unexpectedly skipped (result=$LINUX_CONFORMANCE_STATIC_RESULT, conformance_static=$SCOPE_CONFORMANCE_STATIC)."
+            fi
+            if [[ "$linux_docs_static_ok" != "true" ]]; then
+              echo "linux_docs_static failed, was cancelled, or was unexpectedly skipped (result=$LINUX_DOCS_STATIC_RESULT, docs_static=$SCOPE_DOCS_STATIC)."
             fi
             if [[ "$linux_static_ok" != "true" ]]; then
               echo "linux_static failed, was cancelled, or was unexpectedly skipped (result=$LINUX_STATIC_RESULT, static_scripts=$SCOPE_STATIC_SCRIPTS)."
@@ -942,6 +980,10 @@ jobs:
           done
           if [[ "$LINUX_CONFORMANCE_STATIC_RESULT" != "skipped" && "$LINUX_CONFORMANCE_STATIC_RESULT" != "success" ]]; then
             echo "linux_conformance_static failed or was cancelled (result=$LINUX_CONFORMANCE_STATIC_RESULT)."
+            failed=1
+          fi
+          if [[ "$LINUX_DOCS_STATIC_RESULT" != "skipped" && "$LINUX_DOCS_STATIC_RESULT" != "success" ]]; then
+            echo "linux_docs_static failed or was cancelled (result=$LINUX_DOCS_STATIC_RESULT)."
             failed=1
           fi
           if [[ "$sign_action_ok" != "true" ]]; then

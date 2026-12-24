@@ -55,6 +55,12 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         self.assertIn("$static_tmp/snapshot_drift", ci_static_block)
         self.assertIn("scripts/automation/stitch_snapshot.py check", ci_static_block)
 
+        # Prototype audits must run alongside doc honesty and CLI coverage.
+        self.assertIn("$static_tmp/prototype_audit", ci_static_block)
+        self.assertIn("docs/prototypes/prototype_audit.py", ci_static_block)
+        self.assertIn("$static_tmp/prototype_workbench_audit", ci_static_block)
+        self.assertIn("docs/prototypes/action-log-workbench/prototype_audit.py", ci_static_block)
+
         # Parallel Python worker pool must disable .pyc writes to avoid races.
         self.assertIn("export PYTHONDONTWRITEBYTECODE=1", ci_static_block)
 
@@ -122,6 +128,8 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
 
         self.assertIn('$env:PYTHONDONTWRITEBYTECODE = "1"', ci_static_block)
         self.assertIn("CreateRunspacePool", ci_static_block)
+        self.assertIn("docs/prototypes/prototype_audit.py", ci_static_block)
+        self.assertIn("docs/prototypes/action-log-workbench/prototype_audit.py", ci_static_block)
 
         worker_a_steps = re.findall(
             r'Invoke-BgStep\s+\(Join-Path\s+\$tmpDir\s+"([a-z0-9_]+)"\)',

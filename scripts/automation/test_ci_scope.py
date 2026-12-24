@@ -1387,12 +1387,12 @@ class CiScopeTest(unittest.TestCase):
             ([".github/codeql/codeql-config.yml"], ["test_ci_scope"]),
             (
                 [".github/workflows/check.yml"],
-                ["test_ci_scope", "test_required_checks", "test_workflow_concurrency"],
+                ["test_ci_scope", "test_docs_static_scope", "test_required_checks", "test_workflow_concurrency"],
             ),
             ([".github/workflows/repro.yml"], ["test_workflow_concurrency"]),
             ([".github/workflows/bencher.yml"], ["test_workflow_concurrency"]),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
-            (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks"]),
+            (["scripts/ci-scope.sh"], ["test_ci_scope", "test_docs_static_scope", "test_githooks"]),
             ([".githooks/pre-commit"], ["test_githooks"]),
             (["scripts/cargo-env.sh"], ["test_githooks"]),
             (
@@ -3252,6 +3252,8 @@ elif "files" in payload:
                     env = os.environ.copy()
                     env["SCOPE_CONFORMANCE_STATIC"] = "false"
                     env["LINUX_CONFORMANCE_STATIC_RESULT"] = "skipped"
+                    env["SCOPE_DOCS_STATIC"] = "false"
+                    env["LINUX_DOCS_STATIC_RESULT"] = "skipped"
                     env.update(env_overrides)
                     env["GITHUB_OUTPUT"] = str(gh_output)
                     proc = subprocess.run(
@@ -4194,6 +4196,8 @@ elif "files" in payload:
                     env = os.environ.copy()
                     env["SCOPE_CONFORMANCE_STATIC"] = "false"
                     env["LINUX_CONFORMANCE_STATIC_RESULT"] = "skipped"
+                    env["SCOPE_DOCS_STATIC"] = "false"
+                    env["LINUX_DOCS_STATIC_RESULT"] = "skipped"
                     env.update(env_overrides)
                     env["GITHUB_OUTPUT"] = str(gh_output)
                     proc = subprocess.run(

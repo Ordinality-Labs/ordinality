@@ -91,6 +91,9 @@ class GitHooksTest(unittest.TestCase):
             ("scripts/naming-guard.py", real_naming_guard),
             ("scripts/check-action-pins.py", real_action_pins),
             ("scripts/automation/run_tests.py", real_automation_runner),
+            ("scripts/check-cli-docs-coverage.py", False),
+            ("docs/prototypes/prototype_audit.py", False),
+            ("docs/prototypes/action-log-workbench/prototype_audit.py", False),
         ):
             target = repo / relative
             if use_real:
@@ -98,6 +101,11 @@ class GitHooksTest(unittest.TestCase):
                 shutil.copy2(ROOT / relative, target)
             else:
                 write_text(target, "# no-op test stub\n")
+
+        write_text(
+            repo / "scripts" / "test_doc_honesty.py",
+            "import unittest\n\n\nclass StubDocHonestyTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
 
         write_text(repo / "scripts" / "m8-lab" / ".gitkeep", "")
         if real_m8_lab:
@@ -1354,6 +1362,89 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("FAILED [pre-push]: privacy and hygiene guard", multi_res.stderr)
         self.assertFalse(check_log.exists())
 
+    def test_pre_push_runs_docs_guardrails_and_blocks_on_violation_without_rust(self):
+        base_sha = self.init_hook_repo()
+        bin_dir = self.tmp_root / "docs_guard_bin"
+        bin_dir.mkdir()
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        check_log = self.tmp_root / "check.log"
+        docs_log = self.tmp_root / "docs_guard.log"
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CHECK_LOG=check_log,
+            HOOK_TEST_DOCS_LOG=docs_log,
+        )
+
+        # Instrument the four docs/prototype guard scripts to record execution.
+        write_text(
+            self.repo / "scripts" / "test_doc_honesty.py",
+            "import os, unittest\n\n\n"
+            "class DocHonestyStub(unittest.TestCase):\n"
+            "    def test_ok(self):\n"
+            "        with open(os.environ['HOOK_TEST_DOCS_LOG'], 'a', encoding='utf-8') as f:\n"
+            "            f.write('test_doc_honesty\\n')\n"
+            "        if os.environ.get('HOOK_FAIL_STEP') == 'doc_honesty':\n"
+            "            self.fail('synthetic doc honesty violation')\n",
+        )
+        for rel, marker, fail_key in (
+            ("scripts/check-cli-docs-coverage.py", "cli_docs", "cli_docs"),
+            ("docs/prototypes/prototype_audit.py", "prototype_audit", "prototype_audit"),
+            ("docs/prototypes/action-log-workbench/prototype_audit.py", "workbench_audit", "workbench_audit"),
+        ):
+            write_text(
+                self.repo / rel,
+                "import os, sys\n"
+                "with open(os.environ['HOOK_TEST_DOCS_LOG'], 'a', encoding='utf-8') as f:\n"
+                f"    f.write('{marker}\\n')\n"
+                f"if os.environ.get('HOOK_FAIL_STEP') == '{fail_key}':\n"
+                f"    sys.stderr.write('synthetic {marker} violation\\n')\n"
+                "    sys.exit(1)\n",
+            )
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-m", "instrument docs guards")
+        base_sha = git(self.repo, "rev-parse", "HEAD")
+
+        git(self.repo, "checkout", "-b", "docs-only-guard", base_sha)
+        write_text(self.repo / "docs" / "guides" / "sample.md", "# Sample guide\n")
+        git(self.repo, "add", "docs/guides/sample.md")
+        git(self.repo, "commit", "-m", "docs update")
+        docs_sha = git(self.repo, "rev-parse", "HEAD")
+
+        ok_res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/docs-only-guard {docs_sha} refs/heads/docs-only-guard {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+        self.assertFalse(check_log.exists(), "docs-only push must not invoke Rust check script")
+        self.assertEqual(
+            docs_log.read_text(encoding="utf-8").splitlines(),
+            ["test_doc_honesty", "cli_docs", "prototype_audit", "workbench_audit"],
+        )
+
+        for fail_key, expected_step in (
+            ("doc_honesty", "documentation honesty check"),
+            ("cli_docs", "CLI user-guide documentation coverage"),
+            ("prototype_audit", "prototype suite audit"),
+            ("workbench_audit", "action-log workbench prototype audit"),
+        ):
+            with self.subTest(fail_step=fail_key):
+                fail_env = env.copy()
+                fail_env["HOOK_FAIL_STEP"] = fail_key
+                fail_res = self.run_hook(
+                    ".githooks/pre-push",
+                    fail_env,
+                    f"refs/heads/docs-only-guard {docs_sha} refs/heads/docs-only-guard {base_sha}\n",
+                    "origin",
+                )
+                self.assertNotEqual(fail_res.returncode, 0)
+                self.assertIn(f"FAILED [pre-push]: {expected_step}", fail_res.stderr)
+                self.assertFalse(check_log.exists())
+
     def test_pre_commit_and_pre_push_block_legacy_naming_tokens(self):
         base_sha = self.init_hook_repo(cargo_env_fails=True, real_naming_guard=True)
         bin_dir = self.make_cargo_stubs()
@@ -2289,7 +2380,7 @@ class GitHooksTest(unittest.TestCase):
         write_executable(
             self.repo / "scripts" / "ci-scope.sh",
             "#!/usr/bin/env bash\n"
-            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\n'\n",
+            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\ndocs_static=false\\n'\n",
         )
         check_log = self.tmp_root / "push_fail_open.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
