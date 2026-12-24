@@ -239,7 +239,7 @@
     "crates/pqvcs-sign/tests/integration/backend_cli_verify.rs": 1139,
     "crates/pqvcs-wire/src/protected_proof/tests.rs": 1200,
     "docs/m4/test_python_replay.py": 1129,
-    "scripts/automation/test_githooks.py": 2780,
+    "scripts/automation/test_githooks.py": 3161,
     "scripts/automation/test_prune_target_cache.py": 1825,
     "scripts/test_artifact_schemas.py": 1234
   }
