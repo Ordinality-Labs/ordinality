@@ -1,4 +1,4 @@
-//! `ord evolog [-r REV] [-n COUNT] [--no-graph] [--stat] [--json]`:
+//! `ord evolog [-r REV] [-n COUNT] [--no-graph] [--stat] [-p|--patch] [--json]`:
 //! traces how a Change evolved across rewrites by walking `Change.predecessors`.
 //!
 //! Opens the repository with [`LockMode::Read`] and [`OpIndex::open_read_only`],
@@ -13,7 +13,13 @@ use clap::Args;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Change;
 use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
 
+use super::diff::{
+    diff_path_entries, render_patches_styled, render_stat_entries_styled,
+    render_stat_summary_styled, FileDiff,
+};
+use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::log::{
     classify_node, collect_conflicts, empty_format_output, format_time, prefix, print, print_paged,
     render_export_format, resolve_render_options, type_name, warn_unreadable_key, ExportInput,
@@ -69,40 +75,12 @@ pub struct EvologArgs {
     /// Show paths changed between each revision and its first predecessor.
     #[arg(long)]
     pub stat: bool,
+    /// Show unified diff patches between each revision and its first predecessor.
+    #[arg(short = 'p', long = "patch")]
+    pub patch: bool,
     /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
     #[arg(long)]
     pub json: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PathStatus {
-    Added,
-    Modified,
-    Deleted,
-}
-
-impl PathStatus {
-    fn styled_code(self, style: Style) -> String {
-        match self {
-            Self::Added => style.added("A"),
-            Self::Modified => style.modified("M"),
-            Self::Deleted => style.deleted("D"),
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Added => "added",
-            Self::Modified => "modified",
-            Self::Deleted => "deleted",
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-struct PathStat {
-    status: PathStatus,
-    path: Vec<u8>,
 }
 
 /// Lists the predecessor evolution history of a Change read-only.
@@ -125,25 +103,26 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut ordered = topo_sort_predecessors(&start_id, &changes, &idx);
     ordered.truncate(limit);
 
-    let mut tree_cache = (args.stat || !args.json).then(|| TreeCache::new(repo.store()));
-    let mut stats_by_rev: HashMap<ObjectId, Vec<PathStat>> = HashMap::new();
-    if args.stat {
+    let want_diffs = args.stat || args.patch;
+    let mut tree_cache = (want_diffs || !args.json).then(|| TreeCache::new(repo.store()));
+    let mut diffs_by_rev: HashMap<ObjectId, Vec<FileDiff>> = HashMap::new();
+    if want_diffs {
         if let Some(cache) = tree_cache.as_mut() {
             for id in &ordered {
                 let Some(change) = changes.get(id) else {
                     continue;
                 };
-                let step_stats = if let Some(pred_id) = change.predecessors.first() {
+                let step_diffs = if let Some(pred_id) = change.predecessors.first() {
                     let pred_tree = if let Some(pred) = changes.get(pred_id) {
                         pred.tree.clone()
                     } else {
                         listing.change(pred_id)?.tree
                     };
-                    diff_tree_stats(cache, &pred_tree, &change.tree)?
+                    diff_tree_file_diffs(repo.store(), cache, &pred_tree, &change.tree, args.patch)?
                 } else {
                     Vec::new()
                 };
-                stats_by_rev.insert(id.clone(), step_stats);
+                diffs_by_rev.insert(id.clone(), step_diffs);
             }
         }
     }
@@ -188,16 +167,11 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
                     Json::Bool(working_copy.as_ref() == Some(id)),
                 ),
             ];
-            if args.stat {
-                let stat_json = stats_by_rev.get(id).map_or_else(Vec::new, |items| {
+            if want_diffs {
+                let stat_json = diffs_by_rev.get(id).map_or_else(Vec::new, |items| {
                     items
                         .iter()
-                        .map(|item| {
-                            Json::Object(vec![
-                                ("status", Json::text(item.status.as_str())),
-                                ("path", Json::text(escape(&item.path))),
-                            ])
-                        })
+                        .map(|item| evolog_stat_item_json(item, args.patch))
                         .collect()
                 });
                 fields.push(("stat", Json::Array(stat_json)));
@@ -326,14 +300,23 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
             };
             let row = format_evolog_row(&mut listing, &idx, id, change, prefixes);
             let _ = writeln!(out, "{marker} {row}");
-            if let Some(items) = stats_by_rev.get(id) {
-                for item in items {
-                    let _ = writeln!(
-                        out,
-                        "    {} {}",
-                        item.status.styled_code(style),
-                        escape(&item.path)
-                    );
+            if let Some(diffs) = diffs_by_rev.get(id) {
+                if !diffs.is_empty() {
+                    if args.stat {
+                        render_stat_entries_styled(&mut out, diffs, "    ", style);
+                        let mut summary = String::new();
+                        render_stat_summary_styled(&mut summary, diffs, style);
+                        for line in summary.lines() {
+                            let _ = writeln!(out, "    {line}");
+                        }
+                    }
+                    if args.patch {
+                        let mut patch_buf = String::new();
+                        render_patches_styled(&mut patch_buf, diffs, style);
+                        for line in patch_buf.lines() {
+                            let _ = writeln!(out, "    {line}");
+                        }
+                    }
                 }
             }
         }
@@ -378,18 +361,30 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
             .filter(|p| position_of.get(*p).is_some_and(|&p_pos| p_pos > pos))
             .cloned()
             .collect();
-        let details = stats_by_rev.get(id).map_or_else(Vec::new, |items| {
-            items
-                .iter()
-                .map(|item| {
-                    format!(
-                        "  {} {}",
-                        item.status.styled_code(style),
-                        escape(&item.path)
-                    )
-                })
-                .collect()
-        });
+        let mut details = Vec::new();
+        if let Some(diffs) = diffs_by_rev.get(id) {
+            if !diffs.is_empty() {
+                if args.stat {
+                    let mut stat_buf = String::new();
+                    render_stat_entries_styled(&mut stat_buf, diffs, "  ", style);
+                    for line in stat_buf.lines() {
+                        details.push(line.to_owned());
+                    }
+                    let mut summary = String::new();
+                    render_stat_summary_styled(&mut summary, diffs, style);
+                    for line in summary.lines() {
+                        details.push(format!("  {line}"));
+                    }
+                }
+                if args.patch {
+                    let mut patch_buf = String::new();
+                    render_patches_styled(&mut patch_buf, diffs, style);
+                    for line in patch_buf.lines() {
+                        details.push(format!("  {line}"));
+                    }
+                }
+            }
+        }
         let is_wc = working_copy.as_ref() == Some(id);
         let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
         let is_agent = idx.creator(id).is_some_and(|op| op.run.is_some());
@@ -475,21 +470,59 @@ fn format_evolog_row(
     row
 }
 
-fn diff_tree_stats(
+fn evolog_stat_item_json(item: &FileDiff, include_patch: bool) -> Json {
+    let mut fields = vec![
+        ("status", Json::text(item.change.as_str())),
+        ("path", Json::text(escape(&item.path))),
+        (
+            "insertions",
+            item.insertions.map_or(Json::Null, |n| {
+                Json::Number(u64::try_from(n).unwrap_or(u64::MAX))
+            }),
+        ),
+        (
+            "deletions",
+            item.deletions.map_or(Json::Null, |n| {
+                Json::Number(u64::try_from(n).unwrap_or(u64::MAX))
+            }),
+        ),
+        ("binary", Json::Bool(item.binary)),
+    ];
+    if include_patch {
+        fields.push((
+            "patch",
+            item.patch
+                .as_ref()
+                .map_or(Json::Null, |patch| Json::text(patch.clone())),
+        ));
+    }
+    Json::Object(fields)
+}
+
+fn diff_tree_file_diffs(
+    store: &dyn ObjectStore,
     cache: &mut TreeCache<'_>,
     old_tree: &ObjectId,
     new_tree: &ObjectId,
-) -> Result<Vec<PathStat>, CliError> {
+    include_patch: bool,
+) -> Result<Vec<FileDiff>, CliError> {
+    if old_tree == new_tree {
+        return Ok(Vec::new());
+    }
     let diff = cache.diff_trees(old_tree, new_tree)?;
     let mut out = Vec::with_capacity(diff.len());
     for (path, entry) in diff {
-        let status = match (&entry.old, &entry.new) {
-            (None, Some(_)) => PathStatus::Added,
-            (Some(_), Some(_)) => PathStatus::Modified,
-            (Some(_), None) => PathStatus::Deleted,
-            (None, None) => continue,
-        };
-        out.push(PathStat { status, path });
+        if entry.old == entry.new || (entry.old.is_none() && entry.new.is_none()) {
+            continue;
+        }
+        out.push(diff_path_entries(
+            store,
+            &path,
+            entry.old.as_ref(),
+            entry.new.as_ref(),
+            DEFAULT_CONTEXT_LINES,
+            include_patch,
+        )?);
     }
     Ok(out)
 }

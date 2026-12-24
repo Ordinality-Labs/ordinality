@@ -18,7 +18,12 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::diff::{
+    diff_path_entries, render_patches_styled, render_stat_entries_styled,
+    render_stat_summary_styled, FileDiff,
+};
 use super::dry_run::{render_wc_diff, run_dry_run};
+use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::integrate::after_snapshot;
 use super::log::{
     format_time, hex_prefix, prefix, print, print_paged, render_git_operation, type_name,
@@ -71,6 +76,9 @@ pub struct OpShowArgs {
     /// Show working-copy paths changed by this operation.
     #[arg(long)]
     pub stat: bool,
+    /// Show unified diff patches for working-copy changes in this operation.
+    #[arg(short = 'p', long = "patch")]
+    pub patch: bool,
     /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
     #[arg(long)]
     pub json: bool,
@@ -88,6 +96,9 @@ pub struct OpDiffArgs {
     /// Show working-copy paths changed between the two operations.
     #[arg(long)]
     pub stat: bool,
+    /// Show unified diff patches for working-copy changes between the two operations.
+    #[arg(short = 'p', long = "patch")]
+    pub patch: bool,
     /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
     #[arg(long)]
     pub json: bool,
@@ -140,37 +151,6 @@ struct BranchDelta {
     kind: BranchDeltaKind,
     before: Option<ObjectId>,
     after: Option<ObjectId>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PathStatus {
-    Added,
-    Modified,
-    Deleted,
-}
-
-impl PathStatus {
-    fn styled_code(self, style: Style) -> String {
-        match self {
-            Self::Added => style.added("A"),
-            Self::Modified => style.modified("M"),
-            Self::Deleted => style.deleted("D"),
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Added => "added",
-            Self::Modified => "modified",
-            Self::Deleted => "deleted",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PathChange {
-    status: PathStatus,
-    path: Vec<u8>,
 }
 
 fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -226,22 +206,29 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let after_wc = after_view.working_copy.clone();
     let wc_changed = before_wc.as_ref() != Some(&after_wc);
     let branches = diff_branches(before_view.as_ref(), &after_view);
-    let stat = if args.stat {
-        Some(diff_working_copy_paths(
+    let diffs = if args.stat || args.patch {
+        Some(diff_working_copy_files(
             repo.store(),
             &listing,
             before_view.as_ref(),
             &after_view,
+            args.patch,
         )?)
     } else {
         None
     };
 
     if args.json {
+        let stat_bytes = diffs.as_ref().map_or(0, |files| {
+            files.iter().fold(0usize, |acc, f| {
+                acc.saturating_add(128)
+                    .saturating_add(f.patch.as_ref().map_or(0, String::len))
+            })
+        });
         let capacity = 768usize
             .saturating_add(target.created.len().saturating_mul(224))
             .saturating_add(branches.len().saturating_mul(256))
-            .saturating_add(stat.as_ref().map_or(0, |p| p.len().saturating_mul(96)));
+            .saturating_add(stat_bytes);
         let body = json::try_success_stream("op show", capacity, |w| {
             w.object(|data| -> Result<(), CliError> {
                 write_op_metadata_fields(data, &mut listing, &target)?;
@@ -263,8 +250,8 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                     wc.field_bool("changed", wc_changed);
                 });
                 data.field_array("branches", |arr| write_branch_deltas_json(arr, &branches));
-                if let Some(paths) = &stat {
-                    data.field_array("stat", |arr| write_path_changes_json(arr, paths));
+                if let Some(files) = &diffs {
+                    data.field_array("stat", |arr| write_file_diffs_json(arr, files, args.patch));
                 }
                 Ok(())
             })
@@ -360,8 +347,14 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     write_working_copy_delta(&mut out, &listing, before_wc.as_ref(), &after_wc, style)?;
     write_branch_deltas(&mut out, &branches, style);
-    if let Some(paths) = &stat {
-        write_path_changes(&mut out, paths, style);
+    if let Some(files) = &diffs {
+        if args.stat {
+            write_stat_changes(&mut out, files, style);
+        }
+        if args.patch && !files.is_empty() {
+            out.push('\n');
+            render_patches_styled(&mut out, files, style);
+        }
     }
 
     print_paged(&out, ctx)
@@ -382,21 +375,28 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let wc_changed = from_view.working_copy != to_view.working_copy;
     let branches = diff_branches(Some(&from_view), &to_view);
-    let stat = if args.stat {
-        Some(diff_working_copy_paths(
+    let diffs = if args.stat || args.patch {
+        Some(diff_working_copy_files(
             repo.store(),
             &listing,
             Some(&from_view),
             &to_view,
+            args.patch,
         )?)
     } else {
         None
     };
 
     if args.json {
+        let stat_bytes = diffs.as_ref().map_or(0, |files| {
+            files.iter().fold(0usize, |acc, f| {
+                acc.saturating_add(128)
+                    .saturating_add(f.patch.as_ref().map_or(0, String::len))
+            })
+        });
         let capacity = 1024usize
             .saturating_add(branches.len().saturating_mul(256))
-            .saturating_add(stat.as_ref().map_or(0, |p| p.len().saturating_mul(96)));
+            .saturating_add(stat_bytes);
         let body = json::try_success_stream("op diff", capacity, |w| {
             w.object(|data| -> Result<(), CliError> {
                 data.field_object("from", |from| {
@@ -411,8 +411,8 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
                     wc.field_bool("changed", wc_changed);
                 });
                 data.field_array("branches", |arr| write_branch_deltas_json(arr, &branches));
-                if let Some(paths) = &stat {
-                    data.field_array("stat", |arr| write_path_changes_json(arr, paths));
+                if let Some(files) = &diffs {
+                    data.field_array("stat", |arr| write_file_diffs_json(arr, files, args.patch));
                 }
                 Ok(())
             })
@@ -451,8 +451,14 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         style,
     )?;
     write_branch_deltas(&mut out, &branches, style);
-    if let Some(paths) = &stat {
-        write_path_changes(&mut out, paths, style);
+    if let Some(files) = &diffs {
+        if args.stat {
+            write_stat_changes(&mut out, files, style);
+        }
+        if args.patch && !files.is_empty() {
+            out.push('\n');
+            render_patches_styled(&mut out, files, style);
+        }
     }
 
     print_paged(&out, ctx)
@@ -593,30 +599,38 @@ fn diff_branches(before: Option<&View>, after: &View) -> Vec<BranchDelta> {
     deltas
 }
 
-fn diff_working_copy_paths(
+fn diff_working_copy_files(
     store: &dyn ObjectStore,
     listing: &Listing<'_>,
     before_view: Option<&View>,
     after_view: &View,
-) -> Result<Vec<PathChange>, CliError> {
+    include_patch: bool,
+) -> Result<Vec<FileDiff>, CliError> {
     let after_change = listing.change(&after_view.working_copy)?;
     let mut cache = TreeCache::new(store);
     let diff = match before_view {
         Some(before) => {
             let before_change = listing.change(&before.working_copy)?;
+            if before_change.tree == after_change.tree {
+                return Ok(Vec::new());
+            }
             cache.diff_trees(&before_change.tree, &after_change.tree)?
         }
         None => cache.diff_from_empty(&after_change.tree)?,
     };
     let mut out = Vec::with_capacity(diff.len());
     for (path, entry) in diff {
-        let status = match (&entry.old, &entry.new) {
-            (None, Some(_)) => PathStatus::Added,
-            (Some(_), Some(_)) => PathStatus::Modified,
-            (Some(_), None) => PathStatus::Deleted,
-            (None, None) => continue,
-        };
-        out.push(PathChange { status, path });
+        if entry.old == entry.new || (entry.old.is_none() && entry.new.is_none()) {
+            continue;
+        }
+        out.push(diff_path_entries(
+            store,
+            &path,
+            entry.old.as_ref(),
+            entry.new.as_ref(),
+            DEFAULT_CONTEXT_LINES,
+            include_patch,
+        )?);
     }
     Ok(out)
 }
@@ -711,8 +725,8 @@ fn write_branch_deltas(out: &mut String, deltas: &[BranchDelta], style: Style) {
     }
 }
 
-fn write_path_changes(out: &mut String, changes: &[PathChange], style: Style) {
-    if changes.is_empty() {
+fn write_stat_changes(out: &mut String, diffs: &[FileDiff], style: Style) {
+    if diffs.is_empty() {
         let _ = writeln!(
             out,
             "{} {}",
@@ -724,16 +738,10 @@ fn write_path_changes(out: &mut String, changes: &[PathChange], style: Style) {
     let _ = writeln!(
         out,
         "{}",
-        style.header(&format!("changed paths ({}):", changes.len())),
+        style.header(&format!("changed paths ({}):", diffs.len())),
     );
-    for item in changes {
-        let _ = writeln!(
-            out,
-            "  {} {}",
-            item.status.styled_code(style),
-            escape(&item.path),
-        );
-    }
+    render_stat_entries_styled(out, diffs, "  ", style);
+    render_stat_summary_styled(out, diffs, style);
 }
 
 fn write_op_metadata_fields(
@@ -800,11 +808,23 @@ fn write_branch_deltas_json(arr: &mut JsonArray<'_>, deltas: &[BranchDelta]) {
     }
 }
 
-fn write_path_changes_json(arr: &mut JsonArray<'_>, changes: &[PathChange]) {
-    for c in changes {
+fn write_file_diffs_json(arr: &mut JsonArray<'_>, diffs: &[FileDiff], include_patch: bool) {
+    for d in diffs {
         arr.object(|item| {
-            item.field_str("status", c.status.as_str());
-            item.field_str("path", &escape(&c.path));
+            item.field_str("status", d.change.as_str());
+            item.field_str("path", &escape(&d.path));
+            match d.insertions {
+                Some(n) => item.field_u64("insertions", u64::try_from(n).unwrap_or(u64::MAX)),
+                None => item.field_null("insertions"),
+            }
+            match d.deletions {
+                Some(n) => item.field_u64("deletions", u64::try_from(n).unwrap_or(u64::MAX)),
+                None => item.field_null("deletions"),
+            }
+            item.field_bool("binary", d.binary);
+            if include_patch {
+                item.field_opt_str("patch", d.patch.as_deref());
+            }
         });
     }
 }
