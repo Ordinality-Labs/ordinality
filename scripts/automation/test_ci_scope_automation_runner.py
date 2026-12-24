@@ -540,10 +540,11 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_workflow_contracts",
                     "test_ci_scope_workflows",
                     "test_githooks",
+                    "test_naming_guard",
                 ],
             ),
             ([".githooks/pre-commit"], ["test_githooks"]),
-            (["scripts/cargo-env.sh"], ["test_githooks"]),
+            (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_githooks"]),
             (
                 ["scripts/check.sh"],
                 [

@@ -196,7 +196,6 @@ class CiScopeTestBase(unittest.TestCase):
                 "deps",
                 "actions",
                 "action_pins",
-                "automation",
                 "cache_pruning",
                 "sign_action",
                 "fault",
