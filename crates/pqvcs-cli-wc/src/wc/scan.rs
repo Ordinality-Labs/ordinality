@@ -8,7 +8,7 @@ use std::fmt;
 use std::fs::{self, File, Metadata};
 use std::io;
 use std::ops::Bound;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -23,9 +23,9 @@ use pqvcs_kernel::KernelError;
 use crate::wc::file_kind;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
-use crate::wc::state::{
-    fingerprint_of_metadata, mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState,
-};
+#[cfg(not(windows))]
+use crate::wc::state::fingerprint_of_metadata;
+use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState};
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
@@ -37,7 +37,8 @@ mod helpers;
 #[cfg(test)]
 use helpers::SYMLINK_METADATA_LOG;
 use helpers::{
-    list_dir, nested_repository, symlink_metadata, ReusableBufReader, READ_BUF_CAPACITY,
+    build_watch_seen, list_dir, nested_repository, symlink_metadata, ReusableBufReader,
+    READ_BUF_CAPACITY,
 };
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
 
@@ -309,25 +310,7 @@ pub fn scan_revision_with_store_and_rules(
             }
         }
     }
-    let mut watch_seen: HashSet<&[u8]> = HashSet::new();
-    for path in &opaque {
-        if old
-            .get(path)
-            .is_some_and(|entry| entry.kind == EntryKind::Submodule)
-        {
-            watch_seen.insert(path.as_slice());
-        }
-    }
-    for (path, rec) in &old_state.records {
-        if matches!(
-            rec.state,
-            PathState::Unmaterialized { .. }
-                | PathState::Pending { .. }
-                | PathState::ConflictWritten { written: None, .. }
-        ) {
-            watch_seen.insert(path.as_slice());
-        }
-    }
+    let watch_seen = build_watch_seen(&opaque, &old, &old_state);
     let mut scan = Scan {
         batch: scan_store,
         alg: repo.config().hash,
@@ -351,7 +334,7 @@ pub fn scan_revision_with_store_and_rules(
     };
     // Requirement 5.1: a Repository with a Colocated_Git also reads Git's own
     // exclude files, below every `.gitignore`.
-    let excludes_read = scan.add_excludes(repo.root(), repo.dir());
+    let excludes_read = scan.add_excludes(repo.root(), repo.dir(), git_rules.excludes.as_deref());
     // Steps 1 to 3.
     if excludes_read {
         scan.walk(repo.root(), b"", false)?;
@@ -530,11 +513,24 @@ impl Scan<'_> {
     /// missing, so the files it would keep out could come in, and the caller
     /// keeps the whole working copy as it was instead, as for an unreadable
     /// `.gitignore`.
-    fn add_excludes(&mut self, root: &Path, ord_dir: &Path) -> bool {
-        let Some(files) = git_excludes(root, ord_dir) else {
-            return true;
+    fn add_excludes(
+        &mut self,
+        root: &Path,
+        ord_dir: &Path,
+        pre_resolved: Option<&[(ExcludeSource, PathBuf)]>,
+    ) -> bool {
+        let fallback;
+        let files: &[(ExcludeSource, PathBuf)] = match pre_resolved {
+            Some(files) => files,
+            None => match git_excludes(root, ord_dir) {
+                Some(files) => {
+                    fallback = files;
+                    &fallback
+                }
+                None => return true,
+            },
         };
-        for (source, path) in &files {
+        for (source, path) in files {
             let read = match source {
                 ExcludeSource::InfoExclude => read_bounded(path, MAX_EXCLUDE_FILE_BYTES),
                 ExcludeSource::ExcludesFile => {
@@ -1045,6 +1041,21 @@ impl Scan<'_> {
             Read::Stored(id, size) => (id, size),
             Read::Gone | Read::Failed => return Ok(()),
         };
+        #[cfg(unix)]
+        let fp = (size == meta.len())
+            .then(|| fingerprint_of_metadata(meta))
+            .flatten();
+        #[cfg(windows)]
+        let fp = (size == meta.len())
+            .then(|| {
+                pqvcs_cli_core::windows_file_info::regular_file_info_for_path(abs)
+                    .ok()
+                    .flatten()
+                    .filter(|info| info.size == size && info.mtime_ns == mtime)
+                    .map(|info| info.wc_fingerprint())
+            })
+            .flatten();
+        #[cfg(not(any(unix, windows)))]
         let fp = (size == meta.len())
             .then(|| fingerprint_of_metadata(meta))
             .flatten();

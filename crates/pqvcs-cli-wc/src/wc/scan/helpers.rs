@@ -1,5 +1,6 @@
 //! Warning/report types and directory helpers for working-copy snapshot scanning.
 
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -7,10 +8,10 @@ use std::io;
 use std::path::Path;
 
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::View;
+use pqvcs_kernel::history::{EntryKind, View};
 
 use crate::wc::portable::Problem;
-use crate::wc::state::WcState;
+use crate::wc::state::{Entry, PathState, WcState};
 use pqvcs_cli_core::display::escape;
 
 use super::os_bytes;
@@ -290,4 +291,31 @@ impl<R: io::Read> io::Read for ReusableBufReader<'_, R> {
             }
         }
     }
+}
+
+pub(super) fn build_watch_seen<'a>(
+    opaque: &'a [Vec<u8>],
+    old: &'a BTreeMap<Vec<u8>, Entry>,
+    old_state: &'a WcState,
+) -> HashSet<&'a [u8]> {
+    let mut watch_seen: HashSet<&'a [u8]> = HashSet::new();
+    for path in opaque {
+        if old
+            .get(path)
+            .is_some_and(|entry| entry.kind == EntryKind::Submodule)
+        {
+            watch_seen.insert(path.as_slice());
+        }
+    }
+    for (path, rec) in &old_state.records {
+        if matches!(
+            rec.state,
+            PathState::Unmaterialized { .. }
+                | PathState::Pending { .. }
+                | PathState::ConflictWritten { written: None, .. }
+        ) {
+            watch_seen.insert(path.as_slice());
+        }
+    }
+    watch_seen
 }
