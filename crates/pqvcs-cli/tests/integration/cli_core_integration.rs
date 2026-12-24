@@ -6,6 +6,7 @@ mod cli_context_and_config;
 mod cli_diff;
 mod cli_evolog_op;
 mod cli_file;
+mod cli_file_annotate;
 mod cli_gc;
 mod cli_hooks;
 mod cli_hosted;
