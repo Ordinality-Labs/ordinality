@@ -18,6 +18,7 @@ postgres = ["pqvcs-hosted-store/postgres"]
 
 [dependencies]
 aws-lc-rs.workspace = true
+hex.workspace = true
 pqvcs-hosted-net.workspace = true
 pqvcs-hosted-store.workspace = true
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
@@ -29,15 +30,20 @@ pqvcs-server-identity.workspace = true
 pqvcs-server-ops.workspace = true
 pqvcs-server-proofs.workspace = true
 pqvcs-wire.workspace = true
+rcgen.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
 [dev-dependencies]
-hex.workspace = true
 pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
-rcgen.workspace = true
-serde_json.workspace = true
+
+[[bin]]
+name = "pqvcs-appliance"
+path = "src/bin/pqvcs_appliance.rs"
+test = false
+bench = false
 
 [[bin]]
 name = "pqvcs-hosted-service"

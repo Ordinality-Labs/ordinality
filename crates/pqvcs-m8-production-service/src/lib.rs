@@ -1781,16 +1781,14 @@ fn load_config(path: &Path) -> Result<(Value, PathBuf), String> {
 
 fn run(config_path: &Path) -> Result<(), String> {
     let (config, base) = load_config(config_path)?;
-    if !boolean(&config, "syntheticOnly")? {
-        return fail("ERR_M8_SERVICE_BOUNDARY", "syntheticOnly must remain true");
-    }
+    let self_hosted_appliance = m8_service_ext::parse_deployment_mode(&config)?;
     if string(&config, "externalRoute")? != "none" {
         return fail("ERR_M8_SERVICE_BOUNDARY", "externalRoute must be none");
     }
     let bind: SocketAddr = string(&config, "bind")?
         .parse()
         .map_err(|_| "ERR_M8_SERVICE_CONFIG: bind must be a numeric socket address".to_owned())?;
-    if !bind.ip().is_loopback() {
+    if !self_hosted_appliance && !bind.ip().is_loopback() {
         return fail(
             "ERR_M8_SERVICE_BOUNDARY",
             "bind must be loopback in the M8 local boundary",
