@@ -195,7 +195,7 @@ for f in "${files[@]}"; do
     out_file="$tmp_dir/stdout.txt"
     err_file="$tmp_dir/stderr.txt"
     rc=0
-    "$bin" "${base_args[@]}" -- "$f" >"$out_file" 2>"$err_file" || rc=$?
+    ORD_LEGACY_PROOF_JSON=1 "$bin" "${base_args[@]}" -- "$f" >"$out_file" 2>"$err_file" || rc=$?
 
     file_status="error"
     case "$rc" in
@@ -207,7 +207,7 @@ for f in "${files[@]}"; do
         file_status="refused"
         has_refused=true
         ;;
-    2)
+    2 | 3)
         if jq -e '.schema == "pqvcs/proof-incomplete/v1"' "$out_file" >/dev/null 2>&1; then
             file_status="incomplete"
             has_incomplete=true

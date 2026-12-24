@@ -15,7 +15,7 @@ pub(crate) const GIT_FETCH_JSON_SCHEMA: &str = "pqvcs/git-fetch/v1";
 /// Stable schema tag for `ord git push --json` payloads.
 pub(crate) const GIT_PUSH_JSON_SCHEMA: &str = "pqvcs/git-push/v1";
 
-pub(super) fn format_mapping_json(entries: Vec<(String, String)>) -> String {
+pub(super) fn format_mapping_json(entries: Vec<(String, String)>, warnings: &[&str]) -> String {
     let entries = entries
         .into_iter()
         .map(|(git, revision)| {
@@ -25,10 +25,12 @@ pub(super) fn format_mapping_json(entries: Vec<(String, String)>) -> String {
             ])
         })
         .collect();
-    json::success(
-        "git mapping",
-        Json::Object(vec![("entries", Json::Array(entries))]),
-    )
+    let mut fields = vec![("entries", Json::Array(entries))];
+    if !warnings.is_empty() {
+        let warnings = warnings.iter().map(|w| Json::text(*w)).collect();
+        fields.push(("warnings", Json::Array(warnings)));
+    }
+    json::success("git mapping", Json::Object(fields))
 }
 
 pub(super) fn format_colocate_json(already_colocated: bool) -> String {

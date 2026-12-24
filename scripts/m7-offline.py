@@ -938,6 +938,11 @@ def linux_unshare_prefix() -> tuple[list[str], str]:
 
 def linux_run(command: list[str]) -> int:
     prefix, _ = linux_unshare_prefix()
+    legacy_proof = os.environ.get("ORD_LEGACY_PROOF_JSON")
+    if legacy_proof is not None:
+        env_bin = executable_on_path("env")
+        if env_bin:
+            command = [env_bin, f"ORD_LEGACY_PROOF_JSON={legacy_proof}", *command]
     try:
         return subprocess.run([*prefix, *command]).returncode
     except OSError as error:

@@ -185,15 +185,19 @@ fn mapping(_args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let mapping = crate::git::mapping::load_read_only(&repo, &idx)?;
-    pqvcs_cli_git::git::import::warn_if_git_stale_with_mapping(&repo, &idx, &mapping);
     let mut entries: Vec<(String, String)> = mapping
         .commits()
         .map(|(git, revision)| (hex::encode(git.bytes()), revision.render()))
         .collect();
     entries.sort_unstable();
     if ctx.is_json() {
-        super::log::print(&json_output::format_mapping_json(entries))
+        let warnings: Vec<&'static str> =
+            pqvcs_cli_git::git::import::stale_git_warning_with_mapping(&repo, &idx, &mapping)
+                .into_iter()
+                .collect();
+        super::log::print(&json_output::format_mapping_json(entries, &warnings))
     } else {
+        pqvcs_cli_git::git::import::warn_if_git_stale_with_mapping(&repo, &idx, &mapping);
         let mut lines = String::new();
         for (git, revision) in entries {
             lines.push_str(&format!("{git} {revision}\n"));
