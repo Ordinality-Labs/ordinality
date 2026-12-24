@@ -747,10 +747,7 @@ pub(crate) fn write_stdout(text: &str) -> Result<(), CliError> {
     let mut out = io::stdout().lock();
     out.write_all(text.as_bytes())
         .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
+        .map_err(|source| CliError::io("<standard output>", source))
 }
 
 /// Converts user paths to repository-relative, `/`-separated byte paths.

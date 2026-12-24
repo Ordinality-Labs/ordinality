@@ -189,13 +189,6 @@ pub mod process {
         CliError::Kernel(KernelError::InvalidParams(reason))
     }
 
-    fn io(path: &Path, source: std::io::Error) -> CliError {
-        CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        }
-    }
-
     pub(in crate::git::sync) fn hit(point: &Point) -> Result<(), CliError> {
         let Some(spec) = pqvcs_cli_core::env::var_os(FAULT_ENV) else {
             return Ok(());
@@ -213,7 +206,7 @@ pub mod process {
         let reached = dir.join(format!("{}.reached", point.name()));
         File::create(&reached)
             .and_then(|file| file.sync_all())
-            .map_err(|source| io(&reached, source))?;
+            .map_err(|source| CliError::io(reached.as_path(), source))?;
         match action {
             Action::Exit => {
                 eprintln!("ord: test fault: exiting at {}", point.name());

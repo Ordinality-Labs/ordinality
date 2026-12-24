@@ -9,7 +9,6 @@ use pqvcs_kernel::object::{inspect_object, InspectedObject, ObjectKind};
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::{DecodeError, KernelError};
 
-use super::io_err;
 use crate::error::CliError;
 use crate::repo::Repo;
 
@@ -267,7 +266,7 @@ fn inspect_stored_object(store: &FsStore, id: &ObjectId) -> FetchOutcome {
             return Ok(Err(format!("object {shown} doesn't hash to its ID")))
         }
         Err(KernelError::Io(e)) => {
-            return Err(io_err(&store.object_path(id), e));
+            return Err(CliError::io(store.object_path(id), e));
         }
         Err(e) => return Err(e.into()),
     };

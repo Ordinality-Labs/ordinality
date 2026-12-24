@@ -274,10 +274,10 @@ impl WcState {
         let bytes = match fs::read(file) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_err(file, e)),
+            Err(e) => return Err(CliError::io(file, e)),
         };
         Self::decode(&bytes).map(Some).map_err(|e| {
-            io_err(
+            CliError::io(
                 file,
                 io::Error::new(io::ErrorKind::InvalidData, format!("corrupt wc-state: {e}")),
             )
@@ -297,7 +297,7 @@ impl WcState {
         let target = dir.join(FILE_NAME);
         let (temp, mut file) =
             temp_name::create_temp_file(dir, |suffix| format!("{FILE_NAME}.tmp-{suffix}"))
-                .map_err(|(path, source)| io_err(&path, source))?;
+                .map_err(|(path, source)| CliError::io(path, source))?;
         let written = file.write_all(&bytes).and_then(|()| file.sync_all());
         drop(file);
         let renamed =
@@ -305,7 +305,7 @@ impl WcState {
         if let Err(e) = renamed {
             // Best effort: the temporary file is ours and useless now.
             let _ = fs::remove_file(&temp);
-            return Err(io_err(&target, e));
+            return Err(CliError::io(target, e));
         }
         flush_dir(dir)
     }
@@ -503,13 +503,6 @@ fn decode_state(
         },
         _ => return Err(bad()),
     })
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(any(test, debug_assertions))]

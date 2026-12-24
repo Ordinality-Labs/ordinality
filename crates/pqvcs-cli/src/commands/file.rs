@@ -37,7 +37,7 @@ use super::file_diff::match_lines;
 use super::file_search::{is_binary_content, PatternMatcher, BINARY_SNIFF_LEN};
 use super::integrate::load_change;
 use super::log::{
-    format_time, hex_prefix, io_err, prefix, print, print_paged, warn_unreadable_key, Listing,
+    format_time, hex_prefix, prefix, print, print_paged, warn_unreadable_key, Listing,
     CHANGE_PREFIX, HEX_PREFIX,
 };
 use super::tree_path;
@@ -380,7 +380,7 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         match out.write_all(chunk) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
-            Err(e) => return Err(io_err(PathBuf::from("stdout"), e)),
+            Err(e) => return Err(CliError::io(PathBuf::from("stdout"), e)),
         }
     }
     Ok(())

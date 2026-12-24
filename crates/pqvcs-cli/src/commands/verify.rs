@@ -28,7 +28,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, IsTerminal};
-use std::path::{Path, PathBuf};
 
 use clap::Args;
 
@@ -289,7 +288,7 @@ impl<'a> Verify<'a> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Err(verify_err(0, "the operation log is missing"))
             }
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(path.as_path(), e)),
         }
         let scan = OpLogFile::scan_read_only_prefix(&path)?;
         let alg = self.repo.config().hash;
@@ -338,11 +337,11 @@ impl<'a> Verify<'a> {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(SignerKeys::default()),
-            Err(e) => return Err(io_err(&dir, e)),
+            Err(e) => return Err(CliError::io(dir.as_path(), e)),
         };
         let mut signers = SignerKeys::default();
         for entry in entries {
-            let entry = entry.map_err(|e| io_err(&dir, e))?;
+            let entry = entry.map_err(|e| CliError::io(dir.as_path(), e))?;
             let name = entry.file_name();
             let shown = escape(name.as_encoded_bytes());
             let id = name
@@ -585,7 +584,7 @@ impl<'a> Verify<'a> {
                 );
                 return Ok(None);
             }
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(path.as_path(), e)),
         };
         let signed = match StoredRecord::decode(&bytes)
             .and_then(|s| s.to_signed::<DelegationRecord>())
@@ -1041,7 +1040,7 @@ fn decode_stored<T: Canonical>(
         Err(KernelError::Integrity(_)) => {
             return Ok(Err(format!("object {shown} doesn't hash to its ID")))
         }
-        Err(KernelError::Io(e)) => return Err(io_err(&store.object_path(id), e)),
+        Err(KernelError::Io(e)) => return Err(CliError::io(store.object_path(id), e)),
         Err(e) => return Err(e.into()),
     };
     Ok(T::decode(&bytes).map_err(|e| format!("object {shown} doesn't decode: {e}")))
@@ -1141,13 +1140,6 @@ fn verify_err(position: usize, reason: impl Into<String>) -> CliError {
     CliError::Verify {
         position: to_u64(position),
         reason: reason.into(),
-    }
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: PathBuf::from(path),
-        source,
     }
 }
 

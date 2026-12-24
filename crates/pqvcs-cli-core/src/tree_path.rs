@@ -15,10 +15,6 @@ use crate::error::CliError;
 use crate::helpers::strip_repo_prefix;
 use crate::repo::Repo;
 
-fn io_err(path: PathBuf, source: io::Error) -> CliError {
-    CliError::Io { path, source }
-}
-
 /// What a Tree holds at a path: its kind and target. `None` when nothing is
 /// there.
 pub type TreeEntry = Option<(EntryKind, ObjectId)>;
@@ -84,15 +80,15 @@ pub fn repo_names(
     case_insensitive: bool,
 ) -> Result<Vec<Vec<u8>>, CliError> {
     let outside = || {
-        io_err(
-            path.to_path_buf(),
+        CliError::io(
+            path,
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "path is outside the repository",
             ),
         )
     };
-    let joined = std::path::absolute(cwd.join(path)).map_err(|e| io_err(path.to_path_buf(), e))?;
+    let joined = std::path::absolute(cwd.join(path)).map_err(|e| CliError::io(path, e))?;
     let target = normalize(&joined).ok_or_else(outside)?;
     let root = normalize(root).ok_or_else(outside)?;
     let relative = strip_repo_prefix(&target, &root, case_insensitive).ok_or_else(outside)?;
@@ -100,8 +96,8 @@ pub fn repo_names(
         .components()
         .map(|c| match c {
             Component::Normal(name) => name_bytes(name).ok_or_else(|| {
-                io_err(
-                    path.to_path_buf(),
+                CliError::io(
+                    path,
                     io::Error::new(io::ErrorKind::InvalidInput, "name is not valid UTF-8"),
                 )
             }),

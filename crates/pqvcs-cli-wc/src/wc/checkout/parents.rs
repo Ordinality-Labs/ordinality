@@ -73,7 +73,7 @@ impl<'a> Ctx<'a> {
                     {
                         return Ok(false);
                     }
-                    Err(e) => return Err(io_err(&abs, e)),
+                    Err(e) => return Err(CliError::io(abs.as_path(), e)),
                 }
             }
             Ok(true)
@@ -229,7 +229,7 @@ impl<'a> Ctx<'a> {
                             _ => return Ok(Err(reason::PATH_IN_THE_WAY.to_vec())),
                         }
                     }
-                    Err(e) => return Err(io_err(&abs, e)),
+                    Err(e) => return Err(CliError::io(abs.as_path(), e)),
                 }
             }
             Ok(Ok(()))
@@ -271,7 +271,7 @@ impl<'a> Ctx<'a> {
                         }
                     }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(io_err(&abs, e)),
+                    Err(e) => return Err(CliError::io(abs.as_path(), e)),
                 }
                 self.persist_dirty_parent(&a)?;
                 match fs::create_dir(&abs) {
@@ -293,7 +293,7 @@ impl<'a> Ctx<'a> {
                         }
                         self.dir_cache.mark_verified(&a);
                     }
-                    Err(e) => return Err(io_err(&abs, e)),
+                    Err(e) => return Err(CliError::io(abs.as_path(), e)),
                 }
             }
             Ok(Ok(()))

@@ -337,18 +337,18 @@ fn write_cache(
         return Ok(());
     }
     let bridge_dir = repo.dir().join("git");
-    fs::create_dir_all(&bridge_dir).map_err(|source| io_err(&bridge_dir, source))?;
+    fs::create_dir_all(&bridge_dir).map_err(|source| CliError::io(bridge_dir.as_path(), source))?;
     let (temp, mut file) = make_temp_file(&bridge_dir)?;
     if let Err(source) = file.write_all(&encoded).and_then(|()| file.sync_all()) {
         drop(file);
         let _ = fs::remove_file(&temp);
-        return Err(io_err(&temp, source));
+        return Err(CliError::io(temp.as_path(), source));
     }
     drop(file);
     let target = cache_path(repo);
     if let Err(source) = fs::rename(&temp, &target) {
         let _ = fs::remove_file(&temp);
-        return Err(io_err(&target, source));
+        return Err(CliError::io(target.as_path(), source));
     }
     flush_dir(&bridge_dir)
 }
@@ -360,10 +360,10 @@ fn make_temp_file(dir: &Path) -> Result<(PathBuf, File), CliError> {
         match File::create_new(&path) {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(path.as_path(), e)),
         }
     }
-    Err(io_err(
+    Err(CliError::io(
         dir,
         io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -543,13 +543,6 @@ fn take_u32(cursor: &mut &[u8]) -> Option<u32> {
 fn take_u64(cursor: &mut &[u8]) -> Option<u64> {
     let bytes: [u8; 8] = take_bytes(cursor, 8)?.try_into().ok()?;
     Some(u64::from_le_bytes(bytes))
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(test)]

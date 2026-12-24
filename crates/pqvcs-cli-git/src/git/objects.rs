@@ -53,7 +53,7 @@ impl LooseWriter {
         let target = dir.join(name);
         if target
             .try_exists()
-            .map_err(|source| io_error(&target, source))?
+            .map_err(|source| CliError::io(target.as_path(), source))?
         {
             // The bytes were made durable by whoever published this object;
             // what this writer must still confirm before depending on it is
@@ -64,7 +64,7 @@ impl LooseWriter {
 
         let objects_existed = self.objects_dir.is_dir();
         let shard_existed = dir.is_dir();
-        fs::create_dir_all(&dir).map_err(|source| io_error(&dir, source))?;
+        fs::create_dir_all(&dir).map_err(|source| CliError::io(dir.as_path(), source))?;
         if !objects_existed {
             if let Some(parent) = self.objects_dir.parent() {
                 self.pending_dirs.borrow_mut().insert(parent.to_path_buf());
@@ -81,13 +81,13 @@ impl LooseWriter {
         let header = format!("{} {}\0", ty.as_str(), body.len());
         let written = write_stored_zlib(&mut file, header.as_bytes(), body)
             .and_then(|()| file.sync_all())
-            .map_err(|source| io_error(&temp, source));
+            .map_err(|source| CliError::io(temp.as_path(), source));
         drop(file);
 
         let published = written.and_then(|()| match fs::hard_link(&temp, &target) {
             Ok(()) => Ok(()),
             Err(source) if source.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(source) => Err(io_error(&target, source)),
+            Err(source) => Err(CliError::io(target.as_path(), source)),
         });
         // Temporary-file cleanup is best effort: it does not change whether
         // publication happened, and a stale temporary object is not armed.
@@ -109,16 +109,9 @@ impl LooseWriter {
     }
 }
 
-fn io_error(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
 fn create_temp(dir: &Path) -> Result<(PathBuf, File), CliError> {
     temp_name::create_temp_file(dir, |suffix| format!("tmp_obj_{suffix}"))
-        .map_err(|(path, source)| io_error(&path, source))
+        .map_err(|(path, source)| CliError::io(path, source))
 }
 
 fn write_stored_zlib(out: &mut impl Write, header: &[u8], body: &[u8]) -> io::Result<()> {

@@ -291,6 +291,14 @@ pub enum CliError {
 }
 
 impl CliError {
+    /// Constructs a [`CliError::Io`] from a path-like value and underlying I/O error.
+    pub fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+        Self::Io {
+            path: path.into(),
+            source,
+        }
+    }
+
     /// The stable machine-readable kind used in JSON error envelopes.
     ///
     /// These values are intentionally broad. They identify the failure
@@ -492,6 +500,44 @@ mod tests {
         assert!(shown.contains("assets/logo\\x1b[31m\\x0a.png"), "{shown}");
         assert!(!shown.contains(['\n', '\x1b']));
         assert_eq!(err.stable_kind(), "binary_file");
+    }
+
+    #[test]
+    fn io_constructor_stores_path_and_source_escapes_display_and_has_stable_kind() {
+        let from_str = CliError::io(
+            "repo\x1b[31m\n",
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+        );
+        match &from_str {
+            CliError::Io { path, source } => {
+                assert_eq!(path, Path::new("repo\x1b[31m\n"));
+                assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+                assert_eq!(source.to_string(), "denied");
+            }
+            other => panic!("expected CliError::Io, got {other:?}"),
+        }
+        let shown = from_str.to_string();
+        assert!(shown.starts_with("repo\\x1b[31m\\x0a: "), "{shown}");
+        assert!(!shown.contains(['\x1b', '\n']));
+        assert_eq!(from_str.stable_kind(), "io_error");
+
+        let from_path = CliError::io(
+            Path::new("dir/file"),
+            std::io::Error::from(std::io::ErrorKind::NotFound),
+        );
+        assert!(
+            matches!(from_path, CliError::Io { ref path, .. } if path == Path::new("dir/file"))
+        );
+        assert_eq!(from_path.stable_kind(), "io_error");
+
+        let from_path_buf = CliError::io(
+            PathBuf::from("owned/path"),
+            std::io::Error::from(std::io::ErrorKind::Other),
+        );
+        assert!(
+            matches!(from_path_buf, CliError::Io { ref path, .. } if path == Path::new("owned/path"))
+        );
+        assert_eq!(from_path_buf.stable_kind(), "io_error");
     }
 
     #[test]

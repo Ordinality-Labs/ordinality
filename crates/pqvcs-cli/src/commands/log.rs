@@ -383,10 +383,6 @@ pub(crate) fn print_paged(text: &str, ctx: &RunContext) -> Result<(), CliError> 
     term_print_paged(text, ctx.presentation())
 }
 
-pub(crate) fn io_err(path: PathBuf, source: io::Error) -> CliError {
-    CliError::Io { path, source }
-}
-
 struct OperationDetails {
     time: u64,
     delegation: Option<Vec<u8>>,

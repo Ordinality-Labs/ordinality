@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use super::{io_err, TEMP_INDEX_COUNTER};
+use super::TEMP_INDEX_COUNTER;
 use pqvcs_cli_core::repo::flush_dir;
 use pqvcs_cli_core::CliError;
 
@@ -83,7 +83,7 @@ impl OwnedIndexLock {
         };
         if let Err(error) = write_file(&temp) {
             let _ = fs::remove_file(&temp);
-            return Err(io_err(&temp, error));
+            return Err(CliError::io(temp.as_path(), error));
         }
         match fs::hard_link(&temp, &lock) {
             Ok(()) => {
@@ -101,7 +101,7 @@ impl OwnedIndexLock {
         match write_file(&lock) {
             Ok(()) => Ok(Some(Self { path: Some(lock) })),
             Err(error) if is_lock_acquire_contention(&error) => Ok(None),
-            Err(error) => Err(io_err(&lock, error)),
+            Err(error) => Err(CliError::io(lock.as_path(), error)),
         }
     }
 
@@ -112,7 +112,7 @@ impl OwnedIndexLock {
             match fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(io_err(&path, error)),
+                Err(error) => return Err(CliError::io(path.as_path(), error)),
             }
         }
         Ok(())
@@ -137,14 +137,14 @@ pub(super) fn is_owned_index_lock(path: &Path) -> Result<bool, CliError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         #[cfg(windows)]
         Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => return Ok(false),
-        Err(error) => return Err(io_err(path, error)),
+        Err(error) => return Err(CliError::io(path, error)),
     }
     let mut file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         #[cfg(windows)]
         Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => return Ok(false),
-        Err(error) => return Err(io_err(path, error)),
+        Err(error) => return Err(CliError::io(path, error)),
     };
     let mut bytes = vec![0; INDEX_LOCK_OWNER_MAGIC.len()];
     match file.read_exact(&mut bytes) {
@@ -152,7 +152,7 @@ pub(super) fn is_owned_index_lock(path: &Path) -> Result<bool, CliError> {
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
         #[cfg(windows)]
         Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => Ok(false),
-        Err(error) => Err(io_err(path, error)),
+        Err(error) => Err(CliError::io(path, error)),
     }
 }
 
@@ -205,13 +205,13 @@ pub(super) fn recover_interrupted_index_update(git_dir: &Path) -> Result<bool, C
         match fs::remove_file(&lock) {
             Ok(()) => recovered = true,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_err(&lock, error)),
+            Err(error) => return Err(CliError::io(lock.as_path(), error)),
         }
     }
 
-    let entries = fs::read_dir(git_dir).map_err(|error| io_err(git_dir, error))?;
+    let entries = fs::read_dir(git_dir).map_err(|error| CliError::io(git_dir, error))?;
     for entry in entries {
-        let entry = entry.map_err(|error| io_err(git_dir, error))?;
+        let entry = entry.map_err(|error| CliError::io(git_dir, error))?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
             continue;
@@ -223,7 +223,7 @@ pub(super) fn recover_interrupted_index_update(git_dir: &Path) -> Result<bool, C
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(io_err(&path, error)),
+            Err(error) => return Err(CliError::io(path.as_path(), error)),
         };
         if metadata.is_dir() {
             continue;
@@ -231,7 +231,7 @@ pub(super) fn recover_interrupted_index_update(git_dir: &Path) -> Result<bool, C
         match fs::remove_file(&path) {
             Ok(()) => recovered = true,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_err(&path, error)),
+            Err(error) => return Err(CliError::io(path.as_path(), error)),
         }
     }
     if recovered {
