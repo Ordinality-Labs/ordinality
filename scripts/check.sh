@@ -394,6 +394,20 @@ record_cargo_json_units() {
     fi
 }
 
+run_adapter_lib_tests_rc() {
+    if [[ -z "$active_units_file" ]]; then
+        step_tests_rc "cargo test (adapter crates)" cargo test --locked -p pqvcs-e5-test-adapter -p pqvcs-feature-qualification-adapter --lib
+        return $?
+    fi
+    local build_rc=0
+    record_cargo_json_units_rc "build and record active Cargo units (adapter crates)" \
+        cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-e5-test-adapter -p pqvcs-feature-qualification-adapter --lib || build_rc=$?
+    if [[ "$build_rc" -ne 0 ]]; then
+        return "$build_rc"
+    fi
+    step_tests_rc "cargo test (adapter crates)" cargo test --locked -p pqvcs-e5-test-adapter -p pqvcs-feature-qualification-adapter --lib
+}
+
 # Swatinem/rust-cache removes config.json from sparse registry indices.
 # Restore it before Cargo runs in CI modes so warm registry caches skip
 # crates.io index network stalls.
@@ -811,11 +825,16 @@ if [[ -n "${CI:-}" ]]; then
     fi
 fi
 
+ci_archive_exclude_args=(
+    --exclude pqvcs-e5-test-adapter
+    --exclude pqvcs-feature-qualification-adapter
+)
+
 generate_precomputed_test_list() {
     local out_path="$1"
     local tmp_path="${out_path}.tmp.$$"
     mkdir -p "$(dirname "$out_path")"
-    if cargo nextest list --locked --workspace ${feature_args[@]+"${feature_args[@]}"} --run-ignored all -E 'default()' --message-format json > "$tmp_path"; then
+    if cargo nextest list --locked --workspace "${ci_archive_exclude_args[@]}" ${feature_args[@]+"${feature_args[@]}"} --run-ignored all -E 'default()' --message-format json > "$tmp_path"; then
         mv "$tmp_path" "$out_path"
     else
         rm -f "$tmp_path"
@@ -850,12 +869,12 @@ if [[ -n "$ci_build" ]]; then
         run_bg_step "$ci_build_tmp/firewall_graph" "$python" scripts/generate-firewall-graph.py --output "$firewall_graph_json" &
         firewall_graph_pid=$!
     fi
-    step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+    step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace "${ci_archive_exclude_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
     fi
     if [[ -n "$active_units_file" ]]; then
-        record_cargo_json_units "record active Cargo units (workspace)" cargo test --locked --no-run --message-format=json-render-diagnostics --workspace ${feature_args[@]+"${feature_args[@]}"}
+        record_cargo_json_units "record active Cargo units (workspace)" cargo test --locked --no-run --message-format=json-render-diagnostics --workspace "${ci_archive_exclude_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
     fi
     step "cargo test --doc" run_doctests
     if [[ -n "$active_units_file" ]]; then
@@ -1006,6 +1025,10 @@ if [[ -n "$ci_static" ]]; then
             pid_onramp_strict=$!
             onramp_launched=1
         fi
+    fi
+
+    if [[ "$fg_rc" -eq 0 ]]; then
+        run_adapter_lib_tests_rc || fg_rc=$?
     fi
 
     wait "$pid_a" || true
