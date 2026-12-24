@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+use pqvcs_kernel::chunk::{store_file, ChunkerParams, CHUNK_THRESHOLD};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -160,7 +160,14 @@ pub fn generate_files(config: &ChunkingConfig) -> (Vec<u8>, Vec<u8>) {
                 edited.splice(at..at, insert);
             }
             1 => {
-                edited.drain(at..end);
+                let threshold = usize::try_from(CHUNK_THRESHOLD).unwrap_or(usize::MAX);
+                let delete_end = if config.file_len >= threshold {
+                    let max_delete = edited.len().saturating_sub(threshold);
+                    at.saturating_add(len.min(max_delete)).min(edited.len())
+                } else {
+                    end
+                };
+                edited.drain(at..delete_end);
             }
             _ => {
                 let replacement = random_bytes(&mut rng, end.saturating_sub(at));

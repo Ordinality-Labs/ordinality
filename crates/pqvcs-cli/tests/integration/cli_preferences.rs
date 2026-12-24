@@ -251,6 +251,8 @@ fn command_aliases_expand_chain_and_reject_shadowing_or_cycles() {
     );
 }
 
+mod command_aliases;
+
 #[test]
 fn revset_aliases_expand_respect_branch_priority_and_detect_cycles() {
     let ord = OrdHarness::shared("prefs-revset-aliases");

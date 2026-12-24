@@ -701,17 +701,22 @@ fn json_command(cli: &Cli) -> Option<&'static str> {
     is_json_mode(cli).then(|| command_name(&cli.command))
 }
 
-fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
+#[derive(Debug, PartialEq, Eq)]
+struct AliasScan {
+    candidate_idx: usize,
+    change_dir: Vec<PathBuf>,
+    repository: Option<PathBuf>,
+}
+
+fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan> {
     let mut change_dir: Vec<PathBuf> = Vec::new();
     let mut repository: Option<PathBuf> = None;
     let mut idx: usize = 1;
 
     while let Some(arg) = raw_args.get(idx) {
-        let Some(text) = arg.to_str() else {
-            break;
-        };
+        let text = arg.to_str()?;
         if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
-            return Ok(raw_args);
+            return None;
         }
         if text == "-C" {
             if let Some(dir) = raw_args.get(idx.saturating_add(1)) {
@@ -719,7 +724,7 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 idx = idx.saturating_add(2);
                 continue;
             }
-            return Ok(raw_args);
+            return None;
         }
         if let Some(rest) = text.strip_prefix("-C") {
             if !rest.is_empty() {
@@ -734,7 +739,7 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 idx = idx.saturating_add(2);
                 continue;
             }
-            return Ok(raw_args);
+            return None;
         }
         if let Some(rest) = text.strip_prefix("--repository=") {
             repository = Some(PathBuf::from(rest));
@@ -748,10 +753,7 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 continue;
             }
         }
-        if matches!(
-            text,
-            "--json" | "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose"
-        ) {
+        if matches!(text, "--json" | "--no-pager" | "-q" | "--quiet") {
             idx = idx.saturating_add(1);
             continue;
         }
@@ -760,51 +762,66 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 idx = idx.saturating_add(2);
                 continue;
             }
-            return Ok(raw_args);
+            return None;
         }
         if text.starts_with("--color=") || text.starts_with("--time=") {
             idx = idx.saturating_add(1);
             continue;
         }
         if text.starts_with('-') {
-            return Ok(raw_args);
+            return None;
         }
-        // Found candidate subcommand token at `idx`.
-        if prefs::is_builtin_command(text) {
-            return Ok(raw_args);
-        }
-        let repo_dir = if !change_dir.is_empty() && repository.is_some() {
-            // Let clap report the conflict between -C and -R.
-            return Ok(raw_args);
-        } else {
-            match RunContext::resolve(&change_dir, repository.as_deref()) {
-                Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
-                Err(_) => None,
-            }
-        };
-        let layered = LayeredPreferences::load(repo_dir.as_deref())?;
-        let aliases = layered.command_aliases();
-        let Some(expanded) = prefs::expand_command_alias(text, &aliases)? else {
-            return Ok(raw_args);
-        };
-
-        let mut out = Vec::with_capacity(
-            raw_args
-                .len()
-                .saturating_sub(1)
-                .saturating_add(expanded.len()),
-        );
-        if let Some(head) = raw_args.get(..idx) {
-            out.extend_from_slice(head);
-        }
-        out.extend(expanded.into_iter().map(OsString::from));
-        if let Some(tail) = raw_args.get(idx.saturating_add(1)..) {
-            out.extend_from_slice(tail);
-        }
-        return Ok(out);
+        return Some(AliasScan {
+            candidate_idx: idx,
+            change_dir,
+            repository,
+        });
     }
 
-    Ok(raw_args)
+    None
+}
+
+fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
+    let Some(scan) = scan_leading_for_alias(&raw_args) else {
+        return Ok(raw_args);
+    };
+    let idx = scan.candidate_idx;
+    let Some(text) = raw_args.get(idx).and_then(|arg| arg.to_str()) else {
+        return Ok(raw_args);
+    };
+    // Found candidate subcommand token at `idx`.
+    if prefs::is_builtin_command(text) {
+        return Ok(raw_args);
+    }
+    let repo_dir = if !scan.change_dir.is_empty() && scan.repository.is_some() {
+        // Let clap report the conflict between -C and -R.
+        return Ok(raw_args);
+    } else {
+        match RunContext::resolve(&scan.change_dir, scan.repository.as_deref()) {
+            Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
+            Err(_) => None,
+        }
+    };
+    let layered = LayeredPreferences::load(repo_dir.as_deref())?;
+    let aliases = layered.command_aliases();
+    let Some(expanded) = prefs::expand_command_alias(text, &aliases)? else {
+        return Ok(raw_args);
+    };
+
+    let mut out = Vec::with_capacity(
+        raw_args
+            .len()
+            .saturating_sub(1)
+            .saturating_add(expanded.len()),
+    );
+    if let Some(head) = raw_args.get(..idx) {
+        out.extend_from_slice(head);
+    }
+    out.extend(expanded.into_iter().map(OsString::from));
+    if let Some(tail) = raw_args.get(idx.saturating_add(1)..) {
+        out.extend_from_slice(tail);
+    }
+    Ok(out)
 }
 
 fn finish_exit(
