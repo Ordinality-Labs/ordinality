@@ -230,7 +230,7 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
         "console",
         lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
     )
-    page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
+    page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="load")
     assert_live_regions_mounted(page, "index.html")
     assert_aria_state_api_mounted(page, "index.html")
     # Initial page load must not announce status or alert messages
@@ -244,7 +244,8 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
         "sync-rail-feedback",
         "scope-test-result",
         "proof-verify-feedback",
-        "log-undo-feedback",
+        "undo-feedback",
+        "proof-run-status",
     ):
         banner = page.locator(f"#{banner_id}")
         assert banner.get_attribute("aria-live") is None, f"#{banner_id} must not declare aria-live"
@@ -309,12 +310,12 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
 
     # Action Log actor filter buttons aria-pressed on load and click
     page.locator('button.nav-tab[data-view="action-log"]').click()
-    assert page.locator('#log-filter-list .filter-btn[data-actor="all"]').get_attribute("aria-pressed") == "true"
-    assert page.locator('#log-filter-list .filter-btn[data-actor="agent"]').get_attribute("aria-pressed") == "false"
-    page.locator('#log-filter-list .filter-btn[data-actor="agent"]').click()
-    assert page.locator('#log-filter-list .filter-btn[data-actor="all"]').get_attribute("aria-pressed") == "false"
-    assert page.locator('#log-filter-list .filter-btn[data-actor="agent"]').get_attribute("aria-pressed") == "true"
-    page.locator('#log-filter-list .filter-btn[data-actor="all"]').click()
+    assert page.locator('#view-action-log .filter-pill[data-filter="all"]').get_attribute("aria-pressed") == "true"
+    assert page.locator('#view-action-log .filter-pill[data-filter="agent"]').get_attribute("aria-pressed") == "false"
+    page.locator('#view-action-log .filter-pill[data-filter="agent"]').click()
+    assert page.locator('#view-action-log .filter-pill[data-filter="all"]').get_attribute("aria-pressed") == "false"
+    assert page.locator('#view-action-log .filter-pill[data-filter="agent"]').get_attribute("aria-pressed") == "true"
+    page.locator('#view-action-log .filter-pill[data-filter="all"]').click()
 
     # Git Bridge: centralized sync + repeat sync + row actions announce via #ord-live-status
     page.locator('button.nav-tab[data-view="git-bridge"]').click()
@@ -345,16 +346,13 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
         timeout=3000,
     )
 
-    # Action Log: actor filter counts + repeat Preview ord undo announce via #ord-live-status
+    # Action Log: actor filter counts + confirm undo announce via #ord-live-status
     page.locator('button.nav-tab[data-view="action-log"]').click()
-    page.locator('#log-filter-list .filter-btn[data-actor="agent"]').click()
-    wait_for_live_text(page, "#ord-live-status", "Showing 1 operation for Agent Runs.")
-    page.locator("#log-undo-preview-btn").click()
-    wait_for_live_text(page, "#ord-live-status", "Dry-run: ord undo")
-    page.locator("#log-undo-cancel-btn").click()
-    wait_for_live_text(page, "#ord-live-status", "Cancelled undo")
-    page.locator("#log-undo-preview-btn").click()
-    wait_for_live_text(page, "#ord-live-status", "Dry-run: ord undo")
+    page.locator('#view-action-log .filter-pill[data-filter="agent"]').click()
+    wait_for_live_text(page, "#ord-live-status", "Showing 1 action log event.")
+    page.locator("#preview-undo-btn").click()
+    page.locator("#confirm-undo-btn").click()
+    wait_for_live_text(page, "#ord-live-status", "ord undo --run 8f2a")
 
     # Fixture reset announces via #ord-live-status
     page.locator("#toggle-settings-btn").click()
