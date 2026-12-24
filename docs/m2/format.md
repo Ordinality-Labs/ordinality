@@ -21,19 +21,21 @@ Everything uses the M1 canonical encoding ([01-encoding.md](../format-spec/01-en
 
 ## 2. Domain tags
 
-M2 adds seven tags to M1's table ([01-encoding.md, 1.3](../format-spec/01-encoding.md#13-domain-tags)), after the on-ramp's three (Requirement 2.1):
+M2 adds nine tags to M1's table ([01-encoding.md, 1.3](../format-spec/01-encoding.md#13-domain-tags)), after the on-ramp's three (Requirement 2.1):
 
 | Tag | Kind | Hashed? | Where it lives |
 | --- | --- | --- | --- |
 | `pqvcs/tree/v1` | Object | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/change/v1` | Object (one Revision of a Change) | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/view/v1` | Object | Yes: Object_ID | `.ord/objects/` |
+| `pqvcs/view/v2` | Object (View with lightweight tags) | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/conflict/v1` | Object | Yes: Object_ID | `.ord/objects/` |
+| `pqvcs/conflict/v2` | Object (multi-sided Conflict) | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/storedrecord/v1` | Container, like M1's `pqvcs/storedentry/v1` | No | each Operation_Log frame; `.ord/runs/<Run_ID hex>/delegation` |
 | `pqvcs/publickey/v1` | Container | No | `.ord/signers/<Key_ID hex>` |
 | `pqvcs/wcstate/v1` | Container for a local cache, never exchanged | No | `.ord/wc-state` |
 
-The object store accepts Trees, Changes, Views and Conflicts as object kinds in addition to M1's blobs, chunks and file manifests, and chooses the decoder by tag (Requirement 2.11). Every other tag, including the three M2 containers and any later version such as `pqvcs/tree/v2`, is `UnknownRecord` to the object store. That is how an M2 reader fails cleanly on a Phase 2 object kind (section 4).
+The object store accepts Trees (`pqvcs/tree/v1`), Changes (`pqvcs/change/v1`), Views (`pqvcs/view/v1`, `pqvcs/view/v2`) and Conflicts (`pqvcs/conflict/v1`, `pqvcs/conflict/v2`) as M2 object kinds in addition to M1's blobs, chunks and file manifests, and chooses the decoder by tag (Requirement 2.11). Unrecognized tags—including the three M2 containers and unsupported future versions such as `pqvcs/tree/v2`—return `UnknownRecord` from the object store. That is how an M2 reader fails cleanly on an unknown object kind (section 4).
 
 None of the four object kinds is signed. Signed Operations (section 8) name them by Object_ID.
 
@@ -220,21 +222,34 @@ Vector `change.txt`, case `with-parent`: Change_ID `f0 f1 ... ff`, parent `root`
 kzkykxkwkvkuktkskrkqkpkoknkmklkk
 ```
 
-## 6. View (`pqvcs/view/v1`)
+## 6. View (`pqvcs/view/v1`, `pqvcs/view/v2`)
 
-The repository's state after an Operation.
+The repository's state after an Operation. A View holds the working-copy Revision, a sorted list of named branches, and optionally a sorted list of lightweight tags.
+
+### `pqvcs/view/v1`
 
 | # | Field | Encoding | Decoder checks |
 | --- | --- | --- | --- |
 | — | domain tag | `"pqvcs/view/v1"` then `0x00` | |
 | 1 | working-copy Revision | Object_ID | well-formed. The Working_Copy_Change's Revision |
-| 2 | branches | `list` of (name `bytes`, Revision Object_ID) | names strictly ascending by unsigned byte comparison (Requirement 2.7) |
+| 2 | branches | `list` of (name `bytes`, Revision Object_ID) | names strictly ascending by unsigned byte comparison, so no repeats (Requirement 2.7) |
 
-M2 writes only the branch `main`, which `ord save` moves, but a reader accepts any number. Equal states have equal View IDs, which is why undo names the undone Operation by its Op_ID (section 8) rather than by a View.
+### `pqvcs/view/v2`
+
+| # | Field | Encoding | Decoder checks |
+| --- | --- | --- | --- |
+| — | domain tag | `"pqvcs/view/v2"` then `0x00` | |
+| 1 | working-copy Revision | Object_ID | well-formed. The Working_Copy_Change's Revision |
+| 2 | branches | `list` of (name `bytes`, Revision Object_ID) | names strictly ascending by unsigned byte comparison, so no repeats (Requirement 2.7) |
+| 3 | tags | `list` of (name `bytes`, Revision Object_ID) | names strictly ascending by unsigned byte comparison, so no repeats |
+
+**Minimal `v1`/`v2` encoding rule.** A writer encodes a View as `pqvcs/view/v1` (omitting field 3) whenever `tags` is empty, and as `pqvcs/view/v2` whenever `tags` is non-empty. A reader (`View::decode`) accepts both tags: `pqvcs/view/v1` decodes with an empty `tags` list, and `pqvcs/view/v2` decodes field 3 as `tags` (checking strict ascending order on both `branches` and `tags`).
+
+M2 writes only the branch `main` by default, which `ord save` moves, but a reader accepts any number of branches and tags. Equal states have equal View IDs, which is why undo names the undone Operation by its Op_ID (section 8) rather than by a View.
 
 ### Worked examples
 
-Vector `view.txt`, case `without-main`: right after `ord init`, the working copy is the `root` Revision and `main` is unset.
+Vector `view.txt`, case `without-main`: right after `ord init`, the working copy is the `root` Revision, `main` is unset, and there are no tags, so it encodes as `pqvcs/view/v1`.
 
 ```hex view.txt without-main encoding
 70717663732f766965772f763100   ; domain tag "pqvcs/view/v1", then 0x00
@@ -243,7 +258,7 @@ Vector `view.txt`, case `without-main`: right after `ord init`, the working copy
 00000000                       ; 2 branches: list of 0
 ```
 
-Case `with-main`: after a save, the working copy is `with-parent` and `main` points at `root`.
+Case `with-main`: after a save, the working copy is `with-parent`, `main` points at `root`, and there are no tags.
 
 ```hex view.txt with-main encoding
 70717663732f766965772f763100   ; domain tag "pqvcs/view/v1", then 0x00
@@ -255,23 +270,92 @@ Case `with-main`: after a save, the working copy is `with-parent` and `main` poi
 00000030 {branch_digest}       ;   Revision: enc(digest), root
 ```
 
-## 7. Conflict (`pqvcs/conflict/v1`)
+Vector `view-v2.txt`, case `with-main-and-tags`: `main` points at `root`, and two lightweight tags (`v0.1.0` and `v0.2.0`) are present, so the View encodes as `pqvcs/view/v2`.
 
-A per-file conflict, the target of a kind 5 Tree_Entry. M2 records Conflicts only from `ord undo --run` (E10); line-level merge comes with M4's merge engine.
+```hex view-v2.txt with-main-and-tags encoding
+70717663732f766965772f763200   ; domain tag "pqvcs/view/v2", then 0x00
+00000006 736861333834          ; 1 working copy: enc("sha384")
+00000030 {working_copy_digest} ; 1 working copy: enc(digest), with-parent
+00000001                       ; 2 branches: list of 1
+00000004 6d61696e              ;   name enc("main")
+00000006 736861333834          ;   Revision: enc("sha384")
+00000030 {branch_digest}       ;   Revision: enc(digest), root
+00000002                       ; 3 tags: list of 2
+00000006 76302e312e30          ;   name enc("v0.1.0")
+00000006 736861333834          ;   Revision: enc("sha384")
+00000030 {tag_digest[0]}       ;   Revision: enc(digest), root
+00000006 76302e322e30          ;   name enc("v0.2.0")
+00000006 736861333834          ;   Revision: enc("sha384")
+00000030 {tag_digest[1]}       ;   Revision: enc(digest), with-parent
+```
+
+Its SHA-384 Object_ID digest:
+
+```hex view-v2.txt with-main-and-tags sha384
+557fca53405fecd0ff438a18daeff711c07c889dd5c1011abd1e9e1ae69f699c2d805b26e8bcfb9959ea3219bf9b0c3f
+```
+
+Vector `view-v2.txt`, case `no-branches-one-tag`: zero branches and one tag `release-1` pointing at `root`.
+
+```hex view-v2.txt no-branches-one-tag encoding
+70717663732f766965772f763200   ; domain tag "pqvcs/view/v2", then 0x00
+00000006 736861333834          ; 1 working copy: enc("sha384")
+00000030 {working_copy_digest} ; 1 working copy: enc(digest), root
+00000000                       ; 2 branches: list of 0
+00000001                       ; 3 tags: list of 1
+00000009 72656c656173652d31    ;   name enc("release-1")
+00000006 736861333834          ;   Revision: enc("sha384")
+00000030 {tag_digest}          ;   Revision: enc(digest), root
+```
+
+Its SHA-384 Object_ID digest:
+
+```hex view-v2.txt no-branches-one-tag sha384
+73ba89654df8333b76d46d46eaff6308ecdd2731f3083180a1812649533612ea4e2e88fe0f315036526845030e141768
+```
+
+## 7. Conflict (`pqvcs/conflict/v1`, `pqvcs/conflict/v2`)
+
+A per-file conflict, the target of a kind 5 Tree_Entry. Conflicts are recorded by `ord undo --run`, `ord merge`, and `ord rebase` / `ord duplicate`. Standard 3-term conflicts use `pqvcs/conflict/v1`, and multi-sided (N-way) conflicts use `pqvcs/conflict/v2`.
+
+**Conflict_Origin** codes (field 1 in both `v1` and `v2`):
+
+| Code | Origin | Meaning |
+| --- | --- | --- |
+| 1 | `UndoRun` | `ord undo --run` met later work on a path the run changed |
+| 2 | `Merge` | `ord merge` met divergent changes on a path |
+| 3 | `Rebase` | `ord rebase` or `ord duplicate` met divergent changes on a path |
+
+Any origin code other than 1, 2 or 3 is rejected (`InvalidValue`).
+
+**Conflict_Side** encoding (used in both `v1` and `v2`): each side is a kind (`u64`) and an Object_ID (or absent). Kind 0 means the path is absent on that side, and then the Object_ID MUST be absent (`00000000`). Kinds 1 to 6 need a present Object_ID. A decoder rejects kind 5 (a side is never itself a conflict), kind 0 with an Object_ID, a non-zero kind without one, and any kind above 6 (Requirements 2.6, 2.10). A Conflict side may carry kind 6, a submodule ([M3, 7](../m3/format.md#7-git_link-pqvcsgitlinkv1-and-entry_kind-6)).
+
+### `pqvcs/conflict/v1`
 
 | # | Field | Encoding | Decoder checks |
 | --- | --- | --- | --- |
 | — | domain tag | `"pqvcs/conflict/v1"` then `0x00` | |
-| 1 | origin | `u64` | 1 (undo by agent run); anything else is rejected |
-| 2 | base | kind `u64`, then Object_ID or absent | see below. The common base |
-| 3 | current | as base | The side the working copy had |
-| 4 | other | as base | The side the command wanted |
-
-Each side is a kind and an Object_ID. Kind 0 means the path is absent on that side, and then the Object_ID MUST be absent (`00000000`). Kinds 1 to 6 need a present Object_ID. A decoder rejects kind 5 (a side is never itself a conflict), kind 0 with an Object_ID, a non-zero kind without one, and any kind above 6 (Requirements 2.6, 2.10). A Conflict side may carry kind 6, a submodule ([M3, 7](../m3/format.md#7-git_link-pqvcsgitlinkv1-and-entry_kind-6)).
+| 1 | origin | `u64` | 1, 2 or 3 (Conflict_Origin above); anything else is rejected |
+| 2 | base | Conflict_Side: kind `u64`, then Object_ID or absent | valid Conflict_Side. The common base |
+| 3 | current | Conflict_Side | valid Conflict_Side. The side the working copy had |
+| 4 | other | Conflict_Side | valid Conflict_Side. The side the command wanted |
 
 For an undo by agent run, base is what the run left, current is what the person then made of it, and other is what was there before the run.
 
-### Worked example: all sides present
+### `pqvcs/conflict/v2` (`MultiConflict`)
+
+An ordered N-way conflict-algebra expression with `bases` (removed / base terms) and `adds` (added / positive terms).
+
+| # | Field | Encoding | Decoder checks |
+| --- | --- | --- | --- |
+| — | domain tag | `"pqvcs/conflict/v2"` then `0x00` | |
+| 1 | origin | `u64` | 1, 2 or 3 (Conflict_Origin above); anything else is rejected |
+| 2 | bases | `list` of Conflict_Side | `bases.len() >= 1`; every item is a valid Conflict_Side |
+| 3 | adds | `list` of Conflict_Side | `adds.len() == bases.len() + 1`; every item is a valid Conflict_Side |
+
+**Minimal `v1`/`v2` encoding and decoding.** A 3-term conflict (`bases.len() == 1` and `adds.len() == 2`, where `adds` is `[current, other]`) encodes minimally (`MultiConflict::encode_minimal`) as `pqvcs/conflict/v1`; any conflict with `adds.len() > 2` encodes as `pqvcs/conflict/v2`. Readers (`MultiConflict::decode_any`) accept both `pqvcs/conflict/v1` (lifting `base`, `current`, `other` into `bases = [base]` and `adds = [current, other]`) and `pqvcs/conflict/v2` (validating `bases.len() >= 1` and `adds.len() == bases.len() + 1`).
+
+### Worked example: all sides present (`pqvcs/conflict/v1`)
 
 Vector `conflict.txt`, case `all-sides`: the run left a file, the person changed it and made it executable, and other is the file before the run. Each side's target is the SHA-384 Object_ID of a blob.
 
@@ -295,7 +379,7 @@ Its SHA-384 Object_ID digest is the target of `conflicted.txt` in the `every-kin
 899c9f7fe03425c88ad825103595049c20586cca499d8c10bcd9fbbec3671a5cd6098cf23eee6e8249529cc5938b25c6
 ```
 
-### Worked example: an absent side
+### Worked example: an absent side (`pqvcs/conflict/v1`)
 
 Case `absent-side`: the run added a file that the person then edited, so before the run the path didn't exist and other is absent.
 
@@ -310,6 +394,68 @@ Case `absent-side`: the run added a file that the person then edited, so before 
 00000030 {current_digest}             ; 3 current: enc(digest)
 0000000000000000                      ; 4 other: kind 0, absent
 00000000                              ; 4 other: absent Object_ID
+```
+
+### Worked example: three-way merge (`pqvcs/conflict/v2`)
+
+Vector `conflict-v2.txt`, case `three-way-merge`: a three-parent merge conflict (origin 2) with two base terms and three added terms.
+
+```hex conflict-v2.txt three-way-merge encoding
+70717663732f636f6e666c6963742f763200  ; domain tag "pqvcs/conflict/v2", then 0x00
+0000000000000002                      ; 1 origin 2: merge
+00000002                              ; 2 bases: list of 2
+0000000000000001                      ;   base 0: kind 1 file
+00000006 736861333834                 ;   base 0: enc("sha384")
+00000030 {base_digest[0]}             ;   base 0: enc(digest)
+0000000000000001                      ;   base 1: kind 1 file
+00000006 736861333834                 ;   base 1: enc("sha384")
+00000030 {base_digest[1]}             ;   base 1: enc(digest)
+00000003                              ; 3 adds: list of 3
+0000000000000001                      ;   add 0: kind 1 file
+00000006 736861333834                 ;   add 0: enc("sha384")
+00000030 {add_digest[0]}              ;   add 0: enc(digest)
+0000000000000002                      ;   add 1: kind 2 executable file
+00000006 736861333834                 ;   add 1: enc("sha384")
+00000030 {add_digest[1]}              ;   add 1: enc(digest)
+0000000000000001                      ;   add 2: kind 1 file
+00000006 736861333834                 ;   add 2: enc("sha384")
+00000030 {add_digest[2]}              ;   add 2: enc(digest)
+```
+
+Its SHA-384 Object_ID digest:
+
+```hex conflict-v2.txt three-way-merge sha384
+2745b42cc4695773a70a6c81171338f6fe5d1022745c6399f4b4a62946aa35607801a70d38a0de8f16d437eb97348991
+```
+
+### Worked example: multi-sided rebase with absent sides (`pqvcs/conflict/v2`)
+
+Vector `conflict-v2.txt`, case `rebase-with-absent-side`: a multi-sided rebase conflict (origin 3) with an absent second base term and an absent second added term.
+
+```hex conflict-v2.txt rebase-with-absent-side encoding
+70717663732f636f6e666c6963742f763200  ; domain tag "pqvcs/conflict/v2", then 0x00
+0000000000000003                      ; 1 origin 3: rebase
+00000002                              ; 2 bases: list of 2
+0000000000000001                      ;   base 0: kind 1 file
+00000006 736861333834                 ;   base 0: enc("sha384")
+00000030 {base_digest[0]}             ;   base 0: enc(digest)
+0000000000000000                      ;   base 1: kind 0, absent
+00000000                              ;   base 1: absent Object_ID
+00000003                              ; 3 adds: list of 3
+0000000000000001                      ;   add 0: kind 1 file
+00000006 736861333834                 ;   add 0: enc("sha384")
+00000030 {add_digest[0]}              ;   add 0: enc(digest)
+0000000000000000                      ;   add 1: kind 0, absent
+00000000                              ;   add 1: absent Object_ID
+0000000000000001                      ;   add 2: kind 1 file
+00000006 736861333834                 ;   add 2: enc("sha384")
+00000030 {add_digest[2]}              ;   add 2: enc(digest)
+```
+
+Its SHA-384 Object_ID digest:
+
+```hex conflict-v2.txt rebase-with-absent-side sha384
+71e94eb96711e5e4f60e0338e0c97a5504ecb3bf0d836352c456eb8dcee440c8bd67da8170d11ec8f3197824d4451f10
 ```
 
 ## 8. Operations
@@ -565,23 +711,129 @@ The two composite cases hold the same key bytes bound to different algorithm IDs
 
 `.ord/runs/<Run_ID hex>/delegation` is a Stored_Record (section 9) whose payload is an M1 Delegation record ([04-signed-records.md, 4.6](../format-spec/04-signed-records.md#46-delegation-record)), signed by a device key. Its repository ID is the config's `repository` (Requirement 5.6). The agent-signed Operations of that run name its Entry_ID in field 4.
 
+### Run metadata files (`ord/run-meta/v1`)
+
+`.ord/runs/<Run_ID hex>/metadata` stores optional local, unsigned metadata for an agent run—its `-m` / `--message` task label, invoked command arguments, and child process exit status—without modifying signed `Local_Operation_Record` payloads. It is never exchanged, never hashed and never signed, and an independent verifier never needs it. Environment variables (including `ORD_AGENT_KEY`) are never written to this file.
+
+The layout implemented in `crates/pqvcs-cli/src/commands/agent/metadata.rs` is a standalone bounded binary format (not an M1/M2 canonical record: presence flags are 1-byte `u8`, lengths and counts are 4-byte big-endian `u32`, and `exit_code` is a 4-byte big-endian two's-complement `i32`):
+
+| # | Field | Encoding | Decoder checks |
+| --- | --- | --- | --- |
+| — | magic header | `"ord/run-meta/v1"` then `0x00` (16 bytes) | exact match |
+| 1 | description | `u8` tag (`0` absent; `1` present, then `u32` byte length, then UTF-8 bytes) | tag `0` or `1`; length `<= 4,096`; valid UTF-8 |
+| 2 | command | `u8` tag (`0` absent; `1` present, then `u32` arg count, then `count` items of (`u32` byte length, UTF-8 bytes)) | tag `0` or `1`; `count <= 1,024`; each arg valid UTF-8 |
+| 3 | exit_code | `u8` tag (`0` absent; `1` present, then `i32` big-endian) | tag `0` or `1`; EOF immediately after |
+
+Size limits, writing, and defensive reading:
+
+- **File size limit (`MAX_METADATA_FILE_BYTES`)**: `65,536` bytes (64 KiB). Readers bound reads to 64 KiB and reject larger files. When encoding, if command arguments would exceed 64 KiB (after reserving 5 bytes for field 3 `exit_code`), the writer truncates trailing arguments on UTF-8 character boundaries so launching a command never fails due to metadata size limits.
+- **Description limit (`MAX_RUN_MESSAGE_BYTES`)**: `4,096` UTF-8 bytes (truncated on a UTF-8 character boundary on write; rejected on decode if exceeded).
+- **Command argument limit (`MAX_COMMAND_ARGS`)**: `1,024` arguments.
+- **Exit code**: preserves the child's signed `i32` exit code when available; on Unix signal termination, records `128 + signal`.
+- **Atomic writes**: written to a sibling temporary file (`metadata.tmp-<suffix>`), synced (`sync_all`), renamed into place, and the parent directory flushed.
+- **Defensive decode**: `decode_run_metadata` rejects wrong magic, invalid tags, invalid UTF-8, oversized files or fields, truncated input, and trailing bytes. `read_run_metadata` treats missing, unreadable, oversized, or malformed files as empty metadata so historical runs or damaged local files never break `ord agent list` or `ord agent show`.
+
 ### WC_State (`pqvcs/wcstate/v1`)
 
-`.ord/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The layout implemented in `crates/pqvcs-cli/src/wc/state.rs` (golden vectors: `crates/pqvcs-kernel/vectors/history/wc-state.txt`):
+`.ord/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The layout implemented in `crates/pqvcs-cli-core/src/wc/state.rs` (golden vectors: `crates/pqvcs-kernel/vectors/history/wc-state.txt`):
 
 | # | Field | Encoding |
 | --- | --- | --- |
 | — | domain tag | `"pqvcs/wcstate/v1"` then `0x00` |
 | 1 | written time | `u64`, milliseconds |
-| 2 | paths | `list`, sorted by path, of the fields below |
+| 2 | paths | `list`, sorted strictly ascending by path, of the fields below |
 | 2.1 | path | `bytes`, components separated by `/` |
 | 2.2 | state | `u64`: 1 normal, 2 unmaterialized, 3 pending, 4 symlink stored as file, 5 conflict written |
-| 2.3 | Tree_Entry kind | `u64` |
-| 2.4 | target | Object_ID |
+| 2.3 | Tree_Entry kind | `u64` (0 with absent target only for a state 3 pending removal) |
+| 2.4 | target | Object_ID (absent only when kind is 0) |
 | 2.5 | disk content | Object_ID, absent unless it differs from the target: the written content for conflicts, and for a pending path the content on disk when it became pending |
 | 2.6 | size | `u64` |
 | 2.7 | modification time | `u64`, nanoseconds |
-| 2.8 | reason | `bytes` |
+| 2.8 | reason | `bytes` (non-empty for states 2 and 3, empty otherwise) |
+| 3 | fingerprints *(optional)* | `list` of Unix file fingerprints, parallel to `paths` (same length and order), omitted when no path has a fingerprint |
+
+**Optional trailing Unix fingerprints (field 3).** Each element of field 3 starts with a `u64` presence tag:
+
+- `0`: absent (no further bytes for this path).
+- `1`: present, followed by four `u64` values in order:
+  - `dev` (`u64`): device ID (`st_dev`);
+  - `ino` (`u64`): inode number (`st_ino`);
+  - `ctime_ns` (`u64`): status-change time in nanoseconds since the Unix epoch (`st_ctime` / `st_ctime_nsec`, or `0` when unknown or before the epoch);
+  - `mode` (`u64`): raw file mode bits (`st_mode`), which MUST fit in `u32` (`<= 0xffffffff`).
+
+A writer emits field 3 if and only if at least one record has a present fingerprint (`Some(...)`); otherwise the file ends immediately after field 2. A decoder checks whether bytes remain after field 2: if none remain, every path has an absent fingerprint; if bytes remain, it decodes field 3 and requires EOF immediately after, rejecting any tag other than `0` or `1`, any `mode > u32::MAX`, any list whose length differs from `paths.len()`, and any trailing list in which every entry is `0` (all absent).
+
+#### Worked examples: `WC_State` with Unix fingerprints
+
+Vector `wc-state.txt`, case `with-fingerprints`: two normal files (`a.txt` with mode `0o100644` and `run.sh` with mode `0o100755`), both with present Unix fingerprints.
+
+```hex wc-state.txt with-fingerprints encoding
+70717663732f776373746174652f763100  ; domain tag "pqvcs/wcstate/v1", then 0x00
+0000019af0f57000                    ; 1 written time (ms)
+00000002                            ; 2 paths: list of 2
+00000005 612e747874                 ;   2.1 path enc("a.txt")
+0000000000000001                    ;   2.2 state 1 normal
+0000000000000001                    ;   2.3 kind 1 file
+00000006 736861333834               ;   2.4 target: enc("sha384")
+00000030 {target_digest[0]}         ;   2.4 target: enc(digest)
+00000000                            ;   2.5 disk content: absent
+000000000000002a                    ;   2.6 size 42
+187e773b2bf40000                    ;   2.7 modification time (ns)
+00000000                            ;   2.8 reason: empty
+00000006 72756e2e7368               ;   2.1 path enc("run.sh")
+0000000000000001                    ;   2.2 state 1 normal
+0000000000000002                    ;   2.3 kind 2 executable file
+00000006 736861333834               ;   2.4 target: enc("sha384")
+00000030 {target_digest[1]}         ;   2.4 target: enc(digest)
+00000000                            ;   2.5 disk content: absent
+0000000000000080                    ;   2.6 size 128
+187e773b678eca00                    ;   2.7 modification time (ns)
+00000000                            ;   2.8 reason: empty
+00000002                            ; 3 fingerprints: list of 2
+0000000000000001                    ;   fp[0]: present
+0000000000000007                    ;   fp[0].dev = 7
+00000000000003e9                    ;   fp[0].ino = 1001
+187e773b2bf40000                    ;   fp[0].ctime_ns
+00000000000081a4                    ;   fp[0].mode = 0o100644
+0000000000000001                    ;   fp[1]: present
+0000000000000007                    ;   fp[1].dev = 7
+00000000000003ea                    ;   fp[1].ino = 1002
+187e773b678eca00                    ;   fp[1].ctime_ns
+00000000000081ed                    ;   fp[1].mode = 0o100755
+```
+
+Vector `wc-state.txt`, case `mixed-fingerprints`: two paths (`a.txt` with a present Unix fingerprint, and `link` with an absent fingerprint).
+
+```hex wc-state.txt mixed-fingerprints encoding
+70717663732f776373746174652f763100  ; domain tag "pqvcs/wcstate/v1", then 0x00
+0000019af0f58000                    ; 1 written time (ms)
+00000002                            ; 2 paths: list of 2
+00000005 612e747874                 ;   2.1 path enc("a.txt")
+0000000000000001                    ;   2.2 state 1 normal
+0000000000000001                    ;   2.3 kind 1 file
+00000006 736861333834               ;   2.4 target: enc("sha384")
+00000030 {target_digest[0]}         ;   2.4 target: enc(digest)
+00000000                            ;   2.5 disk content: absent
+000000000000002a                    ;   2.6 size 42
+187e773b2bf40000                    ;   2.7 modification time (ns)
+00000000                            ;   2.8 reason: empty
+00000004 6c696e6b                   ;   2.1 path enc("link")
+0000000000000001                    ;   2.2 state 1 normal
+0000000000000003                    ;   2.3 kind 3 symlink
+00000006 736861333834               ;   2.4 target: enc("sha384")
+00000030 {target_digest[1]}         ;   2.4 target: enc(digest)
+00000000                            ;   2.5 disk content: absent
+0000000000000009                    ;   2.6 size 9
+187e773b678eca00                    ;   2.7 modification time (ns)
+00000000                            ;   2.8 reason: empty
+00000002                            ; 3 fingerprints: list of 2
+0000000000000001                    ;   fp[0]: present
+0000000000000007                    ;   fp[0].dev = 7
+00000000000007d1                    ;   fp[0].ino = 2001
+187e773b2bf40000                    ;   fp[0].ctime_ns
+00000000000081a4                    ;   fp[0].mode = 0o100644
+0000000000000000                    ;   fp[1]: absent
+```
 
 An independent verifier never needs this file.
 
