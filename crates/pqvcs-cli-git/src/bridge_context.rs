@@ -132,11 +132,6 @@ impl BridgeContext {
         self.mapping = None;
     }
 
-    /// Clears the cached [`GitState`].
-    pub fn invalidate_git_state(&mut self) {
-        self.git_state = None;
-    }
-
     /// Clears the cached [`WcState`].
     pub fn invalidate_wc_state(&mut self) {
         self.wc_state = None;

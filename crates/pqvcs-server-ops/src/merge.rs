@@ -31,10 +31,6 @@ use pqvcs_server_error::error::{DomainError, RefusalReason};
 use pqvcs_wire::policy::{Policy, Rule};
 
 pub use pqvcs_wire::merge::{MERGE_ENGINE_ID, MERGE_ENGINE_VERSION};
-/// Largest raw repository-relative path accepted by the merge input model.
-pub const MAX_MERGE_PATH_BYTES: usize = crate::path::MAX_PATH_BYTES;
-/// Largest raw path segment accepted by the merge input model.
-pub const MAX_MERGE_PATH_SEGMENT_BYTES: usize = crate::path::MAX_PATH_SEGMENT_BYTES;
 /// Largest raw object digest carried as merge evidence.
 pub const MAX_OBJECT_DIGEST_BYTES: usize = 64;
 

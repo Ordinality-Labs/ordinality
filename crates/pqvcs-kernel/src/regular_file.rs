@@ -55,16 +55,6 @@ pub fn open_read_only(path: &Path) -> io::Result<File> {
     open(path, false)
 }
 
-/// Opens an existing regular file for reading while following symlinks, without
-/// blocking on non-regular files such as FIFOs.
-///
-/// On Unix this uses `O_RDONLY | O_NONBLOCK | O_CLOEXEC` and verifies
-/// `metadata.is_file()` on the opened descriptor. On Windows this opens the
-/// target and verifies `metadata.is_file()`.
-pub fn open_read_only_following_symlinks(path: &Path) -> io::Result<File> {
-    open_following_symlinks(path)
-}
-
 /// Reads an existing regular file up to `max_bytes` without following symlinks
 /// or blocking on non-regular files such as FIFOs.
 ///
@@ -77,8 +67,9 @@ pub fn read_bounded(path: &Path, max_bytes: u64) -> io::Result<BoundedFile> {
 /// Reads an existing regular file up to `max_bytes` while following symlinks,
 /// without blocking on non-regular files such as FIFOs or devices.
 ///
-/// Built on [`open_read_only_following_symlinks`] plus `metadata.len()` and
-/// `Read::take(max_bytes + 1)` checks.
+/// Opens the target non-blockingly and verifies `metadata.is_file()`, then
+/// applies `metadata.len()` and `Read::take(max_bytes + 1)` checks so
+/// oversized or concurrently growing files cannot allocate past the cap.
 pub fn read_bounded_following_symlinks(path: &Path, max_bytes: u64) -> io::Result<BoundedFile> {
     read_bounded_inner(path, max_bytes, true)
 }
@@ -153,10 +144,6 @@ fn is_not_regular_error(path: &Path, err: &io::Error, follow_symlinks: bool) -> 
 
 pub(crate) fn open(path: &Path, writable: bool) -> io::Result<File> {
     open_with_metadata(path, writable).map(|(file, _)| file)
-}
-
-fn open_following_symlinks(path: &Path) -> io::Result<File> {
-    open_following_symlinks_with_metadata(path).map(|(file, _)| file)
 }
 
 #[cfg(unix)]

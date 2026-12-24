@@ -273,12 +273,6 @@ impl SimFs {
         self.crash_plan = Some(plan);
     }
 
-    /// Clears any active crash plan without clearing an already-made capture.
-    pub fn clear_crash_plan(&mut self) {
-        self.crash_plan = None;
-        self.crash_plan_base = 0;
-    }
-
     /// The active crash plan, when one is installed.
     pub const fn crash_plan(&self) -> Option<CrashPlan> {
         self.crash_plan

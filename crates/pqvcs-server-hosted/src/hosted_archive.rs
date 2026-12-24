@@ -556,21 +556,6 @@ impl HostedArchiveService {
         Self::default()
     }
 
-    /// Returns true when the reducer has no retained metadata, receipts,
-    /// cancellations, deletion tombstones, revisions, or audit entries.
-    pub fn is_empty_state(&self) -> bool {
-        self.intakes.is_empty()
-            && self.entries.is_empty()
-            && self.exports.is_empty()
-            && self.pending_entries.is_empty()
-            && self.pending_intakes.is_empty()
-            && self.cancellations.is_empty()
-            && self.deletion_markers.is_empty()
-            && self.inventory_revisions.is_empty()
-            && self.mutation_counts.is_empty()
-            && self.audit.is_empty()
-    }
-
     /// Publishes any export blobs decoded from a legacy v1 snapshot into
     /// `store` so that subsequent v2 commits and downloads do not lose
     /// pre-upgrade exports. No-op for v2 snapshots.

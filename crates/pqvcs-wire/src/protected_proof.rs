@@ -553,17 +553,6 @@ impl PinnedNoteKey {
         })
     }
 
-    /// Constructs a pinned ML-DSA-87 note verifier key.
-    pub fn ml_dsa_87(public_key: Vec<u8>) -> Result<Self, ProtectedEvidenceError> {
-        if public_key.len() != ML_DSA_87_PUBLIC_KEY_LEN {
-            return Err(ProtectedEvidenceError::MalformedEvidence);
-        }
-        Ok(Self {
-            algorithm: NoteKeyAlg::MlDsa87,
-            public_key,
-        })
-    }
-
     fn validate(&self) -> Result<(), ProtectedEvidenceError> {
         match self.algorithm {
             NoteKeyAlg::Ed25519 if self.public_key.len() == ED25519_PUBLIC_KEY_LEN => Ok(()),

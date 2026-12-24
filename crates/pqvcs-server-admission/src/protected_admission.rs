@@ -17,39 +17,36 @@
 //! invoked. Unknown reconciliation, a restricted actor or an inactive mandatory
 //! policy are likewise pre-install refusals.
 
+#[cfg(test)]
 use std::collections::BTreeSet;
 use std::fmt;
 
-use aws_lc_rs::digest;
-
-use crate::pause_recovery::{PauseRecoveryController, PauseRecoveryError, PausedAction};
-use crate::sealed_install::{
-    install_fenced_sealed, SealedInstallError, SealedInstallInput, SealedInstallKind,
-    SealedInstallLanes, SealedInstallReport,
-};
+use crate::pause_recovery::PauseRecoveryError;
+use crate::sealed_install::{SealedInstallError, SealedInstallInput, SealedInstallReport};
 use pqvcs_server_error::error::ErrorClass;
-use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+#[cfg(test)]
+use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::rec_codec::TypedId;
+#[cfg(test)]
 use pqvcs_server_foundation::time::TimeIntervalMs;
 use pqvcs_server_governance::request_index::RequestScope;
 use pqvcs_server_hosted::git_closure_privacy::{
-    admit_git_closure_privacy, GitClosureAdmission, GitClosurePrivacyError, GitClosurePrivacyInput,
+    GitClosureAdmission, GitClosurePrivacyError, GitClosurePrivacyInput,
 };
-use pqvcs_server_hosted::prepare::PreparedCandidate;
-use pqvcs_server_identity::hard_authorization::{
-    evaluate_land_authorization, AuthorizationError, LandAuthorizationInput, PolicyDecision,
-};
+use pqvcs_server_identity::hard_authorization::{AuthorizationError, LandAuthorizationInput};
 use pqvcs_server_identity::http_request::Ctx;
+#[cfg(test)]
 use pqvcs_server_identity::identity_replay::{KeyIdDerivation, NativeDigest};
 use pqvcs_server_ops::envelope_v2::NativeHash;
+#[cfg(test)]
+use pqvcs_server_proofs::intake_fence::verify_ticket;
 use pqvcs_server_proofs::intake_fence::{
-    verify_intake_quorum, verify_ticket, InclusionProof, IntakeChallenge, IntakeResponse,
-    MonitorPins, MonitorTicket, QuorumStatus, VerifyError,
+    InclusionProof, IntakeChallenge, IntakeResponse, MonitorPins, MonitorTicket, VerifyError,
 };
-use pqvcs_server_proofs::proof_composition::{ProofCompletion, ProofComposition};
+use pqvcs_server_proofs::proof_composition::ProofComposition;
 use pqvcs_server_proofs::witness_intake_reconciliation::{
     MonitorCheckQuorum, ProtectedWriteEvaluation, ProtectedWriteRefusal,
 };
-use pqvcs_wire::capsule::SubjectKind;
 
 /// Exact service-internal scope pins for one protected repository write.
 ///
@@ -72,26 +69,6 @@ pub struct ProtectedAdmissionPins {
     pub policy_epoch: u64,
     /// Native repository hash.
     pub native_hash: NativeHash,
-}
-
-impl ProtectedAdmissionPins {
-    fn hash_alg(self) -> HashAlg {
-        match self.native_hash {
-            NativeHash::Sha384 => HashAlg::Sha384,
-            NativeHash::Sha512 => HashAlg::Sha512,
-        }
-    }
-
-    fn validate(self) -> Result<(), ProtectedAdmissionError> {
-        if self.journal_log == self.repo_log {
-            return Err(ProtectedAdmissionError::MalformedInput("logScope"));
-        }
-        Ok(())
-    }
-
-    fn scope(self) -> RequestScope {
-        RequestScope::new(self.domain, self.repo_log, self.repo_id)
-    }
 }
 
 /// One observed-stop ticket and its inclusion evidence.
@@ -323,127 +300,12 @@ impl From<SealedInstallError> for ProtectedAdmissionError {
     }
 }
 
-fn scope(field: &'static str) -> ProtectedAdmissionError {
-    ProtectedAdmissionError::ScopeMismatch(field)
-}
-
-fn typed_id(native: NativeHash, bytes: &[u8]) -> TypedId {
-    let (alg, algorithm) = match native {
-        NativeHash::Sha384 => (HashAlg::Sha384, &digest::SHA384),
-        NativeHash::Sha512 => (HashAlg::Sha512, &digest::SHA512),
-    };
-    TypedId {
-        alg,
-        digest: digest::digest(algorithm, bytes).as_ref().to_vec(),
-    }
-}
-
-fn check_route_scope(input: &ProtectedAdmissionInput<'_>) -> Result<(), ProtectedAdmissionError> {
-    let pins = input.pins;
-    pins.validate()?;
-    if *input.request_scope != pins.scope() {
-        return Err(scope("requestScope"));
-    }
-    let ctx = input.authenticated_ctx;
-    if ctx.domain != pins.domain {
-        return Err(scope("ctx.domain"));
-    }
-    if ctx.journal != pins.journal_log {
-        return Err(scope("ctx.journal"));
-    }
-    if ctx.repo != Some(pins.repo_id) {
-        return Err(scope("ctx.repo"));
-    }
-    if ctx.target_log != pins.target_log {
-        return Err(scope("ctx.targetLog"));
-    }
-    if ctx.policy_epoch != pins.policy_epoch {
-        return Err(scope("ctx.policyEpoch"));
-    }
-    if input.privacy.metadata.domain != pins.domain || input.privacy.metadata.repo != pins.repo_id {
-        return Err(scope("privacy.metadataScope"));
-    }
-    if input.install.native != pins.native_hash || input.install.kind != SealedInstallKind::Land {
-        return Err(scope("installScope"));
-    }
-    if input.land.scope.domain != pins.domain
-        || input.land.scope.repo != Some(pins.repo_id)
-        || input.land.scope.epoch != pins.policy_epoch
-    {
-        return Err(scope("land.policyScope"));
-    }
-    Ok(())
-}
-
-fn check_controller(
-    controller: &PauseRecoveryController,
-    pins: ProtectedAdmissionPins,
-) -> Result<(), ProtectedAdmissionError> {
-    let controller_pins = controller.pins();
-    if controller_pins.domain() != pins.domain
-        || controller_pins.journal() != pins.journal_log
-        || controller_pins.repo_log() != pins.repo_log
-    {
-        return Err(scope("pauseRecoveryPins"));
-    }
-    controller
-        .authorize_action(PausedAction::OrdinaryAdmission)
-        .map_err(ProtectedAdmissionError::Paused)
-}
-
-fn check_proof(input: &ProtectedAdmissionInput<'_>) -> Result<(), ProtectedAdmissionError> {
-    let proof = input.proof;
-    if proof.completion != ProofCompletion::Complete || !proof.missing_dependencies.is_empty() {
-        return Err(ProtectedAdmissionError::ProofIncomplete);
-    }
-    if !proof.requirements.freshness || !proof.requirements.operator_time || !proof.affirmative() {
-        return Err(ProtectedAdmissionError::ProofNotAffirmative);
-    }
-    let pins = input.pins;
-    let subject = &proof.subject;
-    if subject.kind != SubjectKind::Land {
-        return Err(scope("proof.subjectKind"));
-    }
-    if subject.domain != pins.domain {
-        return Err(scope("proof.domain"));
-    }
-    if subject.repo != pins.repo_id {
-        return Err(scope("proof.repo"));
-    }
-    if subject.journal_log != pins.journal_log {
-        return Err(scope("proof.journalLog"));
-    }
-    if subject.target_log != pins.target_log {
-        return Err(scope("proof.targetLog"));
-    }
-    Ok(())
-}
-
-fn authorize_land(input: &ProtectedAdmissionInput<'_>) -> Result<(), ProtectedAdmissionError> {
-    let decision =
-        evaluate_land_authorization(input.land).map_err(ProtectedAdmissionError::Authorization)?;
-    if matches!(decision, PolicyDecision::Allowed { .. }) {
-        Ok(())
-    } else {
-        Err(ProtectedAdmissionError::AuthorizationHeld)
-    }
-}
-
-fn admit_closure(
-    input: &ProtectedAdmissionInput<'_>,
-) -> Result<GitClosureAdmission, ProtectedAdmissionError> {
-    let admission =
-        admit_git_closure_privacy(&input.privacy).map_err(ProtectedAdmissionError::Privacy)?;
-    if !admission.matches_prepared(input.install.prepared) {
-        return Err(scope("privacy.prepared"));
-    }
-    Ok(admission)
-}
-
+#[cfg(test)]
 fn response_operators(responses: &[IntakeResponse]) -> BTreeSet<[u8; 16]> {
     responses.iter().map(|response| response.operator).collect()
 }
 
+#[cfg(test)]
 fn common_interval(responses: &[IntakeResponse]) -> Option<TimeIntervalMs> {
     let first = responses.first()?;
     let mut lo = first.lo_ms;
@@ -455,30 +317,7 @@ fn common_interval(responses: &[IntakeResponse]) -> Option<TimeIntervalMs> {
     TimeIntervalMs::new(lo, hi).ok()
 }
 
-fn check_response_consensus(
-    responses: &[IntakeResponse],
-    challenge: &IntakeChallenge,
-) -> Result<(), ProtectedAdmissionError> {
-    let Some(first) = responses.first() else {
-        return Err(ProtectedAdmissionError::MonitorQuorumUnknown);
-    };
-    for response in responses {
-        if response.intake_size != first.intake_size || response.intake_root != first.intake_root {
-            return Err(ProtectedAdmissionError::MonitorCutMismatch(
-                "intakeTreeConsensus",
-            ));
-        }
-        if response.cut_size != challenge.cut_size
-            || response.cut_root != challenge.cut_root
-            || response.j_head != challenge.j_head
-            || response.policy != challenge.policy
-        {
-            return Err(ProtectedAdmissionError::MonitorCutMismatch("responseCut"));
-        }
-    }
-    Ok(())
-}
-
+#[cfg(test)]
 fn check_reconciled_cut(
     live: &LiveWriteAdmissionEvidence<'_>,
 ) -> Result<(), ProtectedAdmissionError> {
@@ -513,43 +352,7 @@ fn check_reconciled_cut(
     Ok(())
 }
 
-fn check_current_cut(input: &ProtectedAdmissionInput<'_>) -> Result<(), ProtectedAdmissionError> {
-    let challenge = input.live.challenge;
-    let prepared: &PreparedCandidate = input.install.prepared;
-    let old_hwm = prepared.conditional_inputs().old_hwm();
-    if challenge.cut_size != old_hwm.count {
-        return Err(ProtectedAdmissionError::MonitorCutMismatch(
-            "currentCutSize",
-        ));
-    }
-    if challenge.cut_root.alg != input.pins.hash_alg() || challenge.cut_root.digest != old_hwm.root
-    {
-        return Err(ProtectedAdmissionError::MonitorCutMismatch(
-            "currentCutRoot",
-        ));
-    }
-    if challenge.j_head != *input.journal_head {
-        return Err(ProtectedAdmissionError::MonitorCutMismatch("journalHead"));
-    }
-    if input.journal_head.alg != input.pins.hash_alg()
-        || input.journal_head.digest.len() != input.pins.native_hash.width()
-    {
-        return Err(ProtectedAdmissionError::MalformedInput("journalHead"));
-    }
-    let policy_bytes = input
-        .land
-        .policy
-        .encode()
-        .map_err(|_| ProtectedAdmissionError::MalformedInput("policy"))?;
-    if challenge.policy != typed_id(input.pins.native_hash, &policy_bytes) {
-        return Err(ProtectedAdmissionError::MonitorCutMismatch("policy"));
-    }
-    if challenge.cut_root.digest.len() != input.pins.native_hash.width() {
-        return Err(ProtectedAdmissionError::MalformedInput("cutRoot"));
-    }
-    Ok(())
-}
-
+#[cfg(test)]
 fn verify_observed_stops<D: NativeDigest + ?Sized, K: KeyIdDerivation + ?Sized>(
     live: &LiveWriteAdmissionEvidence<'_>,
     digester: &D,
@@ -589,6 +392,7 @@ fn verify_observed_stops<D: NativeDigest + ?Sized, K: KeyIdDerivation + ?Sized>(
     Ok(())
 }
 
+#[cfg(test)]
 fn check_live_reconciliation(
     live: &LiveWriteAdmissionEvidence<'_>,
 ) -> Result<(), ProtectedAdmissionError> {
@@ -598,71 +402,6 @@ fn check_live_reconciliation(
         ));
     }
     Ok(())
-}
-
-fn verify_live_write<D: NativeDigest + ?Sized, K: KeyIdDerivation + ?Sized>(
-    input: &ProtectedAdmissionInput<'_>,
-    digester: &D,
-    keys: &K,
-) -> Result<(), ProtectedAdmissionError> {
-    let live = &input.live;
-    check_live_reconciliation(live)?;
-    if live.monitor.domain != input.pins.domain {
-        return Err(scope("monitor.domain"));
-    }
-    if live.monitor.native_hash != input.pins.hash_alg() {
-        return Err(scope("monitor.nativeHash"));
-    }
-    if live.monitor.account != input.land.actor_account {
-        return Err(scope("monitor.account"));
-    }
-    let quorum = verify_intake_quorum(
-        live.responses,
-        &live.monitor,
-        live.challenge,
-        live.now_ms,
-        keys,
-    )
-    .map_err(ProtectedAdmissionError::Monitor)?;
-    if quorum != QuorumStatus::WriteEnabling {
-        return Err(ProtectedAdmissionError::MonitorQuorumUnknown);
-    }
-    check_response_consensus(live.responses, live.challenge)?;
-    check_reconciled_cut(live)?;
-    check_current_cut(input)?;
-    verify_observed_stops(live, digester, keys)
-}
-
-/// Composes protected admission and performs the fenced install.
-///
-/// Every conditional, policy, privacy, monitor and route-scope comparison in
-/// this function happens before the first install-lane call. A refusal is
-/// therefore necessarily pre-install. The returned report is the only success
-/// value and exists only after the task-3.20 primitive reports complete
-/// installation.
-pub fn admit_protected_write<D, K, G, F, Q, U>(
-    input: ProtectedAdmissionInput<'_>,
-    controller: &PauseRecoveryController,
-    lanes: &mut SealedInstallLanes<'_, G, F, Q, U>,
-    digester: &D,
-    keys: &K,
-) -> Result<ProtectedAdmissionReport, ProtectedAdmissionError>
-where
-    D: NativeDigest + ?Sized,
-    K: KeyIdDerivation + ?Sized,
-    G: crate::sealed_install::GroupInstallLane,
-    F: crate::sealed_install::StopFenceLane,
-    Q: crate::sealed_install::QuotaCommitLane,
-    U: crate::sealed_install::UsageCommitLane,
-{
-    check_route_scope(&input)?;
-    check_controller(controller, input.pins)?;
-    check_proof(&input)?;
-    authorize_land(&input)?;
-    let closure = admit_closure(&input)?;
-    verify_live_write(&input, digester, keys)?;
-    let install = install_fenced_sealed(lanes, &input.install)?;
-    Ok(ProtectedAdmissionReport { closure, install })
 }
 
 #[cfg(test)]
