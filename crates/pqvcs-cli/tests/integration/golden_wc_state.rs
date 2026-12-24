@@ -160,7 +160,7 @@ fn build_wc_state(case: &Case) -> WcState {
                     );
                     None
                 }
-                1 => Some(WcFingerprint {
+                1 => Some(WcFingerprint::Unix {
                     dev: be_u64(fp_devs[i]),
                     ino: be_u64(fp_inos[i]),
                     ctime_ns: be_u64(fp_ctime_nss[i]),
