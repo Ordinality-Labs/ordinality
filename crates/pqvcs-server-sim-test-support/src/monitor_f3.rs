@@ -36,8 +36,6 @@ pub fn sha384(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
 }
 
-pub use super::fill_id as id;
-
 pub fn typed_id(bytes: &[u8]) -> TypedId {
     TypedId {
         alg: HashAlg::Sha384,

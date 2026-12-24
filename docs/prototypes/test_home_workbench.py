@@ -890,7 +890,9 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.locator(".ord-verb-btn[data-ord-cmd='ord proof verify']").click()
             proof_out = page.locator("#command-output-pre").text_content() or ""
             assert "Proof OK (offline)" in proof_out
-            assert "Ed25519" in proof_out
+            assert "ML-DSA-87 + ECDSA P-384" in proof_out
+            assert "SHA-384" in proof_out
+            assert "sha384:" in proof_out
             wait_for_live_text(page, "#ord-live-status", "Proof OK (offline)")
 
             page.locator(".ord-verb-btn[data-ord-cmd='ord save']").click()
