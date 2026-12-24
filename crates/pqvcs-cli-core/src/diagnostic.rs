@@ -189,6 +189,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("invalid revset: {msg}"),
             "run 'ord log' to inspect revisions and check revset syntax",
         ),
+        CliError::InvalidTemplate(msg) => CliDiagnostic::with_hint(
+            format!("invalid log template: {msg}"),
+            "run 'ord help templates' to see supported log template placeholders and syntax",
+        ),
         CliError::AmbiguousRevision { prefix, candidates } => CliDiagnostic::with_hint(
             format!(
                 "ambiguous revision {}: {}",
@@ -216,6 +220,25 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("undo --run refused at {path}"),
             "resolve the existing conflict with 'ord resolve', then run 'ord save'",
         ),
+        CliError::PathNotChangedByRevision { path, revision } => CliDiagnostic::with_hint(
+            format!(
+                "path {} was not changed by revision {}",
+                escape(path),
+                escape(revision.as_bytes())
+            ),
+            format!(
+                "run 'ord show {}' to see paths changed by that revision",
+                escape(revision.as_bytes())
+            ),
+        ),
+        CliError::UndoRevisionExistingConflict { path } => CliDiagnostic::with_hint(
+            format!("undo --revision refused at {path}"),
+            "resolve the existing conflict with 'ord resolve', then run 'ord save'",
+        ),
+        CliError::UndoRevision(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "run 'ord log' to inspect revision parents, or pass '--parent <N>' for a merge revision",
+        ),
         CliError::NotConflicted { path, conflicted } => CliDiagnostic::with_hint(
             format_not_conflicted(path, conflicted),
             "run 'ord resolve --list' to see conflicted paths",
@@ -239,6 +262,14 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::Tag(msg) => {
             CliDiagnostic::with_hint(msg.clone(), "run 'ord tag list' to inspect existing tags")
         }
+        CliError::Branch(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "run 'ord branch list' to inspect existing local branches",
+        ),
+        CliError::Switch(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "run 'ord branch list' or 'ord status' to inspect branches and working-copy state",
+        ),
         CliError::Shelve(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord shelve list' or 'ord status' to inspect local shelves and working-copy edits",

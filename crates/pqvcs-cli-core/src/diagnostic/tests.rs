@@ -556,6 +556,11 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         (
+            "InvalidTemplate",
+            CliError::InvalidTemplate("unknown placeholder 'chng'".to_owned()),
+            true,
+        ),
+        (
             "AmbiguousRevision",
             CliError::AmbiguousRevision {
                 prefix: "ab".to_owned(),
@@ -584,6 +589,26 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         (
+            "PathNotChangedByRevision",
+            CliError::PathNotChangedByRevision {
+                path: b"file.txt".to_vec(),
+                revision: "@-".to_owned(),
+            },
+            true,
+        ),
+        (
+            "UndoRevisionExistingConflict",
+            CliError::UndoRevisionExistingConflict {
+                path: "src/lib.rs".to_owned(),
+            },
+            true,
+        ),
+        (
+            "UndoRevision",
+            CliError::UndoRevision("revision has multiple parents".to_owned()),
+            true,
+        ),
+        (
             "NotConflicted",
             CliError::NotConflicted {
                 path: "src/main.rs".to_owned(),
@@ -604,6 +629,16 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         ("Tag", CliError::Tag("invalid tag name".to_owned()), true),
+        (
+            "Branch",
+            CliError::Branch("branch 'main' already exists".to_owned()),
+            true,
+        ),
+        (
+            "Switch",
+            CliError::Switch("switch requires a target branch name".to_owned()),
+            true,
+        ),
         (
             "Shelve",
             CliError::Shelve("nothing to shelve".to_owned()),
@@ -725,7 +760,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ),
     ];
 
-    assert_eq!(cases.len(), 60);
+    assert_eq!(cases.len(), 66);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

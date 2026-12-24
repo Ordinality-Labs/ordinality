@@ -18,11 +18,13 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+pub mod diag;
 pub(crate) mod diagnostic;
 pub mod display;
 pub mod env;
 pub mod error;
 pub mod executable;
+pub mod head;
 pub mod helpers;
 pub mod keys;
 pub mod ops;
