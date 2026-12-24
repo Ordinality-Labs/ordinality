@@ -51,6 +51,8 @@ use pqvcs_kernel::KernelError;
 use rustix::fs::{renameat, statat, symlinkat, unlinkat, AtFlags, FileType};
 
 use crate::wc::conflict;
+#[cfg(not(unix))]
+use crate::wc::portable::windows_name_problem;
 use crate::wc::portable::{is_hfs_repository_alias, NameFolding, Problem};
 #[cfg(not(target_os = "linux"))]
 use crate::wc::state::fingerprint_of_metadata;
