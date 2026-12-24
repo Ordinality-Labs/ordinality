@@ -308,9 +308,9 @@ pub fn fingerprint_of_path(path: &Path) -> Option<WcFingerprint> {
     }
 }
 
-/// The path of `.ord/wc-state`.
+/// The path of `.ord/wc-state` for this workspace.
 pub fn path(repo: &Repo) -> PathBuf {
-    repo.dir().join(FILE_NAME)
+    repo.workspace_dir().join(FILE_NAME)
 }
 
 /// The path of `.ord/wc-state.journal`.
@@ -420,7 +420,7 @@ impl WcState {
     /// `.ord/wc-state.journal` removed, then the directory flushed. A crash
     /// leaves the old file or the new one, never a mix.
     pub fn save(&self, repo: &Repo) -> Result<(), CliError> {
-        self.save_to(repo.dir())
+        self.save_to(repo.workspace_dir())
     }
 
     /// [`save`](Self::save) into the directory `dir`.
