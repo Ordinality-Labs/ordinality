@@ -585,8 +585,8 @@ fn clean_conversion_matches_git_add_shard(shard: usize) {
         return;
     }
     let filter_process = format_git_filter_command(&test_git_shim("filter_process"));
-    let template = RepoTemplate::new("git-clean-template", |sor| {
-        init_git_on_branch(sor, "main");
+    let template = RepoTemplate::new("git-clean-template", |ord| {
+        init_git_on_branch(ord, "main");
     });
     let parent_cases = cases / 2;
     let plain_cases = cases - parent_cases;

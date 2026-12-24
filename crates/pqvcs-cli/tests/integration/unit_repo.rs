@@ -387,7 +387,7 @@ fn init_in_a_missing_directory_is_an_io_error_and_creates_nothing() {
 }
 
 #[test]
-fn open_ignores_init_leftovers_and_a_sor_file() {
+fn open_ignores_init_leftovers_and_an_ord_file() {
     let dir = TestDir::new();
     assert!(matches!(
         Repo::open(&dir.0, LockMode::Read),
@@ -407,10 +407,10 @@ fn open_ignores_init_leftovers_and_a_sor_file() {
 }
 
 #[test]
-fn an_empty_sor_dir_is_not_a_repository_and_init_names_rmdir() {
+fn an_empty_ord_dir_is_not_a_repository_and_init_names_rmdir() {
     let dir = TestDir::new();
-    let sor = dir.0.join(".ord");
-    fs::create_dir(&sor).unwrap();
+    let ord = dir.0.join(".ord");
+    fs::create_dir(&ord).unwrap();
 
     let open = Repo::open(&dir.0, LockMode::Read);
     let init = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default);
@@ -428,16 +428,16 @@ fn an_empty_sor_dir_is_not_a_repository_and_init_names_rmdir() {
         (true, true, true, true),
         "open: {open:?}, init error: {shown}"
     );
-    assert_eq!(fs::read_dir(&sor).unwrap().count(), 0, ".ord left empty");
+    assert_eq!(fs::read_dir(&ord).unwrap().count(), 0, ".ord left empty");
 
-    fs::write(sor.join("stray"), b"not empty").unwrap();
+    fs::write(ord.join("stray"), b"not empty").unwrap();
     assert!(matches!(
         Repo::open(&dir.0, LockMode::Read),
         Err(CliError::Io { .. })
     ));
 
-    fs::write(sor.join("config"), sample().render()).unwrap();
-    fs::write(sor.join("lock"), b"").unwrap();
+    fs::write(ord.join("config"), sample().render()).unwrap();
+    fs::write(ord.join("lock"), b"").unwrap();
     let inner = dir.0.join("inner");
     fs::create_dir(&inner).unwrap();
     fs::create_dir(inner.join(".ord")).unwrap();

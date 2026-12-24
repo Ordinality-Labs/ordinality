@@ -140,7 +140,7 @@ fn git_bridge_reads_scoped_home_config_after_scrubbing_global_override() {
 }
 
 #[test]
-fn sor_agent_key_does_not_reach_child() {
+fn ord_agent_key_does_not_reach_child() {
     let dir = TestDir::new("agent-key-env");
     let fake = env_probe_git(dir.path());
     let root = dir.path().join("repo");
@@ -182,7 +182,7 @@ fn reference_transaction_hook_does_not_run_for_update_ref() {
     env.remove("ORD_GIT");
     init_git(&root);
     for args in [
-        &["config", "user.name", "Sor Test Committer"][..],
+        &["config", "user.name", "Ord Test Committer"][..],
         &["config", "user.email", "committer@ord.invalid"][..],
         &["commit", "--allow-empty", "-m", "initial"][..],
     ] {

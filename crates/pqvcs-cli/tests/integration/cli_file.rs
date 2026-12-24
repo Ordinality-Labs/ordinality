@@ -493,13 +493,13 @@ fn search_supports_word_boundaries_anchors_and_rejects_unsupported_escapes() {
     let tree = b.tree(&[(b"main.rs", EntryKind::File, &src)]);
     let r1 = b.change_with_parents(ChangeId([40; 16]), &[], &tree, b"init", 1_700_000_000_000);
     b.record_wc(By::You, op_type::INIT, &r1);
-    let sor = b.finish();
+    let ord = b.finish();
 
-    let whole_word = sor.run(["file", "search", r"\bmain\b"]);
+    let whole_word = ord.run(["file", "search", r"\bmain\b"]);
     assert_eq!(whole_word.status.code(), Some(0), "{}", stderr(&whole_word));
     assert_eq!(stdout(&whole_word), "main.rs:1:fn main() {}\n");
 
-    let non_boundary = sor.run(["file", "search", r"\Bmain\b"]);
+    let non_boundary = ord.run(["file", "search", r"\Bmain\b"]);
     assert_eq!(
         non_boundary.status.code(),
         Some(0),
@@ -508,11 +508,11 @@ fn search_supports_word_boundaries_anchors_and_rejects_unsupported_escapes() {
     );
     assert_eq!(stdout(&non_boundary), "main.rs:2:fn domain() {}\n");
 
-    let anchored = sor.run(["file", "search", r"\Amain_helper\(\);\z"]);
+    let anchored = ord.run(["file", "search", r"\Amain_helper\(\);\z"]);
     assert_eq!(anchored.status.code(), Some(0), "{}", stderr(&anchored));
     assert_eq!(stdout(&anchored), "main.rs:3:main_helper();\n");
 
-    let bad_hex = sor.run(["file", "search", "--json", r"\x41"]);
+    let bad_hex = ord.run(["file", "search", "--json", r"\x41"]);
     assert_eq!(bad_hex.status.code(), Some(1));
     assert!(stdout(&bad_hex).is_empty(), "{}", stdout(&bad_hex));
     assert!(
@@ -521,7 +521,7 @@ fn search_supports_word_boundaries_anchors_and_rejects_unsupported_escapes() {
         stderr(&bad_hex)
     );
 
-    let bad_unicode = sor.run(["file", "search", "--json", r"\p{L}"]);
+    let bad_unicode = ord.run(["file", "search", "--json", r"\p{L}"]);
     assert_eq!(bad_unicode.status.code(), Some(1));
     assert!(
         stderr(&bad_unicode).contains("\"kind\":\"invalid_pattern\""),
@@ -575,9 +575,9 @@ fn blame_rejects_binary_files_and_skips_binary_ancestors() {
     );
     b.record_wc(By::Other, op_type::SNAPSHOT, &r3);
 
-    let sor = b.finish();
+    let ord = b.finish();
 
-    let bin_err = sor.run(["blame", "logo.png"]);
+    let bin_err = ord.run(["blame", "logo.png"]);
     assert_eq!(bin_err.status.code(), Some(1));
     assert!(stdout(&bin_err).is_empty(), "{}", stdout(&bin_err));
     assert!(
@@ -586,7 +586,7 @@ fn blame_rejects_binary_files_and_skips_binary_ancestors() {
         stderr(&bin_err)
     );
 
-    let bin_json = sor.run(["blame", "--json", "logo.png"]);
+    let bin_json = ord.run(["blame", "--json", "logo.png"]);
     assert_eq!(bin_json.status.code(), Some(1));
     assert!(stdout(&bin_json).is_empty(), "{}", stdout(&bin_json));
     assert!(
@@ -596,7 +596,7 @@ fn blame_rejects_binary_files_and_skips_binary_ancestors() {
     );
 
     // Replacing a binary ancestor with text attributes lines cleanly without diffing binary bytes.
-    let switched = sor.run(["blame", "switched.txt"]);
+    let switched = ord.run(["blame", "switched.txt"]);
     assert_eq!(switched.status.code(), Some(0), "{}", stderr(&switched));
     let switched_text = stdout(&switched);
     let lines: Vec<&str> = switched_text.lines().collect();
@@ -673,8 +673,8 @@ fn blame_bridges_across_resolved_conflict_ancestors() {
     );
     b.record_wc(By::Other, op_type::SNAPSHOT, &r_resolved);
 
-    let sor = b.finish();
-    let out = sor.run(["blame", "app.rs"]);
+    let ord = b.finish();
+    let out = ord.run(["blame", "app.rs"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = stdout(&out);
     let lines: Vec<&str> = text.lines().collect();
@@ -725,10 +725,10 @@ fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands
     ]);
     let r1 = b.change_with_parents(ChangeId([60; 16]), &[], &tree, b"init", 1_700_000_000_000);
     b.record_wc(By::You, op_type::INIT, &r1);
-    let sor = b.finish();
+    let ord = b.finish();
 
     // `show` on conflicted path mentions conflict and resolve flags.
-    let show_conflict = sor.run(["file", "show", "conflict.txt"]);
+    let show_conflict = ord.run(["file", "show", "conflict.txt"]);
     assert_eq!(show_conflict.status.code(), Some(1));
     assert!(
         stderr(&show_conflict).contains("conflicted"),
@@ -747,7 +747,7 @@ fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands
     );
 
     // `annotate` / `blame` on conflicted path emits path_conflicted under --json.
-    let annotate_conflict = sor.run(["file", "annotate", "conflict.txt"]);
+    let annotate_conflict = ord.run(["file", "annotate", "conflict.txt"]);
     assert_eq!(annotate_conflict.status.code(), Some(1));
     assert!(
         stderr(&annotate_conflict).contains("ord resolve --extract"),
@@ -755,7 +755,7 @@ fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands
         stderr(&annotate_conflict)
     );
 
-    let blame_conflict_json = sor.run(["blame", "--json", "conflict.txt"]);
+    let blame_conflict_json = ord.run(["blame", "--json", "conflict.txt"]);
     assert_eq!(blame_conflict_json.status.code(), Some(1));
     assert!(
         stderr(&blame_conflict_json).contains("\"kind\":\"path_conflicted\""),
@@ -764,11 +764,11 @@ fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands
     );
 
     // `list` marks conflicted entries in text and JSON.
-    let list_text = sor.run(["file", "list"]);
+    let list_text = ord.run(["file", "list"]);
     assert_eq!(list_text.status.code(), Some(0), "{}", stderr(&list_text));
     assert_eq!(stdout(&list_text), "conflict.txt (conflicted)\nok.txt\n");
 
-    let list_json = sor.run(["file", "list", "--json"]);
+    let list_json = ord.run(["file", "list", "--json"]);
     assert_eq!(list_json.status.code(), Some(0), "{}", stderr(&list_json));
     let list_json_text = stdout(&list_json);
     assert!(
@@ -781,7 +781,7 @@ fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands
     );
 
     // `search` warns on stderr when skipping conflicted files.
-    let search_out = sor.run(["file", "search", "target"]);
+    let search_out = ord.run(["file", "search", "target"]);
     assert_eq!(search_out.status.code(), Some(0), "{}", stderr(&search_out));
     assert_eq!(stdout(&search_out), "ok.txt:1:clean target\n");
     assert!(
@@ -791,7 +791,7 @@ fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands
     );
 
     // `list` and `search` return PathNotFound on unmatched explicit path filters.
-    let list_missing = sor.run(["file", "list", "--json", "does-not-exist.rs"]);
+    let list_missing = ord.run(["file", "list", "--json", "does-not-exist.rs"]);
     assert_eq!(list_missing.status.code(), Some(1));
     assert!(
         stderr(&list_missing).contains("\"kind\":\"path_not_found\""),
@@ -799,7 +799,7 @@ fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands
         stderr(&list_missing)
     );
 
-    let search_missing = sor.run(["file", "search", "--json", "target", "does-not-exist.rs"]);
+    let search_missing = ord.run(["file", "search", "--json", "target", "does-not-exist.rs"]);
     assert_eq!(search_missing.status.code(), Some(1));
     assert!(
         stderr(&search_missing).contains("\"kind\":\"path_not_found\""),

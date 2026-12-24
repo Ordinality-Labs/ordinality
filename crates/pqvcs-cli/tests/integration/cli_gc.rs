@@ -84,11 +84,11 @@ fn save_in_process(repo: &Repo, idx: &mut OpIndex, signer: &Signer, message: &st
 
 #[test]
 fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
-    let sor = OrdHarness::new("gc-baseline-21-saves");
-    common::init_repo(&sor);
+    let ord = OrdHarness::new("gc-baseline-21-saves");
+    common::init_repo(&ord);
 
     // Create a ~400 KiB working tree across 20 source-like files (~20 KiB each).
-    let src_dir = sor.work().join("src");
+    let src_dir = ord.work().join("src");
     fs::create_dir_all(&src_dir).unwrap();
     for i in 0..20 {
         let mut content = String::with_capacity(20_480);
@@ -102,7 +102,7 @@ fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
 
     // Build the 21-save baseline in-process under a single write lock, then drop
     // OpIndex and Repo before invoking CLI subprocesses.
-    common::with_write_repo(&sor, |repo, idx, signer| {
+    common::with_write_repo(&ord, |repo, idx, signer| {
         save_in_process(repo, idx, signer, "initial 400k tree");
 
         // Perform 20 more saves modifying files.
@@ -117,13 +117,13 @@ fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
         }
     });
 
-    assert_ok(&sor.run(["verify"]), "verify before gc");
-    assert_ok(&sor.run(["log"]), "log before gc");
+    assert_ok(&ord.run(["verify"]), "verify before gc");
+    assert_ok(&ord.run(["log"]), "log before gc");
 
-    let ord_dir = sor.work().join(".ord");
+    let ord_dir = ord.work().join(".ord");
     let (bytes_before, files_before) = dir_usage(&ord_dir);
 
-    let gc_out = sor.run(["gc"]);
+    let gc_out = ord.run(["gc"]);
     assert_ok(&gc_out, "gc");
 
     let (bytes_after, files_after) = dir_usage(&ord_dir);
@@ -146,35 +146,35 @@ fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
     );
 
     // Every history and verification command succeeds after compaction.
-    assert_ok(&sor.run(["verify"]), "verify after gc");
-    assert_ok(&sor.run(["log"]), "log after gc");
+    assert_ok(&ord.run(["verify"]), "verify after gc");
+    assert_ok(&ord.run(["log"]), "log after gc");
 
     // Modify a file, restore it from the saved parent revision, then undo.
     let edited = src_dir.join("mod_01.rs");
     let original = fs::read(&edited).unwrap();
     fs::write(&edited, b"temporary modification\n").unwrap();
-    assert_ok(&sor.run(["restore", "src/mod_01.rs"]), "restore after gc");
+    assert_ok(&ord.run(["restore", "src/mod_01.rs"]), "restore after gc");
     assert_eq!(fs::read(&edited).unwrap(), original);
 
-    assert_ok(&sor.run(["undo"]), "undo after gc");
-    assert_ok(&sor.run(["verify"]), "verify after undo");
+    assert_ok(&ord.run(["undo"]), "undo after gc");
+    assert_ok(&ord.run(["verify"]), "verify after undo");
 }
 
 #[test]
 fn gc_handles_files_below_and_above_chunk_threshold() {
-    let sor = OrdHarness::new("gc-chunk-threshold");
-    assert_ok(&sor.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::new("gc-chunk-threshold");
+    assert_ok(&ord.run(["init", "--no-git"]), "init");
     // Allow untracked files larger than 1 MiB to be snapshotted.
     assert_ok(
-        &sor.run(["config", "set", "max_new_file_size", "0"]),
+        &ord.run(["config", "set", "max_new_file_size", "0"]),
         "config set max_new_file_size",
     );
 
-    let small_path = sor.work().join("small.txt");
+    let small_path = ord.work().join("small.txt");
     let small_data = b"small file below CHUNK_THRESHOLD\n".repeat(64);
     fs::write(&small_path, &small_data).unwrap();
 
-    let large_path = sor.work().join("large.bin");
+    let large_path = ord.work().join("large.bin");
     let large_len = usize::try_from(CHUNK_THRESHOLD).unwrap() + 256 * 1024;
     let mut large_data = Vec::with_capacity(large_len);
     for i in 0..large_len {
@@ -182,31 +182,31 @@ fn gc_handles_files_below_and_above_chunk_threshold() {
     }
     fs::write(&large_path, &large_data).unwrap();
 
-    assert_ok(&sor.run(["save", "-m", "small and large"]), "save");
-    assert_ok(&sor.run(["verify"]), "verify before gc");
-    assert_ok(&sor.run(["gc"]), "gc");
-    assert_ok(&sor.run(["verify"]), "verify after gc");
+    assert_ok(&ord.run(["save", "-m", "small and large"]), "save");
+    assert_ok(&ord.run(["verify"]), "verify before gc");
+    assert_ok(&ord.run(["gc"]), "gc");
+    assert_ok(&ord.run(["verify"]), "verify after gc");
 
     // Corrupt working-copy large file and restore it from packed chunks.
     fs::write(&large_path, b"clobbered").unwrap();
-    assert_ok(&sor.run(["restore", "large.bin"]), "restore large.bin");
+    assert_ok(&ord.run(["restore", "large.bin"]), "restore large.bin");
     assert_eq!(fs::read(&large_path).unwrap(), large_data);
 
     // Undo and verify.
-    assert_ok(&sor.run(["undo"]), "undo");
-    assert_ok(&sor.run(["verify"]), "verify after undo");
+    assert_ok(&ord.run(["undo"]), "undo");
+    assert_ok(&ord.run(["verify"]), "verify after undo");
 }
 
 #[test]
 fn gc_dry_run_uses_read_lock_and_modifies_zero_files() {
-    let sor = OrdHarness::new("gc-dry-run");
-    assert_ok(&sor.run(["init", "--no-git"]), "init");
-    fs::write(sor.work().join("a.txt"), b"hello dry run\n".repeat(128)).unwrap();
-    assert_ok(&sor.run(["save", "-m", "initial"]), "save");
+    let ord = OrdHarness::new("gc-dry-run");
+    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("a.txt"), b"hello dry run\n".repeat(128)).unwrap();
+    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
 
     // Plant an unreachable loose object, a stale temp file, and an old discarded sidecar.
     {
-        let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
         let orphan_blob = Blob {
             content: b"unreachable orphan".to_vec(),
         }
@@ -219,12 +219,12 @@ fn gc_dry_run_uses_read_lock_and_modifies_zero_files() {
         fs::write(repo.dir().join("oplog.discarded-1000-0"), b"torn tail").unwrap();
     }
 
-    let ord_dir = sor.work().join(".ord");
+    let ord_dir = ord.work().join(".ord");
     let before = snapshot_tree(&ord_dir);
 
     // Hold a shared read lock concurrently to verify `--dry-run` acquires LockMode::Read.
-    let _read_lock = Repo::open(&sor.work(), LockMode::Read).unwrap();
-    let out = sor.run(["gc", "--dry-run", "--json"]);
+    let _read_lock = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let out = ord.run(["gc", "--dry-run", "--json"]);
     assert_ok(&out, "gc --dry-run --json");
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("\"dry_run\":true"), "{stdout}");
@@ -241,14 +241,14 @@ fn gc_dry_run_uses_read_lock_and_modifies_zero_files() {
 
 #[test]
 fn gc_cleans_stale_temps_unreachable_objects_and_aged_discarded_sidecars() {
-    let sor = OrdHarness::new("gc-cleanup");
-    assert_ok(&sor.run(["init", "--no-git"]), "init");
-    fs::write(sor.work().join("keep.txt"), b"keep me\n".repeat(64)).unwrap();
-    assert_ok(&sor.run(["save", "-m", "keep"]), "save");
+    let ord = OrdHarness::new("gc-cleanup");
+    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("keep.txt"), b"keep me\n".repeat(64)).unwrap();
+    assert_ok(&ord.run(["save", "-m", "keep"]), "save");
 
     let now_ms = SystemClock.now();
     let (orphan_path, obj_temp, wc_temp, old_sidecar, recent_sidecar) = {
-        let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
         let orphan_blob = Blob {
             content: b"unreachable object".to_vec(),
         }
@@ -274,27 +274,27 @@ fn gc_cleans_stale_temps_unreachable_objects_and_aged_discarded_sidecars() {
         (orphan_path, obj_temp, wc_temp, old_sidecar, recent_sidecar)
     };
 
-    assert_ok(&sor.run(["gc", "--keep-discarded-days", "7"]), "gc 7d");
+    assert_ok(&ord.run(["gc", "--keep-discarded-days", "7"]), "gc 7d");
     assert!(!orphan_path.exists(), "unreachable loose object removed");
     assert!(!obj_temp.exists(), "object temp file removed");
     assert!(!wc_temp.exists(), "wc-state temp file removed");
     assert!(!old_sidecar.exists(), "aged discarded sidecar removed");
     assert!(recent_sidecar.exists(), "recent discarded sidecar retained");
-    assert_ok(&sor.run(["verify"]), "verify after 7d gc");
+    assert_ok(&ord.run(["verify"]), "verify after 7d gc");
 
-    assert_ok(&sor.run(["gc", "--keep-discarded-days", "0"]), "gc 0d");
+    assert_ok(&ord.run(["gc", "--keep-discarded-days", "0"]), "gc 0d");
     assert!(
         !recent_sidecar.exists(),
         "recent discarded sidecar removed with --keep-discarded-days 0"
     );
-    assert_ok(&sor.run(["verify"]), "verify after 0d gc");
+    assert_ok(&ord.run(["verify"]), "verify after 0d gc");
 }
 
 #[test]
 fn status_on_clean_working_copy_does_not_rewrite_wc_state() {
-    let sor = OrdHarness::new("status-clean-wc-state");
-    assert_ok(&sor.run(["init", "--no-git"]), "init");
-    let hello = sor.work().join("hello.txt");
+    let ord = OrdHarness::new("status-clean-wc-state");
+    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    let hello = ord.work().join("hello.txt");
     fs::write(&hello, b"hello world\n").unwrap();
     // Backdate past FAST_PATH_MARGIN_NS (2 s): `save` then writes a record that
     // is already fresh, so a clean `status` has no freshness to gain and must
@@ -306,14 +306,14 @@ fn status_on_clean_working_copy_does_not_rewrite_wc_state() {
         .unwrap()
         .set_modified(old)
         .unwrap();
-    assert_ok(&sor.run(["save", "-m", "initial"]), "save");
+    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
 
-    let wc_state_path = sor.work().join(".ord/wc-state");
+    let wc_state_path = ord.work().join(".ord/wc-state");
     assert!(wc_state_path.exists());
     let bytes_before = fs::read(&wc_state_path).unwrap();
     let meta_before = fs::metadata(&wc_state_path).unwrap();
 
-    assert_ok(&sor.run(["status"]), "clean status");
+    assert_ok(&ord.run(["status"]), "clean status");
 
     let bytes_after = fs::read(&wc_state_path).unwrap();
     let meta_after = fs::metadata(&wc_state_path).unwrap();

@@ -61,7 +61,7 @@ struct TargetPaths {
 
 #[derive(Debug, Clone)]
 struct Template {
-    sor_files: Vec<FileBytes>,
+    ord_files: Vec<FileBytes>,
     key_files: Vec<FileBytes>,
     paths: TargetPaths,
 }
@@ -315,7 +315,7 @@ fn build_template() -> Template {
     drop(idx);
     drop(repo);
     let template = Template {
-        sor_files: capture_tree(&ord.work().join(".ord")),
+        ord_files: capture_tree(&ord.work().join(".ord")),
         key_files: capture_tree(&ord.key_dir()),
         paths,
     };
@@ -568,11 +568,11 @@ fn find_file<'a>(files: &'a [FileBytes], rel: &Path) -> &'a [u8] {
 fn instantiate(seed: u64, input: &[u8], target: Target) -> OrdHarness {
     let t = template();
     let ord = OrdHarness::new("no-panic-case");
-    let sor_root = ord.work().join(".ord");
-    write_tree(&sor_root, &t.sor_files);
+    let ord_root = ord.work().join(".ord");
+    write_tree(&ord_root, &t.ord_files);
     write_tree(&ord.key_dir(), &t.key_files);
     protect_key_dir(&ord.key_dir(), &t.key_files);
-    let path = sor_root.join(target.rel(t));
+    let path = ord_root.join(target.rel(t));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, input).unwrap_or_else(|e| {
         panic!(
@@ -689,7 +689,7 @@ fn decode_in_process(seed: u64, input: &[u8], ord: &OrdHarness) {
 fn run_case(seed: u64) {
     let t = template();
     let target = TARGETS[seed as usize % TARGETS.len()];
-    let valid = find_file(&t.sor_files, &target.rel(t));
+    let valid = find_file(&t.ord_files, &target.rel(t));
     let input = input_for(seed, valid);
     let command = command_for(target, seed);
     let ord = instantiate(seed, &input, target);

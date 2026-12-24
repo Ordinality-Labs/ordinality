@@ -732,7 +732,7 @@ fn drift_parks_the_git_side_and_export_names_it() {
     pqvcs_cli::git::colocate::colocate(&f.repo).unwrap();
     import_now(&mut f);
     let git_side = commit_empty(&f, "git side");
-    let sor_side = save_repo_side(&mut f, 41);
+    let ord_side = save_repo_side(&mut f, 41);
 
     import_now(&mut f);
 
@@ -742,7 +742,7 @@ fn drift_parks_the_git_side_and_export_names_it() {
             .iter()
             .find(|(name, _)| name == b"main")
             .map(|(_, revision)| revision),
-        Some(&sor_side)
+        Some(&ord_side)
     );
     let parked_revision = branch_revision(&f, b"parked:main:1");
     assert_eq!(mapped_git(&f, &parked_revision), git_side);
