@@ -90,6 +90,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/file-size-ratchet-baseline.json": ("test_file_size_ratchet",),
     "scripts/check-no-path-attrs.py": ("test_check_rust_static_guards",),
     "scripts/check-wildcard-reexports.py": ("test_check_rust_static_guards",),
+    "scripts/guard_git.py": ("test_naming_guard", "test_privacy_guard", "test_githooks"),
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks"),
     "scripts/naming-guard.py": ("test_naming_guard", "test_githooks"),
     "scripts/naming-guard-baseline.json": ("test_naming_guard",),
@@ -110,6 +111,19 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
     "scripts/automation/githooks_binary_replay_test.py": ("test_githooks",),
     "scripts/automation/githooks_test_support.py": ("test_githooks",),
+    "scripts/automation/harness_helpers.py": (
+        "test_check_action_pins",
+        "test_check_ps1",
+        "test_check_static_workers",
+        "test_ci_runner",
+        "test_ci_scope",
+        "test_githooks",
+        "test_naming_guard",
+        "test_privacy_guard",
+        "test_prune_gha_target_caches",
+        "test_required_checks",
+        "test_workflow_concurrency",
+    ),
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (

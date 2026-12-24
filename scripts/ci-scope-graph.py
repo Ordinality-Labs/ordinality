@@ -94,6 +94,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".ignore",
     ".mergify.yml",
     ".githooks/*",
+    "scripts/guard_git.py",
     "scripts/privacy-guard.py",
     "scripts/check-action-pins.py",
     "scripts/install-hooks.*",
