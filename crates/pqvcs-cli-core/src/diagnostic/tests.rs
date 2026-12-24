@@ -714,3 +714,37 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         assert_plain_user_diagnostic(label, &diag, require_hint);
     }
 }
+
+#[test]
+fn path_conflicted_diagnostic_shell_quotes_escaped_path_in_hint() {
+    let plain = CliError::PathConflicted(b"conflict.txt".to_vec()).diagnostic();
+    assert_eq!(plain.summary, "path is conflicted: conflict.txt");
+    assert_eq!(
+        plain.hint.as_deref(),
+        Some(
+            "run `ord resolve --list` or `ord resolve --extract <dest> --side <side> conflict.txt` to inspect conflict sides"
+        )
+    );
+
+    let spaced = CliError::PathConflicted(b"dir/my file.txt".to_vec()).diagnostic();
+    assert_eq!(spaced.summary, "path is conflicted: dir/my file.txt");
+    assert_eq!(
+        spaced.hint.as_deref(),
+        Some(
+            "run `ord resolve --list` or `ord resolve --extract <dest> --side <side> 'dir/my file.txt'` to inspect conflict sides"
+        )
+    );
+
+    let hostile = CliError::PathConflicted(b"src/app\x1b[31m\n.rs".to_vec()).diagnostic();
+    assert_eq!(
+        hostile.summary,
+        "path is conflicted: src/app\\x1b[31m\\x0a.rs"
+    );
+    assert_eq!(
+        hostile.hint.as_deref(),
+        Some(
+            "run `ord resolve --list` or `ord resolve --extract <dest> --side <side> 'src/app\\x1b[31m\\x0a.rs'` to inspect conflict sides"
+        )
+    );
+    assert!(!hostile.render_terminal().contains('\x1b'));
+}

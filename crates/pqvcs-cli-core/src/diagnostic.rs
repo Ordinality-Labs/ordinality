@@ -17,7 +17,7 @@ use pqvcs_kernel::error::{
 use pqvcs_kernel::identity::KeyState;
 use pqvcs_keystore::KeyStoreError;
 
-use crate::display::{escape, escape_controls};
+use crate::display::{escape, escape_controls, shell_quote};
 use crate::error::CliError;
 
 /// Maximum number of untrusted bytes shown in a diagnostic message.
@@ -150,10 +150,16 @@ pub fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             "cannot restore from the working copy (@)",
             "pass '--from @-' or omit '--from' to restore from the parent revision",
         ),
-        CliError::PathConflicted(path) => CliDiagnostic::with_hint(
-            format!("path is conflicted: {}", escape(path)),
-            "run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
-        ),
+        CliError::PathConflicted(path) => {
+            let escaped = escape(path);
+            CliDiagnostic::with_hint(
+                format!("path is conflicted: {escaped}"),
+                format!(
+                    "run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {}` to inspect conflict sides",
+                    shell_quote(&escaped)
+                ),
+            )
+        }
         CliError::BinaryFile(path) => CliDiagnostic::with_hint(
             format!("cannot annotate binary file: {}", escape(path)),
             "use 'ord diff' or 'ord file show' to inspect non-text files",
