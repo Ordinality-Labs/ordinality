@@ -50,7 +50,7 @@ use crate::commands::undo::{self, UndoArgs};
 use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
-use crate::commands::{undo_run, verify, RunContext};
+use crate::commands::{undo_revision, undo_run, verify, RunContext};
 use crate::prefs::{self, LayeredPreferences};
 use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice};
@@ -512,6 +512,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Shelve(command) => shelve::shelve(command, &ctx),
         Command::Apply(a) => apply::apply(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),
+        Command::Undo(a) if a.revision.is_some() => undo_revision::undo_revision(a, &ctx),
         Command::Undo(a) => undo::undo(a, &ctx),
         Command::Redo(a) => redo::redo(a, &ctx),
         Command::Log(a) => log::log(a, &ctx),
