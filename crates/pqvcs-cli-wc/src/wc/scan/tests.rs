@@ -812,3 +812,59 @@ fn scan_honors_pre_resolved_excludes_file_from_git_wc_rules() {
         "scan should honor ExcludeSource::ExcludesFile passed via GitWcRules"
     );
 }
+
+#[test]
+fn scan_honors_ignore_case_from_git_wc_rules() {
+    let mut f = setup();
+    write(&f, ".gitignore", b".env\nbuild/\n*.log\n!KEEP.LOG\n");
+    write(&f, ".ENV", b"secret");
+    write(&f, "Build/out.txt", b"artifact");
+    write(&f, "app.LOG", b"log");
+    write(&f, "keep.log", b"kept");
+    write(&f, "src/lib.rs", b"code");
+
+    // With `ignore_case: true`, mixed-case `.ENV`, `Build/out.txt`, and `app.LOG`
+    // are ignored while `keep.log` is re-included by `!KEEP.LOG`.
+    let rules_ci = GitWcRules {
+        ignore_case: true,
+        ..GitWcRules::default()
+    };
+    let (report, _) =
+        snapshot_with_rules(&f.repo, &mut f.idx, &f.device, &[], &[], rules_ci, None).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let entries = tree(&f);
+    assert!(!entries.contains_key(".ENV"));
+    assert!(!entries.contains_key("Build/out.txt"));
+    assert!(!entries.contains_key("app.LOG"));
+    assert!(entries.contains_key("keep.log"));
+    assert!(entries.contains_key("src/lib.rs"));
+
+    // With `ignore_case: false`, those mixed-case paths are tracked.
+    let mut f_cs = setup();
+    write(&f_cs, ".gitignore", b".env\nbuild/\n*.log\n!KEEP.LOG\n");
+    write(&f_cs, ".ENV", b"secret");
+    write(&f_cs, "Build/out.txt", b"artifact");
+    write(&f_cs, "app.LOG", b"log");
+    write(&f_cs, "keep.log", b"kept");
+
+    let rules_cs = GitWcRules {
+        ignore_case: false,
+        ..GitWcRules::default()
+    };
+    let (report, _) = snapshot_with_rules(
+        &f_cs.repo,
+        &mut f_cs.idx,
+        &f_cs.device,
+        &[],
+        &[],
+        rules_cs,
+        None,
+    )
+    .unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let entries_cs = tree(&f_cs);
+    assert!(entries_cs.contains_key(".ENV"));
+    assert!(entries_cs.contains_key("Build/out.txt"));
+    assert!(entries_cs.contains_key("app.LOG"));
+    assert!(!entries_cs.contains_key("keep.log"));
+}
