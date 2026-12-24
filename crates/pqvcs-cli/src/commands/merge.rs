@@ -51,7 +51,7 @@ pub struct MergeArgs {
     #[arg(long)]
     pub no_ff: bool,
     /// Allow merge during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what merge would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
@@ -260,7 +260,12 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
 
         let mut out = summary;
         out.push_str(&format_dry_run_conflicts(&conflicted_revs));
-        out.push_str(&render_wc_diff(state.overlay, &old_wc_tree, &new_wc_tree)?);
+        out.push_str(&render_wc_diff(
+            state.overlay,
+            &old_wc_tree,
+            &new_wc_tree,
+            ctx.presentation().style(),
+        )?);
         write_stdout(&out)
     })
 }

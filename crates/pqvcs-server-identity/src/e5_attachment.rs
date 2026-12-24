@@ -409,13 +409,6 @@ mod tests {
         }
     }
 
-    fn id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
     fn op(fill: u8) -> Vec<u8> {
         vec![fill; 48]
     }
@@ -539,7 +532,7 @@ mod tests {
     fn positive_ordered_match_and_repeats_are_kept() {
         let s = summary(RUN);
         assert_eq!(
-            verify_ordered(&s, &presented(RUN), &id(9), &DELEGATOR),
+            verify_ordered(&s, &presented(RUN), &TypedId::sha384_filled(9), &DELEGATOR),
             Ok(Verified::OrderAndCount)
         );
     }
@@ -547,7 +540,9 @@ mod tests {
     #[test]
     fn dropped_tail_and_swap_fail_even_with_matching_final_view() {
         let s = summary(RUN);
-        let err = |ops: &[PresentedOp]| verify_ordered(&s, ops, &id(9), &DELEGATOR).unwrap_err();
+        let err = |ops: &[PresentedOp]| {
+            verify_ordered(&s, ops, &TypedId::sha384_filled(9), &DELEGATOR).unwrap_err()
+        };
         let tail = presented(&RUN[..4]);
         assert_eq!(err(&tail), AttachmentError::new(Mismatch::Count, 4));
         let head = presented(&RUN[1..]);
@@ -567,27 +562,27 @@ mod tests {
         let mut ops = presented(RUN);
         ops[2].run = [4; 16];
         assert_eq!(
-            verify_ordered(&s, &ops, &id(9), &DELEGATOR),
+            verify_ordered(&s, &ops, &TypedId::sha384_filled(9), &DELEGATOR),
             Err(AttachmentError::new(Mismatch::Run, 2))
         );
         let mut ops = presented(RUN);
         ops[3].grant = op(8);
         assert_eq!(
-            verify_ordered(&s, &ops, &id(9), &DELEGATOR),
+            verify_ordered(&s, &ops, &TypedId::sha384_filled(9), &DELEGATOR),
             Err(AttachmentError::new(Mismatch::Grant, 3))
         );
         let mut ops = presented(RUN);
         ops[1].delegator = [0xe; 48];
         assert_eq!(
-            verify_ordered(&s, &ops, &id(9), &DELEGATOR),
+            verify_ordered(&s, &ops, &TypedId::sha384_filled(9), &DELEGATOR),
             Err(AttachmentError::new(Mismatch::Delegator, 1))
         );
         assert_eq!(
-            verify_ordered(&s, &presented(RUN), &id(1), &DELEGATOR),
+            verify_ordered(&s, &presented(RUN), &TypedId::sha384_filled(1), &DELEGATOR),
             Err(AttachmentError::new(Mismatch::FinalView, 0))
         );
         assert_eq!(
-            verify_ordered(&s, &presented(RUN), &id(9), &[0; 48]),
+            verify_ordered(&s, &presented(RUN), &TypedId::sha384_filled(9), &[0; 48]),
             Err(AttachmentError::new(Mismatch::Delegator, 0))
         );
     }
@@ -596,7 +591,7 @@ mod tests {
     fn reduced_proves_only_the_final_view() {
         let reduced = E5Summary::decode(&agent_bytes(KIND_REDUCED, &[]), &expect()).unwrap();
         assert_eq!(
-            verify_ordered(&reduced, &[], &id(9), &DELEGATOR),
+            verify_ordered(&reduced, &[], &TypedId::sha384_filled(9), &DELEGATOR),
             Ok(Verified::FinalViewOnly)
         );
     }
@@ -614,23 +609,33 @@ mod tests {
         .concat();
         let s = E5Summary::decode(&full, &expect()).unwrap();
         assert_eq!(
-            verify_ordered(&s, &presented(&[4, 5]), &id(9), &DELEGATOR),
+            verify_ordered(
+                &s,
+                &presented(&[4, 5]),
+                &TypedId::sha384_filled(9),
+                &DELEGATOR
+            ),
             Ok(Verified::OrderAndCount)
         );
         assert_eq!(
-            verify_ordered(&s, &presented(&[5, 4]), &id(9), &DELEGATOR),
+            verify_ordered(
+                &s,
+                &presented(&[5, 4]),
+                &TypedId::sha384_filled(9),
+                &DELEGATOR
+            ),
             Err(AttachmentError::new(Mismatch::Last, 1))
         );
     }
 
     #[test]
     fn land_has_exactly_two_inputs_in_order() {
-        let (source, blob) = (id(1), id(2));
+        let (source, blob) = (TypedId::sha384_filled(1), TypedId::sha384_filled(2));
         assert_eq!(
             check_inputs(&[source.clone(), blob.clone()], &source, &blob),
             Ok(())
         );
-        let three = [source.clone(), blob.clone(), id(3)];
+        let three = [source.clone(), blob.clone(), TypedId::sha384_filled(3)];
         assert_eq!(
             check_inputs(&three, &source, &blob),
             Err(AttachmentError::new(Mismatch::InputCount, 3))
@@ -640,7 +645,7 @@ mod tests {
             Err(AttachmentError::new(Mismatch::SourceInput, 0))
         );
         assert_eq!(
-            check_inputs(&[source.clone(), id(9)], &source, &blob),
+            check_inputs(&[source.clone(), TypedId::sha384_filled(9)], &source, &blob),
             Err(AttachmentError::new(Mismatch::SummaryInput, 1))
         );
     }

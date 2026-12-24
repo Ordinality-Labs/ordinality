@@ -5,42 +5,42 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, Metadata};
-use std::io;
+use std::fs;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
-use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
+use pqvcs_kernel::chunk::ChunkerParams;
+#[cfg(test)]
+use pqvcs_kernel::chunk::CHUNK_THRESHOLD;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{check_entry_name, Change, EntryKind, View};
+use pqvcs_kernel::history::{Change, EntryKind, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use crate::wc::file_kind;
-use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
+use crate::wc::ignore::{ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
-#[cfg(not(windows))]
-use crate::wc::state::fingerprint_of_metadata;
-use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState};
+#[cfg(all(test, unix))]
+use crate::wc::state::mtime_ns;
+use crate::wc::state::{reason, Entry, PathState, WcRecord, WcState};
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
+use pqvcs_cli_core::wc::GitWcRules;
 
 mod helpers;
+mod verify;
+use helpers::{build_watch_seen, list_dir};
+#[cfg(any(test, debug_assertions))]
+pub use helpers::{file_open_count, reset_file_open_count};
 #[cfg(test)]
-use helpers::SYMLINK_METADATA_LOG;
-use helpers::{
-    build_watch_seen, list_dir, nested_repository, symlink_metadata, ReusableBufReader,
-    READ_BUF_CAPACITY,
-};
+use helpers::{ReusableBufReader, SYMLINK_METADATA_LOG};
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
+pub use verify::verify_wc_matches_state;
 
 /// Reads the working copy and records a snapshot Operation if it changed
 /// (design.md, "CLI: snapshot"). Returns the Op_ID, or `None` when nothing
@@ -149,8 +149,9 @@ pub fn record_scan_returning_state(
 ) -> Result<(SnapshotReport, WcState), CliError> {
     let RevisionScan {
         changed,
-        state,
+        mut state,
         save_state,
+        state_delta,
         mut report,
     } = scan;
     let did_change = changed.is_some();
@@ -166,7 +167,7 @@ pub fn record_scan_returning_state(
         )?);
     }
     if did_change || save_state {
-        state.save(repo)?;
+        state.save_with_delta(repo, state_delta.as_ref())?;
     }
     Ok((report, state))
 }
@@ -276,7 +277,7 @@ pub fn scan_revision_with_store_and_rules(
         None => WcState::load_optional(repo)?,
     };
     let state_existed = old_state_on_disk.is_some();
-    let old_state = old_state_on_disk.unwrap_or_default();
+    let mut old_state = old_state_on_disk.unwrap_or_default();
 
     let folding = repo.config().name_folding();
     let resolved_include: Vec<Vec<u8>> = if folding.any() {
@@ -319,16 +320,21 @@ pub fn scan_revision_with_store_and_rules(
         include: &resolved_include,
         old: &old,
         old_state: &old_state,
-        rules: IgnoreRules::new(),
+        started,
+        rules: IgnoreRules::with_ignore_case(git_rules.ignore_case),
         symlinks_as_files: git_rules.symlinks_as_files,
         folding,
         skip_paths,
         skip_folded,
         new: BTreeMap::new(),
-        new_state: WcState::new(started),
+        visited_records: vec![false; old_state.records.len()],
+        upserts: BTreeMap::new(),
+        gains_freshness: false,
         watch_seen,
         seen: HashSet::new(),
         kept,
+        small_batch: Vec::new(),
+        small_batch_bytes: 0,
         read_buf: Vec::new(),
         report: SnapshotReport::default(),
     };
@@ -338,13 +344,16 @@ pub fn scan_revision_with_store_and_rules(
     // Steps 1 to 3.
     if excludes_read {
         scan.walk(repo.root(), b"", false)?;
+        scan.flush_small_batch()?;
     }
     // Step 4.
     scan.add_back(&opaque);
     // Step 5.
     let Scan {
         new,
-        new_state,
+        visited_records,
+        upserts,
+        gains_freshness,
         mut report,
         ..
     } = scan;
@@ -383,33 +392,31 @@ pub fn scan_revision_with_store_and_rules(
             }
         }
     }
-    let records_changed = old_state.records != new_state.records;
-    let gains_freshness = !records_changed
-        && new_state.records.values().any(|rec| {
-            !old_state.is_fresh(rec, rec.size, rec.mtime_ns)
-                && new_state.is_fresh(rec, rec.size, rec.mtime_ns)
-        });
-    let save_state = changed.is_some() || !state_existed || records_changed || gains_freshness;
-    let state = if save_state { new_state } else { old_state };
+    let (save_state, state_delta) = helpers::finalize_state_delta(
+        &mut old_state,
+        &visited_records,
+        upserts,
+        gains_freshness,
+        changed.is_some(),
+        state_existed,
+        started,
+    );
     Ok(RevisionScan {
         changed,
-        state,
+        state: old_state,
         save_state,
+        state_delta,
         report,
     })
 }
 
+mod batch;
 mod paths;
+mod walk;
+use batch::PendingSmallFile;
+#[cfg(test)]
+use batch::SMALL_BATCH_MAX_FILES;
 use paths::*;
-/// What reading a file gave.
-enum Read {
-    /// Stored, with the number of bytes read.
-    Stored(ObjectId, u64),
-    /// It vanished after it was listed.
-    Gone,
-    /// It couldn't be read; already recorded as unreadable.
-    Failed,
-}
 
 /// One Snapshot's working state.
 struct Scan<'a> {
@@ -421,6 +428,7 @@ struct Scan<'a> {
     /// The Working_Copy_Change's Tree, by path.
     old: &'a BTreeMap<Vec<u8>, Entry>,
     old_state: &'a WcState,
+    started: u64,
     rules: IgnoreRules,
     /// Whether plain files written for symlinks read back as symlinks.
     symlinks_as_files: bool,
@@ -434,7 +442,12 @@ struct Scan<'a> {
     skip_folded: BTreeSet<Vec<u8>>,
     /// The new Tree, by path.
     new: BTreeMap<Vec<u8>, Entry>,
-    new_state: WcState,
+    /// Tracks which `old_state.records` indices remain live in the new state.
+    visited_records: Vec<bool>,
+    /// Added or modified `WcRecord`s relative to `old_state.records`.
+    upserts: BTreeMap<Vec<u8>, WcRecord>,
+    /// Whether any unchanged record newly satisfies `is_fresh` at `started`.
+    gains_freshness: bool,
     /// Special paths (`opaque` submodules and `Unmaterialized`, `Pending`, or
     /// unwritten `ConflictWritten` records) whose on-disk presence `add_back`
     /// queries via `seen`.
@@ -443,12 +456,16 @@ struct Scan<'a> {
     seen: HashSet<&'a [u8]>,
     /// Paths whose previous entries and records are kept as they were.
     kept: Vec<Vec<u8>>,
-    /// Reusable 256 KiB read buffer for cache-miss file reads, allocated lazily.
+    /// Bounded accumulator of pre-encoded small-file `Blob`s awaiting `put_batch`.
+    small_batch: Vec<PendingSmallFile<'a>>,
+    /// Total encoded bytes currently buffered in `small_batch`.
+    small_batch_bytes: usize,
+    /// Reusable 256 KiB read buffer for streamed file reads, allocated lazily.
     read_buf: Vec<u8>,
     report: SnapshotReport,
 }
 
-impl Scan<'_> {
+impl<'a> Scan<'a> {
     fn warn(&mut self, w: Warning) {
         self.report.warnings.push(w);
     }
@@ -476,13 +493,59 @@ impl Scan<'_> {
         });
     }
 
+    /// Records a `WcRecord` for `path` in the delta tracker without rebuilding
+    /// a full `WcState` map.
+    fn record_state_only(&mut self, path: &[u8], new_rec: WcRecord) {
+        if let Some(idx) = self.old_state.records.index_of(path) {
+            if let Some(slot) = self.visited_records.get_mut(idx) {
+                *slot = true;
+            }
+            if let Some((_, old_rec)) = self.old_state.records.as_slice().get(idx) {
+                if *old_rec == new_rec {
+                    self.upserts.remove(path);
+                    if !self.gains_freshness
+                        && !self.old_state.is_fresh(
+                            old_rec,
+                            old_rec.size,
+                            old_rec.mtime_ns,
+                            old_rec.fingerprint,
+                        )
+                        && WcState::is_fresh_at(
+                            self.started,
+                            old_rec,
+                            old_rec.size,
+                            old_rec.mtime_ns,
+                            old_rec.fingerprint,
+                        )
+                    {
+                        self.gains_freshness = true;
+                    }
+                    return;
+                }
+            }
+        }
+        self.upserts.insert(path.to_vec(), new_rec);
+    }
+
+    /// Removes `path` from the tracked state delta.
+    fn remove_state_record(&mut self, path: &[u8]) {
+        self.upserts.remove(path);
+        if let Some(idx) = self.old_state.records.index_of(path) {
+            if let Some(slot) = self.visited_records.get_mut(idx) {
+                *slot = false;
+            }
+        }
+    }
+
     /// Whether the Working_Copy_Change's Tree has a non-directory entry at
     /// `path` or below, or WC_State has a Checkout record there (a Pending_Path
     /// that Checkout wanted removed has no entry, but must still be looked at).
     fn tracked_under(&self, path: &[u8]) -> bool {
         iter_under(self.old, path).any(|(_, entry)| entry.kind != EntryKind::Directory)
-            || iter_under(&self.old_state.records, path)
-                .any(|(_, r)| !matches!(r.state, PathState::Normal(_)))
+            || self
+                .old_state
+                .records
+                .any_under(path, |r| !matches!(r.state, PathState::Normal(_)))
     }
 
     /// Puts `entry` at `path`, removing new entries and records at, below and
@@ -498,7 +561,7 @@ impl Scan<'_> {
             self.new.remove(k);
             // A record for displaced disk content would tell Checkout it is
             // stored in the Tree, so it would replace it without a rescue.
-            self.new_state.records.remove(k);
+            self.remove_state_record(k);
         }
         self.new.insert(path, entry);
         !gone.is_empty()
@@ -519,636 +582,17 @@ impl Scan<'_> {
         ord_dir: &Path,
         pre_resolved: Option<&[(ExcludeSource, PathBuf)]>,
     ) -> bool {
-        let fallback;
-        let files: &[(ExcludeSource, PathBuf)] = match pre_resolved {
-            Some(files) => files,
-            None => match git_excludes(root, ord_dir) {
-                Some(files) => {
-                    fallback = files;
-                    &fallback
-                }
-                None => return true,
-            },
-        };
-        for (source, path) in files {
-            let read = match source {
-                ExcludeSource::InfoExclude => read_bounded(path, MAX_EXCLUDE_FILE_BYTES),
-                ExcludeSource::ExcludesFile => {
-                    read_bounded_following_symlinks(path, MAX_EXCLUDE_FILE_BYTES)
-                }
-            };
-            match read {
-                Ok(BoundedFile::Bytes(contents)) => self.rules.add_exclude_file(*source, &contents),
-                Ok(BoundedFile::NotFound) => {}
-                Ok(BoundedFile::NotRegular) => {
-                    self.kept.push(Vec::new());
-                    self.warn(Warning::Unreadable {
-                        path: shown_path(root, path, self.folding.case),
-                        error: "expected a regular file".to_string(),
-                    });
-                    return false;
-                }
-                Ok(BoundedFile::TooLarge) => {
-                    self.kept.push(Vec::new());
-                    self.warn(Warning::Unreadable {
-                        path: shown_path(root, path, self.folding.case),
-                        error: format!("exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"),
-                    });
-                    return false;
-                }
-                Err(e) => {
-                    self.kept.push(Vec::new());
-                    self.warn(Warning::Unreadable {
-                        path: shown_path(root, path, self.folding.case),
-                        error: e.to_string(),
-                    });
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
-    /// Steps 1 to 3 for the directory `abs`, at `rel` (`b""` for the root).
-    /// `ignored` says whether an ancestor is ignored.
-    fn walk(&mut self, abs: &Path, rel: &[u8], ignored: bool) -> Result<(), CliError> {
-        let names = match list_dir(abs) {
-            Ok(n) => n,
-            Err(e) if !rel.is_empty() && e.kind() == io::ErrorKind::NotFound => {
-                self.unmark_seen(rel);
-                return Ok(());
-            }
-            Err(e) => {
-                // An execute-only (`0111`) nested repository fails `list_dir`
-                // with `PermissionDenied` but still allows `symlink_metadata`
-                // on `.ord`/`.git`. Fall back to `nested_repository` on
-                // non-root `list_dir` failures so `Warning::NestedRepository`
-                // and tracked-entry retention still fire.
-                if !rel.is_empty() && matches!(nested_repository(abs), Ok(true)) {
-                    if self.tracked_under(rel) {
-                        self.kept.push(rel.to_vec());
-                        self.warn(Warning::NestedRepository { path: rel.to_vec() });
-                    }
-                    return Ok(());
-                }
-                self.unreadable(rel, &e);
-                return Ok(());
-            }
-        };
-        if !rel.is_empty() {
-            let mut exact_marker = false;
-            let mut case_variant_marker = false;
-            for entry in &names {
-                let Some(n) = entry.name.as_deref() else {
-                    continue;
-                };
-                if n == b".ord" || n == b".git" {
-                    exact_marker = true;
-                    break;
-                }
-                if n.eq_ignore_ascii_case(b".ord") || n.eq_ignore_ascii_case(b".git") {
-                    case_variant_marker = true;
-                }
-            }
-            let is_nested = if exact_marker {
-                true
-            } else if case_variant_marker {
-                match nested_repository(abs) {
-                    Ok(nested) => nested,
-                    Err(e) => {
-                        self.unreadable(rel, &e);
-                        return Ok(());
-                    }
-                }
-            } else {
-                false
-            };
-            if is_nested {
-                if self.tracked_under(rel) {
-                    self.kept.push(rel.to_vec());
-                    self.warn(Warning::NestedRepository { path: rel.to_vec() });
-                }
-                return Ok(());
-            }
-        }
-        // A `.gitignore` this directory can't read would let ignored files in,
-        // so the whole directory is kept as it was instead.
-        // Gate the probe on a case-insensitive listing check, then open by
-        // name so the disk's own name rules apply: a case-insensitive disk
-        // finds `.GitIgnore` too, as Git does there.
-        if !ignored
-            && names.iter().any(|entry| {
-                entry
-                    .name
-                    .as_deref()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(b".gitignore"))
-            })
-        {
-            let file = abs.join(".gitignore");
-            match symlink_metadata(&file).and_then(|m| {
-                if m.is_file() {
-                    fs::read(&file).map(Some)
-                } else {
-                    Ok(None)
-                }
-            }) {
-                Ok(Some(c)) => self.rules.add_file(rel, &c),
-                Ok(None) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    self.unreadable(rel, &format_args!(".gitignore: {e}"));
-                    return Ok(());
-                }
-            }
-        }
-        for mut dir_entry in names {
-            let Some(name) = dir_entry.name.take() else {
-                let lossy = dir_entry.os.to_string_lossy().into_owned().into_bytes();
-                self.warn(Warning::BadName {
-                    path: join(rel, &lossy),
+        match helpers::load_git_excludes(root, ord_dir, pre_resolved, &mut self.rules) {
+            Ok(()) => true,
+            Err((path, error)) => {
+                self.kept.push(Vec::new());
+                self.warn(Warning::Unreadable {
+                    path: shown_path(root, &path, self.folding.case),
+                    error,
                 });
-                continue;
-            };
-            if name == b".ord"
-                || name == b".git"
-                || (rel.is_empty() && name.starts_with(b".ord-init-"))
-            {
-                continue;
-            }
-            let path = join(rel, &name);
-            let hfs_alias = is_hfs_repository_alias(&name);
-            if check_entry_name(&name).is_err() || hfs_alias {
-                if hfs_alias && self.tracked_under(&path) {
-                    self.kept.push(path.clone());
-                }
-                self.warn(Warning::BadName { path });
-                continue;
-            }
-            let cached_ft = dir_entry.file_type;
-            let cached_meta = dir_entry.take_metadata();
-            self.entry(
-                &abs.join(&dir_entry.os),
-                path,
-                ignored,
-                cached_ft,
-                cached_meta,
-            )?;
-        }
-        Ok(())
-    }
-
-    /// Whether `path` matches a skip-worktree or preserved-conflict entry
-    /// (exact or under the volume's `NameFolding`).
-    fn is_skipped(&self, path: &[u8]) -> bool {
-        if self.skip_paths.is_empty() {
-            return false;
-        }
-        if self.skip_paths.contains(path) {
-            return true;
-        }
-        self.folding.any()
-            && self
-                .skip_folded
-                .contains(&folded_path_key(self.folding, path))
-    }
-
-    /// Directory handling for Step 3: submodule non-descent, ignore filtering,
-    /// and recursive walk.
-    fn entry_dir(&mut self, abs: &Path, path: Vec<u8>, ignored: bool) -> Result<(), CliError> {
-        // A Submodule_Entry is kept whole and its path is not entered,
-        // whatever the submodule checkout holds (Requirement 11.2). Check
-        // for nested-repository markers directly here so checked-out
-        // submodules still emit `Warning::NestedRepository` without
-        // listing their contents.
-        if self
-            .old
-            .get(&path)
-            .is_some_and(|entry| entry.kind == EntryKind::Submodule)
-        {
-            match nested_repository(abs) {
-                Ok(false) => {}
-                Ok(true) => {
-                    if self.tracked_under(&path) {
-                        self.kept.push(path.clone());
-                        self.warn(Warning::NestedRepository { path });
-                    }
-                }
-                Err(e) => self.unreadable(&path, &e),
-            }
-            return Ok(());
-        }
-        let ignored = ignored || self.rules.is_ignored_entry(&path, true);
-        if ignored && !self.tracked_under(&path) {
-            return Ok(());
-        }
-        self.walk(abs, &path, ignored)
-    }
-
-    /// Step 3 for one directory entry.
-    fn entry(
-        &mut self,
-        abs: &Path,
-        path: Vec<u8>,
-        ignored: bool,
-        cached_ft: Option<fs::FileType>,
-        cached_meta: Option<Metadata>,
-    ) -> Result<(), CliError> {
-        // Git's sparse checkout or `ord resolve`'s preserved conflict list owns
-        // this path. It is added back from the Tree in step 4, whatever is or
-        // is not on disk here.
-        if self.is_skipped(&path) {
-            return Ok(());
-        }
-        let mut prechecked = None;
-        if let Some(ft) = cached_ft {
-            if ft.is_dir() && !ft.is_symlink() {
-                self.mark_seen(&path);
-                return self.entry_dir(abs, path, ignored);
-            }
-            if ft.is_file() || ft.is_symlink() {
-                // A file or link has nothing below it, so only an entry or a
-                // Checkout record at exactly this path makes it tracked.
-                let old_entry = self.old.get(&path);
-                let old_rec = self.old_state.records.get(&path);
-                // Empty-directory markers are Git round-trip metadata, not
-                // tracked file content, so they do not make a replacement file
-                // tracked.
-                let has_nondirectory_entry =
-                    old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
-                let checkout_record =
-                    old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
-                if !has_nondirectory_entry
-                    && !checkout_record
-                    && (ignored || self.rules.is_ignored_entry(&path, false))
-                {
-                    return Ok(());
-                }
-                prechecked = Some((old_entry, old_rec));
+                false
             }
         }
-        let meta = match cached_meta {
-            Some(m) => m,
-            None => match symlink_metadata(abs) {
-                Ok(m) => m,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(e) => {
-                    self.mark_seen(&path);
-                    self.unreadable(&path, &e);
-                    return Ok(());
-                }
-            },
-        };
-        self.mark_seen(&path);
-        let ft = meta.file_type();
-        if ft.is_dir() && !ft.is_symlink() {
-            return self.entry_dir(abs, path, ignored);
-        }
-        let (old_entry, old_rec) = match prechecked {
-            Some(pair) => pair,
-            None => {
-                // A file or link has nothing below it, so only an entry or a
-                // Checkout record at exactly this path makes it tracked.
-                let old_entry = self.old.get(&path);
-                let old_rec = self.old_state.records.get(&path);
-                // Empty-directory markers are Git round-trip metadata, not
-                // tracked file content, so they do not make a replacement file
-                // tracked.
-                let has_nondirectory_entry =
-                    old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
-                let checkout_record =
-                    old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
-                if !has_nondirectory_entry
-                    && !checkout_record
-                    && (ignored || self.rules.is_ignored_entry(&path, false))
-                {
-                    return Ok(());
-                }
-                (old_entry, old_rec)
-            }
-        };
-        // Step 4 keeps an Unmaterialized_Path's entry over whatever is here,
-        // file, link or anything else, and warns.
-        if matches!(
-            old_rec.map(|r| &r.state),
-            Some(PathState::Unmaterialized { .. })
-        ) {
-            return Ok(());
-        }
-        if ft.is_symlink() {
-            self.symlink(abs, path, &meta, old_rec)
-        } else if ft.is_file() {
-            self.file(abs, path, &meta, old_entry, old_rec)
-        } else {
-            // A socket, device or FIFO: nothing to read, so the previous
-            // entry stays rather than reading as deleted.
-            self.kept.push(path.clone());
-            self.warn(Warning::OtherKind { path });
-            Ok(())
-        }
-    }
-
-    fn symlink(
-        &mut self,
-        abs: &Path,
-        path: Vec<u8>,
-        meta: &Metadata,
-        old_rec: Option<&WcRecord>,
-    ) -> Result<(), CliError> {
-        let mtime = mtime_ns(meta);
-        if let Some(rec) = old_rec {
-            if let PathState::Normal(entry) = &rec.state {
-                if entry.kind == EntryKind::Symlink
-                    && self.old_state.is_fresh(rec, meta.len(), mtime)
-                {
-                    let entry = entry.clone();
-                    self.record(
-                        path,
-                        PathState::Normal(entry.clone()),
-                        entry,
-                        meta.len(),
-                        mtime,
-                        None,
-                    );
-                    return Ok(());
-                }
-            }
-        }
-        let target = match fs::read_link(abs) {
-            Ok(t) => t,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                self.unmark_seen(&path);
-                return Ok(());
-            }
-            Err(e) => {
-                self.unreadable(&path, &e);
-                return Ok(());
-            }
-        };
-        let Some(bytes) = os_bytes(target.as_os_str()) else {
-            self.unreadable(&path, &"the link target isn't valid Unicode");
-            return Ok(());
-        };
-        let target = store_blob(self.batch, &bytes)?;
-        let entry = Entry {
-            kind: EntryKind::Symlink,
-            target,
-        };
-        self.record(
-            path,
-            PathState::Normal(entry.clone()),
-            entry,
-            meta.len(),
-            mtime,
-            None,
-        );
-        Ok(())
-    }
-
-    /// Reads and stores the file, unless the record `known` describes it
-    /// (Requirement 8.7), in which case `known_id` is its content.
-    fn content(
-        &mut self,
-        abs: &Path,
-        path: &[u8],
-        meta: &Metadata,
-        known: Option<(&WcRecord, &ObjectId)>,
-        link: bool,
-    ) -> Result<Read, CliError> {
-        if let Some((rec, id)) = known {
-            if self.old_state.is_fresh(rec, meta.len(), mtime_ns(meta)) {
-                return Ok(Read::Stored(id.clone(), meta.len()));
-            }
-        }
-        if link {
-            return match fs::read(abs) {
-                Ok(data) => {
-                    let id = store_blob(self.batch, &data)?;
-                    Ok(Read::Stored(
-                        id,
-                        u64::try_from(data.len()).unwrap_or(u64::MAX),
-                    ))
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    self.unmark_seen(path);
-                    Ok(Read::Gone)
-                }
-                Err(e) => {
-                    self.unreadable(path, &e);
-                    Ok(Read::Failed)
-                }
-            };
-        }
-
-        let file = match File::open(abs) {
-            Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                self.unmark_seen(path);
-                return Ok(Read::Gone);
-            }
-            Err(e) => {
-                self.unreadable(path, &e);
-                return Ok(Read::Failed);
-            }
-        };
-
-        if self.read_buf.len() != READ_BUF_CAPACITY {
-            self.read_buf.resize(READ_BUF_CAPACITY, 0);
-        }
-        let mut reader = ReusableBufReader::new(file, &mut self.read_buf);
-        let result = store_file_reader(self.batch, self.alg, &mut reader, &self.params);
-        let read_err = reader.read_err.take();
-        drop(reader);
-        match result {
-            Ok((id, len)) => Ok(Read::Stored(id, len)),
-            Err(err) => {
-                if let Some(read_err) = read_err {
-                    if read_err.kind() == io::ErrorKind::NotFound {
-                        self.unmark_seen(path);
-                        return Ok(Read::Gone);
-                    }
-                    self.unreadable(path, &read_err);
-                    return Ok(Read::Failed);
-                }
-                Err(err.into())
-            }
-        }
-    }
-
-    fn record(
-        &mut self,
-        path: Vec<u8>,
-        state: PathState,
-        entry: Entry,
-        size: u64,
-        mtime_ns: u64,
-        fingerprint: Option<WcFingerprint>,
-    ) {
-        self.new_state.records.insert(
-            path.clone(),
-            WcRecord {
-                state,
-                size,
-                mtime_ns,
-                fingerprint,
-            },
-        );
-        self.new.insert(path, entry);
-    }
-
-    fn file(
-        &mut self,
-        abs: &Path,
-        path: Vec<u8>,
-        meta: &Metadata,
-        old_entry: Option<&Entry>,
-        old_rec: Option<&WcRecord>,
-    ) -> Result<(), CliError> {
-        let mtime = mtime_ns(meta);
-        let rec = old_rec;
-        let state = rec.map(|r| &r.state);
-        let kind = file_kind::classify_regular_file(meta, old_entry.map(|e| e.kind));
-        let git_link_target =
-            if self.symlinks_as_files && !matches!(state, Some(PathState::SymlinkAsFile { .. })) {
-                old_entry
-                    .filter(|entry| entry.kind == EntryKind::Symlink)
-                    .map(|entry| entry.target.clone())
-            } else {
-                None
-            };
-        let known = match (rec, state) {
-            (Some(r), Some(PathState::Normal(e))) if e.kind == kind => Some((r, &e.target)),
-            (Some(r), Some(s)) if !matches!(s, PathState::Normal(_)) => {
-                s.disk_content().map(|id| (r, id))
-            }
-            _ => None,
-        };
-        // Pending_Paths, conflicts and links written as files are Checkout's
-        // own, so the size cap is only for plain untracked files.
-        let has_nondirectory_entry =
-            old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
-        if matches!(state, None | Some(PathState::Normal(_)))
-            && !has_nondirectory_entry
-            && self.max_new != 0
-            && meta.len() > self.max_new
-            && !self.include.iter().any(|p| under(&path, p))
-        {
-            self.report.too_large.push((path, meta.len()));
-            return Ok(());
-        }
-        // A link target is always one blob, whatever its size (Requirement 8.4).
-        let link = matches!(state, Some(PathState::SymlinkAsFile { .. }));
-        let (id, size) = match self.content(abs, &path, meta, known, link)? {
-            Read::Stored(id, size) => (id, size),
-            Read::Gone | Read::Failed => return Ok(()),
-        };
-        #[cfg(unix)]
-        let fp = (size == meta.len())
-            .then(|| fingerprint_of_metadata(meta))
-            .flatten();
-        #[cfg(windows)]
-        let fp = (size == meta.len())
-            .then(|| {
-                pqvcs_cli_core::windows_file_info::regular_file_info_for_path(abs)
-                    .ok()
-                    .flatten()
-                    .filter(|info| info.size == size && info.mtime_ns == mtime)
-                    .map(|info| info.wc_fingerprint())
-            })
-            .flatten();
-        #[cfg(not(any(unix, windows)))]
-        let fp = (size == meta.len())
-            .then(|| fingerprint_of_metadata(meta))
-            .flatten();
-        // On Windows, or when Git checks symlinks out as plain files, a file
-        // holding exactly the symlink target is still that symlink
-        // (Requirement 11.1).
-        if git_link_target.as_ref() == Some(&id) {
-            let entry = Entry {
-                kind: EntryKind::Symlink,
-                target: id.clone(),
-            };
-            // Unlike a symlink Checkout itself had to write as a file, this
-            // is only Git's placeholder while the platform rule applies. A
-            // normal record makes a later ordinary file read as a file again
-            // when `core.symlinks` is enabled.
-            self.record(
-                path,
-                PathState::Normal(entry.clone()),
-                entry,
-                size,
-                mtime,
-                None,
-            );
-            return Ok(());
-        }
-        match state {
-            // Unchanged since Checkout couldn't replace it: keep what it wanted
-            // (Requirement 8.12).
-            Some(PathState::Pending {
-                wanted,
-                disk,
-                reason,
-            }) if *disk == id => {
-                let carried = PathState::Pending {
-                    wanted: wanted.clone(),
-                    disk: disk.clone(),
-                    reason: reason.clone(),
-                };
-                self.new_state.records.insert(
-                    path.clone(),
-                    WcRecord {
-                        state: carried,
-                        size,
-                        mtime_ns: mtime,
-                        fingerprint: fp,
-                    },
-                );
-                if let Some(w) = wanted {
-                    self.new.insert(path, w.clone());
-                }
-            }
-            // Untouched since Checkout wrote it (Requirement 8.10).
-            Some(PathState::ConflictWritten { conflict, written })
-                if written.as_ref() == Some(&id) =>
-            {
-                let entry = Entry {
-                    kind: EntryKind::Conflict,
-                    target: conflict.clone(),
-                };
-                let carried = PathState::ConflictWritten {
-                    conflict: conflict.clone(),
-                    written: written.clone(),
-                };
-                self.record(path, carried, entry, size, mtime, fp);
-            }
-            // A link written as a plain file reads back as the link (Requirement 10.5).
-            Some(PathState::SymlinkAsFile { .. }) => {
-                let entry = Entry {
-                    kind: EntryKind::Symlink,
-                    target: id.clone(),
-                };
-                self.record(
-                    path,
-                    PathState::SymlinkAsFile { target: id },
-                    entry,
-                    size,
-                    mtime,
-                    fp,
-                );
-            }
-            _ => {
-                let entry = Entry { kind, target: id };
-                self.record(
-                    path,
-                    PathState::Normal(entry.clone()),
-                    entry,
-                    size,
-                    mtime,
-                    fp,
-                );
-            }
-        }
-        Ok(())
     }
 
     /// Whether scanning or another keep rule already put a structurally
@@ -1166,14 +610,16 @@ impl Scan<'_> {
             for (k, e) in iter_under(old, &prefix) {
                 self.put_entry(k.clone(), e.clone());
             }
-            for (k, r) in iter_under(&old_state.records, &prefix) {
-                // Not looked at now, so never trusted without reading.
-                let rec = WcRecord {
-                    mtime_ns: 0,
-                    fingerprint: None,
-                    ..r.clone()
-                };
-                self.new_state.records.insert(k.clone(), rec);
+            for k in old_state.records.keys_under(&prefix) {
+                if let Some(r) = old_state.records.get(&k) {
+                    // Not looked at now, so never trusted without reading.
+                    let rec = WcRecord {
+                        mtime_ns: 0,
+                        fingerprint: None,
+                        ..r.clone()
+                    };
+                    self.record_state_only(&k, rec);
+                }
             }
         }
         for path in opaque {
@@ -1192,44 +638,25 @@ impl Scan<'_> {
             // deletion. A record already there is kept, but its entry follows
             // the current Tree: the record may have been written for an older
             // submodule commit before a restore that Checkout did not touch.
-            if let Some(rec) = old_state
+            let reason = old_state
                 .records
                 .get(path)
-                .filter(|r| matches!(r.state, PathState::Unmaterialized { .. }))
-            {
-                let kept = self.new.get(path) == Some(e);
-                let displaced = self.put_entry(path.clone(), e.clone());
-                if !kept && (displaced || self.seen.contains(path.as_slice())) {
-                    self.warn(Warning::UnmaterializedKept { path: path.clone() });
-                }
-                if let PathState::Unmaterialized { reason: why, .. } = &rec.state {
-                    self.new_state.records.insert(
-                        path.clone(),
-                        WcRecord {
-                            state: PathState::Unmaterialized {
-                                entry: e.clone(),
-                                reason: why.clone(),
-                            },
-                            size: 0,
-                            mtime_ns: 0,
-                            fingerprint: None,
-                        },
-                    );
-                }
-                continue;
-            }
-            // Already put back as part of a nested repository's kept entries.
+                .and_then(|r| match &r.state {
+                    PathState::Unmaterialized { reason: why, .. } => Some(why.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| reason::UNSUPPORTED_KIND.to_vec());
             let kept = self.new.get(path) == Some(e);
             let displaced = self.put_entry(path.clone(), e.clone());
             if !kept && (displaced || self.seen.contains(path.as_slice())) {
                 self.warn(Warning::UnmaterializedKept { path: path.clone() });
             }
-            self.new_state.records.insert(
-                path.clone(),
+            self.record_state_only(
+                path,
                 WcRecord {
                     state: PathState::Unmaterialized {
                         entry: e.clone(),
-                        reason: reason::UNSUPPORTED_KIND.to_vec(),
+                        reason,
                     },
                     size: 0,
                     mtime_ns: 0,
@@ -1237,8 +664,8 @@ impl Scan<'_> {
                 },
             );
         }
-        for (path, rec) in &old_state.records {
-            if self.new_state.records.contains_key(path) {
+        for (idx, (path, rec)) in old_state.records.as_slice().iter().enumerate() {
+            if self.visited_records.get(idx).copied().unwrap_or(false) {
                 continue;
             }
             let keep = match &rec.state {
@@ -1278,7 +705,7 @@ impl Scan<'_> {
                     fingerprint: None,
                     ..rec.clone()
                 };
-                self.new_state.records.insert(path.clone(), rec);
+                self.record_state_only(path, rec);
             }
         }
     }

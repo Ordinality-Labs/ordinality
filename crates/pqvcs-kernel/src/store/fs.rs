@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::pack::{self, PackSummary};
-use super::pack_cache::{PackCache, PackIndexSnapshot};
+use super::pack_cache::{PackCache, PackIndexSnapshot, PackReadSnapshot};
 use super::{try_map_parallel, verified, ObjectStore, PreparedObject};
 use crate::atomic_rename;
 use crate::error::KernelError;
@@ -178,6 +178,21 @@ impl FsStore {
         self.pack_cache.revalidate()
     }
 
+    fn get_with_snapshot(
+        &self,
+        id: &ObjectId,
+        snapshot: &PackReadSnapshot<'_>,
+    ) -> Result<Vec<u8>, KernelError> {
+        match read_object(&self.object_path(id)) {
+            Ok(bytes) => verified(id, bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match snapshot.get(id)? {
+                Some(bytes) => Ok(bytes),
+                None => self.get(id),
+            },
+            Err(e) => Err(e.into()),
+        }
+    }
+
     #[cfg(test)]
     fn pack_cache(&self) -> &PackCache {
         &self.pack_cache
@@ -299,11 +314,12 @@ impl FsStore {
     /// remaining uncached object IDs into a new compressed packfile and sorted
     /// index under `objects/packs/`, publishing both atomically with fsync.
     ///
-    /// Objects already supplied in `prepared` are written directly without
-    /// re-reading or re-hashing them from disk. Any IDs in `remaining_ids`
-    /// not covered by `prepared` are fetched and verified once via
-    /// [`ObjectStore::get_batch`]. Loose files are NOT deleted by this method;
-    /// callers may unlink superseded loose copies via
+    /// Objects already supplied in `prepared` are streamed directly without
+    /// re-reading or re-hashing them from disk and freed as they are written.
+    /// Any IDs in `remaining_ids` not covered by `prepared` are streamed,
+    /// verified, compressed, and written incrementally one object at a time.
+    /// Loose files are NOT deleted by this method; callers may unlink
+    /// superseded loose copies via
     /// [`remove_loose_objects`](Self::remove_loose_objects) only after this
     /// method returns `Ok`.
     pub fn pack_prepared_objects(
@@ -311,9 +327,9 @@ impl FsStore {
         prepared: Vec<PreparedObject>,
         remaining_ids: &[ObjectId],
     ) -> Result<PackSummary, KernelError> {
-        let mut loaded: Vec<(ObjectId, Vec<u8>)> =
+        let mut target_ids: Vec<ObjectId> =
             Vec::with_capacity(prepared.len().saturating_add(remaining_ids.len()));
-        let mut seen_ids: HashSet<ObjectId> = HashSet::with_capacity(prepared.len());
+        let mut prepared_map: HashMap<ObjectId, Vec<u8>> = HashMap::with_capacity(prepared.len());
         for obj in prepared {
             if obj.id().alg() != self.alg {
                 return Err(KernelError::InvalidParams(
@@ -321,23 +337,25 @@ impl FsStore {
                 ));
             }
             let (id, bytes) = obj.into_parts();
-            if seen_ids.insert(id.clone()) {
-                loaded.push((id, bytes));
-            }
+            target_ids.push(id.clone());
+            prepared_map.entry(id).or_insert(bytes);
         }
-        let mut to_fetch: Vec<&ObjectId> = Vec::new();
-        for id in remaining_ids {
-            if seen_ids.insert(id.clone()) {
-                to_fetch.push(id);
+        target_ids.extend(remaining_ids.iter().cloned());
+
+        let pack_snapshot = self.pack_cache.read_snapshot()?;
+        let summary = pack::write_pack_stream(&self.packs_dir(), self.alg, target_ids, |id| {
+            if let Some(bytes) = prepared_map.remove(id) {
+                return Ok(bytes);
             }
-        }
-        if !to_fetch.is_empty() {
-            let payloads = self.get_batch(&to_fetch)?;
-            for (id, bytes) in to_fetch.into_iter().zip(payloads) {
-                loaded.push((id.clone(), bytes));
+            match read_object(&self.object_path(id)) {
+                Ok(bytes) => verified(id, bytes),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => match pack_snapshot.get(id)? {
+                    Some(bytes) => Ok(bytes),
+                    None => self.get(id),
+                },
+                Err(e) => Err(e.into()),
             }
-        }
-        let summary = pack::write_pack(&self.packs_dir(), self.alg, loaded)?;
+        })?;
         self.pack_cache.notify_pack_published();
         Ok(summary)
     }
@@ -685,11 +703,9 @@ impl FsStoreBatch<'_> {
             true
         } else {
             let existed = dir.try_exists()?;
-            if !existed {
-                record_missing_parents(&dir, &mut state.created_parents)?;
-                fs::create_dir_all(&dir)?;
+            if existed {
+                state.known_dirs.insert(dir.clone());
             }
-            state.known_dirs.insert(dir.clone());
             existed
         };
         if dir_existed && target.try_exists()? {
@@ -702,6 +718,11 @@ impl FsStoreBatch<'_> {
             if snapshot.contains(&id)? {
                 return Ok(id);
             }
+        }
+        if !dir_existed {
+            record_missing_parents(&dir, &mut state.created_parents)?;
+            fs::create_dir_all(&dir)?;
+            state.known_dirs.insert(dir.clone());
         }
 
         let (temp, mut file) = create_temp(&dir)?;
@@ -753,18 +774,23 @@ impl FsStoreBatch<'_> {
         &self,
         id: &ObjectId,
         staged_path: Option<&Path>,
+        snapshot: Option<&PackReadSnapshot<'_>>,
     ) -> Result<Vec<u8>, KernelError> {
+        let read_store = || match snapshot {
+            Some(snap) => self.store.get_with_snapshot(id, snap),
+            None => self.store.get(id),
+        };
         if let Some(temp) = staged_path {
             #[cfg(test)]
             batch_get_hook::run();
             let bytes = match read_object(temp) {
                 Ok(bytes) => bytes,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return self.store.get(id),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return read_store(),
                 Err(e) => return Err(e.into()),
             };
             return verified(id, bytes);
         }
-        self.store.get(id)
+        read_store()
     }
 }
 
@@ -787,7 +813,7 @@ impl ObjectStore for FsStoreBatch<'_> {
             .staged_paths
             .get(id)
             .cloned();
-        self.read_staged_or_store(id, staged_path.as_deref())
+        self.read_staged_or_store(id, staged_path.as_deref(), None)
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
@@ -862,8 +888,9 @@ impl ObjectStore for FsStoreBatch<'_> {
                 .map(|id| (*id, state.staged_paths.get(*id).cloned()))
                 .collect()
         };
+        let pack_snapshot = self.store.pack_cache.read_snapshot()?;
         try_map_parallel(&lookups, |(id, staged_path)| {
-            self.read_staged_or_store(id, staged_path.as_deref())
+            self.read_staged_or_store(id, staged_path.as_deref(), Some(&pack_snapshot))
         })
     }
 }
@@ -1294,21 +1321,9 @@ impl ObjectStore for FsStore {
             [single] => return Ok(vec![self.put(single)?]),
             _ => {}
         }
-        let prepared = try_map_parallel(encoded, |bytes| {
-            check_object_len(u64::try_from(bytes.len()).map_err(|_| object_too_large())?)?;
-            check_object(bytes)?;
-            let id = ObjectId::of_encoded(self.alg, bytes);
-            let path = self.object_path(&id);
-            Ok((id, path))
-        })?;
-        let pack_snapshot = self.pack_index_snapshot()?;
-        let mut ids = Vec::with_capacity(prepared.len());
-        for ((id, path), bytes) in prepared.into_iter().zip(encoded.iter()) {
-            if !path.try_exists()? && !pack_snapshot.contains(&id)? {
-                write_atomically(&path, bytes)?;
-            }
-            ids.push(id);
-        }
+        let batch = self.batch();
+        let ids = batch.put_batch(encoded)?;
+        batch.finish()?;
         Ok(ids)
     }
 
@@ -1319,24 +1334,9 @@ impl ObjectStore for FsStore {
         if objects.is_empty() {
             return Ok(Vec::new());
         }
-        for obj in &objects {
-            if obj.id().alg() != self.alg {
-                return Err(KernelError::InvalidParams(
-                    "the store's hash algorithm differs from the one requested",
-                ));
-            }
-            check_object_len(u64::try_from(obj.as_bytes().len()).map_err(|_| object_too_large())?)?;
-        }
-        let pack_snapshot = self.pack_index_snapshot()?;
-        let mut ids = Vec::with_capacity(objects.len());
-        for obj in objects {
-            let (id, bytes) = obj.into_parts();
-            let path = self.object_path(&id);
-            if !path.try_exists()? && !pack_snapshot.contains(&id)? {
-                write_atomically(&path, &bytes)?;
-            }
-            ids.push(id);
-        }
+        let batch = self.batch();
+        let ids = batch.put_prepared_batch(objects)?;
+        batch.finish()?;
         Ok(ids)
     }
 
@@ -1347,16 +1347,11 @@ impl ObjectStore for FsStore {
             _ => {}
         }
         let pack_snapshot = self.pack_cache.read_snapshot()?;
-        try_map_parallel(ids, |id| match read_object(&self.object_path(id)) {
-            Ok(bytes) => verified(id, bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => match pack_snapshot.get(id)? {
-                Some(bytes) => Ok(bytes),
-                None => self.get(id),
-            },
-            Err(e) => Err(e.into()),
-        })
+        try_map_parallel(ids, |id| self.get_with_snapshot(id, &pack_snapshot))
     }
 }
 
+#[cfg(test)]
+mod snapshot_tests;
 #[cfg(test)]
 mod tests;
