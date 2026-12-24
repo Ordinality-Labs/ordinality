@@ -96,7 +96,7 @@ ord: the repository is locked by another ord process
 
 Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot the working copy, and record no operations. These are:
 
-- `ord diff`, `ord log`, `ord evolog`, `ord op` (`log`, `show`, `diff`), `ord who`, and `ord verify`;
+- `ord status --no-snapshot`, `ord diff`, `ord log`, `ord evolog`, `ord op` (`log`, `show`, `diff`), `ord who`, and `ord verify`;
 - `ord file` (`annotate`, `show`, `list`, `search`) and `ord blame`;
 - `ord agent list`, `ord agent show`, `ord agent diff`, and `ord agent policy`;
 - `ord config list`, `ord config get`, and `ord config path`;
@@ -176,6 +176,7 @@ The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 - `ord config <list|get|set|unset|path> --json`: repository configuration values and updates;
 - `ord evolog --json` and `ord op <log|show|diff> --json`: change evolution history, signed operation listing, operation details, and repository state diffs between operations;
 - `ord tag list --json`: lightweight tags in the current view (`name`, `revision`, and `change_id` under `data.tags`);
+- `ord shelve <push|list|show|apply|pop|drop> --json`: local shelf creation, listing, diff inspection, 3-way merge reapplication, and deletion;
 - `ord key list --json`: active device key, repository signers, and local label/trust store entries (`data.keys`);
 - `ord git mapping --json`: the recorded Git-commit/Revision mapping;
 - `ord file <annotate|list|search> --json` and `ord blame --json` (which emits `"command":"file annotate"`): read-only line attribution, tree listing, and text search results;
@@ -262,9 +263,11 @@ Created device key <Key_ID> (stored in <key-store directory>)
 
 The private key is not stored in the repository. See [Device keys and backups](#device-keys-and-backups).
 
-### `ord status [--json]`
+### `ord status [--no-snapshot] [--json]`
 
 Snapshots the working copy, then shows the working-copy change and its parent.
+
+Pass `--no-snapshot` to inspect the working copy under a shared read lock (`LockMode::Read`) without recording a snapshot operation, accessing the device signing key, or writing to `.ord/` or `.git/`. Unsaved working-copy edits are scanned into an ephemeral in-memory overlay so the output still reflects live disk state.
 
 Changed paths are listed as `added`, `modified`, `deleted` or `kind changed`. A modified file whose bytes differ only in CRLF against LF line endings is labeled `(line endings only)`. The output also lists every conflict, every unmaterialized path with its reason, every pending path with its reason, files too large to add automatically, rescues and portability warnings. In a colocated repository it also lists submodules that are not at their recorded commit (`submodules (read-only; ord never writes them):`, with the `git submodule update` command to run) and Git LFS pointer files whose object is absent from `.git/lfs/objects` (`lfs objects missing (pointer kept as is):`, with `git lfs pull`). Ord never writes a submodule path and never fetches an LFS object.
 
@@ -388,6 +391,21 @@ ord restore --from <Change_ID prefix> <path>
 ```
 
 Restore can also print `unmaterialized <path>` and `pending <path>` lines when checkout cannot write a path now.
+
+### `ord shelve <push | list | show | apply | pop | drop>`
+
+Parks and reapplies uncommitted working-copy edits as named local shelves under `.ord/shelves/<name>.json` without creating a saved revision or running `pre-save` hooks.
+
+Subcommands:
+
+- `ord shelve push <name> [-m <message>] [--force] [--dry-run | -n] [--json] [<path>...]`: snapshots uncommitted edits into `.ord/shelves/<name>.json` (`pqvcs/shelf/v1`) and restores the shelved paths (or whole tree) to `@-`.
+- `ord shelve list [--json]`: lists active local shelves with names, timestamps, and messages in deterministic order.
+- `ord shelve show <name> [--stat] [-U <N>] [--json]`: displays the diff between the shelf's `base_tree` and `shelf_tree`.
+- `ord shelve apply <name> [--force] [--dry-run | -n] [--json]`: reapplies the shelf onto the working copy using 3-way merge while keeping the shelf manifest. Overlapping edits are recorded as `EntryKind::Conflict` entries resolvable via `ord resolve`.
+- `ord shelve pop <name> [--force] [--dry-run | -n] [--json]`: reapplies the shelf using 3-way merge and deletes `.ord/shelves/<name>.json` only when the merge is conflict-free; if conflicts occur, the shelf manifest is preserved for recovery.
+- `ord shelve drop <name> [--force] [--dry-run | -n] [--json]`: removes the local shelf manifest so subsequent `ord gc` runs can reclaim unreferenced shelf objects.
+
+Active shelves are local-only (never synced or exported to Git) and are treated as reachability roots by `ord gc`. Mutating `ord shelve` operations refuse to run during an active Git operation unless `--force` is passed.
 
 ### `ord apply [-p <N>] [--reverse] [--check] [--dry-run | -n] [--3way] [--save [-m <message>] [--no-verify]] [--force] [--json] [<patch>...]`
 
@@ -798,17 +816,31 @@ ord: verification failed at operation <position>: <reason>
 
 See [What `verify` proves](#what-verify-proves).
 
-### `ord gc [--dry-run] [--keep-discarded-days <days>] [--json]`
+### `ord doctor [--json]`
+
+Runs a strictly read-only, non-blocking diagnostic scan across the repository and reports any stranded local work or active recovery markers without acquiring an exclusive write lock, taking a snapshot, or modifying `.ord`:
+
+- Dead agent runs (`dead_agent_run`) whose `RUN_START` is open while `.ord/runs/<run>/active` is not locked;
+- Unsaved working-copy edits (`unsaved_files`) scanned through an ephemeral in-memory overlay;
+- Unpublished revisions (`unpublished_revision`) not reachable from exported Git refs or current Views;
+- Interrupted checkouts (`interrupted_checkout`, `.ord/checkout-pending`) and interrupted Git exports (`interrupted_git_export`, `.ord/git/export-pending`);
+- Parked Git commits (`parked_git_commit`) under `parked:<branch>:<n>` or `refs/ord/parked/...`;
+- Contended or stale locks and missing, moved, or foreign workspace roots (`stale_lock_or_root`).
+
+Each reported item includes whether it is reachable elsewhere (`reachable_elsewhere` and `reachability_locations`), whether it blocks `ord gc`, and the exact forward-op recovery command to run next. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"doctor"`, payload schema `"ordinality.doctor.v1"`).
+
+### `ord gc [--dry-run] [--keep-discarded-days <days>] [--force] [--json]`
 
 Compacts reachable loose objects into compressed draft packfiles under `.ord/objects/packs/` and removes unreachable loose objects and stale crash artifacts.
 
-Without `--dry-run`, `ord gc` opens the repository with an exclusive write lock (`LockMode::Write`), does not snapshot the working copy, and records no operations. It walks the full operation-log reachability graph (plus `.ord/wc-state` references), atomically publishes a compressed `.pack` and sorted `.idx` file pair before unlinking superseded loose copies, and cleans up unreachable loose objects, orphaned `.tmp-*` staging files, unpublished `.pack` files, and aged `.discarded-<unix-ms>-<offset>` recovery sidecars.
+Without `--dry-run`, `ord gc` opens the repository with an exclusive write lock (`LockMode::Write`) and runs the same shared read-only orphan scanner used by `ord doctor` before deleting anything. When blocking orphans or active recovery markers exist and `--force` is not passed, `ord gc` refuses without deleting objects, temp files, or recovery sidecars (error kind `gc_blocked_by_orphans`). When clear (or under human `--force`), it walks the full operation-log reachability graph (plus `.ord/wc-state` references), atomically publishes a compressed `.pack` and sorted `.idx` file pair before unlinking superseded loose copies, and cleans up unreachable loose objects, orphaned `.tmp-*` staging files, unpublished `.pack` files, and aged `.discarded-<unix-ms>-<offset>` recovery sidecars.
 
 Flags:
 
-- `--dry-run`: opens the repository with a shared read lock (`LockMode::Read`), reports what would be packed and reclaimed, and modifies no files.
+- `--dry-run`: opens the repository with a shared read lock (`LockMode::Read`), reports what would be packed and reclaimed (and whether the orphan guard would block a real run), and modifies no files.
 - `--keep-discarded-days <days>`: retains `.discarded-<unix-ms>-<offset>` log recovery sidecars newer than `<days>` days (default `7`; pass `0` to remove all discarded sidecars).
-- `--json`: emits the `ordinality.cli.v1` JSON envelope (`"command":"gc"`) with compaction and cleanup counts.
+- `--force`: proceeds even when blocking orphans exist (human-only; refused inside `ord agent` runs with `agent_gc_force`). When unsaved working-copy files exist, records a `RESCUE` (9) forward operation before pruning.
+- `--json`: emits the `ordinality.cli.v1` JSON envelope (`"command":"gc"`) with compaction, cleanup, and guard counts.
 
 ### `ord version [--json]`
 
