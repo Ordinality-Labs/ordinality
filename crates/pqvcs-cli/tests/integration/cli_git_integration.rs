@@ -10,6 +10,7 @@ mod cli_provenance;
 mod cli_rehearse;
 mod cli_rehearse_pairs;
 mod cli_resolve;
+mod cli_resolve_parity;
 mod cli_submodule;
 mod cli_tag;
 #[allow(dead_code)]
