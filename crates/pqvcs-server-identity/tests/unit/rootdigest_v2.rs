@@ -1,7 +1,9 @@
 use pqvcs_server_foundation::wire::WireErrorKind;
 
 // Feature: m4-server-core, Property AT-13/AT-C11: rootdigest/v2 strict grammar
-use pqvcs_server_identity::rootdigest_v2::*;
+use pqvcs_server_identity::rootdigest_v2::{
+    decode, encode, RootPurpose, PAYLOAD_OFFSET, PURPOSE_DECISIVE_OFFSET,
+};
 use pqvcs_wire_test_support::wire as e;
 
 fn record(purpose: u64, payload: &[u8]) -> Vec<u8> {

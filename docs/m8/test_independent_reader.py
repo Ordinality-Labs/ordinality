@@ -8,6 +8,7 @@ import copy
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -16,10 +17,11 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-sys.path.insert(0, str(HERE))
 
-import generate_compatibility_vectors as generator  # noqa: E402
-import independent_reader as reader  # noqa: E402
+from docs.m8 import (
+    generate_compatibility_vectors as generator,
+    independent_reader as reader,
+)
 
 CORPUS_PATH = HERE / "compatibility-vectors" / "manifest.json"
 WIRE_PATH = REPO / "docs/m7/wire-vectors/manifest.json"
@@ -258,9 +260,13 @@ class IndependentReaderPositiveTests(unittest.TestCase):
                 self.assertEqual(case["expect"]["offsets"], parsed["offsets"])
 
     def test_matrix_runner_fails_closed_for_incomplete_explicit_binary_pins(self) -> None:
+        env = os.environ.copy()
+        existing_pythonpath = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = f"{REPO}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(REPO)
         completed = subprocess.run(
             [sys.executable, "scripts/m8_matrix.py", "--historical-binary", "/bin/true"],
             cwd=REPO,
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
@@ -274,10 +280,7 @@ class IndependentReaderPositiveTests(unittest.TestCase):
         self.assertIn("explicit SHA-384 pin", error["message"])
 
     def test_matrix_runner_emits_structured_json_for_manifest_error(self) -> None:
-        scripts_dir = str(REPO / "scripts")
-        if scripts_dir not in sys.path:
-            sys.path.insert(0, scripts_dir)
-        import m8_matrix
+        from scripts import m8_matrix
 
         stdout = io.StringIO()
         stderr = io.StringIO()

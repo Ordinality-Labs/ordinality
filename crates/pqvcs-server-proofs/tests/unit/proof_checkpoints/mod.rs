@@ -32,7 +32,11 @@ use pqvcs_server_ops::locator::parse_canonical;
 use pqvcs_server_proofs::bootstrap_validator::ValidatedBootstrap;
 use pqvcs_server_proofs::native_role_paths::NativeHeadRole;
 use pqvcs_server_proofs::note_time::{PublicationNoteRole, VerifiedPublicationNote};
-use pqvcs_server_proofs::proof_checkpoints::*;
+use pqvcs_server_proofs::proof_checkpoints::{
+    assess_proof_checkpoint, CheckpointBudgetDimension, ProofCheckpointBasis,
+    ProofCheckpointBudget, ProofCheckpointDependency, ProofCheckpointError,
+    ProofCheckpointErrorKind, ProofCheckpointInput, ProofCheckpointPin, ProofCheckpointReport,
+};
 use pqvcs_server_proofs::proof_composition::{ProofCompositionRequirements, ProofSubjectPin};
 use pqvcs_server_proofs::proof_preimage::{DependencyCensus, ProofPreimageDictionary};
 use pqvcs_server_proofs::publication_roles::VerifiedPublicationLeaf;

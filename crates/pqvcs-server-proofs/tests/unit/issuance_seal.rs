@@ -7,7 +7,7 @@ use pqvcs_server_ops::land_receipt::LandReceiptV1;
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::wire::SignedHeader;
 use pqvcs_server_identity::authority_event::{self, TAG as EVENT_TAG};
-use pqvcs_server_proofs::issuance_seal::*;
+use pqvcs_server_proofs::issuance_seal::{check_seal, SealCheck};
 use pqvcs_wire_test_support::wire as e;
 
 const LAND_HASH: [u8; 48] = [0x22; 48];

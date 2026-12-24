@@ -4,8 +4,10 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::{DelegationError, KernelError};
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::identity::{KeyState, KeyStateModel, RecoveryPolicy};
-use pqvcs_kernel::log::*;
-use pqvcs_kernel::log::{LogStorage, ServerEnvelope, StoredEntry};
+use pqvcs_kernel::log::{
+    ActionLog, ConcurrentActionLog, FileLogStorage, KeyResolver, LogConfig, LogKind, LogStorage,
+    MemoryLogStorage, ServerEnvelope, StoredEntry,
+};
 use pqvcs_kernel::merkle::MerkleTree;
 use pqvcs_kernel::record::SignedRecord;
 use std::io;
@@ -22,7 +24,6 @@ use pqvcs_kernel::clock::FixedClock;
 use pqvcs_kernel::encoding::DomainTag;
 use pqvcs_kernel::error::{DecodeError, SigError};
 use pqvcs_kernel::identity::MAX_DELEGATION_MS;
-use pqvcs_kernel::log::{FileLogStorage, MemoryLogStorage};
 use pqvcs_kernel::record::{
     ActionRecord, ActionScope, ActionType, ApproverRole, DelegationRecord, DelegationScope,
     IdentityChange, IdentityRecord, Signable,
