@@ -252,6 +252,112 @@ fn command_aliases_expand_chain_and_reject_shadowing_or_cycles() {
 }
 
 #[test]
+fn command_aliases_expand_after_global_flags_and_reject_new_builtins() {
+    let ord = OrdHarness::new("prefs-cmd-aliases-global-flags");
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+
+    assert_eq!(
+        ord.run(["config", "set", "--global", "alias.st", "status"])
+            .status
+            .code(),
+        Some(0)
+    );
+
+    // Leading --no-pager, --color (both forms), and --time (both forms) still expand aliases.
+    for prefix in [
+        vec!["--no-pager"],
+        vec!["--color=never"],
+        vec!["--color", "never"],
+        vec!["--time=utc"],
+        vec!["--time", "utc"],
+        vec!["--no-pager", "--color=never", "--time=utc"],
+        vec!["--color", "never", "--time", "utc", "--no-pager"],
+    ] {
+        let mut alias_args = prefix.clone();
+        alias_args.push("st");
+        let mut builtin_args = prefix;
+        builtin_args.push("status");
+
+        let via_alias = ord.run(&alias_args);
+        let via_builtin = ord.run(&builtin_args);
+        assert_eq!(
+            via_alias.status.code(),
+            Some(0),
+            "args={alias_args:?} stderr={}",
+            stderr(&via_alias)
+        );
+        assert_eq!(via_alias.stdout, via_builtin.stdout, "args={alias_args:?}");
+    }
+
+    // Mixed -C / -R / --repository ordering from outside the repository directory.
+    let outside = TestDir::new("prefs-alias-outside-cwd");
+    let repo_str = ord.work().to_string_lossy().into_owned();
+    let repo_eq = format!("--repository={repo_str}");
+    for prefix in [
+        vec!["-C", &repo_str, "--no-pager", "--color=never", "--time=utc"],
+        vec![
+            "--no-pager",
+            "-C",
+            &repo_str,
+            "--color",
+            "never",
+            "--time",
+            "utc",
+        ],
+        vec!["--color=never", "-R", &repo_str, "--no-pager"],
+        vec!["--time=utc", &repo_eq, "--no-pager"],
+    ] {
+        let mut alias_args = prefix.clone();
+        alias_args.push("st");
+        let mut builtin_args = prefix;
+        builtin_args.push("status");
+
+        let via_alias = ord
+            .command_in(outside.path(), &alias_args)
+            .output()
+            .unwrap();
+        let via_builtin = ord
+            .command_in(outside.path(), &builtin_args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            via_alias.status.code(),
+            Some(0),
+            "args={alias_args:?} stderr={}",
+            stderr(&via_alias)
+        );
+        assert_eq!(via_alias.stdout, via_builtin.stdout, "args={alias_args:?}");
+    }
+
+    // Missing value for value-taking global flags delegates to clap (exit code 2).
+    for missing_val in [vec!["--color"], vec!["--time"]] {
+        let out = ord.run(&missing_val);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected usage error exit code 2 for {missing_val:?}, stderr={}",
+            stderr(&out)
+        );
+    }
+
+    // `config set` rejects aliases shadowing `redo`, `provenance`, `gc`, and `key`.
+    for builtin in ["redo", "provenance", "gc", "key"] {
+        let key = format!("alias.{builtin}");
+        let out = ord.run(["config", "set", "--global", &key, "status"]);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "expected shadowing rejection for {key}"
+        );
+        assert!(
+            stderr(&out).contains("cannot shadow a built-in command"),
+            "unexpected stderr for {key}: {}",
+            stderr(&out)
+        );
+    }
+}
+
+#[test]
 fn revset_aliases_expand_respect_branch_priority_and_detect_cycles() {
     let ord = OrdHarness::new("prefs-revset-aliases");
     assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
