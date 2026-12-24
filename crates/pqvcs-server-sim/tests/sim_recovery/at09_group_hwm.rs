@@ -233,7 +233,7 @@ fn at11_every_crash_point_recovers_to_old_abort_or_validated_new_mark() {
     let seed = bootstrap_fs();
     let closure_input = input.clone();
     let runs = seed
-        .enumerate_crashes(move |fs| {
+        .enumerate_distinct_crashes(move |fs| {
             let mut installing = installer(std::mem::take(fs));
             installing
                 .install(&closure_input)
@@ -242,8 +242,8 @@ fn at11_every_crash_point_recovers_to_old_abort_or_validated_new_mark() {
         })
         .expect("enumerate install crash points");
     assert!(
-        runs.len() >= 20,
-        "install closure should expose a nontrivial crash closure"
+        runs.len() >= 2,
+        "install closure should expose distinct pre-commit and post-commit crash states"
     );
 
     let mut already_installed = 0usize;
@@ -522,7 +522,7 @@ fn at09_recovery_quarantines_distinct_tails_across_a_crash() {
     )
     .expect("stage tail");
     let runs = seed
-        .enumerate_crashes({
+        .enumerate_distinct_crashes({
             let input = input.clone();
             move |fs| {
                 let mut current = installer(std::mem::take(fs));
