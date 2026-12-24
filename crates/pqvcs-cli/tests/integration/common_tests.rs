@@ -95,6 +95,21 @@ mod test_dir_tests {
         assert!(!ord_path.exists());
     }
 
+    #[test]
+    fn ord_harness_sharing_keys_skips_unused_key_dirs() {
+        let holder = OrdHarness::new("sharing-keys-holder");
+        assert!(holder.dir().join("device-keys").is_dir());
+        assert!(holder.dir().join("sign-keys").is_dir());
+        assert!(holder.work().is_dir());
+
+        let ord = OrdHarness::sharing_keys("sharing-keys-case", &holder);
+        assert!(ord.work().is_dir());
+        assert!(!ord.dir().join("device-keys").exists());
+        assert!(!ord.dir().join("sign-keys").exists());
+        assert_eq!(ord.key_dir(), holder.key_dir());
+        assert_eq!(ord.sign_key_dir(), holder.sign_key_dir());
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn test_dir_new_uses_dev_shm_when_available_and_cleans_up_on_drop() {
