@@ -28,11 +28,11 @@ fn strip_ansi(s: &str) -> String {
 
 fn setup_repo(name: &str) -> OrdHarness {
     let ord = OrdHarness::new(name);
-    let init = ord.run(["init", "--no-git"]);
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     fs::write(ord.work().join("hello.txt"), b"alpha\nbeta\ngamma\n").unwrap();
-    let save1 = ord.run(["save", "-m", "first change"]);
+    let save1 = ord.run_in_process(["save", "-m", "first change"]);
     assert_eq!(save1.status.code(), Some(0), "{}", stderr(&save1));
 
     fs::write(
@@ -40,7 +40,7 @@ fn setup_repo(name: &str) -> OrdHarness {
         b"alpha\nbeta updated\ngamma\n",
     )
     .unwrap();
-    let save2 = ord.run(["save", "-m", "second change"]);
+    let save2 = ord.run_in_process(["save", "-m", "second change"]);
     assert_eq!(save2.status.code(), Some(0), "{}", stderr(&save2));
 
     // Leave a working-copy modification for `ord status`.
@@ -62,7 +62,7 @@ fn color_always_emits_ansi_and_never_or_no_color_emits_zero_escapes() {
     let agent = ord.run(["agent", "--", bin_str, "version"]);
     assert_eq!(agent.status.code(), Some(0), "{}", stderr(&agent));
 
-    let list_plain = ord.run(["--color=never", "agent", "list"]);
+    let list_plain = ord.run_in_process(["--color=never", "agent", "list"]);
     assert_eq!(list_plain.status.code(), Some(0), "{}", stderr(&list_plain));
     let run_prefix = stdout(&list_plain)
         .split_whitespace()
@@ -89,7 +89,7 @@ fn color_always_emits_ansi_and_never_or_no_color_emits_zero_escapes() {
     for cmd_args in commands {
         let mut always_args = vec!["--color=always", "--time=utc"];
         always_args.extend(&cmd_args);
-        let colored = ord.run(&always_args);
+        let colored = ord.run_in_process(&always_args);
         assert_eq!(
             colored.status.code(),
             Some(0),
@@ -106,7 +106,7 @@ fn color_always_emits_ansi_and_never_or_no_color_emits_zero_escapes() {
 
         let mut never_args = vec!["--color=never", "--time=utc"];
         never_args.extend(&cmd_args);
-        let plain = ord.run(&never_args);
+        let plain = ord.run_in_process(&never_args);
         assert_eq!(
             plain.status.code(),
             Some(0),
@@ -148,7 +148,7 @@ fn color_always_emits_ansi_and_never_or_no_color_emits_zero_escapes() {
 fn unique_prefix_highlighting_splits_change_and_revision_ids() {
     let ord = setup_repo("presentation-prefixes");
 
-    let log_out = ord.run(["--color=always", "--time=utc", "log"]);
+    let log_out = ord.run_in_process(["--color=always", "--time=utc", "log"]);
     assert_eq!(log_out.status.code(), Some(0), "{}", stderr(&log_out));
     let log_text = stdout(&log_out);
     // Bold magenta unique prefix followed by dim suffix for Change_IDs.
@@ -157,7 +157,7 @@ fn unique_prefix_highlighting_splits_change_and_revision_ids() {
     // Bold blue unique prefix for Revisions.
     assert!(log_text.contains("\x1b[1;34m"), "{log_text:?}");
 
-    let status_out = ord.run(["--color=always", "status"]);
+    let status_out = ord.run_in_process(["--color=always", "status"]);
     assert_eq!(status_out.status.code(), Some(0), "{}", stderr(&status_out));
     let status_text = stdout(&status_out);
     assert!(status_text.contains("\x1b[1;35m"), "{status_text:?}");
@@ -169,7 +169,7 @@ fn unique_prefix_highlighting_splits_change_and_revision_ids() {
 fn relative_and_utc_time_flags_format_timestamps_appropriately() {
     let ord = setup_repo("presentation-time");
 
-    let rel = ord.run(["--color=never", "--time=relative", "log"]);
+    let rel = ord.run_in_process(["--color=never", "--time=relative", "log"]);
     assert_eq!(rel.status.code(), Some(0), "{}", stderr(&rel));
     let rel_text = stdout(&rel);
     assert!(
@@ -181,7 +181,7 @@ fn relative_and_utc_time_flags_format_timestamps_appropriately() {
         "unexpected UTC timestamp in relative log: {rel_text}"
     );
 
-    let utc = ord.run(["--color=never", "--time=utc", "log"]);
+    let utc = ord.run_in_process(["--color=never", "--time=utc", "log"]);
     assert_eq!(utc.status.code(), Some(0), "{}", stderr(&utc));
     let utc_text = stdout(&utc);
     assert!(
@@ -203,7 +203,7 @@ fn json_output_is_byte_identical_under_color_always_clicolor_force_and_pager() {
     ];
 
     for cmd_args in json_commands {
-        let plain = ord.run(&cmd_args);
+        let plain = ord.run_in_process(&cmd_args);
         assert_eq!(
             plain.status.code(),
             Some(0),
@@ -243,10 +243,10 @@ fn untrusted_escape_bytes_are_escaped_before_ansi_wrapping() {
     let ord = setup_repo("presentation-escape");
 
     // Save a change with raw ESC control bytes in its description.
-    let save = ord.run(["save", "-m", "bad\x1b[31mred"]);
+    let save = ord.run_in_process(["save", "-m", "bad\x1b[31mred"]);
     assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
 
-    let log_out = ord.run(["--color=always", "log"]);
+    let log_out = ord.run_in_process(["--color=always", "log"]);
     assert_eq!(log_out.status.code(), Some(0), "{}", stderr(&log_out));
     let text = stdout(&log_out);
     assert!(

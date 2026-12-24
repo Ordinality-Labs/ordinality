@@ -118,9 +118,10 @@ pub(crate) fn warn_dry_run_preflight(
     repo: &Repo,
     idx: &OpIndex,
     command: &str,
+    ctx: &RunContext,
 ) -> Result<(), CliError> {
     if checkout::marker_path(repo).exists() {
-        crate::helpers::write_warning(&format!(
+        ctx.write_warning(&format!(
             "an interrupted checkout is pending; real '{command}' will recover it before snapshotting"
         ));
     }
@@ -131,12 +132,12 @@ pub(crate) fn warn_dry_run_preflight(
             .join(crate::git::sync::MARKER)
             .exists()
         {
-            crate::helpers::write_warning(&format!(
+            ctx.write_warning(&format!(
                 "an interrupted Git export is pending; real '{command}' will recover it before snapshotting"
             ));
         }
         if crate::git::import::has_pending_import(repo, idx)? {
-            crate::helpers::write_warning(&format!(
+            ctx.write_warning(&format!(
                 "colocated Git refs have changed since the last sync; real '{command}' will import them before snapshotting"
             ));
         }
@@ -195,7 +196,7 @@ pub(crate) fn apply_undo_operation(
         UndoTargetKind::Redo => prepare(&repo, &mut idx, &signer, &key_store, &[])?,
     };
     for warning in &report.warnings {
-        crate::helpers::write_warning(&warning.to_string());
+        ctx.write_warning(&warning.to_string());
     }
 
     // `prepare` may have appended a Snapshot; a failure before the undo/redo
@@ -293,7 +294,7 @@ pub(crate) fn apply_undo_operation(
                         });
                     });
                 });
-                write_stdout(&out)
+                write_stdout(ctx, &out)
             })
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
@@ -307,7 +308,7 @@ pub(crate) fn apply_undo_operation(
             &checkout_report,
             ctx.presentation().style(),
         );
-        crate::term::print_human(&text, ctx.presentation())
+        ctx.print_human(&text)
             .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
@@ -500,7 +501,7 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
                     write_wc_diff_fields(obj, &wc_diff);
                 });
             });
-            return write_stdout(&out);
+            return write_stdout(ctx, &out);
         }
         let out = render_dry_run_preview(
             state.overlay,
@@ -509,7 +510,7 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             &to,
             ctx.presentation().style(),
         )?;
-        crate::term::print_human(&out, ctx.presentation())
+        ctx.print_human(&out)
     })
 }
 

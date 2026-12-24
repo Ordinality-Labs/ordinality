@@ -2,7 +2,7 @@
 //!
 //! Stores human-readable signer labels and local trust flags in two scopes:
 //! - **User-global**: `<device_key_dir>/key-trust`, located beside the device
-//!   key files (`KeyStore::device_default()`, honoring `PQVCS_KEY_DIR`).
+//!   key files (`crate::keys::device_key_store()`, honoring `PQVCS_KEY_DIR`).
 //! - **Repo-local**: `<repo_dir>/key-trust`, inside the repository metadata
 //!   directory.
 //!
@@ -318,7 +318,7 @@ impl TrustStore {
     /// back to repo-local or empty entries if the global key store or trust store
     /// cannot be read.
     pub fn load_merged_or_warn(repo: &Repo) -> Self {
-        Self::load_merged_or_warn_with_sink(repo, KeyStore::device_default(), |msg| {
+        Self::load_merged_or_warn_with_sink(repo, crate::keys::device_key_store(), |msg| {
             crate::helpers::write_warning(msg);
         })
     }

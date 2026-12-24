@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use pqvcs_kernel::encoding::Canonical;
@@ -134,16 +134,14 @@ fn format_warning_line(text: &str, color: bool) -> String {
 /// prefix when interactive stderr color is active.
 pub fn write_error(text: &str) {
     let line = format_error_line(text, stderr_color_enabled());
-    let mut err = io::stderr().lock();
-    let _ = writeln!(err, "{line}");
+    crate::stderr::write_line(&line);
 }
 
 /// Writes a warning line to standard error (best-effort), styling the
 /// `ord: warning:` prefix when interactive stderr color is active.
 pub fn write_warning(text: &str) {
     let line = format_warning_line(text, stderr_color_enabled());
-    let mut err = io::stderr().lock();
-    let _ = writeln!(err, "{line}");
+    crate::stderr::write_line(&line);
 }
 
 /// Strips `root` from `path`, returning the repository-relative remainder.

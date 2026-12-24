@@ -172,6 +172,31 @@ impl Presentation {
     }
 
     /// Resolves presentation settings with independent `stdout_is_tty` and
+    /// `stderr_is_tty` probes, gating interactive ANSI color on Win32 VT
+    /// enablement when either stream reports a terminal.
+    pub(crate) fn resolve_with_tty_probes(
+        color: ColorChoice,
+        no_pager: bool,
+        time: Option<TimeChoice>,
+        is_json: bool,
+        verbosity: Verbosity,
+        probe_stdout_tty: impl FnOnce() -> bool,
+        probe_stderr_tty: impl FnOnce() -> bool,
+    ) -> Self {
+        Self::resolve_with_tty_probes_and_vt(
+            color,
+            no_pager,
+            time,
+            is_json,
+            verbosity,
+            probe_stdout_tty,
+            crate::console::enable_stdout_vt,
+            probe_stderr_tty,
+            crate::console::enable_stderr_vt,
+        )
+    }
+
+    /// Resolves presentation settings with independent `stdout_is_tty` and
     /// `stderr_is_tty` flags for testing.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn resolve_with_ttys(
@@ -371,8 +396,7 @@ impl Presentation {
     /// Emits a diagnostic line to standard error when [`Verbosity::Verbose`] is active.
     pub fn verbose(self, text: &str) {
         if self.is_verbose() {
-            let mut err = io::stderr().lock();
-            let _ = writeln!(err, "ord: verbose: {text}");
+            pqvcs_cli_core::stderr::write_line(&format!("ord: verbose: {text}"));
         }
     }
 }
@@ -774,16 +798,6 @@ pub(crate) fn print_direct(text: &str) -> Result<(), CliError> {
         }),
         _ => Ok(()),
     }
-}
-
-/// Writes human-readable `text` directly to standard output unless
-/// `presentation.is_quiet()` is enabled. A closed pipe (`BrokenPipe`) ends the
-/// output quietly.
-pub(crate) fn print_human(text: &str, presentation: Presentation) -> Result<(), CliError> {
-    if presentation.is_quiet() {
-        return Ok(());
-    }
-    print_direct(text)
 }
 
 /// Writes `text` through a pager when `presentation.pager` is true and a pager

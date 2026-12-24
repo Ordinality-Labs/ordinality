@@ -2,17 +2,27 @@
 //! `ord-fault` binaries.
 
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Command as ClapCommand, CommandFactory, Parser, Subcommand};
 
+mod alias;
 mod color;
+#[cfg(test)]
+mod color_tests;
 mod dispatch;
+mod in_process;
 #[cfg(test)]
 mod tests;
+
+pub use in_process::{run_in_process, InProcessOutput};
+
+use alias::expand_cli_aliases_from;
+#[cfg(test)]
+use alias::scan_leading_for_alias;
 
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
@@ -57,9 +67,7 @@ use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
 use crate::commands::workspace::{self, WorkspaceCommand};
-use crate::commands::{undo_revision, undo_run, verify, RunContext};
-use crate::prefs::{self, LayeredPreferences};
-use crate::repo::Repo;
+use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 use pqvcs_cli_core::helpers;
@@ -442,85 +450,109 @@ fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
     }
 }
 
-fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>, bool) {
-    let is_json = matches!(
+fn run_fast_path(fast: FastPath, ctx: &RunContext) -> (Result<(), CliError>, Option<&'static str>) {
+    match fast {
+        FastPath::Version { json } => (
+            version::version(&VersionArgs { json }, ctx),
+            json.then_some("version"),
+        ),
+        FastPath::Status => (
+            status::status(
+                &StatusArgs::default(),
+                &ctx.clone().with_command_label("status"),
+            ),
+            None,
+        ),
+        FastPath::ConfigList { json } => (
+            config::config(
+                &ConfigCommand::List(ConfigListArgs {
+                    global: false,
+                    local: false,
+                    json,
+                }),
+                &ctx.clone().with_command_label("config list"),
+            ),
+            json.then_some("config list"),
+        ),
+        FastPath::ConfigPath { json } => (
+            config::config(
+                &ConfigCommand::Path(ConfigPathArgs {
+                    global: false,
+                    local: false,
+                    json,
+                }),
+                &ctx.clone().with_command_label("config path"),
+            ),
+            json.then_some("config path"),
+        ),
+    }
+}
+
+fn fast_path_is_json(fast: FastPath) -> bool {
+    matches!(
         fast,
         FastPath::Version { json: true }
             | FastPath::ConfigList { json: true }
             | FastPath::ConfigPath { json: true }
-    );
-    let presentation =
-        Presentation::resolve(ColorChoice::Auto, false, None, is_json, Verbosity::Normal);
-    let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
-    let (result, json_cmd) = match fast {
-        FastPath::Version { json } => (
-            version::version(&VersionArgs { json }),
-            json.then_some("version"),
-        ),
-        FastPath::Status => (
-            RunContext::current().and_then(|ctx| {
-                status::status(
-                    &StatusArgs::default(),
-                    &ctx.with_presentation(presentation)
-                        .with_command_label("status"),
-                )
-            }),
-            None,
-        ),
-        FastPath::ConfigList { json } => (
-            RunContext::current().and_then(|ctx| {
-                config::config(
-                    &ConfigCommand::List(ConfigListArgs {
-                        global: false,
-                        local: false,
-                        json,
-                    }),
-                    &ctx.with_presentation(presentation)
-                        .with_command_label("config list"),
-                )
-            }),
-            json.then_some("config list"),
-        ),
-        FastPath::ConfigPath { json } => (
-            RunContext::current().and_then(|ctx| {
-                config::config(
-                    &ConfigCommand::Path(ConfigPathArgs {
-                        global: false,
-                        local: false,
-                        json,
-                    }),
-                    &ctx.with_presentation(presentation)
-                        .with_command_label("config path"),
-                )
-            }),
-            json.then_some("config path"),
-        ),
-    };
-    (result, json_cmd, presentation.stderr_color)
+    )
 }
 
-fn run(cli: &Cli, presentation: Presentation) -> Result<(), CliError> {
+fn run_with_sinks(
+    cli: &Cli,
+    caller_cwd: Option<&Path>,
+    sinks: Option<(OutputBuffer, OutputBuffer)>,
+    presentation: Presentation,
+) -> Result<(), CliError> {
     if let Command::Version(a) = &cli.command {
         let presentation = Presentation {
             verbosity: Verbosity::from_flags(cli.global.quiet && !a.json, cli.global.verbose),
             ..Presentation::plain()
         };
-        if !cli.global.change_dir.is_empty() || cli.global.repository.is_some() {
-            let ctx =
-                RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?;
+        let base = if !cli.global.change_dir.is_empty() || cli.global.repository.is_some() {
+            let resolved = match caller_cwd {
+                Some(cwd) => RunContext::resolve_from(
+                    cwd,
+                    &cli.global.change_dir,
+                    cli.global.repository.as_deref(),
+                )?,
+                None => {
+                    RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
+                }
+            };
             presentation.verbose(&format!(
                 "working directory: {}",
-                crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
+                crate::display::escape(resolved.repo_dir().as_os_str().as_encoded_bytes())
             ));
+            resolved
         } else {
             presentation.verbose("running command: version");
+            match caller_cwd {
+                Some(cwd) => RunContext::resolve_from(cwd, &[], None)?,
+                None => RunContext::current()?,
+            }
+        };
+        let ctx = match sinks {
+            Some((stdout, stderr)) => base.with_output_buffers(stdout, stderr),
+            None => base,
         }
-        return version::version_with_quiet(a, cli.global.quiet && !a.json);
+        .with_presentation(presentation);
+        return version::version(a, &ctx);
     }
-    let ctx = RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
-        .with_presentation(presentation)
-        .with_lock_timeout(cli.global.lock_timeout)
-        .with_command_label(command_label(&cli.command));
+    let resolved = match caller_cwd {
+        Some(cwd) => RunContext::resolve_from(
+            cwd,
+            &cli.global.change_dir,
+            cli.global.repository.as_deref(),
+        )?,
+        None => RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?,
+    };
+    let ctx = match sinks {
+        Some((stdout, stderr)) => resolved.with_output_buffers(stdout, stderr),
+        None => resolved,
+    }
+    .with_presentation(presentation)
+    .with_lock_timeout(cli.global.lock_timeout)
+    .with_command_label(command_label(&cli.command));
     presentation.verbose(&format!(
         "working directory: {}",
         crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
@@ -560,7 +592,7 @@ fn run(cli: &Cli, presentation: Presentation) -> Result<(), CliError> {
         Command::Doctor(a) => doctor::doctor(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
-        Command::Version(a) => version::version_with_quiet(a, cli.global.quiet && !a.json),
+        Command::Version(a) => version::version(a, &ctx),
         Command::Agent(a) => agent::agent(a, &ctx),
         Command::Hosted(command) => hosted::hosted(command, &ctx),
         Command::Git(command) => git::git(command, &ctx),
@@ -737,169 +769,40 @@ fn json_command(command: &Command) -> Option<&'static str> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct AliasScan {
-    candidate_idx: usize,
-    change_dir: Vec<PathBuf>,
-    repository: Option<PathBuf>,
-}
-
-fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan> {
-    let mut change_dir: Vec<PathBuf> = Vec::new();
-    let mut repository: Option<PathBuf> = None;
-    let mut idx: usize = 1;
-
-    while let Some(arg) = raw_args.get(idx) {
-        let text = arg.to_str()?;
-        if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
-            return None;
-        }
-        if text == "-C" {
-            if let Some(dir) = raw_args.get(idx.saturating_add(1)) {
-                change_dir.push(PathBuf::from(dir));
-                idx = idx.saturating_add(2);
-                continue;
-            }
-            return None;
-        }
-        if let Some(rest) = text.strip_prefix("-C") {
-            if !rest.is_empty() {
-                change_dir.push(PathBuf::from(rest));
-                idx = idx.saturating_add(1);
-                continue;
-            }
-        }
-        if text == "-R" || text == "--repository" {
-            if let Some(dir) = raw_args.get(idx.saturating_add(1)) {
-                repository = Some(PathBuf::from(dir));
-                idx = idx.saturating_add(2);
-                continue;
-            }
-            return None;
-        }
-        if let Some(rest) = text.strip_prefix("--repository=") {
-            repository = Some(PathBuf::from(rest));
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if let Some(rest) = text.strip_prefix("-R") {
-            if !rest.is_empty() {
-                repository = Some(PathBuf::from(rest));
-                idx = idx.saturating_add(1);
-                continue;
-            }
-        }
-        if matches!(text, "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose") {
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text == "--color" || text == "--time" || text == "--lock-timeout" {
-            if let Some(next) = raw_args.get(idx.saturating_add(1)) {
-                if !next.as_encoded_bytes().starts_with(b"-") {
-                    idx = idx.saturating_add(2);
-                    continue;
-                }
-            }
-            return None;
-        }
-        if text.starts_with("--color=")
-            || text.starts_with("--time=")
-            || text.starts_with("--lock-timeout=")
-        {
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text.starts_with('-') {
-            return None;
-        }
-        return Some(AliasScan {
-            candidate_idx: idx,
-            change_dir,
-            repository,
-        });
-    }
-
-    None
-}
-
-fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
-    let Some(scan) = scan_leading_for_alias(&raw_args) else {
-        return Ok(raw_args);
-    };
-    let idx = scan.candidate_idx;
-    let Some(text) = raw_args.get(idx).and_then(|arg| arg.to_str()) else {
-        return Ok(raw_args);
-    };
-    // Found candidate subcommand token at `idx`.
-    if prefs::is_builtin_command(text) {
-        return Ok(raw_args);
-    }
-    let repo_dir = if !scan.change_dir.is_empty() && scan.repository.is_some() {
-        // Let clap report the conflict between -C and -R.
-        return Ok(raw_args);
-    } else {
-        match RunContext::resolve(&scan.change_dir, scan.repository.as_deref()) {
-            Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
-            Err(_) => None,
-        }
-    };
-    let layered = LayeredPreferences::load(repo_dir.as_deref())?;
-    let aliases = layered.command_aliases();
-    let Some(expanded) = prefs::expand_command_alias(text, &aliases)? else {
-        return Ok(raw_args);
-    };
-
-    let mut out = Vec::with_capacity(
-        raw_args
-            .len()
-            .saturating_sub(1)
-            .saturating_add(expanded.len()),
-    );
-    if let Some(head) = raw_args.get(..idx) {
-        out.extend_from_slice(head);
-    }
-    out.extend(expanded.into_iter().map(OsString::from));
-    if let Some(tail) = raw_args.get(idx.saturating_add(1)..) {
-        out.extend_from_slice(tail);
-    }
-    Ok(out)
-}
-
-fn write_cli_error(e: &CliError) {
+fn write_cli_error(ctx: &RunContext, e: &CliError) {
     let rendered = e.diagnostic().render_terminal();
-    helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
+    ctx.write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
 }
 
-fn finish_exit(
+fn finish_exit_code(
     result: Result<(), CliError>,
     json_cmd: Option<&'static str>,
     is_proof_verify: bool,
-    stderr_color: bool,
-) -> ExitCode {
+    ctx: &RunContext,
+) -> u8 {
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => {
             if let CliError::ProofCreate { exit_code } = &e {
-                return ExitCode::from(*exit_code);
+                return *exit_code;
             }
             if let CliError::ProofVerify { output, exit_code } = &e {
-                let _ = crate::term::print_direct(output);
-                return ExitCode::from(*exit_code);
+                let _ = ctx.print_stdout(output);
+                return *exit_code;
             }
             if let CliError::RehearseExit { exit_code } = &e {
-                return ExitCode::from(*exit_code);
+                return *exit_code;
             }
-            let _stderr_guard = helpers::set_stderr_color_guard(stderr_color);
             if is_proof_verify && matches!(e, CliError::Io { .. }) {
-                write_cli_error(&e);
-                return ExitCode::from(74);
+                write_cli_error(ctx, &e);
+                return 74;
             }
             if let Some(command) = json_cmd {
-                eprintln!("{}", crate::json::error(command, &e).trim_end());
+                ctx.write_stderr_line(crate::json::error(command, &e).trim_end());
             } else {
-                write_cli_error(&e);
+                write_cli_error(ctx, &e);
             }
-            ExitCode::FAILURE
+            1
         }
     }
 }
@@ -930,18 +833,31 @@ pub fn run_binary() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         if let Some(fast) = match_fast_path(rest) {
-            let (result, json_cmd, stderr_color) = run_fast_path(fast);
-            return finish_exit(result, json_cmd, false, stderr_color);
+            let is_json = fast_path_is_json(fast);
+            let presentation =
+                Presentation::resolve(ColorChoice::Auto, false, None, is_json, Verbosity::Normal);
+            let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+            let ctx = match RunContext::current() {
+                Ok(ctx) => ctx.with_presentation(presentation),
+                Err(e) => {
+                    let rendered = e.diagnostic().render_terminal();
+                    helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
+                    return ExitCode::FAILURE;
+                }
+            };
+            let (result, json_cmd) = run_fast_path(fast, &ctx);
+            return ExitCode::from(finish_exit_code(result, json_cmd, false, &ctx));
         }
     }
 
     let (early_color, early_json) = color::scan_color_and_json(&raw_args);
-    let expanded_args = match expand_cli_aliases(raw_args) {
+    let expanded_args = match expand_cli_aliases_from(None, raw_args) {
         Ok(args) => args,
         Err(e) => {
             let stderr_color = Presentation::resolve_stderr_color(early_color, early_json);
             let _stderr_guard = helpers::set_stderr_color_guard(stderr_color);
-            write_cli_error(&e);
+            let rendered = e.diagnostic().render_terminal();
+            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
             return ExitCode::FAILURE;
         }
     };
@@ -980,10 +896,21 @@ pub fn run_binary() -> ExitCode {
         verbosity,
     );
     let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
-    finish_exit(
-        run(&cli, presentation),
-        json_cmd,
-        is_proof_verify,
-        presentation.stderr_color,
-    )
+    let ctx = RunContext::current();
+    match ctx {
+        Ok(ctx) => {
+            let ctx = ctx.with_presentation(presentation);
+            ExitCode::from(finish_exit_code(
+                run_with_sinks(&cli, None, None, presentation),
+                json_cmd,
+                is_proof_verify,
+                &ctx,
+            ))
+        }
+        Err(e) => {
+            let rendered = e.diagnostic().render_terminal();
+            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
+            ExitCode::FAILURE
+        }
+    }
 }
