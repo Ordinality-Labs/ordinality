@@ -34,6 +34,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use pqvcs_path_guard::{is_hfs_repository_alias, is_repository_alias, is_windows_reserved_device};
 use pqvcs_server_error::error::{ErrorClass, StorageFailure};
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::storage::{StorageFs, StorageObjectMetadata, StoragePath};
@@ -424,7 +425,7 @@ fn segment_invalid_position(segment: &[u8], start: usize) -> Option<usize> {
     if segment.is_empty() {
         return Some(start);
     }
-    if segment.ends_with(b".") {
+    if segment.ends_with(b".") || segment.ends_with(b" ") {
         return Some(start.saturating_add(segment.len().saturating_sub(1)));
     }
     for (offset, byte) in segment.iter().enumerate() {
@@ -440,21 +441,13 @@ fn segment_invalid_position(segment: &[u8], start: usize) -> Option<usize> {
                 .map_or(start, |position| start.saturating_add(position)),
         );
     }
-    if segment.eq_ignore_ascii_case(b".git") || segment.eq_ignore_ascii_case(b".ord") {
+    if is_repository_alias(segment)
+        || is_hfs_repository_alias(segment)
+        || is_windows_reserved_device(segment)
+    {
         return Some(start);
     }
-    let stem = segment
-        .split(|byte| *byte == b'.')
-        .next()
-        .unwrap_or(segment);
-    let upper = stem.to_ascii_uppercase();
-    let device = matches!(upper.as_slice(), b"CON" | b"PRN" | b"AUX" | b"NUL")
-        || matches!(
-            upper.as_slice(),
-            [b'C', b'O', b'M', digit] | [b'L', b'P', b'T', digit]
-                if matches!(digit, b'1'..=b'9')
-        );
-    device.then_some(start)
+    None
 }
 
 fn first_invalid_target_byte(path: &[u8]) -> Option<usize> {
@@ -984,8 +977,22 @@ pub(crate) mod tests {
             (b"double//slash", 7),
             (b"trailing/", 9),
             (b"dot.", 3),
+            (b"space ", 5),
+            (b"dir/space ", 9),
             (b"bad\\slash", 3),
             (b".git/config", 0),
+            (".g\u{131}t/config".as_bytes(), 0),
+            (b"src/GIT~1", 4),
+            (b"src/ORD~1", 4),
+            ("src/.g\u{200c}it".as_bytes(), 4),
+            ("src/.o\u{feff}rd".as_bytes(), 4),
+            ("src/.g\u{200c}\u{131}t".as_bytes(), 4),
+            (b"src/.g\x01it", 4),
+            (b"src/COM0", 4),
+            (b"src/LPT0.txt", 4),
+            ("src/COM\u{b9}".as_bytes(), 4),
+            ("src/LPT\u{b2}.log".as_bytes(), 4),
+            ("src/COM\u{b3}".as_bytes(), 4),
             (b"**/x", 0),
         ] {
             let mut input = input(&request, &roster, &policy);
@@ -1023,18 +1030,14 @@ pub(crate) mod tests {
         request.signed_header.key_ids = vec![KEY, second];
         let policy = base_policy();
         let first = key_facts();
-        let roster = move |key: &[u8; 48]| {
-            if *key == KEY {
-                Some(first)
-            } else if *key == second {
-                Some(ReplayedKey {
-                    account: OTHER_ACCOUNT,
-                    key: second,
-                    ..first
-                })
-            } else {
-                None
-            }
+        let roster = move |key: &[u8; 48]| match *key {
+            k if k == KEY => Some(first),
+            k if k == second => Some(ReplayedKey {
+                account: OTHER_ACCOUNT,
+                key: second,
+                ..first
+            }),
+            _ => None,
         };
         let error = evaluate_concealment_acl(input(&request, &roster, &policy))
             .expect_err("split accounts must refuse");
@@ -1043,13 +1046,9 @@ pub(crate) mod tests {
 
     #[test]
     fn replay_permit_enforces_replayed_prestate_purposes_and_keys() {
-        let prestate = pqvcs_server_identity::governance_test_fixtures::prestate();
-        let voter_account = pqvcs_server_identity::governance_test_fixtures::account(
-            pqvcs_server_identity::governance_test_fixtures::VOTER1,
-        );
-        let voter_key = pqvcs_server_identity::governance_test_fixtures::key(
-            pqvcs_server_identity::governance_test_fixtures::VOTER1,
-        );
+        use pqvcs_server_identity::governance_test_fixtures as gov;
+        let prestate = gov::prestate();
+        let (voter_account, voter_key) = (gov::account(gov::VOTER1), gov::key(gov::VOTER1));
         let header = SignedHeader {
             profile: Profile::Strict,
             algorithm: SignatureAlgorithm::MlDsa87,

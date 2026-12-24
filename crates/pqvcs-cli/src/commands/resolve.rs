@@ -20,7 +20,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use crate::display::{escape, shell_quote};
+use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
 use crate::keys::LazySigner;
@@ -1088,11 +1088,7 @@ fn prepare_tool_file(
     } else {
         conflict::render_multi(repo.store(), &conflict)?.unwrap_or_default()
     };
-    let resolved_kind = file_kind::classify_regular_file_for_platform(
-        false,
-        false,
-        ConflictSideKinds::from_multi_conflict(&conflict).preferred_kind(),
-    );
+    let resolved_kind = resolve_tool_entry_kind(&repo, is_wc, path, &conflict)?;
 
     Ok(PreparedToolFile {
         conflict_id,
@@ -1422,23 +1418,39 @@ fn select_side<'a>(
             ))
         }),
         ConflictSideArg::BaseIndex(idx) => conflict.bases.get(idx).ok_or_else(|| {
-            CliError::Resolve(format!(
-                "base {} is out of range for {}: conflict has {} bases (use base-1..=base-{})",
-                idx.saturating_add(1),
-                escape(path),
-                conflict.bases.len(),
-                conflict.bases.len(),
-            ))
+            if conflict.bases.is_empty() {
+                CliError::Resolve(format!(
+                    "base {} is out of range for {}: conflict has no bases (use side-1..=side-{})",
+                    idx.saturating_add(1),
+                    escape(path),
+                    conflict.adds.len(),
+                ))
+            } else {
+                CliError::Resolve(format!(
+                    "base {} is out of range for {}: conflict has {} bases (use base-1..=base-{})",
+                    idx.saturating_add(1),
+                    escape(path),
+                    conflict.bases.len(),
+                    conflict.bases.len(),
+                ))
+            }
         }),
         ConflictSideArg::Current | ConflictSideArg::After | ConflictSideArg::Before => {
             if conflict.is_multi_sided() {
+                let index_hint = if conflict.bases.is_empty() {
+                    format!("'side-1'..='side-{}'", conflict.adds.len())
+                } else {
+                    format!(
+                        "'side-1'..='side-{}' or 'base-1'..='base-{}'",
+                        conflict.adds.len(),
+                        conflict.bases.len(),
+                    )
+                };
                 return Err(CliError::Resolve(format!(
-                    "cannot select '{}' on {}-sided conflict at {}: pass an explicit side index ('side-1'..='side-{}' or 'base-1'..='base-{}'), use '--extract <dest> --side side-<i>', or use '--tool <tool>'",
+                    "cannot select '{}' on {}-sided conflict at {}: pass an explicit side index ({index_hint}), use '--extract <dest> --side side-<i>', or use '--tool <tool>'",
                     side.label_for_origin(conflict.origin),
                     conflict.adds.len(),
                     escape(path),
-                    conflict.adds.len(),
-                    conflict.bases.len(),
                 )));
             }
             let selected = match side {
@@ -1487,34 +1499,6 @@ fn not_conflicted_error(path: &[u8], conflicts: &BTreeMap<Vec<u8>, Entry>) -> Cl
         path: escape(path),
         conflicted: conflicts.keys().map(|p| escape(p)).collect(),
     }
-}
-
-fn validate_tool_conflict(
-    store: &dyn ObjectStore,
-    path: &[u8],
-    conflict: &MultiConflict,
-) -> Result<(), CliError> {
-    let escaped = escape(path);
-    let quoted = shell_quote(&escaped);
-    let kind = conflict::classify_multi(store, conflict)?;
-    if !kind.is_text() {
-        return Err(CliError::Resolve(format!(
-            "cannot launch merge tool for {} conflict at {escaped}; use `ord resolve --take <side> {quoted}` or `ord resolve --extract <dest> --side <side> {quoted}` instead",
-            kind.as_str(),
-        )));
-    }
-    let has_non_file_side = conflict
-        .bases
-        .iter()
-        .chain(conflict.adds.iter())
-        .filter_map(|s| s.kind)
-        .any(|k| !matches!(k, EntryKind::File | EntryKind::Executable));
-    if has_non_file_side {
-        return Err(CliError::Resolve(format!(
-            "cannot launch merge tool for non-file conflict at {escaped}; use `ord resolve --take <side> {quoted}` or `ord resolve --extract <dest> --side <side> {quoted}` instead",
-        )));
-    }
-    Ok(())
 }
 
 fn load_tool_side_bytes(
@@ -2263,5 +2247,7 @@ use interactive::resolve_interactive_in;
 use interactive::{resolve_interactive, show_conflicts};
 
 mod json_output;
+mod tool_mode;
+use tool_mode::{resolve_tool_entry_kind, validate_tool_conflict};
 #[cfg(test)]
 mod tests;
