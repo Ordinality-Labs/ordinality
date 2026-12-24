@@ -987,10 +987,16 @@ pub struct WitnessReplayContext<'a> {
 pub type CustomSignatureVerifier<'a> =
     dyn Fn(&[u8], &[u8], &[u8], &[u8]) -> bool + Send + Sync + 'a;
 
+/// Internal collector for deferring witness signature checks into a single batch
+/// alongside envelope signatures while retaining exact refusal attribution.
+pub(crate) type DeferredWitnessSignatureCollector<'a> =
+    dyn Fn(ProtectedEvidenceError, &[u8], &[u8], &[u8], &[u8]) + Send + Sync + 'a;
+
 /// Built-in `aws-lc-rs` cryptographic verifier implementation for protected v2 witness replay.
-pub(crate) struct AwsLcWitnessVerifiers<'a> {
+pub struct AwsLcWitnessVerifiers<'a> {
     anchors: &'a WitnessTrustAnchors,
     custom_sig: Option<&'a CustomSignatureVerifier<'a>>,
+    deferred_sig: Option<&'a DeferredWitnessSignatureCollector<'a>>,
 }
 
 impl fmt::Debug for AwsLcWitnessVerifiers<'_> {
@@ -998,6 +1004,7 @@ impl fmt::Debug for AwsLcWitnessVerifiers<'_> {
         f.debug_struct("AwsLcWitnessVerifiers")
             .field("anchors", &self.anchors)
             .field("has_custom_sig", &self.custom_sig.is_some())
+            .field("has_deferred_sig", &self.deferred_sig.is_some())
             .finish()
     }
 }
@@ -1045,12 +1052,22 @@ impl<'a> AwsLcWitnessVerifiers<'a> {
         Self {
             anchors,
             custom_sig: None,
+            deferred_sig: None,
         }
     }
 
     /// Attaches a custom signature verifier (for example, RFC 10073 composite verification).
     pub fn with_signature_verifier(mut self, verifier: &'a CustomSignatureVerifier<'a>) -> Self {
         self.custom_sig = Some(verifier);
+        self
+    }
+
+    /// Attaches a crate-internal deferred signature collector for batched verification.
+    pub(crate) fn with_deferred_signature_collector(
+        mut self,
+        collector: &'a DeferredWitnessSignatureCollector<'a>,
+    ) -> Self {
+        self.deferred_sig = Some(collector);
         self
     }
 
@@ -1073,6 +1090,7 @@ impl<'a> AwsLcWitnessVerifiers<'a> {
         payload: &[u8],
         signature_algorithm: &[u8],
         signature: &[u8],
+        deferred_error: ProtectedEvidenceError,
     ) -> bool {
         if header.algorithm != signature_algorithm {
             return false;
@@ -1080,6 +1098,16 @@ impl<'a> AwsLcWitnessVerifiers<'a> {
         let Some(pinned) = self.anchors.find_policy_publisher_key(header) else {
             return false;
         };
+        if let Some(collector) = self.deferred_sig {
+            collector(
+                deferred_error,
+                signature_algorithm,
+                &pinned.public_key,
+                payload,
+                signature,
+            );
+            return true;
+        }
         if let Some(custom) = self.custom_sig {
             custom(signature_algorithm, &pinned.public_key, payload, signature)
         } else {
@@ -1091,22 +1119,13 @@ impl<'a> AwsLcWitnessVerifiers<'a> {
             )
         }
     }
-}
 
-impl PolicyReleaseSignatureVerifier for AwsLcWitnessVerifiers<'_> {
-    fn verify_policy_release_signature(
+    fn verify_note_signers_with_error(
         &self,
-        header: &SignedHeader,
-        payload: &[u8],
-        signature_algorithm: &[u8],
-        signature: &[u8],
-    ) -> bool {
-        self.verify_pinned_publisher(header, payload, signature_algorithm, signature)
-    }
-}
-
-impl WitnessNoteVerifier for AwsLcWitnessVerifiers<'_> {
-    fn verify_note_signers(&self, note_text: &[u8], signed_note: &[u8]) -> Option<Vec<Vec<u8>>> {
+        note_text: &[u8],
+        signed_note: &[u8],
+        deferred_error: ProtectedEvidenceError,
+    ) -> Option<Vec<Vec<u8>>> {
         let separator = last_blank_line_separator(signed_note)?;
         let sig_bytes = signed_note.get(separator.saturating_add(2)..)?;
         let text = std::str::from_utf8(sig_bytes).ok()?;
@@ -1129,10 +1148,22 @@ impl WitnessNoteVerifier for AwsLcWitnessVerifiers<'_> {
                             .is_ok()
                 }
                 NoteKeyAlg::MlDsa87 => {
-                    sig.len() == ML_DSA_87_SIGNATURE_LEN
-                        && UnparsedPublicKey::new(&ML_DSA_87, &pinned.public_key)
+                    if sig.len() != ML_DSA_87_SIGNATURE_LEN {
+                        false
+                    } else if let Some(collector) = self.deferred_sig {
+                        collector(
+                            deferred_error,
+                            ALG_STRICT,
+                            &pinned.public_key,
+                            note_text,
+                            sig,
+                        );
+                        true
+                    } else {
+                        UnparsedPublicKey::new(&ML_DSA_87, &pinned.public_key)
                             .verify(note_text, sig)
                             .is_ok()
+                    }
                 }
             };
             if !ok {
@@ -1144,6 +1175,34 @@ impl WitnessNoteVerifier for AwsLcWitnessVerifiers<'_> {
     }
 }
 
+impl PolicyReleaseSignatureVerifier for AwsLcWitnessVerifiers<'_> {
+    fn verify_policy_release_signature(
+        &self,
+        header: &SignedHeader,
+        payload: &[u8],
+        signature_algorithm: &[u8],
+        signature: &[u8],
+    ) -> bool {
+        self.verify_pinned_publisher(
+            header,
+            payload,
+            signature_algorithm,
+            signature,
+            ProtectedEvidenceError::InvalidSignature,
+        )
+    }
+}
+
+impl WitnessNoteVerifier for AwsLcWitnessVerifiers<'_> {
+    fn verify_note_signers(&self, note_text: &[u8], signed_note: &[u8]) -> Option<Vec<Vec<u8>>> {
+        self.verify_note_signers_with_error(
+            note_text,
+            signed_note,
+            ProtectedEvidenceError::InvalidSignature,
+        )
+    }
+}
+
 impl RosterTransitionVerifier for AwsLcWitnessVerifiers<'_> {
     fn verify_transition_signature(
         &self,
@@ -1152,7 +1211,13 @@ impl RosterTransitionVerifier for AwsLcWitnessVerifiers<'_> {
         signature_algorithm: &[u8],
         signature: &[u8],
     ) -> bool {
-        self.verify_pinned_publisher(header, payload, signature_algorithm, signature)
+        self.verify_pinned_publisher(
+            header,
+            payload,
+            signature_algorithm,
+            signature,
+            ProtectedEvidenceError::InvalidSignature,
+        )
     }
 
     fn authority_facts(
@@ -1179,7 +1244,11 @@ impl RosterTransitionVerifier for AwsLcWitnessVerifiers<'_> {
         {
             return None;
         }
-        let signers = self.verify_note_signers(&note.note_text, &receipt.signed_note)?;
+        let signers = self.verify_note_signers_with_error(
+            &note.note_text,
+            &receipt.signed_note,
+            ProtectedEvidenceError::TransitionMismatch,
+        )?;
         if !signers
             .iter()
             .any(|key| key == &self.anchors.witness_publisher_note_key)
@@ -1221,11 +1290,12 @@ impl RosterTransitionVerifier for AwsLcWitnessVerifiers<'_> {
         evidence: &[u8],
     ) -> Option<PolicyCommitFacts> {
         let facts = decode_policy_release_facts(evidence).ok()?;
-        if !self.verify_policy_release_signature(
+        if !self.verify_pinned_publisher(
             &facts.header,
             &facts.payload_bytes,
             &facts.signature_algorithm,
             &facts.signature,
+            ProtectedEvidenceError::TransitionMismatch,
         ) {
             return None;
         }
@@ -1390,8 +1460,23 @@ impl StrictItemVerifier for AwsLcWitnessVerifiers<'_> {
             if decoded.header.key_ids.first() != Some(&expected_key_id) {
                 return false;
             }
-            if !verify_aws_lc_signing_signature(ALG_STRICT, &raw_pk, payload.bytes, signature.bytes)
-            {
+            if let Some(collector) = self.deferred_sig {
+                if signature.bytes.len() != ML_DSA_87_SIGNATURE_LEN {
+                    return false;
+                }
+                collector(
+                    ProtectedEvidenceError::InvalidSignature,
+                    ALG_STRICT,
+                    &raw_pk,
+                    payload.bytes,
+                    signature.bytes,
+                );
+            } else if !verify_aws_lc_signing_signature(
+                ALG_STRICT,
+                &raw_pk,
+                payload.bytes,
+                signature.bytes,
+            ) {
                 return false;
             }
             if !by_head
