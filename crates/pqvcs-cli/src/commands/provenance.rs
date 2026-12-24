@@ -139,7 +139,7 @@ impl ProvenanceReport {
 /// working-copy snapshot.
 pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliError> {
     let is_json = args.is_json();
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let verification = verify::verify_repo(&repo)?;
     let mut warnings = Vec::new();
     if let Some(warning) = verify::tail_warning(&verification.report) {
