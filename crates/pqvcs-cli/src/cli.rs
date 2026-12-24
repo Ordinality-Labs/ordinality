@@ -11,10 +11,12 @@ mod dispatch;
 #[cfg(test)]
 mod tests;
 
+use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
+use crate::commands::describe::{self, DescribeArgs};
 use crate::commands::diff::{self, DiffArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
@@ -37,6 +39,8 @@ use crate::commands::resolve::{self, ResolveArgs};
 use crate::commands::restore::{self, RestoreArgs};
 use crate::commands::save::{self, SaveArgs};
 use crate::commands::show::{self, ShowArgs};
+use crate::commands::split::{self, SplitArgs};
+use crate::commands::squash::{self, SquashArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
@@ -89,6 +93,9 @@ struct GlobalArgs {
     /// Write one minified JSON envelope (`ordinality.cli.v1`) instead of human-readable text.
     #[arg(long = "json", global = true)]
     json: bool,
+    /// Suppress human-readable output on success.
+    #[arg(short = 'q', long = "quiet", global = true)]
+    quiet: bool,
 }
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -122,6 +129,14 @@ enum Command {
     RangeDiff(RangeDiffArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
+    /// Update the description of a revision.
+    Describe(DescribeArgs),
+    /// Fold changes from one revision into another.
+    Squash(SquashArgs),
+    /// Partition a revision into two sequential revisions by path.
+    Split(SplitArgs),
+    /// Remove revisions from the active history and reparent their children.
+    Abandon(AbandonArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
     Rebase(RebaseArgs),
     /// Merge two or more revisions into a multi-parent change.
@@ -237,7 +252,10 @@ fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
 
 fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>) {
     match fast {
-        FastPath::Version { json } => (version::version_with_json(json), json.then_some("version")),
+        FastPath::Version { json } => (
+            version::version_with_options(json, false),
+            json.then_some("version"),
+        ),
         FastPath::Status => (
             RunContext::current().and_then(|ctx| {
                 let presentation = Presentation::resolve(ColorChoice::Auto, false, None, false);
@@ -284,7 +302,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
     let is_json = is_json_invocation(cli);
     if let Command::Version(_) = &cli.command {
         if cli.global.change_dir.is_empty() && cli.global.repository.is_none() {
-            return version::version_with_json(is_json);
+            return version::version_with_options(is_json, cli.global.quiet && !is_json);
         }
     }
     let presentation = Presentation::resolve(
@@ -292,7 +310,8 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         cli.global.no_pager,
         cli.global.time,
         is_json,
-    );
+    )
+    .with_quiet(cli.global.quiet && !is_json);
     let ctx = RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
         .with_presentation(presentation)
         .with_json(is_json);
@@ -303,6 +322,10 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Show(a) => show::show(a, &ctx),
         Command::RangeDiff(a) => range_diff::range_diff(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
+        Command::Describe(a) => describe::describe(a, &ctx),
+        Command::Squash(a) => squash::squash(a, &ctx),
+        Command::Split(a) => split::split(a, &ctx),
+        Command::Abandon(a) => abandon::abandon(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
@@ -342,6 +365,10 @@ fn command_name(command: &Command) -> &'static str {
         Command::Show(_) => "show",
         Command::RangeDiff(_) => "range-diff",
         Command::Save(_) => "save",
+        Command::Describe(_) => "describe",
+        Command::Squash(_) => "squash",
+        Command::Split(_) => "split",
+        Command::Abandon(_) => "abandon",
         Command::Rebase(_) => "rebase",
         Command::Merge(_) => "merge",
         Command::Duplicate(_) => "duplicate",
@@ -495,7 +522,7 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 continue;
             }
         }
-        if text == "--no-pager" || text == "--json" {
+        if matches!(text, "--no-pager" | "--json" | "-q" | "--quiet") {
             idx = idx.saturating_add(1);
             continue;
         }
@@ -563,7 +590,7 @@ fn finish_exit(
                 return ExitCode::from(*exit_code);
             }
             if let CliError::ProofVerify { output, exit_code } = &e {
-                print!("{output}");
+                let _ = crate::term::print_direct(output);
                 return ExitCode::from(*exit_code);
             }
             if is_proof_verify && matches!(e, CliError::Io { .. }) {
@@ -644,5 +671,9 @@ pub fn run_binary() -> ExitCode {
     };
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = is_json_invocation(&cli).then(|| command_name(&cli.command));
+    if cli.global.quiet && json_cmd.is_some() {
+        let usage_err = CliError::Usage("--json can't be combined with --quiet".to_owned());
+        return finish_exit(Err(usage_err), json_cmd, is_proof_verify);
+    }
     finish_exit(run(&cli), json_cmd, is_proof_verify)
 }

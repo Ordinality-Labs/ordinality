@@ -14,7 +14,7 @@ use crate::json::{self, Json};
 #[derive(Debug, Args)]
 pub struct RedoArgs {
     /// Allow redo during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what redo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
@@ -74,6 +74,6 @@ fn redo_dry_run(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
             super::log::type_name(target.op_type),
         );
         let out = render_dry_run_preview(state.overlay, &header, &from, &to)?;
-        super::log::print(&out)
+        crate::term::print_human(&out, ctx.presentation())
     })
 }

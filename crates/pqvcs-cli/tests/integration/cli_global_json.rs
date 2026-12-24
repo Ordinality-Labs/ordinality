@@ -202,11 +202,10 @@ fn conflicting_format_with_json_is_rejected_and_provenance_format_json_stays_com
     assert_json_usage_error(&prov_md, "provenance");
 
     let prov_compat = ord.run(["provenance", "--format", "json", "@"]);
-    let compat_text = assert_json_success(&prov_compat, "provenance");
+    let _compat_text = assert_json_success(&prov_compat, "provenance");
 
     let prov_both = ord.run(["provenance", "--json", "--format", "json", "@"]);
-    let both_text = assert_json_success(&prov_both, "provenance");
-    assert_eq!(compat_text, both_text);
+    assert_json_usage_error(&prov_both, "provenance");
 }
 
 #[test]

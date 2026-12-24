@@ -659,7 +659,11 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 version,
                 ctx.json(),
             );
-            print!("{output}");
+            if ctx.json() {
+                crate::term::print_direct(&output)?;
+            } else {
+                crate::term::print_human(&output, ctx.presentation())?;
+            }
             Ok(())
         }
         ProofVerdict::Refused(refusal) => {

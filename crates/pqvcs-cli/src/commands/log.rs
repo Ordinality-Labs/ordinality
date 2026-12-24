@@ -49,7 +49,6 @@ use super::RunContext;
 use crate::diff_search::DiffFilter;
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
-use crate::json::{self, Json};
 use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::prefs::{LayeredPreferences, LogPlaceholder, LogTemplate, PrefKey, TemplateSegment};
@@ -654,13 +653,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     ) -> Result<String, CliError> {
         let empty = || {
             if as_json {
-                json::success(
-                    "log",
-                    Json::Object(vec![
-                        ("mode", Json::text("revisions")),
-                        ("revisions", Json::Array(Vec::new())),
-                    ]),
-                )
+                json_output::empty_revisions_json()
             } else {
                 empty_format_output(query.format)
             }
@@ -934,13 +927,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
         if matched.is_empty() {
             if as_json {
-                return Ok(json::success(
-                    "log",
-                    Json::Object(vec![
-                        ("mode", Json::text("revisions")),
-                        ("revisions", Json::Array(Vec::new())),
-                    ]),
-                ));
+                return Ok(json_output::empty_revisions_json());
             }
             return Ok(empty_format_output(query.format));
         }
@@ -1004,6 +991,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         &mut tree_cache,
                         query.name_status,
                         query.stat,
+                        style,
                     )?
                 } else {
                     Vec::new()
@@ -1745,6 +1733,7 @@ fn revision_file_details(
     tree_cache: &mut TreeCache<'_>,
     show_name_status: bool,
     show_stat: bool,
+    style: Style,
 ) -> Result<Vec<String>, CliError> {
     let diff = if let Some(parent_id) = change.parents.first() {
         let parent_tree = if let Some(parent) = changes.get(parent_id) {
@@ -1831,7 +1820,7 @@ fn revision_file_details(
                     deletions,
                 } => {
                     let total = insertions.saturating_add(deletions);
-                    let bar = format_stat_bar(insertions, deletions);
+                    let bar = format_stat_bar(insertions, deletions, style);
                     if bar.is_empty() {
                         lines.push(format!("{escaped:<max_name_len$} | {total}"));
                     } else {
@@ -1855,8 +1844,10 @@ fn revision_file_details(
         } else {
             "deletions"
         };
+        let ins_part = style.added(&format!("{total_ins} {ins_word}(+)"));
+        let del_part = style.deleted(&format!("{total_del} {del_word}(-)"));
         lines.push(format!(
-            "{file_count} {file_word} changed, {total_ins} {ins_word}(+), {total_del} {del_word}(-)"
+            "{file_count} {file_word} changed, {ins_part}, {del_part}"
         ));
     }
 

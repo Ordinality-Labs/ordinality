@@ -154,3 +154,13 @@ impl<S: ObjectStore> Listing<'_, S> {
         ))
     }
 }
+
+pub(super) fn empty_revisions_json() -> String {
+    json::success(
+        "log",
+        Json::Object(vec![
+            ("mode", Json::text("revisions")),
+            ("revisions", Json::Array(Vec::new())),
+        ]),
+    )
+}

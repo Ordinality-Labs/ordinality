@@ -307,7 +307,7 @@ pub(super) fn load_git_operations(
 /// Maximum width of the `+/-` bar in `--stat` output.
 const MAX_STAT_BAR_WIDTH: usize = 20;
 
-pub(super) fn format_stat_bar(insertions: usize, deletions: usize) -> String {
+pub(super) fn format_stat_bar(insertions: usize, deletions: usize, style: Style) -> String {
     let total = insertions.saturating_add(deletions);
     if total == 0 {
         return String::new();
@@ -333,12 +333,12 @@ pub(super) fn format_stat_bar(insertions: usize, deletions: usize) -> String {
         }
         (plus, minus)
     };
-    let mut bar = String::with_capacity(plus_count.saturating_add(minus_count));
-    for _ in 0..plus_count {
-        bar.push('+');
+    let mut bar = String::new();
+    if plus_count > 0 {
+        bar.push_str(&style.added(&"+".repeat(plus_count)));
     }
-    for _ in 0..minus_count {
-        bar.push('-');
+    if minus_count > 0 {
+        bar.push_str(&style.deleted(&"-".repeat(minus_count)));
     }
     bar
 }

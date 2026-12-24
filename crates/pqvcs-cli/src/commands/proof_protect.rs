@@ -46,7 +46,7 @@ pub struct ProofProtectArgs {
     #[arg(long = "repo", value_name = "PATH")]
     pub repo: Option<PathBuf>,
     /// Output path for the protected v2 proof; must not already exist.
-    #[arg(long)]
+    #[arg(short = 'o', long, value_name = "PATH")]
     pub output: PathBuf,
     /// Pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
     #[arg(long = "witness-trust-anchors", value_name = "PATH")]
@@ -327,9 +327,9 @@ pub fn protect(args: &ProofProtectArgs, ctx: &RunContext) -> Result<(), CliError
                 ("strict_witness", Json::Bool(!args.non_strict_witness)),
             ]),
         );
-        print!("{body}");
+        crate::term::print_direct(&body)?;
     } else {
-        println!("protected proof written");
+        crate::term::print_human("protected proof written\n", ctx.presentation())?;
     }
     Ok(())
 }

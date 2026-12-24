@@ -46,7 +46,7 @@ pub struct ProofCreateArgs {
     #[arg(long, value_name = "PATH")]
     pub warrant: Option<PathBuf>,
     /// Write the proof bundle here instead of the default digest path.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'o', long, value_name = "PATH")]
     pub output: Option<PathBuf>,
 }
 
@@ -60,7 +60,7 @@ pub struct ProofWarrantArgs {
     #[arg(long, conflicts_with = "run")]
     pub latest: bool,
     /// Write the signed `.acw` warrant to this path.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'o', long, value_name = "PATH")]
     pub output: PathBuf,
 }
 const POLICY_BYTES: &[u8] = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
@@ -271,9 +271,12 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
         ])
         .render()
             + "\n";
-        print!("{output}");
+        crate::term::print_direct(&output)?;
     } else {
-        println!("warrant {}", args.output.display());
+        crate::term::print_human(
+            &format!("warrant {}\n", args.output.display()),
+            ctx.presentation(),
+        )?;
     }
     Ok(())
 }
@@ -1176,7 +1179,13 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             Ok(format!("proof {}\n", proof_path.display()))
         }
     })()
-    .and_then(|rendered| super::save::write_stdout(&rendered))
+    .and_then(|rendered| {
+        if ctx.json() {
+            crate::term::print_direct(&rendered)
+        } else {
+            crate::term::print_human(&rendered, ctx.presentation())
+        }
+    })
     .map_err(|source| CliError::RecordedThenFailed {
         op: super::save::id_prefix(&save_op),
         source: Box::new(source),
