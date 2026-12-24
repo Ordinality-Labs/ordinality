@@ -169,12 +169,7 @@ class CiScopeTest(CiScopeWorkerPlanMixin, unittest.TestCase):
         git(cls._template_repo, "init")
         (cls._template_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         with (cls._template_repo / ".git" / "config").open("a", encoding="utf-8") as cfg:
-            cfg.write(
-                "\n[user]\n\tname = Scope Test\n\temail = scope-test@example.invalid\n"
-                "[commit]\n\tgpgsign = false\n"
-                "[maintenance]\n\tauto = false\n"
-                "[gc]\n\tauto = 0\n"
-            )
+            cfg.write("\n[user]\n\tname = Scope Test\n\temail = scope-test@example.invalid\n[commit]\n\tgpgsign = false\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n")
         (cls._template_repo / "README.md").write_text("init\n", encoding="utf-8")
         git(cls._template_repo, "add", "README.md")
         git(cls._template_repo, "commit", "-m", "initial")
