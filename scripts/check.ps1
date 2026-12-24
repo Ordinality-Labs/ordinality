@@ -182,6 +182,18 @@ $localPreClippyTmpDir = $null
 $localBgTmpDir = $null
 $script:lastStepExitCode = 0
 
+function Resolve-OrdTestWorkers {
+    param(
+        [string]$DefaultWorkers,
+        [string]$CurrentValue
+    )
+    $parsed = 0
+    if (-not [string]::IsNullOrWhiteSpace($CurrentValue) -and [int]::TryParse($CurrentValue.Trim(), [ref]$parsed) -and $parsed -gt 0) {
+        return $CurrentValue.Trim()
+    }
+    return $DefaultWorkers
+}
+
 function Read-CargoConfigRustcWrapper([string]$ConfigPath) {
     try {
         $lines = [IO.File]::ReadAllLines($ConfigPath)
@@ -1791,136 +1803,48 @@ try {
         $workerClippyPkgArgs = [System.Collections.Generic.List[string]]::new()
 
         if (-not [string]::IsNullOrEmpty($workerChangedFilesFile) -and (Test-Path -LiteralPath $workerChangedFilesFile -PathType Leaf)) {
-            $scopeGraphOk = $false
-            $scopeGraphLines = @()
+            $workerPlanOk = $false
+            $workerPlanLines = @()
             try {
                 $manifestText = [IO.File]::ReadAllText($workerChangedFilesFile)
-                $scopeGraphLines = @(& {
+                $workerPlanLines = @(& {
                     $PSNativeCommandUseErrorActionPreference = $false
-                    $manifestText | & $pythonCommand scripts/ci-scope-graph.py --repo-root . 2>$null
+                    $manifestText | & $pythonCommand scripts/ci-scope-graph.py --repo-root . --worker-plan 2>$null
                 })
-                $scopeGraphOk = ($LASTEXITCODE -eq 0)
+                $workerPlanOk = ($LASTEXITCODE -eq 0)
             } catch {
-                $scopeGraphOk = $false
+                $workerPlanOk = $false
             }
 
-            if ($scopeGraphOk) {
+            if ($workerPlanOk) {
                 $scopeFault = ""
                 $scopeNoDefault = ""
-                foreach ($rawLine in $scopeGraphLines) {
-                    $scopeLine = ([string]$rawLine).Trim()
-                    if ($scopeLine -eq "fault=true" -or $scopeLine -eq "fault=false") {
-                        $scopeFault = $scopeLine.Substring("fault=".Length)
-                    } elseif ($scopeLine -eq "no_default=true" -or $scopeLine -eq "no_default=false") {
-                        $scopeNoDefault = $scopeLine.Substring("no_default=".Length)
+                $workerFailClosed = $true
+                foreach ($rawPlanLine in $workerPlanLines) {
+                    $planLine = ([string]$rawPlanLine).TrimEnd("`r")
+                    if ($planLine -eq "fault=true" -or $planLine -eq "fault=false") {
+                        $scopeFault = $planLine.Substring("fault=".Length)
+                    } elseif ($planLine -eq "no_default=true" -or $planLine -eq "no_default=false") {
+                        $scopeNoDefault = $planLine.Substring("no_default=".Length)
+                    } elseif ($planLine -eq "FAIL_CLOSED=0") {
+                        $workerFailClosed = $false
+                    } elseif ($planLine -eq "FAIL_CLOSED=1") {
+                        $workerFailClosed = $true
+                    } elseif ($planLine.StartsWith("CRATE=")) {
+                        $workerClippyPkgArgs.Add("-p")
+                        $workerClippyPkgArgs.Add($planLine.Substring("CRATE=".Length))
+                    } elseif ($planLine.StartsWith("EXISTING=")) {
+                        $workerExistingFiles.Add($planLine.Substring("EXISTING=".Length))
+                    } elseif ($planLine.StartsWith("WILDCARD=")) {
+                        $workerWildcardFiles.Add($planLine.Substring("WILDCARD=".Length))
                     }
                 }
 
-                if ($scopeFault -ne "" -and $scopeNoDefault -ne "") {
-                    $planScript = @'
-import importlib.util, sys
-from pathlib import Path
-
-repo_root = Path(".").resolve()
-manifest = Path(sys.argv[1])
-spec = importlib.util.spec_from_file_location("ci_scope_graph", repo_root / "scripts" / "ci-scope-graph.py")
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-
-raw_lines = manifest.read_text(encoding="utf-8", errors="replace").splitlines()
-cleaned = []
-seen = set()
-for raw in raw_lines:
-    norm = raw.strip().replace("\\", "/")
-    while norm.startswith("./"):
-        norm = norm[2:]
-    if norm and norm not in seen:
-        seen.add(norm)
-        cleaned.append(norm)
-
-if not cleaned:
-    print("FAIL_CLOSED=1")
-    sys.exit(0)
-
-fail_closed = False
-changed_crates = set()
-existing_files = []
-wildcard_files = []
-
-for path in cleaned:
-    if mod._matches_any(path, mod.FAIL_CLOSED_PATTERNS):
-        fail_closed = True
-        break
-    if mod._matches_any(path, mod.NON_RUST_ALLOWLIST_PATTERNS):
-        pass
-    else:
-        parts = path.split("/")
-        if len(parts) >= 3 and parts[0] == "crates" and (repo_root / "crates" / parts[1] / "Cargo.toml").is_file():
-            changed_crates.add(parts[1])
-        else:
-            fail_closed = True
-            break
-
-    candidate = repo_root / path
-    if candidate.is_file():
-        existing_files.append(path)
-        parts = path.split("/")
-        if (
-            len(parts) >= 4
-            and parts[0] == "crates"
-            and parts[2] == "src"
-            and parts[-1].endswith(".rs")
-            and parts[-1] != "tests.rs"
-            and "tests" not in parts[3:-1]
-        ):
-            wildcard_files.append(path)
-
-print("FAIL_CLOSED=" + ("1" if fail_closed else "0"))
-if not fail_closed:
-    for crate in sorted(changed_crates):
-        print("CRATE=" + crate)
-    for item in sorted(existing_files):
-        print("EXISTING=" + item)
-    for item in sorted(wildcard_files):
-        print("WILDCARD=" + item)
-'@
-                    $planOk = $false
-                    $planLines = @()
-                    try {
-                        $planLines = @(& {
-                            $PSNativeCommandUseErrorActionPreference = $false
-                            & $pythonCommand -c $planScript $workerChangedFilesFile 2>$null
-                        })
-                        $planOk = ($LASTEXITCODE -eq 0)
-                    } catch {
-                        $planOk = $false
-                    }
-
-                    if ($planOk) {
-                        $workerFailClosed = $true
-                        foreach ($rawPlanLine in $planLines) {
-                            $planLine = ([string]$rawPlanLine).TrimEnd("`r")
-                            if ($planLine -eq "FAIL_CLOSED=0") {
-                                $workerFailClosed = $false
-                            } elseif ($planLine -eq "FAIL_CLOSED=1") {
-                                $workerFailClosed = $true
-                            } elseif ($planLine.StartsWith("CRATE=")) {
-                                $workerClippyPkgArgs.Add("-p")
-                                $workerClippyPkgArgs.Add($planLine.Substring("CRATE=".Length))
-                            } elseif ($planLine.StartsWith("EXISTING=")) {
-                                $workerExistingFiles.Add($planLine.Substring("EXISTING=".Length))
-                            } elseif ($planLine.StartsWith("WILDCARD=")) {
-                                $workerWildcardFiles.Add($planLine.Substring("WILDCARD=".Length))
-                            }
-                        }
-
-                        if (-not $workerFailClosed) {
-                            $workerScoped = $true
-                            $workerClippyFault = ($scopeFault -eq "true")
-                            $workerClippyNoDefault = ($scopeNoDefault -eq "true")
-                            $workerRunFirewall = ($env:ORD_WORKER_NEEDS_DEPS -ne "0")
-                        }
-                    }
+                if ($scopeFault -ne "" -and $scopeNoDefault -ne "" -and -not $workerFailClosed) {
+                    $workerScoped = $true
+                    $workerClippyFault = ($scopeFault -eq "true")
+                    $workerClippyNoDefault = ($scopeNoDefault -eq "true")
+                    $workerRunFirewall = ($env:ORD_WORKER_NEEDS_DEPS -ne "0")
                 }
             }
         }
@@ -2435,7 +2359,7 @@ if not fail_closed:
             New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null
         }
         if ($CiLane -eq "FaultTests") {
-            Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration }
+            Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
                 Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration }
             }
@@ -2451,7 +2375,7 @@ if not fail_closed:
                 "--exclude", "pqvcs-server-proofs",
                 "--exclude", "pqvcs-server-qualification"
             )
-            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
+            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
             if ($TestListJson -ne "") {
                 $testListParent = Split-Path -Parent $TestListJson
                 if ($testListParent -and -not (Test-Path -LiteralPath $testListParent)) {
@@ -2506,6 +2430,7 @@ if not fail_closed:
         if (Test-StepEnabled "FaultTests") {
             $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
             $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
+            $faultTestWorkers = Resolve-OrdTestWorkers -DefaultWorkers "2" -CurrentValue $originalOrdTestWorkers
             $faultPartitionArgs = @()
             if ($CiShard -ne 0) {
                 $faultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
@@ -2516,7 +2441,7 @@ if not fail_closed:
                 }
                 $workspaceRoot = (Get-Location).Path
                 try {
-                    $env:ORD_TEST_WORKERS = "1"
+                    $env:ORD_TEST_WORKERS = $faultTestWorkers
                     Step-TestRun "cargo nextest run (archive, checkout, bridge and export fault injection)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot --profile ci-fault @faultPartitionArgs -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
                 } finally {
                     if ($hadOrdTestWorkers) {
@@ -2527,7 +2452,7 @@ if not fail_closed:
                 }
             } else {
                 try {
-                    $env:ORD_TEST_WORKERS = "1"
+                    $env:ORD_TEST_WORKERS = $faultTestWorkers
                     Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs @faultPartitionArgs -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
                 } finally {
                     if ($hadOrdTestWorkers) {
@@ -2544,6 +2469,7 @@ if not fail_closed:
     } elseif ($CiShard -ne 0) {
         $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
         $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
+        $shardTestWorkers = Resolve-OrdTestWorkers -DefaultWorkers "1" -CurrentValue $originalOrdTestWorkers
         $workspaceRoot = (Get-Location).Path
         $extractBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
         if ($ArchiveFile -ne "") {
@@ -2595,7 +2521,7 @@ if not fail_closed:
                     $shardConfigPath = Join-Path $shardWorkDir "nextest-shard.toml"
                     New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
                     try {
-                        $env:ORD_TEST_WORKERS = "1"
+                        $env:ORD_TEST_WORKERS = $shardTestWorkers
                         if ($usedPrecomputedTestList) {
                             Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
                         } else {
@@ -2610,7 +2536,7 @@ if not fail_closed:
                     }
                 } else {
                     try {
-                        $env:ORD_TEST_WORKERS = "1"
+                        $env:ORD_TEST_WORKERS = $shardTestWorkers
                         Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestShardPartitionArgs }
                     } finally {
                         if ($hadOrdTestWorkers) {
@@ -2676,10 +2602,10 @@ if not fail_closed:
                     Write-Host "==> shard $CiShard/$CiShardCount bin-packed: $($partition.AssignedTests.Count) tests (est. ${estLoadSecs}s; spread est. ${estSpreadSecs}s across $CiShardCount shards)" -ForegroundColor Cyan
                     $shardConfigPath = Join-Path $shardConfigDir "nextest-shard.toml"
                     New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
-                    $env:ORD_TEST_WORKERS = "1"
+                    $env:ORD_TEST_WORKERS = $shardTestWorkers
                     Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --config-file $shardConfigPath --profile ci-windows-shard-combined @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
                 } else {
-                    $env:ORD_TEST_WORKERS = "1"
+                    $env:ORD_TEST_WORKERS = $shardTestWorkers
                     Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestShardPartitionArgs --workspace @e5ExcludeArgs @featureArgs }
                 }
             } finally {
