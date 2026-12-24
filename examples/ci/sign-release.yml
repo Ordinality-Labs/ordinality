@@ -1,8 +1,9 @@
 # Starter GitHub Actions workflow for signing release artifacts with `pqvcs-sign`.
 #
 # Early developer preview: Ordinality is local-first preview software with no
-# server, no daemon, no published release binaries, no release tags, and no
-# GitHub Marketplace listings. File formats are drafts and not frozen, neither
+# server, no daemon, no numbered stable release, and no GitHub Marketplace
+# listings. Preview prereleases (`v0.1.0-preview.N`) ship checksummed Linux and
+# Windows binaries, while file formats remain drafts and not frozen, neither
 # the default composite profile nor the strict ML-DSA-87 profile is represented
 # as CNSA 2.0 compliant, and no FIPS-validated build or hardware-backed key is
 # offered. Tested on Linux runners (`ubuntu-latest`) only.
@@ -12,8 +13,8 @@
 #      pqvcs-sign setup-ci --repo owner/name
 # 2. Publish the printed Key_ID in your README or SECURITY.md.
 # 3. Copy this file to `.github/workflows/sign-release.yml` in your repository.
-# 4. Replace `<full commit SHA>` below with a full 40-character commit SHA from
-#    https://github.com/Ordinality-Labs/ordinality.
+# 4. Keep the action pinned to a full 40-character commit SHA from
+#    https://github.com/Ordinality-Labs/ordinality (for example, `v0.1.0-preview.1`).
 
 name: sign-release
 
@@ -37,16 +38,20 @@ jobs:
 
       - name: Sign release artifacts with pqvcs-sign
         id: sign
-        # Pin to a full 40-character commit SHA from Ordinality-Labs/ordinality.
-        uses: Ordinality-Labs/ordinality/actions/sign@<full commit SHA>
+        # Pinned to a full 40-character commit SHA from Ordinality-Labs/ordinality.
+        uses: Ordinality-Labs/ordinality/actions/sign@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
         with:
           files: |
             dist/*.tar.gz
             dist/*.zip
           key: ${{ secrets.PQVCS_SIGNING_KEY }}
-          # Keep `cache: "false"` (default) for clean uncached release builds.
+          # By default on `ubuntu-latest`, the action downloads and SHA-256
+          # verifies the matching `v0.1.0-preview.N` binary before execution.
+          # Set `build-from-source: "true"` to force local Rust 1.100.1 compilation.
+          build-from-source: "false"
+          # Keep `cache: "false"` (default) for clean uncached source builds.
           # Set `cache: "true"` only on trusted runners if you want to reuse
-          # cached Cargo registry and `pqvcs-sign` target outputs across runs.
+          # cached Cargo registry and `pqvcs-sign` target outputs during fallback.
           cache: "false"
 
       - name: Show signed artifact digests

@@ -41,7 +41,15 @@ COPY --from=builder /src/target/release-dist/ord /usr/local/bin/ord
 COPY --from=builder /src/target/release-dist/ord /usr/local/bin/ordinality
 COPY --from=builder /src/target/release-dist/pqvcs-sign /usr/local/bin/pqvcs-sign
 
-RUN chmod 0755 /usr/local/bin/ord /usr/local/bin/ordinality /usr/local/bin/pqvcs-sign
+RUN chmod 0755 /usr/local/bin/ord /usr/local/bin/ordinality /usr/local/bin/pqvcs-sign \
+    && printf '%s\n' \
+      'case $- in *i*)' \
+      '  printf "\nOrdinality Evaluation Container (early developer preview)\n"' \
+      '  printf "Local-first preview only: no server, draft unfrozen file formats, no CNSA 2.0/FIPS certification.\n"' \
+      '  printf "Try: ord --version | pqvcs-sign --version | ord init\n\n"' \
+      ';; esac' \
+      >> /home/dev/.bashrc \
+    && chown dev:dev /home/dev/.bashrc
 
 USER dev
 WORKDIR /workspace

@@ -17,7 +17,9 @@ param(
   [Parameter(Mandatory)][string]$Work,
   [Parameter(Mandatory)][string]$Out,
   [string]$PeSummaryOut,
-  [string]$SignPeSummaryOut
+  [string]$SignPeSummaryOut,
+  [ValidateSet('release', 'release-dist')][string]$Profile = 'release',
+  [string]$BinOutDir = ''
 )
 $ErrorActionPreference = 'Stop'
 $Out = [IO.Path]::GetFullPath($Out)
@@ -272,7 +274,11 @@ $env:CARGO_TARGET_DIR = Join-Path $Work 'target'
 
 Push-Location $Work
 try {
-  cargo build --release --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+  if ($Profile -eq 'release') {
+    cargo build --release --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+  } else {
+    cargo build --profile $Profile --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+  }
   if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
   $sha = { param($p) (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant() }
   $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -280,8 +286,14 @@ try {
   $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Include'
   $sdk = (Get-ChildItem $kits -Directory | Where-Object Name -Match '^10\.' | Sort-Object { [version]$_.Name } | Select-Object -Last 1).Name
   if (-not $linker -or -not $sdk) { throw 'could not determine MSVC or Windows SDK version' }
-  $ordExe = Join-Path $Work 'target\release\ord.exe'
-  $signExe = Join-Path $Work 'target\release\pqvcs-sign.exe'
+  $ordExe = Join-Path $Work "target\$Profile\ord.exe"
+  $signExe = Join-Path $Work "target\$Profile\pqvcs-sign.exe"
+  if (-not [string]::IsNullOrWhiteSpace($BinOutDir)) {
+    $resolvedBinOutDir = [IO.Path]::GetFullPath($BinOutDir)
+    New-Item -ItemType Directory -Force -Path $resolvedBinOutDir | Out-Null
+    Copy-Item -LiteralPath $ordExe -Destination (Join-Path $resolvedBinOutDir 'ord.exe') -Force
+    Copy-Item -LiteralPath $signExe -Destination (Join-Path $resolvedBinOutDir 'pqvcs-sign.exe') -Force
+  }
   $lines = @(
     "env_id=$EnvId",
     "source_sha256=$(git rev-parse HEAD)",

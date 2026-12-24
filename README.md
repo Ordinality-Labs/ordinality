@@ -7,9 +7,10 @@
 
 > **Early developer preview.** Ordinality is local-first preview software under
 > active development—no server, no daemon, and no production hosted service.
-> This is a source-only preview for building, inspecting, and evaluating the
-> implementation; it is not a numbered release, a production-readiness claim,
-> or a compatibility promise.
+> Checksummed `v0.1.0-preview.N` prerelease binaries (Linux and Windows) and the
+> GHCR evaluation container are provided for inspecting and evaluating the
+> implementation; this is not a numbered stable release, a production-readiness
+> claim, or a compatibility promise.
 
 Ordinality lets a team turn coding agents loose in parallel without giving up
 control of Git. It sits alongside an ordinary `.git` repository—without
@@ -158,22 +159,32 @@ and Git colocation.
   packages, and Homebrew formulae are not published); macOS evaluators should
   run the Linux CLI inside the evaluation container or Dev Container below, and
   this remains early developer preview software.
-- No binaries, release tags, packages, Marketplace listings, or production
-  migration path are published as part of this source snapshot.
+- Preview prereleases (`v0.1.0-preview.N`) and the GHCR evaluation container
+  are early developer previews only; no numbered stable release, crates.io
+  package, GitHub Marketplace listing, or production migration path is offered.
 
 ## Evaluate in a container
 
 If you are evaluating `ord` and `pqvcs-sign` on macOS — or on Linux or Windows
-without installing Rust 1.100.1 or MSVC Build Tools locally — build and run the
-Linux evaluation container from the repository root. Because macOS is not a
-supported native platform in this preview, macOS evaluators should use this
-Linux evaluation container or the Dev Container below.
+without installing Rust 1.100.1 or MSVC Build Tools locally — pull and run the
+published Linux evaluation container from GHCR (no repository clone required).
+Because macOS is not a supported native platform in this preview, macOS
+evaluators should use this Linux evaluation container or the Dev Container below.
 
 ```console
-docker build -t ordinality-eval .
-docker run --rm ordinality-eval ord version --json
-docker run --rm -it ordinality-eval
+docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord --version
+docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview
 ```
+
+You can also pin a specific preview tag (such as
+`ghcr.io/ordinality-labs/ordinality:v0.1.0-preview.1`) or build the container
+locally from the repository root with `docker build -t ordinality-eval .`.
+
+For native Linux (`x86_64`) and Windows (`x86_64`) evaluation without a local
+Rust toolchain, download the platform archive and `SHA256SUMS.txt` from the
+latest `v0.1.0-preview.N` GitHub Prerelease on
+[`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases)
+and verify the checksum before running `ord` or `pqvcs-sign`.
 
 The container builds `pqvcs-cli` and `pqvcs-sign` with the pinned Rust 1.100.1
 toolchain and includes `ord`, `ordinality`, `pqvcs-sign`, `git`, `bash`, and

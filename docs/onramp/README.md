@@ -13,9 +13,11 @@ The byte formats are in [format.md](format.md). The GitHub Action is described i
 
 ## Install
 
-Today, from this repository: `cargo install --locked --path crates/pqvcs-sign`.
+- **Preview binaries (Linux `x86_64` and Windows `x86_64`):** Download the platform archive and `SHA256SUMS.txt` from the latest `v0.1.0-preview.N` GitHub Prerelease on [`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases), verify the archive checksum with `sha256sum -c SHA256SUMS.txt --ignore-missing` (or `Get-FileHash` on Windows), and extract `pqvcs-sign` and `ord`.
+- **Evaluation container (GHCR):** Run `docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview` (no repository clone or local Rust toolchain required).
+- **From source:** `cargo install --locked --path crates/pqvcs-sign`.
 
-Release binaries for Linux and Windows are not published yet.
+Prebuilt macOS binaries are not published in this preview; macOS evaluators should use the Linux evaluation container.
 
 ## Day one in GitHub Actions
 
@@ -47,9 +49,9 @@ Release binaries for Linux and Windows are not published yet.
        permissions:
          contents: write          # needed to attach the .pqsig files
        steps:
-         - uses: actions/checkout@<full commit SHA>
+         - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
          - run: make dist
-         - uses: Ordinality-Labs/ordinality/actions/sign@<full commit SHA>
+         - uses: Ordinality-Labs/ordinality/actions/sign@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
            with:
              files: dist/*
              key: ${{ secrets.PQVCS_SIGNING_KEY }}
@@ -229,7 +231,7 @@ A successful `verify` means: the holder of the pinned key signed a statement tha
 - **No revocation, no recovery.** A stolen key keeps producing valid signatures until users stop pinning its Key_ID. A lost key can't be recovered; the project must publish a new Key_ID.
 - **File bytes only.** A signature says nothing about how a file was built (it is not build provenance), and nothing about the repository's Git history.
 - **Compliance.** Neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant. The strict profile (ML-DSA-87 alone) is also out of line with BSI and ANSSI guidance, which asks for hybrid signatures. No FIPS-validated build or cryptographic certification is offered.
-- **Supported platforms and tested runners.** CI tests `pqvcs-sign` on Linux and Windows, and tests the GitHub Action on Linux runners only. macOS is not a supported or CI-validated platform in this preview (the `macos-15` workflow job runs only on manual dispatch), and prebuilt release binaries are not yet published.
+- **Supported platforms and tested runners.** CI tests `pqvcs-sign` on Linux and Windows, and tests the GitHub Action on Linux runners only. Preview prereleases (`v0.1.0-preview.N`) publish checksummed binaries for Linux (`x86_64-unknown-linux-gnu`) and Windows (`x86_64-pc-windows-msvc`). macOS is not a supported or CI-validated platform in this preview (the `macos-15` workflow job runs only on manual dispatch, and prebuilt macOS binaries are not published).
 - **Windows key file.** On Windows the laptop key file inherits the access rules of `%LOCALAPPDATA%`; the tool sets none of its own.
 
 ## Planned: recording signatures in a transparency log
