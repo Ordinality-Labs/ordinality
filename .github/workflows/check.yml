@@ -121,25 +121,76 @@ jobs:
     if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.conformance_static == 'true' && needs.scope.outputs.linux_rust != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      PQVCS_RUN_AWS_LC_INTEGRATION: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+      - name: Cache aws_lc_primitive_boundary binary
+        id: boundary_cache
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/examples/aws_lc_primitive_boundary
+          key: aws-lc-primitive-boundary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+      - name: Setup pinned Rust toolchain
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache Cargo registry and tools
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
+        uses: ./actions/cargo-registry-cache
+      - name: Prebuild aws_lc_primitive_boundary
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
+        env:
+          CARGO_INCREMENTAL: 0
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: cargo build --locked -p pqvcs-server-sim --example aws_lc_primitive_boundary
       - name: Run wire-table and static conformance suites
         shell: bash
         run: |
           set -euo pipefail
           python3 docs/m4/gen_wire_table.py --check
           python3 docs/m7/gen_wire_table.py --check
-          for suite_dir in docs/m4 docs/m5 docs/m6 docs/m7 docs/m9; do
-            python3 -m unittest discover -s "$suite_dir" -p 'test_*.py'
-          done
           mapfile -t m8_static_suites < <(LC_ALL=C find docs/m8 -maxdepth 1 -type f -name 'test_*.py' ! -name 'test_qualification_cases.py' | LC_ALL=C sort)
           if [[ ${#m8_static_suites[@]} -eq 0 ]]; then
             echo "No static conformance suites found in docs/m8." >&2
             exit 1
           fi
-          python3 -m unittest "${m8_static_suites[@]}"
+
+          log_dir="$(mktemp -d)"
+          trap 'rm -rf "$log_dir"' EXIT
+
+          suites=(docs/m4 docs/m5 docs/m6 docs/m7 docs/m9 docs/m8)
+          pids=()
+          logs=()
+          for suite_dir in docs/m4 docs/m5 docs/m6 docs/m7 docs/m9; do
+            log_file="$log_dir/${suite_dir//\//_}.log"
+            python3 -m unittest discover -s "$suite_dir" -p 'test_*.py' >"$log_file" 2>&1 &
+            pids+=("$!")
+            logs+=("$log_file")
+          done
+          m8_log="$log_dir/docs_m8.log"
+          python3 -m unittest "${m8_static_suites[@]}" >"$m8_log" 2>&1 &
+          pids+=("$!")
+          logs+=("$m8_log")
+
+          rcs=()
+          for i in "${!pids[@]}"; do
+            rc=0
+            wait "${pids[$i]}" || rc=$?
+            rcs+=("$rc")
+          done
+
+          failed=0
+          for i in "${!suites[@]}"; do
+            echo "=== ${suites[$i]} (exit ${rcs[$i]}) ==="
+            cat "${logs[$i]}"
+            if [[ "${rcs[$i]}" -ne 0 ]]; then
+              failed=1
+            fi
+          done
+          exit "$failed"
 
   linux_docs_static:
     name: check (linux docs static)
@@ -158,7 +209,6 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
           python3 scripts/check-cli-docs-coverage.py
           python3 docs/prototypes/prototype_audit.py
-          python3 docs/prototypes/action-log-workbench/prototype_audit.py
 
   linux_pulumi:
     name: check (linux pulumi)

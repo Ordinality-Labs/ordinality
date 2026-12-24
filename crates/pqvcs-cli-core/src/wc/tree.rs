@@ -27,101 +27,8 @@ const DEFAULT_TREE_CACHE_CAPACITY: usize = 4_096;
 /// [`TreeCache`] instance before least-recently-used eviction.
 const DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY: usize = 65_536;
 
-/// Entry-count and path-byte budget for bounded Merkle tree traversals.
-#[derive(Debug)]
-pub struct TreeBudget {
-    entries: usize,
-    path_bytes: usize,
-}
-
-impl Default for TreeBudget {
-    fn default() -> Self {
-        Self {
-            entries: MAX_ENTRIES,
-            path_bytes: MAX_PATH_BYTES,
-        }
-    }
-}
-
-impl TreeBudget {
-    /// Verifies that `depth` stays within the maximum tree nesting limit.
-    pub fn check_depth(&self, depth: usize) -> Result<(), CliError> {
-        if depth >= MAX_DEPTH {
-            return Err(KernelError::from(DecodeError::InvalidValue {
-                field: "working-copy tree depth limit",
-            })
-            .into());
-        }
-        Ok(())
-    }
-
-    /// Charges `tree` entries and path bytes against the remaining budget.
-    pub fn enter(&mut self, tree: &Tree, prefix: &[u8]) -> Result<(), CliError> {
-        let depth = if prefix.is_empty() {
-            0
-        } else {
-            prefix.split(|&b| b == b'/').count()
-        };
-        self.enter_raw(
-            depth,
-            prefix.len(),
-            tree.entries().iter().map(|entry| entry.name.len()),
-        )
-    }
-
-    /// Accounts for raw entry name lengths at `depth` and `prefix_len`.
-    pub fn enter_raw<I>(
-        &mut self,
-        depth: usize,
-        prefix_len: usize,
-        name_lens: I,
-    ) -> Result<(), CliError>
-    where
-        I: IntoIterator<Item = usize>,
-    {
-        self.check_depth(depth)?;
-        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
-        let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
-        for name_len in name_lens {
-            self.entries = self
-                .entries
-                .checked_sub(1)
-                .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
-            self.path_bytes = self
-                .path_bytes
-                .checked_sub(sep_prefix_len.saturating_add(name_len))
-                .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
-        }
-        Ok(())
-    }
-
-    /// Validates and charges aggregated [`TreeStats`] mounted at `depth` and
-    /// `prefix_len` against the remaining budget.
-    pub fn charge_stats(
-        &mut self,
-        depth: usize,
-        prefix_len: usize,
-        stats: TreeStats,
-    ) -> Result<(), CliError> {
-        self.check_depth(depth.saturating_add(stats.max_depth))?;
-        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
-        self.entries = self
-            .entries
-            .checked_sub(stats.entries)
-            .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
-        let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
-        let total_path_bytes = stats
-            .entries
-            .checked_mul(sep_prefix_len)
-            .and_then(|extra| extra.checked_add(stats.path_bytes))
-            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
-        self.path_bytes = self
-            .path_bytes
-            .checked_sub(total_path_bytes)
-            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
-        Ok(())
-    }
-}
+mod budget;
+pub use budget::TreeBudget;
 
 /// Aggregated expanded-tree counts for one tree node, used for O(unique nodes)
 /// DAG budget validation before performing per-path I/O.
@@ -826,14 +733,14 @@ impl<'a> TreeCache<'a> {
         }
         let old = self.load(old_root)?;
         let new = self.load(new_root)?;
-        let budget = TreeBudget::default();
+        let mut budget = TreeBudget::default();
         self.diff_trees_at(
             &old,
             &new,
             b"",
             0,
             empty_dirs,
-            &budget,
+            &mut budget,
             &mut |path, diff| {
                 out.insert(path, diff);
             },
@@ -852,14 +759,14 @@ impl<'a> TreeCache<'a> {
     ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
         let mut out = BTreeMap::new();
         let tree = self.load(root)?;
-        let budget = TreeBudget::default();
+        let mut budget = TreeBudget::default();
         self.collect_tree_leaves(
             &tree,
             b"",
             0,
             true,
             empty_dirs,
-            &budget,
+            &mut budget,
             &mut |path, diff| {
                 out.insert(path, diff);
             },
@@ -896,8 +803,8 @@ impl<'a> TreeCache<'a> {
         }
         let old = self.load(old_root)?;
         let new = self.load(new_root)?;
-        let budget = TreeBudget::default();
-        self.diff_trees_at(&old, &new, b"", 0, EmptyDirs::Keep, &budget, emit)
+        let mut budget = TreeBudget::default();
+        self.diff_trees_at(&old, &new, b"", 0, EmptyDirs::Keep, &mut budget, emit)
     }
 
     /// Inserts every leaf path present in `root` into `out`.
@@ -907,14 +814,14 @@ impl<'a> TreeCache<'a> {
         out: &mut BTreeSet<Vec<u8>>,
     ) -> Result<(), CliError> {
         let tree = self.load(root)?;
-        let budget = TreeBudget::default();
+        let mut budget = TreeBudget::default();
         self.collect_tree_leaves(
             &tree,
             b"",
             0,
             true,
             EmptyDirs::Keep,
-            &budget,
+            &mut budget,
             &mut |path, _| {
                 out.insert(path);
             },
@@ -929,13 +836,17 @@ impl<'a> TreeCache<'a> {
         depth: usize,
         is_new: bool,
         empty_dirs: EmptyDirs,
-        budget: &TreeBudget,
+        budget: &mut TreeBudget,
         emit: &mut F,
     ) -> Result<(), CliError>
     where
         F: FnMut(Vec<u8>, TreeDiffEntry),
     {
-        budget.check_depth(depth)?;
+        budget.enter_raw(
+            depth,
+            prefix.len(),
+            tree.entries().iter().map(|entry| entry.name.len()),
+        )?;
         let child_depth = depth.saturating_add(1);
         for entry in tree.entries() {
             let path = join(prefix, &entry.name);
@@ -979,7 +890,7 @@ impl<'a> TreeCache<'a> {
         depth: usize,
         is_new: bool,
         empty_dirs: EmptyDirs,
-        budget: &TreeBudget,
+        budget: &mut TreeBudget,
         emit: &mut F,
     ) -> Result<(), CliError>
     where
@@ -1023,7 +934,7 @@ impl<'a> TreeCache<'a> {
         prefix: &[u8],
         depth: usize,
         empty_dirs: EmptyDirs,
-        budget: &TreeBudget,
+        budget: &mut TreeBudget,
         emit: &mut F,
     ) -> Result<(), CliError>
     where
@@ -1038,12 +949,14 @@ impl<'a> TreeCache<'a> {
             match old_entry.name.cmp(&new_entry.name) {
                 Ordering::Less => {
                     old_entries.next();
+                    budget.enter_raw(depth, prefix.len(), std::iter::once(old_entry.name.len()))?;
                     self.collect_entry_leaves(
                         old_entry, prefix, depth, false, empty_dirs, budget, emit,
                     )?;
                 }
                 Ordering::Greater => {
                     new_entries.next();
+                    budget.enter_raw(depth, prefix.len(), std::iter::once(new_entry.name.len()))?;
                     self.collect_entry_leaves(
                         new_entry, prefix, depth, true, empty_dirs, budget, emit,
                     )?;
@@ -1051,6 +964,7 @@ impl<'a> TreeCache<'a> {
                 Ordering::Equal => {
                     old_entries.next();
                     new_entries.next();
+                    budget.enter_raw(depth, prefix.len(), std::iter::once(old_entry.name.len()))?;
                     if old_entry.kind == new_entry.kind && old_entry.target == new_entry.target {
                         continue;
                     }
@@ -1120,9 +1034,11 @@ impl<'a> TreeCache<'a> {
             }
         }
         for old_entry in old_entries {
+            budget.enter_raw(depth, prefix.len(), std::iter::once(old_entry.name.len()))?;
             self.collect_entry_leaves(old_entry, prefix, depth, false, empty_dirs, budget, emit)?;
         }
         for new_entry in new_entries {
+            budget.enter_raw(depth, prefix.len(), std::iter::once(new_entry.name.len()))?;
             self.collect_entry_leaves(new_entry, prefix, depth, true, empty_dirs, budget, emit)?;
         }
         Ok(())
@@ -1199,12 +1115,30 @@ impl<'a> TreeCache<'a> {
         entry: &TreeEntry,
         depth: usize,
         empty_dirs: EmptyDirs,
-        budget: &TreeBudget,
+        budget: &mut TreeBudget,
+    ) -> Result<bool, CliError> {
+        self.entry_has_content_at(entry, depth, 0, empty_dirs, budget)
+    }
+
+    fn entry_has_content_at(
+        &mut self,
+        entry: &TreeEntry,
+        depth: usize,
+        prefix_len: usize,
+        empty_dirs: EmptyDirs,
+        budget: &mut TreeBudget,
     ) -> Result<bool, CliError> {
         match self.classify_entry_with(entry, empty_dirs)? {
             EntryClass::Leaf => Ok(true),
             EntryClass::ExpandedDir(sub) => {
-                self.subtree_has_leaf(&sub, depth.saturating_add(1), empty_dirs, budget)
+                let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
+                self.subtree_has_leaf_at(
+                    &sub,
+                    depth.saturating_add(1),
+                    sep_prefix_len.saturating_add(entry.name.len()),
+                    empty_dirs,
+                    budget,
+                )
             }
         }
     }
@@ -1215,14 +1149,29 @@ impl<'a> TreeCache<'a> {
         tree: &Tree,
         depth: usize,
         empty_dirs: EmptyDirs,
-        budget: &TreeBudget,
+        budget: &mut TreeBudget,
     ) -> Result<bool, CliError> {
-        budget.check_depth(depth)?;
+        self.subtree_has_leaf_at(tree, depth, 0, empty_dirs, budget)
+    }
+
+    fn subtree_has_leaf_at(
+        &mut self,
+        tree: &Tree,
+        depth: usize,
+        prefix_len: usize,
+        empty_dirs: EmptyDirs,
+        budget: &mut TreeBudget,
+    ) -> Result<bool, CliError> {
+        budget.enter_raw(
+            depth,
+            prefix_len,
+            tree.entries().iter().map(|entry| entry.name.len()),
+        )?;
         if matches!(empty_dirs, EmptyDirs::Keep) {
             return Ok(!tree.entries().is_empty());
         }
         for entry in tree.entries() {
-            if self.entry_has_content(entry, depth, empty_dirs, budget)? {
+            if self.entry_has_content_at(entry, depth, prefix_len, empty_dirs, budget)? {
                 return Ok(true);
             }
         }
@@ -1249,7 +1198,8 @@ impl<'a> TreeCache<'a> {
             return Ok(true);
         }
         let depth = path.split(|&b| b == b'/').count();
-        self.subtree_has_leaf(&sub, depth, empty_dirs, &TreeBudget::default())
+        let mut budget = TreeBudget::default();
+        self.subtree_has_leaf_at(&sub, depth, path.len(), empty_dirs, &mut budget)
     }
 
     /// True when `root` has an entry with `entry.kind == kind` at `path` or any
@@ -1331,8 +1281,8 @@ impl<'a> TreeCache<'a> {
             return Ok(false);
         }
         let depth = path.split(|&b| b == b'/').count();
-        let budget = TreeBudget::default();
-        self.subtree_has_leaf_not_in(&sub, path, depth, &budget, excluded)
+        let mut budget = TreeBudget::default();
+        self.subtree_has_leaf_not_in(&sub, path, depth, &mut budget, excluded)
     }
 
     fn subtree_has_leaf_not_in(
@@ -1340,10 +1290,14 @@ impl<'a> TreeCache<'a> {
         tree: &Tree,
         prefix: &[u8],
         depth: usize,
-        budget: &TreeBudget,
+        budget: &mut TreeBudget,
         excluded: &BTreeSet<Vec<u8>>,
     ) -> Result<bool, CliError> {
-        budget.check_depth(depth)?;
+        budget.enter_raw(
+            depth,
+            prefix.len(),
+            tree.entries().iter().map(|entry| entry.name.len()),
+        )?;
         if !has_path_under(excluded, prefix) {
             return Ok(!tree.entries().is_empty());
         }
@@ -1500,8 +1454,15 @@ impl<'a> TreeCache<'a> {
             return Ok(false);
         };
         let depth = path.split(|&b| b == b'/').count();
-        let budget = TreeBudget::default();
-        self.subtree_has_leaf_not_under(&sub, path, depth, empty_dirs, &budget, excluded_prefixes)
+        let mut budget = TreeBudget::default();
+        self.subtree_has_leaf_not_under(
+            &sub,
+            path,
+            depth,
+            empty_dirs,
+            &mut budget,
+            excluded_prefixes,
+        )
     }
 
     /// True when `root` has any directory matching `parts` under `folding`
@@ -1520,7 +1481,7 @@ impl<'a> TreeCache<'a> {
         }
         let folded_parts: Vec<Vec<u8>> = parts.iter().map(|p| folding.key(p)).collect();
         let root_tree = self.load(root)?;
-        let budget = TreeBudget::default();
+        let mut budget = TreeBudget::default();
         self.folded_descendant_at(
             &root_tree,
             b"",
@@ -1529,7 +1490,7 @@ impl<'a> TreeCache<'a> {
             empty_dirs,
             excluded_prefixes,
             folding,
-            &budget,
+            &mut budget,
         )
     }
 
@@ -1543,9 +1504,8 @@ impl<'a> TreeCache<'a> {
         empty_dirs: EmptyDirs,
         excluded_prefixes: &BTreeSet<Vec<u8>>,
         folding: NameFolding,
-        budget: &TreeBudget,
+        budget: &mut TreeBudget,
     ) -> Result<bool, CliError> {
-        budget.check_depth(depth)?;
         let Some((want, rest)) = folded_parts.split_first() else {
             return self.subtree_has_leaf_not_under(
                 tree,
@@ -1556,6 +1516,11 @@ impl<'a> TreeCache<'a> {
                 excluded_prefixes,
             );
         };
+        budget.enter_raw(
+            depth,
+            prefix.len(),
+            tree.entries().iter().map(|entry| entry.name.len()),
+        )?;
         let child_depth = depth.saturating_add(1);
         for entry in tree.entries() {
             if entry.kind != EntryKind::Directory {
@@ -1594,13 +1559,17 @@ impl<'a> TreeCache<'a> {
         prefix: &[u8],
         depth: usize,
         empty_dirs: EmptyDirs,
-        budget: &TreeBudget,
+        budget: &mut TreeBudget,
         excluded_prefixes: &BTreeSet<Vec<u8>>,
     ) -> Result<bool, CliError> {
-        budget.check_depth(depth)?;
         if !has_path_under(excluded_prefixes, prefix) {
-            return self.subtree_has_leaf(tree, depth, empty_dirs, budget);
+            return self.subtree_has_leaf_at(tree, depth, prefix.len(), empty_dirs, budget);
         }
+        budget.enter_raw(
+            depth,
+            prefix.len(),
+            tree.entries().iter().map(|entry| entry.name.len()),
+        )?;
         let child_depth = depth.saturating_add(1);
         for entry in tree.entries() {
             let path = join(prefix, &entry.name);
@@ -1642,14 +1611,14 @@ impl<'a> TreeCache<'a> {
             if let Some(sub) = self.try_load(&entry.target)? {
                 if !matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty() {
                     let depth = path.split(|&b| b == b'/').count();
-                    let budget = TreeBudget::default();
+                    let mut budget = TreeBudget::default();
                     return self.collect_tree_leaves(
                         &sub,
                         path,
                         depth,
                         true,
                         empty_dirs,
-                        &budget,
+                        &mut budget,
                         &mut |p, diff| {
                             if let Some(e) = diff.new {
                                 out.insert(p, e);
@@ -1672,7 +1641,7 @@ impl<'a> TreeCache<'a> {
         excluded_prefixes: &BTreeSet<Vec<u8>>,
     ) -> Result<BTreeSet<Vec<u8>>, CliError> {
         let root_tree = self.load(root)?;
-        let budget = TreeBudget::default();
+        let mut budget = TreeBudget::default();
         let mut out = BTreeSet::new();
         self.collect_dirs_at(
             &root_tree,
@@ -1680,7 +1649,7 @@ impl<'a> TreeCache<'a> {
             0,
             empty_dirs,
             excluded_prefixes,
-            &budget,
+            &mut budget,
             &mut out,
         )?;
         Ok(out)
@@ -1694,10 +1663,14 @@ impl<'a> TreeCache<'a> {
         depth: usize,
         empty_dirs: EmptyDirs,
         excluded_prefixes: &BTreeSet<Vec<u8>>,
-        budget: &TreeBudget,
+        budget: &mut TreeBudget,
         out: &mut BTreeSet<Vec<u8>>,
     ) -> Result<bool, CliError> {
-        budget.check_depth(depth)?;
+        budget.enter_raw(
+            depth,
+            prefix.len(),
+            tree.entries().iter().map(|entry| entry.name.len()),
+        )?;
         let child_depth = depth.saturating_add(1);
         let mut has_leaf = false;
         for entry in tree.entries() {
@@ -2034,6 +2007,8 @@ pub fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
     p
 }
 
+#[cfg(test)]
+mod budget_memo_tests;
 mod patch;
 #[cfg(test)]
 mod stats_cache_tests;
