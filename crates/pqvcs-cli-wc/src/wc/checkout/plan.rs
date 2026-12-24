@@ -27,6 +27,23 @@ pub(super) struct Plan {
     pub(super) removal_candidates: BTreeSet<Vec<u8>>,
 }
 
+/// Platform-specific name problem for a single Tree component.
+pub(super) fn name_problem_for_platform(
+    name: &[u8],
+    is_windows: bool,
+    is_macos: bool,
+) -> Option<Problem> {
+    if is_windows {
+        windows_name_problem(name)
+    } else if is_macos {
+        std::str::from_utf8(name)
+            .is_err()
+            .then_some(Problem::NotUtf8)
+    } else {
+        None
+    }
+}
+
 /// Whether `set` contains `path` or any path strictly below `path`.
 fn has_at_or_below(set: &BTreeSet<Vec<u8>>, path: &[u8]) -> bool {
     if set.is_empty() {
@@ -258,11 +275,8 @@ fn plan_to_entry(
     let unmat_name_reason = if is_hfs_repository_alias(&to_e.name) {
         Some(REPOSITORY_ALIAS.to_vec())
     } else {
-        let name_problem = if cfg!(windows) {
-            windows_name_problem(&to_e.name)
-        } else {
-            None
-        };
+        let name_problem =
+            name_problem_for_platform(&to_e.name, cfg!(windows), cfg!(target_os = "macos"));
         name_problem
             .or_else(|| losers.contains(&to_idx).then_some(Problem::CaseClash))
             .map(reason_of)
