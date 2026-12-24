@@ -517,6 +517,111 @@ TSV
 }
 check 'e2e_validate_tables caches Git inventory and rejects malformed tables' validate_tables_checks
 
+md_escape_parity() {
+    local mdir="$tmp/md-escape"
+    mkdir -p "$mdir"
+
+    baseline_md_escape() {
+        printf '%s' "$1" | tr '\n' ' ' | sed 's/|/\\|/g'
+    }
+
+    local cases=(
+        ""
+        "plain text without specials"
+        "a|b||c|"
+        "|leading-and-trailing|"
+        'back\slash\and\|escaped\\|pipe'
+        $'line1\nline2\nline3'
+        $'crlf1\r\ncrlf2\r\n'
+        $'trailing-lf\n'
+        $'double-trailing-lf\n\n'
+        'ampersand & pipe | both &|&'
+        '$HOME `cmd` $(echo x) * ? [a-z] '\''single'\'' "double" %s %d ; < >'
+    )
+    local val
+    for val in "${cases[@]}"; do
+        baseline_md_escape "$val" > "$mdir/base.out"
+        e2e_md_escape "$val" > "$mdir/fn.out"
+        e2e_md_escape_var "$val"
+        printf '%s' "$E2E_MD_ESCAPED" > "$mdir/var.out"
+        cmp -s "$mdir/base.out" "$mdir/fn.out" || return 1
+        cmp -s "$mdir/base.out" "$mdir/var.out" || return 1
+    done
+
+    # Full e2e_write_platform_section parity against the baseline tr | sed pipeline
+    (
+        E2E_GIT_BIN="$mdir/fake-git"
+        cat > "$E2E_GIT_BIN" <<'SH'
+#!/bin/sh
+printf 'git version 2.45.0\n'
+SH
+        chmod +x "$E2E_GIT_BIN"
+        e2e_platform() { printf 'linux'; }
+        e2e_machine_text() {
+            printf 'CPU | Foo\\Bar & Baz\r\n8 logical processors; Linux\n'
+        }
+        E2E_SKIPPED_COMMANDS=$'cmd-a|cmd-b\ncmd-c '
+        E2E_COMMAND_SAME_OR_DOCUMENTED=2
+        E2E_DRIFT_FAILURES=0
+        E2E_IDE_FAILURES=0
+        E2E_COMMAND_RESULTS=(
+            'status|inspect|same as plain Git|clean output with a|b & c\d'
+            'log|inspect|documented|nested|pipes||and $HOME `tick` *'
+        )
+        E2E_DRIFT_RESULTS=(
+            'drift-case|rule a&b|pass|evidence|with|pipes\and\slashes'
+        )
+        E2E_IDE_RESULTS=(
+            'vscode|pass|replayed|ok & clean'
+            'jetbrains|not captured|pending|manual\session'
+        )
+
+        e2e_write_platform_section "$mdir/section.actual" '2026-01-01T00:00:00Z' 'PASS: all rows ok'
+
+        # Reference baseline using the original tr | sed pipeline
+        local git_version platform machine title total same_count row cmd category result evidence case_name expected ide
+        git_version="$("$E2E_GIT_BIN" version 2>/dev/null || printf 'unknown Git')"
+        platform="$(e2e_platform)"
+        machine="$(e2e_machine_text)"
+        total="${#E2E_COMMAND_RESULTS[@]}"
+        same_count="$E2E_COMMAND_SAME_OR_DOCUMENTED"
+        title='Linux'
+        {
+            printf '## %s\n\n' "$title"
+            printf -- '- Generated: `%s`\n' '2026-01-01T00:00:00Z'
+            printf -- '- Git: `%s`\n' "$git_version"
+            printf -- '- Platform: `%s`\n' "$platform"
+            printf -- '- Machine: %s\n' "$(baseline_md_escape "$machine")"
+            if [ -n "${E2E_SKIPPED_COMMANDS:-}" ]; then
+                printf -- '- Rows not planned because this Git does not list them: `%s`\n' "$(baseline_md_escape "$E2E_SKIPPED_COMMANDS")"
+            fi
+            printf '\n### Pass bar\n\n%s.\n\n' 'PASS: all rows ok'
+            printf 'Command rows passing as same or documented: %d of %d. Drift failures: %d. IDE replay failures: %d.\n\n' "$same_count" "$total" "$E2E_DRIFT_FAILURES" "$E2E_IDE_FAILURES"
+            printf '### Command matrix\n\n'
+            printf '| Command | Category | Result | Evidence |\n| --- | --- | --- | --- |\n'
+            for row in "${E2E_COMMAND_RESULTS[@]}"; do
+                IFS='|' read -r cmd category result evidence <<< "$row"
+                printf '| `%s` | %s | %s | %s |\n' "$cmd" "$(baseline_md_escape "$category")" "$(baseline_md_escape "$result")" "$(baseline_md_escape "$evidence")"
+            done
+            printf '\n### Drift matrix\n\n'
+            printf '| Case | Expected rule | Result | Evidence |\n| --- | --- | --- | --- |\n'
+            for row in "${E2E_DRIFT_RESULTS[@]}"; do
+                IFS='|' read -r case_name expected result evidence <<< "$row"
+                printf '| `%s` | %s | %s | %s |\n' "$case_name" "$(baseline_md_escape "$expected")" "$(baseline_md_escape "$result")" "$(baseline_md_escape "$evidence")"
+            done
+            printf '\n### IDE replay\n\n'
+            printf '| IDE | Result | Evidence |\n| --- | --- | --- |\n'
+            for row in "${E2E_IDE_RESULTS[@]}"; do
+                IFS='|' read -r ide result evidence <<< "$row"
+                printf '| %s | %s | %s |\n' "$ide" "$(baseline_md_escape "$result")" "$(baseline_md_escape "$evidence")"
+            done
+            printf '\n'
+        } > "$mdir/section.expected"
+    ) || return 1
+    cmp -s "$mdir/section.expected" "$mdir/section.actual"
+}
+check 'e2e_md_escape, e2e_md_escape_var, and e2e_write_platform_section match baseline byte for byte' md_escape_parity
+
 if [ -n "$slow_pid" ]; then
     slow_scenario_times_out() {
         local rc=0 code
