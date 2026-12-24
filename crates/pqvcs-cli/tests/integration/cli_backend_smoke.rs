@@ -51,7 +51,7 @@ mod backend_tests {
 
     #[test]
     fn save_records_the_working_copy() {
-        let ord = OrdHarness::new("backend-smoke-save");
+        let ord = OrdHarness::shared("backend-smoke-save");
         init_no_git(&ord);
         fs::write(ord.work().join("note.txt"), "backend smoke\n").unwrap();
 
@@ -64,7 +64,7 @@ mod backend_tests {
 
     #[test]
     fn verify_accepts_a_saved_history() {
-        let ord = OrdHarness::new("backend-smoke-verify");
+        let ord = OrdHarness::shared("backend-smoke-verify");
         init_no_git(&ord);
         fs::write(ord.work().join("note.txt"), "verified\n").unwrap();
         success(ord.run(["save", "-m", "verify me"]));
@@ -90,7 +90,7 @@ mod backend_tests {
 
     #[test]
     fn agent_runs_a_child_and_closes_the_run() {
-        let ord = OrdHarness::new("backend-smoke-agent");
+        let ord = OrdHarness::shared("backend-smoke-agent");
         init_no_git(&ord);
 
         let helper = std::env::current_exe().unwrap();
@@ -122,7 +122,7 @@ mod backend_tests {
 
     #[test]
     fn git_sync_exports_a_save() {
-        let ord = OrdHarness::new("backend-smoke-git");
+        let ord = OrdHarness::shared("backend-smoke-git");
         init_git(&ord, "false");
         ok(ord_command(&ord, &["init"]));
         fs::write(ord.work().join("note.txt"), "exported by smoke\n").unwrap();

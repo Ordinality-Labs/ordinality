@@ -9,11 +9,15 @@ license.workspace = true
 [lib]
 doctest = false
 
+[features]
+default = []
+postgres = ["dep:native-tls", "dep:postgres", "dep:postgres-native-tls"]
+
 [dependencies]
 aws-lc-rs.workspace = true
-native-tls.workspace = true
-postgres.workspace = true
-postgres-native-tls.workspace = true
+native-tls = { workspace = true, optional = true }
+postgres = { workspace = true, optional = true }
+postgres-native-tls = { workspace = true, optional = true }
 pqvcs-server-error.workspace = true
 pqvcs-server-foundation.workspace = true
 pqvcs-wire.workspace = true
@@ -22,3 +26,15 @@ pqvcs-wire.workspace = true
 hex.workspace = true
 pqvcs-dev-feature-unify.workspace = true
 serde_json.workspace = true
+
+[[test]]
+name = "m8_transaction_live_postgres"
+required-features = ["postgres"]
+
+[[test]]
+name = "pg_chunked_export_integration"
+required-features = ["postgres"]
+
+[[test]]
+name = "pg_pool_integration"
+required-features = ["postgres"]

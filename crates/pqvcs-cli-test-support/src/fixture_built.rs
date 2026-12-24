@@ -19,6 +19,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::device_entry_name;
 
+use crate::fixture::{cached_other_signer, cached_signer, HistSigner, SHARED_ORD_SIGNER};
 use crate::{key_store, OrdHarness};
 
 /// Who signs an Operation in a [`Built`] repository fixture.
@@ -38,8 +39,8 @@ pub struct Built {
     pub ord: OrdHarness,
     pub repo: Repo,
     pub idx: OpIndex,
-    pub you: Signer,
-    pub other: Signer,
+    pub you: HistSigner,
+    pub other: HistSigner,
     pub agents: Vec<Signer>,
 }
 
@@ -47,21 +48,43 @@ const BUILT_ALG: HashAlgorithm = HashAlgorithm::Sha384;
 
 impl Built {
     /// A repository with `profile`; the Device_Key is stored in the key
-    /// directory only when `store_key` is set.
+    /// directory only when `store_key` is set. Uses [`OrdHarness::shared`]
+    /// when `store_key` is true and `profile` is [`Profile::Default`].
     pub fn new(name: &str, profile: Profile, store_key: bool) -> Self {
+        if store_key && profile == Profile::Default {
+            let ord = OrdHarness::shared(name);
+            let repo = Repo::init(&ord.work(), BUILT_ALG, profile).unwrap();
+            let (idx, _) = OpIndex::open(&repo).unwrap();
+            let other = HistSigner::Shared(cached_other_signer(profile));
+            return Self {
+                ord,
+                repo,
+                idx,
+                you: HistSigner::Shared(&SHARED_ORD_SIGNER),
+                other,
+                agents: Vec::new(),
+            };
+        }
+        Self::new_isolated(name, profile, store_key)
+    }
+
+    /// Like [`Built::new`], but always allocates an isolated [`OrdHarness::new`]
+    /// key directory (required for tests that mutate labels or trust entries in
+    /// `PQVCS_KEY_DIR`).
+    pub fn new_isolated(name: &str, profile: Profile, store_key: bool) -> Self {
         let ord = OrdHarness::new(name);
-        let repo = Repo::init(&ord.work(), BUILT_ALG, profile).unwrap();
-        let (idx, _) = OpIndex::open(&repo).unwrap();
         let you = if store_key {
             let alg = default_composite_algorithm();
             let (secret, _) = key_store(&ord)
                 .load_or_create(device_entry_name(alg), profile)
                 .unwrap();
-            Signer::Device(secret.key_pair().unwrap())
+            HistSigner::from(Signer::Device(secret.key_pair().unwrap()))
         } else {
-            Signer::Device(KeyPair::generate(profile).unwrap())
+            HistSigner::Shared(cached_signer(profile))
         };
-        let other = Signer::Device(KeyPair::generate(profile).unwrap());
+        let repo = Repo::init(&ord.work(), BUILT_ALG, profile).unwrap();
+        let (idx, _) = OpIndex::open(&repo).unwrap();
+        let other = HistSigner::Shared(cached_other_signer(profile));
         Self {
             ord,
             repo,
@@ -212,7 +235,7 @@ impl Built {
         created: &[ObjectId],
         second: Option<&ObjectId>,
     ) -> ObjectId {
-        let signer = match by {
+        let signer: &Signer = match by {
             By::You => &self.you,
             By::Other => &self.other,
             By::Agent(i) => &self.agents[i],

@@ -65,6 +65,14 @@ pub enum CliError {
     /// `--no-verify` was passed during an `ord agent` session.
     #[error("refusing --no-verify during an agent run: repository hooks are mandatory for agents")]
     AgentNoVerify,
+    /// `ord gc --force` was passed during an `ord agent` session.
+    #[error(
+        "refusing 'ord gc --force' inside an agent run; kept all objects, temp files, and sidecars untouched; run 'ord doctor' or re-run 'ord gc --force' outside the agent run"
+    )]
+    AgentGcForce,
+    /// `ord gc` refused to prune because locally-only promised work or active recovery markers exist.
+    #[error("{0}")]
+    GcBlocked(String),
     /// A lifecycle hook could not be validated, started, timed out, or exited non-zero.
     #[error(
         "{} hook '{}' failed: {}",
@@ -165,6 +173,9 @@ pub enum CliError {
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord shelve` failed.
+    #[error("{0}")]
+    Shelve(String),
     /// `ord key` or local trust store handling failed.
     #[error("{0}")]
     Key(String),
@@ -330,6 +341,8 @@ impl CliError {
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
             Self::NothingToSave => "nothing_to_save",
             Self::AgentNoVerify => "agent_no_verify",
+            Self::AgentGcForce => "agent_gc_force",
+            Self::GcBlocked(_) => "gc_blocked_by_orphans",
             Self::HookFailed { .. } => "hook_failed",
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
@@ -351,6 +364,7 @@ impl CliError {
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
+            Self::Shelve(_) => "shelve_error",
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",
             Self::Rehearse(_) => "rehearse_error",

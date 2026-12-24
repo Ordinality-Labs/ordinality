@@ -831,7 +831,7 @@ fn resolve_extract_symlink_side_rejects_symlink_ancestor_but_replaces_leaf_symli
     assert!(outside.path().exists());
 }
 
-fn create_two_text_conflicts(ord: &OrdHarness) {
+pub(super) fn create_two_text_conflicts(ord: &OrdHarness) {
     init_repo(ord);
     write_work(ord, "a.txt", b"top\nbefore a\nbottom\n");
     write_work(ord, "b.txt", b"top\nbefore b\nbottom\n");

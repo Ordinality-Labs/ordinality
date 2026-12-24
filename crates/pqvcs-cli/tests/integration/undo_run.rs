@@ -23,7 +23,7 @@ use pqvcs_cli_test_support::{
     with_write_repo, write_work, OrdHarness,
 };
 
-struct RunInfo {
+pub(super) struct RunInfo {
     run: [u8; 16],
     hex: String,
     start: ObjectId,
@@ -48,7 +48,7 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> ObjectId {
 /// change inside the run, a normal end operation, then a later edit to one file
 /// the agent changed.
 // shortcut: replace the write/save portions with `ord save` and `ord agent` child operations once tasks 9.1 and 9.2 are merged on this base
-fn standard_run(ord: &OrdHarness, run: [u8; 16]) -> RunInfo {
+pub(super) fn standard_run(ord: &OrdHarness, run: [u8; 16]) -> RunInfo {
     with_write_repo(ord, |repo, idx, device| {
         write_work(ord, "conflict.txt", b"before\n");
         write_work(ord, "revert.txt", b"before revert\n");
@@ -81,15 +81,15 @@ fn standard_run(ord: &OrdHarness, run: [u8; 16]) -> RunInfo {
     })
 }
 
-fn run_hex_prefix(info: &RunInfo) -> String {
+pub(super) fn run_hex_prefix(info: &RunInfo) -> String {
     info.hex.chars().take(8).collect()
 }
 
-fn undo_yes(ord: &OrdHarness, prefix: &str) -> std::process::Output {
+pub(super) fn undo_yes(ord: &OrdHarness, prefix: &str) -> std::process::Output {
     ord.run(["undo", "--run", prefix, "--yes"])
 }
 
-fn operations(ord: &OrdHarness) -> Vec<IndexedOp> {
+pub(super) fn operations(ord: &OrdHarness) -> Vec<IndexedOp> {
     inspect(ord, |_, idx| idx.ops().to_vec())
 }
 
@@ -790,7 +790,7 @@ fn existing_conflict_is_refused_in_the_preview_before_confirmation() {
 }
 
 #[cfg(target_os = "linux")]
-fn shell_quote(text: &str) -> String {
+pub(super) fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
@@ -837,7 +837,7 @@ fn terminal_question_declined_applies_nothing() {
         String::from_utf8_lossy(&out.stderr)
     );
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("Undo these changes? [y/N]"), "{text}");
+    assert!(text.contains("Undo these changes? [y/N/d/s]"), "{text}");
     assert!(text.contains("not undoing; no changes applied"), "{text}");
     assert_eq!(read_work(&ord, "revert.txt"), b"agent revert\n");
     assert!(ord.work().join("added.txt").exists());
@@ -1419,6 +1419,10 @@ fn undo_rejects_paths_and_exclude_without_run() {
         &["undo", "--exclude", "file.txt"][..],
         &["undo", "--op", "abcdef", "file.txt"][..],
         &["undo", "--op", "abcdef", "--exclude", "file.txt"][..],
+        &["undo", "--stat"][..],
+        &["undo", "--patch"][..],
+        &["undo", "--op", "abcdef", "--stat"][..],
+        &["undo", "--op", "abcdef", "--patch"][..],
     ] {
         let out = ord.run(bad);
         assert_eq!(
