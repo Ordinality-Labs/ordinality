@@ -110,12 +110,20 @@
       "own_test_only_pub": 0
     },
     "pqvcs-server-sim": {
-      "unreferenced_pub": 83,
-      "own_test_only_pub": 196
+      "unreferenced_pub": 20,
+      "own_test_only_pub": 49
+    },
+    "pqvcs-server-sim-test-support": {
+      "unreferenced_pub": 288,
+      "own_test_only_pub": 0
     },
     "pqvcs-sign": {
-      "unreferenced_pub": 31,
-      "own_test_only_pub": 19
+      "unreferenced_pub": 28,
+      "own_test_only_pub": 8
+    },
+    "pqvcs-sign-test-support": {
+      "unreferenced_pub": 2,
+      "own_test_only_pub": 0
     },
     "pqvcs-wire": {
       "unreferenced_pub": 40,

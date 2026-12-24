@@ -215,10 +215,10 @@ impl<S: StorageFs> StorageFs for CorruptRead<'_, S> {
 }
 
 pub fn bootstrap<'a>(
-    fs: &'a mut crate::SimFs,
+    fs: &'a mut pqvcs_server_sim::SimFs,
     fixture: &MonitorFixture,
     prefix: &str,
-) -> IndependentStopObservation<&'a mut crate::SimFs> {
+) -> IndependentStopObservation<&'a mut pqvcs_server_sim::SimFs> {
     IndependentStopObservation::bootstrap(
         fs,
         paths(prefix),

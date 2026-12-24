@@ -17,7 +17,12 @@ use crate::toml_input::{
 use crate::{FirewallError, QualificationReport};
 
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
-const DEV_ONLY_SUPPORT_CRATES: [&str; 2] = ["pqvcs-wire-test-support", "pqvcs-dev-feature-unify"];
+const DEV_ONLY_SUPPORT_CRATES: [&str; 4] = [
+    "pqvcs-wire-test-support",
+    "pqvcs-dev-feature-unify",
+    "pqvcs-sign-test-support",
+    "pqvcs-server-sim-test-support",
+];
 const TEST_DOUBLE_FEATURES: [&str; 6] = [
     "test-utils",
     "test-hooks",
@@ -1232,7 +1237,9 @@ fn check_server_sim(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violatio
         return out;
     };
     for package in workspace_packages(metadata) {
-        if package.name == "pqvcs-server-sim" {
+        if package.name == "pqvcs-server-sim"
+            || DEV_ONLY_SUPPORT_CRATES.contains(&package.name.as_str())
+        {
             continue;
         }
         if reachable_normal_build(metadata, &package.id).contains(&sim.id) {

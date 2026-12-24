@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 
-use crate::SimStorageFs;
 use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_hosted::git_closure_privacy::{
     GitBodyMode, GitClosureObject, GitClosureObjectKind, GitClosurePrivacyInput,
@@ -12,6 +11,7 @@ use pqvcs_server_hosted::prepare::{HeadPosition, PrepareScheduler, PreparedCandi
 use pqvcs_server_identity::metadata_admission::{
     Candidate, IssuedWorkload, Origin, PathChange, PreState, Use,
 };
+use pqvcs_server_sim::SimStorageFs;
 
 use super::prepare::{fixture as prepare_fixture, input as prepare_input, position, Sha384};
 
