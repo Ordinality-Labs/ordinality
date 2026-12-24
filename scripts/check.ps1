@@ -140,10 +140,23 @@ $hadM7OfflineProbeNonce = Test-Path Env:ORD_M7_OFFLINE_PROBE_NONCE
 $originalM7OfflineProbeNonce = $env:ORD_M7_OFFLINE_PROBE_NONCE
 $hadPrecomputedFirewallGraph = Test-Path Env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH
 $originalPrecomputedFirewallGraph = $env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH
+$hadPythonDontWriteBytecode = Test-Path Env:PYTHONDONTWRITEBYTECODE
+$originalPythonDontWriteBytecode = $env:PYTHONDONTWRITEBYTECODE
+$hadOrdCargoMetadataPath = Test-Path Env:ORD_CARGO_METADATA_PATH
+$originalOrdCargoMetadataPath = $env:ORD_CARGO_METADATA_PATH
+$hadOrdFmtParityReceipt = Test-Path Env:ORD_FMT_PARITY_RECEIPT
+$originalOrdFmtParityReceipt = $env:ORD_FMT_PARITY_RECEIPT
+$hadOrdFmtParityRcPath = Test-Path Env:ORD_FMT_PARITY_RC_PATH
+$originalOrdFmtParityRcPath = $env:ORD_FMT_PARITY_RC_PATH
 $offlineProbeReceiptPath = $null
 $startedSccache = $false
 $staticJobs = @()
+$staticPool = $null
+$staticPoolHandles = $null
 $staticTmpDir = $null
+$localPreClippyPool = $null
+$localPreClippyHandles = $null
+$localPreClippyTmpDir = $null
 $localBgTmpDir = $null
 $script:lastStepExitCode = 0
 
@@ -672,6 +685,40 @@ try {
         }
     }
 
+    function Stop-RunspacePoolHandles($pool, $handles) {
+        if ($null -ne $handles) {
+            foreach ($entry in $handles) {
+                try { $entry.PowerShell.Stop() } catch {}
+                try { $entry.PowerShell.Dispose() } catch {}
+            }
+        }
+        if ($null -ne $pool) {
+            try { $pool.Close() } catch {}
+            try { $pool.Dispose() } catch {}
+        }
+    }
+
+    function Invoke-StaticCargoMetadata([string]$outputPath) {
+        $metadata = $null
+        $offlineOk = $false
+        try {
+            $metadata = & {
+                $PSNativeCommandUseErrorActionPreference = $false
+                cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features --offline 2>$null
+            }
+            $offlineOk = ($LASTEXITCODE -eq 0)
+        } catch {
+            $offlineOk = $false
+        }
+        if (-not $offlineOk) {
+            $metadata = cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features
+            if ($LASTEXITCODE -ne 0) {
+                return
+            }
+        }
+        [IO.File]::WriteAllText($outputPath, ($metadata -join "`n"), [Text.UTF8Encoding]::new($false))
+    }
+
     function Record-CargoJsonUnits([string]$name, [scriptblock]$cmd, [switch]$NoExit) {
         if ([string]::IsNullOrEmpty($ActiveUnitsFile)) {
             Step $name $cmd -NoExit:$NoExit
@@ -683,21 +730,67 @@ try {
             New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null
         }
         Write-Host "==> $name" -ForegroundColor Cyan
-        $writer = [IO.StreamWriter]::new($ActiveUnitsFile, $true, [Text.UTF8Encoding]::new($false))
-        try {
-            & $cmd | ForEach-Object {
-                $writer.WriteLine([string]$_)
-            }
-        } finally {
-            $writer.Dispose()
+        $lines = @(& $cmd)
+        $cmdExit = $LASTEXITCODE
+        if ($lines.Count -gt 0) {
+            [IO.File]::AppendAllLines($ActiveUnitsFile, [string[]]$lines, [Text.UTF8Encoding]::new($false))
+        } elseif (-not (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf)) {
+            [IO.File]::AppendAllText($ActiveUnitsFile, "", [Text.UTF8Encoding]::new($false))
         }
-        if ($LASTEXITCODE -ne 0) {
-            $script:lastStepExitCode = $LASTEXITCODE
+        if ($cmdExit -ne 0) {
+            $script:lastStepExitCode = $cmdExit
             Write-Host "FAILED: $name" -ForegroundColor Red
             if (-not $NoExit) {
-                exit $LASTEXITCODE
+                exit $cmdExit
             }
         }
+    }
+
+    function Invoke-HostedClientLibTests([switch]$NoExit) {
+        if ([string]::IsNullOrEmpty($ActiveUnitsFile)) {
+            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-hosted-client --lib } -NoExit:$NoExit
+            return
+        }
+        $script:lastStepExitCode = 0
+        $activeUnitsParent = Split-Path -Parent $ActiveUnitsFile
+        if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) {
+            New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null
+        }
+        Write-Host "==> build and record active Cargo units (hosted-client)" -ForegroundColor Cyan
+        $buildLines = @(cargo test @cargoWrapperArgs --locked --no-run --message-format=json-render-diagnostics -p pqvcs-hosted-client --lib)
+        $buildExit = $LASTEXITCODE
+        if ($buildLines.Count -gt 0) {
+            [IO.File]::AppendAllLines($ActiveUnitsFile, [string[]]$buildLines, [Text.UTF8Encoding]::new($false))
+        } elseif (-not (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf)) {
+            [IO.File]::AppendAllText($ActiveUnitsFile, "", [Text.UTF8Encoding]::new($false))
+        }
+        if ($buildExit -ne 0) {
+            $script:lastStepExitCode = $buildExit
+            Write-Host "FAILED: build and record active Cargo units (hosted-client)" -ForegroundColor Red
+            if (-not $NoExit) {
+                exit $buildExit
+            }
+            return
+        }
+        $hostedClientTestExe = $null
+        foreach ($line in $buildLines) {
+            $text = [string]$line
+            if ($text.StartsWith("{")) {
+                $msg = $text | ConvertFrom-Json -ErrorAction SilentlyContinue
+                if ($null -ne $msg -and $msg.reason -eq "compiler-artifact" -and $null -ne $msg.profile -and $msg.profile.test -eq $true -and -not [string]::IsNullOrEmpty($msg.executable)) {
+                    $hostedClientTestExe = [string]$msg.executable
+                }
+            }
+        }
+        if ([string]::IsNullOrEmpty($hostedClientTestExe)) {
+            $script:lastStepExitCode = 1
+            Write-Host "FAILED: hosted-client test binary path missing from cargo test JSON output" -ForegroundColor Red
+            if (-not $NoExit) {
+                exit 1
+            }
+            return
+        }
+        Step-TestRun "cargo test (hosted-client)" { & $hostedClientTestExe } -NoExit:$NoExit
     }
 
     $isDeferred8WayArchiveShard = ($CiShard -ne 0 -and $CiLane -eq "" -and $ArchiveFile -ne "" -and $CiShardCount -eq 8)
@@ -1273,30 +1366,46 @@ try {
 
         $staticMetadataPath = Join-Path $staticTmpDir "cargo-metadata.json"
         $staticFmtReceiptPath = Join-Path $staticTmpDir "fmt-parity.json"
-        Step "cargo metadata (shared static graph)" {
-            $metadata = $null
-            $offlineOk = $false
-            try {
-                $metadata = & {
-                    $PSNativeCommandUseErrorActionPreference = $false
-                    cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features --offline 2>$null
-                }
-                $offlineOk = ($LASTEXITCODE -eq 0)
-            } catch {
-                $offlineOk = $false
-            }
-            if (-not $offlineOk) {
-                $metadata = cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features
-                if ($LASTEXITCODE -ne 0) {
-                    return
-                }
-            }
-            [IO.File]::WriteAllText($staticMetadataPath, ($metadata -join "`n"), [Text.UTF8Encoding]::new($false))
-        }
+        Step "cargo metadata (shared static graph)" { Invoke-StaticCargoMetadata $staticMetadataPath }
+
+        # Run Worker A (fmt + cargo-deny) and Worker B (firewall + Python suites)
+        # concurrently in one in-process RunspacePool while Clippy runs in the
+        # foreground, avoiding extra pwsh.exe child-process startup overhead.
+        $tmpDir = $staticTmpDir
+        $metadataPath = $staticMetadataPath
+        $fmtReceiptPath = $staticFmtReceiptPath
+        $env:PYTHONDONTWRITEBYTECODE = "1"
+        $env:ORD_CARGO_METADATA_PATH = $metadataPath
+        $env:ORD_FMT_PARITY_RECEIPT = $fmtReceiptPath
+        $env:ORD_FMT_PARITY_RC_PATH = (Join-Path $tmpDir "fmt.rc")
+
+        $stepSpecs = @(
+            @{ Prefix = (Join-Path $tmpDir "m9_corpus"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "docs/m9", "-p", "test_*.py") },
+            @{ Prefix = (Join-Path $tmpDir "m5_m7"); Exe = $pythonCommand; Args = @("-m", "unittest", "docs/m5/test_proof_fixtures.py", "docs/m5/test_verifier_contract.py", "docs/m5/test_demo_contract.py", "docs/m6/test_local_baseline.py", "docs/m7/test_m7_offline.py") },
+            @{ Prefix = (Join-Path $tmpDir "artifact_schemas"); Exe = $pythonCommand; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") },
+            @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $firewallBin; Args = @("--metadata-path", $metadataPath, ".") },
+            @{ Prefix = (Join-Path $tmpDir "m4"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "docs/m4", "-p", "test_standalone_format.py") },
+            @{ Prefix = (Join-Path $tmpDir "snapshot_tests"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") },
+            @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pythonCommand; Args = @("scripts/check-legacy-names.py") },
+            @{ Prefix = (Join-Path $tmpDir "no_path_attrs"); Exe = $pythonCommand; Args = @("scripts/check-no-path-attrs.py") },
+            @{ Prefix = (Join-Path $tmpDir "wildcard_reexports"); Exe = $pythonCommand; Args = @("scripts/check-wildcard-reexports.py") },
+            @{ Prefix = (Join-Path $tmpDir "file_size_ratchet"); Exe = $pythonCommand; Args = @("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100") },
+            @{ Prefix = (Join-Path $tmpDir "cli_docs"); Exe = $pythonCommand; Args = @("scripts/check-cli-docs-coverage.py") },
+            @{ Prefix = (Join-Path $tmpDir "snapshot_drift"); Exe = $pythonCommand; Args = @("scripts/automation/stitch_snapshot.py", "check") },
+            @{ Prefix = (Join-Path $tmpDir "doc_honesty"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") },
+            @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pythonCommand; Args = @("-m", "unittest", "scripts/test_check_fmt.py") }
+        )
+
+        $staticPoolMaxJobs = [Math]::Max(2, (Get-BoundedBgJobLimit) + 1)
+        $staticPool = [runspacefactory]::CreateRunspacePool(1, $staticPoolMaxJobs)
+        $staticPool.Open()
+        $staticPoolHandles = [System.Collections.Generic.List[object]]::new()
 
         # Worker A: unified formatting + 1-to-1 discovery parity and cargo-deny policy checks
-        # (do not lock target/ or package cache).
-        $workerA = Start-Job -ScriptBlock {
+        # (submitted first so fmt parity receipt is produced promptly for Worker B).
+        $psWorkerA = [powershell]::Create()
+        $psWorkerA.RunspacePool = $staticPool
+        $null = $psWorkerA.AddScript({
             param([string]$root, [string]$tmpDir, [string]$metadataPath, [string]$fmtReceiptPath, [string]$pyCmd)
             $ErrorActionPreference = "Continue"
             $PSNativeCommandUseErrorActionPreference = $false
@@ -1334,93 +1443,40 @@ try {
                     }
                 }
             }
-        } -ArgumentList @($workspaceRoot, $staticTmpDir, $staticMetadataPath, $staticFmtReceiptPath, $pythonCommand)
+        }).AddArgument($workspaceRoot).AddArgument($tmpDir).AddArgument($metadataPath).AddArgument($fmtReceiptPath).AddArgument($pythonCommand)
+        $staticPoolHandles.Add([pscustomobject]@{ PowerShell = $psWorkerA; Handle = $psWorkerA.BeginInvoke() })
 
         # Worker B: prebuilt firewall binary and Python conformance/corpus suites.
-        # Run independent checks concurrently with a bounded RunspacePool (longest first)
-        # while flushing results in exact deterministic order below.
-        $workerBJobs = Get-BoundedBgJobLimit
-        $workerB = Start-Job -ScriptBlock {
-            param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$metadataPath, [string]$fmtReceiptPath, [string]$pyCmd, [int]$maxJobs)
-            $ErrorActionPreference = "Continue"
-            $PSNativeCommandUseErrorActionPreference = $false
-            $env:PYTHONDONTWRITEBYTECODE = "1"
-            $env:ORD_CARGO_METADATA_PATH = $metadataPath
-            $env:ORD_FMT_PARITY_RECEIPT = $fmtReceiptPath
-            $env:ORD_FMT_PARITY_RC_PATH = (Join-Path $tmpDir "fmt.rc")
-            Set-Location -LiteralPath $root
+        foreach ($spec in $stepSpecs) {
+            $ps = [powershell]::Create()
+            $ps.RunspacePool = $staticPool
+            $null = $ps.AddScript({
+                param([string]$workRoot, [string]$prefix, [string]$exe, [string[]]$cmdArgs)
+                $ErrorActionPreference = "Continue"
+                $PSNativeCommandUseErrorActionPreference = $false
+                Set-Location -LiteralPath $workRoot
 
-            $stepSpecs = @(
-                @{ Prefix = (Join-Path $tmpDir "m9_corpus"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m9", "-p", "test_*.py") },
-                @{ Prefix = (Join-Path $tmpDir "m5_m7"); Exe = $pyCmd; Args = @("-m", "unittest", "docs/m5/test_proof_fixtures.py", "docs/m5/test_verifier_contract.py", "docs/m5/test_demo_contract.py", "docs/m6/test_local_baseline.py", "docs/m7/test_m7_offline.py") },
-                @{ Prefix = (Join-Path $tmpDir "artifact_schemas"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") },
-                @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $fwBin; Args = @("--metadata-path", $metadataPath, ".") },
-                @{ Prefix = (Join-Path $tmpDir "m4"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m4", "-p", "test_standalone_format.py") },
-                @{ Prefix = (Join-Path $tmpDir "snapshot_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") },
-                @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pyCmd; Args = @("scripts/check-legacy-names.py") },
-                @{ Prefix = (Join-Path $tmpDir "no_path_attrs"); Exe = $pyCmd; Args = @("scripts/check-no-path-attrs.py") },
-                @{ Prefix = (Join-Path $tmpDir "wildcard_reexports"); Exe = $pyCmd; Args = @("scripts/check-wildcard-reexports.py") },
-                @{ Prefix = (Join-Path $tmpDir "file_size_ratchet"); Exe = $pyCmd; Args = @("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100") },
-                @{ Prefix = (Join-Path $tmpDir "cli_docs"); Exe = $pyCmd; Args = @("scripts/check-cli-docs-coverage.py") },
-                @{ Prefix = (Join-Path $tmpDir "snapshot_drift"); Exe = $pyCmd; Args = @("scripts/automation/stitch_snapshot.py", "check") },
-                @{ Prefix = (Join-Path $tmpDir "doc_honesty"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") },
-                @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_check_fmt.py") }
-            )
-
-            $boundedJobs = [Math]::Max(1, [Math]::Min($maxJobs, $stepSpecs.Count))
-            $pool = [runspacefactory]::CreateRunspacePool(1, $boundedJobs)
-            $pool.Open()
-            $handles = [System.Collections.Generic.List[object]]::new()
-            try {
-                foreach ($spec in $stepSpecs) {
-                    $ps = [powershell]::Create()
-                    $ps.RunspacePool = $pool
-                    $null = $ps.AddScript({
-                        param([string]$workRoot, [string]$prefix, [string]$exe, [string[]]$cmdArgs)
-                        $ErrorActionPreference = "Continue"
-                        $PSNativeCommandUseErrorActionPreference = $false
-                        Set-Location -LiteralPath $workRoot
-
-                        function Invoke-BgStep([string]$stepPrefix, [scriptblock]$cmd) {
-                            $logPath = "$stepPrefix.log"
-                            $rcPath = "$stepPrefix.rc"
-                            $rc = 0
-                            try {
-                                $global:LASTEXITCODE = 0
-                                & $cmd *> $logPath
-                                if ($null -ne $LASTEXITCODE) {
-                                    $rc = [int]$LASTEXITCODE
-                                }
-                            } catch {
-                                $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
-                                $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
-                            }
-                            [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
-                        }
-
-                        Invoke-BgStep $prefix { & $exe @cmdArgs }
-                    }).AddArgument($root).AddArgument([string]$spec.Prefix).AddArgument([string]$spec.Exe).AddArgument([string[]]$spec.Args)
-                    $async = $ps.BeginInvoke()
-                    $handles.Add([pscustomobject]@{ PowerShell = $ps; Handle = $async })
-                }
-                foreach ($entry in $handles) {
+                function Invoke-BgStep([string]$stepPrefix, [scriptblock]$cmd) {
+                    $logPath = "$stepPrefix.log"
+                    $rcPath = "$stepPrefix.rc"
+                    $rc = 0
                     try {
-                        $null = $entry.PowerShell.EndInvoke($entry.Handle)
+                        $global:LASTEXITCODE = 0
+                        & $cmd *> $logPath
+                        if ($null -ne $LASTEXITCODE) {
+                            $rc = [int]$LASTEXITCODE
+                        }
                     } catch {
-                        # Per-step failures are already captured in .log/.rc by Invoke-BgStep.
+                        $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
+                        $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
                     }
+                    [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
                 }
-            } finally {
-                foreach ($entry in $handles) {
-                    try { $entry.PowerShell.Stop() } catch {}
-                    try { $entry.PowerShell.Dispose() } catch {}
-                }
-                try { $pool.Close() } catch {}
-                try { $pool.Dispose() } catch {}
-            }
-        } -ArgumentList @($workspaceRoot, $staticTmpDir, $firewallBin, $staticMetadataPath, $staticFmtReceiptPath, $pythonCommand, $workerBJobs)
 
-        $staticJobs = @($workerA, $workerB)
+                Invoke-BgStep $prefix { & $exe @cmdArgs }
+            }).AddArgument($workspaceRoot).AddArgument([string]$spec.Prefix).AddArgument([string]$spec.Exe).AddArgument([string[]]$spec.Args)
+            $staticPoolHandles.Add([pscustomobject]@{ PowerShell = $ps; Handle = $ps.BeginInvoke() })
+        }
 
         $fgExit = 0
         Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
@@ -1434,24 +1490,28 @@ try {
             if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
         }
         if ($fgExit -eq 0) {
-            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-hosted-client --lib } -NoExit
-            if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
-        }
-        if ($fgExit -eq 0 -and -not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-            Record-CargoJsonUnits "record active Cargo units (hosted-client)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-hosted-client --lib } -NoExit
+            Invoke-HostedClientLibTests -NoExit
             if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
         }
 
-        Wait-Job -Job $staticJobs | Out-Null
-        $jobFailed = $false
-        foreach ($job in $staticJobs) {
-            if ($job.State -eq "Failed") {
-                $jobFailed = $true
-                Receive-Job -Job $job -ErrorAction Continue | Out-Host
+        $poolFailed = $false
+        foreach ($entry in $staticPoolHandles) {
+            try {
+                $null = $entry.PowerShell.EndInvoke($entry.Handle)
+                if ($entry.PowerShell.HadErrors) {
+                    $poolFailed = $true
+                    foreach ($err in $entry.PowerShell.Streams.Error) {
+                        Write-Host $err -ForegroundColor Red
+                    }
+                }
+            } catch {
+                $poolFailed = $true
+                Write-Host $_ -ForegroundColor Red
             }
-            Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
         }
-        $staticJobs = @()
+        Stop-RunspacePoolHandles $staticPool $staticPoolHandles
+        $staticPoolHandles = $null
+        $staticPool = $null
 
         $bgExit = 0
         $bgSteps = @(
@@ -1485,7 +1545,7 @@ try {
         if ($bgExit -ne 0) {
             exit $bgExit
         }
-        if ($jobFailed) {
+        if ($poolFailed) {
             exit 1
         }
 
@@ -1746,66 +1806,191 @@ if not fail_closed:
         exit 0
     }
 
-    if (Test-StepEnabled "Format") {
-        $pythonCommand = Resolve-PythonCommand "the parallel rustfmt check"
-        Step "cargo fmt --check" { & $pythonCommand scripts/check_fmt.py }
-    }
-    if (Test-StepEnabled "LegacyNames") {
-        $pythonCommand = Resolve-PythonCommand "the legacy naming guard"
-        Step "legacy naming guard" { & $pythonCommand scripts/check-legacy-names.py }
-    }
-    if (Test-StepEnabled "NoPathAttrs") {
-        $pythonCommand = Resolve-PythonCommand "the #[path] attribute check"
-        Step "no #[path] attributes" { & $pythonCommand scripts/check-no-path-attrs.py }
-    }
-    if (Test-StepEnabled "WildcardReexports") {
-        $pythonCommand = Resolve-PythonCommand "the wildcard re-export check"
-        Step "wildcard re-export check" { & $pythonCommand scripts/check-wildcard-reexports.py }
-    }
-    if (Test-StepEnabled "FileSizeRatchet") {
-        $pythonCommand = Resolve-PythonCommand "the file-size ratchet check"
-        Step "file-size ratchet" { & $pythonCommand scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100 }
-    }
-    if (Test-StepEnabled "BuildFirewall") {
+    $runFormat = Test-StepEnabled "Format"
+    $runLegacyNames = Test-StepEnabled "LegacyNames"
+    $runNoPathAttrs = Test-StepEnabled "NoPathAttrs"
+    $runWildcardReexports = Test-StepEnabled "WildcardReexports"
+    $runFileSizeRatchet = Test-StepEnabled "FileSizeRatchet"
+    $runBuildFirewall = Test-StepEnabled "BuildFirewall"
+    $runCargoDeny = Test-StepEnabled "CargoDeny"
+    $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runCargoDeny
+    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runFileSizeRatchet -or $runBuildFirewall -or $runCargoDeny
+
+    $firewallExe = $null
+    if ($runBuildFirewall) {
         if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
             $activeUnitsParent = Split-Path -Parent $ActiveUnitsFile
             if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) {
                 New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null
             }
             Write-Host "==> build and record active Cargo units (build firewall)" -ForegroundColor Cyan
-            $firewallExe = $null
-            $writer = [IO.StreamWriter]::new($ActiveUnitsFile, $true, [Text.UTF8Encoding]::new($false))
-            try {
-                cargo build @cargoWrapperArgs --locked --message-format=json-render-diagnostics -p pqvcs-build-firewall --no-default-features | ForEach-Object {
-                    $line = [string]$_
-                    $writer.WriteLine($line)
-                    if ($line.StartsWith("{")) {
-                        $msg = $line | ConvertFrom-Json -ErrorAction SilentlyContinue
-                        if ($null -ne $msg -and $msg.reason -eq "compiler-artifact" -and $msg.target.name -eq "pqvcs-build-firewall" -and -not [string]::IsNullOrEmpty($msg.executable)) {
-                            $firewallExe = [string]$msg.executable
-                        }
+            $fwBuildLines = @(cargo build @cargoWrapperArgs --locked --message-format=json-render-diagnostics -p pqvcs-build-firewall --no-default-features)
+            $fwBuildExit = $LASTEXITCODE
+            if ($fwBuildLines.Count -gt 0) {
+                [IO.File]::AppendAllLines($ActiveUnitsFile, [string[]]$fwBuildLines, [Text.UTF8Encoding]::new($false))
+            } elseif (-not (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf)) {
+                [IO.File]::AppendAllText($ActiveUnitsFile, "", [Text.UTF8Encoding]::new($false))
+            }
+            if ($fwBuildExit -ne 0) {
+                Write-Host "FAILED: build and record active Cargo units (build firewall)" -ForegroundColor Red
+                exit $fwBuildExit
+            }
+            foreach ($line in $fwBuildLines) {
+                $text = [string]$line
+                if ($text.StartsWith("{")) {
+                    $msg = $text | ConvertFrom-Json -ErrorAction SilentlyContinue
+                    if ($null -ne $msg -and $msg.reason -eq "compiler-artifact" -and $msg.target.name -eq "pqvcs-build-firewall" -and -not [string]::IsNullOrEmpty($msg.executable)) {
+                        $firewallExe = [string]$msg.executable
                     }
                 }
-            } finally {
-                $writer.Dispose()
-            }
-            if ($LASTEXITCODE -ne 0) {
-                Write-Host "FAILED: build and record active Cargo units (build firewall)" -ForegroundColor Red
-                exit $LASTEXITCODE
             }
             if ([string]::IsNullOrEmpty($firewallExe)) {
                 Write-Host "FAILED: build firewall binary path missing from cargo build JSON output" -ForegroundColor Red
                 exit 1
             }
-            Step "locked dependency qualification and build firewall" { & $firewallExe . }
         } else {
-            Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
+            Step "cargo build (pqvcs-build-firewall)" { cargo build @cargoWrapperArgs --locked -q -p pqvcs-build-firewall --no-default-features }
+            $localTargetDir = if ($env:CARGO_TARGET_DIR) {
+                if ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $env:CARGO_TARGET_DIR)) }
+            } else {
+                Join-Path (Get-Location).Path "target"
+            }
+            $firewallExeName = if ($IsLinux -or $IsMacOS) { "pqvcs-build-firewall" } else { "pqvcs-build-firewall.exe" }
+            $firewallExe = Join-Path (Join-Path $localTargetDir "debug") $firewallExeName
         }
     } elseif ($CiShard -ne 0 -and $CiLane -eq "" -and -not $isDeferred8WayArchiveShard -and -not $hasPrecomputedFirewallGraph) {
         Ensure-OfflineCargoMetadata
     }
+
+    $localPreClippyOrderedSteps = [System.Collections.Generic.List[object]]::new()
+    $localStaticMetadataPath = $null
+    if ($hasLocalPreClippyBgSteps) {
+        $localWorkspaceRoot = (Get-Location).Path
+        $localPreClippyTmpBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+        $localPreClippyTmpDir = Join-Path $localPreClippyTmpBase ("ord-local-preclippy-{0}" -f [Guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Force -Path $localPreClippyTmpDir | Out-Null
+
+        if ($needsLocalSharedMetadata) {
+            $localStaticMetadataPath = Join-Path $localPreClippyTmpDir "cargo-metadata.json"
+            Step "cargo metadata (shared static graph)" { Invoke-StaticCargoMetadata $localStaticMetadataPath }
+        }
+
+        $localPreClippyPython = $null
+        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runFileSizeRatchet) {
+            $localPreClippyPython = Resolve-PythonCommand "the static Python guard and formatting checks"
+        }
+
+        $localPreClippyExecSpecs = [System.Collections.Generic.List[object]]::new()
+        if (Test-StepEnabled "Format") {
+            $prefix = Join-Path $localPreClippyTmpDir "fmt"
+            $localPreClippyOrderedSteps.Add(@{ Name = "cargo fmt --check"; Prefix = $prefix })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 8; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check_fmt.py", "--metadata-path", $localStaticMetadataPath) })
+        }
+        if ($runLegacyNames) {
+            $prefix = Join-Path $localPreClippyTmpDir "legacy_names"
+            $localPreClippyOrderedSteps.Add(@{ Name = "legacy naming guard"; Prefix = $prefix })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-legacy-names.py") })
+        }
+        if ($runNoPathAttrs) {
+            $prefix = Join-Path $localPreClippyTmpDir "no_path_attrs"
+            $localPreClippyOrderedSteps.Add(@{ Name = "no #[path] attributes"; Prefix = $prefix })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-no-path-attrs.py") })
+        }
+        if ($runWildcardReexports) {
+            $prefix = Join-Path $localPreClippyTmpDir "wildcard_reexports"
+            $localPreClippyOrderedSteps.Add(@{ Name = "wildcard re-export check"; Prefix = $prefix })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-wildcard-reexports.py") })
+        }
+        if ($runFileSizeRatchet) {
+            $prefix = Join-Path $localPreClippyTmpDir "file_size_ratchet"
+            $localPreClippyOrderedSteps.Add(@{ Name = "file-size ratchet"; Prefix = $prefix })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100") })
+        }
+        if ($runBuildFirewall) {
+            $prefix = Join-Path $localPreClippyTmpDir "firewall"
+            $localPreClippyOrderedSteps.Add(@{ Name = "locked dependency qualification and build firewall"; Prefix = $prefix })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 6; Prefix = $prefix; Exe = $firewallExe; Args = @("--metadata-path", $localStaticMetadataPath, ".") })
+        }
+        if ($runCargoDeny) {
+            $prefix = Join-Path $localPreClippyTmpDir "deny"
+            $localPreClippyOrderedSteps.Add(@{ Name = "cargo deny check"; Prefix = $prefix })
+            $localPreClippyExecSpecs.Add(@{ Kind = "deny"; Weight = 10; Prefix = $prefix; MetadataPath = $localStaticMetadataPath })
+        }
+
+        $env:PYTHONDONTWRITEBYTECODE = "1"
+        $scheduledLocalPreClippySpecs = @($localPreClippyExecSpecs | Sort-Object -Property @{ Expression = { $_.Weight }; Descending = $true })
+        $localPreClippyJobs = [Math]::Max(1, [Math]::Min((Get-BoundedBgJobLimit), $scheduledLocalPreClippySpecs.Count))
+        $localPreClippyPool = [runspacefactory]::CreateRunspacePool(1, $localPreClippyJobs)
+        $localPreClippyPool.Open()
+        $localPreClippyHandles = [System.Collections.Generic.List[object]]::new()
+        foreach ($spec in $scheduledLocalPreClippySpecs) {
+            $ps = [powershell]::Create()
+            $ps.RunspacePool = $localPreClippyPool
+            if ($spec.Kind -eq "deny") {
+                $null = $ps.AddScript({
+                    param([string]$workRoot, [string]$prefix, [string]$metadataPath)
+                    $ErrorActionPreference = "Continue"
+                    $PSNativeCommandUseErrorActionPreference = $false
+                    Set-Location -LiteralPath $workRoot
+
+                    $logPath = "$prefix.log"
+                    $rcPath = "$prefix.rc"
+                    $rc = 0
+                    try {
+                        $global:LASTEXITCODE = 0
+                        & {
+                            $denyArgs = @("--metadata-path", $metadataPath, "--locked", "--all-features", "check")
+                            for ($attempt = 1; $attempt -le 3; $attempt++) {
+                                cargo deny @denyArgs
+                                $denyExit = $LASTEXITCODE
+                                if ($denyExit -eq 0) { return }
+                                if ($attempt -lt 3) {
+                                    $delay = 5 * $attempt
+                                    Write-Output "cargo deny check failed (attempt $attempt/3, exit $denyExit); retrying in $delay seconds..."
+                                    Start-Sleep -Seconds $delay
+                                }
+                            }
+                        } *> $logPath
+                        if ($null -ne $LASTEXITCODE) {
+                            $rc = [int]$LASTEXITCODE
+                        }
+                    } catch {
+                        $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
+                        $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
+                    }
+                    [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
+                }).AddArgument($localWorkspaceRoot).AddArgument([string]$spec.Prefix).AddArgument([string]$spec.MetadataPath)
+            } else {
+                $null = $ps.AddScript({
+                    param([string]$workRoot, [string]$prefix, [string]$exe, [string[]]$cmdArgs)
+                    $ErrorActionPreference = "Continue"
+                    $PSNativeCommandUseErrorActionPreference = $false
+                    Set-Location -LiteralPath $workRoot
+
+                    $logPath = "$prefix.log"
+                    $rcPath = "$prefix.rc"
+                    $rc = 0
+                    try {
+                        $global:LASTEXITCODE = 0
+                        & $exe @cmdArgs *> $logPath
+                        if ($null -ne $LASTEXITCODE) {
+                            $rc = [int]$LASTEXITCODE
+                        }
+                    } catch {
+                        $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
+                        $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
+                    }
+                    [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
+                }).AddArgument($localWorkspaceRoot).AddArgument([string]$spec.Prefix).AddArgument([string]$spec.Exe).AddArgument([string[]]$spec.Args)
+            }
+            $localPreClippyHandles.Add([pscustomobject]@{ PowerShell = $ps; Handle = $ps.BeginInvoke() })
+        }
+    }
+
+    $localClippyExit = 0
     if (Test-StepEnabled "ClippyDefault") {
-        Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs @clippyMessageFormatArgs -- -D warnings }
+        Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
+        if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
     }
     # The default pass above already lints every workspace target (including
     # pqvcs-hosted-client). Secondary feature passes only lint targets affected
@@ -1816,11 +2001,57 @@ if not fail_closed:
     #   and ord binaries, and the integration/backend_integration tests.
     # Extend these target lists if new fault-injection or interim-backend
     # binaries, crates, or integration tests are added.
-    if (Test-StepEnabled "ClippyFaultHostedClient") {
-        Record-CargoJsonUnits "cargo clippy (fault-injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings }
+    if ($localClippyExit -eq 0 -and (Test-StepEnabled "ClippyFaultHostedClient")) {
+        Record-CargoJsonUnits "cargo clippy (fault-injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } -NoExit
+        if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
     }
-    if (Test-StepEnabled "ClippyNoDefault") {
-        Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings }
+    if ($localClippyExit -eq 0 -and (Test-StepEnabled "ClippyNoDefault")) {
+        Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings } -NoExit
+        if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
+    }
+
+    if ($hasLocalPreClippyBgSteps) {
+        $localPreClippyPoolFailed = $false
+        foreach ($entry in $localPreClippyHandles) {
+            try {
+                $null = $entry.PowerShell.EndInvoke($entry.Handle)
+                if ($entry.PowerShell.HadErrors) {
+                    $localPreClippyPoolFailed = $true
+                    foreach ($err in $entry.PowerShell.Streams.Error) {
+                        Write-Host $err -ForegroundColor Red
+                    }
+                }
+            } catch {
+                $localPreClippyPoolFailed = $true
+                Write-Host $_ -ForegroundColor Red
+            }
+        }
+        Stop-RunspacePoolHandles $localPreClippyPool $localPreClippyHandles
+        $localPreClippyHandles = $null
+        $localPreClippyPool = $null
+
+        $localPreClippyBgExit = 0
+        foreach ($stepItem in $localPreClippyOrderedSteps) {
+            $stepExit = Write-BgStepResult $stepItem.Name $stepItem.Prefix
+            if ($stepExit -ne 0) {
+                $localPreClippyBgExit = $stepExit
+            }
+        }
+        if ($localPreClippyTmpDir) {
+            Remove-Item -LiteralPath $localPreClippyTmpDir -Recurse -Force -ErrorAction SilentlyContinue
+            $localPreClippyTmpDir = $null
+        }
+        if ($localClippyExit -ne 0) {
+            exit $localClippyExit
+        }
+        if ($localPreClippyBgExit -ne 0) {
+            exit $localPreClippyBgExit
+        }
+        if ($localPreClippyPoolFailed) {
+            exit 1
+        }
+    } elseif ($localClippyExit -ne 0) {
+        exit $localClippyExit
     }
 
     function Invoke-BinaryConformanceSuites {
@@ -1995,10 +2226,7 @@ if not fail_closed:
     } elseif ($CiStatic) {
         # Static checks have already run above; doctests run in the E5 lane.
         if (Test-StepEnabled "HostedClientTests") {
-            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-hosted-client --lib }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (hosted-client)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-hosted-client --lib }
-            }
+            Invoke-HostedClientLibTests
         }
     } elseif ($CiLane -ne "") {
         if (Test-StepEnabled "E5") {
@@ -2236,22 +2464,6 @@ if not fail_closed:
     if (-not $isCiMode -and (Test-StepEnabled "ConformanceBinary")) {
         Invoke-BinaryConformanceSuites
     }
-    if (Test-StepEnabled "CargoDeny") {
-        if ($cargoWrapperArgs.Count -gt 0) {
-            # cargo-deny runs its own `cargo metadata`, which would still use the
-            # unavailable config wrapper (PowerShell < 7.5 drops the empty env vars).
-            # Generate the metadata with the --config override and hand it over.
-            # --all-features matches [graph] all-features = true in deny.toml.
-            $denyMetadata = Join-Path ([IO.Path]::GetTempPath()) ("ord-check-deny-metadata-{0}.json" -f [guid]::NewGuid())
-            Step "cargo metadata (for cargo deny)" {
-                $metadata = cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features
-                [IO.File]::WriteAllText($denyMetadata, ($metadata -join "`n"), (New-Object Text.UTF8Encoding $false))
-            }
-            Step "cargo deny check" { Invoke-CargoDenyCheck $denyMetadata }
-        } else {
-            Step "cargo deny check" { Invoke-CargoDenyCheck "" }
-        }
-    }
 
     if ($CiBuild) {
         Write-Host "Windows CI build checks passed." -ForegroundColor Green
@@ -2282,7 +2494,10 @@ if not fail_closed:
             Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
         }
     }
+    Stop-RunspacePoolHandles $staticPool $staticPoolHandles
+    Stop-RunspacePoolHandles $localPreClippyPool $localPreClippyHandles
     if ($staticTmpDir) { Remove-Item -LiteralPath $staticTmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($localPreClippyTmpDir) { Remove-Item -LiteralPath $localPreClippyTmpDir -Recurse -Force -ErrorAction SilentlyContinue }
     if ($localBgTmpDir) { Remove-Item -LiteralPath $localBgTmpDir -Recurse -Force -ErrorAction SilentlyContinue }
     if ($denyMetadata) { Remove-Item -LiteralPath $denyMetadata -ErrorAction SilentlyContinue }
     if ($offlineProbeReceiptPath) { Remove-Item -LiteralPath $offlineProbeReceiptPath -Force -ErrorAction SilentlyContinue }
@@ -2297,4 +2512,8 @@ if not fail_closed:
     if ($hadM7OfflineProbeReceipt) { $env:ORD_M7_OFFLINE_PROBE_RECEIPT = $originalM7OfflineProbeReceipt } else { Remove-Item Env:ORD_M7_OFFLINE_PROBE_RECEIPT -ErrorAction SilentlyContinue }
     if ($hadM7OfflineProbeNonce) { $env:ORD_M7_OFFLINE_PROBE_NONCE = $originalM7OfflineProbeNonce } else { Remove-Item Env:ORD_M7_OFFLINE_PROBE_NONCE -ErrorAction SilentlyContinue }
     if ($hadPrecomputedFirewallGraph) { $env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH = $originalPrecomputedFirewallGraph } else { Remove-Item Env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH -ErrorAction SilentlyContinue }
+    if ($hadPythonDontWriteBytecode) { $env:PYTHONDONTWRITEBYTECODE = $originalPythonDontWriteBytecode } else { Remove-Item Env:PYTHONDONTWRITEBYTECODE -ErrorAction SilentlyContinue }
+    if ($hadOrdCargoMetadataPath) { $env:ORD_CARGO_METADATA_PATH = $originalOrdCargoMetadataPath } else { Remove-Item Env:ORD_CARGO_METADATA_PATH -ErrorAction SilentlyContinue }
+    if ($hadOrdFmtParityReceipt) { $env:ORD_FMT_PARITY_RECEIPT = $originalOrdFmtParityReceipt } else { Remove-Item Env:ORD_FMT_PARITY_RECEIPT -ErrorAction SilentlyContinue }
+    if ($hadOrdFmtParityRcPath) { $env:ORD_FMT_PARITY_RC_PATH = $originalOrdFmtParityRcPath } else { Remove-Item Env:ORD_FMT_PARITY_RC_PATH -ErrorAction SilentlyContinue }
 }
