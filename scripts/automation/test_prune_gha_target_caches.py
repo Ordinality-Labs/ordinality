@@ -912,6 +912,27 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(err_proc.returncode, 1, err_proc.stdout + err_proc.stderr)
         self.assertIn("failed to delete cache 6003", err_proc.stderr)
 
+    def test_daily_bucket_keys_group_by_lane_and_keep_newest_day(self) -> None:
+        tc, lock, p1, p2, mf, src = ("a" * 64, "b" * 64, "c" * 64, "d" * 64, "e" * 64, "f" * 64)
+
+        def entry(cid: int, key: str, created: str, accessed: str, size: int) -> dict[str, object]:
+            return {"id": cid, "ref": "refs/heads/main", "key": key, "created_at": created, "last_accessed_at": accessed, "size_in_bytes": size}
+
+        caches = [
+            # Linux build: legacy source-hashed entry + two daily-bucket entries -> keep newest day (7003)
+            entry(7001, f"rust-target-build-Linux-X64-{tc}-{lock}-{p1}-{src}", "2026-12-21T12:00:00Z", "2026-12-21T12:00:00Z", 310_000_000),
+            entry(7002, f"rust-target-build-Linux-X64-{tc}-{lock}-{p2}-{mf}-2026-12-22", "2026-12-22T01:00:00Z", "2026-12-22T23:00:00Z", 310_000_000),
+            entry(7003, f"rust-target-build-Linux-X64-{tc}-{lock}-{p2}-{mf}-2026-12-23", "2026-12-23T00:15:00Z", "2026-12-23T00:15:00Z", 310_000_000),
+            # Windows NoDefaultTests: two daily-bucket entries -> keep newest day (7102)
+            entry(7101, f"rust-target-NoDefaultTests-Windows-X64-{tc}-{lock}-{p2}-{mf}-2026-12-22", "2026-12-22T02:00:00Z", "2026-12-22T18:00:00Z", 200_000_000),
+            entry(7102, f"rust-target-NoDefaultTests-Windows-X64-{tc}-{lock}-{p2}-{mf}-2026-12-23", "2026-12-23T00:20:00Z", "2026-12-23T00:20:00Z", 200_000_000),
+        ]
+        env, deleted_log = self.make_gh_stub(caches)
+        proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", "2026-12-23T12:00:00Z")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(set(deleted_ids), {"7001", "7002", "7101"})
+
     def test_classify_and_prune_ord_verify_proof_caches(self) -> None:
         mod = _load_prune_gha_module()
         self.assertEqual(
