@@ -32,10 +32,12 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+mod args;
 mod close;
 mod metadata;
 mod policy;
 mod scope;
+pub use args::AgentArgs;
 #[cfg(test)]
 use close::end_run;
 use close::{
@@ -151,42 +153,6 @@ pub(crate) struct AgentDiffArgs {
     pub paths: Vec<PathBuf>,
 }
 
-/// Arguments of `ord agent`.
-#[derive(Debug, Args)]
-#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
-pub(crate) struct AgentArgs {
-    /// Optional subcommand (`list`, `show`, `diff`, `policy`, or `close`).
-    #[command(subcommand)]
-    pub subcommand: Option<AgentCommand>,
-    /// Named guardrail profile defined in user-global or repository-local preferences.
-    #[arg(long = "profile", value_name = "NAME")]
-    pub profile: Option<String>,
-    /// The agent's name, recorded as the workload ID `local:<name>` (defaults to configured preference or `"agent"`).
-    #[arg(long)]
-    pub name: Option<String>,
-    /// How long the agent's delegation lasts, 1 to 168 hours (defaults to configured preference or 8).
-    #[arg(long)]
-    pub hours: Option<u64>,
-    /// Allowed repository-relative path glob(s) (repeatable; defaults to configured preference or `**`).
-    #[arg(long = "scope", value_name = "GLOB")]
-    pub scope: Vec<String>,
-    /// Denied repository-relative path glob(s) overriding `--scope` (repeatable; merged additively with configured deny paths).
-    #[arg(long = "deny-path", value_name = "GLOB")]
-    pub deny_path: Vec<String>,
-    /// Optional human-readable description or task label for this agent run.
-    #[arg(short = 'm', long = "message", value_name = "TEXT")]
-    pub message: Option<String>,
-    /// Clear inherited preference and profile deny paths for this run only.
-    #[arg(long = "no-default-deny")]
-    pub no_default_deny: bool,
-    /// Preserve the child process exit status even if the delegation expires before the run closes.
-    #[arg(long = "allow-expired-exit")]
-    pub allow_expired_exit: bool,
-    /// The command to run, after `--`.
-    #[arg(last = true, required = true)]
-    pub command: Vec<OsString>,
-}
-
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
 /// agent run subcommands (`list` / `show` / `diff` / `policy` / `close`). The
 /// child's exit status becomes this process's exit status; a signal is status 1
@@ -201,7 +167,7 @@ pub(crate) fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> 
             AgentCommand::Close(close_args) => agent_close(close_args, ctx),
         };
     }
-    let outcome = run_agent(args, ctx)?;
+    let outcome = run_agent(args, ctx, true)?;
     if ctx.json() {
         super::log::print(&json::success(
             "agent",
@@ -232,13 +198,22 @@ struct AgentRunOutcome {
     delegation_expired: bool,
 }
 
+/// Runs `ord agent` in-process, spawning the real child command and returning
+/// its exit status without installing process-global signal handlers or calling
+/// [`std::process::exit`].
+pub fn run_agent_in_process(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
+    Ok(run_agent(args, ctx, false)?.exit_code)
+}
+
 /// The implementation, returning the completed run's summary and child exit status.
-fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<AgentRunOutcome, CliError> {
+fn run_agent(
+    args: &AgentArgs,
+    ctx: &RunContext,
+    install_signal_guard: bool,
+) -> Result<AgentRunOutcome, CliError> {
+    let _git_guard = ctx.scope_git_executable();
     check_args(args)?;
-    if [AGENT_RUN_VAR, AGENT_KEY_VAR]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
-    {
+    if ctx.in_agent_run() {
         return Err(CliError::BadAgentArgs(
             "ord agent cannot start inside an agent run",
         ));
@@ -261,7 +236,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<AgentRunOutcome, CliE
     let resolved = crate::executable::resolve_executable_or_error(program, ctx.child_dir())
         .map_err(|e| CliError::io(Path::new(program), e))?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
+    let key_store = ctx.key_store()?;
     let mut stderr = io::stderr();
     let device = device_signer(&repo, &key_store, &mut stderr)?;
     let Signer::Device(device_key) = &device else {
@@ -373,12 +348,16 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<AgentRunOutcome, CliE
     };
     drop(idx);
     drop(repo);
-    let signal_guard = match crate::signal::SignalGuard::install(child.id()) {
-        Ok(guard) => Some(guard),
-        Err(err) => {
-            eprintln!("ord: warning: could not install signal handler: {err}");
-            None
+    let signal_guard = if install_signal_guard {
+        match crate::signal::SignalGuard::install(child.id()) {
+            Ok(guard) => Some(guard),
+            Err(err) => {
+                eprintln!("ord: warning: could not install signal handler: {err}");
+                None
+            }
         }
+    } else {
+        None
     };
     let status = child
         .wait()

@@ -82,6 +82,28 @@ fn check_object_validates_blob_and_chunk_framing_without_copying() {
 }
 
 #[test]
+fn chunk_header_matches_encode_content_and_streaming_object_id() {
+    for payload in [vec![], b"hello".to_vec(), vec![0x5A; 65_536]] {
+        let encoded = encode_content(DomainTag::CHUNK, &payload).unwrap();
+        let header = chunk_header(payload.len()).unwrap();
+        assert_eq!(header.as_slice(), &encoded[..CHUNK_HEADER_LEN]);
+        assert_eq!(payload.as_slice(), &encoded[CHUNK_HEADER_LEN..]);
+        for alg in HashAlgorithm::ALL {
+            assert_eq!(
+                ObjectId::of_encoded_slices(alg, &[&header, &payload]),
+                ObjectId::of_encoded(alg, &encoded)
+            );
+        }
+    }
+    if usize::BITS > 32 {
+        assert!(matches!(
+            chunk_header((u32::MAX as usize) + 1),
+            Err(KernelError::InvalidParams(_))
+        ));
+    }
+}
+
+#[test]
 fn check_object_accepts_the_m2_history_kinds() {
     use crate::history::{ChangeId, ConflictOrigin, ConflictSide, EntryKind, TreeEntry};
     let id = ObjectId::of_encoded(HashAlgorithm::Sha512, b"x");

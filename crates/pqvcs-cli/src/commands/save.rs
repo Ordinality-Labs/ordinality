@@ -25,7 +25,6 @@ use super::RunContext;
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json;
-use crate::keys::LazySigner;
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
@@ -73,7 +72,7 @@ pub struct SaveArgs {
 
 /// Describes the working-copy change and starts a new one.
 pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let key_store = KeyStore::device_default()?;
+    let key_store = ctx.key_store()?;
     save_with_terminal(args, ctx, &key_store, io::stdin().is_terminal())
 }
 
@@ -109,6 +108,7 @@ fn save_with_terminal(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
     if ctx.json() && args.message.is_none() {
         return Err(CliError::Editor(
             "ord save --json requires -m/--message (cannot launch interactive editor)".to_owned(),
@@ -119,11 +119,7 @@ fn save_with_terminal(
     {
         let (editor_spec, template, repo_dir, repo_root, config, colocated, signer_kind, pre_scan) = {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-            let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
-                crate::hooks::SignerKind::Agent
-            } else {
-                crate::hooks::SignerKind::Device
-            };
+            let signer_kind = resolve_signer_kind(ctx, &repo, key_store)?;
             if args.no_verify && signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
             }
@@ -258,11 +254,7 @@ fn save_with_terminal(
         )
     } else {
         let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-        let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
-            crate::hooks::SignerKind::Agent
-        } else {
-            crate::hooks::SignerKind::Device
-        };
+        let signer_kind = resolve_signer_kind(ctx, &repo, key_store)?;
         let mut resolved_message = args.message.clone();
         if args.no_verify {
             if signer_kind == crate::hooks::SignerKind::Agent {
@@ -304,7 +296,7 @@ fn save_with_terminal(
     };
 
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
+    let signer = ctx.lazy_signer(&repo, key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
     let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
@@ -554,6 +546,20 @@ fn save_with_terminal(
         }
     }
     Ok(())
+}
+
+fn resolve_signer_kind(
+    ctx: &RunContext,
+    repo: &Repo,
+    key_store: &KeyStore,
+) -> Result<crate::hooks::SignerKind, CliError> {
+    use crate::hooks::SignerKind;
+    let signer = ctx.lazy_signer(repo, key_store, SystemClock.now())?;
+    Ok(if signer.is_agent() {
+        SignerKind::Agent
+    } else {
+        SignerKind::Device
+    })
 }
 
 pub(super) struct TreeDiffSummary {
