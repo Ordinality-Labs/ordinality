@@ -93,3 +93,19 @@ class CheckPs1FaultWorkersMixin:
         ]
         self.assertEqual(len(override_runs), 1, override_runs)
         self.assertEqual(override_runs[0]["ord_test_workers"], "4")
+
+    def test_check_ps1_wires_static_prototype_checks(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertIn('PrototypeAudit = "static"', text)
+        self.assertIn('PrototypeAuditTests = "static"', text)
+
+        # Local static steps entries (OS-independent Python checks run on Linux in CI)
+        self.assertIn('if (Test-StepEnabled "PrototypeAuditTests") {', text)
+        self.assertIn(
+            '$localStaticSteps.Add(@{ Name = "prototype suite audit"; Key = "prototype_audit"; Weight = 1; Args = @("docs/prototypes/prototype_audit.py", "--json") })',
+            text,
+        )
+        self.assertIn(
+            '$localStaticSteps.Add(@{ Name = "prototype audit unit tests"; Key = "prototype_audit_tests"; Weight = 1; Args = @("-m", "unittest", "docs/prototypes/test_prototype_audit.py") })',
+            text,
+        )
