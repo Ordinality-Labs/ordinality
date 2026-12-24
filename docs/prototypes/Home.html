@@ -408,6 +408,11 @@
       font-size: 12px;
     }
 
+    .unified-diff-view:focus-visible {
+      outline: 2px solid var(--cobalt);
+      outline-offset: -2px;
+    }
+
     .hunk-block + .hunk-block {
       border-top: 1px solid var(--hairline);
     }
@@ -814,7 +819,7 @@
         </div>
 
         <!-- Inline Unified Diff View -->
-        <div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container"></div>
+        <div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" tabindex="0" role="region" aria-label="File diff code"></div>
 
         <!-- Live Command Output Strip -->
         <div class="command-output-panel" data-purpose="command-output-panel">
@@ -887,6 +892,7 @@
         <label class="scrubber-label" for="timeline-scrubber">SCRUBBER</label>
         <input
           aria-label="Timeline revision scrubber"
+          aria-valuetext="Rev 3 of 4, #4091 Agent Run #8f2a"
           class="timeline-scrubber"
           id="timeline-scrubber"
           max="3"
@@ -901,6 +907,8 @@
   </div>
 
   <script src="./live-announcer.js"></script>
+  <script src="./aria-state.js"></script>
+  <script src="./keyboard-widgets.js"></script>
   <script src="./home-fixtures.js"></script>
   <script src="./home-workbench.js"></script>
 </body>

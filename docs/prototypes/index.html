@@ -61,7 +61,7 @@
         </div>
         <button type="button" class="btn btn-sm" id="close-cli-btn">Close</button>
       </div>
-      <div class="cli-drawer-body" id="cli-log-entries" tabindex="0"></div>
+      <div class="cli-drawer-body" id="cli-log-entries" tabindex="0" role="region" aria-label="ord CLI command log output"></div>
     </aside>
 
     <!-- Static Prototype Disclosure & Cross-Page Walkthrough Bar -->
@@ -150,9 +150,9 @@
             <div class="hunk-toolbar">
               <span class="section-label" id="hunk-toolbar-label">Hunk 1 Resolution:</span>
               <div class="hunk-toolbar-actions" id="hunk-actions">
-                <button type="button" class="btn btn-primary" data-choice="ours">Keep Ours</button>
-                <button type="button" class="btn" data-choice="theirs">Keep Theirs</button>
-                <button type="button" class="btn" data-choice="both">Combine Both</button>
+                <button type="button" class="btn btn-primary" data-choice="ours" aria-pressed="true">Keep Ours</button>
+                <button type="button" class="btn" data-choice="theirs" aria-pressed="false">Keep Theirs</button>
+                <button type="button" class="btn" data-choice="both" aria-pressed="false">Combine Both</button>
               </div>
             </div>
 
@@ -288,7 +288,7 @@
                 </div>
                 <div class="card-footer">
                   <span id="bridge-table-summary">Showing 3 of 3 tracked bridge revisions</span>
-                  <span>Click any row to inspect tree &amp; ref state</span>
+                  <span>Click or press Enter/Space on any row to inspect tree &amp; ref state</span>
                 </div>
               </section>
 
@@ -462,10 +462,10 @@
               <div class="card-section">
                 <div class="section-label mb-2">FILTER BY ACTOR</div>
                 <div class="filter-pill-list" id="log-filter-list">
-                  <button type="button" class="filter-btn is-active" data-actor="all"><span>All operations</span><span class="mono" id="count-actor-all">4</span></button>
-                  <button type="button" class="filter-btn" data-actor="human"><span>Human (#4092)</span><span class="mono" id="count-actor-human">1</span></button>
-                  <button type="button" class="filter-btn" data-actor="agent"><span>Agent Runs</span><span class="mono" id="count-actor-agent">1</span></button>
-                  <button type="button" class="filter-btn" data-actor="bridge"><span>Git Bridge</span><span class="mono" id="count-actor-bridge">2</span></button>
+                  <button type="button" class="filter-btn is-active" data-actor="all" aria-pressed="true"><span>All operations</span><span class="mono" id="count-actor-all">4</span></button>
+                  <button type="button" class="filter-btn" data-actor="human" aria-pressed="false"><span>Human (#4092)</span><span class="mono" id="count-actor-human">1</span></button>
+                  <button type="button" class="filter-btn" data-actor="agent" aria-pressed="false"><span>Agent Runs</span><span class="mono" id="count-actor-agent">1</span></button>
+                  <button type="button" class="filter-btn" data-actor="bridge" aria-pressed="false"><span>Git Bridge</span><span class="mono" id="count-actor-bridge">2</span></button>
                 </div>
               </div>
               <div class="card-section">
@@ -901,6 +901,8 @@
   </div>
 
   <script src="./live-announcer.js"></script>
+  <script src="./aria-state.js"></script>
+  <script src="./keyboard-widgets.js"></script>
   <script src="./fixtures.js"></script>
   <script src="./app.js"></script>
 </body>

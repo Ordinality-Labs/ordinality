@@ -238,9 +238,159 @@ file_manifest_parity() {
             done
     ) > "$tmp/manifest.expected"
     e2e_file_manifest "$dir" > "$tmp/manifest.actual"
-    cmp -s "$tmp/manifest.expected" "$tmp/manifest.actual"
+    cmp -s "$tmp/manifest.expected" "$tmp/manifest.actual" || return 1
+    E2E_FIND_HAS_PRINTF=0 e2e_file_manifest "$dir" > "$tmp/manifest.bsd"
+    cmp -s "$tmp/manifest.expected" "$tmp/manifest.bsd"
 }
 check 'e2e_file_manifest matches per-file baseline byte for byte' file_manifest_parity
+
+capture_state_parity() {
+    local dir="$tmp/state-repo"
+    mkdir -p "$dir"
+
+    # Reference baseline matching the original separate git commands and per-file manifest.
+    baseline_capture_state() {
+        local repo="$1" out="$2"
+        (
+            cd "$repo" || exit 1
+            {
+                printf '[head]\n'
+                git symbolic-ref -q HEAD || printf '<detached-or-unborn>\n'
+                git rev-parse --verify HEAD 2>/dev/null || printf '<no-head>\n'
+                printf '[refs]\n'
+                git for-each-ref --format='%(refname) %(objectname) %(objecttype)' 2>/dev/null | grep -v '^refs/ord/' || true
+                printf '[index]\n'
+                git ls-files --stage || exit 1
+                printf '[index-tags]\n'
+                git ls-files -t || exit 1
+                printf '[files]\n'
+                find . \( -name .git -o -name .ord \) -prune -o -print0 2>/dev/null \
+                    | LC_ALL=C sort -z \
+                    | while IFS= read -r -d '' path; do
+                        local_rel="${path#./}"
+                        [ "$local_rel" = "." ] && continue
+                        if [ -L "$path" ]; then
+                            target="$(readlink "$path")" || exit 1
+                            printf 'L %s -> %s\n' "$local_rel" "$target"
+                        elif [ -f "$path" ]; then
+                            mode="$(stat -c '%a' -- "$path" 2>/dev/null || printf '?')" || exit 1
+                            hash="$(sha256sum -- "$path" 2>/dev/null | awk 'NR == 1 { print $1 }')" || exit 1
+                            printf 'F %s %s %s\n' "$mode" "$hash" "$local_rel"
+                        elif [ -d "$path" ]; then
+                            printf 'D %s\n' "$local_rel"
+                        else
+                            printf 'O %s\n' "$local_rel"
+                        fi
+                    done
+            }
+        ) >"$out" 2>"$out.err"
+    }
+
+    assert_state_matches() {
+        local label="$1"
+        baseline_capture_state "$dir" "$tmp/state-$label.expected" || return 1
+        e2e_capture_state "$dir" "$tmp/state-$label.actual" || return 1
+        cmp -s "$tmp/state-$label.expected" "$tmp/state-$label.actual" || return 1
+        # Verify BSD find fallback and git for-each-ref grep fallback byte-for-byte.
+        E2E_FIND_HAS_PRINTF=0 E2E_GIT_FOR_EACH_REF_EXCLUDE=0 \
+            e2e_capture_state "$dir" "$tmp/state-$label.fallback" || return 1
+        cmp -s "$tmp/state-$label.expected" "$tmp/state-$label.fallback" || return 1
+    }
+
+    (
+        export E2E_GIT_BIN="${ORD_GIT:-git}"
+        export GIT_CONFIG_NOSYSTEM=1
+        export GIT_CONFIG_GLOBAL="$tmp/state-gitconfig"
+        : > "$GIT_CONFIG_GLOBAL"
+        cd "$dir" || exit 1
+        git init -q --template= -b main .
+        git config user.name 'Selftest'
+        git config user.email 'selftest@example.invalid'
+
+        # 1. Unborn HEAD (empty index and working tree, then with staged file)
+        assert_state_matches unborn-empty || exit 1
+
+        mkdir -p sub .ord
+        printf 'hello\n' > README.md
+        printf '#!/bin/sh\necho hi\n' > sub/run.sh
+        chmod +x sub/run.sh 2>/dev/null || true
+        printf 'spaced content\n' > 'sub/a b.txt'
+        printf 'ignored ord\n' > .ord/state
+        ln -s README.md link-to-readme 2>/dev/null || true
+        git add README.md sub/run.sh 'sub/a b.txt'
+        [ ! -L link-to-readme ] || git add link-to-readme
+        assert_state_matches unborn-staged || exit 1
+
+        # 2. Attached HEAD with refs/ord/* exclusion and staged index modifications
+        git commit -q -m 'initial'
+        git update-ref refs/ord/internal HEAD
+        git update-ref refs/heads/feature HEAD
+        printf 'staged update\n' >> README.md
+        git add README.md
+        printf 'untracked\n' > untracked.txt
+        assert_state_matches attached || exit 1
+        ! grep -q '^refs/ord/' "$tmp/state-attached.actual" || exit 1
+
+        # 3. Detached HEAD
+        git checkout -q --detach HEAD
+        assert_state_matches detached || exit 1
+        grep -q '^<detached-or-unborn>$' "$tmp/state-detached.actual" || exit 1
+    )
+}
+check 'e2e_capture_state matches baseline across HEAD states, refs/ord exclusion, and fallbacks' capture_state_parity
+
+capture_config_hooks_parity() {
+    ref_capture_config_hooks() {
+        local repo="$1" out="$2"
+        (
+            cd "$repo" || exit 1
+            {
+                printf '[config]\n'
+                if [ -f .git/config ]; then
+                    cat .git/config || exit 1
+                else
+                    printf '<missing>\n'
+                fi
+                printf '[hooks]\n'
+                if [ -d .git/hooks ]; then
+                    find .git/hooks -type f -print0 2>/dev/null | LC_ALL=C sort -z | while IFS= read -r -d '' hook; do
+                        mode="$(stat -c '%a' -- "$hook" 2>/dev/null || printf '?')" || exit 1
+                        hash="$(sha256sum -- "$hook" 2>/dev/null | awk 'NR == 1 { print $1 }')" || exit 1
+                        printf '%s %s %s\n' "$mode" "$hash" "$hook"
+                    done
+                else
+                    printf '<no hooks directory>\n'
+                fi
+            }
+        ) >"$out" 2>"$out.err"
+    }
+
+    # 1. Repo with default .sample hooks, custom executable hook, and space in filename
+    local repo_full="$tmp/hooks-full"
+    command git init -q "$repo_full"
+    printf '#!/bin/sh\nexit 0\n' > "$repo_full/.git/hooks/pre-commit"
+    chmod +x "$repo_full/.git/hooks/pre-commit" 2>/dev/null || true
+    printf '#!/bin/sh\necho spaced\n' > "$repo_full/.git/hooks/custom hook.sh"
+    ref_capture_config_hooks "$repo_full" "$tmp/hooks-full.expected"
+    e2e_capture_config_hooks "$repo_full" "$tmp/hooks-full.actual"
+    cmp -s "$tmp/hooks-full.expected" "$tmp/hooks-full.actual" || return 1
+
+    # 2. Empty .git/hooks directory (must succeed under set -u)
+    local repo_empty="$tmp/hooks-empty"
+    mkdir -p "$repo_empty/.git/hooks"
+    printf '[core]\n\trepositoryformatversion = 0\n' > "$repo_empty/.git/config"
+    ref_capture_config_hooks "$repo_empty" "$tmp/hooks-empty.expected"
+    e2e_capture_config_hooks "$repo_empty" "$tmp/hooks-empty.actual"
+    cmp -s "$tmp/hooks-empty.expected" "$tmp/hooks-empty.actual" || return 1
+
+    # 3. Missing .git/hooks directory and missing .git/config
+    local repo_missing="$tmp/hooks-missing"
+    mkdir -p "$repo_missing/.git"
+    ref_capture_config_hooks "$repo_missing" "$tmp/hooks-missing.expected"
+    e2e_capture_config_hooks "$repo_missing" "$tmp/hooks-missing.actual"
+    cmp -s "$tmp/hooks-missing.expected" "$tmp/hooks-missing.actual"
+}
+check 'e2e_capture_config_hooks matches per-file baseline byte for byte' capture_config_hooks_parity
 
 file_state_ledger_parity() {
     local dir="$tmp/ledger-repo"
@@ -745,6 +895,111 @@ EOF
     )
 }
 check 'e2e_check_file_state_retention reports identical lost states with empty retained sets and spaces' file_state_retention_parity
+
+md_escape_parity() {
+    local mdir="$tmp/md-escape"
+    mkdir -p "$mdir"
+
+    baseline_md_escape() {
+        printf '%s' "$1" | tr '\n' ' ' | sed 's/|/\\|/g'
+    }
+
+    local cases=(
+        ""
+        "plain text without specials"
+        "a|b||c|"
+        "|leading-and-trailing|"
+        'back\slash\and\|escaped\\|pipe'
+        $'line1\nline2\nline3'
+        $'crlf1\r\ncrlf2\r\n'
+        $'trailing-lf\n'
+        $'double-trailing-lf\n\n'
+        'ampersand & pipe | both &|&'
+        '$HOME `cmd` $(echo x) * ? [a-z] '\''single'\'' "double" %s %d ; < >'
+    )
+    local val
+    for val in "${cases[@]}"; do
+        baseline_md_escape "$val" > "$mdir/base.out"
+        e2e_md_escape "$val" > "$mdir/fn.out"
+        e2e_md_escape_var "$val"
+        printf '%s' "$E2E_MD_ESCAPED" > "$mdir/var.out"
+        cmp -s "$mdir/base.out" "$mdir/fn.out" || return 1
+        cmp -s "$mdir/base.out" "$mdir/var.out" || return 1
+    done
+
+    # Full e2e_write_platform_section parity against the baseline tr | sed pipeline
+    (
+        E2E_GIT_BIN="$mdir/fake-git"
+        cat > "$E2E_GIT_BIN" <<'SH'
+#!/bin/sh
+printf 'git version 2.45.0\n'
+SH
+        chmod +x "$E2E_GIT_BIN"
+        e2e_platform() { printf 'linux'; }
+        e2e_machine_text() {
+            printf 'CPU | Foo\\Bar & Baz\r\n8 logical processors; Linux\n'
+        }
+        E2E_SKIPPED_COMMANDS=$'cmd-a|cmd-b\ncmd-c '
+        E2E_COMMAND_SAME_OR_DOCUMENTED=2
+        E2E_DRIFT_FAILURES=0
+        E2E_IDE_FAILURES=0
+        E2E_COMMAND_RESULTS=(
+            'status|inspect|same as plain Git|clean output with a|b & c\d'
+            'log|inspect|documented|nested|pipes||and $HOME `tick` *'
+        )
+        E2E_DRIFT_RESULTS=(
+            'drift-case|rule a&b|pass|evidence|with|pipes\and\slashes'
+        )
+        E2E_IDE_RESULTS=(
+            'vscode|pass|replayed|ok & clean'
+            'jetbrains|not captured|pending|manual\session'
+        )
+
+        e2e_write_platform_section "$mdir/section.actual" '2026-01-01T00:00:00Z' 'PASS: all rows ok'
+
+        # Reference baseline using the original tr | sed pipeline
+        local git_version platform machine title total same_count row cmd category result evidence case_name expected ide
+        git_version="$("$E2E_GIT_BIN" version 2>/dev/null || printf 'unknown Git')"
+        platform="$(e2e_platform)"
+        machine="$(e2e_machine_text)"
+        total="${#E2E_COMMAND_RESULTS[@]}"
+        same_count="$E2E_COMMAND_SAME_OR_DOCUMENTED"
+        title='Linux'
+        {
+            printf '## %s\n\n' "$title"
+            printf -- '- Generated: `%s`\n' '2026-01-01T00:00:00Z'
+            printf -- '- Git: `%s`\n' "$git_version"
+            printf -- '- Platform: `%s`\n' "$platform"
+            printf -- '- Machine: %s\n' "$(baseline_md_escape "$machine")"
+            if [ -n "${E2E_SKIPPED_COMMANDS:-}" ]; then
+                printf -- '- Rows not planned because this Git does not list them: `%s`\n' "$(baseline_md_escape "$E2E_SKIPPED_COMMANDS")"
+            fi
+            printf '\n### Pass bar\n\n%s.\n\n' 'PASS: all rows ok'
+            printf 'Command rows passing as same or documented: %d of %d. Drift failures: %d. IDE replay failures: %d.\n\n' "$same_count" "$total" "$E2E_DRIFT_FAILURES" "$E2E_IDE_FAILURES"
+            printf '### Command matrix\n\n'
+            printf '| Command | Category | Result | Evidence |\n| --- | --- | --- | --- |\n'
+            for row in "${E2E_COMMAND_RESULTS[@]}"; do
+                IFS='|' read -r cmd category result evidence <<< "$row"
+                printf '| `%s` | %s | %s | %s |\n' "$cmd" "$(baseline_md_escape "$category")" "$(baseline_md_escape "$result")" "$(baseline_md_escape "$evidence")"
+            done
+            printf '\n### Drift matrix\n\n'
+            printf '| Case | Expected rule | Result | Evidence |\n| --- | --- | --- | --- |\n'
+            for row in "${E2E_DRIFT_RESULTS[@]}"; do
+                IFS='|' read -r case_name expected result evidence <<< "$row"
+                printf '| `%s` | %s | %s | %s |\n' "$case_name" "$(baseline_md_escape "$expected")" "$(baseline_md_escape "$result")" "$(baseline_md_escape "$evidence")"
+            done
+            printf '\n### IDE replay\n\n'
+            printf '| IDE | Result | Evidence |\n| --- | --- | --- |\n'
+            for row in "${E2E_IDE_RESULTS[@]}"; do
+                IFS='|' read -r ide result evidence <<< "$row"
+                printf '| %s | %s | %s |\n' "$ide" "$(baseline_md_escape "$result")" "$(baseline_md_escape "$evidence")"
+            done
+            printf '\n'
+        } > "$mdir/section.expected"
+    ) || return 1
+    cmp -s "$mdir/section.expected" "$mdir/section.actual"
+}
+check 'e2e_md_escape, e2e_md_escape_var, and e2e_write_platform_section match baseline byte for byte' md_escape_parity
 
 if [ -n "$slow_pid" ]; then
     slow_scenario_times_out() {

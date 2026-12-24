@@ -472,6 +472,44 @@ def run_verification(screenshots_dir: Path | None) -> None:
                         timeout=3000,
                     )
 
+            # 1b. Verify resolved hunk editors are native <textarea> elements with aria-labelledby
+            assert page.locator('#resolved-hunks-container [contenteditable="true"]').count() == 0, (
+                "Expected no contenteditable hunk editors in #resolved-hunks-container"
+            )
+            hunk_editors = page.locator("#resolved-hunks-container textarea.hunk-card-editor")
+            assert hunk_editors.count() == 2, f"Expected 2 native textarea hunk editors, got {hunk_editors.count()}"
+            for idx in range(hunk_editors.count()):
+                editor = hunk_editors.nth(idx)
+                head_id = editor.get_attribute("aria-labelledby")
+                assert head_id, f"Expected aria-labelledby on hunk editor #{idx}"
+                head_el = page.locator(f"#{head_id}")
+                assert head_el.count() == 1, f"Expected matching header #{head_id} for hunk editor #{idx}"
+                expected_name = " ".join((head_el.inner_text() or "").split())
+                # Verify accessibility tree accessible name matches header text via get_by_role
+                assert page.get_by_role("textbox", name=expected_name).count() == 1, (
+                    f"Expected textbox accessible name {expected_name!r} for hunk editor #{idx}"
+                )
+
+            # Clicking an unselected hunk card's textarea must keep focus and allow typing to resolve pending hunk
+            second_editor = hunk_editors.nth(1)
+            second_editor.click()
+            active_editor_idx = page.evaluate(
+                "() => document.activeElement && document.activeElement.getAttribute('data-hunk-editor')"
+            )
+            assert active_editor_idx == "1", (
+                f"Expected clicking unselected hunk textarea to preserve focus on editor 1, got {active_editor_idx!r}"
+            )
+            second_editor.fill("fn verify_token(token: &str) -> Result<Claims, AuthError> {\n    Ok(Claims::default())\n}")
+            assert "2/2" in (page.locator("#conflict-queue-list .queue-item-btn.is-selected").inner_text() or ""), (
+                "Expected typing resolved text in pending hunk textarea to update queue count to 2/2"
+            )
+            if screenshots_dir is not None:
+                screenshots_dir.mkdir(parents=True, exist_ok=True)
+                page.screenshot(
+                    path=str(screenshots_dir / "conflict-resolver-textarea-editor.png"),
+                    full_page=False,
+                )
+
             # 2. Verify overlay focus management, Escape dismissal, and scroll clearance
             _verify_overlay_focus_and_clearance(browser, port, screenshots_dir)
 
