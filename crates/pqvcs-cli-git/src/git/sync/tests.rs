@@ -3565,3 +3565,5 @@ fn rescue_unborn_and_unmapped_fallback_reads_each_git_tree_at_most_once() {
     );
     assert_eq!(blob_reads, 5);
 }
+
+mod recovery_baseline_tests;

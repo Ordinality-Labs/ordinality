@@ -60,17 +60,21 @@ class SccacheProbeTest(unittest.TestCase):
         include_jq: bool = True,
         include_python3: bool = True,
         sccache_present: bool = True,
+        cc_present: bool = True,
         extra_env: dict[str, str] | None = None,
     ) -> tuple[dict[str, str], dict[str, str], subprocess.CompletedProcess[str]]:
         bin_dir = self.tmp_root / f"bin_{len(list(self.tmp_root.iterdir()))}"
         bin_dir.mkdir()
+        # Git Bash resolves a Windows-path shebang poorly; use its own /usr/bin/bash.
+        bash_bin = "/usr/bin/bash" if os.name == "nt" else shutil.which("bash")
+
+        if cc_present:
+            write_executable(bin_dir / "cc", f"#!{bash_bin}\nexit 0\n")
 
         if sccache_present:
             payload_file = bin_dir / "stats.json"
             if stats_payload is not None:
                 payload_file.write_text(stats_payload, encoding="utf-8")
-            # Git Bash resolves a Windows-path shebang poorly; use its own /usr/bin/bash.
-            bash_bin = "/usr/bin/bash" if os.name == "nt" else shutil.which("bash")
             write_executable(
                 bin_dir / "sccache",
                 f"""#!{bash_bin}
@@ -98,33 +102,25 @@ exit 0
                 shutil.copy(os.path.realpath(source), bin_dir / "jq.exe")
             elif os.name == "nt":
                 # python.exe needs its DLLs beside it, so a copy would not run: use a shim.
-                write_executable(
-                    bin_dir / name,
-                    f'#!/usr/bin/bash\nexec "{Path(source).as_posix()}" "$@"\n',
-                )
+                write_executable(bin_dir / name, f'#!/usr/bin/bash\nexec "{Path(source).as_posix()}" "$@"\n')
             else:
                 os.symlink(source, bin_dir / name)
 
         # Keep PATH minimal so we can reliably test jq-absent and python3-fallback paths.
-        env = {
-            "PATH": str(bin_dir),
-            "HOME": str(self.tmp_root),
-        }
         github_env = bin_dir / "github_env"
         github_output = bin_dir / "github_output"
         github_env.write_text("", encoding="utf-8")
         github_output.write_text("", encoding="utf-8")
-        env["GITHUB_ENV"] = str(github_env)
-        env["GITHUB_OUTPUT"] = str(github_output)
+        env = {
+            "PATH": str(bin_dir),
+            "HOME": str(self.tmp_root),
+            "GITHUB_ENV": str(github_env),
+            "GITHUB_OUTPUT": str(github_output),
+        }
         if extra_env:
             env.update(extra_env)
 
-        result = subprocess.run(
-            [shutil.which("bash"), str(SCCACHE_PROBE)],
-            env=env,
-            capture_output=True,
-            text=True,
-        )
+        result = subprocess.run([shutil.which("bash"), str(SCCACHE_PROBE)], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return (
             parse_kv(github_env.read_text(encoding="utf-8")),
@@ -136,9 +132,7 @@ exit 0
     def test_compact_json_with_jq_enables_sccache(self) -> None:
         gh_env, gh_out, _ = self.run_probe(
             '{"effective_cache_mode":"Local","stats":{"compile_requests":0}}\n',
-            include_jq=True,
-            include_python3=False,
-            extra_env={"SCCACHE_DIR": "/tmp/sccache"},
+            include_jq=True, include_python3=False, extra_env={"SCCACHE_DIR": "/tmp/sccache"},
         )
         self.assertEqual(gh_out.get("enabled"), "true")
         self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "sccache")
@@ -147,52 +141,71 @@ exit 0
     @unittest.skipUnless(shutil.which("jq"), "requires jq")
     def test_pretty_printed_json_with_jq_enables_sccache(self) -> None:
         pretty = '{\n  "stats": {\n    "compile_requests": 0\n  },\n  "effective_cache_mode": "Local"\n}\n'
-        gh_env, gh_out, _ = self.run_probe(
-            pretty,
-            include_jq=True,
-            include_python3=False,
-        )
+        gh_env, gh_out, _ = self.run_probe(pretty, include_jq=True, include_python3=False)
         self.assertEqual(gh_out.get("enabled"), "true")
         self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "sccache")
+        self.assertEqual(gh_env.get("CC"), "sccache cc")
 
     def test_pretty_printed_json_python3_fallback_when_jq_absent(self) -> None:
-        pretty = '{\n  "effective_cache_mode" :  "Local"\n}\n'
-        gh_env, gh_out, _ = self.run_probe(
-            pretty,
-            include_jq=False,
-            include_python3=True,
-        )
+        gh_env, gh_out, _ = self.run_probe('{\n  "effective_cache_mode" :  "Local"\n}\n', include_jq=False, include_python3=True)
         self.assertEqual(gh_out.get("enabled"), "true")
         self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "sccache")
+        self.assertEqual(gh_env.get("CC"), "sccache cc")
+
+    def test_live_sccache_cc_wrapping_modes(self) -> None:
+        cases = (
+            ("remote_backend", '{"effective_cache_mode":"Redis"}\n', True, None, "sccache cc"),
+            ("missing_cc", '{"effective_cache_mode":"Local"}\n', False, None, None),
+            ("custom_cc", '{"effective_cache_mode":"Local"}\n', True, {"CC": "clang"}, None),
+        )
+        for label, payload, cc_present, extra_env, expected_cc in cases:
+            with self.subTest(case=label):
+                gh_env, gh_out, _ = self.run_probe(
+                    payload, include_jq=False, include_python3=True, cc_present=cc_present, extra_env=extra_env
+                )
+                self.assertEqual(gh_out.get("enabled"), "true")
+                self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "sccache")
+                self.assertEqual(gh_env.get("CC"), expected_cc)
 
     def test_null_or_empty_mode_disables_and_clears_wrappers(self) -> None:
-        for payload in (
-            '{"effective_cache_mode":null}\n',
-            '{"effective_cache_mode":""}\n',
-            '{"effective_cache_mode":123}\n',
-            '{}\n',
-            '[]\n',
-            'not-json\n',
-            '',
-        ):
+        for payload in ('{"effective_cache_mode":null}\n', '{"effective_cache_mode":""}\n', '{"effective_cache_mode":123}\n', '{}\n', '[]\n', 'not-json\n', ''):
             for include_jq, include_py in ((True, False), (False, True)):
                 if include_jq and not shutil.which("jq"):
                     continue
                 with self.subTest(payload=payload, jq=include_jq, py=include_py):
-                    gh_env, gh_out, _ = self.run_probe(
-                        payload,
-                        include_jq=include_jq,
-                        include_python3=include_py,
-                    )
+                    gh_env, gh_out, _ = self.run_probe(payload, include_jq=include_jq, include_python3=include_py)
                     self.assertEqual(gh_out.get("enabled"), "false")
                     self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "")
                     self.assertEqual(gh_env.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
+                    self.assertNotIn("CC", gh_env)
 
     def test_missing_sccache_disables_and_clears_wrappers(self) -> None:
         gh_env, gh_out, _ = self.run_probe(None, sccache_present=False)
         self.assertEqual(gh_out.get("enabled"), "false")
         self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "")
         self.assertEqual(gh_env.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
+        self.assertNotIn("CC", gh_env)
+
+    def test_fallback_clears_sccache_cc_and_preserves_custom_cc(self) -> None:
+        for cc_val in ("sccache cc", "/usr/local/bin/sccache cc", "sccache", "/opt/bin/sccache", "  sccache gcc"):
+            for sccache_present, payload in ((True, '{"effective_cache_mode":null}\n'), (False, None)):
+                with self.subTest(clear_cc=cc_val, sccache_present=sccache_present):
+                    gh_env, gh_out, _ = self.run_probe(
+                        payload, include_jq=False, include_python3=True, sccache_present=sccache_present, extra_env={"CC": cc_val}
+                    )
+                    self.assertEqual(gh_out.get("enabled"), "false")
+                    self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "")
+                    self.assertEqual(gh_env.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
+                    self.assertEqual(gh_env.get("CC"), "")
+        for cc_val in ("clang", "/usr/bin/clang", "ccache gcc", "clang -I/tmp/sccache"):
+            with self.subTest(preserve_cc=cc_val):
+                gh_env, gh_out, _ = self.run_probe(
+                    '{"effective_cache_mode":null}\n', include_jq=False, include_python3=True, extra_env={"CC": cc_val}
+                )
+                self.assertEqual(gh_out.get("enabled"), "false")
+                self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "")
+                self.assertEqual(gh_env.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
+                self.assertNotIn("CC", gh_env)
 
 
 @unittest.skipUnless(shutil.which("bash"), "warm-cache.sh tests need bash")
@@ -200,37 +213,31 @@ class WarmCacheScriptTest(unittest.TestCase):
     def test_warm_cache_invokes_all_linux_ci_lane_targets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_root = Path(tmp)
-            fake_home = tmp_root / "home"
-            fake_bin = tmp_root / "bin"
+            fake_home, fake_bin = tmp_root / "home", tmp_root / "bin"
             fake_bin.mkdir()
-            log_file = tmp_root / "commands.log"
+            log_file, env_log = tmp_root / "commands.log", tmp_root / "env.log"
 
             # Build a tiny tar stream containing a mock scripts/check.sh.
             src_dir = tmp_root / "src"
             (src_dir / "scripts").mkdir(parents=True)
             write_executable(
                 src_dir / "scripts" / "check.sh",
-                f'#!/usr/bin/env bash\necho "check.sh $*" >> "{log_file}"\n',
+                f'#!/usr/bin/env bash\necho "check.sh $*" >> "{log_file}"\necho "check.sh DEV=${{CARGO_PROFILE_DEV_DEBUG:-}} TEST=${{CARGO_PROFILE_TEST_DEBUG:-}}" >> "{env_log}"\n',
             )
             tar_path = tmp_root / "repo.tar"
             with tarfile.open(tar_path, "w") as tf:
                 tf.add(src_dir / "scripts" / "check.sh", arcname="scripts/check.sh")
 
-            write_executable(
-                fake_bin / "sccache",
-                f'#!/usr/bin/env bash\necho "sccache $*" >> "{log_file}"\n',
-            )
+            write_executable(fake_bin / "sccache", f'#!/usr/bin/env bash\necho "sccache $*" >> "{log_file}"\n')
             write_executable(
                 fake_bin / "cargo",
-                f'#!/usr/bin/env bash\necho "cargo $*" >> "{log_file}"\n',
+                f'#!/usr/bin/env bash\necho "cargo $*" >> "{log_file}"\necho "cargo DEV=${{CARGO_PROFILE_DEV_DEBUG:-}} TEST=${{CARGO_PROFILE_TEST_DEBUG:-}}" >> "{env_log}"\n',
             )
 
             # Rewrite /home/runner/work to a writable temp path via a patched copy for the test.
             patched = tmp_root / "warm-cache.sh"
             patched.write_text(
-                WARM_CACHE_SH.read_text(encoding="utf-8").replace(
-                    "/home/runner/work", (fake_home / "work").as_posix()
-                ),
+                WARM_CACHE_SH.read_text(encoding="utf-8").replace("/home/runner/work", (fake_home / "work").as_posix()),
                 encoding="utf-8",
             )
             patched.chmod(0o755)
@@ -239,30 +246,23 @@ class WarmCacheScriptTest(unittest.TestCase):
             env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
             env["SCCACHE_DIR"] = str(tmp_root / "sccache")
             with open(tar_path, "rb") as stdin_handle:
-                result = subprocess.run(
-                    [shutil.which("bash"), patched.as_posix(), "ordinality"],
-                    stdin=stdin_handle,
-                    env=env,
-                    capture_output=True,
-                )
-            self.assertEqual(
-                result.returncode,
-                0,
-                result.stdout.decode(errors="replace") + result.stderr.decode(errors="replace"),
-            )
+                result = subprocess.run([shutil.which("bash"), patched.as_posix(), "ordinality"], stdin=stdin_handle, env=env, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout.decode(errors="replace") + result.stderr.decode(errors="replace"))
 
             commands = log_file.read_text(encoding="utf-8").splitlines()
-            self.assertIn("check.sh --compile-only", commands)
-            self.assertIn("cargo build --locked -p pqvcs-e5-test-adapter", commands)
-            self.assertIn("cargo build --locked -p pqvcs-feature-qualification-adapter", commands)
-            self.assertIn(
+            for expected in (
+                "check.sh --compile-only",
+                "cargo build --locked -p pqvcs-e5-test-adapter",
+                "cargo build --locked -p pqvcs-feature-qualification-adapter",
+                "cargo build --locked -p pqvcs-sign",
+                "cargo build --locked -p pqvcs-cli --bin ord",
                 "cargo nextest run --locked --no-run --profile ci -p pqvcs-cli --features fault-injection --test fault_integration",
-                commands,
-            )
-            self.assertIn(
                 "cargo test --locked --no-run -p pqvcs-hosted-client --lib",
-                commands,
-            )
+            ):
+                self.assertIn(expected, commands)
+
+            env_lines = env_log.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(env_lines and all("DEV=0 TEST=0" in line for line in env_lines), env_lines)
 
     def test_containerfile_keeps_warm_cache_root_owned(self) -> None:
         text = CONTAINERFILE.read_text(encoding="utf-8")
