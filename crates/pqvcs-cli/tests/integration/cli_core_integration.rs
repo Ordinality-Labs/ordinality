@@ -25,6 +25,8 @@ mod cli_recovery_bugreport;
 mod cli_reshape;
 mod cli_restore;
 mod cli_save;
+#[cfg(unix)]
+mod cli_save_editor;
 mod cli_shelve;
 mod cli_show_range_diff;
 mod cli_status;
