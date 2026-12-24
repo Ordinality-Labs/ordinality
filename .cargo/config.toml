@@ -1,11 +1,15 @@
 # Fast linking with mold on x86-64 Linux is enabled dynamically via
 # CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS in Containerfile, CI workflows,
-# and scripts/check.sh when mold is installed, so hosts without mold still build.
-# Note: setting CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS replaces the
-# target rustflags below; scripts/cargo-env.sh preserves split debuginfo via
-# CARGO_PROFILE_DEV_SPLIT_DEBUGINFO and CARGO_PROFILE_TEST_SPLIT_DEBUGINFO.
-[target.x86_64-unknown-linux-gnu]
+# and scripts/cargo-env.sh when mold is installed, so hosts without mold still
+# build using the toolchain lld fallback below. Setting
+# CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
+# appends after `-fuse-ld=lld` and takes precedence in GCC and Clang while
+# preserving Linux split-debuginfo from `[target.'cfg(target_os = "linux")']`.
+[target.'cfg(target_os = "linux")']
 rustflags = ["-C", "split-debuginfo=unpacked"]
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]
 
 # Use lld-link by default for direct Cargo runs on Windows MSVC.
 # On hosts without lld-link on PATH, override with

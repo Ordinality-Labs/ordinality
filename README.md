@@ -57,7 +57,7 @@ coding agent, creates and verifies a portable proof bundle offline, and rolls
 back the agent run in one command:
 
 ```console
-$ export ORD="${ORD:-ordinality}"   # or path to target/release/ord
+$ export ORD="${ORD:-ordinality}"   # or path to target/release-dist/ord
 $ "$ORD" init
 initialized ord repository at /tmp/ord-demo.7B8HHZ/repo
   git colocation: active
@@ -225,16 +225,16 @@ Build the two command-line tools:
 
 ```console
 rustup toolchain install
-cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
+cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
 ```
 
 The binaries are then:
 
 ```text
-target/release/ord              # Linux / macOS
-target/release/pqvcs-sign       # Linux / macOS
-target\release\ord.exe          # Windows
-target\release\pqvcs-sign.exe   # Windows
+target/release-dist/ord              # Linux / macOS
+target/release-dist/pqvcs-sign       # Linux / macOS
+target\release-dist\ord.exe          # Windows
+target\release-dist\pqvcs-sign.exe   # Windows
 ```
 
 **Entropy source configuration:** `.cargo/config.toml` sets
@@ -254,7 +254,7 @@ To build and install from local source with the collision-aware installer, pass
 On Linux / macOS:
 
 ```console
-scripts/install-ord.sh --bin target/release/ord --alias-only
+scripts/install-ord.sh --bin target/release-dist/ord --alias-only
 # or build and install in one step with: scripts/install-ord.sh --from-source --alias-only
 ordinality version --json
 ```
@@ -262,7 +262,7 @@ ordinality version --json
 On native Windows (PowerShell 7):
 
 ```powershell
-pwsh scripts/install-ord.ps1 -Bin target\release\ord.exe -AliasOnly
+pwsh scripts/install-ord.ps1 -Bin target\release-dist\ord.exe -AliasOnly
 # or build and install in one step with: pwsh scripts/install-ord.ps1 -FromSource -AliasOnly
 ordinality version --json
 ```
@@ -419,7 +419,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 
 Run the automated five-minute Ordinality Proof demo in one command—either in
 Docker without installing Rust locally, or from a source checkout after
-building `ord` with `cargo build --locked --release -p pqvcs-cli -p pqvcs-sign`
+building `ord` with `cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign`
 (requires Python 3):
 
 ```console
@@ -439,6 +439,7 @@ pwsh scripts/m5-demo-contract.ps1
 ```
 
 The runner selects `ord` in precedence order: `--ord <path>`, `ORD_BIN`,
+`target/release-dist/ord` (or `target\release-dist\ord.exe` on Windows),
 `target/release/ord` (or `target\release\ord.exe` on Windows),
 `target/debug/ord`, and finally `ord` on `PATH` (such as `/usr/local/bin/ord`
 in Docker and Codespaces). On Linux, Step 6 isolates verification via `unshare`
@@ -461,10 +462,10 @@ normal Ordinality or signing key stores.
 
 ```bash
 # Build first, from the repository root.
-cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
+cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
 
-ORD="$PWD/target/release/ord"
-PQSIGN="$PWD/target/release/pqvcs-sign"
+ORD="$PWD/target/release-dist/ord"
+PQSIGN="$PWD/target/release-dist/pqvcs-sign"
 DEMO="$(mktemp -d)"
 export PQVCS_KEY_DIR="$DEMO/ord-keys"
 
@@ -510,11 +511,11 @@ not write to your normal Ordinality key store.
 
 ```powershell
 # Build first, from the repository root.
-cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
+cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
 
 $RepoRoot = (Get-Location).Path
-$Ord = Join-Path $RepoRoot 'target\release\ord.exe'
-$PqSign = Join-Path $RepoRoot 'target\release\pqvcs-sign.exe'
+$Ord = Join-Path $RepoRoot 'target\release-dist\ord.exe'
+$PqSign = Join-Path $RepoRoot 'target\release-dist\pqvcs-sign.exe'
 $Demo = Join-Path $env:TEMP ("ord-preview-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $Demo | Out-Null
 $env:PQVCS_KEY_DIR = Join-Path $Demo 'ord-keys'
