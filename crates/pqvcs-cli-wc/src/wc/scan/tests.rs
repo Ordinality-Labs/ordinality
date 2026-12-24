@@ -292,6 +292,7 @@ fn folded_skip_paths_match_case_and_normalization_variants_without_duplicates() 
     let rules = GitWcRules {
         symlinks_as_files: cfg!(windows),
         sparse: vec![b"Sparse/Hidden.txt".to_vec()],
+        ..GitWcRules::default()
     };
     let (report, _) =
         snapshot_with_rules(&f.repo, &mut f.idx, &f.device, &[], &[], rules, None).unwrap();
@@ -601,5 +602,141 @@ fn symlink_fast_path_respects_racy_margin_and_non_symlink_records() {
     assert_eq!(
         tree(&f)["link"],
         (EntryKind::Symlink, b"real_target".to_vec())
+    );
+}
+
+#[test]
+fn add_excludes_uses_pre_resolved_excludes_and_falls_back_when_unset() {
+    let make_colocated = || {
+        let f = setup();
+        let root = root(&f);
+        write(&f, ".ord/git/config", b"format = 1\n");
+        fs::create_dir_all(root.join(".git").join("info")).unwrap();
+        write(&f, ".git/info/exclude", b"*.frominfo\n");
+
+        let cfg_excludes = root.join(".git").join("cfg-excludes");
+        fs::write(&cfg_excludes, b"*.fromcfg\n").unwrap();
+        let cfg_path = cfg_excludes.display().to_string().replace('\\', "/");
+        write(
+            &f,
+            ".git/config",
+            format!("[core]\n\texcludesFile = {cfg_path}\n").as_bytes(),
+        );
+
+        let cached_excludes = root.join(".git").join("cached-excludes");
+        fs::write(&cached_excludes, b"*.fromcache\n").unwrap();
+
+        write(&f, "a.fromcfg", b"1");
+        write(&f, "b.fromcache", b"2");
+        write(&f, "c.frominfo", b"3");
+        write(&f, "d.keep", b"4");
+        (
+            f,
+            cached_excludes,
+            root.join(".git").join("info").join("exclude"),
+        )
+    };
+
+    // 1. Pre-resolved `Some([ExcludesFile, InfoExclude])`: skips `.git/config`,
+    //    applies `cached_excludes` and `.git/info/exclude`.
+    let (mut f, cached_excludes, info_exclude) = make_colocated();
+    let rules_cached = GitWcRules {
+        excludes: Some(vec![
+            (ExcludeSource::ExcludesFile, cached_excludes),
+            (ExcludeSource::InfoExclude, info_exclude),
+        ]),
+        ..GitWcRules::default()
+    };
+    let (report, _) =
+        snapshot_with_rules(&f.repo, &mut f.idx, &f.device, &[], &[], rules_cached, None).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let t = tree(&f);
+    assert!(
+        t.contains_key("a.fromcfg"),
+        "cached excludes must skip .git/config"
+    );
+    assert!(
+        !t.contains_key("b.fromcache"),
+        "cached excludes file must be applied"
+    );
+    assert!(
+        !t.contains_key("c.frominfo"),
+        ".git/info/exclude must still be applied"
+    );
+    assert!(t.contains_key("d.keep"));
+
+    // 2. Pre-resolved `Some([InfoExclude])` (e.g. `core.excludesFile = ""`):
+    //    skips `.git/config` and applies only `.git/info/exclude`.
+    let (mut f, _, info_exclude) = make_colocated();
+    let rules_disabled = GitWcRules {
+        excludes: Some(vec![(ExcludeSource::InfoExclude, info_exclude)]),
+        ..GitWcRules::default()
+    };
+    let (report, _) = snapshot_with_rules(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &[],
+        &[],
+        rules_disabled,
+        None,
+    )
+    .unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let t = tree(&f);
+    assert!(
+        t.contains_key("a.fromcfg"),
+        "disabled cached excludes must skip .git/config"
+    );
+    assert!(t.contains_key("b.fromcache"));
+    assert!(!t.contains_key("c.frominfo"));
+    assert!(t.contains_key("d.keep"));
+
+    // 3. Default `GitWcRules` (`excludes: None`): falls back to reading
+    //    `.git/config` via `git_excludes`.
+    let (mut f, _, _) = make_colocated();
+    let (report, _) = snapshot_with_rules(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &[],
+        &[],
+        GitWcRules::default(),
+        None,
+    )
+    .unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let t = tree(&f);
+    assert!(
+        !t.contains_key("a.fromcfg"),
+        "fallback must read core.excludesFile from .git/config"
+    );
+    assert!(t.contains_key("b.fromcache"));
+    assert!(!t.contains_key("c.frominfo"));
+    assert!(t.contains_key("d.keep"));
+}
+
+#[test]
+fn scan_honors_pre_resolved_excludes_file_from_git_wc_rules() {
+    let mut f = setup();
+    let custom_ignore = f.repo.dir().join("custom-global-ignore");
+    fs::write(&custom_ignore, b"*.secret\n").unwrap();
+    write(&f, "keep.txt", b"visible");
+    write(&f, "hidden.secret", b"ignored");
+
+    // Non-colocated repo: git_excludes() would return None, so ignoring
+    // `hidden.secret` proves scan.rs used GitWcRules.excludes directly.
+    let rules = GitWcRules {
+        excludes: Some(vec![(ExcludeSource::ExcludesFile, custom_ignore)]),
+        ..GitWcRules::default()
+    };
+    let (report, _) =
+        snapshot_with_rules(&f.repo, &mut f.idx, &f.device, &[], &[], rules, None).unwrap();
+    assert!(report.op.is_some());
+    let entries = tree(&f);
+    assert!(entries.contains_key("keep.txt"));
+    assert!(
+        !entries.contains_key("hidden.secret"),
+        "scan should honor ExcludeSource::ExcludesFile passed via GitWcRules"
     );
 }
