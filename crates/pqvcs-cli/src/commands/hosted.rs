@@ -461,7 +461,7 @@ fn unenroll(repo: &Repo, args: &UnenrollArgs, ctx: &RunContext) -> Result<(), Cl
         ));
     }
     let path = pin_path(repo);
-    fs::remove_file(&path).map_err(|source| io_error(&path, source))?;
+    fs::remove_file(&path).map_err(|source| CliError::io(path.as_path(), source))?;
     let parent = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
@@ -507,7 +507,8 @@ fn trust_publisher(
     let key_file = PublicKeyFile::decode(&bytes)
         .map_err(|error| hosted_error(&format!("invalid publisher public key file: {error}")))?;
     let signers_dir = repo.dir().join("signers");
-    fs::create_dir_all(&signers_dir).map_err(|source| io_error(&signers_dir, source))?;
+    fs::create_dir_all(&signers_dir)
+        .map_err(|source| CliError::io(signers_dir.as_path(), source))?;
     crate::keys::ensure_signer_file(repo, &key_file.key)?;
     crate::term::print_human(
         &format!(
@@ -723,15 +724,15 @@ fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, CliError> {
     match regular_file::read_bounded(path, max) {
         Ok(BoundedFile::Bytes(bytes)) => Ok(bytes),
         Ok(BoundedFile::TooLarge) => Err(hosted_error("bounded input exceeds the size limit")),
-        Ok(BoundedFile::NotFound) => Err(io_error(
+        Ok(BoundedFile::NotFound) => Err(CliError::io(
             path,
             std::io::Error::from(std::io::ErrorKind::NotFound),
         )),
-        Ok(BoundedFile::NotRegular) => Err(io_error(
+        Ok(BoundedFile::NotRegular) => Err(CliError::io(
             path,
             std::io::Error::new(std::io::ErrorKind::InvalidData, "expected a regular file"),
         )),
-        Err(source) => Err(io_error(path, source)),
+        Err(source) => Err(CliError::io(path, source)),
     }
 }
 
@@ -740,7 +741,7 @@ fn staged_policy_bytes(repo: &Repo, digest: [u8; 48]) -> Result<Option<Vec<u8>>,
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(io_error(&path, source)),
+        Err(source) => return Err(CliError::io(path.as_path(), source)),
     };
     let stored = StoredRecord::decode(&bytes)
         .map_err(|error| hosted_error(&format!("invalid staged policy release: {error}")))?;
@@ -760,10 +761,10 @@ fn staged_policy_bytes(repo: &Repo, digest: [u8; 48]) -> Result<Option<Vec<u8>>,
 
 fn stage_policy_release(repo: &Repo, digest: [u8; 48], bytes: &[u8]) -> Result<PathBuf, CliError> {
     let dir = repo.dir().join(POLICY_DIR);
-    fs::create_dir_all(&dir).map_err(|source| io_error(&dir, source))?;
+    fs::create_dir_all(&dir).map_err(|source| CliError::io(dir.as_path(), source))?;
     let path = dir.join(hex::encode(digest));
     if path.exists() {
-        let existing = fs::read(&path).map_err(|source| io_error(&path, source))?;
+        let existing = fs::read(&path).map_err(|source| CliError::io(path.as_path(), source))?;
         if existing != bytes {
             return Err(hosted_error(
                 "a different signed release already occupies the staged policy digest",
@@ -773,7 +774,7 @@ fn stage_policy_release(repo: &Repo, digest: [u8; 48], bytes: &[u8]) -> Result<P
         write_atomic(&path, bytes)?;
     }
     flush_dir(&dir)?;
-    let reread = fs::read(&path).map_err(|source| io_error(&path, source))?;
+    let reread = fs::read(&path).map_err(|source| CliError::io(path.as_path(), source))?;
     if reread != bytes {
         return Err(hosted_error(
             "staged policy release did not survive sync and reread",
@@ -852,12 +853,12 @@ fn read_pin_optional(repo: &Repo) -> Result<Option<LocalEnrollmentPin>, CliError
             return Err(hosted_error("enrollment pin exceeds the size limit"));
         }
         Ok(BoundedFile::NotRegular) => {
-            return Err(io_error(
-                &path,
+            return Err(CliError::io(
+                path,
                 std::io::Error::new(std::io::ErrorKind::InvalidData, "expected a regular file"),
             ));
         }
-        Err(source) => return Err(io_error(&path, source)),
+        Err(source) => return Err(CliError::io(path, source)),
     };
     LocalEnrollmentPin::decode(&bytes)
         .map(Some)
@@ -880,13 +881,13 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
         .unwrap_or(PIN_FILE);
     let (temp, mut file) =
         temp_name::create_temp_file(parent, |suffix| format!("{file_name}.tmp-{suffix}"))
-            .map_err(|(err_path, source)| io_error(&err_path, source))?;
+            .map_err(|(err_path, source)| CliError::io(err_path, source))?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     let renamed = written.and_then(|()| atomic_rename::rename_with_retry(&temp, path));
     if let Err(source) = renamed {
         let _ = fs::remove_file(&temp);
-        return Err(io_error(path, source));
+        return Err(CliError::io(path, source));
     }
     flush_dir(parent)
 }
@@ -1155,144 +1156,5 @@ fn hosted_error(message: &str) -> CliError {
     CliError::HostedEnrollment(message.to_owned())
 }
 
-fn io_error(path: &Path, source: std::io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use pqvcs_kernel::crypto::keys::KeyPair;
-    use pqvcs_kernel::hash::HashAlgorithm;
-    use pqvcs_kernel::history::ChangeId;
-    use pqvcs_kernel::record::SignedRecord;
-    use pqvcs_wire::change_proof::canonical_policy_digest;
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(name: &str) -> Self {
-            let path = crate::test_tmp::temp_root().join(format!(
-                "pqvcs-cli-hosted-test-{name}-{}-{}",
-                std::process::id(),
-                hex::encode(ChangeId::random().unwrap().0)
-            ));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn policy_import_refuses_undecodable_policy_bytes_before_staging_or_activation() {
-        let dir = TempDir::new("undecodable-policy");
-        let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-        let key = KeyPair::generate(Profile::Default).unwrap();
-        let signer_dir = repo.dir().join("signers");
-        fs::create_dir_all(&signer_dir).unwrap();
-        fs::write(
-            signer_dir.join(hex::encode(key.key_id().as_bytes())),
-            PublicKeyFile {
-                key: key.public().clone(),
-            }
-            .encode()
-            .unwrap(),
-        )
-        .unwrap();
-
-        let identity = HostedRepositoryIdentity::new(
-            repo.config().repository,
-            repo.config().format,
-            repo.config().hash.name().as_bytes().to_vec(),
-            PROFILE_DEFAULT_ID.to_vec(),
-        )
-        .unwrap();
-        let scope = HostedScope::new(
-            [1; 16],
-            identity,
-            [2; 16],
-            [3; 16],
-            b"refs/heads/main".to_vec(),
-        )
-        .unwrap();
-        let preview = EnrollmentPreview::new(
-            scope,
-            *key.key_id().as_bytes(),
-            BTreeSet::from([HostedGrant::EnrolledReader]),
-            TransferChoices::none().with(TransferKind::PolicyDistribution),
-            BTreeSet::from([EvidenceClass::PolicyReleases]),
-            RetentionTerms {
-                retention_ms: 100_000,
-                cancellation_export_ms: 10_000,
-            },
-            [4; 48],
-        )
-        .unwrap();
-        let digest = preview.digest().unwrap();
-        let pin = LocalEnrollmentPin::approve(preview, digest).unwrap();
-        let pin_bytes = pin.encode_vec().unwrap();
-        write_atomic(&pin_path(&repo), &pin_bytes).unwrap();
-
-        let invalid_policy_bytes = b"not-a-canonical-policy".to_vec();
-        let policy_digest = canonical_policy_digest(&invalid_policy_bytes);
-        let record = HostedPolicyRelease {
-            team_id: vec![1; 16],
-            repository: repo.config().repository.to_vec(),
-            branch_or_target: b"refs/heads/main".to_vec(),
-            policy_id: vec![8; 48],
-            epoch: 0,
-            version: 0,
-            policy_digest: policy_digest.to_vec(),
-            predecessor_policy_digest: Vec::new(),
-            policy_bytes: invalid_policy_bytes,
-        };
-        let signed = SignedRecord::sign(&record, &key, Profile::Default).unwrap();
-        let release_path = dir.0.join("bad-policy.bin");
-        fs::write(
-            &release_path,
-            StoredRecord::from_signed(&signed).encode().unwrap(),
-        )
-        .unwrap();
-
-        let result = policy_import(
-            &repo,
-            &PolicyImportArgs {
-                release: release_path,
-                dry_run: false,
-                json: false,
-            },
-            &RunContext::current().unwrap(),
-        );
-        assert!(
-            result.is_err(),
-            "undecodable policy_bytes must fail closed before activation"
-        );
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("ERR_HOSTED_POLICY_MALFORMED"),
-            "expected ERR_HOSTED_POLICY_MALFORMED, got: {err}"
-        );
-        assert!(
-            !repo
-                .dir()
-                .join(POLICY_DIR)
-                .join(hex::encode(policy_digest))
-                .exists(),
-            "invalid policy release must not be staged"
-        );
-        assert_eq!(
-            fs::read(pin_path(&repo)).unwrap(),
-            pin_bytes,
-            "enrollment pin must remain unchanged on refusal"
-        );
-    }
-}
+mod tests;
