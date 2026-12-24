@@ -698,6 +698,7 @@ fn verify_no_symlink_components_walks_nested_intermediate_directories() {
 #[cfg(windows)]
 #[test]
 fn verify_no_symlink_components_walks_intermediate_dirs_across_windows_prefix_and_drive_case() {
+    use std::path::PathBuf;
     use std::process::Command;
 
     let dir = TestDir::new("hook-win-prefix-junction");
