@@ -10,6 +10,18 @@
   box-sizing: border-box;
 }
 
+html {
+  scroll-padding-top: 56px;
+}
+
+html.cli-drawer-open {
+  scroll-padding-bottom: 216px;
+}
+
+html.cli-drawer-open .app-shell {
+  padding-bottom: 216px;
+}
+
 html,
 body {
   margin: 0;
@@ -1743,6 +1755,11 @@ pre,
   line-height: 18px;
   background: var(--surface);
   color: var(--ink);
+}
+
+.cli-drawer-body:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .cli-entry {
