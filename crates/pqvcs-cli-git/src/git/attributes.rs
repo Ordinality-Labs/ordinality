@@ -507,7 +507,7 @@ impl Attributes {
 
     /// Reports whether `self` and `other` were loaded from identical
     /// `.gitattributes`, global attributes, and `.git/info/attributes` sources.
-    pub fn same_attr_sources(&self, other: &Self) -> bool {
+    pub(crate) fn same_attr_sources(&self, other: &Self) -> bool {
         self.tree_files == other.tree_files
             && self.global_bytes == other.global_bytes
             && self.info_bytes == other.info_bytes
@@ -534,9 +534,31 @@ impl Attributes {
         self.has_root_delegated_rules() || !self.delegated_file_dirs.is_empty()
     }
 
+    /// Reports whether any loaded rule or macro assigns `filter=lfs`.
+    pub fn has_lfs_filter(&self) -> bool {
+        self.any_assignment(|assignment| {
+            assignment.name.as_slice() == b"filter"
+                && matches!(&assignment.value, Value::String(value) if value.as_slice() == b"lfs")
+        })
+    }
+
+    fn any_assignment(&self, predicate: impl Fn(&Assignment) -> bool) -> bool {
+        self.info
+            .iter()
+            .flat_map(|rule| &rule.assignments)
+            .any(&predicate)
+            || self
+                .files
+                .values()
+                .flatten()
+                .flat_map(|rule| &rule.assignments)
+                .any(&predicate)
+            || self.macros.values().flatten().any(predicate)
+    }
+
     /// Reports whether any delegated rule (`filter`, `ident`, or
     /// `working-tree-encoding`) can apply to `dir` or any descendant of `dir`.
-    pub fn has_delegated_rules_in_subtree(&self, dir: &[u8]) -> bool {
+    pub(crate) fn has_delegated_rules_in_subtree(&self, dir: &[u8]) -> bool {
         self.has_root_delegated_rules()
             || self
                 .delegated_file_dirs
@@ -548,7 +570,7 @@ impl Attributes {
     /// `working-tree-encoding`) can apply to files directly inside `dir`
     /// (i.e. rules scoped to `dir`, an ancestor of `dir`, `.git/info/attributes`,
     /// global attributes, or root macros).
-    pub fn has_delegated_rules_for_dir(&self, dir: &[u8]) -> bool {
+    pub(crate) fn has_delegated_rules_for_dir(&self, dir: &[u8]) -> bool {
         self.has_root_delegated_rules()
             || self
                 .delegated_file_dirs
