@@ -885,6 +885,83 @@ fn conflicts_are_kept_until_the_file_is_edited() {
 }
 
 #[test]
+fn partial_edit_with_remaining_markers_keeps_conflict_written() {
+    let mut f = setup();
+    let c = conflict(&f);
+    let entry = Entry {
+        kind: EntryKind::Conflict,
+        target: c.clone(),
+    };
+    set_tree(&mut f, &[("multi.txt", entry)]);
+    let two_hunks = concat!(
+        "<<<<<<< ours\n",
+        "hunk1-ours\n",
+        "||||||| base\n",
+        "hunk1-base\n",
+        "=======\n",
+        "hunk1-theirs\n",
+        ">>>>>>> theirs\n",
+        "shared\n",
+        "<<<<<<< ours\n",
+        "hunk2-ours\n",
+        "||||||| base\n",
+        "hunk2-base\n",
+        "=======\n",
+        "hunk2-theirs\n",
+        ">>>>>>> theirs\n",
+    )
+    .as_bytes();
+    write(&f, "multi.txt", two_hunks);
+    let written_id = blob(&f, two_hunks);
+    put_record(
+        &f,
+        "multi.txt",
+        PathState::ConflictWritten {
+            conflict: c.clone(),
+            written: Some(written_id.clone()),
+        },
+    );
+
+    // Resolve hunk 1, leaving hunk 2's diff3 markers intact.
+    let partial = concat!(
+        "hunk1-resolved\n",
+        "shared\n",
+        "<<<<<<< ours\n",
+        "hunk2-ours\n",
+        "||||||| base\n",
+        "hunk2-base\n",
+        "=======\n",
+        "hunk2-theirs\n",
+        ">>>>>>> theirs\n",
+    )
+    .as_bytes();
+    write(&f, "multi.txt", partial);
+    assert_eq!(snap(&mut f).op, None);
+    assert_eq!(tree(&f)["multi.txt"].0, EntryKind::Conflict);
+    let state = WcState::load(&f.repo).unwrap();
+    assert_eq!(
+        state.records.get(b"multi.txt".as_slice()).map(|r| &r.state),
+        Some(&PathState::ConflictWritten {
+            conflict: c.clone(),
+            written: Some(written_id),
+        })
+    );
+
+    // Removing all conflict markers allows scan to promote the path to Normal.
+    write(&f, "multi.txt", b"hunk1-resolved\nshared\nhunk2-resolved\n");
+    assert!(snap(&mut f).op.is_some());
+    assert_eq!(
+        tree(&f)["multi.txt"],
+        file("hunk1-resolved\nshared\nhunk2-resolved\n")
+    );
+    let state = WcState::load(&f.repo).unwrap();
+    assert!(matches!(
+        state.records.get(b"multi.txt".as_slice()).map(|r| &r.state),
+        Some(PathState::Normal(_))
+    ));
+}
+
+#[test]
 fn snapshot_preserving_conflicts_keeps_targeted_conflict_while_snapshotting_unrelated_edits() {
     let mut f = setup();
     let c = conflict(&f);

@@ -6,12 +6,11 @@
 //! Environment variables (including `ORD_AGENT_KEY`) are never written here.
 
 use std::fmt::Write as _;
-use std::fs::File;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
 use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
+use pqvcs_kernel::regular_file::{self, BoundedFile};
 
 use crate::display::escape;
 use crate::error::CliError;
@@ -93,21 +92,11 @@ pub(super) fn read_run_metadata(repo: &Repo, run: &[u8]) -> RunMetadata {
         return RunMetadata::default();
     };
     let path = metadata_path(repo, &run16);
-    let Ok(file) = File::open(&path) else {
+    let limit = u64::try_from(MAX_METADATA_FILE_BYTES).unwrap_or(u64::MAX);
+    let Ok(BoundedFile::Bytes(bytes)) = regular_file::read_bounded_following_symlinks(&path, limit)
+    else {
         return RunMetadata::default();
     };
-    let limit = u64::try_from(MAX_METADATA_FILE_BYTES).unwrap_or(u64::MAX);
-    let mut bytes = Vec::new();
-    if file
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
-        return RunMetadata::default();
-    }
-    if bytes.len() > MAX_METADATA_FILE_BYTES {
-        return RunMetadata::default();
-    }
     decode_run_metadata(&bytes).unwrap_or_default()
 }
 
