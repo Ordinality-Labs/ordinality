@@ -1938,8 +1938,18 @@ e2e_run_ide_replay() {
     done
 }
 
+# Pure-bash Markdown table cell escaping; sets E2E_MD_ESCAPED without spawning
+# a subshell.
+e2e_md_escape_var() {
+    local s="$1"
+    s="${s//$'\n'/ }"
+    s="${s//|/\\|}"
+    E2E_MD_ESCAPED="$s"
+}
+
 e2e_md_escape() {
-    printf '%s' "$1" | tr '\n' ' ' | sed 's/|/\\|/g'
+    e2e_md_escape_var "$1"
+    printf '%s' "$E2E_MD_ESCAPED"
 }
 
 e2e_machine_text() {
@@ -1961,6 +1971,7 @@ e2e_machine_text() {
 
 e2e_write_platform_section() {
     local out="$1" generated="$2" pass_bar="$3" git_version platform machine title total same_count row cmd category result evidence case_name expected ide
+    local esc_machine esc_skipped esc_category esc_expected esc_result esc_evidence
     git_version="$("$E2E_GIT_BIN" version 2>/dev/null || printf 'unknown Git')"
     platform="$(e2e_platform)"
     machine="$(e2e_machine_text)"
@@ -1975,9 +1986,13 @@ e2e_write_platform_section() {
         printf -- '- Generated: `%s`\n' "$generated"
         printf -- '- Git: `%s`\n' "$git_version"
         printf -- '- Platform: `%s`\n' "$platform"
-        printf -- '- Machine: %s\n' "$(e2e_md_escape "$machine")"
+        e2e_md_escape_var "$machine"
+        esc_machine="$E2E_MD_ESCAPED"
+        printf -- '- Machine: %s\n' "$esc_machine"
         if [ -n "${E2E_SKIPPED_COMMANDS:-}" ]; then
-            printf -- '- Rows not planned because this Git does not list them: `%s`\n' "$(e2e_md_escape "$E2E_SKIPPED_COMMANDS")"
+            e2e_md_escape_var "$E2E_SKIPPED_COMMANDS"
+            esc_skipped="$E2E_MD_ESCAPED"
+            printf -- '- Rows not planned because this Git does not list them: `%s`\n' "$esc_skipped"
         fi
         printf '\n### Pass bar\n\n%s.\n\n' "$pass_bar"
         printf 'Command rows passing as same or documented: %d of %d. Drift failures: %d. IDE replay failures: %d.\n\n' "$same_count" "$total" "$E2E_DRIFT_FAILURES" "$E2E_IDE_FAILURES"
@@ -1985,19 +2000,35 @@ e2e_write_platform_section() {
         printf '| Command | Category | Result | Evidence |\n| --- | --- | --- | --- |\n'
         for row in "${E2E_COMMAND_RESULTS[@]}"; do
             IFS='|' read -r cmd category result evidence <<< "$row"
-            printf '| `%s` | %s | %s | %s |\n' "$cmd" "$(e2e_md_escape "$category")" "$(e2e_md_escape "$result")" "$(e2e_md_escape "$evidence")"
+            e2e_md_escape_var "$category"
+            esc_category="$E2E_MD_ESCAPED"
+            e2e_md_escape_var "$result"
+            esc_result="$E2E_MD_ESCAPED"
+            e2e_md_escape_var "$evidence"
+            esc_evidence="$E2E_MD_ESCAPED"
+            printf '| `%s` | %s | %s | %s |\n' "$cmd" "$esc_category" "$esc_result" "$esc_evidence"
         done
         printf '\n### Drift matrix\n\n'
         printf '| Case | Expected rule | Result | Evidence |\n| --- | --- | --- | --- |\n'
         for row in "${E2E_DRIFT_RESULTS[@]}"; do
             IFS='|' read -r case_name expected result evidence <<< "$row"
-            printf '| `%s` | %s | %s | %s |\n' "$case_name" "$(e2e_md_escape "$expected")" "$(e2e_md_escape "$result")" "$(e2e_md_escape "$evidence")"
+            e2e_md_escape_var "$expected"
+            esc_expected="$E2E_MD_ESCAPED"
+            e2e_md_escape_var "$result"
+            esc_result="$E2E_MD_ESCAPED"
+            e2e_md_escape_var "$evidence"
+            esc_evidence="$E2E_MD_ESCAPED"
+            printf '| `%s` | %s | %s | %s |\n' "$case_name" "$esc_expected" "$esc_result" "$esc_evidence"
         done
         printf '\n### IDE replay\n\n'
         printf '| IDE | Result | Evidence |\n| --- | --- | --- |\n'
         for row in "${E2E_IDE_RESULTS[@]}"; do
             IFS='|' read -r ide result evidence <<< "$row"
-            printf '| %s | %s | %s |\n' "$ide" "$(e2e_md_escape "$result")" "$(e2e_md_escape "$evidence")"
+            e2e_md_escape_var "$result"
+            esc_result="$E2E_MD_ESCAPED"
+            e2e_md_escape_var "$evidence"
+            esc_evidence="$E2E_MD_ESCAPED"
+            printf '| %s | %s | %s |\n' "$ide" "$esc_result" "$esc_evidence"
         done
         printf '\n'
     } > "$out"
