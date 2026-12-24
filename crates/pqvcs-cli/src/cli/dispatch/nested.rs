@@ -4,7 +4,6 @@ use clap::{Args, Command as ClapCommand, FromArgMatches};
 
 use super::TopCommand;
 use crate::cli::Command;
-use crate::commands::branch::{BranchCommand, BranchDeleteArgs, BranchListArgs, BranchSetArgs};
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
@@ -12,7 +11,8 @@ use crate::commands::file::{
     FileAnnotateArgs, FileCommand, FileListArgs, FileSearchArgs, FileShowArgs,
 };
 use crate::commands::git::{
-    ColocateArgs, FetchArgs, GitCommand, LfsArgs, MappingArgs, PushArgs, SubmoduleArgs, SyncArgs,
+    CloneArgs, ColocateArgs, FetchArgs, GitCommand, LfsArgs, MappingArgs, PullArgs, PushArgs,
+    SubmoduleArgs, SyncArgs,
 };
 use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
@@ -65,7 +65,9 @@ pub(in crate::cli) enum NestedChild {
     HostedEnableSync,
     GitColocate,
     GitSync,
+    GitClone,
     GitFetch,
+    GitPull,
     GitPush,
     GitLfs,
     GitSubmodule,
@@ -74,9 +76,6 @@ pub(in crate::cli) enum NestedChild {
     FileShow,
     FileList,
     FileSearch,
-    BranchList,
-    BranchSet,
-    BranchDelete,
     TagList,
     TagSet,
     TagDelete,
@@ -129,7 +128,9 @@ impl NestedChild {
             (TopCommand::Hosted, "enable-sync") => Some(Self::HostedEnableSync),
             (TopCommand::Git, "colocate") => Some(Self::GitColocate),
             (TopCommand::Git, "sync") => Some(Self::GitSync),
+            (TopCommand::Git, "clone") => Some(Self::GitClone),
             (TopCommand::Git, "fetch") => Some(Self::GitFetch),
+            (TopCommand::Git, "pull") => Some(Self::GitPull),
             (TopCommand::Git, "push") => Some(Self::GitPush),
             (TopCommand::Git, "lfs") => Some(Self::GitLfs),
             (TopCommand::Git, "submodule") => Some(Self::GitSubmodule),
@@ -138,9 +139,6 @@ impl NestedChild {
             (TopCommand::File, "show") => Some(Self::FileShow),
             (TopCommand::File, "list") => Some(Self::FileList),
             (TopCommand::File, "search") => Some(Self::FileSearch),
-            (TopCommand::Branch, "list") => Some(Self::BranchList),
-            (TopCommand::Branch, "set") => Some(Self::BranchSet),
-            (TopCommand::Branch, "delete") => Some(Self::BranchDelete),
             (TopCommand::Tag, "list") => Some(Self::TagList),
             (TopCommand::Tag, "set") => Some(Self::TagSet),
             (TopCommand::Tag, "delete") => Some(Self::TagDelete),
@@ -198,7 +196,9 @@ impl NestedChild {
             Self::HostedEnableSync => ClapCommand::new("enable-sync"),
             Self::GitColocate => ColocateArgs::augment_args(ClapCommand::new("colocate")),
             Self::GitSync => SyncArgs::augment_args(ClapCommand::new("sync")),
+            Self::GitClone => CloneArgs::augment_args(ClapCommand::new("clone")),
             Self::GitFetch => FetchArgs::augment_args(ClapCommand::new("fetch")),
+            Self::GitPull => PullArgs::augment_args(ClapCommand::new("pull")),
             Self::GitPush => PushArgs::augment_args(ClapCommand::new("push")),
             Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
             Self::GitSubmodule => SubmoduleArgs::augment_args(ClapCommand::new("submodule")),
@@ -207,9 +207,6 @@ impl NestedChild {
             Self::FileShow => FileShowArgs::augment_args(ClapCommand::new("show")),
             Self::FileList => FileListArgs::augment_args(ClapCommand::new("list")),
             Self::FileSearch => FileSearchArgs::augment_args(ClapCommand::new("search")),
-            Self::BranchList => BranchListArgs::augment_args(ClapCommand::new("list")),
-            Self::BranchSet => BranchSetArgs::augment_args(ClapCommand::new("set")),
-            Self::BranchDelete => BranchDeleteArgs::augment_args(ClapCommand::new("delete")),
             Self::TagList => TagListArgs::augment_args(ClapCommand::new("list")),
             Self::TagSet => TagSetArgs::augment_args(ClapCommand::new("set")),
             Self::TagDelete => TagDeleteArgs::augment_args(ClapCommand::new("delete")),
@@ -300,9 +297,13 @@ impl NestedChild {
                 ColocateArgs::from_arg_matches(matches)?,
             )),
             Self::GitSync => Command::Git(GitCommand::Sync(SyncArgs::from_arg_matches(matches)?)),
+            Self::GitClone => {
+                Command::Git(GitCommand::Clone(CloneArgs::from_arg_matches(matches)?))
+            }
             Self::GitFetch => {
                 Command::Git(GitCommand::Fetch(FetchArgs::from_arg_matches(matches)?))
             }
+            Self::GitPull => Command::Git(GitCommand::Pull(PullArgs::from_arg_matches(matches)?)),
             Self::GitPush => Command::Git(GitCommand::Push(PushArgs::from_arg_matches(matches)?)),
             Self::GitLfs => Command::Git(GitCommand::Lfs(LfsArgs::from_arg_matches(matches)?)),
             Self::GitSubmodule => Command::Git(GitCommand::Submodule(
@@ -322,15 +323,6 @@ impl NestedChild {
             }
             Self::FileSearch => Command::File(FileCommand::Search(
                 FileSearchArgs::from_arg_matches(matches)?,
-            )),
-            Self::BranchList => Command::Branch(BranchCommand::List(
-                BranchListArgs::from_arg_matches(matches)?,
-            )),
-            Self::BranchSet => Command::Branch(BranchCommand::Set(
-                BranchSetArgs::from_arg_matches(matches)?,
-            )),
-            Self::BranchDelete => Command::Branch(BranchCommand::Delete(
-                BranchDeleteArgs::from_arg_matches(matches)?,
             )),
             Self::TagList => {
                 Command::Tag(TagCommand::List(TagListArgs::from_arg_matches(matches)?))
