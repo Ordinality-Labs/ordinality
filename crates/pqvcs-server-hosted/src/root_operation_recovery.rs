@@ -23,6 +23,9 @@ use pqvcs_server_identity::strict_hss_l1::HSS_L1_LEAVES;
 use pqvcs_server_proofs::floor_custody::FloorStorageFs;
 
 const HEAD_TAG: &[u8] = b"pqvcs/root-operation/head/v1\0";
+const HEAD_TAG_V2: &[u8] = b"pqvcs/root-operation/head/v2\0";
+const HEAD_V2_FIXED_BYTES: usize = HEAD_TAG_V2.len() + 52 + 8 + 8 + 4 + 8 + 4;
+const HEAD_V2_SPAN_BYTES: usize = 8 + 8 + 8 + 8 + 20 + 52;
 const INTENT_TAG: &[u8] = b"pqvcs/root-operation/intent/v1\0";
 const RESULT_TAG: &[u8] = b"pqvcs/root-operation/result/v1\0";
 const NO_Q: u64 = u64::MAX;
@@ -115,12 +118,19 @@ enum LeafState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct LeafEntry {
-    q: u32,
+struct LeafSpan {
+    start_q: u32,
+    end_q: u32,
     state: LeafState,
     purpose: SignPurpose,
     request_id: SignRequestId,
     digest48: [u8; 48],
+}
+
+impl LeafSpan {
+    fn len(&self) -> u32 {
+        self.end_q.saturating_sub(self.start_q).saturating_add(1)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +145,15 @@ enum HeadState {
 struct Head {
     sequence: u64,
     state: Option<HeadState>,
-    leaves: Vec<LeafEntry>,
+    spans: Vec<LeafSpan>,
+}
+
+impl Head {
+    fn next_q(&self) -> u32 {
+        self.spans
+            .last()
+            .map_or(0, |span| span.end_q.saturating_add(1))
+    }
 }
 
 /// Exact root-operation recovery failure.
@@ -339,29 +357,34 @@ fn encode_head(
     head: &Head,
 ) -> Result<Vec<u8>, RootOperationError> {
     let bad = || RootOperationError::MalformedStoredRecord("head");
-    let mut out = Vec::new();
-    out.extend_from_slice(HEAD_TAG);
-    put_b(&mut out, root).map_err(|_| bad())?;
-    put_u64(&mut out, key_code(key));
     let (state, request) = match head.state.unwrap_or(HeadState::Idle) {
         HeadState::Idle => (0, None),
         HeadState::InFlight(id) => (1, Some(id)),
         HeadState::Quarantined => (2, None),
         HeadState::Exhausted => (3, None),
     };
+    let request_len = if request.is_some() { 16 } else { 0 };
+    let capacity = HEAD_V2_FIXED_BYTES
+        .saturating_add(request_len)
+        .saturating_add(head.spans.len().saturating_mul(HEAD_V2_SPAN_BYTES));
+    let mut out = Vec::with_capacity(capacity);
+    out.extend_from_slice(HEAD_TAG_V2);
+    put_b(&mut out, root).map_err(|_| bad())?;
+    put_u64(&mut out, key_code(key));
     put_u64(&mut out, state);
     match request {
         Some(id) => put_b(&mut out, id.as_bytes()).map_err(|_| bad())?,
         None => put_b(&mut out, &[]).map_err(|_| bad())?,
     }
     put_u64(&mut out, head.sequence);
-    put_n(&mut out, head.leaves.len()).map_err(|_| bad())?;
-    for entry in &head.leaves {
-        put_u64(&mut out, u64::from(entry.q));
-        put_u64(&mut out, leaf_code(entry.state));
-        put_u64(&mut out, purpose_code(entry.purpose));
-        put_b(&mut out, entry.request_id.as_bytes()).map_err(|_| bad())?;
-        put_b(&mut out, &entry.digest48).map_err(|_| bad())?;
+    put_n(&mut out, head.spans.len()).map_err(|_| bad())?;
+    for span in &head.spans {
+        put_u64(&mut out, u64::from(span.start_q));
+        put_u64(&mut out, u64::from(span.end_q));
+        put_u64(&mut out, leaf_code(span.state));
+        put_u64(&mut out, purpose_code(span.purpose));
+        put_b(&mut out, span.request_id.as_bytes()).map_err(|_| bad())?;
+        put_b(&mut out, &span.digest48).map_err(|_| bad())?;
     }
     Ok(out)
 }
@@ -371,9 +394,20 @@ fn decode_head(
     root: &[u8; 48],
     key: RootKeyType,
 ) -> Result<Head, RootOperationError> {
+    enum HeadFormat {
+        V1,
+        V2,
+    }
+
     let bad = || RootOperationError::MalformedStoredRecord("head");
     let mut reader = Reader::new(bytes);
-    reader.tag(HEAD_TAG).map_err(|_| bad())?;
+    let format = if reader.tag(HEAD_TAG_V2).is_ok() {
+        HeadFormat::V2
+    } else if reader.tag(HEAD_TAG).is_ok() {
+        HeadFormat::V1
+    } else {
+        return Err(bad());
+    };
     if reader.k().map_err(|_| bad())? != *root
         || key_decode(reader.u64().map_err(|_| bad())?) != Some(key)
     {
@@ -394,36 +428,114 @@ fn decode_head(
         _ => return Err(bad()),
     };
     let sequence = reader.u64().map_err(|_| bad())?;
-    let count = reader.count(1).map_err(|_| bad())?;
-    let mut leaves = Vec::new();
-    for index in 0..count {
-        let q64 = reader.u64().map_err(|_| bad())?;
-        let q = u32::try_from(q64).map_err(|_| bad())?;
-        if q != u32::try_from(index).map_err(|_| bad())? || q >= HSS_L1_LEAVES {
-            return Err(RootOperationError::LedgerInconsistent("non-contiguous q"));
+    let mut spans: Vec<LeafSpan> = Vec::new();
+    match format {
+        HeadFormat::V1 => {
+            let count = reader.count(1).map_err(|_| bad())?;
+            for index in 0..count {
+                let q64 = reader.u64().map_err(|_| bad())?;
+                let q = u32::try_from(q64).map_err(|_| bad())?;
+                if q != u32::try_from(index).map_err(|_| bad())? || q >= HSS_L1_LEAVES {
+                    return Err(RootOperationError::LedgerInconsistent("non-contiguous q"));
+                }
+                let leaf_state = leaf_decode(reader.u64().map_err(|_| bad())?).ok_or_else(bad)?;
+                let purpose = purpose_decode(reader.u64().map_err(|_| bad())?).ok_or_else(bad)?;
+                let request_bytes = reader.b_exact(16).map_err(|_| bad())?;
+                let request_id =
+                    SignRequestId::from_slice(request_bytes.bytes).map_err(|_| bad())?;
+                let digest_bytes = reader.b_exact(48).map_err(|_| bad())?;
+                let mut digest48 = [0u8; 48];
+                digest48.copy_from_slice(digest_bytes.bytes);
+                if leaf_state == LeafState::Burned {
+                    if let Some(last) = spans.last_mut() {
+                        if last.state == LeafState::Burned
+                            && last.purpose == purpose
+                            && last.request_id == request_id
+                            && last.digest48 == digest48
+                        {
+                            last.end_q = q;
+                            continue;
+                        }
+                    }
+                }
+                spans.push(LeafSpan {
+                    start_q: q,
+                    end_q: q,
+                    state: leaf_state,
+                    purpose,
+                    request_id,
+                    digest48,
+                });
+            }
         }
-        let state = leaf_decode(reader.u64().map_err(|_| bad())?).ok_or_else(bad)?;
-        let purpose = purpose_decode(reader.u64().map_err(|_| bad())?).ok_or_else(bad)?;
-        let request_bytes = reader.b_exact(16).map_err(|_| bad())?;
-        let request_id = SignRequestId::from_slice(request_bytes.bytes).map_err(|_| bad())?;
-        let digest_bytes = reader.b_exact(48).map_err(|_| bad())?;
-        let mut digest48 = [0u8; 48];
-        digest48.copy_from_slice(digest_bytes.bytes);
-        leaves.push(LeafEntry {
-            q,
-            state,
-            purpose,
-            request_id,
-            digest48,
-        });
+        HeadFormat::V2 => {
+            let count = reader.count(HEAD_V2_SPAN_BYTES).map_err(|_| bad())?;
+            spans.reserve(count);
+            let mut expected_q = 0u32;
+            for _ in 0..count {
+                let start_q64 = reader.u64().map_err(|_| bad())?;
+                let end_q64 = reader.u64().map_err(|_| bad())?;
+                let start_q = u32::try_from(start_q64).map_err(|_| bad())?;
+                let end_q = u32::try_from(end_q64).map_err(|_| bad())?;
+                if end_q < start_q {
+                    return Err(RootOperationError::LedgerInconsistent("invalid span range"));
+                }
+                if end_q >= HSS_L1_LEAVES {
+                    return Err(RootOperationError::LedgerInconsistent("span out of bounds"));
+                }
+                if start_q != expected_q {
+                    return Err(RootOperationError::LedgerInconsistent(
+                        "non-contiguous span",
+                    ));
+                }
+                let leaf_state = leaf_decode(reader.u64().map_err(|_| bad())?).ok_or_else(bad)?;
+                if leaf_state != LeafState::Burned && start_q != end_q {
+                    return Err(RootOperationError::LedgerInconsistent(
+                        "non-singleton active span",
+                    ));
+                }
+                let purpose = purpose_decode(reader.u64().map_err(|_| bad())?).ok_or_else(bad)?;
+                let request_bytes = reader.b_exact(16).map_err(|_| bad())?;
+                let request_id =
+                    SignRequestId::from_slice(request_bytes.bytes).map_err(|_| bad())?;
+                let digest_bytes = reader.b_exact(48).map_err(|_| bad())?;
+                let mut digest48 = [0u8; 48];
+                digest48.copy_from_slice(digest_bytes.bytes);
+                expected_q = end_q
+                    .checked_add(1)
+                    .ok_or(RootOperationError::LedgerInconsistent("span overflow"))?;
+                spans.push(LeafSpan {
+                    start_q,
+                    end_q,
+                    state: leaf_state,
+                    purpose,
+                    request_id,
+                    digest48,
+                });
+            }
+        }
     }
     reader.finish().map_err(|_| bad())?;
-    let reserved = leaves
+    let reserved = spans
         .iter()
-        .filter(|entry| entry.state == LeafState::Reserved)
+        .filter(|span| span.state == LeafState::Reserved)
         .count();
+    if reserved > 1 {
+        return Err(RootOperationError::LedgerInconsistent(
+            "multiple reservations",
+        ));
+    }
+    if reserved == 1
+        && spans
+            .last()
+            .is_none_or(|span| span.state != LeafState::Reserved)
+    {
+        return Err(RootOperationError::LedgerInconsistent(
+            "non-trailing reservation",
+        ));
+    }
     match state {
-        HeadState::Idle if reserved != 0 => {
+        HeadState::Idle | HeadState::Exhausted if reserved != 0 => {
             return Err(RootOperationError::LedgerInconsistent("idle reservation"))
         }
         HeadState::InFlight(_) if key == RootKeyType::HssL1 && reserved != 1 => {
@@ -431,12 +543,17 @@ fn decode_head(
                 "missing reservation",
             ));
         }
+        HeadState::InFlight(_) if key == RootKeyType::Composite && reserved != 0 => {
+            return Err(RootOperationError::LedgerInconsistent(
+                "composite reservation",
+            ));
+        }
         _ => {}
     }
     Ok(Head {
         sequence,
         state: Some(state),
-        leaves,
+        spans,
     })
 }
 
@@ -721,15 +838,17 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             remaining: 0,
             unavailable: 0,
         };
-        for entry in &self.head.leaves {
-            match entry.state {
-                LeafState::Issued => inventory.issued = inventory.issued.saturating_add(1),
-                LeafState::Burned => inventory.burned = inventory.burned.saturating_add(1),
-                LeafState::Reserved => inventory.reserved = inventory.reserved.saturating_add(1),
+        for span in &self.head.spans {
+            let count = span.len();
+            match span.state {
+                LeafState::Issued => inventory.issued = inventory.issued.saturating_add(count),
+                LeafState::Burned => inventory.burned = inventory.burned.saturating_add(count),
+                LeafState::Reserved => {
+                    inventory.reserved = inventory.reserved.saturating_add(count);
+                }
             }
         }
-        inventory.remaining = HSS_L1_LEAVES
-            .saturating_sub(u32::try_from(self.head.leaves.len()).unwrap_or(HSS_L1_LEAVES));
+        inventory.remaining = HSS_L1_LEAVES.saturating_sub(self.head.next_q());
         if self.head.state == Some(HeadState::Exhausted) {
             inventory.unavailable = inventory.remaining;
             inventory.remaining = 0;
@@ -888,8 +1007,7 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             HeadState::Idle => {}
         }
         let reserved_q = if self.key_type == RootKeyType::HssL1 {
-            let q = u32::try_from(self.head.leaves.len())
-                .map_err(|_| RootOperationError::FinalLeafExhausted)?;
+            let q = self.head.next_q();
             if q >= HSS_L1_LEAVES {
                 return Err(RootOperationError::FinalLeafExhausted);
             }
@@ -933,8 +1051,9 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         }
         let mut head = self.head.clone();
         if let Some(q) = reserved_q {
-            head.leaves.push(LeafEntry {
-                q,
+            head.spans.push(LeafSpan {
+                start_q: q,
+                end_q: q,
                 state: LeafState::Reserved,
                 purpose,
                 request_id,
@@ -951,13 +1070,14 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         Ok(BeginRootOperation::Dispatch(Box::new(intent)))
     }
 
-    fn reserved(&self, id: SignRequestId) -> Result<LeafEntry, RootOperationError> {
+    fn reserved(&self, id: SignRequestId) -> Result<LeafSpan, RootOperationError> {
         if self.in_flight() != Some(id) {
             return Err(RootOperationError::NoInFlightOperation);
         }
         if self.key_type == RootKeyType::Composite {
-            return Ok(LeafEntry {
-                q: 0,
+            return Ok(LeafSpan {
+                start_q: 0,
+                end_q: 0,
                 state: LeafState::Reserved,
                 purpose: SignPurpose::WitnessConfiguration,
                 request_id: id,
@@ -965,10 +1085,10 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             });
         }
         self.head
-            .leaves
+            .spans
             .iter()
             .rev()
-            .find(|entry| entry.state == LeafState::Reserved)
+            .find(|span| span.state == LeafState::Reserved)
             .cloned()
             .ok_or(RootOperationError::NoInFlightOperation)
     }
@@ -990,14 +1110,14 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         &mut self,
         id: SignRequestId,
         package: &VerifiedPackage,
-    ) -> Result<LeafEntry, RootOperationError> {
+    ) -> Result<LeafSpan, RootOperationError> {
         let entry = self.reserved(id)?;
         let intent = self
             .read_intent(id)?
             .ok_or(RootOperationError::NoInFlightOperation)?;
         self.validate_package_binding(id, intent.purpose, intent.digest48, package)?;
         if self.key_type == RootKeyType::HssL1
-            && package.one_time_index() != Some(u64::from(entry.q))
+            && package.one_time_index() != Some(u64::from(entry.start_q))
         {
             return Err(RootOperationError::ReturnedQMismatch);
         }
@@ -1043,12 +1163,13 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             }
         }
         if self.key_type == RootKeyType::HssL1
-            && !self.head.leaves.iter().any(|leaf| {
-                leaf.request_id == id
-                    && leaf.purpose == purpose
-                    && leaf.digest48 == digest48.to_array()
-                    && Some(u64::from(leaf.q)) == package.one_time_index()
-                    && matches!(leaf.state, LeafState::Reserved | LeafState::Issued)
+            && !self.head.spans.iter().any(|span| {
+                span.start_q == span.end_q
+                    && span.request_id == id
+                    && span.purpose == purpose
+                    && span.digest48 == digest48.to_array()
+                    && Some(u64::from(span.start_q)) == package.one_time_index()
+                    && matches!(span.state, LeafState::Reserved | LeafState::Issued)
             })
         {
             return Err(RootOperationError::ReturnedQMismatch);
@@ -1073,8 +1194,13 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         self.write_result(id, purpose, digest48, &outcome)?;
         let mut head = self.head.clone();
         if self.key_type == RootKeyType::HssL1 {
-            if let Some(leaf) = head.leaves.iter_mut().find(|leaf| leaf.q == entry.q) {
-                leaf.state = LeafState::Issued;
+            if let Some(span) = head
+                .spans
+                .iter_mut()
+                .rev()
+                .find(|span| span.state == LeafState::Reserved && span.start_q == entry.start_q)
+            {
+                span.state = LeafState::Issued;
             }
         }
         head.state = Some(HeadState::Idle);
@@ -1094,7 +1220,8 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         let outcome = RootOperationOutcome::BackendError(kind);
         self.write_result(id, intent.purpose, intent.digest48, &outcome)?;
         let mut head = self.head.clone();
-        head.leaves.retain(|leaf| leaf.q != entry.q);
+        head.spans
+            .retain(|span| !(span.state == LeafState::Reserved && span.start_q == entry.start_q));
         head.state = Some(HeadState::Idle);
         self.publish_head(head)
     }
@@ -1113,7 +1240,8 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             &RootOperationOutcome::Exhausted,
         )?;
         let mut head = self.head.clone();
-        head.leaves.retain(|leaf| leaf.q != entry.q);
+        head.spans
+            .retain(|span| !(span.state == LeafState::Reserved && span.start_q == entry.start_q));
         head.state = Some(HeadState::Exhausted);
         self.publish_head(head)
     }
@@ -1129,6 +1257,32 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         self.complete_success(id, package)
     }
 
+    fn apply_burned_span(
+        head: &mut Head,
+        entry: &LeafSpan,
+        last_burned_q: u32,
+        evidence_digest: [u8; 48],
+    ) -> Result<(), RootOperationError> {
+        if last_burned_q < entry.start_q || last_burned_q >= HSS_L1_LEAVES {
+            return Err(RootOperationError::LedgerInconsistent("invalid burn range"));
+        }
+        match head.spans.last_mut() {
+            Some(span)
+                if span.state == LeafState::Reserved
+                    && span.start_q == entry.start_q
+                    && span.end_q == entry.start_q =>
+            {
+                span.end_q = last_burned_q;
+                span.state = LeafState::Burned;
+                span.digest48 = evidence_digest;
+                Ok(())
+            }
+            _ => Err(RootOperationError::LedgerInconsistent(
+                "missing trailing reservation",
+            )),
+        }
+    }
+
     /// Burns the ambiguous leaf and all proven skipped leaves after injected
     /// external evidence qualification.
     pub fn reconcile_burned<V: RootBurnEvidenceVerifier>(
@@ -1140,7 +1294,10 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             .in_flight()
             .ok_or(RootOperationError::NoInFlightOperation)?;
         let entry = self.reserved(id)?;
-        if evidence.root != self.root || evidence.request_id != id || evidence.first_q != entry.q {
+        if evidence.root != self.root
+            || evidence.request_id != id
+            || evidence.first_q != entry.start_q
+        {
             return Err(RootOperationError::EvidenceScopeMismatch);
         }
         if evidence.next_q > HSS_L1_LEAVES || evidence.next_q <= evidence.first_q {
@@ -1161,21 +1318,8 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
             &outcome,
         )?;
         let mut head = self.head.clone();
-        for leaf in &mut head.leaves {
-            if leaf.q >= entry.q && leaf.q <= last {
-                leaf.state = LeafState::Burned;
-                leaf.digest48 = evidence.evidence_digest;
-            }
-        }
-        let have = u32::try_from(head.leaves.len()).unwrap_or(HSS_L1_LEAVES);
-        for q in have..last.saturating_add(1) {
-            head.leaves.push(LeafEntry {
-                q,
-                state: LeafState::Burned,
-                purpose: entry.purpose,
-                request_id: id,
-                digest48: evidence.evidence_digest,
-            });
+        if self.key_type == RootKeyType::HssL1 {
+            Self::apply_burned_span(&mut head, &entry, last, evidence.evidence_digest)?;
         }
         head.state = Some(HeadState::Idle);
         self.publish_head(head)
@@ -1226,38 +1370,33 @@ impl<S: FloorStorageFs> RootOperationRecovery<S> {
         match outcome {
             RootOperationOutcome::Success(package) => {
                 self.validate_package(id, package)?;
-                if let Some(leaf) = head.leaves.iter_mut().find(|leaf| leaf.q == entry.q) {
-                    leaf.state = LeafState::Issued;
+                if self.key_type == RootKeyType::HssL1 {
+                    if let Some(span) = head.spans.iter_mut().rev().find(|span| {
+                        span.state == LeafState::Reserved && span.start_q == entry.start_q
+                    }) {
+                        span.state = LeafState::Issued;
+                    }
                 }
                 head.state = Some(HeadState::Idle);
             }
             RootOperationOutcome::BackendError(_) => {
-                head.leaves.retain(|leaf| leaf.q != entry.q);
+                head.spans.retain(|span| {
+                    !(span.state == LeafState::Reserved && span.start_q == entry.start_q)
+                });
                 head.state = Some(HeadState::Idle);
             }
             RootOperationOutcome::Exhausted => {
-                head.leaves.retain(|leaf| leaf.q != entry.q);
+                head.spans.retain(|span| {
+                    !(span.state == LeafState::Reserved && span.start_q == entry.start_q)
+                });
                 head.state = Some(HeadState::Exhausted);
             }
             RootOperationOutcome::Burned {
                 last_burned_q,
                 evidence_digest,
             } => {
-                for leaf in &mut head.leaves {
-                    if leaf.q >= entry.q && leaf.q <= *last_burned_q {
-                        leaf.state = LeafState::Burned;
-                        leaf.digest48 = *evidence_digest;
-                    }
-                }
-                let have = u32::try_from(head.leaves.len()).unwrap_or(HSS_L1_LEAVES);
-                for q in have..last_burned_q.saturating_add(1) {
-                    head.leaves.push(LeafEntry {
-                        q,
-                        state: LeafState::Burned,
-                        purpose: entry.purpose,
-                        request_id: id,
-                        digest48: *evidence_digest,
-                    });
+                if self.key_type == RootKeyType::HssL1 {
+                    Self::apply_burned_span(&mut head, &entry, *last_burned_q, *evidence_digest)?;
                 }
                 head.state = Some(HeadState::Idle);
             }
