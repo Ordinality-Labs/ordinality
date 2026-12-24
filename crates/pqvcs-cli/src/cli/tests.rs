@@ -244,6 +244,13 @@ fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
         &["--time"],
         &["-C", "-h", "status"],
         &["-C", "--help", "status"],
+        &["-C", ".", "--version"],
+        &["-C", "-R", "status"],
+        &["-R", "a", "-R", "b", "status"],
+        &["--no-pager", "--no-pager", "status"],
+        &["--color", "auto", "--color", "never", "status"],
+        &["--color", "invalid", "status"],
+        &["--time", "invalid", "status"],
         &["--no-pager=true", "status"],
         &["--unknown-global", "status"],
         // Global flags before, after, and between subcommands
@@ -261,6 +268,7 @@ fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
         &["-C", ".", "config", "get", "format", "--json"],
         &["config", "get", "format", "-C", "."],
         &["config", "set", "ui.color", "never"],
+        &["config", "set", "core.editor", "--no-pager"],
         &["config", "unset", "ui.color"],
         &["config", "list", "--global", "--json"],
         &["config", "path", "--local"],
@@ -281,8 +289,10 @@ fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
         &["hosted", "enable-sync"],
         &["git", "colocate"],
         &["git", "sync"],
+        &["git", "sync", "--allow-unavailable"],
         &["git", "fetch", "--all"],
         &["git", "mapping", "--json"],
+        &["verify", "--trusted-only", "--local-trust-only"],
         &["file", "list", "--json"],
         &["file", "show", "README.md"],
         &["file", "annotate", "README.md"],
@@ -297,6 +307,8 @@ fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
         &["rehearse", "pairs", "--json"],
         // Agent (optional subcommand + trailing command after --)
         &["agent", "--name", "bot", "--hours", "2", "--", "true"],
+        &["agent", "--allow-expired-exit", "--", "true"],
+        &["agent", "--", "echo", "-h", "--no-pager"],
         &["agent", "list", "--json"],
         &["agent", "show", "abcd", "--stat"],
         &["agent", "diff", "abcd"],
@@ -343,4 +355,156 @@ fn non_fast_path_commands_build_scoped_tree_not_full_tree() {
             "expected scoped tree of {expected_subcommands} subcommands for {args:?}, got {scoped_count} (full={full_count})"
         );
     }
+}
+
+#[test]
+fn unified_short_flags_output_aliases_quiet_and_provenance_json_parse() {
+    let hex16 = "11".repeat(16);
+    let hex48 = "22".repeat(48);
+
+    // -f / --force on all 9 updated commands (+ tag set)
+    for args in [
+        &["rebase", "-f", "-d", "@"][..],
+        &["merge", "-f", "@", "@-"],
+        &["duplicate", "-f", "@"],
+        &["resolve", "-f", "--all"],
+        &["restore", "-f", "a.txt"],
+        &["apply", "-f", "patch.diff"],
+        &["undo", "-f"],
+        &["redo", "-f"],
+        &["git", "push", "-f"],
+        &["tag", "set", "-f", "v1"],
+        // -y / --yes
+        &["undo", "--run", "abcd", "-y"],
+        &["hosted", "unenroll", "-y"],
+        // -n / --dry-run
+        &["gc", "-n"],
+        &["hosted", "policy-import", "-n", "release.bin"],
+        // -o / --output and legacy --out
+        &["proof", "create", "-o", "out.ocp"],
+        &["proof", "create", "--output", "out.ocp"],
+        &["proof", "warrant", "--run", "abcd", "-o", "out.acw"],
+        &["proof", "warrant", "--run", "abcd", "--output", "out.acw"],
+        &[
+            "proof",
+            "protect",
+            "in.ocp",
+            "--descriptor",
+            "d.bin",
+            "--reconciliation",
+            "r.bin",
+            "--evaluation-time",
+            "150",
+            "-o",
+            "out.ocp",
+        ],
+        &[
+            "proof",
+            "protect",
+            "in.ocp",
+            "--descriptor",
+            "d.bin",
+            "--reconciliation",
+            "r.bin",
+            "--evaluation-time",
+            "150",
+            "--output",
+            "out.ocp",
+        ],
+        // provenance --json and legacy --format json
+        &["provenance", "@", "--json"],
+        &["provenance", "@", "--format", "json"],
+        // global -q / --quiet before and after subcommands
+        &["-q", "status"],
+        &["--quiet", "status"],
+        &["status", "-q"],
+        &["-q", "hosted", "status"],
+        &["hosted", "-q", "status"],
+    ] {
+        assert_parse_matches_full_cli(args);
+        let mut full = vec![OsString::from("ord")];
+        full.extend(args.iter().map(OsString::from));
+        assert!(
+            parse_cli_from(&full).is_ok(),
+            "expected Ok parse for {args:?}"
+        );
+    }
+
+    // hosted preview accepts -o, --output, and legacy --out
+    for flag in ["-o", "--output", "--out"] {
+        let args = [
+            "hosted",
+            "preview",
+            "--team",
+            &hex16,
+            "--authority-journal",
+            &hex16,
+            "--target-log",
+            &hex16,
+            "--target",
+            "refs/heads/main",
+            "--trusted-policy-publisher",
+            &hex48,
+            "--witness-roster-digest",
+            &hex48,
+            "--grant",
+            "enrolled-reader",
+            "--transfer",
+            "policy-distribution",
+            "--evidence",
+            "enrollment-metadata",
+            "--retention-ms",
+            "1000",
+            "--cancellation-export-ms",
+            "500",
+            flag,
+            "preview.bin",
+        ];
+        assert_parse_matches_full_cli(&args);
+        let mut full = vec![OsString::from("ord")];
+        full.extend(args.iter().map(OsString::from));
+        assert!(
+            parse_cli_from(&full).is_ok(),
+            "expected Ok parse for hosted preview {flag}"
+        );
+    }
+
+    // provenance --json conflicts with --format
+    for conflict in [
+        &["provenance", "@", "--json", "--format", "text"][..],
+        &["provenance", "@", "--json", "--format", "json"],
+    ] {
+        assert_parse_matches_full_cli(conflict);
+        let mut full = vec![OsString::from("ord")];
+        full.extend(conflict.iter().map(OsString::from));
+        let err = parse_cli_from(&full).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+}
+
+#[test]
+fn builtin_commands_matches_clap_subcommands_without_duplicates() {
+    use std::collections::BTreeSet;
+
+    let mut cmd = Cli::command();
+    cmd.build();
+
+    let mut clap_commands: BTreeSet<&str> = BTreeSet::new();
+    for sub in cmd.get_subcommands() {
+        clap_commands.insert(sub.get_name());
+        for alias in sub.get_all_aliases() {
+            clap_commands.insert(alias);
+        }
+    }
+
+    let builtin_commands: BTreeSet<&str> = crate::prefs::BUILTIN_COMMANDS.iter().copied().collect();
+    assert_eq!(
+        builtin_commands.len(),
+        crate::prefs::BUILTIN_COMMANDS.len(),
+        "prefs::BUILTIN_COMMANDS contains duplicate entries"
+    );
+    assert_eq!(
+        builtin_commands, clap_commands,
+        "prefs::BUILTIN_COMMANDS drifted from clap top-level subcommands"
+    );
 }

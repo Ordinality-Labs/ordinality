@@ -12,8 +12,8 @@ Every integration command can be undone cleanly with `ord undo`.
 
 ### Locking and Git colocation behavior
 
-- `ord rebase`, `ord merge`, `ord duplicate`, and mutating `ord resolve` modes (`--take`, `--mark-resolved`, `--tool`) acquire an exclusive write lock, recover any interrupted checkout, close dead agent runs, and snapshot the working copy before performing their work.
-- `ord resolve --list` and `ord resolve --extract` acquire a shared read lock, do not snapshot the working copy, and record no operations.
+- `ord rebase`, `ord merge`, `ord duplicate`, and mutating `ord resolve` modes (interactive mode on `@`, `--take`, `--mark-resolved`, and `--tool`) acquire an exclusive write lock, recover any interrupted checkout, close dead agent runs, and snapshot the working copy before performing their work.
+- `ord resolve --list`, `ord resolve --show`, `ord resolve --extract`, and `ord resolve -r <rev>` (without a mutating mode flag) acquire a shared read lock, do not snapshot the working copy, and record no operations.
 - In a colocated Git repository, `ord rebase`, `ord merge`, `ord duplicate`, and mutating `ord resolve` refuse to run while a Git operation (such as `git merge`, `git rebase`, or `git cherry-pick`) is in progress unless `--force` is passed.
 
 ---
@@ -96,37 +96,48 @@ ord duplicate topic -d main
 
 ---
 
-### `ord resolve <mode> [--all | <path>...] [--force]`
+### `ord resolve [-r <rev>] [--list | --show | --extract <dest> --side <side> | --take <side> | --mark-resolved [--allow-markers] | --tool [<tool>]] [--all | <path>...] [--force]`
 
-Inspects and resolves working-copy conflicts created by `ord rebase`, `ord merge`, `ord duplicate`, or `ord undo --run`.
+Inspects and resolves conflicts in the working copy (`@`) or a targeted revision (`-r` / `--revision`) created by `ord rebase`, `ord merge`, `ord duplicate`, or `ord undo --run`.
 
-Exactly one mode flag must be chosen:
+Mode flags are optional (at most one mode flag may be passed):
 
-- `--list`: lists all conflicted paths in the working copy along with their conflict kind and sides. Runs under a shared read lock and modifies nothing.
-- `--extract <dest> --side <side> <path>`: writes one side of a single conflicted `<path>` to `<dest>` without changing repository state. Runs under a shared read lock.
+- **Interactive mode (default when no mode flag is passed on `@`)**: `ord resolve [<path>...]` launches an interactive conflict-resolution wizard showing bounded diff3 hunks and prompting to resolve each conflicted path (exclusive write lock). Passing `-r <rev>` without a mode flag lists conflicted paths in `<rev>` read-only. Passing `--all` without a mode flag launches the configured merge tool (`merge.tool`, `merge.tool_cmd`, or `$ORD_MERGETOOL`) when one is configured.
+- `--list`: lists all conflicted paths along with their conflict kind, hunk counts, and sides. Runs under a shared read lock, modifies nothing, and cannot be combined with `--all` or `<path>...`.
+- `--show [--all | <path>...]`: shows bounded inline diff3 conflict hunks (or non-text summaries) for conflicted paths. Runs under a shared read lock.
+- `--extract <dest> --side <side> <path>`: writes one side of a single conflicted `<path>` to `<dest>` without changing repository state. Runs under a shared read lock, requires `--side`, and cannot be combined with `--all`.
 - `--take <side> (--all | <path>...)`: resolves the selected conflicted paths by taking one side directly (exclusive write lock).
 - `--mark-resolved [--allow-markers] (--all | <path>...)`: resolves the selected conflicted paths using their current on-disk content (exclusive write lock). By default, `ord resolve --mark-resolved` refuses text files that still contain Ordinality conflict markers unless `--allow-markers` is passed.
-- `--tool <tool> (--all | <path>...)`: launches an external 3-way merge tool for the selected conflicted paths and records the resolved results (exclusive write lock). Built-in presets are `vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, and `opendiff`; custom commands can also be configured via `$ORD_MERGETOOL`.
+- `--tool [<tool>] (--all | <path>...)`: launches an external 3-way merge tool for the selected conflicted paths and records the resolved results (exclusive write lock). The `<tool>` value is optional: when omitted, `ord` resolves the tool from repository/user preferences (`mergetool`, `merge.tool`, `merge.tool_cmd`), `$ORD_MERGETOOL`, or an installed preset on `PATH`. Built-in presets are `vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, and `opendiff` (plus `custom` and `env`).
 
 Conflict side values (`--side` and `--take`):
 
 - `current` (alias `ours`): the working-copy / ours side of the conflict.
 - `after` (alias `base`): the common base / after-agent-run side of the conflict.
 - `before` (alias `theirs`): the incoming / theirs / before-agent-run side of the conflict.
+- `side-<N>` (also `add-<N>` or `<N>`, 1-based): explicit index into the conflict's added sides (for multi-way conflicts).
+- `base-<N>` (1-based): explicit index into the conflict's base sides (for multi-way conflicts).
 
 Common flags:
 
-- `--all`: target all conflicted paths in the working copy (valid with `--take`, `--mark-resolved`, and `--tool`).
+- `-r <rev>` / `--revision <rev>`: target revision to inspect or resolve (defaults to the working copy `@`).
+- `--all`: target all conflicted paths in the targeted revision (valid with `--show`, `--take`, `--mark-resolved`, `--tool`, or bare `ord resolve --all` with a configured merge tool; mutually exclusive with `<path>...`, `--list`, and `--extract`).
 - `--force`: allow mutating resolution while a colocated Git operation is in progress.
 
 Examples:
 
 ```console
-# Inspect all conflicted paths
-ord resolve --list
+# Launch the interactive conflict-resolution wizard on the working copy
+ord resolve
 
-# Extract the incoming side of notes.txt to a temporary file for inspection
+# Inspect all conflicted paths or preview inline diff3 hunks
+ord resolve --list
+ord resolve --show notes.txt
+ord resolve -r topic --show --all
+
+# Extract the incoming side (or explicit side-2) of notes.txt for inspection
 ord resolve --extract /tmp/notes.theirs.txt --side theirs notes.txt
+ord resolve --extract /tmp/notes.side2.txt --side side-2 notes.txt
 
 # Resolve a conflict by keeping the current (ours) side
 ord resolve --take ours notes.txt
@@ -134,6 +145,61 @@ ord resolve --take ours notes.txt
 # Edit notes.txt manually to remove conflict markers, then mark it resolved
 ord resolve --mark-resolved notes.txt
 
-# Launch an external 3-way merge tool on all conflicted files
+# Launch a configured or explicit external 3-way merge tool on all conflicted files
+ord resolve --tool --all
 ord resolve --tool meld --all
 ```
+
+---
+
+### `ord describe [-r <rev>] [-m <message>] [--dry-run] [--force]`
+
+Updates the description of a revision (defaulting to the working-copy revision `@`), preserving its `Change_ID`, recording the prior revision in `Change.predecessors`, and replaying any descendants.
+
+Arguments and flags:
+
+- `-r <rev>` / `--revision <rev>`: revision whose description to update (default `@`).
+- `-m <message>` / `--message <message>`: new description text (opens the configured editor on an interactive terminal when omitted).
+- `-n` / `--dry-run`: preview the rewrite without modifying the repository or working copy.
+- `--force`: allow describing while a colocated Git operation is in progress.
+
+---
+
+### `ord squash [-r <rev> | --from <rev> --into <dest>] [-m <message>] [--dry-run] [--force] [<path>...]`
+
+Folds all or selected path changes from a source revision into a destination revision (defaulting to squashing `@` into `@-`), recording both prior revisions in `Change.predecessors` and replaying descendants with conflict preservation.
+
+Arguments and flags:
+
+- `-r <rev>` / `--revision <rev>`: source revision to squash into its parent (cannot be combined with `--from` or `--into`).
+- `--from <rev>` / `--into <dest>`: explicit source and destination revisions.
+- `-m <message>` / `--message <message>`: description for the resulting destination revision.
+- `<path>...`: optional paths to squash; remaining changes stay in the source revision.
+- `-n` / `--dry-run`: preview the rewrite without modifying the repository or working copy.
+- `--force`: allow squashing while a colocated Git operation is in progress.
+
+---
+
+### `ord split [-r <rev>] [-m <message>] [--dry-run] [--force] [<path>...]`
+
+Splits a revision (defaulting to `@`) into two sequential revisions by path: the first revision keeps the original `Change_ID` with the selected paths, and the second revision receives a new `Change_ID` with the remaining changes. Descendants are replayed onto the second revision.
+
+Arguments and flags:
+
+- `-r <rev>` / `--revision <rev>`: revision to split (default `@`).
+- `-m <message>` / `--message <message>`: description for the first split revision.
+- `<path>...`: paths to place into the first revision.
+- `-n` / `--dry-run`: preview the rewrite without modifying the repository or working copy.
+- `--force`: allow splitting while a colocated Git operation is in progress.
+
+---
+
+### `ord abandon [<rev>...] [--dry-run] [--force]`
+
+Abandons one or more revisions (defaulting to `@`), reparenting non-abandoned descendants onto surviving parents with conflict preservation, updating affected local branches, and checking out the updated working copy when `@` is abandoned.
+
+Arguments and flags:
+
+- `<rev>...`: revision(s) to abandon (default `@`).
+- `-n` / `--dry-run`: preview the rewrite without modifying the repository or working copy.
+- `--force`: allow abandoning while a colocated Git operation is in progress.
