@@ -34,7 +34,7 @@ use crate::wc::tree_merge;
 
 /// Top-level arguments of `ord stash`.
 #[derive(Debug, Args)]
-pub struct StashArgs {
+pub(crate) struct StashArgs {
     /// Stash subcommand (defaults to `list` when omitted).
     #[command(subcommand)]
     pub subcommand: Option<StashCommand>,
@@ -42,7 +42,7 @@ pub struct StashArgs {
 
 /// Subcommands of `ord stash`.
 #[derive(Debug, Subcommand)]
-pub enum StashCommand {
+pub(crate) enum StashCommand {
     /// Stash uncommitted working-copy edits and reset the working copy to `@-`.
     Push(StashPushArgs),
     /// Apply a stashed change onto the working copy and remove it from the stash stack.
@@ -55,7 +55,7 @@ pub enum StashCommand {
 
 /// Arguments of `ord stash push`.
 #[derive(Debug, Args)]
-pub struct StashPushArgs {
+pub(crate) struct StashPushArgs {
     /// Optional description for the stash entry.
     #[arg(short = 'm', long = "message")]
     pub message: Option<String>,
@@ -66,7 +66,7 @@ pub struct StashPushArgs {
 
 /// Arguments of `ord stash pop`.
 #[derive(Debug, Args)]
-pub struct StashPopArgs {
+pub(crate) struct StashPopArgs {
     /// Stash index (`0`, `stash@{0}`) or operation ID prefix (defaults to `0`, the latest stash).
     #[arg(value_name = "STASH")]
     pub stash: Option<String>,
@@ -80,7 +80,7 @@ pub struct StashPopArgs {
 
 /// Arguments of `ord stash list`.
 #[derive(Debug, Args)]
-pub struct StashListArgs {
+pub(crate) struct StashListArgs {
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
     pub json: bool,
@@ -88,7 +88,7 @@ pub struct StashListArgs {
 
 /// Arguments of `ord stash drop`.
 #[derive(Debug, Args)]
-pub struct StashDropArgs {
+pub(crate) struct StashDropArgs {
     /// Stash index (`0`, `stash@{0}`) or operation ID prefix (defaults to `0`, the latest stash).
     #[arg(value_name = "STASH")]
     pub stash: Option<String>,
@@ -104,7 +104,7 @@ pub(crate) struct ActiveStash {
 }
 
 /// Dispatches an `ord stash` invocation.
-pub fn stash(args: &StashArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn stash(args: &StashArgs, ctx: &RunContext) -> Result<(), CliError> {
     match &args.subcommand {
         None => list(&StashListArgs { json: false }, ctx),
         Some(StashCommand::Push(a)) => push(a, ctx),

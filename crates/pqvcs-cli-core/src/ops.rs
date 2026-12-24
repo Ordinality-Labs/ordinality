@@ -389,6 +389,8 @@ fn is_undoable_op(op: &IndexedOp) -> bool {
         | op_type::MERGE
         | op_type::DUPLICATE
         | op_type::TAG
+        | op_type::OP_RESTORE
+        | op_type::UNDO_SELECTIVE
         | op_type::BRANCH
         | op_type::SWITCH
         | op_type::STASH_PUSH
@@ -473,6 +475,8 @@ fn shape(t: u64) -> Option<Shape> {
             s(OutputCount::AtLeast(1), false, false, None)
         }
         op_type::TAG | op_type::BRANCH => s(OutputCount::Exact(&[0]), false, false, None),
+        op_type::OP_RESTORE => s(OutputCount::Exact(&[0]), true, false, None),
+        op_type::UNDO_SELECTIVE => s(OutputCount::Exact(&[1]), true, false, None),
         op_type::SWITCH => s(OutputCount::Exact(&[1]), false, false, None),
         op_type::STASH_PUSH => s(OutputCount::Exact(&[2]), false, false, None),
         op_type::STASH_POP => s(OutputCount::Exact(&[1]), true, false, None),

@@ -32,7 +32,7 @@ mod clone_pull;
 
 /// Commands for the colocated Git bridge.
 #[derive(Debug, Subcommand)]
-pub enum GitCommand {
+pub(crate) enum GitCommand {
     /// Set up colocation with Git.
     Colocate,
     /// Import from and export to colocated Git.
@@ -55,7 +55,7 @@ pub enum GitCommand {
 
 /// Arguments of `ord git clone`.
 #[derive(Debug, Args)]
-pub struct CloneArgs {
+pub(crate) struct CloneArgs {
     /// Remote repository URL or local path to clone.
     pub url: String,
     /// Target directory to clone into (defaults to the repository name derived from URL).
@@ -70,7 +70,7 @@ pub struct CloneArgs {
 
 /// Arguments of `ord git pull`.
 #[derive(Debug, Args)]
-pub struct PullArgs {
+pub(crate) struct PullArgs {
     /// Rebase local commits onto the upstream branch when diverged (default behavior).
     #[arg(long)]
     pub rebase: bool,
@@ -91,7 +91,7 @@ pub struct PullArgs {
 
 /// Arguments of `ord git fetch`.
 #[derive(Debug, Args)]
-pub struct FetchArgs {
+pub(crate) struct FetchArgs {
     /// Remove remote-tracking references that no longer exist on the remote.
     #[arg(long)]
     pub prune: bool,
@@ -106,7 +106,7 @@ pub struct FetchArgs {
 
 /// Arguments of `ord git push`.
 #[derive(Debug, Args)]
-pub struct PushArgs {
+pub(crate) struct PushArgs {
     /// Push all local branches in the current stack using `--force-with-lease`.
     #[arg(long, conflicts_with = "refspecs")]
     pub stack: bool,
@@ -133,7 +133,7 @@ pub struct PushArgs {
 
 /// Arguments of `ord git lfs`.
 #[derive(Debug, Args)]
-pub struct LfsArgs {
+pub(crate) struct LfsArgs {
     /// Git LFS subcommand to run.
     #[command(subcommand)]
     pub command: LfsCommand,
@@ -141,7 +141,7 @@ pub struct LfsArgs {
 
 /// Subcommands of `ord git lfs`.
 #[derive(Debug, Subcommand)]
-pub enum LfsCommand {
+pub(crate) enum LfsCommand {
     /// Download and check out Git LFS objects, then sync Ordinality.
     Pull(GitPassthroughArgs),
     /// Download Git LFS objects without modifying the working tree.
@@ -156,7 +156,7 @@ pub enum LfsCommand {
 
 /// Arguments of `ord git submodule`.
 #[derive(Debug, Args)]
-pub struct SubmoduleArgs {
+pub(crate) struct SubmoduleArgs {
     /// Git submodule subcommand to run.
     #[command(subcommand)]
     pub command: SubmoduleCommand,
@@ -164,7 +164,7 @@ pub struct SubmoduleArgs {
 
 /// Subcommands of `ord git submodule`.
 #[derive(Debug, Subcommand)]
-pub enum SubmoduleCommand {
+pub(crate) enum SubmoduleCommand {
     /// Initialize recorded submodules, then sync Ordinality.
     Init(GitPassthroughArgs),
     /// Update registered submodules to match recorded commits, then sync Ordinality.
@@ -179,7 +179,7 @@ pub enum SubmoduleCommand {
 
 /// Trailing arguments forwarded directly to a delegated Git subcommand.
 #[derive(Debug, Args)]
-pub struct GitPassthroughArgs {
+pub(crate) struct GitPassthroughArgs {
     /// Additional arguments forwarded directly to Git.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
@@ -187,14 +187,14 @@ pub struct GitPassthroughArgs {
 
 /// Arguments of `ord git mapping`.
 #[derive(Debug, Args)]
-pub struct MappingArgs {
+pub(crate) struct MappingArgs {
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
 }
 
 /// Runs a Git bridge command.
-pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         GitCommand::Colocate => colocate(ctx),
         GitCommand::Sync => sync(ctx),

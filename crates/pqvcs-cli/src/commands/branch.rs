@@ -23,16 +23,16 @@ use pqvcs_keystore::KeyStore;
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::save::print_snapshot_warnings;
 use super::RunContext;
-use crate::bridge_context::DesiredHead;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::git::drift::ref_for_branch;
 use crate::git::refs::valid_ref_name;
 use crate::json::{self, Json};
 use crate::keys::current_signer;
-use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::revset;
+use pqvcs_cli_core::ops::{record, OpIndex};
+use pqvcs_cli_git::bridge_context::DesiredHead;
+use pqvcs_cli_git::git::drift::ref_for_branch;
 
 const BRANCH_STATE_FILE: &str = "branch-state";
 const MAX_BRANCH_STATE_BYTES: u64 = 256 * 1024;
@@ -59,7 +59,7 @@ impl HeadSelection {
 
 /// Top-level arguments of `ord branch` (and `ord bookmark`).
 #[derive(Debug, Args)]
-pub struct BranchArgs {
+pub(crate) struct BranchArgs {
     /// Branch subcommand (defaults to `list` when omitted).
     #[command(subcommand)]
     pub subcommand: Option<BranchCommand>,
@@ -67,7 +67,7 @@ pub struct BranchArgs {
 
 /// Subcommands of `ord branch`.
 #[derive(Debug, Subcommand)]
-pub enum BranchCommand {
+pub(crate) enum BranchCommand {
     /// List local branches in the current view.
     List(BranchListArgs),
     /// Create a new branch pointing to a saved revision.
@@ -80,7 +80,7 @@ pub enum BranchCommand {
 
 /// Arguments of `ord branch list`.
 #[derive(Debug, Args)]
-pub struct BranchListArgs {
+pub(crate) struct BranchListArgs {
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
     pub json: bool,
@@ -88,7 +88,7 @@ pub struct BranchListArgs {
 
 /// Arguments of `ord branch create`.
 #[derive(Debug, Args)]
-pub struct BranchCreateArgs {
+pub(crate) struct BranchCreateArgs {
     /// Branch name (must be a valid Git branch ref name under `refs/heads/*`).
     pub name: String,
     /// Target revision (defaults to `@-`).
@@ -98,7 +98,7 @@ pub struct BranchCreateArgs {
 
 /// Arguments of `ord branch set`.
 #[derive(Debug, Args)]
-pub struct BranchSetArgs {
+pub(crate) struct BranchSetArgs {
     /// Branch name (must be a valid Git branch ref name under `refs/heads/*`).
     pub name: String,
     /// Target revision (defaults to `@-`).
@@ -111,13 +111,13 @@ pub struct BranchSetArgs {
 
 /// Arguments of `ord branch delete`.
 #[derive(Debug, Args)]
-pub struct BranchDeleteArgs {
+pub(crate) struct BranchDeleteArgs {
     /// Name of the branch to delete.
     pub name: String,
 }
 
 /// Dispatches an `ord branch` invocation.
-pub fn branch(args: &BranchArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn branch(args: &BranchArgs, ctx: &RunContext) -> Result<(), CliError> {
     match &args.subcommand {
         None => list(&BranchListArgs { json: false }, ctx),
         Some(BranchCommand::List(a)) => list(a, ctx),

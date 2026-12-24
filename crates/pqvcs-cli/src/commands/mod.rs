@@ -3,7 +3,8 @@
 
 pub mod agent;
 pub mod apply;
-pub mod branch;
+pub(crate) mod branch;
+pub mod bugreport;
 pub mod config;
 pub mod diff;
 pub(crate) mod difftool;
@@ -41,15 +42,17 @@ pub mod resolve;
 pub mod restore;
 pub mod save;
 pub mod show;
-pub mod stash;
+pub(crate) mod stash;
 pub mod status;
-pub mod switch;
+pub(crate) mod switch;
 pub mod tag;
 pub(crate) use crate::tree_path;
 pub mod undo;
 pub mod undo_run;
+pub(crate) mod undo_selective;
 pub mod verify;
 pub(crate) mod verify_output;
+pub(crate) mod verify_repair;
 pub mod version;
 pub mod who;
 
@@ -496,7 +499,7 @@ pub(crate) fn finish_with_context(
         let desired_head = ctx
             .as_deref_mut()
             .and_then(BridgeContext::take_desired_head);
-        crate::git::sync::export_with_observed_and_head(
+        pqvcs_cli_git::git::sync::export_with_observed_and_head(
             repo,
             idx,
             signer,
@@ -515,16 +518,7 @@ pub(crate) fn finish_with_context(
 
 /// Runs an explicit Git export for `ord git sync`, bypassing the fast-path
 /// View/mapping gate so deferred ref updates retry once a blocking Git
-/// operation finishes.
-pub fn finish_sync(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-) -> Result<ExportSummary, CliError> {
-    finish_sync_with_context(repo, idx, signer, None)
-}
-
-/// Same as [`finish_sync`], reusing a cached [`Mapping`] from `ctx` when valid.
+/// operation finishes, reusing a cached [`Mapping`] from `ctx` when valid.
 pub(crate) fn finish_sync_with_context(
     repo: &Repo,
     idx: &mut OpIndex,

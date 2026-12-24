@@ -29,11 +29,11 @@ use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
-use crate::wc::checkout;
+use pqvcs_cli_wc::wc::checkout;
 
 /// Arguments of `ord switch` (and `ord checkout`).
 #[derive(Debug, Args)]
-pub struct SwitchArgs {
+pub(crate) struct SwitchArgs {
     /// Target branch name or revision expression to switch to.
     pub target: String,
     /// Create a new branch with this name and switch to it.
@@ -67,7 +67,7 @@ struct SwitchPlan {
 }
 
 /// Switches the working copy onto a target branch or revision.
-pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return switch_dry_run(args, ctx);
     }
