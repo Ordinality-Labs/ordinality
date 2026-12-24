@@ -702,18 +702,15 @@ fn apply_resolution(
         } => {}
     }
 
-    // Snapshot unrelated working-copy edits while preserving targeted
-    // `EntryKind::Conflict` entries intact for resolution.
-    let preserve_paths = if pre_target.is_wc {
-        resolved_paths.as_slice()
-    } else {
-        &[]
-    };
     let report = scan::snapshot_preserving_conflicts_with_context(
         &repo,
         &mut idx,
         &signer,
-        preserve_paths,
+        if pre_target.is_wc {
+            &resolved_paths
+        } else {
+            &[]
+        },
         &mut bridge,
     )?;
     print_snapshot_warnings(ctx, &report);
@@ -726,9 +723,10 @@ fn apply_resolution(
             load_revision_by_id(&repo, &idx, &pre_target.rev_id)?
         };
         let conflicts = conflict_entries(&target.flat);
-        let wc_state = match mode {
-            ResolutionMode::MarkResolved { .. } => WcState::load(&repo)?,
-            ResolutionMode::Take(_) => WcState::default(),
+        let wc_state = match (mode, bridge.wc_state()) {
+            (ResolutionMode::MarkResolved { .. }, Some(state)) => state.clone(),
+            (ResolutionMode::MarkResolved { .. }, None) => WcState::load(&repo)?,
+            (ResolutionMode::Take(_), _) => WcState::default(),
         };
 
         let mut target_flat = target.flat;
@@ -934,7 +932,7 @@ fn apply_tool_workflow(
             paths_for_repo(&repo, ctx.work_dir(), raw_paths)?
         };
 
-        super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+        let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
 
         let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
         let pre_conflicts = conflict_entries(&pre_target.flat);
@@ -968,12 +966,17 @@ fn apply_tool_workflow(
             validate_tool_conflict(repo.store(), path, &conflict)?;
         }
 
-        let preserve_paths = if pre_target.is_wc {
-            resolved_paths.as_slice()
-        } else {
-            &[]
-        };
-        let report = scan::snapshot_preserving_conflicts(&repo, &mut idx, &signer, preserve_paths)?;
+        let report = scan::snapshot_preserving_conflicts_with_context(
+            &repo,
+            &mut idx,
+            &signer,
+            if pre_target.is_wc {
+                &resolved_paths
+            } else {
+                &[]
+            },
+            &mut bridge,
+        )?;
         print_snapshot_warnings(ctx, &report);
         let target_rev = if pre_target.is_wc {
             load_target_revision(&repo, &idx, None)?.rev_id
@@ -1298,21 +1301,22 @@ fn rewrite_and_replay_in(
         created.push(new_id);
     }
 
-    let next_wc = rewritten
-        .get(&view.working_copy)
-        .cloned()
-        .unwrap_or_else(|| view.working_copy.clone());
-    let next_branches: Vec<(Vec<u8>, ObjectId)> = view
-        .branches()
-        .iter()
-        .map(|(name, tip)| {
-            let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
+    let remap = |id: &ObjectId| rewritten.get(id).cloned().unwrap_or_else(|| id.clone());
+    let remap_entries = |entries: &[(Vec<u8>, ObjectId)]| {
+        entries
+            .iter()
+            .map(|(n, id)| (n.clone(), remap(id)))
+            .collect()
+    };
+    let next_view = View::new_with_workspaces(
+        remap(&view.working_copy),
+        remap_entries(view.branches()),
+        view.tags().to_vec(),
+        remap_entries(view.workspaces()),
+    )?;
     store.put(&next_view.encode()?)?;
-    let new_wc_tree = super::integrate::load_change(store, &next_wc)?.tree;
+    let new_wc_tree =
+        super::integrate::load_change(store, repo.workspace_working_copy(&next_view)?)?.tree;
 
     Ok(RewritePlan {
         resolved_id,
@@ -2244,14 +2248,10 @@ fn render_resolved(resolved: &[(Vec<u8>, String)], report: Option<&CheckoutRepor
             ));
         }
         for path in &report.unmaterialized {
-            out.push_str("unmaterialized ");
-            out.push_str(&escape(path));
-            out.push('\n');
+            out.push_str(&format!("unmaterialized {}\n", escape(path)));
         }
         for path in &report.pending {
-            out.push_str("pending ");
-            out.push_str(&escape(path));
-            out.push('\n');
+            out.push_str(&format!("pending {}\n", escape(path)));
         }
     }
     out

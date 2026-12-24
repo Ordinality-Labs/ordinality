@@ -728,6 +728,7 @@ fn parse_files_head(
 #[cfg(test)]
 std::thread_local! {
     static FILES_STATE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static READ_STATE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -738,6 +739,16 @@ pub(crate) fn reset_files_state_scan_count() {
 #[cfg(test)]
 pub(crate) fn files_state_scan_count() -> usize {
     FILES_STATE_SCANS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn reset_read_state_count() {
+    READ_STATE_CALLS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn read_state_count() -> usize {
+    READ_STATE_CALLS.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
@@ -1195,6 +1206,12 @@ pub(crate) fn read_state_with_known_commits(
     mapping: Option<&Mapping>,
     sync_point: Option<&GitSyncRecord>,
 ) -> Result<GitState, CliError> {
+    #[cfg(test)]
+    READ_STATE_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+
+    if git_dir != git.common_dir() {
+        return read_state_fallback(git_dir, cfg, git);
+    }
     match &cfg.ref_storage {
         RefStorage::Reftable => read_state_fallback(git_dir, cfg, git),
         RefStorage::Files => {
@@ -1310,7 +1327,7 @@ fn reftable_symbolic_ref_present(git: &Git, name: &[u8]) -> Result<bool, CliErro
 
 fn raw_ref_present(cfg: &GitConfig, git: &Git, name: &[u8]) -> Result<bool, CliError> {
     match &cfg.ref_storage {
-        RefStorage::Files => files_ref_present(git.git_dir(), name, cfg.ignorecase),
+        RefStorage::Files => files_ref_present(git.common_dir(), name, cfg.ignorecase),
         RefStorage::Reftable => reftable_symbolic_ref_present(git, name),
     }
 }
@@ -1351,6 +1368,19 @@ pub fn transaction(
     head: Option<&HeadUpdate>,
     message: &str,
 ) -> Result<(), RefError> {
+    transaction_reporting_atomic(cfg, git, updates, head, message).map(|_| ())
+}
+
+/// Same as [`transaction`], returning `true` when all requested updates
+/// ran in a single atomic transaction (or no updates were needed) and `false`
+/// when ref updates and `HEAD` were applied in separate steps.
+pub(crate) fn transaction_reporting_atomic(
+    cfg: &GitConfig,
+    git: &Git,
+    updates: &[RefUpdate],
+    head: Option<&HeadUpdate>,
+    message: &str,
+) -> Result<bool, RefError> {
     if updates
         .iter()
         .any(|update| !valid_update_name(&update.name))
@@ -1360,7 +1390,7 @@ pub fn transaction(
         )));
     }
     if updates.is_empty() && head.is_none() {
-        return Ok(());
+        return Ok(true);
     }
     let snapshot = BarrierSnapshot::capture(cfg, git.git_dir(), updates);
     let reason = format!("ord: {message}");
@@ -1412,7 +1442,7 @@ pub fn transaction(
         }
         flush_transaction_dirs_scoped(cfg, git, updates, head, Some(&snapshot))
             .map_err(RefError::Cli)?;
-        return Ok(());
+        return Ok(true);
     }
 
     if let Some(update) = head {
@@ -1440,7 +1470,7 @@ pub fn transaction(
     }
     flush_transaction_dirs_scoped(cfg, git, updates, head, Some(&snapshot))
         .map_err(RefError::Cli)?;
-    Ok(())
+    Ok(updates.is_empty() || head.is_none())
 }
 
 #[cfg(test)]

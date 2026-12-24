@@ -67,7 +67,8 @@ pub mod verify;
 pub(crate) mod verify_output;
 pub(crate) mod verify_repair;
 pub mod version;
-pub(crate) mod who;
+pub mod who;
+pub(crate) mod workspace;
 
 use std::collections::HashSet;
 use std::fs;
@@ -811,7 +812,7 @@ fn mapping_lacks_exportable_revision(
     mapping: &Mapping,
     view: &View,
 ) -> Result<bool, CliError> {
-    let working: Change = load_object(repo, &view.working_copy)?;
+    let working: Change = load_object(repo, repo.workspace_working_copy(view)?)?;
     let mut work: Vec<ObjectId> = working.parents.clone();
     work.extend(view.branches().iter().map(|(_, revision)| revision.clone()));
     work.extend(view.tags().iter().map(|(_, revision)| revision.clone()));
@@ -906,8 +907,7 @@ pub(crate) fn finish_with_context(
         if let Some(ctx) = ctx.as_deref_mut() {
             ctx.invalidate_export_pending();
         }
-        let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
-        crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
+        crate::git::sync::export_with_context(repo, idx, signer, &mapping, ctx.as_deref_mut())?;
         if let Some(ctx) = ctx {
             ctx.invalidate_after_export();
         }
@@ -919,7 +919,7 @@ pub(crate) fn finish_with_context(
 
 /// Runs an explicit Git export for `ord git sync`, bypassing the fast-path
 /// View/mapping gate so deferred ref updates retry once a blocking Git
-/// operation finishes, reusing a cached [`Mapping`] from `ctx` when valid.
+/// operation finishes, reusing cached [`BridgeContext`] state when valid.
 pub(crate) fn finish_sync_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -942,13 +942,12 @@ pub(crate) fn finish_sync_with_context(
     if let Some(ctx) = ctx.as_deref_mut() {
         ctx.invalidate_export_pending();
     }
-    let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
-    let summary = crate::git::sync::export_with_observed_and_policy(
+    let summary = crate::git::sync::export_with_context_and_policy(
         repo,
         idx,
         signer,
         &mapping,
-        observed,
+        ctx.as_deref_mut(),
         unavailable_policy,
     )?;
     if let Some(ctx) = ctx {

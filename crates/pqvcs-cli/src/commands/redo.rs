@@ -88,8 +88,8 @@ fn redo_dry_run(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let before = target.input_view.clone().ok_or(CliError::NothingToRedo)?;
         let to_view = load_view(state.overlay, &before)?;
         let from_view = state.effective_view()?;
-        let from = working_copy_tree(state.overlay, &from_view)?;
-        let to = working_copy_tree(state.overlay, &to_view)?;
+        let from = working_copy_tree(state.repo, state.overlay, &from_view)?;
+        let to = working_copy_tree(state.repo, state.overlay, &to_view)?;
         if args.json {
             let wc_diff = compute_wc_diff(state.overlay, &from, &to)?;
             let out = json::success_stream("redo", 384, |w| {

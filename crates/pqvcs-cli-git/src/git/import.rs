@@ -142,7 +142,10 @@ fn sync_head_commit(
             .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
         {
             let view: View = load(repo.store(), &op.output_view)?;
-            let working: Change = load(repo.store(), &view.working_copy)?;
+            let wc_id = repo
+                .workspace_working_copy(&view)
+                .unwrap_or(&view.working_copy);
+            let working: Change = load(repo.store(), wc_id)?;
             return Ok(working
                 .parents
                 .first()
@@ -315,7 +318,7 @@ fn available_commit_tree(reader: &mut CatFile, commit: &GitId) -> Result<Option<
 pub fn shallow_commits(git: &Git, format: ObjectFormat) -> Result<HashSet<GitId>, CliError> {
     #[cfg(test)]
     record_shallow_commits_call();
-    let path = git.git_dir().join("shallow");
+    let path = git.common_dir().join("shallow");
     let text = match read_bounded(&path, MAX_SHALLOW_FILE_BYTES) {
         Ok(BoundedFile::Bytes(text)) => text,
         Ok(BoundedFile::NotFound) => return Ok(HashSet::new()),
@@ -1268,7 +1271,8 @@ fn prepare_import(
         "Git import needs a current view",
     ))?;
     let old_view: View = load(object_store, view_id)?;
-    let old_working: Change = load(object_store, &old_view.working_copy)?;
+    let old_wc_id = repo.workspace_working_copy(&old_view)?;
+    let old_working: Change = load(object_store, old_wc_id)?;
     let tips_only = sync.is_none();
     let values = changed_values(state, sync);
     let roots: Vec<GitId> = values
@@ -1520,7 +1524,7 @@ fn prepare_import(
         &old_view,
         &mut numbering,
     )?;
-    let mut working_copy = old_view.working_copy.clone();
+    let mut working_copy = repo.workspace_working_copy(&old_view)?.clone();
     let old_head = match sync {
         Some(sync) => sync_head_commit(repo, idx, mapping, sync, sync_override)?,
         None => None,
@@ -1628,11 +1632,13 @@ fn prepare_import(
         }
     }
 
-    let view = View::new_with_tags(
-        working_copy,
+    let view = View::new_with_workspaces(
+        old_view.working_copy.clone(),
         branches.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
         tags.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
-    )?;
+        old_view.workspaces().to_vec(),
+    )?
+    .with_workspace_revision(repo.workspace_name().as_bytes(), working_copy)?;
     Ok(Prepared {
         view,
         commits,

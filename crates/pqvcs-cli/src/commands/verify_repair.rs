@@ -429,7 +429,7 @@ fn sync_working_copy_to_view(
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     let target_view = load_view(repo.store(), target_view_id)?;
-    let target_tree = working_copy_tree(repo.store(), &target_view)?;
+    let target_tree = working_copy_tree(repo, repo.store(), &target_view)?;
 
     // Clear any stale checkout marker from discarded operations before syncing.
     let marker = checkout::marker_path(repo);

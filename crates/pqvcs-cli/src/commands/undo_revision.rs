@@ -306,7 +306,8 @@ fn prepare_revision(
             }
         })?;
 
-    let current_change = load_change_from_store(store, &current_view.working_copy)?;
+    let current_change =
+        load_change_from_store(store, repo.workspace_working_copy(&current_view)?)?;
     let plans = plan_changed_paths(
         store,
         &mut tree_cache,

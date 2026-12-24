@@ -6,9 +6,9 @@ This directory is the task-6.7 private candidate publication. It pins exact byte
 
 | Input | SHA-256 |
 |---|---|
-| `docs/m4/approved-wire-table.md` | `2ccf83445f977c7612ec691dfb8dd41905dc0715acec5286d27e59c3319bc1d1` |
-| `docs/m4/approved-wire-table.json` | `aceb2b0b0eb10a020a3828f8e7fe6aa8eb21228ee98ca3aa0d7a08b46c4ee8dc` |
-| `docs/m4/df09-vectors/manifest.json` | `862a5d4d8e046e8a827c9a24dd4fa6ded74c2e9fa4985c01246be642fcaf4e1e` |
+| `docs/m4/approved-wire-table.md` | `acc15a937965279cad5de957219fc4f665d7220943f924a1c70e95f4a90bddb1` |
+| `docs/m4/approved-wire-table.json` | `10ec746cb187c5b07c4ced33cd28521c0423b569ba13e4929d06d00b0a5ef549` |
+| `docs/m4/df09-vectors/manifest.json` | `d55b1425359af6bea50dbd0ea0fc0055a745ea4582858b484cde20c4aab28e26` |
 
 ## Published artifacts
 
