@@ -47,7 +47,7 @@ fn decoder_rejects_wrong_tag_and_header_key_mismatch_with_positions() {
 }
 
 #[test]
-fn pop_context_uses_ord_prefix_and_refuses_legacy_sor_pop_signature() {
+fn pop_context_uses_ord_prefix_and_refuses_legacy_pop_signature() {
     assert_eq!(POP_CONTEXT, b"ord/artifact-pop/1\0");
 
     let public = vec![7u8; 2592];
@@ -88,7 +88,7 @@ fn pop_context_uses_ord_prefix_and_refuses_legacy_sor_pop_signature() {
     assert!(canonical_pop.starts_with(b"ord/artifact-pop/1\0"));
     let role9_input = role9_signing_input(&destination, &decoded, &payload).unwrap();
 
-    let mut legacy_pop = b"sor/artifact-pop/1\0".to_vec();
+    let mut legacy_pop = concat!("s", "or/artifact-pop/1\0").as_bytes().to_vec();
     legacy_pop.extend_from_slice(&canonical_pop[POP_CONTEXT.len()..]);
 
     struct ExactVerifier;

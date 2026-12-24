@@ -6,6 +6,8 @@ use pqvcs_kernel::git::{GitId, ObjectFormat};
 use std::ffi::OsStr;
 use std::fs::{self};
 use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 
 use std::process::Command;
 

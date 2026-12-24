@@ -40,7 +40,7 @@ fn git_ok(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-fn sor_repo(root: &Path) -> Repo {
+fn ord_repo(root: &Path) -> Repo {
     fs::create_dir_all(root).unwrap();
     Repo::init(root, HashAlgorithm::Sha384, Profile::Default).unwrap()
 }
@@ -97,7 +97,7 @@ fn assert_set_up(repo: &Repo, format: &str) {
 #[test]
 fn a_missing_git_is_created_and_set_up() {
     let (dir, _env) = isolated("colocate-missing");
-    let repo = sor_repo(&dir.path().join("repo"));
+    let repo = ord_repo(&dir.path().join("repo"));
     assert!(!is_colocated(&repo));
     assert_eq!(read_config(&repo).unwrap(), None);
 
@@ -122,7 +122,7 @@ fn git_init_honors_the_users_default_object_format() {
     if git_ok(&probe, &["rev-parse", "--show-object-format"]).trim() != "sha256" {
         return;
     }
-    let repo = sor_repo(&dir.path().join("repo"));
+    let repo = ord_repo(&dir.path().join("repo"));
 
     assert_eq!(colocate(&repo).unwrap().object_format, ObjectFormat::Sha256);
     assert_set_up(&repo, "sha256");
@@ -138,7 +138,7 @@ fn an_existing_empty_git_is_used_and_the_exclude_line_added_once() {
     fs::write(&exclude, b"# mine\r\n*.log").unwrap();
     let git_config = fs::read(root.join(".git").join("config")).unwrap();
     let hooks = tree(&root.join(".git").join("hooks"));
-    let repo = sor_repo(&root);
+    let repo = ord_repo(&root);
 
     assert_eq!(colocate(&repo).unwrap().object_format, ObjectFormat::Sha256);
     assert_set_up(&repo, "sha256");
@@ -217,7 +217,7 @@ fn unsupported_layouts_are_refused_with_git_unchanged() {
         fs::create_dir_all(&root).unwrap();
         layout(&root, &elsewhere);
         let before = tree(&root.join(".git"));
-        let repo = sor_repo(&root);
+        let repo = ord_repo(&root);
 
         let error = colocate(&repo).unwrap_err();
         assert!(error.to_string().contains(reason), "{name}: {error}");
@@ -294,7 +294,7 @@ fn preflight_ownership_refusal_stops_before_the_history_probe() {
 fn unavailable_git_is_refused_before_git_init() {
     let (dir, mut env) = isolated("colocate-no-git");
     env.set("ORD_GIT", dir.path().join("missing-git"));
-    let repo = sor_repo(&dir.path().join("repo"));
+    let repo = ord_repo(&dir.path().join("repo"));
 
     let error = colocate(&repo).unwrap_err();
     assert!(matches!(error, CliError::NotColocatable(_)), "{error}");
@@ -334,7 +334,7 @@ fn bridge_config_round_trips_and_refuses_anything_else() {
 #[test]
 fn a_malformed_bridge_config_is_an_error_not_off() {
     let (dir, _env) = isolated("colocate-malformed");
-    let repo = sor_repo(&dir.path().join("repo"));
+    let repo = ord_repo(&dir.path().join("repo"));
     fs::create_dir_all(repo.dir().join("git")).unwrap();
     fs::write(config_path(&repo), b"format = 9\n").unwrap();
     assert!(is_colocated(&repo));
@@ -345,7 +345,7 @@ fn a_malformed_bridge_config_is_an_error_not_off() {
 #[test]
 fn read_config_rejects_oversized_and_non_regular_files() {
     let (dir, _env) = isolated("colocate-bounded");
-    let repo = sor_repo(&dir.path().join("repo"));
+    let repo = ord_repo(&dir.path().join("repo"));
     fs::create_dir_all(repo.dir().join("git")).unwrap();
     let path = config_path(&repo);
 
@@ -383,7 +383,7 @@ fn colocate_creates_missing_info_dir_and_exclude_file() {
     if info.exists() {
         fs::remove_dir_all(&info).unwrap();
     }
-    let repo = sor_repo(&root);
+    let repo = ord_repo(&root);
 
     colocate(&repo).unwrap();
     assert_set_up(&repo, "sha1");
@@ -399,7 +399,7 @@ fn colocate_refuses_oversized_exclude_file() {
     let exclude = root.join(".git").join("info").join("exclude");
     let oversized = vec![b'a'; MAX_EXCLUDE_BYTES + 1];
     fs::write(&exclude, &oversized).unwrap();
-    let repo = sor_repo(&root);
+    let repo = ord_repo(&root);
 
     let err = colocate(&repo).unwrap_err();
     assert!(matches!(err, CliError::Io { .. }), "{err}");
@@ -421,7 +421,7 @@ fn colocate_refuses_symlinked_exclude_file() {
     let exclude = root.join(".git").join("info").join("exclude");
     let _ = fs::remove_file(&exclude);
     symlink(&outside, &exclude).unwrap();
-    let repo = sor_repo(&root);
+    let repo = ord_repo(&root);
 
     let err = colocate(&repo).unwrap_err();
     assert!(matches!(err, CliError::Io { .. }), "{err}");
@@ -445,7 +445,7 @@ fn colocate_refuses_symlinked_info_dir() {
         fs::remove_dir_all(&info).unwrap();
     }
     symlink(&outside_info, &info).unwrap();
-    let repo = sor_repo(&root);
+    let repo = ord_repo(&root);
 
     let err = colocate(&repo).unwrap_err();
     assert!(matches!(err, CliError::Io { .. }), "{err}");
@@ -463,7 +463,7 @@ fn colocate_refuses_fifo_exclude_file() {
     let exclude = root.join(".git").join("info").join("exclude");
     let _ = fs::remove_file(&exclude);
     pqvcs_cli_git::mkfifo_for_test(&exclude, "0600");
-    let repo = sor_repo(&root);
+    let repo = ord_repo(&root);
 
     let err = colocate(&repo).unwrap_err();
     assert!(matches!(err, CliError::Io { .. }), "{err}");

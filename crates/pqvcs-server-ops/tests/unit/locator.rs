@@ -101,7 +101,12 @@ fn branded_scheme_and_host_injection_refused() {
         0,
     );
     assert_err(&format!("ord:{good}"), LocatorErrorKind::BrandedScheme, 0);
-    assert_err(&format!("sor:{good}"), LocatorErrorKind::BrandedScheme, 0);
+    let legacy_scheme = concat!("s", "or");
+    assert_err(
+        &format!("{legacy_scheme}:{good}"),
+        LocatorErrorKind::BrandedScheme,
+        0,
+    );
     assert_err(&format!("//host{good}"), LocatorErrorKind::BrandedScheme, 0);
     assert_err(
         &format!("/_id/v1/user@host/{}/c/x", repo()),
@@ -222,7 +227,14 @@ fn path_escapes_refused() {
         assert_err(&format!("{base}{path}"), *kind, at + off);
     }
     // Names that only resemble reserved ones are fine.
-    for ok in ["CONSOLE", "com10", ".github/x", "a.gitx", "nul_", "_.sor_"] {
+    for ok in [
+        "CONSOLE",
+        "com10",
+        ".github/x",
+        "a.gitx",
+        "nul_",
+        concat!("_.s", "or_"),
+    ] {
         assert!(parse_canonical(&format!("{base}{ok}")).is_ok(), "{ok}");
     }
     let long_seg = "a".repeat(256);

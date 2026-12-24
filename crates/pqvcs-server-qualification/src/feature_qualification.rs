@@ -160,7 +160,7 @@ pub struct PinnedRefusalTest {
 /// unnecessary. Each test must pass in the dedicated exact production run.
 pub const PRODUCTION_REFUSAL_TESTS: &[PinnedRefusalTest] = &[
     PinnedRefusalTest {
-        test_id: "pqvcs-kernel::pqvcs_kernel$root::backend_tests::production_flag_is_refused",
+        test_id: "pqvcs-kernel::integration$unit::root_backend_tests::production_flag_is_refused",
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {
@@ -180,15 +180,15 @@ pub const PRODUCTION_REFUSAL_TESTS: &[PinnedRefusalTest] = &[
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {
-        test_id: "pqvcs-server-governance::pqvcs_server_governance$differential_harness::tests::production_compile_refuses_simulation_case_provenance",
+        test_id: "pqvcs-server-governance::unit$differential_harness::part_1::production_compile_refuses_simulation_case_provenance",
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {
-        test_id: "pqvcs-server-governance::pqvcs_server_governance$differential_harness::tests::production_profile_refuses_simulation_comparator_before_scan",
+        test_id: "pqvcs-server-governance::unit$differential_harness::part_1::production_profile_refuses_simulation_comparator_before_scan",
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {
-        test_id: "pqvcs-server-governance::pqvcs_server_governance$differential_harness::tests::production_profile_refuses_simulation_selected_provider_before_scan",
+        test_id: "pqvcs-server-governance::unit$differential_harness::part_1::production_profile_refuses_simulation_selected_provider_before_scan",
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {
@@ -952,7 +952,7 @@ mod tests {
     const DEFAULT_TEST: &str =
         "pqvcs-server-core::pqvcs_server_core$feature_qualification::tests::dummy_default";
     const BACKEND_TEST: &str =
-        "pqvcs-kernel::pqvcs_kernel$root::backend_tests::production_flag_is_refused";
+        "pqvcs-kernel::integration$unit::root_backend_tests::production_flag_is_refused";
     const FAULT_TEST: &str = "pqvcs-cli::integration$prop_checkout_safety::prop_checkout_safety";
     const EXTRA_TEST: &str =
         "pqvcs-server-core::pqvcs_server_core$feature_qualification::tests::extra";

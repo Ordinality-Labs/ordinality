@@ -610,7 +610,8 @@ fn io_error(path: &Path, source: std::io::Error) -> CliError {
 }
 
 /// A `/`-separated Tree path as a path Git and the host accept.
-pub(crate) fn os_path(path: &[u8]) -> Result<&OsStr, CliError> {
+#[doc(hidden)]
+pub fn os_path(path: &[u8]) -> Result<&OsStr, CliError> {
     os_str(path, "path for Git clean conversion is not representable")
 }
 

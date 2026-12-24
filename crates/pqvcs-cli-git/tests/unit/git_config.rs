@@ -17,7 +17,7 @@ use pqvcs_kernel::hash::HashAlgorithm;
 #[cfg(not(windows))]
 use pqvcs_cli_git::git::binary::test_support::shell_quote;
 
-/// Initializes a scratch Git repository and a colocated SOR layout.
+/// Initializes a scratch Git repository and a colocated Ordinality layout.
 fn init_repos(root: &Path) -> Repo {
     fs::create_dir_all(root).unwrap();
     let init = real_git(root, &["init", "--quiet", "--template="]);

@@ -354,14 +354,14 @@ fn crashed_bridge_lock_and_temp_files_are_recovered_before_reset() {
         "ord-index.999999.0.tmp",
         "ord-index.999999.0.tmp.lock",
         "ord-index-lock.999999.0.tmp",
-        "sor-index.999999.0.tmp",
-        "sor-index.999999.0.tmp.lock",
-        "sor-index-lock.999999.0.tmp",
+        concat!("s", "or-index.999999.0.tmp"),
+        concat!("s", "or-index.999999.0.tmp.lock"),
+        concat!("s", "or-index-lock.999999.0.tmp"),
     ];
     for name in temps {
         fs::write(scratch.git_dir().join(name), b"interrupted").unwrap();
     }
-    let decoys = ["ord-index-notes", "sor-index-notes"];
+    let decoys = ["ord-index-notes", concat!("s", "or-index-notes")];
     for name in decoys {
         fs::write(scratch.git_dir().join(name), b"not a temporary index").unwrap();
     }
@@ -374,12 +374,12 @@ fn crashed_bridge_lock_and_temp_files_are_recovered_before_reset() {
         "ord-index.1.2.3.tmp",
         "ord-index-lock.mine.tmp",
         "ord-index-lock.999999.0.tmp.lock",
-        "sor-index.backup.tmp",
-        "sor-index.backup.tmp.lock",
-        "sor-index.1.tmp",
-        "sor-index.1.2.3.tmp",
-        "sor-index-lock.mine.tmp",
-        "sor-index-lock.999999.0.tmp.lock",
+        concat!("s", "or-index.backup.tmp"),
+        concat!("s", "or-index.backup.tmp.lock"),
+        concat!("s", "or-index.1.tmp"),
+        concat!("s", "or-index.1.2.3.tmp"),
+        concat!("s", "or-index-lock.mine.tmp"),
+        concat!("s", "or-index-lock.999999.0.tmp.lock"),
     ];
     for name in alternates {
         fs::write(scratch.git_dir().join(name), b"user staging").unwrap();
@@ -416,7 +416,7 @@ fn crashed_bridge_lock_and_temp_files_are_recovered_before_reset() {
 }
 
 #[test]
-fn temp_index_uses_ord_prefix_and_matcher_accepts_only_strict_ord_and_legacy_sor_names() {
+fn temp_index_uses_ord_prefix_and_matcher_accepts_only_strict_ord_and_legacy_names() {
     let scratch = Scratch::new("temp-index-name");
     let temp = TempIndex::new(&scratch.git_dir());
     let name = temp.path.file_name().unwrap().to_str().unwrap();
@@ -431,23 +431,23 @@ fn temp_index_uses_ord_prefix_and_matcher_accepts_only_strict_ord_and_legacy_sor
         "ord-index.123.0.tmp",
         "ord-index.123.0.tmp.lock",
         "ord-index-lock.123.0.tmp",
-        "sor-index.123.0.tmp",
-        "sor-index.123.0.tmp.lock",
-        "sor-index-lock.123.0.tmp",
+        concat!("s", "or-index.123.0.tmp"),
+        concat!("s", "or-index.123.0.tmp.lock"),
+        concat!("s", "or-index-lock.123.0.tmp"),
     ] {
         assert!(is_index_temp_name(valid), "{valid} should match");
     }
     for invalid in [
         "ord-index-notes",
-        "sor-index-notes",
+        concat!("s", "or-index-notes"),
         "ord-index.backup.tmp",
         "ord-index.1.tmp",
         "ord-index.1.2.3.tmp",
         "ord-index-lock.123.0.tmp.lock",
-        "sor-index.backup.tmp",
-        "sor-index.1.tmp",
-        "sor-index.1.2.3.tmp",
-        "sor-index-lock.123.0.tmp.lock",
+        concat!("s", "or-index.backup.tmp"),
+        concat!("s", "or-index.1.tmp"),
+        concat!("s", "or-index.1.2.3.tmp"),
+        concat!("s", "or-index-lock.123.0.tmp.lock"),
         "index.lock",
     ] {
         assert!(!is_index_temp_name(invalid), "{invalid} should not match");

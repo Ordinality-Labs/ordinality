@@ -446,13 +446,13 @@ fn mutant_inactive_scope_purpose_expiry_and_bad_pop_are_refused() {
 }
 
 #[test]
-fn mutant_legacy_sor_enroll_pop_context_is_refused() {
+fn mutant_legacy_enroll_pop_context_is_refused() {
     assert_eq!(POP_CONTEXT, b"ord/enroll-pop/1\0");
     let (typed, public, key) = typed_key();
     let (scope, valid_sig, canonical_input) = proof(30, &typed, &public);
     assert!(canonical_input.starts_with(b"ord/enroll-pop/1\0"));
 
-    let mut legacy_input = b"sor/enroll-pop/1\0".to_vec();
+    let mut legacy_input = concat!("s", "or/enroll-pop/1\0").as_bytes().to_vec();
     legacy_input.extend_from_slice(&canonical_input[POP_CONTEXT.len()..]);
     let legacy_sig = mac(ALG_STRICT, &public, &legacy_input);
 

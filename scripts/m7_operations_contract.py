@@ -410,11 +410,17 @@ def _source_errors(contract: dict[str, Any]) -> list[str]:
         return ["hosted operations Rust module is missing"]
     test_source = source
     tests_submodule = RUST_MODULE_PATH.with_suffix("") / "tests.rs"
+    relocated_tests = REPO / "crates" / "pqvcs-server-ops" / "tests" / "unit" / "hosted_operations.rs"
     if tests_submodule.is_file():
         try:
             test_source = source + "\n" + tests_submodule.read_text(encoding="utf-8")
         except OSError:
             return ["hosted operations Rust tests submodule is unreadable"]
+    elif relocated_tests.is_file():
+        try:
+            test_source = source + "\n" + relocated_tests.read_text(encoding="utf-8")
+        except OSError:
+            return ["hosted operations Rust unit tests file is unreadable"]
     for name, marker in RUST_MARKERS.items():
         _expect(errors, marker in source, f"Rust source missing {name} marker")
     for test_name in TEST_NAMES:
