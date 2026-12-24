@@ -34,6 +34,7 @@ use crate::commands::rehearse::{self, RehearseCommand};
 use crate::commands::resolve::{self, ResolveArgs};
 use crate::commands::restore::{self, RestoreArgs};
 use crate::commands::save::{self, SaveArgs};
+use crate::commands::show::{self, ShowArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
@@ -109,6 +110,8 @@ enum Command {
     Status(StatusArgs),
     /// Show line-level changes in the working copy or between revisions.
     Diff(DiffArgs),
+    /// Show revision metadata, signer provenance, and diff output.
+    Show(ShowArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
@@ -285,6 +288,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
         Command::Diff(a) => diff::diff(a, &ctx),
+        Command::Show(a) => show::show(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
@@ -322,6 +326,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Apply(args) if args.json => Some("apply"),
         Command::Status(args) if args.json => Some("status"),
         Command::Diff(args) if args.json => Some("diff"),
+        Command::Show(args) if args.json => Some("show"),
         Command::Evolog(args) if args.json => Some("evolog"),
         Command::Op(command) => match command {
             OpCommand::Log(args) if args.json => Some("op log"),
@@ -365,6 +370,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
             Some("rehearse inventory")
         }
         Command::Rehearse(RehearseCommand::Pairs(args)) if args.json => Some("rehearse pairs"),
+        Command::Rehearse(RehearseCommand::Pr(args)) if args.json => Some("rehearse pr"),
         Command::Workspace(command) => match command {
             WorkspaceCommand::Add(args) if args.json => Some("workspace add"),
             WorkspaceCommand::List(args) if args.json => Some("workspace list"),
