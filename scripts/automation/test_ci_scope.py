@@ -4892,11 +4892,12 @@ elif "files" in payload:
                 else:
                     self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
                 self.assertNotIn("Swatinem/rust-cache", job_body)
-                self.assertIn(
-                    'if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest ',
-                    job_body,
-                )
+                self.assertIn('if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest ', job_body)
                 self.assertNotIn("cargo nextest --version", job_body)
+
+    def test_secondary_jobs_restore_cargo_nextest_cache_before_probing(self) -> None:
+        import test_workflow_cache_keys  # noqa: E402
+        test_workflow_cache_keys.assert_secondary_jobs_restore_cargo_nextest_cache(self)
 
     def test_setup_rust_toolchain_action_unified_bash_contract(self) -> None:
         action_text = (ROOT / "actions" / "setup-rust-toolchain" / "action.yml").read_text(encoding="utf-8")

@@ -10,7 +10,9 @@ use std::io;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
-use pqvcs_kernel::chunk::ChunkerParams;
+use pqvcs_kernel::chunk::{
+    read_blob_from_reader, read_small_file_blob, ChunkerParams, SmallFileBlob, CHUNK_THRESHOLD,
+};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -406,7 +408,7 @@ mod batch;
 mod paths;
 #[cfg(test)]
 use batch::SMALL_BATCH_MAX_FILES;
-use batch::{file_fingerprint, FileOutcome, PendingSmallFile};
+use batch::{file_fingerprint, FileOutcome, PendingSmallFile, Read};
 use paths::*;
 
 /// One Snapshot's working state.
@@ -904,107 +906,6 @@ impl<'a> Scan<'a> {
         self.new.insert(path, entry);
     }
 
-    fn apply_file_outcome(&mut self, outcome: FileOutcome<'a>, id: ObjectId) {
-        let FileOutcome {
-            path,
-            size,
-            mtime,
-            fingerprint: fp,
-            kind,
-            git_link_target,
-            old_state: state,
-        } = outcome;
-        // On Windows, or when Git checks symlinks out as plain files, a file
-        // holding exactly the symlink target is still that symlink
-        // (Requirement 11.1).
-        if git_link_target.as_ref() == Some(&id) {
-            let entry = Entry {
-                kind: EntryKind::Symlink,
-                target: id,
-            };
-            // Unlike a symlink Checkout itself had to write as a file, this
-            // is only Git's placeholder while the platform rule applies. A
-            // normal record makes a later ordinary file read as a file again
-            // when `core.symlinks` is enabled.
-            self.record(
-                path,
-                PathState::Normal(entry.clone()),
-                entry,
-                size,
-                mtime,
-                None,
-            );
-            return;
-        }
-        match state {
-            // Unchanged since Checkout couldn't replace it: keep what it wanted
-            // (Requirement 8.12).
-            Some(PathState::Pending {
-                wanted,
-                disk,
-                reason,
-            }) if *disk == id => {
-                let carried = PathState::Pending {
-                    wanted: wanted.clone(),
-                    disk: disk.clone(),
-                    reason: reason.clone(),
-                };
-                self.record_state_only(
-                    &path,
-                    WcRecord {
-                        state: carried,
-                        size,
-                        mtime_ns: mtime,
-                        fingerprint: fp,
-                    },
-                );
-                if let Some(w) = wanted {
-                    self.new.insert(path, w.clone());
-                }
-            }
-            // Untouched since Checkout wrote it (Requirement 8.10).
-            Some(PathState::ConflictWritten { conflict, written })
-                if written.as_ref() == Some(&id) =>
-            {
-                let entry = Entry {
-                    kind: EntryKind::Conflict,
-                    target: conflict.clone(),
-                };
-                let carried = PathState::ConflictWritten {
-                    conflict: conflict.clone(),
-                    written: written.clone(),
-                };
-                self.record(path, carried, entry, size, mtime, fp);
-            }
-            // A link written as a plain file reads back as the link (Requirement 10.5).
-            Some(PathState::SymlinkAsFile { .. }) => {
-                let entry = Entry {
-                    kind: EntryKind::Symlink,
-                    target: id.clone(),
-                };
-                self.record(
-                    path,
-                    PathState::SymlinkAsFile { target: id },
-                    entry,
-                    size,
-                    mtime,
-                    fp,
-                );
-            }
-            _ => {
-                let entry = Entry { kind, target: id };
-                self.record(
-                    path,
-                    PathState::Normal(entry.clone()),
-                    entry,
-                    size,
-                    mtime,
-                    fp,
-                );
-            }
-        }
-    }
-
     fn file(
         &mut self,
         abs: &Path,
@@ -1060,11 +961,11 @@ impl<'a> Scan<'a> {
                         old_state: state,
                     },
                     id.clone(),
-                );
+                )?;
                 return Ok(());
             }
         }
-        let file = match open_read_only(abs) {
+        let mut file = match open_read_only(abs) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 self.seen.remove(&path);
@@ -1075,7 +976,100 @@ impl<'a> Scan<'a> {
                 return Ok(());
             }
         };
-        self.store_open_file(file, abs, meta, path, mtime, kind, git_link_target, state)
+        // A link target is always one blob, whatever its size (Requirement 8.4).
+        let link = matches!(state, Some(PathState::SymlinkAsFile { .. }));
+        if link {
+            let (encoded, size) = match read_blob_from_reader(&mut file, meta.len()) {
+                Ok(pair) => pair,
+                Err(KernelError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+                    self.seen.remove(&path);
+                    return Ok(());
+                }
+                Err(KernelError::Io(e)) => {
+                    self.unreadable(&path, &e);
+                    return Ok(());
+                }
+                Err(err) => return Err(err.into()),
+            };
+            let fp = file_fingerprint(abs, meta, size, mtime);
+            return self.enqueue_small_file(
+                encoded,
+                FileOutcome {
+                    path,
+                    size,
+                    mtime,
+                    fingerprint: fp,
+                    kind,
+                    git_link_target,
+                    old_state: state,
+                },
+            );
+        }
+        if meta.len() < CHUNK_THRESHOLD {
+            match read_small_file_blob(&mut file, meta.len()) {
+                Ok(SmallFileBlob::Blob { encoded, len: size }) => {
+                    let fp = file_fingerprint(abs, meta, size, mtime);
+                    return self.enqueue_small_file(
+                        encoded,
+                        FileOutcome {
+                            path,
+                            size,
+                            mtime,
+                            fingerprint: fp,
+                            kind,
+                            git_link_target,
+                            old_state: state,
+                        },
+                    );
+                }
+                Ok(SmallFileBlob::ReachedThreshold { prefix }) => {
+                    let (id, size) = match self.store_streamed_file(&path, Some(prefix), file)? {
+                        Read::Stored(id, size) => (id, size),
+                        Read::Gone | Read::Failed => return Ok(()),
+                    };
+                    let fp = file_fingerprint(abs, meta, size, mtime);
+                    self.apply_file_outcome(
+                        FileOutcome {
+                            path,
+                            size,
+                            mtime,
+                            fingerprint: fp,
+                            kind,
+                            git_link_target,
+                            old_state: state,
+                        },
+                        id,
+                    )?;
+                    return Ok(());
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    self.seen.remove(&path);
+                    return Ok(());
+                }
+                Err(e) => {
+                    self.unreadable(&path, &e);
+                    return Ok(());
+                }
+            }
+        }
+        let (id, size) = match self.store_streamed_file(&path, None, file)? {
+            Read::Stored(id, size) => (id, size),
+            Read::Gone | Read::Failed => return Ok(()),
+        };
+        let fp = file_fingerprint(abs, meta, size, mtime);
+        self.apply_file_outcome(
+            FileOutcome {
+                path,
+                size,
+                mtime,
+                fingerprint: fp,
+                kind,
+                git_link_target,
+                old_state: state,
+            },
+            id,
+        )?;
+        Ok(())
     }
 
     /// Whether scanning or another keep rule already put a structurally

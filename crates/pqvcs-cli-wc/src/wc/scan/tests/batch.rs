@@ -1,5 +1,3 @@
-use pqvcs_kernel::chunk::CHUNK_THRESHOLD;
-
 use super::*;
 
 #[test]

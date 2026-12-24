@@ -34,7 +34,7 @@ pub struct Pointer {
 }
 
 /// Parses LFS pointer text, or `None` when `bytes` is anything else.
-pub fn parse_pointer(bytes: &[u8]) -> Option<Pointer> {
+pub(crate) fn parse_pointer(bytes: &[u8]) -> Option<Pointer> {
     if bytes.len() > MAX_POINTER_BYTES {
         return None;
     }

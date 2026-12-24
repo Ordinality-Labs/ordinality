@@ -1,18 +1,17 @@
 //! Bounded small-file blob batching and streamed file fallback for [`Scan`].
 
-use std::fs::{File, Metadata};
+use std::fs::Metadata;
 use std::io::{self, BufReader, Read as _};
 use std::path::Path;
 
 use pqvcs_cli_core::error::CliError;
-use pqvcs_kernel::chunk::{
-    read_blob_from_reader, read_small_file_blob, store_file_reader, SmallFileBlob, CHUNK_THRESHOLD,
-};
+use pqvcs_kernel::chunk::{read_file, store_file_reader};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::KernelError;
 
-use crate::wc::state::{PathState, WcFingerprint};
+use crate::wc::conflict;
+use crate::wc::state::{Entry, PathState, WcFingerprint, WcRecord};
 
 use super::Scan;
 
@@ -178,116 +177,141 @@ impl<'a> Scan<'a> {
             }
         }
         for (item, id) in items.into_iter().zip(ids) {
-            self.apply_file_outcome(item.outcome, id);
+            self.apply_file_outcome(item.outcome, id)?;
         }
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn store_open_file(
+    pub(super) fn apply_file_outcome(
         &mut self,
-        mut file: File,
-        abs: &Path,
-        meta: &Metadata,
-        path: Vec<u8>,
-        mtime: u64,
-        kind: EntryKind,
-        git_link_target: Option<ObjectId>,
-        state: Option<&'a PathState>,
+        outcome: FileOutcome<'a>,
+        id: ObjectId,
     ) -> Result<(), CliError> {
-        // A link target is always one blob, whatever its size (Requirement 8.4).
-        let link = matches!(state, Some(PathState::SymlinkAsFile { .. }));
-        if link {
-            let (encoded, size) = match read_blob_from_reader(&mut file, meta.len()) {
-                Ok(pair) => pair,
-                Err(KernelError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-                    self.seen.remove(&path);
-                    return Ok(());
-                }
-                Err(KernelError::Io(e)) => {
-                    self.unreadable(&path, &e);
-                    return Ok(());
-                }
-                Err(err) => return Err(err.into()),
+        let FileOutcome {
+            path,
+            size,
+            mtime,
+            fingerprint: fp,
+            kind,
+            git_link_target,
+            old_state: state,
+        } = outcome;
+        // On Windows, or when Git checks symlinks out as plain files, a file
+        // holding exactly the symlink target is still that symlink
+        // (Requirement 11.1).
+        if git_link_target.as_ref() == Some(&id) {
+            let entry = Entry {
+                kind: EntryKind::Symlink,
+                target: id,
             };
-            let fp = file_fingerprint(abs, meta, size, mtime);
-            return self.enqueue_small_file(
-                encoded,
-                FileOutcome {
-                    path,
-                    size,
-                    mtime,
-                    fingerprint: fp,
-                    kind,
-                    git_link_target,
-                    old_state: state,
-                },
-            );
-        }
-        if meta.len() < CHUNK_THRESHOLD {
-            match read_small_file_blob(&mut file, meta.len()) {
-                Ok(SmallFileBlob::Blob { encoded, len: size }) => {
-                    let fp = file_fingerprint(abs, meta, size, mtime);
-                    return self.enqueue_small_file(
-                        encoded,
-                        FileOutcome {
-                            path,
-                            size,
-                            mtime,
-                            fingerprint: fp,
-                            kind,
-                            git_link_target,
-                            old_state: state,
-                        },
-                    );
-                }
-                Ok(SmallFileBlob::ReachedThreshold { prefix }) => {
-                    let (id, size) = match self.store_streamed_file(&path, Some(prefix), file)? {
-                        Read::Stored(id, size) => (id, size),
-                        Read::Gone | Read::Failed => return Ok(()),
-                    };
-                    let fp = file_fingerprint(abs, meta, size, mtime);
-                    self.apply_file_outcome(
-                        FileOutcome {
-                            path,
-                            size,
-                            mtime,
-                            fingerprint: fp,
-                            kind,
-                            git_link_target,
-                            old_state: state,
-                        },
-                        id,
-                    );
-                    return Ok(());
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    self.seen.remove(&path);
-                    return Ok(());
-                }
-                Err(e) => {
-                    self.unreadable(&path, &e);
-                    return Ok(());
-                }
-            }
-        }
-        let (id, size) = match self.store_streamed_file(&path, None, file)? {
-            Read::Stored(id, size) => (id, size),
-            Read::Gone | Read::Failed => return Ok(()),
-        };
-        let fp = file_fingerprint(abs, meta, size, mtime);
-        self.apply_file_outcome(
-            FileOutcome {
+            // Unlike a symlink Checkout itself had to write as a file, this
+            // is only Git's placeholder while the platform rule applies. A
+            // normal record makes a later ordinary file read as a file again
+            // when `core.symlinks` is enabled.
+            self.record(
                 path,
+                PathState::Normal(entry.clone()),
+                entry,
                 size,
                 mtime,
-                fingerprint: fp,
-                kind,
-                git_link_target,
-                old_state: state,
-            },
-            id,
-        );
+                None,
+            );
+            return Ok(());
+        }
+        match state {
+            // Unchanged since Checkout couldn't replace it: keep what it wanted
+            // (Requirement 8.12).
+            Some(PathState::Pending {
+                wanted,
+                disk,
+                reason,
+            }) if *disk == id => {
+                let carried = PathState::Pending {
+                    wanted: wanted.clone(),
+                    disk: disk.clone(),
+                    reason: reason.clone(),
+                };
+                self.record_state_only(
+                    &path,
+                    WcRecord {
+                        state: carried,
+                        size,
+                        mtime_ns: mtime,
+                        fingerprint: fp,
+                    },
+                );
+                if let Some(w) = wanted {
+                    self.new.insert(path, w.clone());
+                }
+            }
+            // Untouched since Checkout wrote it (Requirement 8.10).
+            Some(PathState::ConflictWritten { conflict, written })
+                if written.as_ref() == Some(&id) =>
+            {
+                let entry = Entry {
+                    kind: EntryKind::Conflict,
+                    target: conflict.clone(),
+                };
+                let carried = PathState::ConflictWritten {
+                    conflict: conflict.clone(),
+                    written: written.clone(),
+                };
+                self.record(path, carried, entry, size, mtime, fp);
+            }
+            // Partially edited conflict file that still contains conflict
+            // markers: keep EntryKind::Conflict and ConflictWritten so
+            // unresolved diff3 markers are never promoted to PathState::Normal.
+            Some(PathState::ConflictWritten { conflict, written }) => {
+                let bytes = read_file(self.batch, &id)?;
+                if conflict::contains_markers(&bytes) {
+                    let entry = Entry {
+                        kind: EntryKind::Conflict,
+                        target: conflict.clone(),
+                    };
+                    let carried = PathState::ConflictWritten {
+                        conflict: conflict.clone(),
+                        written: written.clone(),
+                    };
+                    self.record(path, carried, entry, 0, 0, None);
+                } else {
+                    let entry = Entry { kind, target: id };
+                    self.record(
+                        path,
+                        PathState::Normal(entry.clone()),
+                        entry,
+                        size,
+                        mtime,
+                        fp,
+                    );
+                }
+            }
+            // A link written as a plain file reads back as the link (Requirement 10.5).
+            Some(PathState::SymlinkAsFile { .. }) => {
+                let entry = Entry {
+                    kind: EntryKind::Symlink,
+                    target: id.clone(),
+                };
+                self.record(
+                    path,
+                    PathState::SymlinkAsFile { target: id },
+                    entry,
+                    size,
+                    mtime,
+                    fp,
+                );
+            }
+            _ => {
+                let entry = Entry { kind, target: id };
+                self.record(
+                    path,
+                    PathState::Normal(entry.clone()),
+                    entry,
+                    size,
+                    mtime,
+                    fp,
+                );
+            }
+        }
         Ok(())
     }
 }

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::SimStorageFs;
-use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::rec_codec::TypedId;
 use pqvcs_server_hosted::git_closure_privacy::{
     GitBodyMode, GitClosureObject, GitClosureObjectKind, GitClosurePrivacyInput,
     RegionalPrivacyFacts,
@@ -40,16 +40,9 @@ pub fn prepared() -> PreparedCandidate {
     prepared_with(b"git closure candidate", 401)
 }
 
-pub fn typed_id(byte: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![byte; 48],
-    }
-}
-
 pub fn object(byte: u8, kind: GitClosureObjectKind) -> GitClosureObject {
     GitClosureObject {
-        id: typed_id(byte),
+        id: TypedId::sha384_filled(byte),
         kind,
     }
 }

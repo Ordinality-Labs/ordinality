@@ -415,13 +415,6 @@ mod tests {
         path
     }
 
-    fn object_id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
     fn expected_record() -> MergeConflict {
         MergeConflict {
             ctx: Ctx {
@@ -431,9 +424,9 @@ mod tests {
                 target_log: [4; 16],
                 policy_epoch: 3,
             },
-            main: object_id(6),
-            source: object_id(7),
-            bases: vec![object_id(0x30), object_id(0x31)],
+            main: TypedId::sha384_filled(6),
+            source: TypedId::sha384_filled(7),
+            bases: vec![TypedId::sha384_filled(0x30), TypedId::sha384_filled(0x31)],
             path: b"src/conflicted.txt".to_vec(),
             terms: vec![
                 ConflictTerm {
@@ -461,7 +454,7 @@ mod tests {
                     object_digest: vec![0x44; 48],
                 },
             ],
-            policy: object_id(9),
+            policy: TypedId::sha384_filled(9),
         }
     }
 
