@@ -36,6 +36,7 @@ mod backend_prop_signing;
 mod backend_prop_verify;
 mod backend_rfc10073_kat;
 mod backend_warrant_enforcement;
+mod format_doc_git;
 mod format_doc_m2;
 mod golden_chunking;
 mod golden_git;
