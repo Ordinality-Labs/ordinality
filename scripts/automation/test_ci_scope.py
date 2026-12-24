@@ -102,7 +102,6 @@ def expected_check_outputs(
         for lane, enabled in (
             ("NoDefaultBackend", no_default),
             ("FaultInjection", fault),
-            ("E5", e5),
         )
         if enabled
     ]
@@ -704,7 +703,7 @@ class CiScopeTest(unittest.TestCase):
                 self.assertEqual(gha_out["e5"], "true")
                 self.assertEqual(gha_out["fault"], "false")
                 self.assertEqual(gha_out["no_default"], "false")
-                self.assertEqual(gha_out["linux_secondary_lanes"], '["E5"]')
+                self.assertEqual(gha_out["linux_secondary_lanes"], "[]")
                 self.assertEqual(gha_out["windows_secondary_lanes"], "[]")
 
                 codeql_gha_out = self.run_gha_mode(
@@ -3044,7 +3043,7 @@ elif "files" in payload:
         self.assertIn("python3 docs/m7/gen_wire_table.py --check", conformance_static_block)
         self.assertIn("! -name 'test_qualification_cases.py'", conformance_static_block)
 
-        for job_name in ("linux_build", "linux_secondary", "linux_shard"):
+        for job_name in ("linux_build", "linux_secondary", "linux_shard", "linux_e5"):
             with self.subTest(linux_job=job_name):
                 self.assertIn(
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
@@ -3247,6 +3246,7 @@ elif "files" in payload:
                 "LINUX_STATIC_RESULT": "skipped",
                 "LINUX_SECONDARY_RESULT": "skipped",
                 "LINUX_SHARD_RESULT": "skipped",
+                "LINUX_E5_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
             }
@@ -3259,12 +3259,13 @@ elif "files" in payload:
                 SCOPE_FAULT="true",
                 SCOPE_NO_DEFAULT="true",
                 SCOPE_E5="true",
-                LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection","E5"]',
+                LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection"]',
                 LINUX_AUTOMATION_RESULT="success",
                 LINUX_BUILD_RESULT="success",
                 LINUX_STATIC_RESULT="success",
                 LINUX_SECONDARY_RESULT="success",
                 LINUX_SHARD_RESULT="success",
+                LINUX_E5_RESULT="success",
             )
             base_env.update(overrides)
             return base_env
@@ -3848,14 +3849,14 @@ elif "files" in payload:
             self.assertIn(expected, scope_body)
 
         linux_secondary = self._extract_check_workflow_job_body(workflow_text, "linux_secondary")
-        self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
-            linux_secondary,
-        )
-        self.assertIn(
-            "lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}",
-            linux_secondary,
-        )
+        self.assertIn("if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')", linux_secondary)
+        self.assertIn("lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}", linux_secondary)
+
+        linux_e5 = self._extract_check_workflow_job_body(workflow_text, "linux_e5")
+        for expected in ("needs: [scope, linux_build]", "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.e5 == 'true'", "name: linux-nextest-archive", "name: linux-e5-test-adapter", 'scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"'):
+            self.assertIn(expected, linux_e5)
+        for forbidden in ("rust-target-", "uses: ./actions/setup-rust-toolchain"):
+            self.assertNotIn(forbidden, linux_e5)
 
         self.assertIn(
             "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, labeled]\n",
@@ -3954,12 +3955,13 @@ elif "files" in payload:
                     "SCOPE_FAULT": "false",
                     "SCOPE_NO_DEFAULT": "false",
                     "SCOPE_E5": "true",
-                    "LINUX_SECONDARY_LANES": '["E5"]',
+                    "LINUX_SECONDARY_LANES": "[]",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
-                    "LINUX_SECONDARY_RESULT": "success",
+                    "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_E5_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -3967,7 +3969,7 @@ elif "files" in payload:
                 "verify=false",
             ),
             (
-                "e5_enabled_but_secondary_skipped_fails",
+                "e5_enabled_but_linux_e5_skipped_fails",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
@@ -3977,12 +3979,13 @@ elif "files" in payload:
                     "SCOPE_FAULT": "false",
                     "SCOPE_NO_DEFAULT": "false",
                     "SCOPE_E5": "true",
-                    "LINUX_SECONDARY_LANES": '["E5"]',
+                    "LINUX_SECONDARY_LANES": "[]",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_E5_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4189,7 +4192,7 @@ elif "files" in payload:
 
         self.run_gate_script_cases(
             linux_gate_script, list(linux_cases),
-            base_env={"SCOPE_CONFORMANCE_STATIC": "false", "LINUX_CONFORMANCE_STATIC_RESULT": "skipped", "SCOPE_DOCS_STATIC": "false", "LINUX_DOCS_STATIC_RESULT": "skipped"},
+            base_env={"SCOPE_CONFORMANCE_STATIC": "false", "LINUX_CONFORMANCE_STATIC_RESULT": "skipped", "SCOPE_DOCS_STATIC": "false", "LINUX_DOCS_STATIC_RESULT": "skipped", "LINUX_E5_RESULT": "skipped"},
             use_github_output=True, subtest_key="linux_gate_case",
         )
 
