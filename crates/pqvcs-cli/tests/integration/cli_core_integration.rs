@@ -16,12 +16,14 @@ mod cli_key;
 mod cli_log_who;
 mod cli_preferences;
 mod cli_presentation;
+mod cli_proof_warrant;
 mod cli_restore;
 mod cli_save;
 mod cli_status;
 mod cli_undo;
 mod cli_usage;
 mod cli_verify;
+mod cli_verify_scope;
 #[allow(dead_code)]
 mod common;
 mod common_tests;

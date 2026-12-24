@@ -28,7 +28,9 @@ LEGACY_NAME_RE = re.compile(
 
 
 class ControlAuditParser(HTMLParser):
-    """Counts real interactive controls and detects inert span-based controls."""
+    """Counts real interactive controls and audits structural accessibility invariants."""
+
+    _HEADING_TAGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 
     def __init__(self) -> None:
         super().__init__()
@@ -36,13 +38,75 @@ class ControlAuditParser(HTMLParser):
         self.inert_controls = 0
         self._in_span = False
         self._span_text: list[str] = []
+        self._in_body = False
+        self._main_depth = 0
+        self._button_depth = 0
+        self._nav_stack: list[dict[str, object]] = []
+
+        self.first_focusable: dict[str, str] | None = None
+        self.main_elements: list[dict[str, str]] = []
+        self.aside_in_main_count = 0
+        self.div_in_button_count = 0
+        self.linkless_navs: list[str] = []
+        self.headings: list[int] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        attr_map = dict(attrs)
-        role = (attr_map.get("role") or "").strip().lower()
-        if tag == "button" or role in {"button", "tab"}:
+        tag_l = tag.lower()
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        role = attr_map.get("role", "").strip().lower()
+
+        if tag_l == "body":
+            self._in_body = True
+
+        if self._in_body and self.first_focusable is None:
+            tabindex = attr_map.get("tabindex", "")
+            is_focusable = (
+                (tag_l == "a" and "href" in attr_map)
+                or tag_l in {"button", "input", "select", "textarea"}
+                or (tabindex != "" and tabindex != "-1")
+            )
+            if is_focusable:
+                self.first_focusable = {
+                    "tag": tag_l,
+                    "class": attr_map.get("class", ""),
+                    "href": attr_map.get("href", ""),
+                }
+
+        if tag_l == "main":
+            self.main_elements.append(
+                {
+                    "id": attr_map.get("id", ""),
+                    "tabindex": attr_map.get("tabindex", ""),
+                }
+            )
+            self._main_depth += 1
+
+        if tag_l == "aside" and self._main_depth > 0:
+            self.aside_in_main_count += 1
+
+        if tag_l == "div" and self._button_depth > 0:
+            self.div_in_button_count += 1
+
+        if tag_l == "button":
+            self._button_depth += 1
+
+        if tag_l == "nav":
+            self._nav_stack.append(
+                {
+                    "label": attr_map.get("aria-label", "") or attr_map.get("class", "") or "nav",
+                    "has_interactive": False,
+                }
+            )
+        elif self._nav_stack and ((tag_l == "a" and "href" in attr_map) or tag_l == "button"):
+            for nav in self._nav_stack:
+                nav["has_interactive"] = True
+
+        if tag_l in self._HEADING_TAGS:
+            self.headings.append(self._HEADING_TAGS[tag_l])
+
+        if tag_l == "button" or role in {"button", "tab"}:
             self.interactive_controls += 1
-        elif tag == "span":
+        elif tag_l == "span":
             self._in_span = True
             self._span_text = []
 
@@ -51,12 +115,23 @@ class ControlAuditParser(HTMLParser):
             self._span_text.append(data)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "span" and self._in_span:
+        tag_l = tag.lower()
+        if tag_l == "span" and self._in_span:
             text = "".join(self._span_text).strip().lower()
             if "undo run" in text or "verify offline" in text:
                 self.inert_controls += 1
             self._in_span = False
             self._span_text = []
+        elif tag_l == "main" and self._main_depth > 0:
+            self._main_depth -= 1
+        elif tag_l == "button" and self._button_depth > 0:
+            self._button_depth -= 1
+        elif tag_l == "nav" and self._nav_stack:
+            nav = self._nav_stack.pop()
+            if not nav["has_interactive"]:
+                self.linkless_navs.append(str(nav["label"]))
+        elif tag_l == "body":
+            self._in_body = False
 
 
 def run_audit() -> int:
@@ -74,6 +149,7 @@ def run_audit() -> int:
             errors.append(f"{filename}: legacy naming token '{match.group(0)}' found")
 
     html_text = (ROOT / "index.html").read_text(encoding="utf-8")
+    workbench_js_text = (ROOT / "workbench.js").read_text(encoding="utf-8")
     parser = ControlAuditParser()
     parser.feed(html_text)
 
@@ -92,12 +168,62 @@ def run_audit() -> int:
     if ratio < 80.0:
         errors.append(f"index.html: direct-manipulation ratio {ratio:.1f}% is below 80.0% target")
 
+    first = parser.first_focusable
+    if (
+        first is None
+        or first["tag"] != "a"
+        or "skip-link" not in first["class"].split()
+        or first["href"] != "#main-content"
+    ):
+        errors.append(
+            "index.html: first focusable element in <body> must be "
+            '<a class="skip-link" href="#main-content">'
+        )
+
+    if len(parser.main_elements) != 1:
+        errors.append(f"index.html: expected exactly 1 <main>, found {len(parser.main_elements)}")
+    else:
+        main_el = parser.main_elements[0]
+        if main_el["id"] != "main-content" or main_el["tabindex"] != "-1":
+            errors.append('index.html: <main> must have id="main-content" and tabindex="-1"')
+
+    if parser.aside_in_main_count > 0:
+        errors.append(
+            f"index.html: found {parser.aside_in_main_count} <aside> element(s) nested inside <main>"
+        )
+
+    if parser.linkless_navs:
+        errors.append(f"index.html: linkless <nav> found: {', '.join(parser.linkless_navs)}")
+
+    if parser.div_in_button_count > 0:
+        errors.append(
+            f"index.html: found {parser.div_in_button_count} <div> element(s) nested inside <button>"
+        )
+
+    if parser.headings.count(1) != 1:
+        errors.append(f"index.html: expected exactly 1 <h1>, found {parser.headings.count(1)}")
+    elif parser.headings[0] != 1:
+        errors.append(
+            f"index.html: <h1> must precede all other headings, first heading is <h{parser.headings[0]}>"
+        )
+    for prev, curr in zip(parser.headings, parser.headings[1:]):
+        if curr > prev + 1:
+            errors.append(f"index.html: heading level skipped from <h{prev}> to <h{curr}>")
+
+    if "topbarVerifyLabel" not in workbench_js_text or "Offline Verified" not in workbench_js_text:
+        errors.append("workbench.js: renderInspector() must sync #topbar-verify-label with action.id")
+    if "tabBtnProof.focus()" not in workbench_js_text:
+        errors.append("workbench.js: #topbar-verify-btn click handler must move focus to #tab-btn-proof")
+
     if errors:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
         return 1
 
-    print("PASS: zero forbidden clutter tokens, zero legacy naming, control ratio >= 80%.")
+    print(
+        "PASS: zero forbidden clutter tokens, zero legacy naming, control ratio >= 80%, "
+        "and structural accessibility checks passed."
+    )
     return 0
 
 
