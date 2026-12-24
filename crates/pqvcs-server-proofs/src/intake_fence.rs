@@ -1375,7 +1375,7 @@ pub fn verify_intake_response<K: KeyIdDerivation + ?Sized>(
 
 /// Whether a set of independently valid nonce replies is write-enabling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum QuorumStatus {
+pub(crate) enum QuorumStatus {
     /// At least `q` valid replies from distinct operators in one pinned epoch.
     WriteEnabling,
     /// Too few replies, duplicate operators, mixed epochs or unavailable evidence.
@@ -1390,7 +1390,7 @@ pub enum QuorumStatus {
 /// from the pinned roster epoch is [`QuorumStatus::Unknown`], never partial
 /// quorum evidence. Extra distinct valid operators above `q` do not weaken a
 /// quorum. Signature bytes and nonce consumption remain caller duties.
-pub fn verify_intake_quorum<K: KeyIdDerivation + ?Sized>(
+pub(crate) fn verify_intake_quorum<K: KeyIdDerivation + ?Sized>(
     responses: &[IntakeResponse],
     pins: &MonitorPins<'_>,
     challenge: &IntakeChallenge,

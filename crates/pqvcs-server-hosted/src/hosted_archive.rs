@@ -26,7 +26,9 @@ use crate::hosted_scope::{
     HostedOperation, HostedRequestId, HostedScopeService, ProofScopeValidationError,
 };
 use pqvcs_server_error::error::StorageFailure;
-use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader, RecordError};
+use pqvcs_server_foundation::rec_codec::{
+    put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind,
+};
 use pqvcs_server_proofs::change_proof::{
     evaluate_verified_with_objects, ProofEnvelope, ProofVerdict, RefusalCode,
 };
@@ -676,6 +678,7 @@ impl HostedArchiveService {
         if !archive_proof_scope_matches(&bundle.envelope, input)? {
             return Ok(HostOutcome::DenyScope);
         }
+        validate_archive_request_budgets(input)?;
         let input_digest = intake_input_digest(input)?;
         let proof_id = sha384(&input.proof_bytes);
         if self.marker_expired(scope, &proof_id) {
@@ -1464,20 +1467,7 @@ enum ProofSetPreparation {
     DenyScope,
 }
 
-fn prepare_proof_set(
-    input: &ProofSetInput,
-    now_ms: u64,
-    scope_service: &HostedScopeService,
-    bundle: &ChangeProofBundleIndex,
-) -> Result<ProofSetPreparation, HostedArchiveError> {
-    validate_target(&input.target)?;
-    validate_names_sorted(input)?;
-    if input.object_roots.len() > 512 {
-        return Err(HostedArchiveError::ResourceLimit("object roots"));
-    }
-    for root in &input.object_roots {
-        validate_name(root)?;
-    }
+fn validate_archive_request_budgets(input: &ProofSetInput) -> Result<(), HostedArchiveError> {
     let total_objects = input
         .objects
         .len()
@@ -1496,6 +1486,24 @@ fn prepare_proof_set(
     if aggregate > MAX_ARCHIVE_REQUEST_BYTES {
         return Err(HostedArchiveError::ResourceLimit("archive request bytes"));
     }
+    Ok(())
+}
+
+fn prepare_proof_set(
+    input: &ProofSetInput,
+    now_ms: u64,
+    scope_service: &HostedScopeService,
+    bundle: &ChangeProofBundleIndex,
+) -> Result<ProofSetPreparation, HostedArchiveError> {
+    validate_target(&input.target)?;
+    validate_names_sorted(input)?;
+    if input.object_roots.len() > 512 {
+        return Err(HostedArchiveError::ResourceLimit("object roots"));
+    }
+    for root in &input.object_roots {
+        validate_name(root)?;
+    }
+    validate_archive_request_budgets(input)?;
     if !archive_proof_scope_matches(&bundle.envelope, input)? {
         return Ok(ProofSetPreparation::DenyScope);
     }
@@ -1518,7 +1526,6 @@ fn prepare_proof_set(
     let mut supplied_closure = BTreeSet::new();
     let mut evaluation_objects = BTreeMap::new();
     for object in &input.objects {
-        evaluation_objects.insert(object.object_id.to_vec(), object.bytes.clone());
         if object.in_declared_closure {
             if !closure_roots.contains(&object.object_id) {
                 return Err(HostedArchiveError::MalformedInput(
@@ -1542,6 +1549,7 @@ fn prepare_proof_set(
         if sha384(&object.bytes) != object.object_id {
             return Err(HostedArchiveError::MalformedInput("object content id"));
         }
+        evaluation_objects.insert(object.object_id.to_vec(), object.bytes.clone());
     }
     let proof_digest = match evaluate_verified_with_objects(
         &input.proof_bytes,
@@ -1699,29 +1707,50 @@ fn encode_export_package(
     Ok(out)
 }
 
+fn update_u64(ctx: &mut digest::Context, v: u64) {
+    ctx.update(&v.to_be_bytes());
+}
+
+fn update_n(ctx: &mut digest::Context, v: usize) -> Result<(), RecordError> {
+    let n = u32::try_from(v).map_err(|_| RecordError::new(RecordErrorKind::Malformed, 0))?;
+    ctx.update(&n.to_be_bytes());
+    Ok(())
+}
+
+fn update_b(ctx: &mut digest::Context, bytes: &[u8]) -> Result<(), RecordError> {
+    update_n(ctx, bytes.len())?;
+    ctx.update(bytes);
+    Ok(())
+}
+
 fn intake_input_digest(input: &ProofSetInput) -> Result<[u8; 48], HostedArchiveError> {
-    let mut out = Vec::new();
-    out.extend_from_slice(INTAKE_INPUT_TAG);
-    input.scope.encode(&mut out)?;
-    put_b(&mut out, &input.target)?;
-    put_b(&mut out, input.proof_name.as_bytes())?;
-    put_b(&mut out, &input.proof_bytes)?;
-    put_n(&mut out, input.objects.len())?;
+    let mut ctx = digest::Context::new(&digest::SHA384);
+    ctx.update(INTAKE_INPUT_TAG);
+    let mut scope_bytes = Vec::new();
+    input.scope.encode(&mut scope_bytes)?;
+    ctx.update(&scope_bytes);
+    update_b(&mut ctx, &input.target)?;
+    update_b(&mut ctx, input.proof_name.as_bytes())?;
+    update_b(&mut ctx, &input.proof_bytes)?;
+    update_n(&mut ctx, input.objects.len())?;
     for object in &input.objects {
-        put_b(&mut out, object.name.as_bytes())?;
-        put_u64(&mut out, object.kind.code());
-        put_u64(&mut out, object.class.code());
-        put_b(&mut out, &object.object_id)?;
-        put_b(&mut out, &object.bytes)?;
-        put_u64(&mut out, object.in_declared_closure as u64);
+        update_b(&mut ctx, object.name.as_bytes())?;
+        update_u64(&mut ctx, object.kind.code());
+        update_u64(&mut ctx, object.class.code());
+        update_b(&mut ctx, &object.object_id)?;
+        update_b(&mut ctx, &object.bytes)?;
+        update_u64(&mut ctx, object.in_declared_closure as u64);
     }
-    put_u64(&mut out, input.evaluation_time_ms.is_some() as u64);
-    put_u64(&mut out, input.evaluation_time_ms.unwrap_or(0));
-    put_n(&mut out, input.object_roots.len())?;
+    update_u64(&mut ctx, input.evaluation_time_ms.is_some() as u64);
+    update_u64(&mut ctx, input.evaluation_time_ms.unwrap_or(0));
+    update_n(&mut ctx, input.object_roots.len())?;
     for root in &input.object_roots {
-        put_b(&mut out, root.as_bytes())?;
+        update_b(&mut ctx, root.as_bytes())?;
     }
-    Ok(sha384(&out))
+    let digest = ctx.finish();
+    let mut out = [0u8; 48];
+    out.copy_from_slice(digest.as_ref());
+    Ok(out)
 }
 
 fn export_input_digest(
@@ -3562,4 +3591,5 @@ mod tests {
     }
 
     mod delta_tests;
+    mod intake_digest_tests;
 }

@@ -25,7 +25,7 @@ use crate::git::binary::Git;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
-use crate::git::{colocate, index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
+use crate::git::{index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
 use crate::helpers::{load_view, write_warning};
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
@@ -202,19 +202,30 @@ fn collect_status(
     bridge: &mut BridgeContext,
     warnings: Vec<String>,
 ) -> Result<StatusReport, CliError> {
+    collect_status_with_store(repo, repo.store(), idx, report, bridge, warnings)
+}
+
+fn collect_status_with_store(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    report: &scan::SnapshotReport,
+    bridge: &mut BridgeContext,
+    warnings: Vec<String>,
+) -> Result<StatusReport, CliError> {
     let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "status needs the init operation first",
     ))?;
-    let view = load_view(repo.store(), view_id)?;
-    let change = load_change(repo.store(), &view.working_copy)?;
+    let view = load_view(store, view_id)?;
+    let change = load_change(store, &view.working_copy)?;
     let (parent_revision, parent_tree_id) = match change.parents.first() {
         Some(parent) => {
-            let parent_change = load_change(repo.store(), parent)?;
+            let parent_change = load_change(store, parent)?;
             (Some(parent.clone()), Some(parent_change.tree))
         }
         None => (None, None),
     };
-    let mut cache = TreeCache::new(repo.store());
+    let mut cache = TreeCache::new(store);
     let mut current_entries = BTreeMap::new();
     cache.flatten(&change.tree, &mut current_entries, None, EmptyDirs::Omit)?;
     let git = observe_git(repo, idx, bridge)?;
@@ -251,9 +262,9 @@ fn collect_status(
         .iter()
         .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
     {
-        let conflict = MultiConflict::decode_any(&repo.store().get(&entry.target)?)
-            .map_err(KernelError::from)?;
-        let summary = conflict::summarize_multi(repo.store(), &conflict)?;
+        let conflict =
+            MultiConflict::decode_any(&store.get(&entry.target)?).map_err(KernelError::from)?;
+        let summary = conflict::summarize_multi(store, &conflict)?;
         let (current_label, base_label, other_label) = conflict::side_labels(summary.origin);
         conflicts.push(ConflictItem {
             path: path.clone(),
@@ -278,7 +289,7 @@ fn collect_status(
             reason: problem.reason(),
         })
         .collect();
-    let rescues = rescue_items(repo, idx, &mut cache)?;
+    let rescues = rescue_items(store, idx, &mut cache)?;
     let unmaterialized = state
         .records
         .iter()
@@ -309,7 +320,7 @@ fn collect_status(
             bytes: *bytes,
         })
         .collect();
-    let submodules = submodule::report(repo.store(), repo.root(), &current_entries)?
+    let submodules = submodule::report(store, repo.root(), &current_entries)?
         .into_iter()
         .filter(|state| {
             !matches!(&state.worktree, submodule::SubmoduleWorktree::At(head) if *head == state.recorded)
@@ -319,15 +330,28 @@ fn collect_status(
             path: state.path,
         })
         .collect();
-    let lfs_missing = if matches!(git, Some(GitObservation::Active { .. })) {
-        lfs::missing_objects(repo.store(), &repo.root().join(".git"), &current_entries)?
-            .into_iter()
-            .map(|item| LfsMissingItem {
-                oid_prefix: prefix(&item.pointer.oid, 12).to_owned(),
-                size: item.pointer.size,
-                path: item.path,
-            })
-            .collect()
+    let lfs_missing = if let Some(lazy) = lazy_attrs.as_mut() {
+        if let Some((attrs, config)) = lazy.get(&mut cache)? {
+            if attrs.has_lfs_filter() {
+                let storage_dir = lfs::storage_dir(
+                    &repo.root().join(".git"),
+                    repo.root(),
+                    config.lfs_storage.as_deref(),
+                );
+                lfs::missing_objects_in(store, &storage_dir, &current_entries, attrs)?
+                    .into_iter()
+                    .map(|item| LfsMissingItem {
+                        oid_prefix: prefix(&item.pointer.oid, 12).to_owned(),
+                        size: item.pointer.size,
+                        path: item.path,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        }
     } else {
         Vec::new()
     };
@@ -445,10 +469,10 @@ fn observe_git(
     idx: &OpIndex,
     bridge: &mut BridgeContext,
 ) -> Result<Option<GitObservation>, CliError> {
-    if !colocate::is_colocated(repo) {
+    if !bridge.is_colocated(repo) {
         return Ok(None);
     }
-    colocate::validate_dot_git(repo.root())?;
+    let dot_git = bridge.validated_dot_git(repo)?;
     let (git, config) = match (bridge.take_git(), bridge.take_config()) {
         (Some(git), Some(config)) => (git, config),
         (Some(git), None) => match config::read(&git, repo) {
@@ -495,23 +519,33 @@ fn observe_git(
     };
     let upstream = observe_upstream(&git, &state);
     let operation = index::in_progress(git.git_dir())?;
-    let loaded_marked;
-    let bridge_marked = match bridge.bridge_marked() {
-        Some(marked) => marked,
-        None => {
-            loaded_marked = index::bridge_marked(repo)?;
-            &loaded_marked
+    let sparse_file = bridge.sparse_checkout_exists(&dot_git);
+    let sparse = if !config.sparse_checkout && !sparse_file {
+        Vec::new()
+    } else {
+        let loaded_marked;
+        let bridge_marked = match bridge.bridge_marked() {
+            Some(marked) => marked,
+            None => {
+                loaded_marked = index::bridge_marked(repo)?;
+                &loaded_marked
+            }
+        };
+        let mut sparse: Vec<Vec<u8>> = index::sparse_paths(&git, &config)?
+            .into_iter()
+            .filter(|path| !bridge_marked.contains(path))
+            .collect();
+        sparse.sort();
+        if bridge.bridge_marked().is_none() {
+            bridge.set_bridge_marked(bridge_marked.clone());
         }
+        sparse
     };
-    let mut sparse: Vec<Vec<u8>> = index::sparse_paths(&git, &config)?
-        .into_iter()
-        .filter(|path| !bridge_marked.contains(path))
-        .collect();
-    sparse.sort();
-    if bridge.bridge_marked().is_none() {
-        bridge.set_bridge_marked(bridge_marked.clone());
-    }
-    let pending_index = pending_index_update(repo)?;
+    let pending_index = if bridge.export_pending(repo) {
+        pending_index_update(repo)?
+    } else {
+        false
+    };
     bridge.set_git(git);
     bridge.set_config(config.clone());
     Ok(Some(GitObservation::Active {
@@ -1032,18 +1066,18 @@ fn kind_name(kind: EntryKind) -> &'static str {
 }
 
 fn rescue_items(
-    repo: &Repo,
+    store: &dyn ObjectStore,
     idx: &OpIndex,
     cache: &mut TreeCache<'_>,
 ) -> Result<Vec<RescueItem>, CliError> {
     let mut out = Vec::new();
     for op in idx.ops().iter().filter(|op| op.op_type == op_type::RESCUE) {
         for revision in &op.created {
-            let change = load_change(repo.store(), revision)?;
+            let change = load_change(store, revision)?;
             let count = match &op.input_view {
                 Some(input_view) => {
-                    let before_view = load_view(repo.store(), input_view)?;
-                    let before_change = load_change(repo.store(), &before_view.working_copy)?;
+                    let before_view = load_view(store, input_view)?;
+                    let before_change = load_change(store, &before_view.working_copy)?;
                     let mut changed = BTreeSet::new();
                     cache.diff_paths_into(&before_change.tree, &change.tree, &mut changed)?;
                     changed.len()
@@ -1080,6 +1114,8 @@ fn line(out: &mut String, text: &str) {
 }
 
 mod crlf;
+#[cfg(test)]
+mod lfs_tests;
 mod status_json;
 mod status_render;
 #[cfg(test)]

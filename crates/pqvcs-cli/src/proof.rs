@@ -1799,7 +1799,7 @@ pub fn capture_working_copy(
 pub use crate::wc::overlay::ScanOverlayStore;
 
 /// Scans and captures proof evidence without publishing newly scanned objects,
-/// using an optional deterministic revision timestamp.
+/// with an optional deterministic revision timestamp.
 ///
 /// The returned overlay owns the only copies of new scan objects. Drop it for a
 /// refusal, or call [`ScanOverlayStore::persist`] after authorization admits the
