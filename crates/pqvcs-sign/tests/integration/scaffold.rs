@@ -67,6 +67,28 @@ fn help_lists_every_command_and_flag() {
 }
 
 #[test]
+fn help_states_preview_security_caveats_and_command_side_effects() {
+    let tool = Tool::new("help-caveats");
+    let out = tool.run(["--help"]);
+    assert_eq!(out.status.code(), Some(0));
+    let help = stdout(&out);
+    for needle in [
+        "developer preview",
+        "software-only key storage",
+        "no transparency log",
+        "FIPS",
+        "CNSA 2.0",
+        "creates a laptop key",
+        "--print-secret",
+    ] {
+        assert!(
+            help.contains(needle),
+            "expected {needle:?} in `pqvcs-sign --help`:\n{help}"
+        );
+    }
+}
+
+#[test]
 fn usage_errors_exit_with_status_2() {
     let tool = Tool::new("usage");
     for args in [

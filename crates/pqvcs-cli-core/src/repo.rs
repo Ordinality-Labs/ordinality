@@ -102,9 +102,34 @@ pub struct Config {
     /// Whether colocated repositories also execute their Git `pre-commit` hook
     /// before `ord save` (opt-in, default `false`).
     pub git_pre_commit_hook: bool,
+    /// Opt-in bridge for colocated Git `pre-commit`, `prepare-commit-msg`,
+    /// `commit-msg`, and `pre-push` hooks (default `false`).
+    pub git_hooks: bool,
+    /// Opt-in Git `pre-push` hook during `ord git push` (default `false`).
+    pub git_pre_push_hook: bool,
 }
 
 impl Config {
+    /// Whether colocated Git `pre-commit` hook bridging is enabled.
+    pub fn git_pre_commit_enabled(&self) -> bool {
+        self.git_hooks || self.git_pre_commit_hook
+    }
+    /// Whether colocated Git `prepare-commit-msg` hook bridging is enabled.
+    pub fn git_prepare_commit_msg_enabled(&self) -> bool {
+        self.git_hooks
+    }
+    /// Whether colocated Git `commit-msg` hook bridging is enabled.
+    pub fn git_commit_msg_enabled(&self) -> bool {
+        self.git_hooks
+    }
+    /// Whether colocated Git `pre-push` hook bridging is enabled.
+    pub fn git_pre_push_enabled(&self) -> bool {
+        self.git_hooks || self.git_pre_push_hook
+    }
+    /// Whether any colocated Git save-time hook is enabled.
+    pub fn has_any_git_save_hook_enabled(&self) -> bool {
+        self.git_hooks || self.git_pre_commit_hook
+    }
     /// The config text: the keys of Requirement 6.2 in order, LF endings,
     /// followed by any non-default optional hook settings.
     pub fn render(&self) -> String {
@@ -133,12 +158,18 @@ impl Config {
             rendered.push_str(command);
             rendered.push('\n');
         }
-        if self.allow_tracked_pre_save_hook {
-            rendered.push_str("allow_tracked_pre_save_hook = true\n");
-        }
-        if self.git_pre_commit_hook {
-            rendered.push_str("git_pre_commit_hook = true\n");
-        }
+        let mut push_flag = |on, text| {
+            if on {
+                rendered.push_str(text);
+            }
+        };
+        push_flag(
+            self.allow_tracked_pre_save_hook,
+            "allow_tracked_pre_save_hook = true\n",
+        );
+        push_flag(self.git_pre_commit_hook, "git_pre_commit_hook = true\n");
+        push_flag(self.git_hooks, "git_hooks = true\n");
+        push_flag(self.git_pre_push_hook, "git_pre_push_hook = true\n");
         rendered
     }
 
@@ -174,11 +205,18 @@ impl Config {
         let mut pre_save_hook = None;
         let mut allow_tracked_pre_save_hook = None;
         let mut git_pre_commit_hook = None;
+        let mut git_hooks = None;
+        let mut git_pre_push_hook = None;
         for line in body.split('\n') {
             let Some((key, value)) = line.split_once(" = ") else {
                 return Err(bad(line, ""));
             };
             let invalid = || bad(key, value);
+            let set_bool = |slot: &mut Option<bool>| -> Result<bool, CliError> {
+                Ok(slot
+                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
+                    .is_some())
+            };
             let repeated = match key {
                 "format" => format
                     .replace((value == "1").then_some(FORMAT).ok_or_else(invalid)?)
@@ -196,9 +234,7 @@ impl Config {
                         _ => return Err(invalid()),
                     })
                     .is_some(),
-                "case_insensitive" => case_insensitive
-                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
-                    .is_some(),
+                "case_insensitive" => set_bool(&mut case_insensitive)?,
                 "normalization" => normalization
                     .replace(match value {
                         "none" => Normalization::None,
@@ -210,9 +246,7 @@ impl Config {
                 "max_new_file_size" => max_new_file_size
                     .replace(parse_size(value).ok_or_else(invalid)?)
                     .is_some(),
-                "git_provenance_trailers" => git_provenance_trailers
-                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
-                    .is_some(),
+                "git_provenance_trailers" => set_bool(&mut git_provenance_trailers)?,
                 "mergetool" => mergetool
                     .replace(
                         is_valid_tool_selector(value)
@@ -223,12 +257,10 @@ impl Config {
                 "pre_save_hook" => pre_save_hook
                     .replace(parse_hook_command(value).ok_or_else(invalid)?)
                     .is_some(),
-                "allow_tracked_pre_save_hook" => allow_tracked_pre_save_hook
-                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
-                    .is_some(),
-                "git_pre_commit_hook" => git_pre_commit_hook
-                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
-                    .is_some(),
+                "allow_tracked_pre_save_hook" => set_bool(&mut allow_tracked_pre_save_hook)?,
+                "git_pre_commit_hook" => set_bool(&mut git_pre_commit_hook)?,
+                "git_hooks" => set_bool(&mut git_hooks)?,
+                "git_pre_push_hook" => set_bool(&mut git_pre_push_hook)?,
                 _ => return Err(invalid()),
             };
             if repeated {
@@ -250,6 +282,8 @@ impl Config {
             pre_save_hook,
             allow_tracked_pre_save_hook: allow_tracked_pre_save_hook.unwrap_or(false),
             git_pre_commit_hook: git_pre_commit_hook.unwrap_or(false),
+            git_hooks: git_hooks.unwrap_or(false),
+            git_pre_push_hook: git_pre_push_hook.unwrap_or(false),
         })
     }
 }
@@ -367,9 +401,7 @@ impl Repo {
         #[cfg(unix)]
         let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
         #[cfg(windows)]
-        let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(cwd, e))?;
-        #[cfg(windows)]
-        let mut checker = WindowsOwnerChecker::new(user);
+        let mut checker = WindowsOwnerChecker::current_process();
         #[cfg(windows)]
         let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
         #[cfg(not(any(unix, windows)))]
@@ -388,25 +420,42 @@ impl Repo {
                 continue;
             };
             let config_path = dir.join("config");
-            let config_subject = match probe_repo_file(&config_path) {
-                Ok(subject) => subject,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
+            #[cfg(windows)]
+            {
+                if let Err(e) = probe_config_regular_metadata(&config_path) {
+                    if e.kind() == io::ErrorKind::NotFound
+                        && fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none())
+                    {
                         continue;
                     }
                     check_owner(&dir, &dir_subject)?;
                     return Err(io_err(&config_path, e));
                 }
-                Err(e) => {
-                    check_owner(&dir, &dir_subject)?;
-                    return Err(io_err(&config_path, e));
-                }
-            };
-            check_owner(&dir, &dir_subject)?;
-            check_owner(&config_path, &config_subject)?;
-            check_entry_owner(&dir.join("lock"), false, &mut check_owner)?;
-            check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
-            return Ok(Some(dir));
+                check_owner(&dir, &dir_subject)?;
+                return Ok(Some(dir));
+            }
+            #[cfg(not(windows))]
+            {
+                let config_subject = match probe_repo_file(&config_path) {
+                    Ok(subject) => subject,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
+                            continue;
+                        }
+                        check_owner(&dir, &dir_subject)?;
+                        return Err(io_err(&config_path, e));
+                    }
+                    Err(e) => {
+                        check_owner(&dir, &dir_subject)?;
+                        return Err(io_err(&config_path, e));
+                    }
+                };
+                check_owner(&dir, &dir_subject)?;
+                check_owner(&config_path, &config_subject)?;
+                check_entry_owner(&dir.join("lock"), false, &mut check_owner)?;
+                check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
+                return Ok(Some(dir));
+            }
         }
         Ok(None)
     }
@@ -426,9 +475,7 @@ impl Repo {
         #[cfg(unix)]
         let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
         #[cfg(windows)]
-        let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(cwd, e))?;
-        #[cfg(windows)]
-        let mut checker = WindowsOwnerChecker::new(user);
+        let mut checker = WindowsOwnerChecker::current_process();
         #[cfg(windows)]
         let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
         #[cfg(not(any(unix, windows)))]
@@ -713,8 +760,32 @@ fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
 
 #[cfg(windows)]
 fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
-    let (handle, metadata) = open_dir_handle(dir).ok()?;
+    probe_repo_dir_with(dir, open_dir_handle)
+}
+
+#[cfg(windows)]
+fn probe_repo_dir_with<T>(
+    dir: &Path,
+    open_dir: impl FnOnce(&Path) -> io::Result<(T, fs::Metadata)>,
+) -> Option<T> {
+    let probe = fs::symlink_metadata(dir).ok()?;
+    if !is_real_dir(&probe) {
+        return None;
+    }
+    let (handle, metadata) = open_dir(dir).ok()?;
     is_real_dir(&metadata).then_some(handle)
+}
+
+#[cfg(windows)]
+fn probe_config_regular_metadata(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+        return Err(not_regular_file_error());
+    }
+    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -904,8 +975,7 @@ pub fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
     if !is_real_dir(&dir_meta) {
         return Err(not_repo_dir_error(dir));
     }
-    let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(dir, e))?;
-    let mut checker = WindowsOwnerChecker::new(user);
+    let mut checker = WindowsOwnerChecker::current_process();
     checker.check_handle(dir, &dir_handle)?;
     for name in ["config", "lock", "oplog"] {
         let path = dir.join(name);
@@ -954,7 +1024,7 @@ fn for_each_init_metadata(
 #[cfg(windows)]
 fn set_init_metadata_owner(temp: &Path) -> Result<(), CliError> {
     let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(temp, e))?;
-    for_each_init_metadata(temp, |path| set_owner(path, &user))
+    for_each_init_metadata(temp, |path| set_owner(path, user))
 }
 
 #[cfg(not(windows))]
@@ -1071,21 +1141,47 @@ fn owner_sid_is(path: &Path, user: &crate::windows_owner::Sid) -> Result<bool, C
     Ok(read_owner(path)?.is_some_and(|owner| owner == *user))
 }
 
+#[cfg(windows)]
+enum ExpectedUserSid {
+    CurrentProcess,
+    #[cfg(test)]
+    Fixed(crate::windows_owner::Sid),
+}
+
+#[cfg(windows)]
+impl ExpectedUserSid {
+    fn resolve(&self) -> io::Result<&crate::windows_owner::Sid> {
+        match self {
+            Self::CurrentProcess => crate::windows_owner::current_process_sid(),
+            #[cfg(test)]
+            Self::Fixed(sid) => Ok(sid),
+        }
+    }
+}
+
 /// The Windows owner check follows Git's narrow rule: the security
 /// descriptor's owner SID must be the current process token's user SID, or
 /// BUILTIN\Administrators only when CheckTokenMembership says the current
 /// process token is a member of that group. There are no broader exceptions.
 #[cfg(windows)]
 struct WindowsOwnerChecker {
-    user: crate::windows_owner::Sid,
+    user: ExpectedUserSid,
     admin_cache: LazyAdminCache<crate::windows_owner::Sid>,
 }
 
 #[cfg(windows)]
 impl WindowsOwnerChecker {
+    fn current_process() -> Self {
+        Self {
+            user: ExpectedUserSid::CurrentProcess,
+            admin_cache: LazyAdminCache::new(),
+        }
+    }
+
+    #[cfg(test)]
     fn new(user: crate::windows_owner::Sid) -> Self {
         Self {
-            user,
+            user: ExpectedUserSid::Fixed(user),
             admin_cache: LazyAdminCache::new(),
         }
     }
@@ -1096,11 +1192,12 @@ impl WindowsOwnerChecker {
         else {
             return Err(owner_denied(path));
         };
+        let user = self.user.resolve().map_err(|e| io_err(path, e))?;
         let trusted = self
             .admin_cache
             .is_trusted(
                 &owner,
-                &self.user,
+                user,
                 builtin_administrators_sid,
                 crate::windows_owner::current_token_is_member_of,
             )
@@ -1263,6 +1360,8 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
         pre_save_hook: None,
         allow_tracked_pre_save_hook: false,
         git_pre_commit_hook: false,
+        git_hooks: false,
+        git_pre_push_hook: false,
     };
     create_flushed(&temp.join("config"), config.render().as_bytes())?;
     // An empty file is an empty Operation_Log.

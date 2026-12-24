@@ -2,7 +2,11 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+
+use crate::common::test_keys::{
+    load_key_pair, TEST_ONLY_STRICT_M6_AGENT_KEY, TEST_ONLY_STRICT_M6_DEVICE_KEY,
+};
 
 use pqvcs_kernel::crypto::{
     verify_signature, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
@@ -182,8 +186,12 @@ pub fn signed_agent_proof_for_scope(
     not_before: u64,
     expiry: u64,
 ) -> SignedM6Proof {
-    let device_kp = KeyPair::generate(Profile::Strict).expect("generate device keypair");
-    let agent_kp = KeyPair::generate(Profile::Strict).expect("generate agent keypair");
+    static DEVICE_KP: LazyLock<KeyPair> =
+        LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_M6_DEVICE_KEY));
+    static AGENT_KP: LazyLock<KeyPair> =
+        LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_M6_AGENT_KEY));
+    let device_kp = &*DEVICE_KP;
+    let agent_kp = &*AGENT_KP;
     let device_pk = device_kp.public();
     let agent_pk = agent_kp.public();
 
@@ -254,7 +262,7 @@ pub fn signed_agent_proof_for_scope(
         not_before,
         expiry,
     };
-    let signed_delegation = SignedRecord::sign(&delegation_record, &device_kp, Profile::Strict)
+    let signed_delegation = SignedRecord::sign(&delegation_record, device_kp, Profile::Strict)
         .expect("sign delegation");
     let delegation_id = signed_delegation.entry_id(HashAlgorithm::Sha384);
     let delegation_bytes = StoredRecord::from_signed(&signed_delegation)
@@ -331,7 +339,7 @@ pub fn signed_agent_proof_for_scope(
         use_key: use_key.clone(),
     };
     let signed_warrant =
-        sign_warrant(&warrant_record, &device_kp, Profile::Strict).expect("sign warrant");
+        sign_warrant(&warrant_record, device_kp, Profile::Strict).expect("sign warrant");
 
     {
         let war = rec_mut(&mut env, RecordKind::Warrant);
@@ -377,7 +385,7 @@ pub fn signed_agent_proof_for_scope(
         client_time: not_before,
     };
     let signed_action =
-        SignedRecord::sign(&action_record, &agent_kp, Profile::Strict).expect("sign action");
+        SignedRecord::sign(&action_record, agent_kp, Profile::Strict).expect("sign action");
 
     {
         let auth = rec_mut(&mut env, RecordKind::Authorization);
@@ -575,10 +583,9 @@ pub fn forge_zeroed_expired_proof(base_proof: &[u8]) -> Vec<u8> {
     encode(&env).expect("forged proof encodes")
 }
 
-/// Loads all enrolled device signer public keys from `<repo>/.ord/signers/*`.
-/// When `use_kernel_verifier` is true, attaches a `pqvcs-kernel` signature verifier
-/// so default-profile (`id-MLDSA87-ECDSA-P384-SHA512`) proofs verify end-to-end.
-pub fn load_repo_trust_anchors(repo_dir: &Path, use_kernel_verifier: bool) -> ProofTrustAnchors {
+/// Loads all enrolled device signer `(algorithm_id, encoded_public_key)` pairs
+/// from `<repo>/.ord/signers/*` in deterministic sorted order.
+pub fn load_repo_signer_keys(repo_dir: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
     let signers_dir = repo_dir.join(".ord/signers");
     let mut keys = Vec::new();
     for entry in fs::read_dir(&signers_dir).expect("read .ord/signers") {
@@ -588,19 +595,38 @@ pub fn load_repo_trust_anchors(repo_dir: &Path, use_kernel_verifier: bool) -> Pr
         }
         let bytes = fs::read(entry.path()).expect("read signer public key file");
         let pk_file = PublicKeyFile::decode(&bytes).expect("decode PublicKeyFile");
-        keys.push(
-            TrustedProofKey::new(pk_file.key.alg().id().to_vec(), pk_file.key.encode())
-                .expect("trusted proof key"),
-        );
+        keys.push((pk_file.key.alg().id().to_vec(), pk_file.key.encode()));
     }
+    keys.sort();
     assert!(
         !keys.is_empty(),
         "expected at least one enrolled signer key"
     );
-    let anchors = ProofTrustAnchors::new(keys).expect("trust anchors");
-    if use_kernel_verifier {
+    keys
+}
+
+/// Builds `ProofTrustAnchors` from `(algorithm_id, encoded_public_key)` pairs.
+/// Returns `None` if `keys` is empty or any key is malformed.
+pub fn trust_anchors_from_signer_keys(
+    keys: &[(Vec<u8>, Vec<u8>)],
+    use_kernel_verifier: bool,
+) -> Option<ProofTrustAnchors> {
+    let trusted = keys
+        .iter()
+        .map(|(alg, encoded)| TrustedProofKey::new(alg.clone(), encoded.clone()).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let anchors = ProofTrustAnchors::new(trusted).ok()?;
+    Some(if use_kernel_verifier {
         anchors.with_verifier(Arc::new(KernelProofSignatureVerifier))
     } else {
         anchors
-    }
+    })
+}
+
+/// Loads all enrolled device signer public keys from `<repo>/.ord/signers/*`.
+/// When `use_kernel_verifier` is true, attaches a `pqvcs-kernel` signature verifier
+/// so default-profile (`id-MLDSA87-ECDSA-P384-SHA512`) proofs verify end-to-end.
+pub fn load_repo_trust_anchors(repo_dir: &Path, use_kernel_verifier: bool) -> ProofTrustAnchors {
+    let keys = load_repo_signer_keys(repo_dir);
+    trust_anchors_from_signer_keys(&keys, use_kernel_verifier).expect("trust anchors")
 }

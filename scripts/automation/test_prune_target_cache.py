@@ -689,6 +689,43 @@ class PruneTargetCacheTest(unittest.TestCase):
         self.assertIn("atime_supported=True", buf_true.getvalue())
         self.assertIn("rewound=1 files", buf_true.getvalue())
 
+    def test_prepare_skip_atime_rewind_records_build_start_without_probing_or_walking(self) -> None:
+        mod = _load_prune_module()
+        target = self.tmp_root / "target"
+        unit = target / "debug" / "build" / "dep_a" / "0123456789abcdef" / "out"
+        unit.mkdir(parents=True)
+        (unit / "libdep_a.rlib").write_bytes(b"data")
+        marker = self.tmp_root / "marker-skip.json"
+
+        before = time.time() - 1.0
+        with (
+            mock.patch.object(mod, "probe_atime_support", side_effect=AssertionError("should not probe")) as mock_probe,
+            mock.patch.object(mod, "rewind_atimes", side_effect=AssertionError("should not rewind")) as mock_rewind,
+        ):
+            proc = self.run_script(
+                "--prepare",
+                "--skip-atime-rewind",
+                "--target",
+                str(target),
+                "--marker",
+                str(marker),
+            )
+        after = time.time() + 1.0
+
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        mock_probe.assert_not_called()
+        mock_rewind.assert_not_called()
+        self.assertIn("atime_supported=False", proc.stdout)
+        self.assertIn("rewound=0 files", proc.stdout)
+        marker_data = json.loads(marker.read_text(encoding="utf-8"))
+        self.assertFalse(marker_data["atime_supported"])
+        self.assertGreaterEqual(marker_data["build_start"], before)
+        self.assertLessEqual(marker_data["build_start"], after)
+
+        bad = self.run_script("--skip-atime-rewind", "--target", str(target))
+        self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
+        self.assertIn("--skip-atime-rewind requires --prepare", bad.stderr)
+
     def test_cargo_units_mode_prunes_unreferenced_modern_and_classic_units_when_atime_unsupported(
         self,
     ) -> None:
