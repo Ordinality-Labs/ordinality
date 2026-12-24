@@ -279,7 +279,7 @@ fn init_assigns_the_current_user_as_metadata_owner() {
         ".ord/signers",
         ".ord/runs",
     ] {
-        assert!(owner_sid_is(&dir.0.join(path), &user).unwrap(), "{path}");
+        assert!(owner_sid_is(&dir.0.join(path), user).unwrap(), "{path}");
     }
 }
 
@@ -724,4 +724,170 @@ fn open_rejects_symlinked_config_lock_and_oplog() {
             );
         }
     }
+}
+
+#[test]
+fn discover_dir_nested_and_non_repo_skips_owner_check_when_absent() {
+    let dir = TestDir::new();
+    let nested_no_repo = dir.0.join("a/b/c/d/e/f/g/h");
+    fs::create_dir_all(&nested_no_repo).unwrap();
+
+    let mut owner_checks = 0usize;
+    let found = Repo::discover_dir_checked(&nested_no_repo, |_, _| {
+        owner_checks += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(found, None);
+    assert_eq!(
+        owner_checks, 0,
+        "non-repo discovery must not invoke owner checks"
+    );
+
+    let mut open_owner_checks = 0usize;
+    let opened = Repo::open_checked(&nested_no_repo, LockMode::Read, Duration::ZERO, |_, _| {
+        open_owner_checks += 1;
+        Ok(())
+    });
+    assert!(matches!(opened, Err(CliError::NoRepository)));
+    assert_eq!(
+        open_owner_checks, 0,
+        "non-repo open must not invoke owner checks"
+    );
+
+    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let discovered = Repo::discover_dir(&nested_no_repo).unwrap();
+    assert_eq!(discovered, Some(dir.0.join(".ord")));
+}
+
+#[cfg(windows)]
+#[test]
+fn current_process_sid_is_cached_per_process() {
+    let first = crate::windows_owner::current_process_sid().unwrap();
+    let queries_after_first = crate::windows_owner::process_sid_query_count();
+    let second = crate::windows_owner::current_process_sid().unwrap();
+    let queries_after_second = crate::windows_owner::process_sid_query_count();
+
+    assert!(std::ptr::eq(first, second));
+    assert_eq!(first, second);
+    assert_eq!(queries_after_first, 1);
+    assert_eq!(queries_after_second, queries_after_first);
+}
+
+#[cfg(windows)]
+#[test]
+fn probe_repo_dir_skips_open_dir_handle_for_missing_file_and_reparse_point() {
+    let dir = TestDir::new();
+
+    // Missing path: must fail fast on metadata without calling open_dir_handle.
+    let missing = dir.0.join(".ord");
+    let mut missing_opens = 0usize;
+    let res = probe_repo_dir_with(&missing, |path| {
+        missing_opens += 1;
+        open_dir_handle(path)
+    });
+    assert!(res.is_none());
+    assert_eq!(missing_opens, 0);
+
+    // Regular file named `.ord`: must skip open_dir_handle.
+    fs::write(&missing, b"not a dir").unwrap();
+    let mut file_opens = 0usize;
+    let res = probe_repo_dir_with(&missing, |path| {
+        file_opens += 1;
+        open_dir_handle(path)
+    });
+    assert!(res.is_none());
+    assert_eq!(file_opens, 0);
+    fs::remove_file(&missing).unwrap();
+
+    // Real directory named `.ord`: must open handle once.
+    fs::create_dir(&missing).unwrap();
+    let mut dir_opens = 0usize;
+    let res = probe_repo_dir_with(&missing, |path| {
+        dir_opens += 1;
+        open_dir_handle(path)
+    });
+    assert!(res.is_some());
+    assert_eq!(dir_opens, 1);
+
+    // NTFS junction (reparse point): must skip open_dir_handle.
+    let junction = dir.0.join("junction-ord");
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&missing)
+        .output();
+    if let Ok(output) = status {
+        if output.status.success() {
+            let mut junction_opens = 0usize;
+            let res = probe_repo_dir_with(&junction, |path| {
+                junction_opens += 1;
+                open_dir_handle(path)
+            });
+            let _ = fs::remove_dir(&junction);
+            assert!(res.is_none());
+            assert_eq!(junction_opens, 0);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn discover_dir_windows_checks_only_repo_dir_and_rejects_foreign_owner() {
+    let dir = TestDir::new();
+    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let nested = dir.0.join("l1/l2/l3/l4/l5/l6/l7/l8");
+    fs::create_dir_all(&nested).unwrap();
+
+    // Scoped discovery on Windows verifies `.ord` only (no lock/oplog handles).
+    let mut checker = WindowsOwnerChecker::current_process();
+    let mut checked_paths = Vec::new();
+    let found = Repo::discover_dir_checked(&nested, |path, file| {
+        checked_paths.push(path.to_path_buf());
+        checker.check_handle(path, file)
+    })
+    .unwrap();
+    assert_eq!(found, Some(dir.0.join(".ord")));
+    assert_eq!(checked_paths, vec![dir.0.join(".ord")]);
+
+    // Foreign-owner `.ord` is still rejected with PermissionDenied.
+    let mut foreign_checker = WindowsOwnerChecker::new(wrong_user_sid());
+    let denied = Repo::discover_dir_checked(&nested, |path, file| {
+        foreign_checker.check_handle(path, file)
+    });
+    assert!(matches!(
+        denied,
+        Err(CliError::Io { path, source })
+            if path == dir.0.join(".ord") && source.kind() == io::ErrorKind::PermissionDenied
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn discover_dir_windows_ignores_reparse_point_repo_dir() {
+    let real = TestDir::new();
+    drop(Repo::init(&real.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+
+    let fake = TestDir::new();
+    let junction = fake.0.join(".ord");
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(real.0.join(".ord"))
+        .output();
+    let Ok(output) = output else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+
+    let nested = fake.0.join("sub/dir");
+    fs::create_dir_all(&nested).unwrap();
+    let discovered = Repo::discover_dir(&nested).unwrap();
+    let opened = Repo::open(&nested, LockMode::Read);
+    let _ = fs::remove_dir(&junction);
+
+    assert_eq!(discovered, None);
+    assert!(matches!(opened, Err(CliError::NoRepository)));
 }

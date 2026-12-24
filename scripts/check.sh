@@ -710,11 +710,13 @@ if [[ -n "$ci_static" ]]; then
     step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall --no-default-features
     firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"
     static_metadata_json="$static_tmp/cargo-metadata.json"
+    static_fmt_receipt="$static_tmp/fmt-parity.json"
     step "cargo metadata (shared static graph)" generate_static_cargo_metadata "$static_metadata_json"
 
-    # Worker A: formatting and cargo-deny policy checks (do not lock target/ or package cache).
+    # Worker A: unified formatting + 1-to-1 discovery parity and cargo-deny policy checks
+    # (do not lock target/ or package cache).
     (
-        run_bg_step "$static_tmp/fmt" "$python" scripts/check_fmt.py --metadata-path "$static_metadata_json"
+        run_bg_step "$static_tmp/fmt" "$python" scripts/check_fmt.py --metadata-path "$static_metadata_json" --verify-parity --parity-receipt "$static_fmt_receipt"
         run_bg_step "$static_tmp/deny" run_cargo_deny "$static_metadata_json"
     ) &
     pid_a=$!
@@ -725,11 +727,13 @@ if [[ -n "$ci_static" ]]; then
     worker_b_jobs="$(bg_job_limit)"
     (
         export PYTHONDONTWRITEBYTECODE=1
+        export ORD_CARGO_METADATA_PATH="$static_metadata_json"
+        export ORD_FMT_PARITY_RECEIPT="$static_fmt_receipt"
+        export ORD_FMT_PARITY_RC_PATH="$static_tmp/fmt.rc"
         bg_pool_pids=()
         trap bg_pool_cleanup EXIT INT TERM
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m4" "$python" -m unittest discover -s docs/m4 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m7" "$python" -m unittest discover -s docs/m7 -p 'test_*.py'
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m8_static" run_m8_static_conformance_suites
         bg_pool_launch "$worker_b_jobs" "$static_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py
@@ -748,6 +752,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/snapshot_drift" "$python" scripts/automation/stitch_snapshot.py check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
         bg_pool_wait_all
         trap - EXIT INT TERM
     ) &
