@@ -24,7 +24,7 @@ impl Scratch {
             .unwrap()
             .as_nanos();
         let root = pqvcs_cli_core::test_tmp::temp_root()
-            .join(format!("sor-refresh-{name}-{}-{stamp}", std::process::id()));
+            .join(format!("ord-refresh-{name}-{}-{stamp}", std::process::id()));
         let home = root.join("home");
         let work = root.join("work");
         fs::create_dir_all(&home).unwrap();
