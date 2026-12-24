@@ -33,13 +33,13 @@ pqvcs-server-hosted.workspace = true
 pqvcs-server-identity.workspace = true
 pqvcs-server-ops.workspace = true
 pqvcs-server-proofs.workspace = true
-pqvcs-server-qualification.workspace = true
 pqvcs-wire.workspace = true
 aws-lc-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
 pqvcs-server-sim = { path = ".", features = ["test-utils"] }
 pqvcs-evidence-gate-adapter = { path = "../pqvcs-evidence-gate-adapter" }
+pqvcs-server-qualification.workspace = true
 pqvcs-wire-test-support.workspace = true
 serde_json.workspace = true
 pqvcs-kernel.workspace = true
