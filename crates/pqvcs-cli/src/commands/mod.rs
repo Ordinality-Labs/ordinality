@@ -1,15 +1,16 @@
 //! One module per command (design.md, "CLI: commands"). Each command's
 //! arguments are defined next to it, so `main.rs` only dispatches.
 
-pub(crate) mod abandon;
+pub mod abandon;
 pub mod agent;
 pub mod apply;
+pub(crate) mod auto_pack;
 pub(crate) mod bugreport;
 pub(crate) mod config;
 pub mod describe;
 pub mod diff;
 pub(crate) mod difftool;
-pub(crate) mod doctor;
+pub mod doctor;
 pub(crate) mod dry_run;
 pub mod duplicate;
 pub(crate) mod editor;
@@ -20,7 +21,7 @@ pub(crate) mod file_diff;
 pub(crate) mod file_search;
 pub mod gc;
 pub mod git;
-pub(crate) mod hosted;
+pub mod hosted;
 pub mod init;
 pub(crate) mod integrate;
 pub mod key;
@@ -31,12 +32,12 @@ pub(crate) mod log_graph;
 pub mod merge;
 pub(crate) mod mergetool;
 pub mod op;
-pub(crate) mod orphan;
-pub(crate) mod proof_create;
+pub mod orphan;
+pub mod proof_create;
 pub(crate) mod proof_output;
-pub(crate) mod proof_protect;
-pub(crate) mod proof_show;
-pub(crate) mod proof_verify;
+pub mod proof_protect;
+pub mod proof_show;
+pub mod proof_verify;
 pub(crate) mod proof_verify_decode;
 pub mod provenance;
 pub(crate) mod range_diff;
@@ -61,7 +62,7 @@ pub mod verify;
 pub(crate) mod verify_output;
 pub(crate) mod verify_repair;
 pub mod version;
-pub(crate) mod who;
+pub mod who;
 
 use std::collections::HashSet;
 use std::fs;

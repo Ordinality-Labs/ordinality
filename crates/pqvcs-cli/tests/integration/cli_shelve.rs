@@ -251,14 +251,12 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
     write(&ord, "a.txt", b"a-shelved-1\n");
     write(&ord, "b.txt", b"b-dirty-1\n");
     ok(ord.run(["shelve", "push", "keep-me", "a.txt"]));
-    // Save the remaining unshelved working-copy change so guarded `ord gc` does not refuse.
-    save(&ord, "save b-dirty-1");
 
     let keep_raw = fs::read_to_string(ord.work().join(".ord/shelves/keep-me.json")).unwrap();
     let keep_shelf_tree = ObjectId::parse(&extract_json_str(&keep_raw, "shelf_tree")).unwrap();
 
     // Run GC while keep-me is active: its shelf_tree and descendants must remain readable.
-    ok(ord.run(["gc"]));
+    ok(ord.run(["gc", "--force"]));
     {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         assert!(
@@ -277,7 +275,6 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
     write(&ord, "a.txt", b"a-shelved-2\n");
     write(&ord, "b.txt", b"b-dirty-2\n");
     ok(ord.run(["shelve", "push", "drop-me", "a.txt"]));
-    save(&ord, "save b-dirty-2");
     let drop_raw = fs::read_to_string(ord.work().join(".ord/shelves/drop-me.json")).unwrap();
     let drop_shelf_tree = ObjectId::parse(&extract_json_str(&drop_raw, "shelf_tree")).unwrap();
     let drop_loose_path = object_path(&ord, &drop_shelf_tree);
@@ -287,7 +284,7 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
     );
 
     ok(ord.run(["shelve", "drop", "drop-me"]));
-    let gc_out = ok(ord.run(["gc", "--json"]));
+    let gc_out = ok(ord.run(["gc", "--force", "--json"]));
     assert!(
         !drop_loose_path.exists(),
         "dropped shelf's unreferenced loose shelf_tree should be reclaimed by ord gc; gc={}",

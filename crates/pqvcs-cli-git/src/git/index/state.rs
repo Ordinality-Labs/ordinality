@@ -1,4 +1,4 @@
-//! Skip-worktree state persistence and byte-formatting helpers for `git::index`.
+//! Persistence for the Bridge's remembered `skip-worktree` path set.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -50,21 +50,4 @@ pub(super) fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<()
         return Err(CliError::io(path, e));
     }
     flush_dir(parent)
-}
-
-pub(super) fn nul_join(paths: &[Vec<u8>]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for path in paths {
-        out.extend_from_slice(path);
-        out.push(0);
-    }
-    out
-}
-
-pub(super) fn trim_newline(output: &[u8]) -> &[u8] {
-    let end = output
-        .iter()
-        .position(|b| *b == b'\n' || *b == 0)
-        .unwrap_or(output.len());
-    output.get(..end).unwrap_or(output)
 }
