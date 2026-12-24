@@ -20,9 +20,11 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::commands::diff::{collect_matching_paths, resolve_changed_filter};
+use crate::commands::undo::UNDO_JSON_SCHEMA;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_change_from_store, load_view};
+use crate::json;
 use crate::repo::Repo;
 use crate::term::Style;
 use crate::wc::checkout;
@@ -604,6 +606,68 @@ pub(super) fn render_done_with_header(
         out.push('\n');
     }
     out
+}
+
+/// Parameters for rendering a selective-undo plan/result as `pqvcs/undo/v1` JSON.
+pub(super) struct PlanJson<'a> {
+    pub(super) mode: &'a str,
+    pub(super) dry_run: bool,
+    pub(super) op: Option<&'a ObjectId>,
+    pub(super) run_id: Option<&'a str>,
+    pub(super) target_op_id: Option<&'a ObjectId>,
+    pub(super) target_revision_id: Option<&'a ObjectId>,
+    pub(super) plans: &'a [Plan],
+    pub(super) target: Option<&'a Target>,
+    pub(super) checkout_report: Option<&'a checkout::CheckoutReport>,
+}
+
+/// Renders a selective-undo plan or applied result under the `pqvcs/undo/v1` JSON schema.
+pub(super) fn render_plan_json(payload: &PlanJson<'_>) -> String {
+    json::success_stream(
+        "undo",
+        384usize.saturating_add(payload.plans.len().saturating_mul(64)),
+        |w| {
+            w.object(|obj| {
+                obj.field_str("schema", UNDO_JSON_SCHEMA);
+                obj.field_str("mode", payload.mode);
+                obj.field_bool("dry_run", payload.dry_run);
+                obj.field_bool("noop", payload.plans.is_empty());
+                match payload.op {
+                    Some(id) => obj.field_str("op_id", &id.render()),
+                    None => obj.field_null("op_id"),
+                }
+                if let Some(run_hex) = payload.run_id {
+                    obj.field_str("run_id", run_hex);
+                }
+                if let Some(target_op) = payload.target_op_id {
+                    obj.field_str("target_op_id", &target_op.render());
+                }
+                if let Some(rev_id) = payload.target_revision_id {
+                    obj.field_str("target_revision_id", &rev_id.render());
+                }
+                if let Some(t) = payload.target {
+                    obj.field_str("working_copy", &t.revision.render());
+                }
+                obj.field_array("plans", |arr| {
+                    for p in payload.plans {
+                        arr.object(|item| {
+                            item.field_str("path", &String::from_utf8_lossy(&p.path));
+                            item.field_str("action", p.action.name());
+                        });
+                    }
+                });
+                if let Some(co_report) = payload.checkout_report {
+                    obj.field_object("checkout", |co| {
+                        co.field_u64("written", co_report.written.len() as u64);
+                        co.field_u64("removed", co_report.removed.len() as u64);
+                        co.field_u64("rescued", co_report.rescued.len() as u64);
+                        co.field_u64("unmaterialized", co_report.unmaterialized.len() as u64);
+                        co.field_u64("pending", co_report.pending.len() as u64);
+                    });
+                }
+            });
+        },
+    )
 }
 
 #[cfg(test)]

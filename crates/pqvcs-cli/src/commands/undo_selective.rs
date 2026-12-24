@@ -16,8 +16,8 @@ use pqvcs_keystore::KeyStore;
 use super::integrate::after_snapshot;
 use super::save::{id_prefix, write_stdout};
 use super::undo_engine::{
-    build_target, confirm, plan_changed_paths, render_done_with_header, render_preview,
-    view_root_tree, Action, Plan, PlanDiffCache,
+    build_target, confirm, plan_changed_paths, render_done_with_header, render_plan_json,
+    render_preview, view_root_tree, Action, Plan, PlanDiffCache, PlanJson,
 };
 use crate::commands::dry_run::run_dry_run;
 use crate::commands::save::print_snapshot_warnings;
@@ -47,6 +47,9 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
     if args.dry_run {
         return undo_selective_dry_run(args, ctx);
     }
+    if args.json && !args.yes {
+        return Err(CliError::NeedsYes);
+    }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -60,13 +63,29 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
     let prepared = prepare_selective(repo.store(), &idx, args, None)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
+        if args.json {
+            let out = render_plan_json(&PlanJson {
+                mode: "selective",
+                dry_run: false,
+                op: None,
+                run_id: None,
+                target_op_id: Some(&prepared.target.op_id),
+                target_revision_id: None,
+                plans: &prepared.plans,
+                target: None,
+                checkout_report: None,
+            });
+            return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+        }
         let text = format!("nothing to undo for operation {}\n", prepared.op_hex);
         return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
     let style = ctx.presentation().style();
-    let preview = render_preview(&prepared.plans, style);
-    if let Err(e) = write_stdout(&preview) {
-        return Err(after_snapshot(snapshot_op.as_ref(), e));
+    if !args.json {
+        let preview = render_preview(&prepared.plans, style);
+        if let Err(e) = write_stdout(&preview) {
+            return Err(after_snapshot(snapshot_op.as_ref(), e));
+        }
     }
     if let Some(plan) = prepared
         .plans
@@ -122,6 +141,26 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
         source: Box::new(source),
     })?;
 
+    if args.json {
+        let out = render_plan_json(&PlanJson {
+            mode: "selective",
+            dry_run: false,
+            op: Some(&op),
+            run_id: None,
+            target_op_id: Some(&prepared.target.op_id),
+            target_revision_id: None,
+            plans: &prepared.plans,
+            target: Some(&target),
+            checkout_report: Some(&checkout_report),
+        });
+        return super::finish(&repo, &mut idx, &signer)
+            .and_then(|()| write_stdout(&out))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            });
+    }
+
     let text = render_done_with_header(
         &format!("selectively undid operation {}\n", prepared.op_hex),
         &prepared.plans,
@@ -142,22 +181,40 @@ fn undo_selective_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliEr
     run_dry_run(ctx, args.force, "ord undo", |state| {
         let prepared =
             prepare_selective(state.overlay, state.idx, args, state.simulated_view.clone())?;
-        if prepared.plans.is_empty() {
-            let text = format!("nothing to undo for operation {}\n", prepared.op_hex);
-            return write_stdout(&text);
-        }
         let style = ctx.presentation().style();
-        let preview = render_preview(&prepared.plans, style);
-        write_stdout(&preview)?;
         if let Some(plan) = prepared
             .plans
             .iter()
             .find(|plan| plan.action == Action::Refuse)
         {
+            if !args.json {
+                let preview = render_preview(&prepared.plans, style);
+                write_stdout(&preview)?;
+            }
             return Err(CliError::UndoRunExistingConflict {
                 path: escape(&plan.path),
             });
         }
+        if args.json {
+            let out = render_plan_json(&PlanJson {
+                mode: "selective",
+                dry_run: true,
+                op: None,
+                run_id: None,
+                target_op_id: Some(&prepared.target.op_id),
+                target_revision_id: None,
+                plans: &prepared.plans,
+                target: None,
+                checkout_report: None,
+            });
+            return write_stdout(&out);
+        }
+        if prepared.plans.is_empty() {
+            let text = format!("nothing to undo for operation {}\n", prepared.op_hex);
+            return write_stdout(&text);
+        }
+        let preview = render_preview(&prepared.plans, style);
+        write_stdout(&preview)?;
         Ok(())
     })
 }

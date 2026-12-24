@@ -1,8 +1,8 @@
 //! Shared storage I/O helpers and `StorageFs` delegation utilities for `pqvcs-server-sim` tests.
 
-use crate::{SimFs, SimStorageCounts, SimStorageFs};
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::storage::{FenceToken, PublishReceipt, StorageFs, StoragePath};
+use pqvcs_server_sim::{SimFs, SimStorageCounts, SimStorageFs};
 
 pub fn read_all<S: StorageFs + ?Sized>(
     storage: &mut S,
@@ -95,7 +95,7 @@ macro_rules! delegate_storage_fs {
 macro_rules! delegate_sync_data {
     () => {
         fn sync_data(&mut self) -> Result<(), pqvcs_server_error::error::StorageFailure> {
-            $crate::test_common::storage::sync_staged_temp(
+            $crate::storage::sync_staged_temp(
                 &mut self.fs,
                 &self.temporary,
                 &self.staged,
