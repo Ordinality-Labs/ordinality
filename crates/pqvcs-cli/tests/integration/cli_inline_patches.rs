@@ -130,12 +130,12 @@ fn log_patch_and_colored_stat_cover_graph_flat_root_binary_filter_and_exports() 
         "log -p --color always",
     );
     assert!(
-        patch_colored.contains("\x1b[32m+TWO\x1b[0m"),
-        "expected green added patch line:\n{patch_colored}"
+        patch_colored.contains("\x1b[32m+\x1b[0m\x1b[1;7;32mTWO\x1b[0m"),
+        "expected green added patch line with intraline emphasis:\n{patch_colored}"
     );
     assert!(
-        patch_colored.contains("\x1b[31m-two\x1b[0m"),
-        "expected red deleted patch line:\n{patch_colored}"
+        patch_colored.contains("\x1b[31m-\x1b[0m\x1b[1;7;31mtwo\x1b[0m"),
+        "expected red deleted patch line with intraline emphasis:\n{patch_colored}"
     );
 
     // 7. `ord log -p --format dot` and `--format mermaid` do not inject patch text.
@@ -188,7 +188,7 @@ fn evolog_stat_patch_color_binary_and_json() {
         ord.run(["evolog", "-r", &rev_prefix, "--stat", "-p"]),
         "evolog --stat -p",
     );
-    assert!(graph_out.contains("M doc.txt  +2 -1"), "{graph_out}");
+    assert!(graph_out.contains("M doc.txt   +2 -1 ++-"), "{graph_out}");
     assert!(graph_out.contains("A blob.bin  [binary]"), "{graph_out}");
     assert!(
         graph_out.contains("2 files changed, 2 insertions(+), 1 deletion(-)"),
@@ -223,7 +223,7 @@ fn evolog_stat_patch_color_binary_and_json() {
     assert!(colored_out.contains("\x1b[32m+2\x1b[0m"), "{colored_out}");
     assert!(colored_out.contains("\x1b[31m-1\x1b[0m"), "{colored_out}");
     assert!(
-        colored_out.contains("\x1b[32m+line2-edited\x1b[0m"),
+        colored_out.contains("\x1b[32m+line2\x1b[0m\x1b[1;7;32m-edited\x1b[0m"),
         "{colored_out}"
     );
 
@@ -241,7 +241,10 @@ fn evolog_stat_patch_color_binary_and_json() {
         "evolog --no-graph --stat -p --color never",
     );
     assert!(!plain_out.as_bytes().contains(&0x1b), "{plain_out}");
-    assert!(plain_out.contains("    M doc.txt  +2 -1"), "{plain_out}");
+    assert!(
+        plain_out.contains("    M doc.txt   +2 -1 ++-"),
+        "{plain_out}"
+    );
     assert!(plain_out.contains("    +line2-edited"), "{plain_out}");
 
     // 3. `--stat --json` includes insertions, deletions, binary, and omits patch.
@@ -318,8 +321,11 @@ fn op_show_and_op_diff_stat_patch_color_binary_and_json() {
         ord.run(["op", "show", &op_second_snapshot, "--stat", "-p"]),
         "op show --stat -p",
     );
-    assert!(show_plain.contains("M notes.txt  +2 -1"), "{show_plain}");
-    assert!(show_plain.contains("A img.bin  [binary]"), "{show_plain}");
+    assert!(
+        show_plain.contains("M notes.txt  +2 -1 ++-"),
+        "{show_plain}"
+    );
+    assert!(show_plain.contains("A img.bin    [binary]"), "{show_plain}");
     assert!(
         show_plain.contains("2 files changed, 2 insertions(+), 1 deletion(-)"),
         "{show_plain}"
@@ -351,7 +357,7 @@ fn op_show_and_op_diff_stat_patch_color_binary_and_json() {
     assert!(show_colored.contains("\x1b[32m+2\x1b[0m"), "{show_colored}");
     assert!(show_colored.contains("\x1b[31m-1\x1b[0m"), "{show_colored}");
     assert!(
-        show_colored.contains("\x1b[32m+BETA\x1b[0m"),
+        show_colored.contains("\x1b[32m+\x1b[0m\x1b[1;7;32mBETA\x1b[0m"),
         "{show_colored}"
     );
 
@@ -392,8 +398,11 @@ fn op_show_and_op_diff_stat_patch_color_binary_and_json() {
         ]),
         "op diff --stat -p",
     );
-    assert!(diff_plain.contains("A notes.txt  +3 -0"), "{diff_plain}");
-    assert!(diff_plain.contains("A img.bin  [binary]"), "{diff_plain}");
+    assert!(
+        diff_plain.contains("A notes.txt  +3 -0 +++"),
+        "{diff_plain}"
+    );
+    assert!(diff_plain.contains("A img.bin    [binary]"), "{diff_plain}");
     assert!(
         diff_plain.contains("2 files changed, 3 insertions(+), 0 deletions(-)"),
         "{diff_plain}"

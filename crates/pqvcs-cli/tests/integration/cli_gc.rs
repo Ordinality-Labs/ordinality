@@ -732,3 +732,238 @@ fn gc_retains_tag_only_view_revision_and_passes_verify() {
 
     assert_ok(&ord.run(["verify"]), "verify after gc with tag-only view");
 }
+
+#[cfg(unix)]
+fn dir_allocated_bytes(root: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let mut bytes = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry.unwrap();
+            let ft = entry.file_type().unwrap();
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file() {
+                // `st_blocks` is in 512-byte units on POSIX/Unix.
+                bytes =
+                    bytes.saturating_add(entry.metadata().unwrap().blocks().saturating_mul(512));
+            }
+        }
+    }
+    bytes
+}
+
+fn count_pack_idx_files(repo_root: &Path) -> usize {
+    let packs_dir = repo_root.join(".ord/objects/packs");
+    let Ok(entries) = fs::read_dir(&packs_dir) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("idx"))
+        .count()
+}
+
+#[test]
+fn save_auto_packs_loose_objects_past_threshold_and_reduces_disk_blocks() {
+    let packed_ord = OrdHarness::new("auto-pack-26-saves");
+    let loose_ord = OrdHarness::new("auto-pack-disabled-26-saves");
+    assert_ok(&packed_ord.run(["init", "--no-git"]), "init packed");
+    assert_ok(&loose_ord.run(["init", "--no-git"]), "init loose");
+
+    // Disable auto-pack on the comparison repo so we can measure exact disk block savings.
+    assert_ok(
+        &loose_ord.run(["config", "set", "auto_pack_loose_objects", "0"]),
+        "disable count threshold",
+    );
+    assert_ok(
+        &loose_ord.run(["config", "set", "auto_pack_loose_bytes", "0"]),
+        "disable byte threshold",
+    );
+
+    for ord in [&packed_ord, &loose_ord] {
+        let src_dir = ord.work().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        for i in 0..20 {
+            let mut content = String::with_capacity(4096);
+            for line in 0..64 {
+                content.push_str(&format!(
+                    "pub fn mod_{i:02}_fn_{line:02}(x: u64) -> u64 {{ x.wrapping_add({i} + {line}) }}\n"
+                ));
+            }
+            fs::write(src_dir.join(format!("mod_{i:02}.rs")), content).unwrap();
+        }
+        assert_ok(&ord.run(["save", "-m", "initial tree"]), "initial save");
+        // 30 more saves (31 total) cross the default 256 loose-object threshold.
+        for save_idx in 1..=30 {
+            let target = src_dir.join(format!("mod_{:02}.rs", save_idx % 20));
+            let mut text = fs::read_to_string(&target).unwrap();
+            text.push_str(&format!("// edit {save_idx}\n"));
+            fs::write(&target, text).unwrap();
+            assert_ok(
+                &ord.run(["save", "-m", &format!("save {save_idx}")]),
+                "followup save",
+            );
+        }
+    }
+
+    assert!(
+        count_pack_idx_files(&packed_ord.work()) >= 1,
+        "expected automatic packfile creation after crossing default 256 loose-object threshold"
+    );
+    assert_eq!(
+        count_pack_idx_files(&loose_ord.work()),
+        0,
+        "disabled auto-pack should not create packfiles"
+    );
+
+    let packed_loose_count = {
+        let repo = Repo::open(&packed_ord.work(), LockMode::Read).unwrap();
+        repo.store().list_loose_objects().unwrap().len()
+    };
+    let loose_only_count = {
+        let repo = Repo::open(&loose_ord.work(), LockMode::Read).unwrap();
+        repo.store().list_loose_objects().unwrap().len()
+    };
+    assert!(
+        loose_only_count >= 256,
+        "expected >= 256 loose objects without auto-pack, got {loose_only_count}"
+    );
+    assert!(
+        packed_loose_count < 32,
+        "expected superseded loose objects removed after auto-pack, got {packed_loose_count}"
+    );
+
+    #[cfg(unix)]
+    {
+        let loose_blocks = dir_allocated_bytes(&loose_ord.work().join(".ord/objects"));
+        let packed_blocks = dir_allocated_bytes(&packed_ord.work().join(".ord/objects"));
+        assert!(
+            packed_blocks.saturating_mul(5) < loose_blocks,
+            "expected >80% disk block reduction in .ord/objects: loose={loose_blocks} packed={packed_blocks}"
+        );
+    }
+
+    assert_ok(&packed_ord.run(["verify"]), "verify after auto-pack");
+    assert_ok(&packed_ord.run(["log"]), "log after auto-pack");
+
+    // Verify restore works seamlessly from auto-packed objects.
+    let edited = packed_ord.work().join("src/mod_01.rs");
+    let original = fs::read(&edited).unwrap();
+    fs::write(&edited, b"clobbered\n").unwrap();
+    assert_ok(
+        &packed_ord.run(["restore", "src/mod_01.rs"]),
+        "restore after auto-pack",
+    );
+    assert_eq!(fs::read(&edited).unwrap(), original);
+}
+
+#[test]
+fn save_auto_pack_does_not_prune_unreachable_objects_or_discarded_sidecars() {
+    let ord = OrdHarness::new("auto-pack-no-prune");
+    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    assert_ok(
+        &ord.run(["config", "set", "auto_pack_loose_objects", "1"]),
+        "set threshold to 1",
+    );
+
+    // Plant an unreachable loose object and an aged .discarded-* sidecar.
+    let unreachable_bytes = Blob {
+        content: b"unreachable payload preserved by auto-pack".to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let unreachable_id = {
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+        repo.store().put(&unreachable_bytes).unwrap()
+    };
+    let sidecar_path = ord.work().join(".ord/oplog.discarded-1000-0");
+    fs::write(&sidecar_path, b"old recovery sidecar").unwrap();
+
+    fs::write(ord.work().join("hello.txt"), b"hello world\n").unwrap();
+    assert_ok(&ord.run(["save", "-m", "trigger auto-pack"]), "save");
+
+    assert_eq!(count_pack_idx_files(&ord.work()), 1);
+    assert!(
+        sidecar_path.exists(),
+        "auto-pack must not delete .discarded-* sidecars"
+    );
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    assert_eq!(
+        repo.store().get(&unreachable_id).unwrap(),
+        unreachable_bytes,
+        "auto-pack must not prune unreachable objects"
+    );
+    drop(repo);
+    assert_ok(&ord.run(["verify"]), "verify");
+}
+
+#[test]
+fn save_auto_pack_respects_config_and_env_controls() {
+    let ord = OrdHarness::new("auto-pack-controls");
+    assert_ok(&ord.run(["init", "--no-git"]), "init");
+
+    // Check defaults via `ord config get`.
+    let get_count = ord.run(["config", "get", "auto_pack_loose_objects"]);
+    assert_ok(&get_count, "config get auto_pack_loose_objects");
+    assert_eq!(String::from_utf8_lossy(&get_count.stdout), "256\n");
+
+    let get_bytes = ord.run(["config", "get", "auto_pack_loose_bytes"]);
+    assert_ok(&get_bytes, "config get auto_pack_loose_bytes");
+    assert_eq!(String::from_utf8_lossy(&get_bytes.stdout), "33554432\n");
+
+    // Invalid values are rejected.
+    let bad_val = ord.run(["config", "set", "auto_pack_loose_objects", "-1"]);
+    assert_eq!(bad_val.status.code(), Some(1));
+
+    // Set threshold to 1, but disable via ORD_AUTO_PACK=0 env var.
+    assert_ok(
+        &ord.run(["config", "set", "auto_pack_loose_objects", "1"]),
+        "set threshold to 1",
+    );
+    fs::write(ord.work().join("a.txt"), b"alpha\n").unwrap();
+    let mut cmd = ord.command(["save", "-m", "env disabled"]);
+    cmd.env("ORD_AUTO_PACK", "0");
+    let out = cmd.output().unwrap();
+    assert_ok(&out, "save with ORD_AUTO_PACK=0");
+    assert_eq!(
+        count_pack_idx_files(&ord.work()),
+        0,
+        "ORD_AUTO_PACK=0 must disable auto-pack"
+    );
+
+    // Disable count threshold in config, trigger via ORD_AUTO_PACK_LOOSE_BYTES env var.
+    assert_ok(
+        &ord.run(["config", "set", "auto_pack_loose_objects", "0"]),
+        "disable count threshold",
+    );
+    fs::write(ord.work().join("b.txt"), vec![b'x'; 4096]).unwrap();
+    let mut cmd = ord.command(["save", "-m", "byte threshold"]);
+    cmd.env("ORD_AUTO_PACK_LOOSE_BYTES", "1024");
+    let out = cmd.output().unwrap();
+    assert_ok(&out, "save with ORD_AUTO_PACK_LOOSE_BYTES=1024");
+    assert_eq!(
+        count_pack_idx_files(&ord.work()),
+        1,
+        "ORD_AUTO_PACK_LOOSE_BYTES must trigger auto-pack when loose bytes exceed threshold"
+    );
+
+    // Unset resets to defaults.
+    let unset_count = ord.run(["config", "unset", "auto_pack_loose_objects"]);
+    assert_ok(&unset_count, "config unset auto_pack_loose_objects");
+    assert_eq!(
+        String::from_utf8_lossy(&unset_count.stdout),
+        "auto_pack_loose_objects = 256\n"
+    );
+    let unset_bytes = ord.run(["config", "unset", "auto_pack_loose_bytes"]);
+    assert_ok(&unset_bytes, "config unset auto_pack_loose_bytes");
+    assert_eq!(
+        String::from_utf8_lossy(&unset_bytes.stdout),
+        "auto_pack_loose_bytes = 33554432\n"
+    );
+    assert_ok(&ord.run(["verify"]), "verify");
+}
