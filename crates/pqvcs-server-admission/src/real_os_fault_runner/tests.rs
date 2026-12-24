@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use crate::real_process_recorder::{
     InvocationCapture, InvocationOperation, PostRecoveryReadCapture, PostRecoveryReadKind,
