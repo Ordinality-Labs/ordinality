@@ -282,8 +282,8 @@ fn at_c20_mutant_secondary_crypto_is_typed() {
 }
 
 #[test]
-fn at_c20_chacha20_is_scoped_to_the_benchmark_rng_exception() {
-    for (root, expect_violation) in [("pqvcs-kernel", true), ("pqvcs-bench", false)] {
+fn at_c20_chacha20_is_rejected_for_workspace_crates() {
+    for root in ["pqvcs-kernel", "pqvcs-bench"] {
         let mut metadata = fixture();
         if root == "pqvcs-bench" {
             add_workspace(&mut metadata, root);
@@ -291,14 +291,11 @@ fn at_c20_chacha20_is_scoped_to_the_benchmark_rng_exception() {
         let id = add_registry(&mut metadata, "chacha20", "0.10.2");
         add_edge(&mut metadata, root, &id, KIND_NORMAL);
         let violations = analyze(&metadata, &[]);
-        assert_eq!(
-            violations.iter().any(|violation| matches!(
-                violation,
-                Violation::SecondaryCrypto { dependent, dependency }
-                    if dependent == root && dependency == "chacha20"
-            )),
-            expect_violation
-        );
+        assert!(violations.iter().any(|violation| matches!(
+            violation,
+            Violation::SecondaryCrypto { dependent, dependency }
+                if dependent == root && dependency == "chacha20"
+        )));
     }
 }
 
