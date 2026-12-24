@@ -9,6 +9,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
+
+from ci_scope_conformance_test import (  # noqa: E402
+    CiScopeConformanceMixin,
+    assert_docs_static_workflow_contract,
+    docs_static_linux_gate_cases,
+)
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
 # Resolve bash through PATH: on Windows a bare "bash" resolves to System32 (WSL), which cannot read C:/ paths.
@@ -106,7 +116,7 @@ def expected_check_outputs(
     shutil.which("git") and shutil.which("bash"),
     "ci-scope.sh tests need git and bash",
 )
-class CiScopeTest(unittest.TestCase):
+class CiScopeTest(CiScopeConformanceMixin, unittest.TestCase):
     _template_tmp: tempfile.TemporaryDirectory[str]
     _template_repo: Path
     _template_head_sha: str
@@ -463,24 +473,28 @@ class CiScopeTest(unittest.TestCase):
                     },
                 )
 
-        for binary_replay_path in (
-            "docs/m8/test_qualification_cases.py",
-            "docs/m7/protected_journey_evidence.py",
-            "scripts/m8-check.py",
-            "scripts/m8_replay.py",
+        repo, base = self.init_workspace_repo()
+        for idx, binary_replay_path in enumerate(
+            (
+                "docs/m8/test_qualification_cases.py",
+                "docs/m7/protected_journey_evidence.py",
+                "scripts/m8-check.py",
+                "scripts/m8_replay.py",
+            )
         ):
             with self.subTest(binary_replay_path=binary_replay_path):
                 out_check = self.run_classify_stdin(
                     f"{binary_replay_path}\n", mode="check", include_metadata=True
                 )
+                self.assertEqual(out_check["binary_replay"], "true")
                 self.assertEqual(out_check["conformance_static"], "false")
                 self.assertEqual(out_check["tier"], "milestone-python")
                 self.assertEqual(
                     self.run_classify_stdin(f"{binary_replay_path}\n", mode="check"),
                     {
-                        "rust": "true",
-                        "linux_rust": "true",
-                        "windows_rust": "true",
+                        "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
                         "deps": "false",
                         "actions": "false",
                         "action_pins": "false",
@@ -490,6 +504,10 @@ class CiScopeTest(unittest.TestCase):
                         "sign_action": "false",
                     },
                 )
+                out_codeql = self.run_classify_stdin(
+                    f"{binary_replay_path}\n", mode="codeql", include_metadata=True
+                )
+                self.assertEqual(out_codeql["binary_replay"], "false")
                 self.assertEqual(
                     self.run_classify_stdin(f"{binary_replay_path}\n", mode="codeql"),
                     {
@@ -516,6 +534,51 @@ class CiScopeTest(unittest.TestCase):
                     parse_kv(graph_proc.stdout),
                     {"fault": "false", "no_default": "false", "e5": "true"},
                 )
+
+                git(repo, "checkout", "-B", f"binary-replay-{idx}", base)
+                target = repo / binary_replay_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("# binary replay edit\n", encoding="utf-8")
+                git(repo, "add", binary_replay_path)
+                git(repo, "commit", "-m", f"edit {binary_replay_path}")
+                head = git(repo, "rev-parse", "HEAD")
+
+                gha_out = self.run_gha_mode(
+                    repo,
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "BASE_SHA": base,
+                        "HEAD_SHA": head,
+                    },
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual(gha_out["rust"], "true")
+                self.assertEqual(gha_out["linux_rust"], "true")
+                self.assertEqual(gha_out["windows_rust"], "true")
+                self.assertEqual(gha_out["macos_rust"], "false")
+                self.assertEqual(gha_out["conformance_static"], "false")
+                self.assertEqual(gha_out["tier"], "milestone-python")
+                self.assertEqual(gha_out["e5"], "true")
+                self.assertEqual(gha_out["fault"], "false")
+                self.assertEqual(gha_out["no_default"], "false")
+                self.assertEqual(gha_out["linux_secondary_lanes"], '["E5"]')
+                self.assertEqual(gha_out["windows_secondary_lanes"], '["E5"]')
+
+                codeql_gha_out = self.run_gha_mode(
+                    repo,
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "BASE_SHA": base,
+                        "HEAD_SHA": head,
+                    },
+                    mode="codeql",
+                    include_metadata=True,
+                )
+                self.assertEqual(codeql_gha_out["rust"], "false")
+                self.assertEqual(codeql_gha_out["linux_rust"], "false")
+                self.assertEqual(codeql_gha_out["windows_rust"], "false")
+                self.assertEqual(codeql_gha_out["macos_rust"], "false")
 
     def test_classify_stdin_action_pins_and_automation_paths(self) -> None:
         for path, expected_automation in (
@@ -1394,7 +1457,7 @@ class CiScopeTest(unittest.TestCase):
             ),
             (
                 [".github/workflows/repro.yml"],
-                ["test_workflow_cache_keys", "test_workflow_concurrency"],
+                ["test_repro_paths", "test_workflow_cache_keys", "test_workflow_concurrency"],
             ),
             (
                 [".github/workflows/bencher.yml"],
@@ -1444,7 +1507,7 @@ class CiScopeTest(unittest.TestCase):
             (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
             (["AGENTS.md"], ["test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
-            (["Cargo.toml"], ["test_ci_scope", "test_stitch_snapshot"]),
+            (["Cargo.toml"], ["test_ci_scope", "test_repro_paths", "test_stitch_snapshot"]),
             (["README.md", "AGENTS.md"], ["test_stitch_snapshot"]),
             (
                 ["README.md", ".github/workflows/privacy-guard.yml"],
@@ -2821,10 +2884,6 @@ elif "files" in payload:
             "conformance_static: ${{ steps.scope.outputs.conformance_static }}",
             scope_block,
         )
-        self.assertIn(
-            "docs_static: ${{ steps.scope.outputs.docs_static }}",
-            scope_block,
-        )
 
         conformance_static_block = job_block("linux_conformance_static")
         self.assertIn(
@@ -2833,19 +2892,7 @@ elif "files" in payload:
         )
         self.assertIn("python3 docs/m4/gen_wire_table.py --check", conformance_static_block)
         self.assertIn("python3 docs/m7/gen_wire_table.py --check", conformance_static_block)
-        self.assertIn("docs/m4 docs/m5 docs/m6 docs/m7 docs/m9", conformance_static_block)
         self.assertIn("! -name 'test_qualification_cases.py'", conformance_static_block)
-
-        docs_static_block = job_block("linux_docs_static")
-        self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.docs_static == 'true' && needs.scope.outputs.linux_rust != 'true'",
-            docs_static_block,
-        )
-        self.assertIn("python3 scripts/check-cli-docs-coverage.py", docs_static_block)
-        self.assertIn(
-            "python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'",
-            docs_static_block,
-        )
 
         for job_name in ("linux_build", "linux_secondary", "linux_shard"):
             with self.subTest(linux_job=job_name):
@@ -2890,13 +2937,8 @@ elif "files" in payload:
             "LINUX_CONFORMANCE_STATIC_RESULT: ${{ needs.linux_conformance_static.result }}",
             linux_gate,
         )
-        self.assertIn(
-            "SCOPE_DOCS_STATIC: ${{ needs.scope.outputs.docs_static }}",
-            linux_gate,
-        )
-        self.assertIn(
-            "LINUX_DOCS_STATIC_RESULT: ${{ needs.linux_docs_static.result }}",
-            linux_gate,
+        assert_docs_static_workflow_contract(
+            self, scope_block, conformance_static_block, job_block("linux_docs_static"), linux_gate
         )
         self.assertNotIn("needs.scope.outputs.rust", linux_gate)
 
@@ -4055,29 +4097,7 @@ elif "files" in payload:
                 1,
                 None,
             ),
-            *(
-                (
-                    label,
-                    {
-                        "SCOPE_RESULT": "success", "SCOPE_SKIP": "false", "SCOPE_LINUX_RUST": "false",
-                        "SCOPE_STATIC_SCRIPTS": "false", "SCOPE_CONFORMANCE_STATIC": "false", "SCOPE_DOCS_STATIC": "true",
-                        "SCOPE_ACTIONS": "false", "SCOPE_SIGN_ACTION": "false", "SCOPE_FAULT": "false",
-                        "SCOPE_NO_DEFAULT": "false", "SCOPE_E5": "false", "LINUX_SECONDARY_LANES": "[]",
-                        "LINUX_AUTOMATION_RESULT": "skipped", "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
-                        "LINUX_DOCS_STATIC_RESULT": docs_result, "LINUX_BUILD_RESULT": "skipped",
-                        "LINUX_STATIC_RESULT": "skipped", "LINUX_SECONDARY_RESULT": "skipped",
-                        "LINUX_SHARD_RESULT": "skipped", "LINUX_SIGN_ACTION_RESULT": "skipped",
-                        "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                    },
-                    rc,
-                    verify_out,
-                )
-                for label, docs_result, rc, verify_out in (
-                    ("docs_static_only_with_job_success_passes", "success", 0, "verify=false"),
-                    ("docs_static_only_with_job_skipped_fails", "skipped", 1, None),
-                    ("docs_static_only_with_job_failure_fails", "failure", 1, None),
-                )
-            ),
+            *docs_static_linux_gate_cases(),
         )
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -4566,12 +4586,13 @@ elif "files" in payload:
             "scripts/test_doc_honesty.py",
         )
 
-        # Empty diff must fail open to static_scripts=true, conformance_static=true, and docs_static=true as well.
+        # Empty diff must fail open to static_scripts=true, conformance_static=true, docs_static=true, and binary_replay=true as well.
         for mode in ("check", "codeql"):
             empty_out = self.run_classify_stdin("", mode=mode, include_metadata=True)
             self.assertEqual(empty_out["static_scripts"], "true")
             self.assertEqual(empty_out["conformance_static"], "true")
             self.assertEqual(empty_out["docs_static"], "true")
+            self.assertEqual(empty_out["binary_replay"], "true")
             self.assertEqual(empty_out["rust"], "true")
 
         for path in non_rust_paths:
@@ -4910,29 +4931,6 @@ elif "files" in payload:
         self.assertIn("rustc --version", win_install)
         self.assertIn("cargo --version", win_install)
         self.assertIn("$LASTEXITCODE", win_install)
-
-    def test_classify_stdin_m9_public_docs_format_md_and_onramp_action_test(self) -> None:
-        cases = (
-            ("docs/m9/test_m9_schemas.py", {"conformance_static": "true", "docs_static": "false", "rust": "false", "linux_rust": "false", "windows_rust": "false", "macos_rust": "false", "tier": "milestone-python"}),
-            ("docs/m9/requirements.md", {"conformance_static": "true", "docs_static": "false", "rust": "false", "linux_rust": "false", "tier": "docs"}),
-            ("README.md", {"docs_static": "true", "conformance_static": "false", "rust": "false", "linux_rust": "false", "windows_rust": "false", "macos_rust": "false", "tier": "docs"}),
-            ("docs/format-spec/index.md", {"docs_static": "true", "rust": "false", "linux_rust": "false", "tier": "docs"}),
-            ("docs/guides/proofs-and-hosted.md", {"docs_static": "true", "rust": "false", "linux_rust": "false", "tier": "docs"}),
-            ("docs/m2/README.md", {"docs_static": "true", "rust": "false", "linux_rust": "false", "tier": "docs"}),
-            ("docs/m3/README.md", {"docs_static": "true", "rust": "false", "linux_rust": "false", "tier": "docs"}),
-            ("docs/onramp/README.md", {"docs_static": "true", "rust": "false", "linux_rust": "false", "tier": "docs"}),
-            ("docs/architecture.md", {"docs_static": "false", "rust": "false", "linux_rust": "false"}),
-            ("docs/onramp/format.md", {"rust": "true", "linux_rust": "true", "windows_rust": "false", "macos_rust": "false", "docs_static": "true"}),
-            ("scripts/onramp-action-test.sh", {"rust": "true", "linux_rust": "true", "macos_rust": "true", "windows_rust": "false", "deps": "false"}),
-        )
-        for path, expected in cases:
-            with self.subTest(path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
-                for key, val in expected.items():
-                    self.assertEqual(out[key], val, f"{path}: {key}")
-        for path in ("docs/onramp/format.md", "scripts/onramp-action-test.sh"):
-            with self.subTest(codeql_path=path):
-                self.assertEqual(self.run_classify_stdin(f"{path}\n", mode="codeql")["rust"], "false")
 
 
 if __name__ == "__main__":

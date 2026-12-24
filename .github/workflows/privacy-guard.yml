@@ -28,6 +28,6 @@ jobs:
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
         run: python3 scripts/privacy-guard.py
       - name: Check post-migration naming hygiene
-        run: python3 scripts/naming-guard.py
+        run: python3 scripts/naming-guard.py --strict-baseline
       - name: Check GitHub Action commit SHA pins
         run: python3 scripts/check-action-pins.py
