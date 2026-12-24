@@ -269,27 +269,57 @@ impl Git {
         &self.work_tree
     }
 
-    /// Runs one remote Git transport command (`fetch` or `push`) with inherited
-    /// stdio so progress, remote hooks, pull request links, and interactive
-    /// authentication prompts reach the user.
+    /// Runs one remote Git transport command (`fetch`, `push`, `lfs`, or
+    /// `submodule`) with inherited stdio so progress, remote hooks, pull
+    /// request links, and interactive authentication prompts reach the user.
     ///
     /// Keeps [`REMOVED_ENVIRONMENT`] scrubbing and [`HOOKS_OVERRIDE`] active,
     /// and only disables `GIT_TERMINAL_PROMPT` when standard input is not a
     /// terminal.
     pub fn run_interactive(&self, args: &[&OsStr]) -> Result<(), CliError> {
-        self.run_interactive_with_tty(args, io::stdin().is_terminal())
+        self.run_interactive_inner(args, io::stdin().is_terminal(), false)
     }
 
+    /// Runs one interactive Git command (specifically `ord git push` when push
+    /// hooks are enabled) with inherited stdio and [`REMOVED_ENVIRONMENT`]
+    /// scrubbing, omitting [`HOOKS_OVERRIDE`] so repository hooks such as
+    /// `pre-push` and `git-lfs pre-push` execute normally.
+    pub fn run_interactive_with_hooks(&self, args: &[&OsStr]) -> Result<(), CliError> {
+        self.run_interactive_inner(args, io::stdin().is_terminal(), true)
+    }
+
+    #[cfg(all(test, unix))]
     pub(crate) fn run_interactive_with_tty(
         &self,
         args: &[&OsStr],
         stdin_is_tty: bool,
     ) -> Result<(), CliError> {
+        self.run_interactive_inner(args, stdin_is_tty, false)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn run_interactive_with_hooks_and_tty(
+        &self,
+        args: &[&OsStr],
+        stdin_is_tty: bool,
+    ) -> Result<(), CliError> {
+        self.run_interactive_inner(args, stdin_is_tty, true)
+    }
+
+    fn run_interactive_inner(
+        &self,
+        args: &[&OsStr],
+        stdin_is_tty: bool,
+        allow_hooks: bool,
+    ) -> Result<(), CliError> {
         let mut command = Command::new(&self.exe);
         command
             .arg(prefixed_os("--git-dir=", &self.git_dir))
-            .arg(prefixed_os("--work-tree=", &self.work_tree))
-            .args(["-c", HOOKS_OVERRIDE])
+            .arg(prefixed_os("--work-tree=", &self.work_tree));
+        if !allow_hooks {
+            command.args(["-c", HOOKS_OVERRIDE]);
+        }
+        command
             .args(args)
             .current_dir(&self.work_tree)
             .stdin(Stdio::inherit())
@@ -542,6 +572,16 @@ impl Git {
         scrub_environment(&mut command);
         command
     }
+}
+
+/// Seeds the in-process selected-executable cache for the current environment
+/// selection key when warm `config-cache` validation confirms `exe`.
+pub(crate) fn cache_selected_executable(exe: PathBuf) {
+    let key = ExecutableEnvKey::current();
+    SELECTED_EXECUTABLES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, exe);
 }
 
 /// The Git executable the next lookup would use, resolved like [`Git::find`]
@@ -862,126 +902,7 @@ fn digits_prefix(text: &str) -> Option<u32> {
     clippy::arithmetic_side_effects,
     clippy::panic
 )]
-pub mod test_support {
-    //! Isolated Git test helpers for unit tests across `pqvcs-cli*`.
-
-    use std::fs;
-    use std::path::{Path, PathBuf};
-    use std::process::{Command, Output};
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    pub use pqvcs_cli_core::env::EnvGuard;
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    /// Repository- and config-directing variables cleared for isolated test
-    /// Git invocations.
-    const ISOLATED_REMOVED_VARS: &[&str] = &[
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_NAMESPACE",
-        "GIT_CEILING_DIRECTORIES",
-        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-        "GIT_REPLACE_REF_BASE",
-        "GIT_NO_REPLACE_OBJECTS",
-        "GIT_CONFIG",
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_SYSTEM",
-        "GIT_DEFAULT_HASH",
-        "GIT_DEFAULT_REF_FORMAT",
-        "GIT_TEMPLATE_DIR",
-    ];
-    /// A temporary directory, removed on drop.
-    #[derive(Debug)]
-    pub struct TestDir(PathBuf);
-
-    impl TestDir {
-        /// Makes a new empty disk-backed temporary directory for one test.
-        ///
-        /// Uses [`pqvcs_cli_core::test_tmp::executable_root`] so executable
-        /// fixture scripts and hooks remain safe when Linux `/dev/shm` is
-        /// mounted `noexec`.
-        pub fn new(name: &str) -> Self {
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = pqvcs_cli_core::test_tmp::executable_root()
-                .join(format!("pqvcs-git-test-{}-{n}-{name}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        /// Alias for [`Self::new`] expressing intent for executable fixture scripts.
-        pub fn new_executable(name: &str) -> Self {
-            Self::new(name)
-        }
-
-        /// The temporary directory's path.
-        pub fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    /// Writes a fake Git script and returns its path.
-    #[cfg(test)]
-    pub(crate) fn fake_git(dir: &Path, name: &str, _unix: &str, _windows: &str) -> PathBuf {
-        #[cfg(windows)]
-        let path = dir.join(format!("{name}.bat"));
-        #[cfg(not(windows))]
-        let path = dir.join(name);
-        #[cfg(windows)]
-        fs::write(&path, _windows).unwrap();
-        #[cfg(not(windows))]
-        {
-            fs::write(&path, _unix).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        path
-    }
-
-    /// Points Git's user configuration at `home` and removes repository- and
-    /// config-directing variables inherited by this test process.
-    pub fn isolate_git_env(env: &mut EnvGuard, home: &Path) {
-        env.set("HOME", home);
-        env.set("USERPROFILE", home);
-        env.set("XDG_CONFIG_HOME", home.join(".config"));
-        env.set("GIT_CONFIG_NOSYSTEM", "1");
-        env.set("GIT_ATTR_NOSYSTEM", "1");
-        env.set("GIT_AUTHOR_NAME", "Sor Test Author");
-        env.set("GIT_AUTHOR_EMAIL", "author@ord.invalid");
-        env.set("GIT_COMMITTER_NAME", "Sor Test Committer");
-        env.set("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
-        for variable in ISOLATED_REMOVED_VARS {
-            env.remove(variable);
-        }
-    }
-
-    /// Runs the real Git binary in a scratch repository, applying any active
-    /// thread-local environment overrides.
-    pub fn real_git(dir: &Path, args: &[&str]) -> Output {
-        let mut command = Command::new("git");
-        pqvcs_cli_core::env::apply_to_command(&mut command);
-        command.current_dir(dir).args(args).output().unwrap()
-    }
-
-    /// Single-quotes a path for a Unix shell script.
-    #[cfg(all(test, not(windows)))]
-    pub(crate) fn shell_quote(path: &Path) -> String {
-        format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
-    }
-}
+pub mod test_support;
 
 #[cfg(test)]
 mod tests;
