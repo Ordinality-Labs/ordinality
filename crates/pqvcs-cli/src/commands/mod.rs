@@ -69,6 +69,7 @@ pub(crate) mod verify_output;
 pub(crate) mod verify_repair;
 pub mod version;
 pub mod who;
+pub(crate) mod workspace;
 
 use std::collections::HashSet;
 use std::fs;
@@ -95,7 +96,9 @@ use crate::git::sync::ExportSummary;
 use crate::git::GitUnavailablePolicy;
 use crate::ops::OpIndex;
 pub(crate) use crate::ops::{open_index_read_only, open_index_write};
-use crate::repo::Repo;
+use std::time::Duration;
+
+use crate::repo::{LockMode, Repo};
 use crate::term::Presentation;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
@@ -126,6 +129,8 @@ pub struct RunContext {
     external_dir: PathBuf,
     child_dir: Option<PathBuf>,
     presentation: Presentation,
+    lock_timeout: Option<Duration>,
+    command_label: Option<&'static str>,
     key_store_dir: Option<PathBuf>,
     agent_credentials: Option<AgentCredentials>,
     git_executable: Option<PathBuf>,
@@ -183,6 +188,8 @@ impl RunContext {
                 external_dir: effective.clone(),
                 child_dir: Some(effective),
                 presentation: Presentation::plain(),
+                lock_timeout: None,
+                command_label: None,
                 key_store_dir: None,
                 agent_credentials: None,
                 git_executable: None,
@@ -204,6 +211,8 @@ impl RunContext {
                 external_dir: caller_abs,
                 child_dir: None,
                 presentation: Presentation::plain(),
+                lock_timeout: None,
+                command_label: None,
                 key_store_dir: None,
                 agent_credentials: None,
                 git_executable: None,
@@ -214,6 +223,8 @@ impl RunContext {
             external_dir: caller_abs,
             child_dir: None,
             presentation: Presentation::plain(),
+            lock_timeout: None,
+            command_label: None,
             key_store_dir: None,
             agent_credentials: None,
             git_executable: None,
@@ -260,6 +271,34 @@ impl RunContext {
     /// Resolved terminal presentation settings (color, pager, and timestamp format).
     pub const fn presentation(&self) -> Presentation {
         self.presentation
+    }
+
+    /// Attaches an optional CLI `--lock-timeout` override to this run context.
+    pub const fn with_lock_timeout(mut self, lock_timeout: Option<Duration>) -> Self {
+        self.lock_timeout = lock_timeout;
+        self
+    }
+
+    /// CLI `--lock-timeout` override, if provided.
+    pub const fn lock_timeout(&self) -> Option<Duration> {
+        self.lock_timeout
+    }
+
+    /// Attaches the invoked CLI command label (recorded in `.ord/lock.info` on write locks).
+    pub const fn with_command_label(mut self, label: &'static str) -> Self {
+        self.command_label = Some(label);
+        self
+    }
+
+    /// Invoked CLI command label, if attached.
+    pub const fn command_label(&self) -> Option<&'static str> {
+        self.command_label
+    }
+
+    /// Opens the repository at [`Self::repo_dir`] using this context's lock
+    /// timeout override and command label.
+    pub fn open_repo(&self, mode: LockMode) -> Result<Repo, CliError> {
+        Repo::open_with_options(self.repo_dir(), mode, self.lock_timeout, self.command_label)
     }
 
     /// Attaches an explicit device key-store directory, bypassing
@@ -564,7 +603,7 @@ fn mapping_lacks_exportable_revision(
     mapping: &Mapping,
     view: &View,
 ) -> Result<bool, CliError> {
-    let working: Change = load_object(repo, &view.working_copy)?;
+    let working: Change = load_object(repo, repo.workspace_working_copy(view)?)?;
     let mut work: Vec<ObjectId> = working.parents.clone();
     work.extend(view.branches().iter().map(|(_, revision)| revision.clone()));
     work.extend(view.tags().iter().map(|(_, revision)| revision.clone()));

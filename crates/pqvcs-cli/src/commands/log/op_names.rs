@@ -23,6 +23,7 @@ pub(crate) fn type_name(t: u64) -> String {
         op_type::TAG => "tag",
         op_type::OP_RESTORE => "op restore",
         op_type::UNDO_SELECTIVE => "undo selective",
+        op_type::WORKSPACE => "workspace",
         op_type::BRANCH => "branch",
         op_type::SWITCH => "switch",
         op_type::STASH_PUSH => "stash push",

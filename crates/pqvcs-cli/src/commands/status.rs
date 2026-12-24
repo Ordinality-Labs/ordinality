@@ -85,7 +85,7 @@ fn status_with_output(
     if args.no_snapshot {
         return status_read_only(args, ctx, emit);
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let (mut idx, open_report) = OpIndex::open(&repo)?;
     let mut warnings = Vec::new();
     if open_report.discarded_tail_bytes != 0 {
@@ -147,7 +147,7 @@ fn status_read_only(
     ctx: &RunContext,
     mut emit: impl FnMut(&str) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let scan = scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?;
@@ -298,7 +298,7 @@ fn collect_status_with_store_and_view(
         change,
         mut cache,
         current_entries,
-    } = snapshot::resolve_status_snapshot(store, idx, view_override, bridge)?;
+    } = snapshot::resolve_status_snapshot(repo, store, idx, view_override, bridge)?;
     let (parent_revision, parent_tree_id) = match change.parents.first() {
         Some(parent) => {
             let parent_change = load_change(store, parent)?;
@@ -367,7 +367,7 @@ fn collect_status_with_store_and_view(
             reason: problem.reason(),
         })
         .collect();
-    let rescues = rescue_items(store, idx, &mut cache)?;
+    let rescues = rescue_items(repo, store, idx, &mut cache)?;
     let unmaterialized = state
         .records
         .iter()
@@ -411,11 +411,11 @@ fn collect_status_with_store_and_view(
     let lfs_missing = if let Some(lazy) = lazy_attrs.as_mut() {
         if let Some((attrs, config)) = lazy.get(&mut cache)? {
             if attrs.has_lfs_filter() {
-                let storage_dir = lfs::storage_dir(
-                    &repo.root().join(".git"),
-                    repo.root(),
-                    config.lfs_storage.as_deref(),
-                );
+                let lfs_git_dir = crate::git::colocate::resolve_git_dirs(repo.root())
+                    .map(|d| d.common_dir)
+                    .unwrap_or_else(|_| repo.root().join(".git"));
+                let storage_dir =
+                    lfs::storage_dir(&lfs_git_dir, repo.root(), config.lfs_storage.as_deref());
                 lfs::missing_objects_in(store, &storage_dir, &current_entries, attrs)?
                     .into_iter()
                     .map(|item| LfsMissingItem {
@@ -1112,6 +1112,7 @@ fn kind_name(kind: EntryKind) -> &'static str {
 }
 
 fn rescue_items(
+    repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
     cache: &mut TreeCache<'_>,
@@ -1123,7 +1124,10 @@ fn rescue_items(
             let count = match &op.input_view {
                 Some(input_view) => {
                     let before_view = load_view(store, input_view)?;
-                    let before_change = load_change(store, &before_view.working_copy)?;
+                    let before_wc = repo
+                        .workspace_working_copy(&before_view)
+                        .unwrap_or(&before_view.working_copy);
+                    let before_change = load_change(store, before_wc)?;
                     let mut changed = BTreeSet::new();
                     cache.diff_paths_into(&before_change.tree, &change.tree, &mut changed)?;
                     changed.len()

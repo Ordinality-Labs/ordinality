@@ -193,7 +193,7 @@ pub(crate) fn effective_active_branch(
             return Ok(None);
         }
     }
-    let wc = load_change(store, &view.working_copy)?;
+    let wc = load_change(store, repo.workspace_working_copy(view)?)?;
     if !wc.parents.is_empty() && view.branch(b"main") == wc.parents.first() {
         return Ok(Some(b"main".to_vec()));
     }
@@ -201,7 +201,7 @@ pub(crate) fn effective_active_branch(
 }
 
 fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let view = match idx.current_view() {
         Some(view_id) => Some(load_view(repo.store(), view_id)?),
@@ -280,7 +280,7 @@ fn set_branch(
 ) -> Result<(), CliError> {
     validate_branch_name(name)?;
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
@@ -298,7 +298,7 @@ fn set_branch(
 
         let rev_expr = revision.unwrap_or("@-");
         let target = revset::resolve(&repo, &idx, rev_expr)?;
-        if target == view.working_copy {
+        if target == *repo.workspace_working_copy(&view)? {
             return Err(CliError::Branch(
                 "cannot point a branch at the working-copy change '@'; save it first or target a saved revision such as '@-'"
                     .to_owned(),
@@ -325,10 +325,11 @@ fn set_branch(
         let mut branches = view.branches().to_vec();
         branches.retain(|(existing, _)| existing.as_slice() != name_bytes);
         branches.push((name_bytes.to_vec(), target.clone()));
-        let next_view = View::new_with_tags(
+        let next_view = View::new_with_workspaces(
             view.working_copy.clone(),
             branches,
             view.tags().to_vec(),
+            view.workspaces().to_vec(),
         )?;
         let target_change = load_change(repo.store(), &target)?;
         Ok((target, target_change, previous, next_view))
@@ -383,7 +384,7 @@ fn set_branch(
 }
 
 fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
@@ -420,10 +421,11 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
 
         let mut branches = view.branches().to_vec();
         branches.retain(|(existing, _)| existing.as_slice() != name_bytes);
-        let next_view = View::new_with_tags(
+        let next_view = View::new_with_workspaces(
             view.working_copy.clone(),
             branches,
             view.tags().to_vec(),
+            view.workspaces().to_vec(),
         )?;
         Ok((previous, was_active, before_head, next_view))
     })()

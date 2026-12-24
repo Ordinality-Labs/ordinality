@@ -9,7 +9,6 @@ use clap::Args;
 use pqvcs_cli_wc::wc::overlay::{DetachedOverlay, ScanOverlayStore};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{GitSyncRecord, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::op_type;
@@ -129,7 +128,7 @@ fn save_with_terminal(
         && is_terminal
     {
         let (editor_spec, template, repo_dir, repo_root, config, colocated, signer_kind, pre_scan) = {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = ctx.open_repo(LockMode::Read)?;
             let signer_kind = resolve_signer_kind(ctx, &repo, key_store)?;
             if args.no_verify && signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
@@ -154,7 +153,7 @@ fn save_with_terminal(
                         "save needs the init operation first",
                     ))?;
                     let view = load_view(&overlay, &view_id)?;
-                    let current = load_change(&overlay, &view.working_copy)?;
+                    let current = load_change(&overlay, repo.workspace_working_copy(&view)?)?;
                     (view, current)
                 }
             };
@@ -251,7 +250,7 @@ fn save_with_terminal(
             (final_message, draft_guard, hooks_ran)
         };
         let pre_editor_scan = (!hooks_ran).then_some(pre_scan);
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let repo = ctx.open_repo(LockMode::Write)?;
         (
             Some(final_message),
             repo,
@@ -260,7 +259,7 @@ fn save_with_terminal(
             pre_editor_scan,
         )
     } else {
-        let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let mut repo = ctx.open_repo(LockMode::Write)?;
         let signer_kind = resolve_signer_kind(ctx, &repo, key_store)?;
         let mut resolved_message = args.message.clone();
         if args.no_verify {
@@ -296,7 +295,7 @@ fn save_with_terminal(
                 if !final_msg.is_empty() || resolved_message.is_some() {
                     resolved_message = Some(final_msg);
                 }
-                repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+                repo = ctx.open_repo(LockMode::Write)?;
             }
         }
         (resolved_message, repo, None, signer_kind, None)
@@ -358,7 +357,7 @@ fn save_with_terminal(
                     "save needs the init operation first",
                 ))?;
             let view = load_view(repo.store(), &view_id)?;
-            let working_copy_rev = view.working_copy.clone();
+            let working_copy_rev = repo.workspace_working_copy(&view)?.clone();
             let current = load_change(repo.store(), &working_copy_rev)?;
             (view, working_copy_rev, current)
         }
@@ -386,10 +385,11 @@ fn save_with_terminal(
             drop(batch);
             return Err(CliError::NothingToSave);
         }
-        let grandparent_tree = match prev_change.parents.first() {
-            Some(gp) => Some(load_change(&batch, gp)?.tree),
-            None => None,
-        };
+        let grandparent_tree = prev_change
+            .parents
+            .first()
+            .map(|gp| Ok::<_, CliError>(load_change(&batch, gp)?.tree))
+            .transpose()?;
         let diff = diff_trees(
             &batch,
             grandparent_tree.as_ref(),
@@ -408,6 +408,7 @@ fn save_with_terminal(
         let amended_rev = batch.put(&amended_change.encode()?)?;
         let (next, next_view) = stage_saved_revision_with_next_tree(
             &batch,
+            repo.workspace_name().as_bytes(),
             &view,
             &amended_rev,
             Some(&prev_rev),
@@ -415,20 +416,22 @@ fn save_with_terminal(
             &attached,
             now,
         )?;
+        let saved_id = prev_change.id;
         (
             amended_rev,
             next,
             next_view,
-            prev_change.id,
+            saved_id,
             diff,
             description,
             "amended",
         )
     } else {
-        let parent_tree = match current.parents.first() {
-            Some(parent) => Some(load_change(&batch, parent)?.tree),
-            None => None,
-        };
+        let parent_tree = current
+            .parents
+            .first()
+            .map(|p| Ok::<_, CliError>(load_change(&batch, p)?.tree))
+            .transpose()?;
         let base_tree = parent_tree.as_ref().unwrap_or(&empty_tree);
         let saved_tree = build_scoped_tree(&repo, &batch, base_tree, &current.tree, &save_paths)?;
         if saved_tree == *base_tree && !args.allow_empty {
@@ -731,6 +734,7 @@ fn stage_save_objects_with_trees_in_batch(
     let described = store.put(&described_change.encode()?)?;
     let (next, next_view) = stage_saved_revision_with_next_tree(
         store,
+        repo.workspace_name().as_bytes(),
         view,
         &described,
         described_change.parents.first(),
@@ -791,7 +795,15 @@ pub(super) fn record_saved_revision(
 ) -> Result<RecordedSave, CliError> {
     let attached = attached_sync_point_branch(repo, idx)?;
     let (next, next_view) = repo.with_store_batch(|batch| {
-        stage_saved_revision(batch, view, saved_revision, saved_change, &attached, now)
+        stage_saved_revision(
+            batch,
+            repo.workspace_name().as_bytes(),
+            view,
+            saved_revision,
+            saved_change,
+            &attached,
+            now,
+        )
     })?;
     let op = record(
         repo,
@@ -807,6 +819,7 @@ pub(super) fn record_saved_revision(
 
 fn stage_saved_revision(
     store: &dyn ObjectStore,
+    workspace_name: &[u8],
     view: &View,
     saved_revision: &ObjectId,
     saved_change: &Change,
@@ -815,6 +828,7 @@ fn stage_saved_revision(
 ) -> Result<(ObjectId, View), CliError> {
     stage_saved_revision_with_next_tree(
         store,
+        workspace_name,
         view,
         saved_revision,
         saved_change.parents.first(),
@@ -824,8 +838,10 @@ fn stage_saved_revision(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stage_saved_revision_with_next_tree(
     store: &dyn ObjectStore,
+    workspace_name: &[u8],
     view: &View,
     saved_revision: &ObjectId,
     branch_base: Option<&ObjectId>,
@@ -849,108 +865,19 @@ fn stage_saved_revision_with_next_tree(
         branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
         branches.push((branch, saved_revision.clone()));
     }
-    let next_view = View::new_with_tags(next.clone(), branches, view.tags().to_vec())?;
+    let next_view = View::new_with_workspaces(
+        view.working_copy.clone(),
+        branches,
+        view.tags().to_vec(),
+        view.workspaces().to_vec(),
+    )?
+    .with_workspace_revision(workspace_name, next.clone())?;
     store.put(&next_view.encode()?)?;
     Ok((next, next_view))
 }
 
-/// Branch resolution state from a colocated Git sync point.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SyncPointBranch {
-    /// Non-colocated repository, or colocated repository with no sync point yet
-    /// or unborn `HEAD` and no active Git operation.
-    DefaultMain,
-    /// Colocated repository attached to a specific `refs/heads/*` branch.
-    /// When `fallback_to_main` is `false` (during an active Git operation),
-    /// only the attached branch itself may advance without falling back to `main`.
-    Attached {
-        name: Vec<u8>,
-        fallback_to_main: bool,
-    },
-    /// Colocated repository with a detached Git `HEAD` (or no attached branch
-    /// during an active Git operation): do not advance `main` or any other branch.
-    Detached,
-}
-
-pub(crate) fn attached_sync_point_branch(
-    repo: &Repo,
-    idx: &OpIndex,
-) -> Result<SyncPointBranch, CliError> {
-    let local_head = crate::head::read(repo)?;
-    if !crate::git::colocate::is_colocated(repo) {
-        return Ok(match local_head {
-            Some(crate::head::LocalHead::Attached(name)) => SyncPointBranch::Attached {
-                name,
-                fallback_to_main: false,
-            },
-            Some(crate::head::LocalHead::Detached) => SyncPointBranch::Detached,
-            None => SyncPointBranch::DefaultMain,
-        });
-    }
-    let in_progress = crate::git::index::in_progress(&repo.root().join(".git"))?.is_some();
-    if let Some(local_head) = local_head {
-        return Ok(match local_head {
-            crate::head::LocalHead::Attached(name) => SyncPointBranch::Attached {
-                name,
-                fallback_to_main: false,
-            },
-            crate::head::LocalHead::Detached => SyncPointBranch::Detached,
-        });
-    }
-    let fallback_state = if in_progress {
-        SyncPointBranch::Detached
-    } else {
-        SyncPointBranch::DefaultMain
-    };
-    let Some(sync_id) = idx.git_syncs().last() else {
-        return Ok(fallback_state);
-    };
-    let sync = GitSyncRecord::decode(&repo.store().get(sync_id)?).map_err(KernelError::from)?;
-    match sync.head {
-        HeadState::Detached(_) => Ok(SyncPointBranch::Detached),
-        HeadState::Attached(head) | HeadState::Unborn(head) => {
-            let Some(branch) = head.strip_prefix(b"refs/heads/") else {
-                return Ok(fallback_state);
-            };
-            if branch.is_empty() {
-                return Ok(fallback_state);
-            }
-            Ok(SyncPointBranch::Attached {
-                name: branch.to_vec(),
-                fallback_to_main: !in_progress,
-            })
-        }
-    }
-}
-
-pub(crate) fn branch_to_move(
-    view: &View,
-    parent: Option<&ObjectId>,
-    attached: &SyncPointBranch,
-) -> Option<Vec<u8>> {
-    let follows = |branch: &[u8]| match view.branch(branch) {
-        None => true,
-        Some(tip) => Some(tip) == parent,
-    };
-    match attached {
-        SyncPointBranch::Detached => None,
-        SyncPointBranch::Attached {
-            name,
-            fallback_to_main,
-        } => {
-            if name == b"main" {
-                follows(b"main").then(|| b"main".to_vec())
-            } else if view.branch(name) == parent {
-                Some(name.clone())
-            } else if *fallback_to_main && follows(b"main") {
-                Some(b"main".to_vec())
-            } else {
-                None
-            }
-        }
-        SyncPointBranch::DefaultMain => follows(b"main").then(|| b"main".to_vec()),
-    }
-}
+mod branch;
+pub(crate) use branch::{attached_sync_point_branch, branch_to_move, SyncPointBranch};
 
 fn empty_tree_id(repo: &Repo) -> Result<ObjectId, CliError> {
     let empty = Tree::empty().encode()?;
