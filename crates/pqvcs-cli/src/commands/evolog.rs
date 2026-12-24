@@ -7,6 +7,7 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
+use std::io::{self, IsTerminal};
 
 use clap::Args;
 use pqvcs_kernel::hash::ObjectId;
@@ -20,10 +21,11 @@ use super::diff::{
 };
 use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::log::{
-    format_time, hex_prefix, prefix, print, type_name, warn_unreadable_key, Listing, CHANGE_PREFIX,
-    HEX_PREFIX,
+    classify_node, collect_conflicts, empty_format_output, format_time, prefix, print, print_paged,
+    render_export_format, resolve_render_options, type_name, warn_unreadable_key, ExportInput,
+    GraphStyleArg, Listing, LogFormat, CHANGE_PREFIX, HEX_PREFIX,
 };
-use super::log_graph::{self, GraphNode, NodeKind};
+use super::log_graph::{self, GraphNode};
 use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
@@ -31,7 +33,7 @@ use crate::json::{self, Json};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
-use crate::term::print_paged;
+use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 use crate::wc::tree::TreeCache;
 
 /// Revision tag for rescue or run-closed Operations.
@@ -52,9 +54,24 @@ pub struct EvologArgs {
     /// Show at most this many predecessor revisions.
     #[arg(short = 'n', value_name = "COUNT")]
     pub count: Option<u64>,
-    /// Print flat revision lines without the ASCII DAG graph.
+    /// Print flat revision lines without the DAG graph.
     #[arg(long = "no-graph")]
     pub no_graph: bool,
+    /// Graph connector and glyph style (`auto`, `unicode`, or `ascii`).
+    #[arg(
+        long = "graph-style",
+        value_enum,
+        default_value_t = GraphStyleArg::Auto,
+    )]
+    pub graph_style: GraphStyleArg,
+    /// Output format (`text`, `dot`, or `mermaid`).
+    #[arg(
+        long = "format",
+        value_enum,
+        default_value_t = LogFormat::Text,
+        conflicts_with = "json"
+    )]
+    pub format: LogFormat,
     /// Show paths changed between each revision and its first predecessor.
     #[arg(long)]
     pub stat: bool,
@@ -70,7 +87,8 @@ pub struct EvologArgs {
 pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
-    let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
+    let mut listing =
+        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
 
     let rev_expr = args.revision.as_deref().unwrap_or("@");
     let start_id = revset::resolve(&repo, &idx, rev_expr)?;
@@ -86,24 +104,26 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
     ordered.truncate(limit);
 
     let want_diffs = args.stat || args.patch;
-    let mut tree_cache = want_diffs.then(|| TreeCache::new(repo.store()));
+    let mut tree_cache = (want_diffs || !args.json).then(|| TreeCache::new(repo.store()));
     let mut diffs_by_rev: HashMap<ObjectId, Vec<FileDiff>> = HashMap::new();
-    if let Some(cache) = tree_cache.as_mut() {
-        for id in &ordered {
-            let Some(change) = changes.get(id) else {
-                continue;
-            };
-            let step_diffs = if let Some(pred_id) = change.predecessors.first() {
-                let pred_tree = if let Some(pred) = changes.get(pred_id) {
-                    pred.tree.clone()
-                } else {
-                    listing.change(pred_id)?.tree
+    if want_diffs {
+        if let Some(cache) = tree_cache.as_mut() {
+            for id in &ordered {
+                let Some(change) = changes.get(id) else {
+                    continue;
                 };
-                diff_tree_file_diffs(repo.store(), cache, &pred_tree, &change.tree, args.patch)?
-            } else {
-                Vec::new()
-            };
-            diffs_by_rev.insert(id.clone(), step_diffs);
+                let step_diffs = if let Some(pred_id) = change.predecessors.first() {
+                    let pred_tree = if let Some(pred) = changes.get(pred_id) {
+                        pred.tree.clone()
+                    } else {
+                        listing.change(pred_id)?.tree
+                    };
+                    diff_tree_file_diffs(repo.store(), cache, &pred_tree, &change.tree, args.patch)?
+                } else {
+                    Vec::new()
+                };
+                diffs_by_rev.insert(id.clone(), step_diffs);
+            }
         }
     }
 
@@ -166,10 +186,90 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     if ordered.is_empty() {
-        return print_paged("", ctx.presentation());
+        return print_paged(&empty_format_output(args.format), ctx);
     }
 
-    let style = ctx.presentation().style();
+    let conflict_by_rev = match tree_cache.as_mut() {
+        Some(cache) => collect_conflicts(cache, &ordered, &changes),
+        None => HashMap::new(),
+    };
+
+    let position_of: HashMap<&ObjectId, usize> =
+        ordered.iter().enumerate().map(|(i, id)| (id, i)).collect();
+
+    if args.format != LogFormat::Text {
+        let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
+        let mut effective_parents: HashMap<ObjectId, Vec<ObjectId>> =
+            HashMap::with_capacity(ordered.len());
+        for (pos, id) in ordered.iter().enumerate() {
+            let parents = changes.get(id).map_or_else(Vec::new, |change| {
+                change
+                    .predecessors
+                    .iter()
+                    .filter(|p| position_of.get(*p).is_some_and(|&p_pos| p_pos > pos))
+                    .cloned()
+                    .collect()
+            });
+            effective_parents.insert(id.clone(), parents);
+        }
+        let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        let remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        if let Some(view) = view.as_ref() {
+            for (name, rev) in view.branches() {
+                branch_map
+                    .entry(rev.clone())
+                    .or_default()
+                    .push(escape(name));
+            }
+            for (name, rev) in view.tags() {
+                tag_map.entry(rev.clone()).or_default().push(escape(name));
+            }
+        }
+        let exported = render_export_format(&ExportInput {
+            format: args.format,
+            ordered: &ordered,
+            displayed_set: &displayed_set,
+            effective_parents: &effective_parents,
+            changes: &changes,
+            conflict_by_rev: &conflict_by_rev,
+            branch_map: &branch_map,
+            tag_map: &tag_map,
+            remote_map: &remote_map,
+            working_copy: working_copy.as_ref(),
+            idx: &idx,
+        });
+        return print_paged(&exported, ctx);
+    }
+
+    let style = listing.presentation().style();
+    let change_id_strings: HashMap<&ObjectId, String> = ordered
+        .iter()
+        .filter_map(|id| changes.get(id).map(|c| (id, c.id.render())))
+        .collect();
+    let rev_hex_strings: HashMap<&ObjectId, String> = ordered
+        .iter()
+        .map(|id| (id, hex::encode(id.digest())))
+        .collect();
+    let op_hex_strings: HashMap<&ObjectId, String> = ordered
+        .iter()
+        .filter_map(|id| {
+            idx.creator(id)
+                .map(|op| (id, hex::encode(op.op_id.digest())))
+        })
+        .collect();
+    let change_unique = shortest_unique_prefixes(
+        change_id_strings.values().map(String::as_str),
+        MIN_UNIQUE_PREFIX,
+    );
+    let rev_unique = shortest_unique_prefixes(
+        rev_hex_strings.values().map(String::as_str),
+        MIN_UNIQUE_PREFIX,
+    );
+    let op_unique = shortest_unique_prefixes(
+        op_hex_strings.values().map(String::as_str),
+        MIN_UNIQUE_PREFIX,
+    );
 
     if args.no_graph {
         let mut out = String::new();
@@ -177,12 +277,35 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
             let Some(change) = changes.get(id) else {
                 continue;
             };
-            let marker = if working_copy.as_ref() == Some(id) {
-                '@'
+            let is_wc = working_copy.as_ref() == Some(id);
+            let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
+            let marker = if is_wc {
+                if has_conflict {
+                    style.conflict("@")
+                } else {
+                    style.working_copy("@")
+                }
             } else {
-                ' '
+                " ".to_owned()
             };
-            let row = format_evolog_row(&mut listing, &idx, id, change);
+            let prefixes = RowUniquePrefixes {
+                change: change_id_strings
+                    .get(id)
+                    .and_then(|s| change_unique.get(s))
+                    .copied()
+                    .unwrap_or(MIN_UNIQUE_PREFIX),
+                rev: rev_hex_strings
+                    .get(id)
+                    .and_then(|s| rev_unique.get(s))
+                    .copied()
+                    .unwrap_or(MIN_UNIQUE_PREFIX),
+                op: op_hex_strings
+                    .get(id)
+                    .and_then(|s| op_unique.get(s))
+                    .copied()
+                    .unwrap_or(MIN_UNIQUE_PREFIX),
+            };
+            let row = format_evolog_row(&mut listing, &idx, id, change, prefixes);
             let _ = writeln!(out, "{marker} {row}");
             if let Some(diffs) = diffs_by_rev.get(id) {
                 if !diffs.is_empty() {
@@ -204,17 +327,41 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
                 }
             }
         }
-        return print_paged(&out, ctx.presentation());
+        return print_paged(&out, ctx);
     }
 
-    let position_of: HashMap<&ObjectId, usize> =
-        ordered.iter().enumerate().map(|(i, id)| (id, i)).collect();
+    let is_terminal = io::stdout().is_terminal();
+    let no_color_unset = crate::env::var_os("NO_COLOR").is_none();
+    let render_options = resolve_render_options(
+        args.graph_style,
+        ctx.presentation().color,
+        is_terminal,
+        no_color_unset,
+    );
+
     let mut nodes = Vec::with_capacity(ordered.len());
     for (pos, id) in ordered.iter().enumerate() {
         let Some(change) = changes.get(id) else {
             continue;
         };
-        let row = format_evolog_row(&mut listing, &idx, id, change);
+        let prefixes = RowUniquePrefixes {
+            change: change_id_strings
+                .get(id)
+                .and_then(|s| change_unique.get(s))
+                .copied()
+                .unwrap_or(MIN_UNIQUE_PREFIX),
+            rev: rev_hex_strings
+                .get(id)
+                .and_then(|s| rev_unique.get(s))
+                .copied()
+                .unwrap_or(MIN_UNIQUE_PREFIX),
+            op: op_hex_strings
+                .get(id)
+                .and_then(|s| op_unique.get(s))
+                .copied()
+                .unwrap_or(MIN_UNIQUE_PREFIX),
+        };
+        let row = format_evolog_row(&mut listing, &idx, id, change, prefixes);
         let parents: Vec<ObjectId> = change
             .predecessors
             .iter()
@@ -245,21 +392,28 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
                 }
             }
         }
-        let kind = if working_copy.as_ref() == Some(id) {
-            NodeKind::WorkingCopy
-        } else {
-            NodeKind::Regular
-        };
+        let is_wc = working_copy.as_ref() == Some(id);
+        let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
+        let is_agent = idx.creator(id).is_some_and(|op| op.run.is_some());
+        let kind = classify_node(is_wc, has_conflict, is_agent);
         nodes.push(GraphNode {
             id: id.clone(),
             parents,
             kind,
-            has_conflict: false,
+            has_conflict,
             row,
             details,
         });
     }
-    print_paged(&log_graph::render(&nodes), ctx.presentation())
+    let rendered = log_graph::render_with_options(&nodes, render_options);
+    print_paged(&rendered, ctx)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RowUniquePrefixes {
+    change: usize,
+    rev: usize,
+    op: usize,
 }
 
 fn tag_label(op_type_value: u64) -> Option<&'static str> {
@@ -275,27 +429,46 @@ fn format_evolog_row(
     idx: &OpIndex,
     id: &ObjectId,
     change: &Change,
+    prefixes: RowUniquePrefixes,
 ) -> String {
+    let style = listing.presentation().style();
+    let time_mode = listing.presentation().time;
+    let now_ms = listing.now_ms();
     let (signer, op_badge, tag) = match idx.creator(id) {
         Some(op) => {
             let signer = listing.signer(op);
-            let badge = format!(
-                " ({} {})",
-                hex_prefix(op.op_id.digest(), HEX_PREFIX),
-                type_name(op.op_type),
+            let op_full = hex::encode(op.op_id.digest());
+            let op_id_styled = style.format_unique_prefix(
+                prefix(&op_full, HEX_PREFIX),
+                prefixes.op,
+                Style::revision_id_unique,
             );
+            let badge = format!(" ({op_id_styled} {})", style.dim(&type_name(op.op_type)));
             (signer, badge, revision_tag(op.op_type))
         }
         None => ("unknown signer".to_owned(), String::new(), ""),
     };
+    let change_full = change.id.render();
+    let change_styled = style.format_unique_prefix(
+        prefix(&change_full, CHANGE_PREFIX),
+        prefixes.change,
+        Style::change_id_unique,
+    );
+    let rev_full = hex::encode(id.digest());
+    let rev_styled = style.format_unique_prefix(
+        prefix(&rev_full, HEX_PREFIX),
+        prefixes.rev,
+        Style::revision_id_unique,
+    );
+    let time_styled = style.timestamp(&format_timestamp(change.time, time_mode, now_ms));
+    let signer_styled = style.signer(&signer);
+    let tag_styled = if tag.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", style.warning(tag.trim_start()))
+    };
     let mut row = format!(
-        "{} {} {} {}{}{}",
-        prefix(&change.id.render(), CHANGE_PREFIX),
-        hex_prefix(id.digest(), HEX_PREFIX),
-        format_time(change.time),
-        signer,
-        op_badge,
-        tag,
+        "{change_styled} {rev_styled} {time_styled} {signer_styled}{op_badge}{tag_styled}",
     );
     if !change.description.is_empty() {
         row.push_str("  ");
