@@ -1,4 +1,4 @@
-use pqvcs_kernel::crypto::{KeyPair, Profile as KernelProfile};
+use crate::common::test_keys::{load_key_pair, TEST_ONLY_STRICT_UNRELATED_KEY};
 use pqvcs_server_foundation::config::{Profile, ProfileSet};
 use pqvcs_server_foundation::rec_codec::{
     put_b, put_id, put_u64, Ctx, HashAlg, SignedHeader, TypedId,
@@ -57,7 +57,7 @@ fn typed(bytes: &[u8]) -> TypedId {
 }
 
 fn generated_header() -> SignedHeader {
-    let pair = KeyPair::generate(KernelProfile::Strict).expect("runtime ML-DSA test key");
+    let pair = load_key_pair(TEST_ONLY_STRICT_UNRELATED_KEY);
     SignedHeader {
         profile: Profile::Strict,
         algorithm: SIG_ALG.to_vec(),
