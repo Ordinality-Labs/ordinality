@@ -75,7 +75,7 @@ pub use pqvcs_cli_core::wc::RESCUE_DESCRIPTION;
 
 /// The waits between tries of a rename or removal that fails with access
 /// denied or a sharing violation (Requirement 9.5).
-pub const BACKOFF_MS: [u64; 5] = pqvcs_kernel::atomic_rename::BUSY_BACKOFF_MS;
+pub(crate) const BACKOFF_MS: [u64; 5] = pqvcs_kernel::atomic_rename::BUSY_BACKOFF_MS;
 
 /// Waits between checkout retry attempts in production; unit tests and
 /// fault-injection builds skip the wall-clock delay while keeping the retry
@@ -884,12 +884,21 @@ fn dirs_of<'a>(paths: impl Iterator<Item = &'a Vec<u8>>) -> BTreeSet<Vec<u8>> {
     dirs
 }
 
-/// One component as an OS name: raw bytes on Unix; elsewhere UTF-8 that
+/// One component as an OS name: raw bytes on non-macOS Unix; valid UTF-8 on
+/// macOS (APFS rejects non-UTF-8 with `EILSEQ`); elsewhere UTF-8 that
 /// Windows can hold as written (Requirement 10.2), else `None`.
 #[cfg(unix)]
-fn os_name(c: &[u8]) -> Option<&OsStr> {
+fn os_name_for_unix(c: &[u8], is_macos: bool) -> Option<&OsStr> {
     use std::os::unix::ffi::OsStrExt;
-    (!is_hfs_repository_alias(c)).then(|| OsStr::from_bytes(c))
+    if is_hfs_repository_alias(c) || (is_macos && std::str::from_utf8(c).is_err()) {
+        return None;
+    }
+    Some(OsStr::from_bytes(c))
+}
+
+#[cfg(unix)]
+fn os_name(c: &[u8]) -> Option<&OsStr> {
+    os_name_for_unix(c, cfg!(target_os = "macos"))
 }
 
 #[cfg(not(unix))]
@@ -3385,15 +3394,7 @@ fn run(
     ctx.flush_dirty_dirs()?;
     let (report, next) = ctx.into_report_and_state();
     next.save(repo)?;
-    if let Some(view_id) = idx.current_view() {
-        if let Ok(bytes) = repo.store().get(view_id) {
-            if let Ok(view) = View::decode(&bytes) {
-                if let Ok(ws_rev) = repo.workspace_working_copy(&view) {
-                    let _ = repo.write_wc_rev(ws_rev);
-                }
-            }
-        }
-    }
+    repo.sync_wc_rev_from_view_id(idx.current_view());
     remove_marker(repo)?;
     Ok((report, next))
 }
@@ -3413,6 +3414,8 @@ mod prepass;
 mod sync;
 
 use self::dir_cache::*;
+#[cfg(test)]
+use self::plan::name_problem_for_platform;
 use self::plan::{plan_and_diff_trees, Plan};
 
 #[cfg(test)]

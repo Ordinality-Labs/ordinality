@@ -6,9 +6,10 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
-use pqvcs_kernel::store::FsStore;
+use pqvcs_kernel::store::{FsStore, ObjectStore};
 
 use crate::error::CliError;
 use crate::repo::{
@@ -453,6 +454,17 @@ impl Repo {
             return Err(io_err(&target, e));
         }
         flush_dir(&self.workspace_dir)
+    }
+
+    /// Best-effort sync of `.ord/wc-rev` from a stored `View` object id.
+    pub fn sync_wc_rev_from_view_id(&self, view_id: Option<&ObjectId>) {
+        if let Some(ws_rev) = view_id
+            .and_then(|id| self.store().get(id).ok())
+            .and_then(|bytes| View::decode(&bytes).ok())
+            .and_then(|view| self.workspace_working_copy(&view).ok().cloned())
+        {
+            let _ = self.write_wc_rev(&ws_rev);
+        }
     }
 
     /// Acquires the short-lived shared oplog lock (`.ord/oplog.lock`) in the

@@ -1936,7 +1936,7 @@ pub fn import_with_summary(
 
 /// Imports Git-side changes using the command's signer, populating `ctx` with
 /// any `Mapping`, `Git`, `GitConfig`, and `GitState` read during the import.
-pub fn import_with_context(
+pub(crate) fn import_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),

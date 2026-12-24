@@ -763,7 +763,7 @@ fn scrub_environment_interactive(command: &mut Command, stdin_is_tty: bool) {
 }
 
 /// The variable holding the real work tree for commands from [`Git::run_in`].
-pub const WORK_TREE_ENV: &str = "ORD_WORK_TREE";
+pub(crate) const WORK_TREE_ENV: &str = "ORD_WORK_TREE";
 
 /// The command name used in errors: the first plumbing argument, after any
 /// leading `-c <setting>` pairs.
