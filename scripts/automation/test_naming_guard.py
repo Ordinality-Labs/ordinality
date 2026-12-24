@@ -8,6 +8,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
+
+from harness_helpers import git, write_text  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "naming-guard.py"
 BASELINE = ROOT / "scripts" / "naming-guard-baseline.json"
@@ -33,23 +39,6 @@ def load_module():
 
 
 NG = load_module()
-
-
-def write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
-
-
-def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
-    result = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    return result.stdout.strip()
 
 
 class NamingGuardUnitTest(unittest.TestCase):
@@ -593,9 +582,10 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
 
         # End-to-end with real naming-guard.py: untouched legacy file is skipped on docs-only push,
         # caught on baseline edit / detached HEAD, and newly introduced legacy tokens fail scoped push.
+        shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
         shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")
         write_text(self.repo / "docs" / "preexisting.md", f"preexisting: {LEGACY_WORD}\n")
-        git(self.repo, "add", "scripts/naming-guard.py", "docs/preexisting.md")
+        git(self.repo, "add", "scripts/guard_git.py", "scripts/naming-guard.py", "docs/preexisting.md")
         git(self.repo, "commit", "-m", "real guard and preexisting legacy")
         real_base = git(self.repo, "rev-parse", "HEAD")
         real_clean = commit("docs/clean-push.md", "clean .ord doc\n", "clean doc")

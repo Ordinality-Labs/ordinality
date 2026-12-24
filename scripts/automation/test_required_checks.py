@@ -11,6 +11,7 @@ AUTOMATION_DIR = Path(__file__).resolve().parent
 if str(AUTOMATION_DIR) not in sys.path:
     sys.path.insert(0, str(AUTOMATION_DIR))
 
+from harness_helpers import extract_indented_block, strip_yaml_scalar  # noqa: E402
 import ruleset_sync  # noqa: E402
 from ruleset_sync import EXPECTED_REQUIRED_CHECKS  # noqa: E402
 
@@ -20,29 +21,6 @@ CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 GITLEAKS_WORKFLOW = ROOT / ".github" / "workflows" / "gitleaks.yml"
 PRIVACY_GUARD_WORKFLOW = ROOT / ".github" / "workflows" / "privacy-guard.yml"
 RULESET_DRIFT_WORKFLOW = ROOT / ".github" / "workflows" / "ruleset-drift.yml"
-
-
-def strip_yaml_scalar(raw: str) -> str:
-    value = raw.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-        return value[1:-1]
-    if " #" in value:
-        value = value.split(" #", 1)[0].rstrip()
-    return value
-
-
-def extract_indented_block(lines: list[str], header_index: int, header_indent: int) -> list[str]:
-    block: list[str] = []
-    for line in lines[header_index + 1 :]:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            block.append(line)
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if indent <= header_indent:
-            break
-        block.append(line)
-    return block
 
 
 def extract_mergify_conditions(text: str, section_name: str) -> list[str]:

@@ -325,26 +325,16 @@ class GitHooksTest(unittest.TestCase):
         real_m8_lab=False,
     ):
         shutil.copytree(self._template_hook_repo, self.repo, dirs_exist_ok=True)
-        if real_privacy_guard:
-            shutil.copy2(
-                ROOT / "scripts" / "privacy-guard.py",
-                self.repo / "scripts" / "privacy-guard.py",
-            )
-        if real_naming_guard:
-            shutil.copy2(
-                ROOT / "scripts" / "naming-guard.py",
-                self.repo / "scripts" / "naming-guard.py",
-            )
-        if real_action_pins:
-            shutil.copy2(
-                ROOT / "scripts" / "check-action-pins.py",
-                self.repo / "scripts" / "check-action-pins.py",
-            )
-        if real_automation_runner:
-            shutil.copy2(
-                ROOT / "scripts" / "automation" / "run_tests.py",
-                self.repo / "scripts" / "automation" / "run_tests.py",
-            )
+        if real_privacy_guard or real_naming_guard:
+            shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
+        for relative, use_real in (
+            ("scripts/privacy-guard.py", real_privacy_guard),
+            ("scripts/naming-guard.py", real_naming_guard),
+            ("scripts/check-action-pins.py", real_action_pins),
+            ("scripts/automation/run_tests.py", real_automation_runner),
+        ):
+            if use_real:
+                shutil.copy2(ROOT / relative, self.repo / relative)
         if real_m8_lab:
             write_text(
                 self.repo / "scripts" / "m8-lab" / "test_sample.py",
@@ -484,6 +474,10 @@ class GitHooksTest(unittest.TestCase):
         )
         self.assertEqual(
             classify("scripts/ci-scope.sh\n")["automation"],
+            "true",
+        )
+        self.assertEqual(
+            classify("scripts/guard_git.py\n")["automation"],
             "true",
         )
         self.assertEqual(
@@ -2659,6 +2653,7 @@ class GitHooksTest(unittest.TestCase):
 
         # 3. Real privacy-guard.py passes on merged branch (ignores main's BAD_EMAIL commit)
         #    and catches a privacy leak introduced on the branch itself.
+        shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
         shutil.copy2(ROOT / "scripts" / "privacy-guard.py", self.repo / "scripts" / "privacy-guard.py")
         real_merge_res = self.run_hook(
             ".githooks/pre-push",
