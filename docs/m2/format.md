@@ -362,6 +362,8 @@ Every change to the repository's View is exactly one Operation (Requirement 5.1)
 
 Vector `operations.txt` holds the payload of one Operation of each type, in type order. The signer is the strict test key of `vectors/keys/key-ids.txt` (the device), except for `run-start` and `run-end`, whose signer is an illustrative agent key with Key_ID `aa...aa`. The payloads aren't signed; Op_IDs don't depend on signatures. View digests (`11...`, `12...`) and Revision digests (`41...`, `42...`) are illustrative, and so is the repository ID `sor-repo-id-0001`. Client time is T + 1000·n for the nth Operation, counting from 0, with T = 2026-12-06T06:00:00Z.
 
+> Note: The illustrative repository ID above is intentionally retained verbatim because `crates/pqvcs-kernel/vectors/history/operations.txt` hashes that exact byte string into 14 golden `Op_ID` chains; it stays exempt from legacy-naming cleanup until a planned golden-vector rotation.
+
 Case `snapshot`, 455 bytes:
 
 ```hex operations.txt snapshot encoding

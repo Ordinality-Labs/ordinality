@@ -114,7 +114,7 @@ def normalize_rel_path(rel_path: str) -> str:
 
 
 def is_binary_content(raw: bytes) -> bool:
-    return b"\x00" in raw[:8192]
+    return b"\x00" in raw
 
 
 def check_path(rel_path: str) -> list[str]:

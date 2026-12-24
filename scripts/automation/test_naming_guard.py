@@ -132,6 +132,19 @@ class NamingGuardUnitTest(unittest.TestCase):
                 self.assertEqual(self_scan.brand_hits, ())
                 self.assertEqual(self_scan.legacy_hits, ())
 
+    def test_binary_payload_with_nul_after_8192_bytes_is_exempt(self) -> None:
+        header = (
+            f"# v2 git bundle\n"
+            f"-{'a' * 40} merge {LEGACY_WORD} {LEGACY_BRAND_A}\n"
+            + ("0" * 40 + " refs/heads/main\n") * 200
+        ).encode("utf-8")
+        self.assertGreater(len(header), 8192)
+        bundle_payload = header + b"\nPACK\x00\x00\x00\x02" + LEGACY_WORD.encode("utf-8")
+        self.assertTrue(NG.is_binary_content(bundle_payload))
+        scan = NG.scan_content("docs/m9/corpus/thin.bundle", bundle_payload)
+        self.assertEqual(scan.brand_hits, ())
+        self.assertEqual(scan.legacy_hits, ())
+
     def test_committed_baseline_manifest_is_valid_json(self) -> None:
         manifest = NG.parse_baseline_json(BASELINE.read_bytes(), str(BASELINE))
         self.assertTrue(manifest.exists)

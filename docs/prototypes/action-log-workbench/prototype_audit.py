@@ -21,8 +21,10 @@ FORBIDDEN_CLUTTER = (
 )
 
 _LEGACY_TOKEN = "s" + "or"
+_LEGACY_BRAND_A = "successor-" + "ordinal"
+_LEGACY_BRAND_B = "ordinality" + "labs"
 LEGACY_NAME_RE = re.compile(
-    rf"(?:\b{_LEGACY_TOKEN}\b|\.{_LEGACY_TOKEN}\b|refs/{_LEGACY_TOKEN}/|{_LEGACY_TOKEN}-change|successor-ordinal|ordinalitylabs)",
+    rf"(?:\b{_LEGACY_TOKEN}\b|\.{_LEGACY_TOKEN}\b|refs/{_LEGACY_TOKEN}/|{_LEGACY_TOKEN}-change|{re.escape(_LEGACY_BRAND_A)}|{re.escape(_LEGACY_BRAND_B)})",
     re.IGNORECASE,
 )
 

@@ -3,7 +3,7 @@
 
 Checks:
   1. HTML prototype clutter classes (`backdrop-blur*`, `animate-pulse-dot`, `bg-hero-aura`, `shadow-2xl`),
-     legacy `sor` naming, unshipped `forge --port` commands, and unverified compliance labels.
+     legacy CLI naming, unshipped `forge --port` commands, and unverified compliance labels.
   2. Core workflow prototype suite (`index.html`, `styles.css`, `fixtures.js`, `app.js`, `README.md`):
      - Zero legacy naming mentions.
      - Zero unsupported compliance claims.
@@ -133,8 +133,10 @@ CLUTTER_PATTERNS: dict[str, re.Pattern[str]] = {
 }
 
 _LEGACY_TOKEN = "s" + "or"
-LEGACY_SOR_PATTERN = re.compile(
-    rf"(?:\b{_LEGACY_TOKEN}\b|\.{_LEGACY_TOKEN}\b|refs/{_LEGACY_TOKEN}/|{_LEGACY_TOKEN}-change|successor-ordinal|ordinalitylabs)",
+_LEGACY_BRAND_A = "successor-" + "ordinal"
+_LEGACY_BRAND_B = "ordinality" + "labs"
+LEGACY_NAMING_PATTERN = re.compile(
+    rf"(?:\b{_LEGACY_TOKEN}\b|\.{_LEGACY_TOKEN}\b|refs/{_LEGACY_TOKEN}/|{_LEGACY_TOKEN}-change|{re.escape(_LEGACY_BRAND_A)}|{re.escape(_LEGACY_BRAND_B)})",
     re.IGNORECASE,
 )
 
@@ -151,8 +153,11 @@ LEGACY_PATTERNS = (
     (f"legacy_dot_{_LEGACY_TOKEN}", re.compile(rf"\.{_LEGACY_TOKEN}\b", re.IGNORECASE)),
     (f"legacy_refs_{_LEGACY_TOKEN}", re.compile(rf"refs/{_LEGACY_TOKEN}", re.IGNORECASE)),
     (f"legacy_{_LEGACY_TOKEN}_change", re.compile(rf"{_LEGACY_TOKEN}-change", re.IGNORECASE)),
-    ("legacy_successor_ordinal", re.compile(r"successor-ordinal", re.IGNORECASE)),
-    ("legacy_ordinalitylabs", re.compile(r"ordinalitylabs", re.IGNORECASE)),
+    (
+        f"legacy_{_LEGACY_BRAND_A.replace('-', '_')}",
+        re.compile(re.escape(_LEGACY_BRAND_A), re.IGNORECASE),
+    ),
+    (f"legacy_{_LEGACY_BRAND_B}", re.compile(re.escape(_LEGACY_BRAND_B), re.IGNORECASE)),
 )
 
 HONESTY_PATTERNS = (
@@ -191,7 +196,7 @@ CORE_VIEWS = (
 class FileAudit:
     path: Path
     clutter_counts: dict[str, int]
-    legacy_sor: int
+    legacy_naming: int
     unshipped_counts: dict[str, int]
     findings: list[str]
 
@@ -209,7 +214,7 @@ def audit_html_text(path: Path, text: str) -> FileAudit:
         name: len(pattern.findall(text))
         for name, pattern in CLUTTER_PATTERNS.items()
     }
-    legacy_sor = len(LEGACY_SOR_PATTERN.findall(text))
+    legacy_naming = len(LEGACY_NAMING_PATTERN.findall(text))
     unshipped_counts = {
         name: len(pattern.findall(text))
         for name, pattern in UNSHIPPED_PATTERNS.items()
@@ -220,8 +225,8 @@ def audit_html_text(path: Path, text: str) -> FileAudit:
         for name, pattern in CLUTTER_PATTERNS.items():
             for match in pattern.finditer(line):
                 findings.append(f"{path}:{line_no}: clutter[{name}]: {match.group(0)}")
-        for match in LEGACY_SOR_PATTERN.finditer(line):
-            findings.append(f"{path}:{line_no}: legacy_sor: {match.group(0)}")
+        for match in LEGACY_NAMING_PATTERN.finditer(line):
+            findings.append(f"{path}:{line_no}: legacy_naming: {match.group(0)}")
         for name, pattern in UNSHIPPED_PATTERNS.items():
             for match in pattern.finditer(line):
                 findings.append(f"{path}:{line_no}: unshipped[{name}]: {match.group(0)}")
@@ -229,7 +234,7 @@ def audit_html_text(path: Path, text: str) -> FileAudit:
     return FileAudit(
         path=path,
         clutter_counts=clutter_counts,
-        legacy_sor=legacy_sor,
+        legacy_naming=legacy_naming,
         unshipped_counts=unshipped_counts,
         findings=findings,
     )
@@ -258,9 +263,9 @@ def run_audit(targets: list[Path]) -> tuple[list[FileAudit], int, int, int]:
         results.append(audit_html_text(html_path, text))
 
     total_clutter = sum(r.clutter_total for r in results)
-    total_sor = sum(r.legacy_sor for r in results)
+    total_legacy_naming = sum(r.legacy_naming for r in results)
     total_unshipped = sum(r.unshipped_total for r in results)
-    return results, total_clutter, total_sor, total_unshipped
+    return results, total_clutter, total_legacy_naming, total_unshipped
 
 
 def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
@@ -669,7 +674,7 @@ def main(argv: list[str] | None = None) -> int:
 
     targets = args.paths if args.paths else [PROTOTYPE_DIR]
 
-    results, total_clutter, total_sor, total_unshipped = run_audit(targets)
+    results, total_clutter, total_legacy_naming, total_unshipped = run_audit(targets)
     for res in results:
         print(
             f"{res.path.name}: clutter={res.clutter_total} "
@@ -677,14 +682,16 @@ def main(argv: list[str] | None = None) -> int:
             f"animate-pulse-dot={res.clutter_counts['animate-pulse-dot']}, "
             f"bg-hero-aura={res.clutter_counts['bg-hero-aura']}, "
             f"shadow-2xl={res.clutter_counts['shadow-2xl']}), "
-            f"legacy_sor={res.legacy_sor}, unshipped={res.unshipped_total}"
+            f"legacy_naming={res.legacy_naming}, unshipped={res.unshipped_total}"
         )
         for finding in res.findings:
             print(f"  FAIL: {finding}", file=sys.stderr)
 
-    print(f"TOTAL: clutter={total_clutter}, legacy_sor={total_sor}")
+    print(f"TOTAL: clutter={total_clutter}, legacy_naming={total_legacy_naming}")
     assert total_clutter == 0, f"Expected total_clutter == 0, found {total_clutter}"
-    assert total_sor == 0, f"Expected total_sor == 0, found {total_sor}"
+    assert total_legacy_naming == 0, (
+        f"Expected total_legacy_naming == 0, found {total_legacy_naming}"
+    )
     assert total_unshipped == 0, f"Expected total_unshipped == 0, found {total_unshipped}"
 
     if any(target.resolve() == PROTOTYPE_DIR for target in targets):

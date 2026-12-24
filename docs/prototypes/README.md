@@ -45,7 +45,7 @@ python3 docs/prototypes/prototype_audit.py --json
 python3 -m unittest docs/prototypes/test_prototype_audit.py
 ```
 
-The gate asserts `TOTAL: clutter=0, legacy_sor=0` and `10/10` (`100.0%`) core view coverage, failing with a non-zero exit code if decorative clutter, legacy CLI naming, missing workflow panels, or unshipped/unverified claims are reintroduced.
+The gate asserts `TOTAL: clutter=0, legacy_naming=0` and `10/10` (`100.0%`) core view coverage, failing with a non-zero exit code if decorative clutter, legacy CLI naming, missing workflow panels, or unshipped/unverified claims are reintroduced.
 
 ## Local-First Preview Scope
 
