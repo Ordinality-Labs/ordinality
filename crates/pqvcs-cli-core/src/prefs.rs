@@ -309,7 +309,7 @@ impl PrefKey {
 
 /// Validates a command alias name: non-empty ASCII identifier that does not
 /// shadow any built-in `ord` subcommand.
-pub fn validate_command_alias_name(name: &str) -> Result<(), CliError> {
+pub(crate) fn validate_command_alias_name(name: &str) -> Result<(), CliError> {
     if !is_valid_alias_ident(name) {
         return Err(bad(
             &format!("alias.{name}"),

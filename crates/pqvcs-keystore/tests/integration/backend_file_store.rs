@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_kernel::crypto::{default_composite_algorithm, Profile, SigAlgorithm};
-use pqvcs_keystore::file::{DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR, MAX_KEY_FILE_LEN};
+use pqvcs_keystore::file::MAX_KEY_FILE_LEN;
 use pqvcs_keystore::{device_entry_name, durability_marker_name, Created, KeyStore, KeyStoreError};
 
 /// A directory under the system temp dir, removed on drop (no `tempfile`
@@ -50,7 +50,7 @@ fn env<'a>(vars: &'a [(&'a str, &'a Path)]) -> impl Fn(&str) -> Option<OsString>
 
 /// The Device_Key_Dir in a made-up environment.
 fn device_dir(vars: &[(&str, &Path)]) -> Option<PathBuf> {
-    KeyStore::locate(DEVICE_KEY_DIR_VAR, DEVICE_KEY_DIR_NAME, env(vars)).map(|s| s.dir().to_owned())
+    KeyStore::locate_device(env(vars)).map(|s| s.dir().to_owned())
 }
 
 #[cfg(unix)]
@@ -114,6 +114,36 @@ fn golden_secret_key_vectors_fit_the_fixed_file_cap() {
         assert_eq!(text.len(), len);
         assert!(text.len() + 2 <= MAX_KEY_FILE_LEN, "with CRLF");
     }
+}
+
+#[test]
+fn ord_key_dir_takes_precedence_and_falls_back_to_pqvcs_key_dir() {
+    let t = TestDir::new("loc-ord-var");
+    let ord_keys = t.path().join("ord-keys");
+    let legacy_keys = t.path().join("legacy-keys");
+    let other = t.path().join("other");
+    let empty = Path::new("");
+
+    // ORD_KEY_DIR wins over PQVCS_KEY_DIR and platform defaults.
+    let all = [
+        ("ORD_KEY_DIR", ord_keys.as_path()),
+        ("PQVCS_KEY_DIR", legacy_keys.as_path()),
+        ("LOCALAPPDATA", other.as_path()),
+        ("XDG_DATA_HOME", other.as_path()),
+        ("HOME", other.as_path()),
+    ];
+    assert_eq!(device_dir(&all), Some(ord_keys.clone()));
+    assert_eq!(device_dir(&all[..1]), Some(ord_keys));
+
+    // Empty ORD_KEY_DIR falls back to PQVCS_KEY_DIR.
+    let fallback = [
+        ("ORD_KEY_DIR", empty),
+        ("PQVCS_KEY_DIR", legacy_keys.as_path()),
+        ("LOCALAPPDATA", other.as_path()),
+        ("XDG_DATA_HOME", other.as_path()),
+        ("HOME", other.as_path()),
+    ];
+    assert_eq!(device_dir(&fallback), Some(legacy_keys));
 }
 
 #[test]
@@ -196,9 +226,7 @@ fn local_app_data_on_windows() {
 #[test]
 fn device_default_uses_the_device_variable_and_directory() {
     // Reads the real environment without changing it.
-    let real = KeyStore::locate(DEVICE_KEY_DIR_VAR, DEVICE_KEY_DIR_NAME, |n| {
-        std::env::var_os(n)
-    });
+    let real = KeyStore::locate_device(|n| std::env::var_os(n));
     match (KeyStore::device_default(), real) {
         (Ok(store), Some(expected)) => assert_eq!(store.dir(), expected.dir()),
         (Err(KeyStoreError::NoLocation), None) => {}
@@ -227,8 +255,14 @@ fn device_keys_never_use_the_signing_tool_directory() {
 #[test]
 fn each_location_variable_gets_the_key_file() {
     let t = TestDir::new("create-at");
-    let mut cases: Vec<(&str, PathBuf, PathBuf)> =
-        vec![("PQVCS_KEY_DIR", t.path().join("var"), t.path().join("var"))];
+    let mut cases: Vec<(&str, PathBuf, PathBuf)> = vec![
+        (
+            "ORD_KEY_DIR",
+            t.path().join("ord-var"),
+            t.path().join("ord-var"),
+        ),
+        ("PQVCS_KEY_DIR", t.path().join("var"), t.path().join("var")),
+    ];
     if cfg!(windows) {
         cases.push((
             "LOCALAPPDATA",
@@ -248,12 +282,7 @@ fn each_location_variable_gets_the_key_file() {
         ));
     }
     for (var, value, expected) in cases {
-        let store = KeyStore::locate(
-            DEVICE_KEY_DIR_VAR,
-            DEVICE_KEY_DIR_NAME,
-            env(&[(var, &value)]),
-        )
-        .unwrap();
+        let store = KeyStore::locate_device(env(&[(var, &value)])).unwrap();
         assert_eq!(store.dir(), expected, "{var}");
         let entry = device_entry_name(default_composite_algorithm());
         let (key, created) = store.load_or_create(entry, Profile::Default).unwrap();
@@ -281,12 +310,7 @@ fn each_location_variable_gets_the_key_file() {
 fn windows_local_app_data_over_ssh_creates_the_key_file_there() {
     let t = TestDir::new("win-lad");
     let lad = t.path().join("Local");
-    let store = KeyStore::locate(
-        DEVICE_KEY_DIR_VAR,
-        DEVICE_KEY_DIR_NAME,
-        env(&[("LOCALAPPDATA", &lad)]),
-    )
-    .unwrap();
+    let store = KeyStore::locate_device(env(&[("LOCALAPPDATA", &lad)])).unwrap();
     let (_, created) = store
         .load_or_create("device-key-strict", Profile::Strict)
         .unwrap();

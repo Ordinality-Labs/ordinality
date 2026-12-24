@@ -199,7 +199,7 @@ struct BisectOutput {
 }
 
 fn start(args: &BisectStartArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     if BisectState::exists(&repo) {
         return Err(CliError::Bisect(
             "a bisect session is already in progress; your existing bisect state was kept; run 'ord bisect status' to inspect it or 'ord bisect reset' to end it".to_owned(),
@@ -246,7 +246,7 @@ fn start(args: &BisectStartArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn mark(args: &BisectMarkArgs, verdict: StepVerdict, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut state = load_active_state(&repo)?;
     let idx = super::open_index_read_only(&repo)?;
     let view = load_current_view(repo.store(), &idx)?;
@@ -280,7 +280,7 @@ fn mark(args: &BisectMarkArgs, verdict: StepVerdict, ctx: &RunContext) -> Result
 }
 
 fn skip(args: &BisectSkipArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut state = load_active_state(&repo)?;
     let idx = super::open_index_read_only(&repo)?;
     let view = load_current_view(repo.store(), &idx)?;
@@ -327,7 +327,7 @@ fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError>
     loop {
         // Open repository under write lock to inspect state and prepare the candidate.
         let (candidate, work_dir, isolated_guard, finished_output) = {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            let repo = ctx.open_repo(LockMode::Write)?;
             let mut state = load_active_state(&repo)?;
             let idx = super::open_index_read_only(&repo)?;
             let plan = compute_plan(
@@ -423,7 +423,7 @@ fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError>
             }
         };
 
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let repo = ctx.open_repo(LockMode::Write)?;
         let mut state = load_active_state(&repo)?;
         apply_verdict(
             repo.store(),
@@ -454,7 +454,7 @@ fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError>
 }
 
 fn status(args: &BisectStatusArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let Some(state) = BisectState::load(&repo)? else {
         let output = BisectOutput {
             action: "status",
@@ -487,7 +487,7 @@ fn status(args: &BisectStatusArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn reset(args: &BisectResetArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let state = load_active_state(&repo)?;
 
     if state.checked_out_tree != state.original_tree {
