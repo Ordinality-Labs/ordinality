@@ -48,6 +48,13 @@ workspace crates retain their `pqvcs-*` package identifiers (`pqvcs-kernel`,
 
 Note: macOS is not a supported platform for the local `ord` CLI in this preview.
 
+**Entropy source configuration:** `.cargo/config.toml` sets
+`AWS_LC_SYS_NO_JITTER_ENTROPY = "1"` (without `force = true`) so workspace and
+container builds seed AWS-LC's DRBG from the OS CSPRNG plus hardware RNG
+(`RDRAND` or `RNDR`) instead of running AWS-LC's unoptimized CPU jitter entropy
+initialization. Ordinality ships no FIPS-validated build; override with
+`AWS_LC_SYS_NO_JITTER_ENTROPY=0` in your environment if needed.
+
 ## Local validation entrypoints
 
 Before opening a pull request, run the full local validation suite for your
