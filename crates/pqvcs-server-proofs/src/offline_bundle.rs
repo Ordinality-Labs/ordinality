@@ -651,3 +651,6 @@ pub fn export_change_proof_bundle<S: OfflineBundleExportSpool + ?Sized>(
     let validated = validate_decoded_proof_bundle(envelope_bytes, envelope, profile)?;
     export_validated_change_proof_bundle(spool, envelope_bytes, &validated)
 }
+
+#[cfg(test)]
+mod tests;

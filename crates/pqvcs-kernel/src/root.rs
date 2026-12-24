@@ -275,3 +275,17 @@ pub fn issue_log_key_certificate(
         signature,
     })
 }
+
+#[cfg(test)]
+mod backend_tests {
+    use super::*;
+
+    #[test]
+    fn production_flag_is_refused() {
+        assert!(matches!(
+            TestRootSigner::new(true),
+            Err(KernelError::ProductionProfile)
+        ));
+        assert!(TestRootSigner::new(false).is_ok());
+    }
+}

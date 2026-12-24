@@ -55,3 +55,10 @@ condition = "AND"
 commits = ["cabd50f190ce982eab37db0281f614bdc169bbd9"]
 paths = ['''^docs/prototypes/fixtures\.js$''']
 regexes = ['''^8f2a9c417e30$''']
+
+[[rules.allowlists]]
+description = "Allowlist historical DomainTag::LOG_KEY_CERT test literal in commit 5673e1f"
+condition = "AND"
+commits = ["5673e1ff8c4500d6a98ee384e866c1d633d06319"]
+paths = ['''^crates/pqvcs-kernel/tests/integration/unit/encoding\.rs$''']
+regexes = ['''^pqvcs/logkeycert/v1$''']

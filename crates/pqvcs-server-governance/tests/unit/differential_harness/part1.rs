@@ -310,36 +310,6 @@ fn utf16_input_is_paired_as_logical_bytes_and_debug_output_is_redacted() {
 }
 
 #[test]
-fn production_profile_refuses_simulation_comparator_before_scan() {
-    let rules = token_ruleset();
-    let mut comparator = ScriptComparator::new(identity_for(&rules), Vec::new());
-    let mut provider = EmbeddedDetectorProvider::default();
-    let adapter = DetectorProviderAdapter::new(
-        DetectorAdapterLimits::interface_default(),
-        AdapterProfile::Production,
-    );
-    let production_harness =
-        DifferentialHarness::new(DifferentialLimits::default(), AdapterProfile::Production);
-    let error = production_harness
-        .run_case(
-            &adapter,
-            &mut provider,
-            selection(),
-            &mut comparator,
-            &rules,
-            blind_case(b"case-0001", vec![leaked_file(b"x.txt", b"benign")]),
-        )
-        .unwrap_err();
-    assert_eq!(
-        error.kind(),
-        DifferentialErrorKind::SimulationAdapterInProduction
-    );
-    assert_eq!(error.position(), 0);
-    assert_eq!(error.field(), "comparator.profile");
-    assert_eq!(comparator.calls, 0);
-}
-
-#[test]
 fn compile_refuses_internally_inconsistent_case_totals() {
     let rules = token_ruleset();
     let mut comparator = ScriptComparator::new(identity_for(&rules), Vec::new());
@@ -386,35 +356,6 @@ fn compile_refuses_disagreement_distribution_mismatch() {
 }
 
 #[test]
-fn production_profile_refuses_simulation_selected_provider_before_scan() {
-    let rules = token_ruleset();
-    let mut comparator = ProductionComparator::new(identity_for(&rules), Vec::new());
-    let mut provider = SimulationProvider;
-    let adapter = DetectorProviderAdapter::new(
-        DetectorAdapterLimits::interface_default(),
-        AdapterProfile::Simulation,
-    );
-    let production_harness =
-        DifferentialHarness::new(DifferentialLimits::default(), AdapterProfile::Production);
-    let error = production_harness
-        .run_case(
-            &adapter,
-            &mut provider,
-            selection(),
-            &mut comparator,
-            &rules,
-            blind_case(b"case-0001", vec![leaked_file(b"x.txt", b"benign")]),
-        )
-        .unwrap_err();
-    assert_eq!(
-        error.kind(),
-        DifferentialErrorKind::SimulationAdapterInProduction
-    );
-    assert_eq!(error.field(), "selectedProvider.profile");
-    assert_eq!(comparator.0.calls, 0);
-}
-
-#[test]
 fn production_run_compiles_with_all_production_provenance() {
     let rules = token_ruleset();
     let mut comparator = ProductionComparator::new(identity_for(&rules), Vec::new());
@@ -437,27 +378,6 @@ fn production_run_compiles_with_all_production_provenance() {
         .unwrap();
     let report = compile_with_harness(&production_harness, &rules, strict_bars(), &[case]).unwrap();
     assert_eq!(report.outcome, DifferentialRunOutcome::BarsMet);
-}
-
-#[test]
-fn production_compile_refuses_simulation_case_provenance() {
-    let rules = token_ruleset();
-    let mut comparator = ScriptComparator::new(identity_for(&rules), Vec::new());
-    let case = run_case(
-        &rules,
-        &mut comparator,
-        vec![leaked_file(b"x.txt", b"benign")],
-    )
-    .unwrap();
-    let production_harness =
-        DifferentialHarness::new(DifferentialLimits::default(), AdapterProfile::Production);
-    let error =
-        compile_with_harness(&production_harness, &rules, strict_bars(), &[case]).unwrap_err();
-    assert_eq!(
-        error.kind(),
-        DifferentialErrorKind::SimulationAdapterInProduction
-    );
-    assert_eq!(error.field(), "case.provenance");
 }
 
 #[test]

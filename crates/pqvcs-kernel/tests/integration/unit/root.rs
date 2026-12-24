@@ -22,15 +22,6 @@ fn cert_for(root: &TestRootSigner, log_pk: PublicKey) -> LogKeyCertificate {
 }
 
 #[test]
-fn production_flag_is_refused() {
-    assert!(matches!(
-        TestRootSigner::new(true),
-        Err(KernelError::ProductionProfile)
-    ));
-    assert!(TestRootSigner::new(false).is_ok());
-}
-
-#[test]
 fn signs_digests_with_a_default_profile_composite_key() {
     let root = TestRootSigner::new(false).unwrap();
     let pk = root.public_key();

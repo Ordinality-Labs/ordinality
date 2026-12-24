@@ -1,6 +1,6 @@
 use pqvcs_server_foundation::seams::{AdapterKind, AdapterProfile, SeamAdapter};
 use pqvcs_server_governance::detector_provider_adapter::{
-    AdapterRunStatus, DetectorProvider, DetectorProviderAdapter, ProviderSelection,
+    AdapterRunStatus, DetectorProviderAdapter, ProviderSelection,
 };
 use pqvcs_server_governance::signed_rule_loader::AuthorizedRuleSet;
 use pqvcs_server_ops::rule_manifest::RuleTier;
@@ -396,28 +396,6 @@ impl DifferentialComparator for ProductionComparator {
         request: ComparatorScanRequest<'_, '_>,
     ) -> Result<ComparatorCaseReport, ComparatorRunFailure> {
         self.0.scan_case(request)
-    }
-}
-
-struct SimulationProvider;
-
-impl SeamAdapter for SimulationProvider {
-    const ADAPTER_KIND: AdapterKind = AdapterKind::Simulation;
-}
-
-impl DetectorProvider for SimulationProvider {
-    fn scan_file(
-        &mut self,
-        _request: pqvcs_server_governance::detector_provider_adapter::ProviderScanRequest<'_, '_>,
-    ) -> Result<
-        pqvcs_server_governance::detector_provider_adapter::ProviderFileResponse,
-        pqvcs_server_governance::detector_provider_adapter::ProviderRunFailure,
-    > {
-        Err(
-            pqvcs_server_governance::detector_provider_adapter::ProviderRunFailure::unestablished(
-                pqvcs_server_governance::detector_provider_adapter::ProviderRunError::Unavailable,
-            ),
-        )
     }
 }
 

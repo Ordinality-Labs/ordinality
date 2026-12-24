@@ -9,7 +9,6 @@ mod merkle_projection;
 mod native_role_paths;
 mod note_time;
 mod object_role_closure;
-mod offline_bundle;
 mod projected_carrier;
 mod proof_checkpoints;
 mod proof_composition;

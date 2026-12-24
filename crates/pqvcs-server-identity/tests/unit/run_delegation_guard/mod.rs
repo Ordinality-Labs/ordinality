@@ -352,4 +352,4 @@ fn reduced_fixture() -> Fixture {
     fixture
 }
 
-mod part1;
+mod tests;

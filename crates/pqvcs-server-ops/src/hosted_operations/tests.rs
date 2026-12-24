@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
-
-use pqvcs_server_ops::hosted_operations::*;
+use super::*;
 
 fn d48(seed: u8) -> [u8; 48] {
     [seed; 48]
@@ -291,6 +289,19 @@ fn m7sig_sample_interval_is_exactly_fifteen_seconds() {
 }
 
 #[test]
+fn m7sig_empty_windows_are_unknown_not_healthy() {
+    let mut detector = AlarmDetector::new(DetectorConfig::default()).unwrap();
+    let mut window = healthy_window(1, 1_000);
+    window.samples_in_window = 0;
+    assert!(window.is_unknown_or_empty());
+    assert!(detector.observe(window).unwrap().transitions.is_empty());
+    let mut second = healthy_window(2, 16_000);
+    second.samples_in_window = 0;
+    detector.observe(second).unwrap();
+    assert_eq!(detector.trailing_healthy_windows(), 0);
+}
+
+#[test]
 fn m7sig_immediate_integrity_requires_owner_review_to_clear() {
     let mut detector = AlarmDetector::new(DetectorConfig::default()).unwrap();
     let mut violation = healthy_window(1, 1_000);
@@ -446,6 +457,24 @@ fn m7sig_fair_progress_starvation_pages_sev2() {
         transition,
         AlarmTransition::Alerted(alarm) if alarm.kind == AlarmKind::FairProgressStarved && alarm.severity == AlertSeverity::Sev2
     )));
+}
+
+#[test]
+fn m7sig_audit_chain_replay_detects_tamper() {
+    let mut chain = AuditChain::new(d48(1)).unwrap();
+    let first = chain
+        .prepare_event(fact(AuditAction::Enroll, 1, 1_000))
+        .unwrap();
+    chain.accept_committed(first.clone()).unwrap();
+    let second = chain
+        .prepare_event(fact(AuditAction::Purge, 2, 2_000))
+        .unwrap();
+
+    let mut tampered_fact = second.fact().to_owned();
+    tampered_fact.revision = 3;
+    let tampered = AuditEvent::new(tampered_fact, [0u8; 48]).unwrap();
+    let error = AuditChain::replay(&[first, tampered]).unwrap_err();
+    assert_eq!(error, HostedOperationsError::AuditChainMismatchAfterCommit);
 }
 
 #[test]

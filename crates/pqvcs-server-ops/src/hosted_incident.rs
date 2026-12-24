@@ -2204,3 +2204,6 @@ pub fn evaluate_release_gate(
         external_payload_admission: false,
     })
 }
+
+#[cfg(test)]
+mod tests;
