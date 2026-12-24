@@ -99,7 +99,8 @@ mod lock;
 #[cfg(test)]
 use lock::{is_index_temp_name, INDEX_LOCK_OWNER_MAGIC};
 use lock::{
-    is_lock_contention, lock_path, recover_interrupted_index_update, OwnedIndexLock, TempIndex,
+    is_lock_contention, lock_path, nul_join, recover_interrupted_index_update, trim_newline,
+    OwnedIndexLock, TempIndex,
 };
 
 /// The state file remembering which paths the Bridge marked skip-worktree:
@@ -941,23 +942,6 @@ fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<(), CliError>
         return Err(CliError::io(path, e));
     }
     flush_dir(parent)
-}
-
-fn nul_join(paths: &[Vec<u8>]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for path in paths {
-        out.extend_from_slice(path);
-        out.push(0);
-    }
-    out
-}
-
-fn trim_newline(output: &[u8]) -> &[u8] {
-    let end = output
-        .iter()
-        .position(|b| *b == b'\n' || *b == 0)
-        .unwrap_or(output.len());
-    output.get(..end).unwrap_or(output)
 }
 
 mod refresh;

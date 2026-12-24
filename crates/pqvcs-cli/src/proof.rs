@@ -12,7 +12,6 @@
 //! proposed view, revision and tree. They are exact affected-object sets, not
 //! full object closures.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -1227,7 +1226,11 @@ impl<'a> DiffContext<'a> {
         depth: usize,
         is_new: bool,
     ) -> Result<(), ProofSnapshotError> {
-        self.budget.check_depth(depth)?;
+        self.budget.enter_raw(
+            depth,
+            prefix.len(),
+            tree.entries().iter().map(|entry| entry.name.len()),
+        )?;
         let child_depth = depth.saturating_add(1);
         for entry in tree.entries() {
             let path = join(prefix, &entry.name);
@@ -1282,85 +1285,9 @@ impl<'a> DiffContext<'a> {
             }
         }
     }
-
-    fn diff_trees(
-        &mut self,
-        old: &Tree,
-        new: &Tree,
-        prefix: &[u8],
-        depth: usize,
-    ) -> Result<(), ProofSnapshotError> {
-        self.budget.check_depth(depth)?;
-        let child_depth = depth.saturating_add(1);
-        let mut old_entries = old.entries().iter().peekable();
-        let mut new_entries = new.entries().iter().peekable();
-
-        while let (Some(&old_entry), Some(&new_entry)) = (old_entries.peek(), new_entries.peek()) {
-            match old_entry.name.cmp(&new_entry.name) {
-                Ordering::Less => {
-                    old_entries.next();
-                    self.collect_entry_leaves(old_entry, prefix, depth, false)?;
-                }
-                Ordering::Greater => {
-                    new_entries.next();
-                    self.collect_entry_leaves(new_entry, prefix, depth, true)?;
-                }
-                Ordering::Equal => {
-                    old_entries.next();
-                    new_entries.next();
-                    if old_entry.kind == new_entry.kind && old_entry.target == new_entry.target {
-                        continue;
-                    }
-                    let path = join(prefix, &old_entry.name);
-                    match (
-                        self.classify_entry(old_entry)?,
-                        self.classify_entry(new_entry)?,
-                    ) {
-                        (EntryClass::ExpandedDir(old_sub), EntryClass::ExpandedDir(new_sub)) => {
-                            self.diff_trees(&old_sub, &new_sub, &path, child_depth)?;
-                        }
-                        (EntryClass::ExpandedDir(old_sub), EntryClass::Leaf) => {
-                            self.record_change(
-                                path.clone(),
-                                ChangedTargets {
-                                    old: None,
-                                    new: Some(new_entry.target.clone()),
-                                },
-                            )?;
-                            self.collect_tree_leaves(&old_sub, &path, child_depth, false)?;
-                        }
-                        (EntryClass::Leaf, EntryClass::ExpandedDir(new_sub)) => {
-                            self.record_change(
-                                path.clone(),
-                                ChangedTargets {
-                                    old: Some(old_entry.target.clone()),
-                                    new: None,
-                                },
-                            )?;
-                            self.collect_tree_leaves(&new_sub, &path, child_depth, true)?;
-                        }
-                        (EntryClass::Leaf, EntryClass::Leaf) => {
-                            self.record_change(
-                                path,
-                                ChangedTargets {
-                                    old: Some(old_entry.target.clone()),
-                                    new: Some(new_entry.target.clone()),
-                                },
-                            )?;
-                        }
-                    }
-                }
-            }
-        }
-        for old_entry in old_entries {
-            self.collect_entry_leaves(old_entry, prefix, depth, false)?;
-        }
-        for new_entry in new_entries {
-            self.collect_entry_leaves(new_entry, prefix, depth, true)?;
-        }
-        Ok(())
-    }
 }
+
+mod diff;
 
 fn insert_verified_object(
     set: &mut BTreeSet<[u8; DIGEST_LEN]>,
@@ -1843,5 +1770,7 @@ pub fn capture_working_copy_ephemeral_for_run(
     )
 }
 
+#[cfg(test)]
+mod budget_tests;
 #[cfg(test)]
 mod tests;
