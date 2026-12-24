@@ -772,7 +772,7 @@ fn repeating_a_rescue_for_the_same_tree_reuses_its_operation() {
     assert!(snap(&mut f));
     let state = WcState::load(&f.repo).unwrap();
     let from = current_tree(&f);
-    let parent = rescue_parent(f.repo.store(), &f.idx).unwrap();
+    let parent = rescue_parent(&f.repo, f.repo.store(), &f.idx).unwrap();
     let entry = file(&f, b"local bytes");
     let cache = TreeCache::new(f.repo.store());
     let mut ctx = Ctx::new(

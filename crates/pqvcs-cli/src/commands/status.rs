@@ -206,7 +206,8 @@ fn collect_status(
         "status needs the init operation first",
     ))?;
     let view = load_view(repo.store(), view_id)?;
-    let change = load_change(repo.store(), &view.working_copy)?;
+    let wc_rev = repo.workspace_revision(&view)?;
+    let change = load_change(repo.store(), wc_rev)?;
     let (parent_revision, parent_tree_id) = match change.parents.first() {
         Some(parent) => {
             let parent_change = load_change(repo.store(), parent)?;

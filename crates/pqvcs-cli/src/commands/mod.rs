@@ -45,6 +45,7 @@ pub mod verify;
 pub(crate) mod verify_output;
 pub mod version;
 pub mod who;
+pub mod workspace;
 
 use std::collections::HashSet;
 use std::fs;
@@ -381,7 +382,12 @@ fn mapping_lacks_exportable_revision(
 ) -> Result<bool, CliError> {
     let working: Change = load_object(repo, &view.working_copy)?;
     let mut work: Vec<ObjectId> = working.parents.clone();
-    work.extend(view.branches().iter().map(|(_, revision)| revision.clone()));
+    work.extend(
+        view.branches()
+            .iter()
+            .filter(|(name, _)| !crate::workspace::is_workspace_branch(name))
+            .map(|(_, revision)| revision.clone()),
+    );
     work.extend(view.tags().iter().map(|(_, revision)| revision.clone()));
     let mut seen = HashSet::new();
     while let Some(revision) = work.pop() {

@@ -72,6 +72,9 @@ pub fn close_dead_runs(
         let Some(run) = op.run.as_deref().and_then(|r| <[u8; 16]>::try_from(r).ok()) else {
             continue;
         };
+        if !super::run_belongs_to_current_workspace(repo, &run) {
+            continue;
+        }
         let path = repo
             .dir()
             .join("runs")

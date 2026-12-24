@@ -194,6 +194,10 @@ impl OpIndex {
             )
             .into());
         }
+        repo.with_shared_lock(LockMode::Write, || Self::open_unlocked(repo))
+    }
+
+    fn open_unlocked(repo: &Repo) -> Result<(Self, OpenReport), CliError> {
         let (log, report, operations) = OpLogFile::open_with_operations(repo.dir().join("oplog"))?;
         Ok((Self::replay(repo, log, operations)?, report))
     }
@@ -203,13 +207,15 @@ impl OpIndex {
     /// torn tail is left in place and reported, a missing log is
     /// [`CliError::Io`], and [`record`] on the result fails without writing.
     pub fn open_read_only(repo: &Repo) -> Result<(Self, ReadReport), CliError> {
-        let path = repo.dir().join("oplog");
-        let (log, report, operations) =
-            OpLogFile::open_read_only_with_operations(&path).map_err(|e| match e {
-                KernelError::Io(source) => CliError::Io { path, source },
-                other => other.into(),
-            })?;
-        Ok((Self::replay(repo, log, operations)?, report))
+        repo.with_shared_lock(LockMode::Read, || {
+            let path = repo.dir().join("oplog");
+            let (log, report, operations) = OpLogFile::open_read_only_with_operations(&path)
+                .map_err(|e| match e {
+                    KernelError::Io(source) => CliError::Io { path, source },
+                    other => other.into(),
+                })?;
+            Ok((Self::replay(repo, log, operations)?, report))
+        })
     }
 
     /// Notes that export recovery preserved Git-side interference in this
@@ -534,6 +540,45 @@ pub fn record_batch(
     if ops.is_empty() {
         return Ok(Vec::new());
     }
+    repo.with_shared_lock(LockMode::Write, || {
+        record_batch_locked(repo, idx, signer, ops)
+    })
+}
+
+fn rebase_linked_view(
+    repo: &Repo,
+    latest_view: &View,
+    proposed_view: &View,
+    same_view: bool,
+) -> Result<View, CliError> {
+    if same_view {
+        return Ok(latest_view.clone());
+    }
+    let Some(ws) = repo.workspace() else {
+        return Ok(proposed_view.clone());
+    };
+    let mut branches = latest_view.branches().to_vec();
+    branches.retain(|(name, _)| name.as_slice() != ws.branch.as_slice());
+    if let Some(new_rev) = proposed_view.branch(&ws.branch) {
+        branches.push((ws.branch.clone(), new_rev.clone()));
+    }
+    Ok(View::new_with_tags(
+        latest_view.working_copy.clone(),
+        branches,
+        latest_view.tags().to_vec(),
+    )?)
+}
+
+fn record_batch_locked(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    ops: &[PendingOp<'_>],
+) -> Result<Vec<ObjectId>, CliError> {
+    if repo.is_linked_workspace() {
+        let (fresh, _) = OpIndex::open_unlocked(repo)?;
+        *idx = fresh;
+    }
     let bad = |m| CliError::Kernel(KernelError::InvalidParams(m));
     let config = repo.config();
     let store = repo.store();
@@ -562,6 +607,14 @@ pub fn record_batch(
 
     // Step 1: validate every operation and ensure all referenced objects exist.
     let mut previous_view = idx.current_view().cloned();
+    let mut latest_decoded_view: Option<View> = if repo.is_linked_workspace() {
+        match &previous_view {
+            Some(id) => Some(View::decode(&store.get(id)?).map_err(KernelError::from)?),
+            None => None,
+        }
+    } else {
+        None
+    };
     let mut validated = Vec::with_capacity(ops.len());
     let mut unstored_views: Vec<Vec<u8>> = Vec::new();
     for spec in ops {
@@ -591,14 +644,22 @@ pub fn record_batch(
             }
         }
 
-        let encoded_view = spec.view.encode()?;
+        let effective_view = if let Some(ref latest) = latest_decoded_view {
+            let rebased = rebase_linked_view(repo, latest, spec.view, shape.same_view)?;
+            latest_decoded_view = Some(rebased.clone());
+            std::borrow::Cow::Owned(rebased)
+        } else {
+            std::borrow::Cow::Borrowed(spec.view)
+        };
+
+        let encoded_view = effective_view.encode()?;
         let view_id = ObjectId::of_encoded(config.hash, &encoded_view);
         if shape.same_view && previous_view.as_ref() != Some(&view_id) {
             return Err(bad("this operation type keeps the view unchanged"));
         }
-        let named = std::iter::once(&spec.view.working_copy)
-            .chain(spec.view.branches().iter().map(|(_, id)| id))
-            .chain(spec.view.tags().iter().map(|(_, id)| id))
+        let named = std::iter::once(&effective_view.working_copy)
+            .chain(effective_view.branches().iter().map(|(_, id)| id))
+            .chain(effective_view.tags().iter().map(|(_, id)| id))
             .chain(spec.created);
         for id in named {
             if !store.contains(id)? {
@@ -692,6 +753,7 @@ pub fn record_batch(
     }
 
     idx.log.append_batch(&stored_records)?;
+    crate::workspace::durability::hit_boundary(crate::workspace::durability::Boundary::B4, "oplog");
     let mut ids = Vec::with_capacity(prepared.len());
     for (id, op, git_sync) in prepared {
         idx.apply(id.clone(), op, git_sync);

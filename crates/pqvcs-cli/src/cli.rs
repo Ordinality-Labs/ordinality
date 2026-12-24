@@ -36,6 +36,7 @@ use crate::commands::undo::{self, UndoArgs};
 use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
+use crate::commands::workspace::{self, WorkspaceCommand};
 use crate::commands::{undo_run, verify, RunContext};
 use crate::prefs::{self, LayeredPreferences};
 use crate::repo::Repo;
@@ -162,6 +163,9 @@ enum Command {
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand)]
     Rehearse(RehearseCommand),
+    /// Manage linked local workspaces and diagnose orphan work.
+    #[command(subcommand)]
+    Workspace(WorkspaceCommand),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,6 +302,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
+        Command::Workspace(command) => workspace::workspace(command, &ctx),
     }
 }
 
@@ -349,6 +354,15 @@ fn json_command(command: &Command) -> Option<&'static str> {
             Some("rehearse inventory")
         }
         Command::Rehearse(RehearseCommand::Pairs(args)) if args.json => Some("rehearse pairs"),
+        Command::Workspace(command) => match command {
+            WorkspaceCommand::Add(args) if args.json => Some("workspace add"),
+            WorkspaceCommand::List(args) if args.json => Some("workspace list"),
+            WorkspaceCommand::Show(args) if args.json => Some("workspace show"),
+            WorkspaceCommand::Relink(args) if args.json => Some("workspace relink"),
+            WorkspaceCommand::Forget(args) if args.json => Some("workspace forget"),
+            WorkspaceCommand::Doctor(args) if args.json => Some("workspace doctor"),
+            _ => None,
+        },
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),

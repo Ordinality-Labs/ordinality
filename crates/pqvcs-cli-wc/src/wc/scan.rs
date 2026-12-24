@@ -187,19 +187,18 @@ pub fn scan_revision_with_rules(
     git_rules: GitWcRules,
     cached_wc_state: Option<WcState>,
 ) -> Result<RevisionScan, CliError> {
-    let batch = repo.store().batch();
-    let scan = scan_revision_with_store_and_rules(
-        repo,
-        idx,
-        include,
-        preserve_conflicts,
-        &batch,
-        None,
-        git_rules,
-        cached_wc_state,
-    )?;
-    batch.finish()?;
-    Ok(scan)
+    repo.with_store_batch(|batch| {
+        scan_revision_with_store_and_rules(
+            repo,
+            idx,
+            include,
+            preserve_conflicts,
+            batch,
+            None,
+            git_rules,
+            cached_wc_state,
+        )
+    })
 }
 
 /// [`scan_revision`] over a caller-supplied object store. Objects written
@@ -259,7 +258,8 @@ pub fn scan_revision_with_store_and_rules(
             "snapshot needs the init operation first",
         ))?;
     let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
-    let old_rev = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
+    let wc_rev = repo.workspace_revision(&view)?;
+    let old_rev = Change::decode(&store.get(wc_rev)?).map_err(KernelError::from)?;
     let mut tree_cache = TreeCache::new(store);
     let mut old = BTreeMap::new();
     let mut opaque = Vec::new();
@@ -349,14 +349,13 @@ pub fn scan_revision_with_store_and_rules(
             let change = Change {
                 id: old_rev.id,
                 parents: old_rev.parents.clone(),
-                predecessors: vec![view.working_copy.clone()],
+                predecessors: vec![wc_rev.clone()],
                 tree: root,
                 description: old_rev.description.clone(),
                 time: change_time.unwrap_or_else(|| SystemClock.now()),
             };
             let rev = scan_store.put(&change.encode()?)?;
-            let new_view =
-                View::new_with_tags(rev.clone(), view.branches().to_vec(), view.tags().to_vec())?;
+            let new_view = repo.view_with_workspace_revision(&view, rev.clone())?;
             scan_store.put(&new_view.encode()?)?;
             Some((new_view, rev))
         } else {

@@ -50,6 +50,7 @@ pub use pqvcs_cli_core::test_env;
 #[cfg(any(test, debug_assertions))]
 pub use pqvcs_cli_core::test_tmp;
 pub(crate) use pqvcs_cli_core::tree_path;
+pub use pqvcs_cli_core::workspace;
 pub use pqvcs_cli_git::{bridge_context, git, hooks};
 
 pub use cli::run_binary;

@@ -33,6 +33,7 @@ pub mod tree_path;
 pub mod wc;
 #[cfg(windows)]
 mod windows_owner;
+pub mod workspace;
 
 #[cfg(any(test, debug_assertions))]
 pub mod test_env {

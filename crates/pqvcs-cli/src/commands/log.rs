@@ -574,7 +574,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         } else {
             match &view {
                 Some(view) => {
-                    revset::ancestors_of_cached(store, [view.working_copy.clone()], &mut changes)?
+                    let wc_rev = repo.workspace_revision(view)?.clone();
+                    revset::ancestors_of_cached(store, [wc_rev], &mut changes)?
                 }
                 None => return Ok(empty_format_output(query.format)),
             }
@@ -664,13 +665,15 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             effective_parents.insert(id.clone(), parents);
         }
 
-        let working_copy = view.as_ref().map(|v| v.working_copy.clone());
+        let working_copy = view
+            .as_ref()
+            .and_then(|v| self.repo.workspace_revision(v).ok());
         let mut ordered = topo_sort_revisions(
             &selected,
             &effective_parents,
             &changes,
             self.idx,
-            working_copy.as_ref(),
+            working_copy,
         );
         ordered.truncate(query.limit);
         if query.reverse {
@@ -702,8 +705,14 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         } else {
             1
         });
-        roots.push(view.working_copy.clone());
+        let wc_rev = self
+            .repo
+            .workspace_revision(view)
+            .unwrap_or(&view.working_copy)
+            .clone();
+        roots.push(wc_rev.clone());
         if query.all {
+            roots.push(view.working_copy.clone());
             for (_, rev) in view.branches() {
                 roots.push(rev.clone());
             }
@@ -893,7 +902,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             MIN_UNIQUE_PREFIX,
         );
         let style = self.presentation.style();
-        let working_copy = view.map(|v| &v.working_copy);
+        let working_copy = view.and_then(|v| self.repo.workspace_revision(v).ok());
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();

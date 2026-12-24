@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.dev/schemas/pqvcs/orphan-report-v1.schema.json",
+  "title": "Ordinality workspace doctor orphan report (pqvcs/orphan-report/v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "command", "ok", "data"],
+  "properties": {
+    "schema": { "const": "ordinality.cli.v1" },
+    "command": { "const": "workspace doctor" },
+    "ok": { "const": true },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "primary_root", "ok", "workspaces", "findings"],
+      "properties": {
+        "schema": { "const": "pqvcs/orphan-report/v1" },
+        "primary_root": { "type": "string" },
+        "ok": { "type": "boolean" },
+        "workspaces": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/workspace" }
+        },
+        "findings": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/finding" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "role",
+        "root",
+        "owner",
+        "integration_target",
+        "revision",
+        "status"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "role": { "enum": ["primary", "linked"] },
+        "root": { "type": "string" },
+        "owner": { "type": ["string", "null"] },
+        "integration_target": { "type": ["string", "null"] },
+        "revision": { "type": ["string", "null"] },
+        "status": { "enum": ["ok", "warning", "error"] }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "severity",
+        "workspace_name",
+        "workspace_id",
+        "summary",
+        "preserved",
+        "recovery_command",
+        "path"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "dead_agent_run",
+            "unsaved_files",
+            "unpublished_revisions",
+            "interrupted_checkout",
+            "interrupted_git_export",
+            "parked_git_commits",
+            "stale_lock",
+            "interrupted_recovery",
+            "missing_root",
+            "moved_or_mismatched_link",
+            "symlink_path",
+            "chained_link",
+            "foreign_path",
+            "damaged_state"
+          ]
+        },
+        "severity": { "enum": ["warning", "error"] },
+        "workspace_name": { "type": ["string", "null"] },
+        "workspace_id": { "type": ["string", "null"] },
+        "summary": { "type": "string", "minLength": 1 },
+        "preserved": { "type": "string", "minLength": 1 },
+        "recovery_command": { "type": "string", "minLength": 1 },
+        "path": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

@@ -105,7 +105,8 @@ fn save_with_terminal(
                             "save needs the init operation first",
                         ))?;
                     let view = load_view(&overlay, &view_id)?;
-                    load_change(&overlay, &view.working_copy)?
+                    let wc_rev = repo.workspace_revision(&view)?;
+                    load_change(&overlay, wc_rev)?
                 }
             };
             let parent_tree = match current.parents.first() {
@@ -224,7 +225,7 @@ fn save_with_terminal(
                     "save needs the init operation first",
                 ))?;
             let view = load_view(repo.store(), &view_id)?;
-            let working_copy_rev = view.working_copy.clone();
+            let working_copy_rev = repo.workspace_revision(&view)?.clone();
             let current = load_change(repo.store(), &working_copy_rev)?;
             (view, working_copy_rev, current)
         }
@@ -256,7 +257,10 @@ fn save_with_terminal(
         &description,
         now,
     )?;
-    batch.finish()?;
+    repo.with_shared_lock(LockMode::Write, || {
+        batch.finish()?;
+        Ok(())
+    })?;
 
     let save_created = [described, next];
     let mut pending_ops = Vec::with_capacity(2);
@@ -543,8 +547,15 @@ pub(super) fn stage_save_objects_in_batch(
         time: now,
     };
     let described = store.put(&described_change.encode()?)?;
-    let (next, next_view) =
-        stage_saved_revision(store, view, &described, &described_change, &attached, now)?;
+    let (next, next_view) = stage_saved_revision(
+        repo,
+        store,
+        view,
+        &described,
+        &described_change,
+        &attached,
+        now,
+    )?;
     Ok((described, next, next_view))
 }
 
@@ -598,7 +609,15 @@ pub(super) fn record_saved_revision(
 ) -> Result<RecordedSave, CliError> {
     let attached = attached_sync_point_branch(repo, idx)?;
     let (next, next_view) = repo.with_store_batch(|batch| {
-        stage_saved_revision(batch, view, saved_revision, saved_change, &attached, now)
+        stage_saved_revision(
+            repo,
+            batch,
+            view,
+            saved_revision,
+            saved_change,
+            &attached,
+            now,
+        )
     })?;
     let op = record(
         repo,
@@ -613,6 +632,7 @@ pub(super) fn record_saved_revision(
 }
 
 fn stage_saved_revision(
+    repo: &Repo,
     store: &dyn ObjectStore,
     view: &View,
     saved_revision: &ObjectId,
@@ -629,6 +649,12 @@ fn stage_saved_revision(
         time: now,
     };
     let next = store.put(&next_change.encode()?)?;
+
+    if repo.is_linked_workspace() {
+        let next_view = repo.view_with_workspace_revision(view, next.clone())?;
+        store.put(&next_view.encode()?)?;
+        return Ok((next, next_view));
+    }
 
     let branch = branch_to_move(view, saved_change.parents.first(), attached);
     let mut branches = view.branches().to_vec();

@@ -291,6 +291,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     let signed = SignedRecord::sign(&delegation, device_key, profile)?;
     publish_delegation(&repo, &run, &signed, device_key.public())?;
     let active = create_locked_active(&repo, &run)?;
+    write_run_workspace_marker(&repo, &run)?;
     let mut run_metadata = RunMetadata {
         description: args.message.clone(),
         command: Some(
@@ -406,7 +407,7 @@ fn prepare_start(
 /// no-op test only: the real recovery stays in `wc::checkout` and is reached
 /// through `commands::prepare`.
 fn recovery_needed(repo: &Repo) -> Result<bool, CliError> {
-    let marker = repo.dir().join("checkout-pending");
+    let marker = wc::checkout::marker_path(repo);
     match fs::symlink_metadata(&marker) {
         Ok(_) => return Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -558,6 +559,52 @@ fn flush_dir_for_file(path: &Path) -> io::Result<()> {
     match path.parent() {
         Some(dir) => flush_dir_io(dir),
         None => Ok(()),
+    }
+}
+
+/// Records the owning workspace identifier (`primary` or the 32-hex-character
+/// linked workspace ID) under `.ord/runs/<Run_ID hex>/workspace` so dead-run
+/// recovery and `ord workspace doctor` attribute each run to its workspace.
+fn write_run_workspace_marker(repo: &Repo, run: &[u8; 16]) -> Result<(), CliError> {
+    let path = repo
+        .dir()
+        .join("runs")
+        .join(hex::encode(run))
+        .join("workspace");
+    let value = match repo.workspace() {
+        Some(ws) => ws.id.to_hex(),
+        None => "primary".to_owned(),
+    };
+    crate::workspace::durability::write_atomic_b1_b3(&path, value.as_bytes())
+}
+
+/// Reads the owning workspace identifier from `.ord/runs/<Run_ID hex>/workspace`.
+/// Returns `None` when absent or unreadable (legacy runs default to primary).
+pub(crate) fn read_run_workspace_marker(repo: &Repo, run: &[u8; 16]) -> Option<String> {
+    let path = repo
+        .dir()
+        .join("runs")
+        .join(hex::encode(run))
+        .join("workspace");
+    let raw = fs::read(&path).ok()?;
+    if raw.len() > 128 {
+        return None;
+    }
+    let text = std::str::from_utf8(&raw).ok()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+/// Returns `true` when `run` belongs to the workspace currently opened by `repo`.
+pub(super) fn run_belongs_to_current_workspace(repo: &Repo, run: &[u8; 16]) -> bool {
+    let marker = read_run_workspace_marker(repo, run);
+    match (repo.workspace(), marker.as_deref()) {
+        (Some(ws), Some(id)) => id == ws.id.to_hex(),
+        (Some(_), None) => false,
+        (None, None | Some("primary")) => true,
+        (None, Some(_)) => false,
     }
 }
 

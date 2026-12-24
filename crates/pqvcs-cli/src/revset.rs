@@ -84,11 +84,13 @@ pub fn resolve_with(
     let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
     let mut seen = BTreeSet::new();
     let mut cache = HashMap::new();
+    let ws_branch = repo.workspace().map(|ws| ws.branch.as_slice());
     resolve_with_aliases_cached(
         store,
         repo.config().hash,
         idx,
         view,
+        ws_branch,
         &remotes,
         expr,
         &aliases,
@@ -104,6 +106,7 @@ fn resolve_with_aliases_cached(
     hash: HashAlgorithm,
     idx: &OpIndex,
     view: Option<&View>,
+    ws_branch: Option<&[u8]>,
     remotes: &BTreeMap<Vec<u8>, ObjectId>,
     expr: &str,
     aliases: &BTreeMap<String, String>,
@@ -118,7 +121,7 @@ fn resolve_with_aliases_cached(
     let mut remaining = expr;
     let mut steps: Vec<ParentStep> = Vec::new();
     loop {
-        if let Some(base) = resolve_exact_base(view, remotes, remaining) {
+        if let Some(base) = resolve_exact_base(view, ws_branch, remotes, remaining) {
             return walk_parents(store, base, &steps, expr, cache);
         }
         if let Some(target) = aliases.get(remaining) {
@@ -139,6 +142,7 @@ fn resolve_with_aliases_cached(
                 hash,
                 idx,
                 view,
+                ws_branch,
                 remotes,
                 target.trim(),
                 aliases,
@@ -186,6 +190,7 @@ fn resolve_with_aliases_cached(
 /// `refs/remotes/<name>` disambiguate explicitly.
 fn resolve_exact_base(
     view: Option<&View>,
+    ws_branch: Option<&[u8]>,
     remotes: &BTreeMap<Vec<u8>, ObjectId>,
     name: &str,
 ) -> Option<ObjectId> {
@@ -197,6 +202,11 @@ fn resolve_exact_base(
     }
     if let Some(view) = view {
         if name == "@" {
+            if let Some(branch) = ws_branch {
+                if let Some(rev) = view.branch(branch) {
+                    return Some(rev.clone());
+                }
+            }
             return Some(view.working_copy.clone());
         }
         if let Some(tag_name) = name.strip_prefix("tag:") {
@@ -1245,7 +1255,7 @@ impl<'a> Parser<'a> {
         }
 
         // Expand exact revset alias (when not shadowed by a branch, tag, or remote ref).
-        if resolve_exact_base(self.view, self.remotes, word).is_none() {
+        if resolve_exact_base(self.view, None, self.remotes, word).is_none() {
             if let Some(target) = self.aliases.get(word) {
                 if !self.seen.insert(word.to_owned()) {
                     return Err(CliError::InvalidRevset(format!(
@@ -1667,6 +1677,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                     self.hash,
                     self.idx,
                     self.view,
+                    None,
                     self.remotes,
                     sym,
                     self.aliases,

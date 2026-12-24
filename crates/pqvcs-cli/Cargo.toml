@@ -76,7 +76,7 @@ mldsa-context = [
 # Test-only hooks that stop a Checkout or an export at chosen points
 # (design.md, "Testing Strategy"), including the ORD_TEST_FAULT process faults
 # Experiment 2 uses. Off by default; never in a release build.
-fault-injection = ["pqvcs-cli-wc/fault-injection", "pqvcs-cli-git/fault-injection"]
+fault-injection = ["pqvcs-cli-core/fault-injection", "pqvcs-cli-wc/fault-injection", "pqvcs-cli-git/fault-injection"]
 
 [dependencies]
 # Lower-level domain crates with features forwarded as above so leaf command

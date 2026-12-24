@@ -26,6 +26,7 @@ from validate_artifact_schemas import (  # noqa: E402
 INVENTORY_SCHEMA = HERE / "schemas" / "rehearsal-inventory-v1.schema.json"
 TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "rehearse" / "types.rs"
 REHEARSAL_SCHEMA = HERE / "schemas" / "rehearsal-v1.schema.json"
+ORPHAN_REPORT_SCHEMA = HERE / "schemas" / "orphan-report-v1.schema.json"
 PAIRS_TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "rehearse" / "pairs_types.rs"
 PATHS_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "rehearse" / "paths.rs"
 
@@ -224,6 +225,76 @@ class RehearsalSchema(unittest.TestCase):
         kinds = re.findall(r'=> "([a-z-]+)"', PATHS_RS.read_text(encoding="utf-8"))
         kinds += ["other"]
         self.assertEqual(sorted(set(kinds)), sorted(defs["conflict"]["properties"]["kind"]["enum"]))
+
+
+class OrphanReportSchema(unittest.TestCase):
+    def setUp(self) -> None:
+        self.schema = load_json_strict(ORPHAN_REPORT_SCHEMA)
+
+    def errors(self, instance: dict) -> list[str]:
+        return validate_instance(instance, self.schema)
+
+    def sample(self, findings: list[dict] | None = None, ok: bool = True) -> dict:
+        return {
+            "schema": "ordinality.cli.v1",
+            "command": "workspace doctor",
+            "ok": True,
+            "data": {
+                "schema": "pqvcs/orphan-report/v1",
+                "primary_root": "/tmp/repo",
+                "ok": ok,
+                "workspaces": [
+                    {
+                        "id": "primary",
+                        "name": "primary",
+                        "role": "primary",
+                        "root": "/tmp/repo",
+                        "owner": None,
+                        "integration_target": None,
+                        "revision": "a" * 64,
+                        "status": "ok",
+                    }
+                ],
+                "findings": findings or [],
+            },
+        }
+
+    def test_schema_is_valid_draft_2020_12(self) -> None:
+        self.assertEqual(validate_metaschema(self.schema, source="orphan-report"), [])
+
+    def test_valid_empty_and_populated_reports_pass(self) -> None:
+        self.assertEqual(self.errors(self.sample()), [])
+        finding = {
+            "kind": "unsaved_files",
+            "severity": "warning",
+            "workspace_name": "ws1",
+            "workspace_id": "0" * 32,
+            "summary": "workspace 'ws1' has unsaved working-copy changes",
+            "preserved": "working-copy files were left untouched",
+            "recovery_command": "ord -C /tmp/ws1 save -m \"save ws1\"",
+            "path": "/tmp/ws1",
+        }
+        self.assertEqual(self.errors(self.sample([finding], ok=True)), [])
+
+    def test_unknown_kind_severity_and_schema_version_are_refused(self) -> None:
+        bad = self.sample(
+            [
+                {
+                    "kind": "unknown_kind",
+                    "severity": "warning",
+                    "workspace_name": "primary",
+                    "workspace_id": "primary",
+                    "summary": "x",
+                    "preserved": "y",
+                    "recovery_command": "z",
+                    "path": None,
+                }
+            ]
+        )
+        self.assertTrue(self.errors(bad))
+        bad_ver = self.sample()
+        bad_ver["data"]["schema"] = "pqvcs/orphan-report/v2"
+        self.assertTrue(self.errors(bad_ver))
 
 
 if __name__ == "__main__":

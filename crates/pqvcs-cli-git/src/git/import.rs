@@ -1040,6 +1040,7 @@ fn update_refs(
     names.extend(
         view.branches()
             .iter()
+            .filter(|(branch, _)| !pqvcs_cli_core::workspace::is_workspace_branch(branch))
             .map(|(branch, _)| ref_for_branch(branch)),
     );
     names.extend(view.tags().iter().map(|(tag, _)| ref_for_tag(tag)));

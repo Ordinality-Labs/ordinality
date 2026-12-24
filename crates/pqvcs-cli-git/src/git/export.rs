@@ -103,7 +103,12 @@ pub(crate) fn export_with_config(
     for revision in wc
         .parents
         .iter()
-        .chain(view.branches().iter().map(|(_, id)| id))
+        .chain(
+            view.branches()
+                .iter()
+                .filter(|(name, _)| !pqvcs_cli_core::workspace::is_workspace_branch(name))
+                .map(|(_, id)| id),
+        )
         .chain(view.tags().iter().map(|(_, id)| id))
     {
         exporter.resolve(revision, &view.working_copy)?;
@@ -1204,6 +1209,9 @@ fn plan_refs(
 ) -> Result<(), CliError> {
     let mut branches = BTreeMap::new();
     for (branch, revision) in view.branches() {
+        if pqvcs_cli_core::workspace::is_workspace_branch(branch) {
+            continue;
+        }
         let name = ref_for_branch(branch);
         let target = match planned(resolved, revision)? {
             Ok(git) => Some(git.clone()),
