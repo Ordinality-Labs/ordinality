@@ -60,7 +60,7 @@ fn at_at_minus_and_main() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::SAVE,
         &view(&wc, Some(&parent)),
         &[parent.clone(), wc.clone()],
@@ -101,7 +101,7 @@ fn change_prefix_names_the_latest_revision_including_rescues() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::RESCUE,
         &v,
         std::slice::from_ref(&rescue),
@@ -183,7 +183,7 @@ fn resolves_non_main_hyphenated_parked_and_kz_branch_names() {
         record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::SNAPSHOT,
             &view(rev, None),
             std::slice::from_ref(rev),
@@ -206,7 +206,7 @@ fn resolves_non_main_hyphenated_parked_and_kz_branch_names() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::SAVE,
         &v,
         &[r3.clone(), wc.clone()],
@@ -245,7 +245,7 @@ fn resolves_chained_parent_and_tilde_offsets_and_rejects_invalid_ones() {
         record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::SNAPSHOT,
             &view(rev, None),
             std::slice::from_ref(rev),
@@ -265,7 +265,7 @@ fn resolves_chained_parent_and_tilde_offsets_and_rejects_invalid_ones() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::SAVE,
         &v,
         &[r3.clone(), wc.clone()],
@@ -348,7 +348,7 @@ fn resolve_set_evaluates_ranges_merges_functions_and_operators() {
         record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::SNAPSHOT,
             &view(rev, None),
             std::slice::from_ref(rev),
@@ -368,7 +368,7 @@ fn resolve_set_evaluates_ranges_merges_functions_and_operators() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::SNAPSHOT,
         &v,
         std::slice::from_ref(&m),
@@ -547,7 +547,7 @@ fn resolves_caret_parent_selection_and_preserves_exact_branch_priority() {
         record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::SNAPSHOT,
             &view(rev, None),
             std::slice::from_ref(rev),
@@ -566,7 +566,7 @@ fn resolves_caret_parent_selection_and_preserves_exact_branch_priority() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::SNAPSHOT,
         &v,
         std::slice::from_ref(&top),
@@ -635,7 +635,7 @@ fn revset_aliases_expand_preserve_branch_priority_and_bound_recursion() {
         record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::SNAPSHOT,
             &view(rev, None),
             std::slice::from_ref(rev),
@@ -647,7 +647,7 @@ fn revset_aliases_expand_preserve_branch_priority_and_bound_recursion() {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::SNAPSHOT,
         &v,
         std::slice::from_ref(&r2),

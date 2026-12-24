@@ -334,13 +334,15 @@ class HarnessValidationTests(unittest.TestCase):
             root = Path(temp_name)
             path_dir = root / "bin"
             path_dir.mkdir()
-            path_ord = path_dir / "ord"
+            host_is_windows = os.name == "nt" or sys.platform == "win32"
+            path_ord = path_dir / ("ord.exe" if host_is_windows else "ord")
             path_ord.write_text("#!/bin/sh\n", encoding="utf-8")
-            path_ord.chmod(0o755)
+            if not host_is_windows:
+                path_ord.chmod(0o755)
             selected = demo_contract.select_ord_bin(
                 None,
                 env={"PATH": str(path_dir)},
-                is_windows=False,
+                is_windows=host_is_windows,
                 base_dir=root,
             )
             self.assertEqual(selected, str(path_ord))

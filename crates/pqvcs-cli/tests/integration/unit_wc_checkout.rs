@@ -591,7 +591,7 @@ fn a_read_only_file_is_pending_until_retried() {
     #[allow(clippy::permissions_set_readonly_false)]
     perm.set_readonly(false);
     fs::set_permissions(&path, perm).unwrap();
-    let r = retry_pending_report(&f.repo, &mut f.idx, &f.device).unwrap();
+    let r = retry_pending_report(&f.repo, &mut f.idx, f.device).unwrap();
     assert_eq!(r.written, vec![b"a.txt".to_vec()]);
     assert_eq!(read(&f, "a.txt").unwrap(), b"two");
     assert!(matches!(record_of(&f, "a.txt"), Some(PathState::Normal(_))));
@@ -619,7 +619,7 @@ fn a_file_held_open_is_pending_until_retried() {
     drop(held);
     assert_eq!(read(&f, "a.txt").unwrap(), b"one");
     assert!(!snap(&mut f));
-    let r = retry_pending_report(&f.repo, &mut f.idx, &f.device).unwrap();
+    let r = retry_pending_report(&f.repo, &mut f.idx, f.device).unwrap();
     assert_eq!(r.written, vec![b"a.txt".to_vec()]);
     assert_eq!(read(&f, "a.txt").unwrap(), b"two");
 }
@@ -671,13 +671,13 @@ fn resume_removes_a_marker_whose_operation_was_never_recorded() {
     let from = current_tree(&f);
     let to = tree_of(&f, &with(current_flat(&f), "a", Some(file(&f, b"2"))));
     begin(&f.repo, &from, &to).unwrap();
-    assert!(resume_report(&f.repo, &mut f.idx, &f.device)
+    assert!(resume_report(&f.repo, &mut f.idx, f.device)
         .unwrap()
         .is_none());
     assert!(!marker_path(&f.repo).exists());
     assert_eq!(read(&f, "a").unwrap(), b"1");
     // No marker: nothing to do.
-    assert!(resume_report(&f.repo, &mut f.idx, &f.device)
+    assert!(resume_report(&f.repo, &mut f.idx, f.device)
         .unwrap()
         .is_none());
 }
@@ -835,7 +835,7 @@ fn blocked_file_to_directory_replacement_resumes_after_clearing_readonly() {
 
     // Retrying while still read-only must keep both the pending removal and
     // the blocked replacement record intact.
-    let r_still_blocked = retry_pending_report(&f.repo, &mut f.idx, &f.device).unwrap();
+    let r_still_blocked = retry_pending_report(&f.repo, &mut f.idx, f.device).unwrap();
     assert_eq!(
         with_reasons(&f, &r_still_blocked.pending),
         vec![(b"config".to_vec(), b"read-only file".to_vec())]
@@ -851,7 +851,7 @@ fn blocked_file_to_directory_replacement_resumes_after_clearing_readonly() {
     perm.set_readonly(false);
     fs::set_permissions(&path, perm).unwrap();
 
-    let r = retry_pending_report(&f.repo, &mut f.idx, &f.device).unwrap();
+    let r = retry_pending_report(&f.repo, &mut f.idx, f.device).unwrap();
     assert_eq!(r.removed, vec![b"config".to_vec()]);
     assert_eq!(r.written, vec![b"config/settings.toml".to_vec()]);
     assert_eq!(read(&f, "config/settings.toml").unwrap(), b"new");
@@ -899,7 +899,7 @@ fn blocked_directory_to_file_replacement_resumes_after_clearing_readonly() {
     assert_eq!(current_tree(&f), to);
 
     // Retrying while still read-only must keep the blocked parent target.
-    let r_still_blocked = retry_pending_report(&f.repo, &mut f.idx, &f.device).unwrap();
+    let r_still_blocked = retry_pending_report(&f.repo, &mut f.idx, f.device).unwrap();
     assert_eq!(
         with_reasons(&f, &r_still_blocked.pending),
         vec![(
@@ -918,7 +918,7 @@ fn blocked_directory_to_file_replacement_resumes_after_clearing_readonly() {
     perm.set_readonly(false);
     fs::set_permissions(&path, perm).unwrap();
 
-    let r = retry_pending_report(&f.repo, &mut f.idx, &f.device).unwrap();
+    let r = retry_pending_report(&f.repo, &mut f.idx, f.device).unwrap();
     assert_eq!(r.removed, vec![b"config/sub/settings.toml".to_vec()]);
     assert_eq!(r.written, vec![b"config".to_vec()]);
     assert_eq!(read(&f, "config").unwrap(), b"new");

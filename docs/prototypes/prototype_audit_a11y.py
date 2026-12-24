@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HTML accessibility parsers and checks for 1280px Ordinality prototypes."""
+"""Accessibility HTML parsers and audit helpers for 1280px Ordinality prototypes."""
 
 from __future__ import annotations
 

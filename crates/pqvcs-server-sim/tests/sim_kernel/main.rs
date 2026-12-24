@@ -9,6 +9,7 @@ mod atc04_at08_client_land_sync;
 mod change_proof_verified;
 mod local_agent_environment;
 mod m6_archive;
+mod m6_cache;
 mod m6_export;
 mod m6_journey;
 mod m6_pilot;
@@ -18,15 +19,15 @@ pub mod m6_signed_proof;
 mod m6_witness;
 mod m7_foreign_archive_scope;
 mod regional_status_proof;
+pub mod test_keys;
 
 use pqvcs_server_sim::test_common as common_base;
 
 #[allow(unused_imports)]
 mod common {
-    pub use super::common_base::{
-        b, charge, fill_id, git_closure_privacy, publication, RingNativeHasher,
-    };
+    pub use super::common_base::{b, charge, git_closure_privacy, publication, RingNativeHasher};
     pub use super::m6_signed_proof;
+    pub use super::test_keys;
 
     pub mod encoding {
         use pqvcs_kernel::crypto::KeyPair;

@@ -125,6 +125,55 @@ class M8LabTests(unittest.TestCase):
             m8_lab.start_lab(lab_dir, empty_bins)
         self.assertEqual(ctx.exception.code, "ERR_M8_LAB_BINARY_MISSING")
 
+    def test_binary_pins_and_up_launch_pqvcs_hosted_service_daemon_subcommands(self) -> None:
+        from unittest import mock
+
+        repo_root = self.root / "repo"
+        bin_dir = repo_root / "target" / "release"
+        bin_dir.mkdir(parents=True)
+        bin_name = "pqvcs-hosted-service.exe" if m8_lab.os.name == "nt" else "pqvcs-hosted-service"
+        fake_bin = bin_dir / bin_name
+        fake_bin.write_bytes(b"fake-hosted-service-binary")
+
+        lab_dir = self.root / "lab-spawn"
+        summary = m8_lab.init_lab(lab_dir, host="127.0.0.1", base_port=28500, repo_root=repo_root)
+        profile = json.loads(Path(summary["profilePath"]).read_text(encoding="utf-8"))
+        expected_sha = m8_lab.sha384_file(fake_bin)
+        for pin_key in ("backup-custody", "telemetry-server", "witness-operator"):
+            pin = profile["m8"]["binaryPins"][pin_key]
+            self.assertTrue(pin["path"].endswith(bin_name), pin)
+            self.assertEqual(pin["sha384"], expected_sha)
+
+        spawned_cmds: list[list[str]] = []
+        next_pid = 40000
+
+        def fake_popen(cmd: list[str], **kwargs: object) -> mock.MagicMock:
+            nonlocal next_pid
+            next_pid += 1
+            spawned_cmds.append(list(cmd))
+            proc = mock.MagicMock()
+            proc.pid = next_pid
+            return proc
+
+        with mock.patch.object(m8_lab.subprocess, "Popen", side_effect=fake_popen):
+            started = m8_lab.start_lab(lab_dir, bin_dir)
+
+        self.assertEqual(len(started["started"]), 6)
+        self.assertEqual(len(spawned_cmds), 6)
+        expected_subcommands = [
+            "backup-custody",
+            "telemetry-server",
+            "witness-operator",
+            "witness-operator",
+            "witness-operator",
+            "witness-operator",
+        ]
+        self.assertEqual([cmd[1:4] for cmd in spawned_cmds], [["daemon", sub, "--config"] for sub in expected_subcommands])
+        for cmd in spawned_cmds:
+            self.assertEqual(Path(cmd[0]).resolve(), fake_bin.resolve())
+            self.assertTrue(Path(cmd[4]).is_file())
+        self.assertEqual(len({cmd[4] for cmd in spawned_cmds}), 6)
+
     def test_privacy_guard_no_hardcoded_home_paths(self) -> None:
         for name in ("m8_lab.py", "README.md", "test_m8_lab.py"):
             content = (LAB_DIR / name).read_text(encoding="utf-8")

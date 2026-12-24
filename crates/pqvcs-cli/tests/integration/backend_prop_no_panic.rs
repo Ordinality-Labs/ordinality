@@ -5,8 +5,9 @@
 //! that seed, the target and command, and the exact input bytes.
 
 use std::fs;
+use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Output;
 use std::sync::LazyLock;
 
@@ -39,12 +40,6 @@ const HASH: HashAlgorithm = HashAlgorithm::Sha384;
 const PROFILE: Profile = Profile::Default;
 const SMALL_CONTENT: &[u8] = b"small file for no-panic fixture\n";
 
-#[derive(Debug, Clone)]
-struct FileBytes {
-    rel: PathBuf,
-    bytes: Vec<u8>,
-}
-
 #[derive(Debug, Clone, Default)]
 struct TargetPaths {
     signer: PathBuf,
@@ -59,55 +54,17 @@ struct TargetPaths {
     object_conflict: PathBuf,
 }
 
-#[derive(Debug, Clone)]
 struct Template {
-    sor_files: Vec<FileBytes>,
-    key_files: Vec<FileBytes>,
+    ord: OrdHarness,
     paths: TargetPaths,
+    valid_targets: [Vec<u8>; TARGETS.len()],
 }
 
-fn capture_tree(root: &Path) -> Vec<FileBytes> {
-    fn walk(dir: &Path, root: &Path, out: &mut Vec<FileBytes>) {
-        for entry in fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            let meta = fs::symlink_metadata(&path).unwrap();
-            if meta.is_dir() {
-                walk(&path, root, out);
-            } else if meta.is_file() {
-                out.push(FileBytes {
-                    rel: path.strip_prefix(root).unwrap().to_path_buf(),
-                    bytes: fs::read(&path).unwrap(),
-                });
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(root, root, &mut out);
-    out.sort_by(|a, b| a.rel.cmp(&b.rel));
-    out
-}
-
-fn write_tree(root: &Path, files: &[FileBytes]) {
-    fs::create_dir_all(root).unwrap();
-    for file in files {
-        let path = root.join(&file.rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, &file.bytes).unwrap();
+impl Template {
+    fn valid_bytes(&self, target: Target) -> &[u8] {
+        &self.valid_targets[target.index()]
     }
 }
-
-#[cfg(unix)]
-fn protect_key_dir(dir: &Path, files: &[FileBytes]) {
-    use std::os::unix::fs::PermissionsExt;
-
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
-    for file in files {
-        fs::set_permissions(dir.join(&file.rel), fs::Permissions::from_mode(0o600)).unwrap();
-    }
-}
-
-#[cfg(not(unix))]
-fn protect_key_dir(_dir: &Path, _files: &[FileBytes]) {}
 
 fn object_rel(repo: &Repo, id: &ObjectId) -> PathBuf {
     repo.store()
@@ -249,6 +206,7 @@ fn build_template() -> Template {
     // A dead agent run: real delegation and active files in `.ord/runs`.
     let run = [0x42; 16];
     let agent_key = KeyPair::generate(PROFILE).unwrap();
+    let now = pqvcs_kernel::clock::Clock::now(&pqvcs_kernel::clock::SystemClock);
     let delegation_record = DelegationRecord {
         delegator: device.key().key_id(),
         agent_public_key: agent_key.public().clone(),
@@ -259,8 +217,8 @@ fn build_template() -> Template {
             patterns: vec![b"**".to_vec()],
             actions: ActionType::ALL.to_vec(),
         }],
-        not_before: 0,
-        expiry: u64::MAX,
+        not_before: now.saturating_sub(1_000),
+        expiry: now.saturating_add(3_600_000),
     };
     let delegation = SignedRecord::sign(&delegation_record, device.key(), PROFILE).unwrap();
     publish_delegation(&repo, &run, &delegation, device.key().public()).unwrap();
@@ -314,18 +272,18 @@ fn build_template() -> Template {
 
     drop(idx);
     drop(repo);
-    let template = Template {
-        sor_files: capture_tree(&ord.work().join(".ord")),
-        key_files: capture_tree(&ord.key_dir()),
+    let template_ord_dir = ord.work().join(".ord");
+    let valid_targets = TARGETS.map(|target| {
+        let rel = target.rel(&paths);
+        fs::read(template_ord_dir.join(&rel)).unwrap_or_else(|e| {
+            panic!("template repository file {} is missing: {e}", rel.display())
+        })
+    });
+    Template {
+        ord,
         paths,
-    };
-    drop(ord);
-    template
-}
-
-fn template() -> &'static Template {
-    static TEMPLATE: LazyLock<Template> = LazyLock::new(build_template);
-    &TEMPLATE
+        valid_targets,
+    }
 }
 
 fn golden_encodings() -> &'static [Vec<u8>] {
@@ -414,23 +372,43 @@ impl Target {
         }
     }
 
-    fn rel(self, t: &Template) -> PathBuf {
+    const fn index(self) -> usize {
+        match self {
+            Self::Config => 0,
+            Self::Oplog => 1,
+            Self::WcState => 2,
+            Self::CheckoutPending => 3,
+            Self::Active => 4,
+            Self::Delegation => 5,
+            Self::Signer => 6,
+            Self::Lock => 7,
+            Self::ObjectView => 8,
+            Self::ObjectChange => 9,
+            Self::ObjectTree => 10,
+            Self::ObjectBlob => 11,
+            Self::ObjectManifest => 12,
+            Self::ObjectChunk => 13,
+            Self::ObjectConflict => 14,
+        }
+    }
+
+    fn rel(self, paths: &TargetPaths) -> PathBuf {
         match self {
             Self::Config => PathBuf::from("config"),
             Self::Oplog => PathBuf::from("oplog"),
             Self::WcState => PathBuf::from("wc-state"),
             Self::CheckoutPending => PathBuf::from("checkout-pending"),
-            Self::Active => t.paths.active.clone(),
-            Self::Delegation => t.paths.delegation.clone(),
-            Self::Signer => t.paths.signer.clone(),
+            Self::Active => paths.active.clone(),
+            Self::Delegation => paths.delegation.clone(),
+            Self::Signer => paths.signer.clone(),
             Self::Lock => PathBuf::from("lock"),
-            Self::ObjectView => t.paths.object_view.clone(),
-            Self::ObjectChange => t.paths.object_change.clone(),
-            Self::ObjectTree => t.paths.object_tree.clone(),
-            Self::ObjectBlob => t.paths.object_blob.clone(),
-            Self::ObjectManifest => t.paths.object_manifest.clone(),
-            Self::ObjectChunk => t.paths.object_chunk.clone(),
-            Self::ObjectConflict => t.paths.object_conflict.clone(),
+            Self::ObjectView => paths.object_view.clone(),
+            Self::ObjectChange => paths.object_change.clone(),
+            Self::ObjectTree => paths.object_tree.clone(),
+            Self::ObjectBlob => paths.object_blob.clone(),
+            Self::ObjectManifest => paths.object_manifest.clone(),
+            Self::ObjectChunk => paths.object_chunk.clone(),
+            Self::ObjectConflict => paths.object_conflict.clone(),
         }
     }
 }
@@ -561,24 +539,21 @@ fn input_for(seed: u64, valid: &[u8]) -> Vec<u8> {
     }
 }
 
-fn find_file<'a>(files: &'a [FileBytes], rel: &Path) -> &'a [u8] {
-    files
-        .iter()
-        .find(|f| f.rel == rel)
-        .unwrap_or_else(|| panic!("captured repository file {} is missing", rel.display()))
-        .bytes
-        .as_slice()
-}
-
-fn instantiate(seed: u64, input: &[u8], target: Target) -> OrdHarness {
-    let t = template();
-    let ord = OrdHarness::new("no-panic-case");
-    let sor_root = ord.work().join(".ord");
-    write_tree(&sor_root, &t.sor_files);
-    write_tree(&ord.key_dir(), &t.key_files);
-    protect_key_dir(&ord.key_dir(), &t.key_files);
-    let path = sor_root.join(target.rel(t));
+fn instantiate(t: &Template, seed: u64, input: &[u8], target: Target) -> OrdHarness {
+    let ord = OrdHarness::sharing_keys("no-panic-case", &t.ord);
+    let ord_root = ord.work().join(".ord");
+    crate::common::fixture::copy_dir_linking_objects(&t.ord.work().join(".ord"), &ord_root);
+    let path = ord_root.join(target.rel(&t.paths));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => panic!(
+            "seed {seed}: couldn't unlink {} at {}: {e}",
+            target.label(),
+            path.display()
+        ),
+    }
     fs::write(&path, input).unwrap_or_else(|e| {
         panic!(
             "seed {seed}: couldn't replace {} at {}: {e}",
@@ -691,13 +666,12 @@ fn decode_in_process(seed: u64, input: &[u8], ord: &OrdHarness) {
     });
 }
 
-fn run_case(seed: u64) {
-    let t = template();
+fn run_case(t: &Template, seed: u64) {
     let target = TARGETS[seed as usize % TARGETS.len()];
-    let valid = find_file(&t.sor_files, &target.rel(t));
+    let valid = t.valid_bytes(target);
     let input = input_for(seed, valid);
     let command = command_for(target, seed);
-    let ord = instantiate(seed, &input, target);
+    let ord = instantiate(t, seed, &input, target);
 
     decode_in_process(seed, &input, &ord);
 
@@ -720,16 +694,18 @@ fn run_no_panic_shard(shard: usize) {
     if range.is_empty() {
         return;
     }
+    let template = build_template();
     let seeds: Vec<u64> = range.collect();
     let worker_count = crate::common::workers().min(seeds.len()).max(1);
     std::thread::scope(|scope| {
         let mut workers = Vec::new();
         for worker in 0..worker_count {
+            let template = &template;
             let seeds = &seeds;
             workers.push(scope.spawn(move || {
                 let mut idx = worker;
                 while idx < seeds.len() {
-                    run_case(seeds[idx]);
+                    run_case(template, seeds[idx]);
                     idx += worker_count;
                 }
             }));
@@ -738,6 +714,24 @@ fn run_no_panic_shard(shard: usize) {
             worker.join().unwrap();
         }
     });
+    let template_ord_dir = template.ord.work().join(".ord");
+    for target in TARGETS {
+        let path = template_ord_dir.join(target.rel(&template.paths));
+        let after = fs::read(&path).unwrap_or_else(|e| {
+            panic!(
+                "shard {shard}: template {} missing after cases at {}: {e}",
+                target.label(),
+                path.display()
+            )
+        });
+        assert_eq!(
+            after,
+            template.valid_bytes(target),
+            "shard {shard}: template {} was mutated at {}",
+            target.label(),
+            path.display()
+        );
+    }
 }
 
 // Feature: m2-local-daily-driver, Property 4: No panic on arbitrary M2 bytes

@@ -7,41 +7,209 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::c_void;
+use std::ffi::{c_void, CStr};
 use std::fs::File;
 use std::io;
-use std::mem::{size_of, size_of_val};
+use std::mem::{size_of, size_of_val, transmute};
 use std::os::windows::io::AsRawHandle;
 use std::ptr::{self, NonNull};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use windows_sys::core::BOOL;
+#[cfg(test)]
+use windows_sys::core::PCWSTR;
+use windows_sys::core::{BOOL, PCSTR};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, HLOCAL,
+    CloseHandle, LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FARPROC, HANDLE, HLOCAL,
+    HMODULE, WIN32_ERROR,
 };
-use windows_sys::Win32::Security::Authorization::{
-    GetSecurityInfo, SetSecurityInfo, SE_FILE_OBJECT,
-};
+use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SE_OBJECT_TYPE};
 use windows_sys::Win32::Security::{
-    CheckTokenMembership, CopySid, CreateWellKnownSid, DuplicateToken, EqualSid, GetLengthSid,
-    GetSecurityDescriptorOwner, GetTokenInformation, IsValidSid, SecurityImpersonation, TokenUser,
-    WinBuiltinAdministratorsSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_MAX_SID_SIZE, TOKEN_DUPLICATE, TOKEN_QUERY, TOKEN_USER,
+    SecurityImpersonation, TokenUser, WinBuiltinAdministratorsSid, ACL,
+    OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_IMPERSONATION_LEVEL, SECURITY_MAX_SID_SIZE, TOKEN_ACCESS_MASK, TOKEN_DUPLICATE,
+    TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, WELL_KNOWN_SID_TYPE,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn LoadLibraryExW(lp_lib_file_name: *const u16, h_file: HANDLE, dw_flags: u32) -> HMODULE;
+    fn GetProcAddress(h_module: HMODULE, lp_proc_name: PCSTR) -> FARPROC;
+}
+
+type OpenProcessTokenFn = unsafe extern "system" fn(HANDLE, TOKEN_ACCESS_MASK, *mut HANDLE) -> BOOL;
+type DuplicateTokenFn =
+    unsafe extern "system" fn(HANDLE, SECURITY_IMPERSONATION_LEVEL, *mut HANDLE) -> BOOL;
+type IsValidSidFn = unsafe extern "system" fn(PSID) -> BOOL;
+type GetLengthSidFn = unsafe extern "system" fn(PSID) -> u32;
+type CopySidFn = unsafe extern "system" fn(u32, PSID, PSID) -> BOOL;
+type EqualSidFn = unsafe extern "system" fn(PSID, PSID) -> BOOL;
+type GetTokenInformationFn =
+    unsafe extern "system" fn(HANDLE, TOKEN_INFORMATION_CLASS, *mut c_void, u32, *mut u32) -> BOOL;
+type CreateWellKnownSidFn =
+    unsafe extern "system" fn(WELL_KNOWN_SID_TYPE, PSID, PSID, *mut u32) -> BOOL;
+type CheckTokenMembershipFn = unsafe extern "system" fn(HANDLE, PSID, *mut BOOL) -> BOOL;
+type GetSecurityInfoFn = unsafe extern "system" fn(
+    HANDLE,
+    SE_OBJECT_TYPE,
+    OBJECT_SECURITY_INFORMATION,
+    *mut PSID,
+    *mut PSID,
+    *mut *mut ACL,
+    *mut *mut ACL,
+    *mut PSECURITY_DESCRIPTOR,
+) -> WIN32_ERROR;
+type SetSecurityInfoFn = unsafe extern "system" fn(
+    HANDLE,
+    SE_OBJECT_TYPE,
+    OBJECT_SECURITY_INFORMATION,
+    PSID,
+    PSID,
+    *const ACL,
+    *const ACL,
+) -> WIN32_ERROR;
+type GetSecurityDescriptorOwnerFn =
+    unsafe extern "system" fn(PSECURITY_DESCRIPTOR, *mut PSID, *mut BOOL) -> BOOL;
+#[cfg(test)]
+type ConvertStringSidToSidWFn = unsafe extern "system" fn(PCWSTR, *mut PSID) -> BOOL;
+
+/// Dynamically resolved `ADVAPI32.dll` function table.
+///
+/// Loading `advapi32.dll` on first ownership check rather than via static PE
+/// imports keeps fast-path `ord` invocations from mapping security DLLs at
+/// process startup. The module handle stays loaded for the process lifetime so
+/// cached function pointers remain valid.
+struct Advapi32Api {
+    open_process_token: OpenProcessTokenFn,
+    duplicate_token: DuplicateTokenFn,
+    is_valid_sid: IsValidSidFn,
+    get_length_sid: GetLengthSidFn,
+    copy_sid: CopySidFn,
+    equal_sid: EqualSidFn,
+    get_token_information: GetTokenInformationFn,
+    create_well_known_sid: CreateWellKnownSidFn,
+    check_token_membership: CheckTokenMembershipFn,
+    get_security_info: GetSecurityInfoFn,
+    set_security_info: SetSecurityInfoFn,
+    get_security_descriptor_owner: GetSecurityDescriptorOwnerFn,
+    #[cfg(test)]
+    convert_string_sid_to_sid_w: ConvertStringSidToSidWFn,
+}
+
+static ADVAPI32_API: OnceLock<Advapi32Api> = OnceLock::new();
+static ADVAPI32_API_INIT: Mutex<()> = Mutex::new(());
+
+/// UTF-16 NUL-terminated `"advapi32.dll"` for `LoadLibraryExW`.
+const ADVAPI32_DLL_WIDE: &[u16] = &[
+    b'a' as u16,
+    b'd' as u16,
+    b'v' as u16,
+    b'a' as u16,
+    b'p' as u16,
+    b'i' as u16,
+    b'3' as u16,
+    b'2' as u16,
+    b'.' as u16,
+    b'd' as u16,
+    b'l' as u16,
+    b'l' as u16,
+    0,
+];
+
+/// Resolves a single exported symbol from `module` via `GetProcAddress`.
+///
+/// # Safety
+/// `module` must be a valid, loaded `HMODULE` that remains loaded for the
+/// lifetime of the returned function pointer.
+unsafe fn resolve_raw_proc(
+    module: HMODULE,
+    name: &'static CStr,
+) -> io::Result<unsafe extern "system" fn() -> isize> {
+    // SAFETY: Caller guarantees `module` is valid and `name` is NUL-terminated.
+    let Some(proc_addr) = (unsafe { GetProcAddress(module, name.as_ptr().cast::<u8>() as PCSTR) })
+    else {
+        return Err(io::Error::last_os_error());
+    };
+    Ok(proc_addr)
+}
+
+fn load_advapi32_api() -> io::Result<Advapi32Api> {
+    // SAFETY: `ADVAPI32_DLL_WIDE` is a NUL-terminated UTF-16 string and
+    // `LOAD_LIBRARY_SEARCH_SYSTEM32` restricts resolution to System32.
+    let module = unsafe {
+        LoadLibraryExW(
+            ADVAPI32_DLL_WIDE.as_ptr(),
+            ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if module.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    macro_rules! resolve {
+        ($name:literal, $ty:ty) => {{
+            let raw = resolve_raw_proc(module, $name)?;
+            transmute::<unsafe extern "system" fn() -> isize, $ty>(raw)
+        }};
+    }
+    // SAFETY: `module` is a valid loaded handle for `advapi32.dll` (never
+    // unloaded for process lifetime) and every target function pointer type
+    // matches the exact `windows-sys` declaration for the named export.
+    unsafe {
+        Ok(Advapi32Api {
+            open_process_token: resolve!(c"OpenProcessToken", OpenProcessTokenFn),
+            duplicate_token: resolve!(c"DuplicateToken", DuplicateTokenFn),
+            is_valid_sid: resolve!(c"IsValidSid", IsValidSidFn),
+            get_length_sid: resolve!(c"GetLengthSid", GetLengthSidFn),
+            copy_sid: resolve!(c"CopySid", CopySidFn),
+            equal_sid: resolve!(c"EqualSid", EqualSidFn),
+            get_token_information: resolve!(c"GetTokenInformation", GetTokenInformationFn),
+            create_well_known_sid: resolve!(c"CreateWellKnownSid", CreateWellKnownSidFn),
+            check_token_membership: resolve!(c"CheckTokenMembership", CheckTokenMembershipFn),
+            get_security_info: resolve!(c"GetSecurityInfo", GetSecurityInfoFn),
+            set_security_info: resolve!(c"SetSecurityInfo", SetSecurityInfoFn),
+            get_security_descriptor_owner: resolve!(
+                c"GetSecurityDescriptorOwner",
+                GetSecurityDescriptorOwnerFn
+            ),
+            #[cfg(test)]
+            convert_string_sid_to_sid_w: resolve!(
+                c"ConvertStringSidToSidW",
+                ConvertStringSidToSidWFn
+            ),
+        })
+    }
+}
+
+fn advapi32() -> io::Result<&'static Advapi32Api> {
+    if let Some(api) = ADVAPI32_API.get() {
+        return Ok(api);
+    }
+    let _guard = ADVAPI32_API_INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(api) = ADVAPI32_API.get() {
+        return Ok(api);
+    }
+    let api = load_advapi32_api()?;
+    Ok(ADVAPI32_API.get_or_init(|| api))
+}
 
 /// Owned Win32 kernel handle, released via `CloseHandle` on drop.
 struct OwnedHandle(HANDLE);
 
 impl OwnedHandle {
     fn open_current_process_token(access: u32) -> io::Result<Self> {
+        let api = advapi32()?;
         let mut handle: HANDLE = ptr::null_mut();
         // SAFETY: `GetCurrentProcess` returns a pseudo-handle valid for the
         // calling process (which must not be closed). `handle` is a valid
         // writable out-parameter for `OpenProcessToken`.
-        let ok = unsafe { OpenProcessToken(GetCurrentProcess(), access, &mut handle) };
+        let ok = unsafe { (api.open_process_token)(GetCurrentProcess(), access, &mut handle) };
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -54,10 +222,11 @@ impl OwnedHandle {
     }
 
     fn duplicate_impersonation(&self) -> io::Result<Self> {
+        let api = advapi32()?;
         let mut dup: HANDLE = ptr::null_mut();
         // SAFETY: `self.0` is an open token handle opened with `TOKEN_DUPLICATE`
         // and `dup` is a valid writable out-parameter.
-        let ok = unsafe { DuplicateToken(self.0, SecurityImpersonation, &mut dup) };
+        let ok = unsafe { (api.duplicate_token)(self.0, SecurityImpersonation, &mut dup) };
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -126,6 +295,7 @@ impl Sid {
     ///
     /// Returns an `InvalidData` error if `source` is null or fails `IsValidSid`.
     fn copy_from_raw(source: PSID) -> io::Result<Self> {
+        let api = advapi32()?;
         if source.is_null() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -135,7 +305,7 @@ impl Sid {
         // SAFETY: `source` is non-null and points to a SID returned by a
         // succeeding Win32 API for the duration of this call. `IsValidSid`
         // validates the structure before `GetLengthSid` and `CopySid` read it.
-        let valid = unsafe { IsValidSid(source) };
+        let valid = unsafe { (api.is_valid_sid)(source) };
         if valid == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -144,7 +314,7 @@ impl Sid {
         }
         // SAFETY: `IsValidSid(source)` succeeded above, so `GetLengthSid` is
         // valid on `source`.
-        let len = unsafe { GetLengthSid(source) };
+        let len = unsafe { (api.get_length_sid)(source) };
         let len_usize = usize::try_from(len).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidData, "Windows SID length overflow")
         })?;
@@ -159,7 +329,7 @@ impl Sid {
         // SAFETY: `words` is 4-byte aligned and holds at least `len` writable
         // bytes (`word_count * 4 >= len`), and `source` is a valid SID of
         // length `len`.
-        let ok = unsafe { CopySid(len, words.as_mut_ptr().cast(), source) };
+        let ok = unsafe { (api.copy_sid)(len, words.as_mut_ptr().cast(), source) };
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -169,9 +339,12 @@ impl Sid {
 
 impl PartialEq for Sid {
     fn eq(&self, other: &Self) -> bool {
+        let Ok(api) = advapi32() else {
+            return false;
+        };
         // SAFETY: Both `self` and `other` hold valid, initialized, 4-byte
         // aligned SIDs produced by `CopySid` or `CreateWellKnownSid`.
-        unsafe { EqualSid(self.as_psid(), other.as_psid()) != 0 }
+        unsafe { (api.equal_sid)(self.as_psid(), other.as_psid()) != 0 }
     }
 }
 
@@ -235,6 +408,7 @@ fn query_current_process_sid() -> io::Result<Sid> {
     #[cfg(test)]
     PROCESS_SID_QUERY_COUNT.fetch_add(1, Ordering::Relaxed);
 
+    let api = advapi32()?;
     let token = OwnedHandle::open_current_process_token(TOKEN_QUERY)?;
     // `TOKEN_USER` plus a max-size SID fits well inside 128 bytes, so trying
     // an 8-byte-aligned stack buffer first completes in one Win32 call on the
@@ -248,7 +422,7 @@ fn query_current_process_sid() -> io::Result<Sid> {
     // `stack_buf` is 8-byte aligned and holds `stack_bytes` writable bytes.
     // `needed` is a valid writable `u32` out-parameter.
     let ok = unsafe {
-        GetTokenInformation(
+        (api.get_token_information)(
             token.as_raw(),
             TokenUser,
             stack_buf.as_mut_ptr().cast(),
@@ -284,7 +458,7 @@ fn query_current_process_sid() -> io::Result<Sid> {
         // `buf` holds `buf_bytes` writable bytes (`buf_bytes >= needed > 0`).
         // `needed` is a valid writable `u32` out-parameter.
         let ok = unsafe {
-            GetTokenInformation(
+            (api.get_token_information)(
                 token.as_raw(),
                 TokenUser,
                 buf.as_mut_ptr().cast(),
@@ -306,6 +480,7 @@ fn query_current_process_sid() -> io::Result<Sid> {
 
 /// Returns the well-known `BUILTIN\Administrators` SID.
 pub(crate) fn builtin_administrators_sid() -> io::Result<Sid> {
+    let api = advapi32()?;
     let mut len = SECURITY_MAX_SID_SIZE;
     let max_words = usize::try_from(len)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "SID buffer length overflow"))?
@@ -316,7 +491,7 @@ pub(crate) fn builtin_administrators_sid() -> io::Result<Sid> {
     // (`SECURITY_MAX_SID_SIZE`) writable bytes. Passing null for `domainsid`
     // requests the local well-known `BUILTIN\Administrators` SID.
     let ok = unsafe {
-        CreateWellKnownSid(
+        (api.create_well_known_sid)(
             WinBuiltinAdministratorsSid,
             ptr::null_mut(),
             words.as_mut_ptr().cast(),
@@ -335,6 +510,7 @@ pub(crate) fn builtin_administrators_sid() -> io::Result<Sid> {
 
 /// Checks whether the current process token is an enabled member of `sid`.
 pub(crate) fn current_token_is_member_of(sid: &Sid) -> io::Result<bool> {
+    let api = advapi32()?;
     let process_token = OwnedHandle::open_current_process_token(TOKEN_QUERY | TOKEN_DUPLICATE)?;
     let impersonation_token = process_token.duplicate_impersonation()?;
     let mut is_member: BOOL = 0;
@@ -343,7 +519,7 @@ pub(crate) fn current_token_is_member_of(sid: &Sid) -> io::Result<bool> {
     // `sid` is a valid initialized SID, and `is_member` is a valid writable
     // `BOOL` out-parameter.
     let ok = unsafe {
-        CheckTokenMembership(impersonation_token.as_raw(), sid.as_psid(), &mut is_member)
+        (api.check_token_membership)(impersonation_token.as_raw(), sid.as_psid(), &mut is_member)
     };
     if ok == 0 {
         return Err(io::Error::last_os_error());
@@ -362,13 +538,14 @@ pub(crate) fn current_token_is_admin_member() -> io::Result<bool> {
 /// Reads the owner SID from an open file or directory handle opened with
 /// `READ_CONTROL`.
 pub(crate) fn file_owner_sid(file: &File) -> io::Result<Option<Sid>> {
+    let api = advapi32()?;
     let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
 
     // SAFETY: `file.as_raw_handle()` is a valid open file/directory handle for
     // the duration of this call. `sd` receives a newly allocated security
     // descriptor owned by the caller and freed via `LocalBuf`.
     let code = unsafe {
-        GetSecurityInfo(
+        (api.get_security_info)(
             file.as_raw_handle(),
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION,
@@ -389,7 +566,8 @@ pub(crate) fn file_owner_sid(file: &File) -> io::Result<Option<Sid>> {
     // SAFETY: `sd.as_ptr()` is a valid security descriptor returned by
     // `GetSecurityInfo` and remains alive until `sd` drops after
     // `Sid::copy_from_raw` completes.
-    let ok = unsafe { GetSecurityDescriptorOwner(sd.as_ptr(), &mut owner, &mut defaulted) };
+    let ok =
+        unsafe { (api.get_security_descriptor_owner)(sd.as_ptr(), &mut owner, &mut defaulted) };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -402,12 +580,13 @@ pub(crate) fn file_owner_sid(file: &File) -> io::Result<Option<Sid>> {
 /// Sets the owner SID on an open file or directory handle opened with
 /// `WRITE_OWNER`.
 pub(crate) fn set_file_owner_sid(file: &File, owner: &Sid) -> io::Result<()> {
+    let api = advapi32()?;
     // SAFETY: `file.as_raw_handle()` is a valid open file/directory handle and
     // `owner.as_psid()` points to a valid initialized SID for the duration of
     // this call. Only `OWNER_SECURITY_INFORMATION` is requested, so the null
     // group/DACL/SACL pointers are ignored by `SetSecurityInfo`.
     let code = unsafe {
-        SetSecurityInfo(
+        (api.set_security_info)(
             file.as_raw_handle(),
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION,
@@ -426,15 +605,14 @@ pub(crate) fn set_file_owner_sid(file: &File, owner: &Sid) -> io::Result<()> {
 /// Parses an SDDL SID string (for example `"S-1-1-0"`) for Windows unit tests.
 #[cfg(test)]
 pub(crate) fn parse_sid(text: &str) -> io::Result<Sid> {
-    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
-
+    let api = advapi32()?;
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let mut raw_sid: PSID = ptr::null_mut();
 
     // SAFETY: `wide` is a NUL-terminated UTF-16 string and `raw_sid` receives a
     // `LocalAlloc`-allocated SID that is immediately wrapped in `LocalBuf` so
     // `LocalFree` runs on every return path.
-    let ok = unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut raw_sid) };
+    let ok = unsafe { (api.convert_string_sid_to_sid_w)(wide.as_ptr(), &mut raw_sid) };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }

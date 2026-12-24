@@ -49,13 +49,13 @@ impl Scratch {
         let root = fixture.repo.root();
         let out = real_git(root, &["init", "--template=", "-qb", "main"]);
         assert!(out.status.success(), "git init: {out:?}");
+        crate::common::git::append_git_config_at(
+            root,
+            "\n[user]\n\tname = Sync Test\n\temail = sync@ord.invalid\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+        );
         Git::find(root).unwrap();
         pqvcs_cli::git::colocate::colocate(&fixture.repo).unwrap();
-        let scratch = Self { fixture, _env: env };
-        scratch.git(&["config", "user.name", "Sync Test"]);
-        scratch.git(&["config", "user.email", "sync@ord.invalid"]);
-        scratch.git(&["config", "core.autocrlf", "false"]);
-        scratch
+        Self { fixture, _env: env }
     }
 
     fn git(&self, args: &[&str]) -> Vec<u8> {
@@ -98,7 +98,7 @@ impl Scratch {
         record(
             &self.fixture.repo,
             &mut self.fixture.idx,
-            &self.fixture.device,
+            self.fixture.device,
             op_type::SAVE,
             &view,
             &[tip, wc],
@@ -129,7 +129,7 @@ impl Scratch {
         resume_export(
             &self.fixture.repo,
             &mut self.fixture.idx,
-            &self.fixture.device,
+            self.fixture.device,
         )
     }
 
@@ -152,7 +152,7 @@ impl Scratch {
         export(
             &self.fixture.repo,
             &mut self.fixture.idx,
-            &self.fixture.device,
+            self.fixture.device,
             &mapping,
         )
         .map(|_| ())
@@ -261,7 +261,7 @@ fn a_no_write_retry_publishes_an_adopted_branch() {
     pqvcs_cli::git::import::import(
         &scratch.fixture.repo,
         &mut scratch.fixture.idx,
-        &scratch.fixture.device,
+        scratch.fixture.device,
     )
     .unwrap();
     scratch.export().unwrap();
@@ -441,7 +441,7 @@ fn finish_clears_skip_worktree_when_pending_path_recovers_without_view_change() 
     pqvcs_cli::commands::finish(
         &scratch.fixture.repo,
         &mut scratch.fixture.idx,
-        &scratch.fixture.device,
+        scratch.fixture.device,
     )
     .unwrap();
     assert_eq!(
@@ -464,7 +464,7 @@ fn finish_clears_skip_worktree_when_pending_path_recovers_without_view_change() 
     pqvcs_cli::commands::finish(
         &scratch.fixture.repo,
         &mut scratch.fixture.idx,
-        &scratch.fixture.device,
+        scratch.fixture.device,
     )
     .unwrap();
     assert_eq!(

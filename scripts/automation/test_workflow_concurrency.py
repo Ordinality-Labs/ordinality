@@ -263,6 +263,8 @@ class _GhaExprParser:
                 return None
             if text in self.context:
                 return self.context[text]
+            if text.startswith("github.event."):
+                return None
             raise ValueError(f"Unknown identifier in expression: {text!r}")
         raise ValueError(f"Unexpected token in expression: {tok}")
 
@@ -309,12 +311,18 @@ def check_workflow_main_push_safety(workflow_name: str, text: str) -> list[str]:
         "github.ref": "refs/heads/main",
         "github.run_id": "1001",
         "github.workflow": workflow_name,
+        "github.event.action": None,
+        "github.event.pull_request.draft": None,
+        "github.event.label.name": None,
     }
     main_push_run_b = {
         "github.event_name": "push",
         "github.ref": "refs/heads/main",
         "github.run_id": "1002",
         "github.workflow": workflow_name,
+        "github.event.action": None,
+        "github.event.pull_request.draft": None,
+        "github.event.label.name": None,
     }
 
     for config in configs:
@@ -359,16 +367,25 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             "github.event_name": "pull_request",
             "github.ref": "refs/pull/42/merge",
             "github.run_id": "2001",
+            "github.event.action": "synchronize",
+            "github.event.pull_request.draft": False,
+            "github.event.label.name": None,
         }
         pr_run_b = {
             "github.event_name": "pull_request",
             "github.ref": "refs/pull/42/merge",
             "github.run_id": "2002",
+            "github.event.action": "synchronize",
+            "github.event.pull_request.draft": False,
+            "github.event.label.name": None,
         }
         pr_other = {
             "github.event_name": "pull_request",
             "github.ref": "refs/pull/99/merge",
             "github.run_id": "2003",
+            "github.event.action": "synchronize",
+            "github.event.pull_request.draft": False,
+            "github.event.label.name": None,
         }
 
         for filename in PR_HEAVY_WORKFLOWS:
@@ -415,6 +432,62 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
                     group_other,
                     f"{filename}: different pull_request refs must use distinct concurrency groups",
                 )
+
+    def test_opt_in_labeled_workflows_isolate_unrelated_and_draft_label_events(self) -> None:
+        cases = (
+            ("repro.yml", "repro", "run-repro"),
+            ("bencher.yml", "bencher", "run-bench"),
+        )
+        for filename, prefix, target_label in cases:
+            workflow_path = WORKFLOWS_DIR / filename
+            with self.subTest(workflow=filename):
+                text = workflow_path.read_text(encoding="utf-8")
+                workflow_configs = [
+                    c for c in extract_concurrency_configs(text) if c.scope == "workflow"
+                ]
+                self.assertEqual(len(workflow_configs), 1)
+                config = workflow_configs[0]
+
+                active_sync = {
+                    "github.event_name": "pull_request",
+                    "github.ref": "refs/pull/42/merge",
+                    "github.run_id": "4001",
+                    "github.event.action": "synchronize",
+                    "github.event.pull_request.draft": False,
+                    "github.event.label.name": None,
+                }
+                target_labeled = {
+                    "github.event_name": "pull_request",
+                    "github.ref": "refs/pull/42/merge",
+                    "github.run_id": "4002",
+                    "github.event.action": "labeled",
+                    "github.event.pull_request.draft": False,
+                    "github.event.label.name": target_label,
+                }
+                unrelated_labeled = {
+                    "github.event_name": "pull_request",
+                    "github.ref": "refs/pull/42/merge",
+                    "github.run_id": "4003",
+                    "github.event.action": "labeled",
+                    "github.event.pull_request.draft": False,
+                    "github.event.label.name": "hold",
+                }
+                draft_target_labeled = {
+                    "github.event_name": "pull_request",
+                    "github.ref": "refs/pull/42/merge",
+                    "github.run_id": "4004",
+                    "github.event.action": "labeled",
+                    "github.event.pull_request.draft": True,
+                    "github.event.label.name": target_label,
+                }
+
+                sync_group = eval_group(config.group, active_sync)
+                self.assertEqual(sync_group, f"{prefix}-refs/pull/42/merge")
+                self.assertEqual(eval_group(config.group, target_labeled), sync_group)
+                self.assertEqual(eval_group(config.group, unrelated_labeled), f"{prefix}-4003")
+                self.assertNotEqual(eval_group(config.group, unrelated_labeled), sync_group)
+                self.assertEqual(eval_group(config.group, draft_target_labeled), f"{prefix}-4004")
+                self.assertNotEqual(eval_group(config.group, draft_target_labeled), sync_group)
 
     def test_codeql_scopes_non_pr_events_by_run_id_without_cancellation(self) -> None:
         codeql_path = WORKFLOWS_DIR / "codeql.yml"
