@@ -25,6 +25,8 @@ mod cli_recovery_bugreport;
 mod cli_reshape;
 mod cli_restore;
 mod cli_save;
+#[cfg(unix)]
+mod cli_save_editor;
 mod cli_shelve;
 mod cli_show_range_diff;
 mod cli_status;
@@ -37,6 +39,7 @@ mod cli_verify_scope;
 mod common;
 mod common_tests;
 mod golden_wc_state;
+mod undo_revision;
 mod undo_run;
 mod undo_run_preview;
 #[cfg(windows)]
