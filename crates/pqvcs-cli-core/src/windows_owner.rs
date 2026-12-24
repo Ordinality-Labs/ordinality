@@ -4,6 +4,11 @@
 //! handle and `HLOCAL` allocation returned by Windows is wrapped in a private
 //! RAII guard so resources are released via `CloseHandle` and `LocalFree` on
 //! every return path.
+//!
+//! On Windows MSVC builds, `crates/pqvcs-cli/build.rs` passes
+//! `/DELAYLOAD:advapi32.dll` and `delayimp.lib` when linking `ord.exe` so
+//! commands that never invoke these helpers do not load `ADVAPI32.dll` at
+//! process launch.
 
 #![allow(unsafe_code)]
 
