@@ -5,6 +5,7 @@ pub mod abandon;
 pub mod agent;
 pub mod apply;
 pub(crate) mod auto_pack;
+pub(crate) mod bisect;
 pub(crate) mod branch;
 pub(crate) mod bugreport;
 pub(crate) mod completions;

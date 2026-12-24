@@ -24,6 +24,7 @@ use alias::scan_leading_for_alias;
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
+use crate::commands::bisect::{self, BisectCommand};
 use crate::commands::branch::{self, BranchArgs, BranchCommand};
 use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::completions::{self, CompletionsArgs};
@@ -386,6 +387,9 @@ enum Command {
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand, hide = true)]
     Rehearse(RehearseCommand),
+    /// Binary-search revision history to isolate a regression without recording operations.
+    #[command(subcommand)]
+    Bisect(BisectCommand),
     /// Add, list, forget, or update linked workspaces sharing this repository.
     #[command(subcommand)]
     Workspace(WorkspaceCommand),
@@ -610,6 +614,7 @@ fn run_with_sinks(
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
+        Command::Bisect(command) => bisect::bisect(command, &ctx),
         Command::Workspace(command) => workspace::workspace(command, &ctx),
         Command::Completions(a) => completions::completions(a, &ctx),
         Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
@@ -657,6 +662,7 @@ fn command_label(command: &Command) -> &'static str {
         Command::Tag(_) => "tag",
         Command::Key(_) => "key",
         Command::Rehearse(_) => "rehearse",
+        Command::Bisect(_) => "bisect",
         Command::Workspace(_) => "workspace",
         Command::Shelve(_) => "shelve",
         Command::Doctor(_) => "doctor",
@@ -759,6 +765,16 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Rehearse(RehearseCommand::Plan(args)) if args.json => Some("rehearse plan"),
         Command::Rehearse(RehearseCommand::Package(args)) if args.json => Some("rehearse package"),
         Command::Rehearse(RehearseCommand::Pr(args)) if args.json => Some("rehearse pr"),
+        Command::Bisect(command) => match command {
+            BisectCommand::Start(args) if args.json => Some("bisect start"),
+            BisectCommand::Good(args) if args.json => Some("bisect good"),
+            BisectCommand::Bad(args) if args.json => Some("bisect bad"),
+            BisectCommand::Skip(args) if args.json => Some("bisect skip"),
+            BisectCommand::Run(args) if args.json => Some("bisect run"),
+            BisectCommand::Status(args) if args.json => Some("bisect status"),
+            BisectCommand::Reset(args) if args.json => Some("bisect reset"),
+            _ => None,
+        },
         Command::Workspace(command) => match command {
             WorkspaceCommand::Add(args) if args.json => Some("workspace add"),
             WorkspaceCommand::List(args) if args.json => Some("workspace list"),

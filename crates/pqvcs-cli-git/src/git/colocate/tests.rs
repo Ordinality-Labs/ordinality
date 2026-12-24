@@ -523,6 +523,16 @@ fn resolve_git_dirs_accepts_linked_worktree_and_updates_common_exclude() {
 
     let resolved = resolve_git_dirs(&worktree).unwrap();
     assert!(resolved.is_linked_worktree);
+    assert!(
+        !resolved.git_dir.to_string_lossy().starts_with(r"\\?\"),
+        "resolved linked-worktree git_dir must not have a Windows verbatim prefix: {}",
+        resolved.git_dir.display()
+    );
+    assert!(
+        !resolved.common_dir.to_string_lossy().starts_with(r"\\?\"),
+        "resolved linked-worktree common_dir must not have a Windows verbatim prefix: {}",
+        resolved.common_dir.display()
+    );
     assert_eq!(
         fs::canonicalize(&resolved.common_dir).unwrap(),
         fs::canonicalize(primary.join(".git")).unwrap()
@@ -530,6 +540,12 @@ fn resolve_git_dirs_accepts_linked_worktree_and_updates_common_exclude() {
     assert!(resolved
         .git_dir
         .starts_with(resolved.common_dir.join("worktrees")));
+
+    // Git commands (e.g., `for-each-ref` during `ord save`) must accept the
+    // resolved linked-worktree `--git-dir` on all platforms including Windows.
+    let git = crate::git::binary::Git::find(&worktree).unwrap();
+    let refs_out = git.run(&[OsStr::new("for-each-ref")], b"").unwrap();
+    assert!(!refs_out.is_empty(), "for-each-ref should list refs");
 
     // add_exclude_for_root writes /.ord/ to the shared common_dir/info/exclude.
     add_exclude_for_root(&worktree).unwrap();
