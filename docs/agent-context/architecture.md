@@ -8,6 +8,7 @@
 - `crates/pqvcs-cli-core/` - shared CLI foundation: repository layout, keys, operation index, preferences, revsets, protected composition, errors, and core working-copy tree/state/conflict/ignore data models.
 - `crates/pqvcs-cli-wc/` - working-copy checkout, overlay, scanner, and 3-way tree merge.
 - `crates/pqvcs-cli-git/` - colocated Git bridge, hooks, and `BridgeContext`.
+- `crates/pqvcs-cli-test-support/` - dev-only shared integration test helpers and reference models for `pqvcs-cli`.
 - `crates/pqvcs-cli/` - `ord` binary, CLI command orchestration, proof/rehearse orchestration, compatibility re-exports, and integration tests.
 - `crates/pqvcs-hosted-client/` - standalone hosted mTLS client transport (`pqvcs-hosted-net` + `pqvcs-wire`) kept out of `pqvcs-cli`.
 - `crates/pqvcs-wire/` - sans-I/O portable wire, policy, enrollment, and proof-carrying change codecs and verifiers.

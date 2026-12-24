@@ -20,6 +20,7 @@ use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture::{frames, write_frames, Hist, Item};
 use crate::common::{OrdHarness, TestDir};
+use crate::verify_helpers::VerifyExt as _;
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 

@@ -44,9 +44,10 @@ use pqvcs_kernel::store::FsStore;
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
-use crate::common::fixture::{copy_dir, frames, verify_at, write_frames};
+use crate::common::fixture::{copy_dir, frames, write_frames};
 use crate::common::{checked_action as git_ok, OrdHarness, TestDir};
 use crate::git_common::{git, git_executable, isolate_git};
+use crate::verify_helpers::verify_at;
 
 const CASES: u32 = 100;
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;

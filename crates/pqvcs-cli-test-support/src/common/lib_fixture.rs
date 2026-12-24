@@ -8,13 +8,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pqvcs_cli::keys::Signer;
-use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::Repo;
-pub use pqvcs_cli::test_env::{apply_to_command, EnvGuard};
-use pqvcs_cli::wc::checkout::{self, CheckoutReport};
-use pqvcs_cli::wc::scan::{snapshot_with, SnapshotReport};
-use pqvcs_cli::wc::state::Entry;
+use pqvcs_cli_core::keys::Signer;
+use pqvcs_cli_core::ops::{record, OpIndex};
+use pqvcs_cli_core::repo::Repo;
+pub use pqvcs_cli_core::test_env::{apply_to_command, EnvGuard};
+use pqvcs_cli_wc::wc::checkout::{self, CheckoutReport};
+use pqvcs_cli_wc::wc::scan::SnapshotReport;
+use pqvcs_cli_wc::wc::state::Entry;
+
+use super::snapshot_with;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -37,13 +39,19 @@ impl OpsTestDir {
 
     pub fn new_named(prefix: &str) -> Self {
         let n = OPS_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = pqvcs_cli::test_tmp::temp_root().join(format!(
+        let path = pqvcs_cli_core::test_tmp::temp_root().join(format!(
             "{prefix}-{}-{n}-{}",
             std::process::id(),
             hex::encode(ChangeId::random().unwrap().0)
         ));
         fs::create_dir_all(&path).unwrap();
         Self(path)
+    }
+}
+
+impl Default for OpsTestDir {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -180,7 +188,7 @@ impl GitTestDir {
     /// scripts can execute even when Linux `/dev/shm` is mounted `noexec`.
     pub fn new(name: &str) -> Self {
         let n = GIT_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = pqvcs_cli::test_tmp::executable_root()
+        let path = pqvcs_cli_core::test_tmp::executable_root()
             .join(format!("pqvcs-git-ext-{}-{n}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
@@ -249,7 +257,7 @@ pub fn flatten_tree(
     store: &dyn ObjectStore,
     tree: &Tree,
     prefix: &[u8],
-    out: &mut std::collections::BTreeMap<Vec<u8>, pqvcs_cli::wc::state::Entry>,
+    out: &mut std::collections::BTreeMap<Vec<u8>, pqvcs_cli_wc::wc::state::Entry>,
 ) {
     for entry in tree.entries() {
         let mut path = prefix.to_vec();
@@ -267,7 +275,7 @@ pub fn flatten_tree(
         }
         out.insert(
             path,
-            pqvcs_cli::wc::state::Entry {
+            pqvcs_cli_wc::wc::state::Entry {
                 kind: entry.kind,
                 target: entry.target.clone(),
             },

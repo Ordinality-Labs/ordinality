@@ -30,8 +30,9 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 
-use crate::common::fixture::{copy_dir, frames, verify_at, write_frames, Hist, Item};
+use crate::common::fixture::{copy_dir, frames, write_frames, Hist, Item};
 use crate::common::TestDir;
+use crate::verify_helpers::{verify_at, VerifyExt as _};
 use proptest::prelude::*;
 use proptest::sample::Index;
 use proptest::test_runner::RngSeed;

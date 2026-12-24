@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{LazyLock, OnceLock};
 
-use pqvcs_cli::git::config::{AutoCrlf, Eol};
-use pqvcs_cli::ops::OpIndex;
-use pqvcs_cli::repo::Repo;
+use pqvcs_cli_core::ops::OpIndex;
+use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_git::git::config::{AutoCrlf, Eol};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::ObjectId;
@@ -65,7 +65,8 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
 }
 
 static RESOLVED_GIT: LazyLock<PathBuf> = LazyLock::new(|| {
-    let path = pqvcs_cli::git::binary::find_on_path().expect("Git executable not found on PATH");
+    let path =
+        pqvcs_cli_git::git::binary::find_on_path().expect("Git executable not found on PATH");
     if path.is_absolute() {
         path
     } else {
@@ -90,7 +91,7 @@ static GIT_VERSION_VERIFIED: LazyLock<()> = LazyLock::new(|| {
 });
 
 /// Resolves the system Git executable on `PATH` once per test binary, reusing
-/// `pqvcs_cli::git::binary::find_on_path` so Windows unwraps `Git\cmd\git.exe`.
+/// `pqvcs_cli_git::git::binary::find_on_path` so Windows unwraps `Git\cmd\git.exe`.
 pub fn git_executable() -> &'static Path {
     RESOLVED_GIT.as_path()
 }
@@ -564,7 +565,7 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn target_profile_dir() -> PathBuf {
+pub(crate) fn target_profile_dir() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     if let Some(deps_dir) = exe.parent() {
         if deps_dir.file_name().is_some_and(|name| name == "deps") {

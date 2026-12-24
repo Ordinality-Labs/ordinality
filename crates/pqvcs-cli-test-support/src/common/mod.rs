@@ -20,10 +20,12 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 
-use pqvcs_cli::keys::{device_signer, publish_delegation, Signer};
-use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli::wc::scan::snapshot_with;
+use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::keys::{device_signer, publish_delegation, Signer, SignerProvider};
+use pqvcs_cli_core::ops::{record, OpIndex};
+use pqvcs_cli_core::repo::{LockMode, Repo};
+use pqvcs_cli_git::git_wc_rules;
+use pqvcs_cli_wc::wc::scan::{snapshot_with_rules, SnapshotReport};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -49,14 +51,27 @@ pub fn shared_keys() -> &'static OrdHarness {
 pub struct TestDir(PathBuf);
 
 #[allow(unused_imports)]
-pub use pqvcs_cli::test_tmp::{disk_tmp_disabled, disk_tmp_requested};
+pub use pqvcs_cli_core::test_tmp::{disk_tmp_disabled, disk_tmp_requested};
+
+/// Local snapshot helper mirroring `pqvcs_cli::wc::scan::snapshot_with` without
+/// depending on `pqvcs-cli`.
+pub fn snapshot_with(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    include: &[Vec<u8>],
+) -> Result<SnapshotReport, CliError> {
+    let rules = git_wc_rules(repo, None)?;
+    let (report, _) = snapshot_with_rules(repo, idx, signer, include, &[], rules, None)?;
+    Ok(report)
+}
 
 impl TestDir {
     /// Creates a unique directory removed on drop. On Linux, places it under
     /// `/dev/shm` when `/dev/shm` exists and is writable unless
     /// `ORD_TEST_DISK_TMP` is set, falling back to [`std::env::temp_dir`].
     pub fn new(name: &str) -> Self {
-        let root = pqvcs_cli::test_tmp::temp_root();
+        let root = pqvcs_cli_core::test_tmp::temp_root();
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let p = root.join(format!("pqvcs-cli-{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
@@ -70,7 +85,7 @@ impl TestDir {
     /// [`std::env::temp_dir`], opting out of Linux `/dev/shm` tmpfs storage.
     pub fn new_on_disk(name: &str) -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let p = pqvcs_cli::test_tmp::executable_root()
+        let p = pqvcs_cli_core::test_tmp::executable_root()
             .join(format!("pqvcs-cli-{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
@@ -101,7 +116,10 @@ pub fn binary() -> PathBuf {
     std::env::var_os("NEXTEST_BIN_EXE_ord")
         .or_else(|| std::env::var_os("CARGO_BIN_EXE_ord"))
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_ord")))
+        .unwrap_or_else(|| {
+            let filename = if cfg!(windows) { "ord.exe" } else { "ord" };
+            git::target_profile_dir().join(filename)
+        })
 }
 
 /// Runs `ord` in an isolated environment inside one [`TestDir`], on every

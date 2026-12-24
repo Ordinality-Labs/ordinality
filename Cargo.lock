@@ -775,6 +775,7 @@ dependencies = [
  "libc",
  "pqvcs-cli-core",
  "pqvcs-cli-git",
+ "pqvcs-cli-test-support",
  "pqvcs-cli-wc",
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
@@ -817,6 +818,19 @@ dependencies = [
  "pqvcs-kernel",
  "rand",
  "rustix",
+]
+
+[[package]]
+name = "pqvcs-cli-test-support"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "pqvcs-cli-core",
+ "pqvcs-cli-git",
+ "pqvcs-cli-wc",
+ "pqvcs-kernel",
+ "pqvcs-keystore",
+ "proptest",
 ]
 
 [[package]]

@@ -21,10 +21,10 @@ mod cli_status;
 mod cli_undo;
 mod cli_usage;
 mod cli_verify;
-#[allow(dead_code)]
-mod common;
+use pqvcs_cli_test_support::common;
 mod common_tests;
 mod golden_wc_state;
 mod undo_run;
+mod verify_helpers;
 #[cfg(windows)]
 mod wc_windows;
