@@ -22,7 +22,6 @@ mod agent_proof;
 use super::editor;
 use super::integrate::load_change;
 use super::RunContext;
-use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::keys::LazySigner;
@@ -32,7 +31,11 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::scan::{RevisionScan, SnapshotReport};
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
+mod format;
 mod paths;
+#[cfg(test)]
+use format::format_save_confirmation;
+use format::{format_save_confirmation_with_verb, save_editor_template};
 use paths::build_scoped_tree;
 pub(crate) use paths::paths_for_repo;
 
@@ -467,21 +470,16 @@ fn save_with_terminal(
         .chars()
         .take(CHANGE_PREFIX_CHARS)
         .collect();
-    let mut text = format!(
-        "{verb} {short_id} ({} added, {} modified, {} deleted)",
+    let text = format_save_confirmation_with_verb(
+        verb,
+        &short_id,
         diff.added.len(),
         diff.modified.len(),
         diff.deleted.len(),
+        &description,
+        proof_path.as_deref(),
+        ctx.presentation().style(),
     );
-    if !description.is_empty() {
-        text.push_str(": ");
-        text.push_str(&escape(&description));
-    }
-    if let Some(path) = proof_path {
-        text.push_str("\nproof ");
-        text.push_str(&path.display().to_string());
-    }
-    text.push('\n');
     let persist_wc_state = || -> Result<(), CliError> {
         if scan.changed.is_some() || scan.save_state() {
             scan.persist_state(&repo)?;
@@ -562,28 +560,6 @@ fn diff_trees(
         modified,
         deleted,
     })
-}
-
-fn save_editor_template(diff: &TreeDiffSummary) -> String {
-    let mut out = String::from(
-        "\n# Please enter the description for your change. Lines starting\n\
-         # with '#' will be ignored, and an empty message aborts the save.\n#\n\
-         # Changes to be saved:\n",
-    );
-    if diff.added.is_empty() && diff.modified.is_empty() && diff.deleted.is_empty() {
-        out.push_str("#   (no file changes)\n");
-    } else {
-        for path in &diff.added {
-            out.push_str(&format!("#   A {}\n", escape(path)));
-        }
-        for path in &diff.modified {
-            out.push_str(&format!("#   M {}\n", escape(path)));
-        }
-        for path in &diff.deleted {
-            out.push_str(&format!("#   D {}\n", escape(path)));
-        }
-    }
-    out
 }
 
 /// Result of recording a save commit shared by `ord save` and `ord proof create`.

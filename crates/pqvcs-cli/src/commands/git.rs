@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -20,7 +19,7 @@ use crate::display::escape;
 use crate::git::binary::Git;
 use crate::git::import::ImportSummary;
 use crate::git::sync::{ExportSummary, RefChangeKind};
-use crate::git::{lfs, submodule};
+use crate::git::{lfs, submodule, GitUnavailablePolicy};
 use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
@@ -29,6 +28,8 @@ use crate::wc::tree::{flatten, EmptyDirs};
 use crate::CliError;
 
 mod clone_pull;
+use clone_pull::validate_git_arg;
+pub use clone_pull::{CloneArgs, PullArgs};
 
 /// Commands for the colocated Git bridge.
 #[derive(Debug, Subcommand)]
@@ -36,7 +37,7 @@ pub enum GitCommand {
     /// Set up colocation with Git.
     Colocate,
     /// Import from and export to colocated Git.
-    Sync,
+    Sync(SyncArgs),
     /// Clone a Git repository and initialize Ordinality colocation in one step.
     Clone(CloneArgs),
     /// Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality.
@@ -53,40 +54,12 @@ pub enum GitCommand {
     Mapping(MappingArgs),
 }
 
-/// Arguments of `ord git clone`.
-#[derive(Debug, Args)]
-pub struct CloneArgs {
-    /// Remote repository URL or local path to clone.
-    pub url: String,
-    /// Target directory to clone into (defaults to the repository name derived from URL).
-    pub directory: Option<PathBuf>,
-    /// Branch to check out after cloning.
-    #[arg(short = 'b', long = "branch", value_name = "BRANCH")]
-    pub branch: Option<String>,
-    /// Create a shallow clone with history truncated to the specified number of commits.
-    #[arg(long, value_name = "DEPTH")]
-    pub depth: Option<u32>,
-}
-
-/// Arguments of `ord git pull`.
-#[derive(Debug, Args)]
-pub struct PullArgs {
-    /// Rebase local commits onto the upstream branch when diverged (default behavior).
-    #[arg(long)]
-    pub rebase: bool,
-    /// Refuse to rebase; fail if a fast-forward is not possible.
-    #[arg(long, conflicts_with = "rebase")]
-    pub ff_only: bool,
-    /// Allow pull during an active Git operation or with unsaved working-copy edits.
-    #[arg(long)]
-    pub force: bool,
-    /// Show what pull would change without fetching or modifying the repository or working copy.
-    #[arg(short = 'n', long)]
-    pub dry_run: bool,
-    /// Remote name to fetch from (defaults to the current branch's configured remote or `origin`).
-    pub remote: Option<String>,
-    /// Remote branch name to integrate (defaults to the current branch's upstream branch).
-    pub branch: Option<String>,
+/// Arguments of `ord git sync`.
+#[derive(Debug, Default, Args)]
+pub struct SyncArgs {
+    /// Exit 0 with a degraded status message when Git is unavailable or refuses repository ownership.
+    #[arg(long = "allow-unavailable")]
+    pub allow_unavailable: bool,
 }
 
 /// Arguments of `ord git fetch`.
@@ -197,7 +170,7 @@ pub struct MappingArgs {
 pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         GitCommand::Colocate => colocate(ctx),
-        GitCommand::Sync => sync(ctx),
+        GitCommand::Sync(args) => sync(args, ctx),
         GitCommand::Clone(args) => clone_pull::clone_repo(args, ctx),
         GitCommand::Fetch(args) => fetch(args, ctx),
         GitCommand::Pull(args) => clone_pull::pull(args, ctx),
@@ -274,26 +247,30 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
     super::save::write_stdout(&out)
 }
 
-fn sync(ctx: &RunContext) -> Result<(), CliError> {
+fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (repo, mut idx, key_store) = open_write(ctx)?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
+    let policy = if args.allow_unavailable {
+        GitUnavailablePolicy::WarnAndContinue
+    } else {
+        GitUnavailablePolicy::Fail
+    };
     let (report, import_summary, mut bridge) =
-        super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
+        super::prepare_sync(&repo, &mut idx, &signer, &key_store, policy)?;
     super::save::print_snapshot_warnings(&report);
-    let export_summary =
-        super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+    let export_summary = if args.allow_unavailable && import_summary.unavailable {
+        ExportSummary {
+            unavailable: true,
+            ..ExportSummary::default()
+        }
+    } else {
+        super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge), policy)?
+    };
     let output = format_sync_summary(&import_summary, &export_summary);
     super::save::write_stdout(&output)
-}
-
-fn validate_git_arg(value: &str, label: &'static str) -> Result<(), CliError> {
-    if value.is_empty() || value.starts_with('-') {
-        return Err(KernelError::InvalidParams(label).into());
-    }
-    Ok(())
 }
 
 fn find_checked_git(repo: &Repo, command: &str) -> Result<Git, CliError> {
@@ -446,11 +423,21 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         return Err(CliError::NotColocated);
     }
     let push_hooks_enabled = repo.config().git_pre_push_enabled();
-    let (report, _pre_import, mut bridge) =
-        super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
+    let (report, _pre_import, mut bridge) = super::prepare_sync(
+        &repo,
+        &mut idx,
+        &signer,
+        &key_store,
+        GitUnavailablePolicy::Fail,
+    )?;
     super::save::print_snapshot_warnings(&report);
-    let export_summary =
-        super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+    let export_summary = super::finish_sync_with_context(
+        &repo,
+        &mut idx,
+        &signer,
+        Some(&mut bridge),
+        GitUnavailablePolicy::Fail,
+    )?;
 
     let PushPlan {
         git,
@@ -577,11 +564,21 @@ fn run_delegated_git_subcommand(
     if mutating {
         let (repo, mut idx, key_store) = open_write(ctx)?;
         let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
-        let (report, import_summary, mut bridge) =
-            super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
+        let (report, import_summary, mut bridge) = super::prepare_sync(
+            &repo,
+            &mut idx,
+            &signer,
+            &key_store,
+            GitUnavailablePolicy::Fail,
+        )?;
         super::save::print_snapshot_warnings(&report);
-        let export_summary =
-            super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+        let export_summary = super::finish_sync_with_context(
+            &repo,
+            &mut idx,
+            &signer,
+            Some(&mut bridge),
+            GitUnavailablePolicy::Fail,
+        )?;
         let summary = format_sync_summary(&import_summary, &export_summary);
         if summary != "Git sync: nothing changed.\n" {
             super::save::write_stdout(&summary)?;
@@ -914,8 +911,10 @@ fn commit_noun(count: usize) -> &'static str {
 fn format_sync_summary(import: &ImportSummary, export: &ExportSummary) -> String {
     let mut combined_import = import.clone();
     combined_import.extend(export.reimported.clone());
+    let degraded = combined_import.unavailable || export.unavailable;
 
-    if combined_import.is_empty()
+    if !degraded
+        && combined_import.is_empty()
         && export.commits == 0
         && export.updates.is_empty()
         && export.head.is_none()
@@ -975,6 +974,19 @@ fn format_sync_summary(import: &ImportSummary, export: &ExportSummary) -> String
         let _ = writeln!(out, "Warnings ({}):", export.warnings.len());
         for warning in &export.warnings {
             let _ = writeln!(out, "  {warning}");
+        }
+    }
+    if degraded {
+        if out.is_empty() {
+            let _ = writeln!(
+                out,
+                "Git sync: degraded (Git unavailable; no Git refs were synced)."
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "Git sync: degraded (Git became unavailable before sync completed)."
+            );
         }
     }
     out

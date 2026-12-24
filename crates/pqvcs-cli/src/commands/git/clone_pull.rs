@@ -1,7 +1,9 @@
 //! `ord git clone` and `ord git pull` implementations.
 
 use std::ffi::OsStr;
+use std::path::PathBuf;
 
+use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -19,10 +21,7 @@ use super::super::rebase::RebaseArgs;
 use super::super::save::id_prefix;
 use super::super::undo::refuse_git_in_progress;
 use super::super::RunContext;
-use super::{
-    current_attached_branch, find_checked_git, open_write, resolve_push_remote, validate_git_arg,
-    CloneArgs, PullArgs,
-};
+use super::{current_attached_branch, find_checked_git, open_write, resolve_push_remote};
 use crate::bridge_context::DesiredHead;
 use crate::display::escape;
 use crate::git::binary::Git;
@@ -34,6 +33,49 @@ use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
 use crate::CliError;
+
+/// Arguments of `ord git clone`.
+#[derive(Debug, Args)]
+pub struct CloneArgs {
+    /// Remote repository URL or local path to clone.
+    pub url: String,
+    /// Target directory to clone into (defaults to the repository name derived from URL).
+    pub directory: Option<PathBuf>,
+    /// Branch to check out after cloning.
+    #[arg(short = 'b', long = "branch", value_name = "BRANCH")]
+    pub branch: Option<String>,
+    /// Create a shallow clone with history truncated to the specified number of commits.
+    #[arg(long, value_name = "DEPTH")]
+    pub depth: Option<u32>,
+}
+
+/// Arguments of `ord git pull`.
+#[derive(Debug, Args)]
+pub struct PullArgs {
+    /// Rebase local commits onto the upstream branch when diverged (default behavior).
+    #[arg(long)]
+    pub rebase: bool,
+    /// Refuse to rebase; fail if a fast-forward is not possible.
+    #[arg(long, conflicts_with = "rebase")]
+    pub ff_only: bool,
+    /// Allow pull during an active Git operation or with unsaved working-copy edits.
+    #[arg(long)]
+    pub force: bool,
+    /// Show what pull would change without fetching or modifying the repository or working copy.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
+    /// Remote name to fetch from (defaults to the current branch's configured remote or `origin`).
+    pub remote: Option<String>,
+    /// Remote branch name to integrate (defaults to the current branch's upstream branch).
+    pub branch: Option<String>,
+}
+
+pub(super) fn validate_git_arg(value: &str, label: &'static str) -> Result<(), CliError> {
+    if value.is_empty() || value.starts_with('-') {
+        return Err(KernelError::InvalidParams(label).into());
+    }
+    Ok(())
+}
 
 fn derive_clone_dir_name(url: &str) -> Result<String, CliError> {
     let trimmed = url.trim_end_matches(['/', '\\']);

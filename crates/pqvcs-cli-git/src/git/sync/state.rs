@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
 
 use super::{Interference, Marker};
-use crate::git::refs::{GitState, RefUpdate};
+use crate::git::refs::{GitState, RefError, RefUpdate};
 use pqvcs_cli_core::error::CliError;
 
 pub(super) fn copy_state(state: &GitState) -> GitState {
@@ -122,4 +122,41 @@ pub(super) fn copy_updates(updates: &[RefUpdate]) -> Vec<RefUpdate> {
             new: update.new.clone(),
         })
         .collect()
+}
+
+pub(super) fn planned_refs(observed: &GitState, updates: &[RefUpdate]) -> BTreeMap<Vec<u8>, GitId> {
+    let mut refs = observed.refs.clone();
+    for update in updates {
+        match &update.new {
+            Some(new) => {
+                refs.insert(update.name.clone(), new.clone());
+            }
+            None => {
+                refs.remove(&update.name);
+            }
+        }
+    }
+    refs
+}
+
+fn ref_error(error: RefError) -> CliError {
+    match error {
+        RefError::Moved => CliError::GitBusy,
+        RefError::Cli(error) => error,
+    }
+}
+
+pub(super) enum ApplyRefsError {
+    Refs(RefError),
+    Head(RefError),
+    Cli(CliError),
+}
+
+impl ApplyRefsError {
+    pub(super) fn into_cli(self) -> CliError {
+        match self {
+            Self::Refs(error) | Self::Head(error) => ref_error(error),
+            Self::Cli(error) => error,
+        }
+    }
 }
