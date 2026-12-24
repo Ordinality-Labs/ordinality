@@ -828,17 +828,17 @@ fn run_ok<const N: usize>(ord: &OrdHarness, args: [&str; N]) -> std::process::Ou
 
 #[test]
 fn rebase_merge_and_duplicate_dry_run_preview_conflicts_and_unsaved_edits_without_mutation() {
-    let sor = OrdHarness::shared("integrate-dry-run");
-    run_ok(&sor, ["init", "--no-git"]);
+    let ord = OrdHarness::shared("integrate-dry-run");
+    run_ok(&ord, ["init", "--no-git"]);
 
-    write_work(&sor, "shared.txt", b"base\n");
-    write_work(&sor, "keep.txt", b"keep\n");
-    run_ok(&sor, ["save", "-m", "base"]);
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "shared.txt", b"base\n");
+    write_work(&ord, "keep.txt", b"keep\n");
+    run_ok(&ord, ["save", "-m", "base"]);
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     // Create a divergent `other` branch that modifies `shared.txt` and adds `other.txt`.
     let other_id = create_commit(
-        &sor,
+        &ord,
         vec![base_id.clone()],
         &[
             (b"shared.txt", EntryKind::File, b"other-change\n"),
@@ -847,15 +847,15 @@ fn rebase_merge_and_duplicate_dry_run_preview_conflicts_and_unsaved_edits_withou
         ],
         "other edit",
     );
-    set_branch_and_wc(&sor, b"other", other_id.clone(), None);
+    set_branch_and_wc(&ord, b"other", other_id.clone(), None);
 
     // Unsaved working-copy edit on top of `base` that conflicts with `other` on `shared.txt`.
-    write_work(&sor, "shared.txt", b"unsaved-local-change\n");
-    let state_before = store_snapshot(&sor);
+    write_work(&ord, "shared.txt", b"unsaved-local-change\n");
+    let state_before = store_snapshot(&ord);
 
     // 1. `ord rebase --dry-run` / `-n` on unsaved working copy `@` onto `other`.
     for flag in ["--dry-run", "-n"] {
-        let dry = run_ok(&sor, ["rebase", "-s", "@", "-d", "other", flag]);
+        let dry = run_ok(&ord, ["rebase", "-s", "@", "-d", "other", flag]);
         let out = text(&dry.stdout);
         assert!(
             out.contains("would rebase 1 revision\n"),
@@ -867,14 +867,14 @@ fn rebase_merge_and_duplicate_dry_run_preview_conflicts_and_unsaved_edits_withou
         );
         assert!(out.contains("restore other.txt\n"), "flag={flag}: {out}");
         assert!(out.contains("revert shared.txt\n"), "flag={flag}: {out}");
-        assert_eq!(store_snapshot(&sor), state_before);
-        assert_eq!(read_work(&sor, "shared.txt"), b"unsaved-local-change\n");
-        assert!(!sor.work().join("other.txt").exists());
+        assert_eq!(store_snapshot(&ord), state_before);
+        assert_eq!(read_work(&ord, "shared.txt"), b"unsaved-local-change\n");
+        assert!(!ord.work().join("other.txt").exists());
     }
 
     // 2. `ord merge --dry-run` / `-n` merging `other` into dirty working copy.
     for flag in ["--dry-run", "-n"] {
-        let dry = run_ok(&sor, ["merge", "other", "-m", "preview merge", flag]);
+        let dry = run_ok(&ord, ["merge", "other", "-m", "preview merge", flag]);
         let out = text(&dry.stdout);
         assert!(
             out.contains("would merge 2 parents into "),
@@ -887,13 +887,13 @@ fn rebase_merge_and_duplicate_dry_run_preview_conflicts_and_unsaved_edits_withou
         );
         assert!(out.contains("restore other.txt\n"), "flag={flag}: {out}");
         assert!(out.contains("revert shared.txt\n"), "flag={flag}: {out}");
-        assert_eq!(store_snapshot(&sor), state_before);
-        assert_eq!(read_work(&sor, "shared.txt"), b"unsaved-local-change\n");
+        assert_eq!(store_snapshot(&ord), state_before);
+        assert_eq!(read_work(&ord, "shared.txt"), b"unsaved-local-change\n");
     }
 
     // 3. `ord duplicate --dry-run` / `-n` duplicating `@` onto `other`.
     for flag in ["--dry-run", "-n"] {
-        let dry = run_ok(&sor, ["duplicate", "@", "-d", "other", flag]);
+        let dry = run_ok(&ord, ["duplicate", "@", "-d", "other", flag]);
         let out = text(&dry.stdout);
         assert!(out.contains("would duplicate "), "flag={flag}: {out}");
         assert!(
@@ -902,41 +902,41 @@ fn rebase_merge_and_duplicate_dry_run_preview_conflicts_and_unsaved_edits_withou
         );
         assert!(out.contains("restore other.txt\n"), "flag={flag}: {out}");
         assert!(out.contains("revert shared.txt\n"), "flag={flag}: {out}");
-        assert_eq!(store_snapshot(&sor), state_before);
-        assert_eq!(read_work(&sor, "shared.txt"), b"unsaved-local-change\n");
+        assert_eq!(store_snapshot(&ord), state_before);
+        assert_eq!(read_work(&ord, "shared.txt"), b"unsaved-local-change\n");
     }
 
     // 4. Up-to-date merge dry-run (merging `main` when already based on `main` and clean).
-    write_work(&sor, "shared.txt", b"base\n");
-    let clean_before = store_snapshot(&sor);
-    let up_to_date = run_ok(&sor, ["merge", "main", "--dry-run"]);
+    write_work(&ord, "shared.txt", b"base\n");
+    let clean_before = store_snapshot(&ord);
+    let up_to_date = run_ok(&ord, ["merge", "main", "--dry-run"]);
     assert_eq!(text(&up_to_date.stdout), "already up to date\n");
-    assert_eq!(store_snapshot(&sor), clean_before);
+    assert_eq!(store_snapshot(&ord), clean_before);
 
     // 5. Fast-forward merge dry-run when working copy is clean at `base` and merging `other`.
-    let ff = run_ok(&sor, ["merge", "other", "--dry-run"]);
+    let ff = run_ok(&ord, ["merge", "other", "--dry-run"]);
     let ff_out = text(&ff.stdout);
     assert!(ff_out.contains("would fast-forward to "), "{ff_out}");
     assert!(ff_out.contains("restore other.txt\n"), "{ff_out}");
     assert!(ff_out.contains("revert shared.txt\n"), "{ff_out}");
-    assert_eq!(store_snapshot(&sor), clean_before);
+    assert_eq!(store_snapshot(&ord), clean_before);
 }
 
 #[test]
 fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_descendants() {
-    let sor = OrdHarness::shared("rebase-stack-rev-resolve");
-    assert!(sor.run(["init", "--no-git"]).status.success());
+    let ord = OrdHarness::shared("rebase-stack-rev-resolve");
+    assert!(ord.run(["init", "--no-git"]).status.success());
 
-    write_work(&sor, "file.txt", b"a\nbase\nc\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "file.txt", b"a\nbase\nc\n");
+    assert!(ord.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
-    write_work(&sor, "file.txt", b"a\nmain\nc\n");
-    assert!(sor.run(["save", "-m", "main edit"]).status.success());
+    write_work(&ord, "file.txt", b"a\nmain\nc\n");
+    assert!(ord.run(["save", "-m", "main edit"]).status.success());
 
     // Stack of two commits off base: c1 conflicts on line 2, c2 edits line 3 on top of c1.
     let c1 = create_commit(
-        &sor,
+        &ord,
         vec![base_id],
         &[
             (b"file.txt", EntryKind::File, b"a\nc1\nc\n"),
@@ -945,7 +945,7 @@ fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_de
         "c1",
     );
     let c2 = create_commit(
-        &sor,
+        &ord,
         vec![c1.clone()],
         &[
             (b"file.txt", EntryKind::File, b"a\nc1\nc2\n"),
@@ -954,9 +954,9 @@ fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_de
         ],
         "c2",
     );
-    set_branch_and_wc(&sor, b"stack", c2, None);
+    set_branch_and_wc(&ord, b"stack", c2, None);
 
-    let rebase_out = sor.run(["rebase", "-s", "stack-", "-d", "main"]);
+    let rebase_out = ord.run(["rebase", "-s", "stack-", "-d", "main"]);
     assert!(
         rebase_out.status.success(),
         "multi-commit rebase with consecutive conflicts failed: {}",
@@ -971,16 +971,16 @@ fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_de
     );
 
     // Find rebased c1 (parent of stack tip c2').
-    let view_after_rebase = load_view(&sor);
+    let view_after_rebase = load_view(&ord);
     let c2_rebased_id = view_after_rebase.branch(b"stack").unwrap().clone();
-    let c2_rebased = load_change(&sor, &c2_rebased_id);
+    let c2_rebased = load_change(&ord, &c2_rebased_id);
     assert_eq!(c2_rebased.parents.len(), 1);
     let c1_rebased_id = c2_rebased.parents[0].clone();
     let c1_rebased_hex = hex::encode(c1_rebased_id.digest());
     let c1_prefix = &c1_rebased_hex[..12];
 
     // Another integrate command targeting the conflicted revision should fail with `-r <prefix>`.
-    let blocked = sor.run(["merge", "stack"]);
+    let blocked = ord.run(["merge", "stack"]);
     assert!(!blocked.status.success());
     let blocked_err = text(&blocked.stderr);
     assert!(
@@ -989,7 +989,7 @@ fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_de
     );
 
     // `--list` on the non-WC rebased parent lists `file.txt`.
-    let list_out = sor.run(["resolve", "-r", c1_prefix, "--list"]);
+    let list_out = ord.run(["resolve", "-r", c1_prefix, "--list"]);
     assert!(
         list_out.status.success(),
         "resolve -r --list failed: {}",
@@ -1002,7 +1002,7 @@ fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_de
     );
 
     // `--mark-resolved` must be rejected on a non-WC revision.
-    let mark_bad = sor.run(["resolve", "-r", c1_prefix, "--mark-resolved", "file.txt"]);
+    let mark_bad = ord.run(["resolve", "-r", c1_prefix, "--mark-resolved", "file.txt"]);
     assert!(!mark_bad.status.success());
     let mark_err = text(&mark_bad.stderr);
     assert!(
@@ -1011,7 +1011,7 @@ fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_de
     );
 
     // Resolving c1' with `--take ours` rewrites c1', replays c2' cleanly, and updates branch `stack`.
-    let take_out = sor.run(["resolve", "-r", c1_prefix, "--take", "ours", "file.txt"]);
+    let take_out = ord.run(["resolve", "-r", c1_prefix, "--take", "ours", "file.txt"]);
     assert!(
         take_out.status.success(),
         "resolve -r --take ours failed: {}",
@@ -1024,10 +1024,10 @@ fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_de
     );
 
     // `stack` tip (replayed c2') should now have clean `file.txt = "a\nmain\nc2\n"`.
-    let view_after_resolve = load_view(&sor);
+    let view_after_resolve = load_view(&ord);
     let c2_final_id = view_after_resolve.branch(b"stack").unwrap().clone();
     let c2_final_hex = hex::encode(c2_final_id.digest());
-    let list_final = sor.run(["resolve", "-r", &c2_final_hex[..12], "--list"]);
+    let list_final = ord.run(["resolve", "-r", &c2_final_hex[..12], "--list"]);
     assert!(list_final.status.success());
     assert!(
         text(&list_final.stdout).contains("no conflicts"),
@@ -1036,47 +1036,47 @@ fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_de
     );
 
     // Merging `stack` into `main` now succeeds cleanly with no remaining conflicts.
-    let merge_clean = sor.run(["merge", "stack", "-m", "merge resolved stack"]);
+    let merge_clean = ord.run(["merge", "stack", "-m", "merge resolved stack"]);
     assert!(
         merge_clean.status.success(),
         "merge after resolving stack failed: {}",
         text(&merge_clean.stderr)
     );
-    assert_eq!(read_work(&sor, "file.txt"), b"a\nmain\nc2\n");
-    assert_eq!(read_work(&sor, "one.txt"), b"one\n");
-    assert_eq!(read_work(&sor, "two.txt"), b"two\n");
-    verify_ok(&sor);
+    assert_eq!(read_work(&ord, "file.txt"), b"a\nmain\nc2\n");
+    assert_eq!(read_work(&ord, "one.txt"), b"one\n");
+    assert_eq!(read_work(&ord, "two.txt"), b"two\n");
+    verify_ok(&ord);
 }
 
 #[test]
 fn merge_three_parents_records_multi_conflict_v2_and_resolves_with_side_indices_and_undo() {
-    let sor = OrdHarness::shared("octopus-multi-conflict-v2");
-    assert!(sor.run(["init", "--no-git"]).status.success());
+    let ord = OrdHarness::shared("octopus-multi-conflict-v2");
+    assert!(ord.run(["init", "--no-git"]).status.success());
 
-    write_work(&sor, "file.txt", b"a\nbase\nc\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "file.txt", b"a\nbase\nc\n");
+    assert!(ord.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
-    write_work(&sor, "file.txt", b"a\nmain\nc\n");
-    assert!(sor.run(["save", "-m", "main edit"]).status.success());
+    write_work(&ord, "file.txt", b"a\nmain\nc\n");
+    assert!(ord.run(["save", "-m", "main edit"]).status.success());
 
     let feat1 = create_commit(
-        &sor,
+        &ord,
         vec![base_id.clone()],
         &[(b"file.txt", EntryKind::File, b"a\nfeat1\nc\n")],
         "feat1 edit",
     );
-    set_branch_and_wc(&sor, b"feat1", feat1, None);
+    set_branch_and_wc(&ord, b"feat1", feat1, None);
 
     let feat2 = create_commit(
-        &sor,
+        &ord,
         vec![base_id],
         &[(b"file.txt", EntryKind::File, b"a\nfeat2\nc\n")],
         "feat2 edit",
     );
-    set_branch_and_wc(&sor, b"feat2", feat2, None);
+    set_branch_and_wc(&ord, b"feat2", feat2, None);
 
-    let merge_out = sor.run(["merge", "main", "feat1", "feat2", "-m", "octopus merge"]);
+    let merge_out = ord.run(["merge", "main", "feat1", "feat2", "-m", "octopus merge"]);
     assert!(
         merge_out.status.success(),
         "3-parent merge failed: {}",
@@ -1091,12 +1091,12 @@ fn merge_three_parents_records_multi_conflict_v2_and_resolves_with_side_indices_
     );
 
     // Inspect the stored conflict object on the merge commit (`main` tip): must be `pqvcs/conflict/v2`.
-    let view_conflicted = load_view(&sor);
+    let view_conflicted = load_view(&ord);
     let merge_id = view_conflicted.branch(b"main").unwrap().clone();
     let merge_hex = hex::encode(merge_id.digest());
     let merge_prefix = &merge_hex[..12];
     {
-        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let merge_change = Change::decode(&repo.store().get(&merge_id).unwrap()).unwrap();
         assert_eq!(merge_change.parents.len(), 3);
         let root = Tree::decode(&repo.store().get(&merge_change.tree).unwrap()).unwrap();
@@ -1114,14 +1114,14 @@ fn merge_three_parents_records_multi_conflict_v2_and_resolves_with_side_indices_
     }
 
     // Working copy must contain stacked diff3 markers for the 3-sided conflict.
-    let disk = text(&read_work(&sor, "file.txt"));
+    let disk = text(&read_work(&ord, "file.txt"));
     assert!(disk.contains("<<<<<<< conflict (3 sides)"), "{disk}");
     assert!(disk.contains("+++++++ side 1"), "{disk}");
     assert!(disk.contains("------- base 1"), "{disk}");
     assert!(disk.contains(">>>>>>> conflict ends"), "{disk}");
 
     // `--list` reports 3 sides.
-    let list_out = sor.run(["resolve", "-r", merge_prefix, "--list"]);
+    let list_out = ord.run(["resolve", "-r", merge_prefix, "--list"]);
     assert!(list_out.status.success(), "{}", text(&list_out.stderr));
     let list_text = text(&list_out.stdout);
     assert!(
@@ -1130,7 +1130,7 @@ fn merge_three_parents_records_multi_conflict_v2_and_resolves_with_side_indices_
     );
 
     // 3-way side names like `ours` are refused on a multi-sided conflict with guidance.
-    let bad_side = sor.run(["resolve", "-r", merge_prefix, "--take", "ours", "file.txt"]);
+    let bad_side = ord.run(["resolve", "-r", merge_prefix, "--take", "ours", "file.txt"]);
     assert!(!bad_side.status.success());
     let bad_err = text(&bad_side.stderr);
     assert!(
@@ -1139,8 +1139,8 @@ fn merge_three_parents_records_multi_conflict_v2_and_resolves_with_side_indices_
     );
 
     // `--extract --side side-2` extracts feat1 cleanly.
-    let extracted_path = sor.work().join("extracted_side2.txt");
-    let extract_out = sor.run([
+    let extracted_path = ord.work().join("extracted_side2.txt");
+    let extract_out = ord.run([
         "resolve",
         "-r",
         merge_prefix,
@@ -1159,7 +1159,7 @@ fn merge_three_parents_records_multi_conflict_v2_and_resolves_with_side_indices_
     fs::remove_file(&extracted_path).unwrap();
 
     // `--take side-2` resolves the merge commit, replays WC, and preserves 3 parents.
-    let take_out = sor.run([
+    let take_out = ord.run([
         "resolve",
         "-r",
         merge_prefix,
@@ -1172,34 +1172,34 @@ fn merge_three_parents_records_multi_conflict_v2_and_resolves_with_side_indices_
         "take side-2 failed: {}",
         text(&take_out.stderr)
     );
-    assert_eq!(read_work(&sor, "file.txt"), b"a\nfeat1\nc\n");
-    let resolved_merge_id = load_view(&sor).branch(b"main").unwrap().clone();
+    assert_eq!(read_work(&ord, "file.txt"), b"a\nfeat1\nc\n");
+    let resolved_merge_id = load_view(&ord).branch(b"main").unwrap().clone();
     assert_ne!(resolved_merge_id, merge_id);
-    assert_eq!(load_change(&sor, &resolved_merge_id).parents.len(), 3);
+    assert_eq!(load_change(&ord, &resolved_merge_id).parents.len(), 3);
 
     // `ord blame` traverses cleanly across the resolved merge commit.
-    let blame_out = sor.run(["blame", "file.txt"]);
+    let blame_out = ord.run(["blame", "file.txt"]);
     assert!(
         blame_out.status.success(),
         "blame after multi-sided resolve failed: {}",
         text(&blame_out.stderr)
     );
-    verify_ok(&sor);
+    verify_ok(&ord);
 
     // Single `ord undo` restores prior View, branch tip, and conflicted working copy.
-    let undo_out = sor.run(["undo"]);
+    let undo_out = ord.run(["undo"]);
     assert!(
         undo_out.status.success(),
         "undo after resolve -r failed: {}",
         text(&undo_out.stderr)
     );
-    assert_eq!(load_view(&sor).branch(b"main").unwrap(), &merge_id);
-    let restored_disk = text(&read_work(&sor, "file.txt"));
+    assert_eq!(load_view(&ord).branch(b"main").unwrap(), &merge_id);
+    let restored_disk = text(&read_work(&ord, "file.txt"));
     assert!(
         restored_disk.contains("<<<<<<< conflict (3 sides)"),
         "{restored_disk}"
     );
-    verify_ok(&sor);
+    verify_ok(&ord);
 }
 
 #[test]
@@ -1245,31 +1245,31 @@ fn merge_non_tty_without_message_records_empty_description_without_editor() {
 fn duplicate_multi_revision_with_conflicts_and_resolve_tool_on_non_wc_revision() {
     use std::os::unix::fs::PermissionsExt;
 
-    let sor = OrdHarness::shared("duplicate-multi-tool-non-wc");
-    assert!(sor.run(["init", "--no-git"]).status.success());
+    let ord = OrdHarness::shared("duplicate-multi-tool-non-wc");
+    assert!(ord.run(["init", "--no-git"]).status.success());
 
-    write_work(&sor, "file.txt", b"a\nbase\nc\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "file.txt", b"a\nbase\nc\n");
+    assert!(ord.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
-    write_work(&sor, "file.txt", b"a\nmain\nc\n");
-    assert!(sor.run(["save", "-m", "main edit"]).status.success());
+    write_work(&ord, "file.txt", b"a\nmain\nc\n");
+    assert!(ord.run(["save", "-m", "main edit"]).status.success());
 
     let src1 = create_commit(
-        &sor,
+        &ord,
         vec![base_id],
         &[(b"file.txt", EntryKind::File, b"a\nsrc1\nc\n")],
         "src1",
     );
     let src2 = create_commit(
-        &sor,
+        &ord,
         vec![src1.clone()],
         &[(b"file.txt", EntryKind::File, b"a\nsrc1\nc2\n")],
         "src2",
     );
-    set_branch_and_wc(&sor, b"src", src2.clone(), None);
+    set_branch_and_wc(&ord, b"src", src2.clone(), None);
 
-    let dup_out = sor.run(["duplicate", "src-", "src", "-d", "main"]);
+    let dup_out = ord.run(["duplicate", "src-", "src", "-d", "main"]);
     assert!(
         dup_out.status.success(),
         "multi-revision duplicate failed: {}",
@@ -1282,20 +1282,20 @@ fn duplicate_multi_revision_with_conflicts_and_resolve_tool_on_non_wc_revision()
     );
 
     // Find dup1 (parent of working copy dup2).
-    let view = load_view(&sor);
-    let wc = load_change(&sor, &view.working_copy);
+    let view = load_view(&ord);
+    let wc = load_change(&ord, &view.working_copy);
     let dup1_id = wc.parents[0].clone();
     let dup1_hex = hex::encode(dup1_id.digest());
     let dup1_prefix = &dup1_hex[..12];
 
     // Write a tiny merge tool script outside the working tree.
-    let tool_path = sor.key_dir().join("resolve-tool.sh");
+    let tool_path = ord.key_dir().join("resolve-tool.sh");
     fs::write(&tool_path, "#!/bin/sh\nprintf 'a\\ntool\\nc\\n' > \"$4\"\n").unwrap();
     fs::set_permissions(&tool_path, fs::Permissions::from_mode(0o755)).unwrap();
 
     // Run `ord resolve -r <dup1> --tool custom file.txt` on the non-WC revision.
     let template = format!("{} $BASE $LOCAL $REMOTE $MERGED", tool_path.display());
-    let tool_out = sor
+    let tool_out = ord
         .command(["resolve", "-r", dup1_prefix, "--tool", "custom", "file.txt"])
         .env("ORD_MERGETOOL", &template)
         .output()
@@ -1307,35 +1307,35 @@ fn duplicate_multi_revision_with_conflicts_and_resolve_tool_on_non_wc_revision()
     );
 
     // Descendant dup2 and working copy should now have clean `a\ntool\nc2\n`.
-    assert_eq!(read_work(&sor, "file.txt"), b"a\ntool\nc2\n");
-    verify_ok(&sor);
+    assert_eq!(read_work(&ord, "file.txt"), b"a\ntool\nc2\n");
+    verify_ok(&ord);
 }
 
 #[test]
 fn resolve_extract_uses_origin_aware_side_labels() {
-    let sor = OrdHarness::shared("resolve-origin-labels");
-    assert!(sor.run(["init", "--no-git"]).status.success());
+    let ord = OrdHarness::shared("resolve-origin-labels");
+    assert!(ord.run(["init", "--no-git"]).status.success());
 
-    write_work(&sor, "file.txt", b"a\nbase\nc\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "file.txt", b"a\nbase\nc\n");
+    assert!(ord.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
-    write_work(&sor, "file.txt", b"a\nmain\nc\n");
-    assert!(sor.run(["save", "-m", "main"]).status.success());
+    write_work(&ord, "file.txt", b"a\nmain\nc\n");
+    assert!(ord.run(["save", "-m", "main"]).status.success());
 
     let feat = create_commit(
-        &sor,
+        &ord,
         vec![base_id],
         &[(b"file.txt", EntryKind::File, b"a\nfeat\nc\n")],
         "feat",
     );
-    set_branch_and_wc(&sor, b"feat", feat, None);
+    set_branch_and_wc(&ord, b"feat", feat, None);
 
-    let merge_out = sor.run(["merge", "feat", "-m", "merge feat"]);
+    let merge_out = ord.run(["merge", "feat", "-m", "merge feat"]);
     assert!(merge_out.status.success(), "{}", text(&merge_out.stderr));
 
-    let out_file = sor.work().join("out_theirs.txt");
-    let extract = sor.run([
+    let out_file = ord.work().join("out_theirs.txt");
+    let extract = ord.run([
         "resolve",
         "--extract",
         out_file.to_str().unwrap(),

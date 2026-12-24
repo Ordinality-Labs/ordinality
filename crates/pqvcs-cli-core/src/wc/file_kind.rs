@@ -7,7 +7,7 @@
 
 use std::fs::Metadata;
 
-use pqvcs_kernel::history::{Conflict, EntryKind, MultiConflict};
+use pqvcs_kernel::history::{EntryKind, MultiConflict};
 
 use crate::display::escape;
 use crate::error::CliError;
@@ -25,15 +25,6 @@ pub struct ConflictSideKinds {
 }
 
 impl ConflictSideKinds {
-    /// Extracts the top-level entry kinds from a [`Conflict`].
-    pub fn from_conflict(conflict: &Conflict) -> Self {
-        Self {
-            current: conflict.current.kind,
-            other: conflict.other.kind,
-            base: conflict.base.kind,
-        }
-    }
-
     /// Summarizes an arbitrary sequence of conflict side kinds in precedence
     /// order (`adds` followed by `bases`) into [`ConflictSideKinds`].
     pub fn from_kinds(kinds: impl IntoIterator<Item = Option<EntryKind>>) -> Self {
@@ -155,9 +146,10 @@ pub fn classify_regular_file_for_platform(
 }
 
 /// Classifies a plain file on disk during manual conflict resolution
-/// (`ord resolve --mark-resolved`).
+/// (`ord resolve --mark-resolved`), parameterized by platform and owner
+/// execute bit.
 ///
-/// On Unix, this checks the owner execute bit (`0o100`) on `meta`.
+/// On Unix (`is_unix = true`), this uses `owner_exec` (the `0o100` bit).
 /// On non-Unix platforms:
 /// - Mixed symlink-vs-regular-file conflicts return an actionable error
 ///   directing the user to `ord resolve --take`.
@@ -165,16 +157,6 @@ pub fn classify_regular_file_for_platform(
 ///   conflict sides preserve [`EntryKind::Symlink`].
 /// - Otherwise [`EntryKind::Executable`] is derived from
 ///   `sides.preferred_kind()`.
-pub fn classify_resolved_file(
-    meta: &Metadata,
-    path: &[u8],
-    sides: ConflictSideKinds,
-    wc_state: Option<&PathState>,
-) -> Result<EntryKind, CliError> {
-    classify_resolved_file_for_platform(cfg!(unix), owner_exec_bit(meta), path, sides, wc_state)
-}
-
-/// Platform-parameterized core of [`classify_resolved_file`].
 pub fn classify_resolved_file_for_platform(
     is_unix: bool,
     owner_exec: bool,
