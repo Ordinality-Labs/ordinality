@@ -244,7 +244,7 @@ class PruneNextestArchiveTests(unittest.TestCase):
             self.assertIn(expected, referenced)
 
         to_prune, kept = MOD.select_prune_targets(
-            MOD.DEFAULT_PRUNE_BINARIES, REPO_ROOT
+            MOD.DEFAULT_PRUNE_BINARIES, REPO_ROOT, referenced=referenced
         )
         self.assertEqual(to_prune, set(UNREFERENCED_BINARIES))
         self.assertEqual(kept, set())
@@ -375,10 +375,12 @@ class PruneNextestArchiveTests(unittest.TestCase):
                     cmd = [shutil.which("zstd"), *cmd[1:]]
                 return real_popen(cmd, *args, **kwargs)
 
+            fake_repo = tmp_path / "repo"
+            fake_repo.mkdir()
             try:
                 with mock.patch.object(subprocess, "Popen", popen_resolving_zstd):
                     rc = MOD.main(
-                        ["--archive", str(archive_path), "--repo-root", str(REPO_ROOT)]
+                        ["--archive", str(archive_path), "--repo-root", str(fake_repo)]
                     )
             finally:
                 os.environ["PATH"] = old_path
