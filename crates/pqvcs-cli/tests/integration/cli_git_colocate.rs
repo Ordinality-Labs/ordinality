@@ -922,7 +922,8 @@ mod tests {
         let ord = OrdHarness::new("colocate-git-core-editor");
         ok(ord_command(&ord, &["init"]));
 
-        // Remove any config-cache from `ord init` to verify read-only lookup does not recreate it.
+        // Remove any config-cache written by `ord init` so we can verify
+        // read-only editor lookup does not recreate it on abort.
         let cache_path = ord.work().join(".ord/git/config-cache");
         let _ = fs::remove_file(&cache_path);
         assert!(!cache_path.exists());
@@ -947,7 +948,6 @@ mod tests {
         );
         fs::write(ord.work().join("hello.txt"), b"hi\n").unwrap();
         let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
-
         let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
         let key_store = KeyStore::file(ord.key_dir());
         let args = SaveArgs {
@@ -959,7 +959,6 @@ mod tests {
             json: false,
             paths: Vec::new(),
         };
-
         {
             let mut env = EnvGuard::new();
             env.set("ORD_CONFIG_HOME", helper_dir.path().as_os_str());
