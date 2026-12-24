@@ -8,7 +8,7 @@ use std::fmt;
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufReader};
 use std::ops::Bound;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -326,7 +326,7 @@ pub fn scan_revision_with_store_and_rules(
     };
     // Requirement 5.1: a Repository with a Colocated_Git also reads Git's own
     // exclude files, below every `.gitignore`.
-    let excludes_read = scan.add_excludes(repo.root(), repo.dir());
+    let excludes_read = scan.add_excludes(repo.root(), repo.dir(), git_rules.excludes.as_deref());
     // Steps 1 to 3.
     if excludes_read {
         scan.walk(repo.root(), b"", false)?;
@@ -492,11 +492,24 @@ impl Scan<'_> {
     /// missing, so the files it would keep out could come in, and the caller
     /// keeps the whole working copy as it was instead, as for an unreadable
     /// `.gitignore`.
-    fn add_excludes(&mut self, root: &Path, ord_dir: &Path) -> bool {
-        let Some(files) = git_excludes(root, ord_dir) else {
-            return true;
+    fn add_excludes(
+        &mut self,
+        root: &Path,
+        ord_dir: &Path,
+        pre_resolved: Option<&[(ExcludeSource, PathBuf)]>,
+    ) -> bool {
+        let fallback;
+        let files: &[(ExcludeSource, PathBuf)] = match pre_resolved {
+            Some(files) => files,
+            None => match git_excludes(root, ord_dir) {
+                Some(files) => {
+                    fallback = files;
+                    &fallback
+                }
+                None => return true,
+            },
         };
-        for (source, path) in &files {
+        for (source, path) in files {
             let read = match source {
                 ExcludeSource::InfoExclude => read_bounded(path, MAX_EXCLUDE_FILE_BYTES),
                 ExcludeSource::ExcludesFile => {

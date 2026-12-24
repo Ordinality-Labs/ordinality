@@ -517,6 +517,16 @@ impl Git {
     }
 }
 
+/// Seeds the in-process selected-executable cache for the current environment
+/// selection key when warm `config-cache` validation confirms `exe`.
+pub(crate) fn cache_selected_executable(exe: PathBuf) {
+    let key = ExecutableEnvKey::current();
+    SELECTED_EXECUTABLES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, exe);
+}
+
 /// The Git executable the next lookup would use, resolved like [`Git::find`]
 /// resolves it, without starting the executable. Positive results are cached
 /// per environment selection key for this process.

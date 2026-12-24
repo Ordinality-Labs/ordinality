@@ -1,20 +1,33 @@
 //! Cached per-invocation Git bridge state and working-copy Git rules.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::ignore::ExcludeSource;
 use pqvcs_cli_core::wc::state::WcState;
 use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::hash::ObjectId;
 
 use crate::git::binary::Git;
-use crate::git::colocate;
+use crate::git::colocate::{self, BridgeConfig};
 use crate::git::config::{self, GitConfig};
 use crate::git::index;
 use crate::git::mapping::Mapping;
 use crate::git::refs::GitState;
+use crate::git::sync;
+
+/// Cached per-invocation filesystem probes for colocated Git state.
+#[derive(Debug, Default)]
+struct ColocatedProbes {
+    colocated: Option<bool>,
+    bridge_config: Option<Option<BridgeConfig>>,
+    dot_git: Option<PathBuf>,
+    sparse_checkout: Option<bool>,
+    export_pending: Option<bool>,
+}
 
 /// Cached per-invocation Git bridge and working-copy state shared across
 /// command preparation, rendering, and completion so routine colocated
@@ -22,6 +35,7 @@ use crate::git::refs::GitState;
 /// replays, working-copy state loads, and bridge-mark loads.
 #[derive(Debug, Default)]
 pub struct BridgeContext {
+    probes: ColocatedProbes,
     mapping: Option<(usize, Option<ObjectId>, Mapping)>,
     git: Option<Git>,
     config: Option<GitConfig>,
@@ -31,6 +45,86 @@ pub struct BridgeContext {
 }
 
 impl BridgeContext {
+    /// Whether `repo` is colocated, caching the `.ord/git/config` probe (and
+    /// parsed [`BridgeConfig`] when valid) for this invocation.
+    pub fn is_colocated(&mut self, repo: &Repo) -> bool {
+        if let Some(colocated) = self.probes.colocated {
+            return colocated;
+        }
+        let colocated = match colocate::read_config(repo) {
+            Ok(Some(cfg)) => {
+                self.probes.bridge_config = Some(Some(cfg));
+                true
+            }
+            Ok(None) => {
+                self.probes.bridge_config = Some(None);
+                false
+            }
+            Err(_) => colocate::is_colocated(repo),
+        };
+        self.probes.colocated = Some(colocated);
+        colocated
+    }
+
+    /// Reads `.ord/git/config`, reusing the cached [`BridgeConfig`] when
+    /// already loaded in this invocation.
+    pub fn bridge_config(&mut self, repo: &Repo) -> Result<Option<BridgeConfig>, CliError> {
+        if let Some(cfg) = self.probes.bridge_config {
+            return Ok(cfg);
+        }
+        let cfg = colocate::read_config(repo)?;
+        self.probes.colocated = Some(cfg.is_some());
+        self.probes.bridge_config = Some(cfg);
+        Ok(cfg)
+    }
+
+    /// Validates `<root>/.git` once and caches its path for this invocation.
+    /// Always fails closed on invalid `.git` directories.
+    pub fn validated_dot_git(&mut self, repo: &Repo) -> Result<PathBuf, CliError> {
+        if let Some(dot_git) = &self.probes.dot_git {
+            return Ok(dot_git.clone());
+        }
+        let dot_git = colocate::validate_dot_git(repo.root())?;
+        self.probes.dot_git = Some(dot_git.clone());
+        Ok(dot_git)
+    }
+
+    /// Whether `<dot_git>/info/sparse-checkout` exists, cached for this
+    /// invocation.
+    pub fn sparse_checkout_exists(&mut self, dot_git: &Path) -> bool {
+        if let Some(exists) = self.probes.sparse_checkout {
+            return exists;
+        }
+        let exists = dot_git
+            .join("info")
+            .join("sparse-checkout")
+            .try_exists()
+            .unwrap_or(false);
+        self.probes.sparse_checkout = Some(exists);
+        exists
+    }
+
+    /// Whether `.ord/git/export-pending` is currently present on disk, cached
+    /// until invalidated by export recovery, export execution, or index update.
+    pub fn export_pending(&mut self, repo: &Repo) -> bool {
+        if let Some(present) = self.probes.export_pending {
+            return present;
+        }
+        let present = sync::has_pending_export(repo);
+        self.probes.export_pending = Some(present);
+        present
+    }
+
+    /// Returns the currently cached `export-pending` probe result, if any.
+    pub fn cached_export_pending(&self) -> Option<bool> {
+        self.probes.export_pending
+    }
+
+    /// Clears the cached `.ord/git/export-pending` probe result.
+    pub fn invalidate_export_pending(&mut self) {
+        self.probes.export_pending = None;
+    }
+
     /// Stores a [`Mapping`] keyed by the current `idx.git_syncs()` snapshot.
     pub fn set_mapping(&mut self, idx: &OpIndex, mapping: Mapping) {
         let syncs = idx.git_syncs();
@@ -142,13 +236,28 @@ impl BridgeContext {
         self.wc_state = None;
     }
 
-    /// Clears state that a Git export mutates (`Mapping`, `GitState`, and
-    /// `bridge_marked`).
+    /// Clears state that a Git export mutates (`Mapping`, `GitState`,
+    /// `bridge_marked`, and `export_pending`).
     pub fn invalidate_after_export(&mut self) {
         self.mapping = None;
         self.git_state = None;
         self.bridge_marked = None;
+        self.probes.export_pending = None;
     }
+}
+
+/// Builds the Git exclude file list (lowest precedence first) from a validated
+/// `.git` directory and effective [`GitConfig`].
+fn excludes_from_config(dot_git: &Path, cfg: &GitConfig) -> Vec<(ExcludeSource, PathBuf)> {
+    let mut files = Vec::with_capacity(2);
+    if let Some(path) = &cfg.excludes_file {
+        files.push((ExcludeSource::ExcludesFile, path.clone()));
+    }
+    files.push((
+        ExcludeSource::InfoExclude,
+        dot_git.join("info").join("exclude"),
+    ));
+    files
 }
 
 /// Reads the Git settings and sparse-checkout marks a Snapshot needs. A
@@ -171,37 +280,67 @@ fn git_wc_rules_inner(
     write_cache_on_miss: bool,
 ) -> Result<GitWcRules, CliError> {
     let mut rules = GitWcRules::default();
-    if !colocate::is_colocated(repo) {
+    let colocated = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.is_colocated(repo),
+        None => colocate::is_colocated(repo),
+    };
+    if !colocated {
+        rules.excludes = Some(Vec::new());
         return Ok(rules);
     }
-    let dot_git = colocate::validate_dot_git(repo.root())?;
-    let cached = match ctx.as_deref().and_then(BridgeContext::config).cloned() {
-        Some(cfg) => {
-            colocate::validate_supported_layout(&cfg)?;
-            Some(cfg)
-        }
-        None => config::read_cache_valid(repo)?,
+    let dot_git = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.validated_dot_git(repo)?,
+        None => colocate::validate_dot_git(repo.root())?,
     };
-    let (git, cfg) = if let Some(cfg) = cached {
+    let cached = match (
+        ctx.as_deref_mut().and_then(BridgeContext::take_git),
+        ctx.as_deref_mut().and_then(BridgeContext::take_config),
+    ) {
+        (git, Some(cfg)) => {
+            colocate::validate_supported_layout(&cfg)?;
+            Some((git, cfg))
+        }
+        (Some(git), None) => {
+            // Put `git` back so the miss branch below reads config with it.
+            if let Some(ctx) = ctx.as_deref_mut() {
+                ctx.set_git(git);
+            }
+            None
+        }
+        (None, None) => {
+            config::read_cache_valid_after_dot_git_check(repo)?.map(|(git, cfg)| (Some(git), cfg))
+        }
+    };
+    let (git, cfg) = if let Some((cached_git, cfg)) = cached {
         rules.symlinks_as_files |= !cfg.symlinks;
-        let sparse_file = dot_git
-            .join("info")
-            .join("sparse-checkout")
-            .try_exists()
-            .unwrap_or(false);
+        rules.excludes = Some(excludes_from_config(&dot_git, &cfg));
+        let sparse_file = match ctx.as_deref_mut() {
+            Some(ctx) => ctx.sparse_checkout_exists(&dot_git),
+            None => dot_git
+                .join("info")
+                .join("sparse-checkout")
+                .try_exists()
+                .unwrap_or(false),
+        };
         if !cfg.sparse_checkout && !sparse_file {
             if let Some(ctx) = ctx.as_deref_mut() {
-                if ctx.config().is_none() {
-                    ctx.set_config(cfg);
+                if let Some(git) = cached_git {
+                    ctx.set_git(git);
                 }
+                ctx.set_config(cfg);
             }
             return Ok(rules);
         }
-        let git = match ctx.as_deref_mut().and_then(BridgeContext::take_git) {
+        let git = match cached_git {
             Some(git) => git,
             None => match Git::find(repo.root()) {
                 Ok(git) => git,
-                Err(_) => return Ok(rules),
+                Err(_) => {
+                    if let Some(ctx) = ctx.as_deref_mut() {
+                        ctx.set_config(cfg);
+                    }
+                    return Ok(rules);
+                }
             },
         };
         (git, cfg)
@@ -209,8 +348,18 @@ fn git_wc_rules_inner(
         let (git, cfg) = match ctx.as_deref_mut().and_then(BridgeContext::take_git) {
             Some(git) => match config::read(&git, repo) {
                 Ok(cfg) => (git, cfg),
-                Err(CliError::GitOwnershipRefused(_)) => return Ok(rules),
-                Err(error) => return Err(error),
+                Err(CliError::GitOwnershipRefused(_)) => {
+                    if let Some(ctx) = ctx.as_deref_mut() {
+                        ctx.set_git(git);
+                    }
+                    return Ok(rules);
+                }
+                Err(error) => {
+                    if let Some(ctx) = ctx.as_deref_mut() {
+                        ctx.set_git(git);
+                    }
+                    return Err(error);
+                }
             },
             None => {
                 let found = if write_cache_on_miss {
@@ -227,9 +376,22 @@ fn git_wc_rules_inner(
             }
         };
         rules.symlinks_as_files |= !cfg.symlinks;
+        rules.excludes = Some(excludes_from_config(&dot_git, &cfg));
         (git, cfg)
     };
-    let sparse = index::sparse_paths(&git, &cfg)?;
+    let sparse_file = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.sparse_checkout_exists(&dot_git),
+        None => dot_git
+            .join("info")
+            .join("sparse-checkout")
+            .try_exists()
+            .unwrap_or(false),
+    };
+    let sparse = if !cfg.sparse_checkout && !sparse_file {
+        Vec::new()
+    } else {
+        index::sparse_paths(&git, &cfg)?
+    };
     if !sparse.is_empty() {
         let mut newly_loaded_bridge = None;
         let bridge = match ctx.as_deref().and_then(BridgeContext::bridge_marked) {
@@ -249,4 +411,122 @@ fn git_wc_rules_inner(
         ctx.set_config(cfg);
     }
     Ok(rules)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::fs;
+
+    use pqvcs_cli_core::ops::test_support::{fixture, init, Fixture};
+    use pqvcs_cli_core::wc::ignore::ExcludeSource;
+
+    use super::*;
+    use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
+    use crate::git::{colocate, sync};
+
+    fn init_colocated() -> (Fixture, EnvGuard, PathBuf) {
+        let mut env = EnvGuard::new();
+        let mut f = fixture();
+        let home = f.repo.dir().join("test-home");
+        fs::create_dir(&home).unwrap();
+        isolate_git_env(&mut env, &home);
+        env.remove("ORD_GIT");
+        init(&mut f);
+        let init_git = real_git(
+            f.repo.root(),
+            &["init", "--quiet", "--template=", "-b", "main"],
+        );
+        assert!(init_git.status.success(), "{init_git:?}");
+        colocate::colocate(&f.repo).unwrap();
+        (f, env, home)
+    }
+
+    #[test]
+    fn git_wc_rules_populates_git_config_and_excludes_from_warm_cache() {
+        let (f, _env, home) = init_colocated();
+
+        let custom_ignore = home.join("my-excludes");
+        fs::write(&custom_ignore, b"*.tmp\n").unwrap();
+
+        let set_excludes = real_git(
+            f.repo.root(),
+            &[
+                "config",
+                "core.excludesFile",
+                custom_ignore.to_str().unwrap(),
+            ],
+        );
+        assert!(set_excludes.status.success(), "{set_excludes:?}");
+
+        // Warm the config-cache first.
+        let mut first_ctx = BridgeContext::default();
+        let _ = git_wc_rules(&f.repo, Some(&mut first_ctx)).unwrap();
+        assert!(f.repo.dir().join("git").join("config-cache").exists());
+
+        // Fresh BridgeContext should hit warm config-cache and populate both
+        // `git` and `config`, plus `rules.excludes` and cached probes.
+        let mut ctx = BridgeContext::default();
+        let rules = git_wc_rules(&f.repo, Some(&mut ctx)).unwrap();
+        assert!(
+            ctx.git().is_some(),
+            "warm cache hit must populate BridgeContext.git"
+        );
+        assert!(
+            ctx.config().is_some(),
+            "warm cache hit must populate BridgeContext.config"
+        );
+        let excludes = rules
+            .excludes
+            .expect("colocated git_wc_rules must populate pre-resolved excludes");
+        assert_eq!(
+            excludes,
+            vec![
+                (ExcludeSource::ExcludesFile, custom_ignore),
+                (
+                    ExcludeSource::InfoExclude,
+                    f.repo.root().join(".git").join("info").join("exclude"),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn bridge_context_invalidates_export_pending_on_start_resume_and_finish() {
+        let (mut f, _env, _home) = init_colocated();
+        let marker = f.repo.dir().join("git").join("export-pending");
+        let mut ctx = BridgeContext::default();
+
+        // Initially absent and cached as false.
+        assert!(!ctx.export_pending(&f.repo));
+        assert_eq!(ctx.cached_export_pending(), Some(false));
+
+        // 1. Export starts: invalidate_export_pending clears cached state so a
+        //    newly written marker is observed.
+        fs::write(&marker, b"format = 1\n").unwrap();
+        ctx.invalidate_export_pending();
+        assert_eq!(ctx.cached_export_pending(), None);
+        assert!(ctx.export_pending(&f.repo));
+        assert_eq!(ctx.cached_export_pending(), Some(true));
+
+        // 2. Export resumes: resume_export_with_context invalidates cached
+        //    export-pending even if the marker fails to parse mid-resume.
+        let _ = sync::resume_export_with_context(&f.repo, &mut f.idx, &f.device, &mut ctx);
+        assert_eq!(
+            ctx.cached_export_pending(),
+            None,
+            "resume_export_with_context must invalidate cached export-pending when marker is present"
+        );
+
+        // Re-populate cache as true, then remove marker and finish export.
+        assert!(ctx.export_pending(&f.repo));
+        assert_eq!(ctx.cached_export_pending(), Some(true));
+        fs::remove_file(&marker).unwrap();
+
+        // 3. Export finishes: invalidate_after_export clears cached export-pending.
+        ctx.invalidate_after_export();
+        assert_eq!(ctx.cached_export_pending(), None);
+        assert!(!ctx.export_pending(&f.repo));
+        assert_eq!(ctx.cached_export_pending(), Some(false));
+    }
 }

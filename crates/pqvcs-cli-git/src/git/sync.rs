@@ -2222,7 +2222,18 @@ pub fn resume_export(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
 ) -> Result<(), CliError> {
-    resume_export_with_policy(repo, idx, signer, false)
+    resume_export_with_policy(repo, idx, signer, false, None)
+}
+
+/// Same as [`resume_export`], reusing and invalidating cached colocated probe
+/// state on `ctx`.
+pub fn resume_export_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    ctx: &mut crate::bridge_context::BridgeContext,
+) -> Result<(), CliError> {
+    resume_export_with_policy(repo, idx, signer, false, Some(ctx))
 }
 
 /// Resumes an interrupted export for a recovery command (`ord undo`,
@@ -2234,7 +2245,18 @@ pub fn resume_export_for_recovery(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
 ) -> Result<(), CliError> {
-    resume_export_with_policy(repo, idx, signer, true)
+    resume_export_with_policy(repo, idx, signer, true, None)
+}
+
+/// Same as [`resume_export_for_recovery`], reusing and invalidating cached
+/// colocated probe state on `ctx`.
+pub fn resume_export_for_recovery_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    ctx: &mut crate::bridge_context::BridgeContext,
+) -> Result<(), CliError> {
+    resume_export_with_policy(repo, idx, signer, true, Some(ctx))
 }
 
 fn resume_export_with_policy(
@@ -2242,11 +2264,26 @@ fn resume_export_with_policy(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
     allow_supersede_ref_conflict: bool,
+    mut ctx: Option<&mut crate::bridge_context::BridgeContext>,
 ) -> Result<(), CliError> {
-    if !marker_exists(repo) {
+    let has_marker = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.export_pending(repo),
+        None => marker_exists(repo),
+    };
+    if !has_marker {
         return Ok(());
     }
-    super::colocate::validate_dot_git(repo.root())?;
+    if let Some(ctx) = ctx.as_deref_mut() {
+        ctx.invalidate_export_pending();
+    }
+    match ctx.as_deref_mut() {
+        Some(ctx) => {
+            ctx.validated_dot_git(repo)?;
+        }
+        None => {
+            super::colocate::validate_dot_git(repo.root())?;
+        }
+    }
     let (git, cfg) = match config::find_and_read(repo) {
         Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
         Ok(FoundGitConfig::Unavailable(unavailable)) => {
@@ -2366,6 +2403,9 @@ fn resume_export_with_policy(
         write_marker(repo, &marker)?;
     } else {
         remove_marker(repo)?;
+    }
+    if let Some(ctx) = ctx {
+        ctx.invalidate_after_export();
     }
     Ok(())
 }

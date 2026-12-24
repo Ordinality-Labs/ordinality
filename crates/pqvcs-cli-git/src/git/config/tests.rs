@@ -96,6 +96,10 @@ fn sample_cache() -> Cache {
         xdg_config_home: None,
         git_config_nosystem: None,
         userprofile: None,
+        ord_git: None,
+        path: None,
+        pathext: None,
+        msystem: None,
         config: GitConfig {
             autocrlf: AutoCrlf::False,
             eol: Eol::Native,
@@ -287,8 +291,8 @@ fn cache_is_reused_without_git_and_refreshed_for_config_or_binary_change() {
     );
     env.set("ORD_GIT", dir.path().join("missing-git"));
     assert!(
-        read_cache_valid(&repo).unwrap().is_some(),
-        "an unavailable Git leaves the last matching configuration usable"
+        read_cache_valid(&repo).unwrap().is_none(),
+        "changing ORD_GIT to a missing binary must invalidate config-cache"
     );
     env.set("ORD_GIT", &wrapped);
     assert!(read_cache_valid(&repo).unwrap().is_some());
@@ -733,5 +737,107 @@ fn find_and_read_read_only_reads_core_editor_without_writing_config_cache() {
     assert!(
         !cache_path.exists(),
         "find_and_read_read_only must not create config-cache"
+    );
+}
+
+#[test]
+fn executable_selection_env_changes_invalidate_config_cache() {
+    let dir = TestDir::new("config-cache-env-invalidation");
+    let root = dir.path().join("repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("ORD_GIT");
+    env.set("PATHEXT", ".EXE;.CMD");
+    env.set("MSYSTEM", "UCRT64");
+
+    let repo = init_repos(&root);
+    let real = Git::find(&root).unwrap().exe().to_path_buf();
+    let bin_dir = dir.path().join("bin");
+    fs::create_dir(&bin_dir).unwrap();
+    let marker = dir.path().join("git-disabled");
+    let wrapped = cached_probe_git(&bin_dir, &real, &marker);
+    env.set("ORD_GIT", &wrapped);
+    let git = Git::find(&root).unwrap();
+    read(&git, &repo).unwrap();
+
+    // Disable the wrapper so any warm cache hit proves Git was not spawned.
+    fs::write(&marker, b"disabled").unwrap();
+    let (cached_git, _) = read_cache_valid(&repo)
+        .unwrap()
+        .expect("warm config-cache should hit with matching executable env");
+    assert_eq!(cached_git.version(), git.version());
+
+    // Changing each executable-selection variable must invalidate the cache.
+    env.set("ORD_GIT", &real);
+    assert!(
+        read_cache_valid(&repo).unwrap().is_none(),
+        "changing ORD_GIT must invalidate config-cache"
+    );
+    env.set("ORD_GIT", &wrapped);
+    assert!(read_cache_valid(&repo).unwrap().is_some());
+
+    let orig_path = pqvcs_cli_core::env::var_os("PATH");
+    env.set("PATH", dir.path().join("other-path"));
+    assert!(
+        read_cache_valid(&repo).unwrap().is_none(),
+        "changing PATH must invalidate config-cache"
+    );
+    if let Some(orig) = orig_path {
+        env.set("PATH", orig);
+    } else {
+        env.remove("PATH");
+    }
+    assert!(read_cache_valid(&repo).unwrap().is_some());
+
+    env.set("PATHEXT", ".COM;.EXE");
+    assert!(
+        read_cache_valid(&repo).unwrap().is_none(),
+        "changing PATHEXT must invalidate config-cache"
+    );
+    env.set("PATHEXT", ".EXE;.CMD");
+    assert!(read_cache_valid(&repo).unwrap().is_some());
+
+    env.set("MSYSTEM", "MINGW64");
+    assert!(
+        read_cache_valid(&repo).unwrap().is_none(),
+        "changing MSYSTEM must invalidate config-cache"
+    );
+    // Changing MSYSTEM also forces find_and_read to trigger fresh selection/probing
+    // (which hits the disabled wrapper and errors instead of reusing the stale cache).
+    let refreshed = find_and_read(&repo);
+    assert!(
+        matches!(refreshed, Err(CliError::Git { .. })),
+        "MSYSTEM change must bypass stale cache and re-probe Git: {refreshed:?}"
+    );
+    env.set("MSYSTEM", "UCRT64");
+    assert!(read_cache_valid(&repo).unwrap().is_some());
+}
+
+#[test]
+fn config_candidates_deduplicates_paths_present_in_config_files() {
+    let dir = TestDir::new("config-candidates-dedup");
+    let root = dir.path().join("repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("ORD_GIT");
+
+    let gitconfig = dir.path().join(".gitconfig");
+    fs::write(&gitconfig, b"[user]\n\tname = Dedup Tester\n").unwrap();
+
+    let repo = init_repos(&root);
+    let git = Git::find(&root).unwrap();
+    read(&git, &repo).unwrap();
+
+    let cache_path = repo.dir().join("git").join("config-cache");
+    let cache = read_cache(&cache_path).expect("config-cache should be written and parseable");
+    assert!(
+        cache.files.iter().any(|f| f.path == gitconfig),
+        "~/.gitconfig should be recorded in config files: {:?}",
+        cache.files
+    );
+    assert!(
+        !cache.candidates.iter().any(|c| c.path == gitconfig),
+        "~/.gitconfig already in config_files must not be duplicated in candidates: {:?}",
+        cache.candidates
     );
 }

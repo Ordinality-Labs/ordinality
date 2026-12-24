@@ -40,6 +40,10 @@ pub struct GitWcRules {
     /// Skip-worktree paths Git's sparse checkout marked, excluding the
     /// Bridge's own marks.
     pub sparse: Vec<Vec<u8>>,
+    /// Pre-resolved Git exclude files (lowest precedence first) supplied by
+    /// `pqvcs-cli-git` from cached `GitConfig`. `None` tells `pqvcs-cli-wc` to
+    /// fall back to [`ignore::git_excludes`].
+    pub excludes: Option<Vec<(ignore::ExcludeSource, std::path::PathBuf)>>,
 }
 
 #[allow(clippy::derivable_impls)]
@@ -48,6 +52,7 @@ impl Default for GitWcRules {
         Self {
             symlinks_as_files: cfg!(windows),
             sparse: Vec::new(),
+            excludes: None,
         }
     }
 }
