@@ -385,6 +385,52 @@ fn has_delegated_rules_detects_direct_macro_and_info_rules() {
 }
 
 #[test]
+fn has_lfs_filter_detects_direct_macro_and_info_rules() {
+    let mut plain = Attributes::new(false);
+    plain.add_file(b"", b"*.txt text eol=crlf\n*.bin binary\n");
+    assert!(!plain.has_lfs_filter());
+
+    for non_lfs in [
+        b"*.f filter=custom\n".as_slice(),
+        b"*.f filter\n".as_slice(),
+        b"*.f -filter\n".as_slice(),
+        b"*.f !filter\n".as_slice(),
+        b"*.i ident\n".as_slice(),
+        b"[attr]custom filter=demo\n".as_slice(),
+    ] {
+        let mut attrs = Attributes::new(false);
+        attrs.add_file(b"", non_lfs);
+        assert!(
+            !attrs.has_lfs_filter(),
+            "unexpected has_lfs_filter for {:?}",
+            String::from_utf8_lossy(non_lfs)
+        );
+    }
+
+    for lfs_rule in [
+        b"*.bin filter=lfs\n".as_slice(),
+        b"*.bin filter=lfs diff=lfs merge=lfs -text\n".as_slice(),
+        b"[attr]lfs_asset filter=lfs -text\n".as_slice(),
+    ] {
+        let mut attrs = Attributes::new(false);
+        attrs.add_file(b"", lfs_rule);
+        assert!(
+            attrs.has_lfs_filter(),
+            "expected has_lfs_filter for {:?}",
+            String::from_utf8_lossy(lfs_rule)
+        );
+    }
+
+    let mut subdir = Attributes::new(false);
+    subdir.add_file(b"assets", b"*.bin filter=lfs\n");
+    assert!(subdir.has_lfs_filter());
+
+    let mut info_only = Attributes::new(false);
+    info_only.info = info_only.parse(b"*.bin filter=lfs\n", true);
+    assert!(info_only.has_lfs_filter());
+}
+
+#[test]
 fn from_tree_cached_reads_each_unique_tree_once() {
     struct CountingStore<'a> {
         inner: &'a dyn ObjectStore,
