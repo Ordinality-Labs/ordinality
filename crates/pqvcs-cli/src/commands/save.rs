@@ -134,14 +134,26 @@ fn save_with_terminal(
             )
         };
         // `repo` and its read lock are dropped before spawning the editor or any hook.
-        let prompted = editor::prompt_message_with(&editor_spec, &template)?;
-        if args.no_verify {
+        let final_message = if args.no_verify {
             eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
-        } else if crate::hooks::has_pre_save_hooks(&repo_root, &config, colocated)? {
-            crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
-        }
+            editor::prompt_message_with(&editor_spec, &template)?
+        } else {
+            let prepared_template = crate::hooks::run_prepare_commit_msg(
+                &repo_root,
+                &config,
+                colocated,
+                signer_kind,
+                &template,
+                None,
+            )?;
+            let prompted = editor::prompt_message_with(&editor_spec, &prepared_template)?;
+            if crate::hooks::has_pre_save_hooks(&repo_root, &config, colocated)? {
+                crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+            }
+            crate::hooks::run_commit_msg(&repo_root, &config, colocated, signer_kind, &prompted)?
+        };
         let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-        (Some(prompted), repo)
+        (Some(final_message), repo)
     } else {
         let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
         let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
@@ -149,6 +161,7 @@ fn save_with_terminal(
         } else {
             crate::hooks::SignerKind::Device
         };
+        let mut resolved_message = args.message.clone();
         if args.no_verify {
             if signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
@@ -162,10 +175,30 @@ fn save_with_terminal(
                 // Drop `repo` and its write lock before running any hook subprocess.
                 drop(repo);
                 crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+                let initial = resolved_message.as_deref().unwrap_or("");
+                let source = resolved_message.as_deref().map(|_| "message");
+                let prepared = crate::hooks::run_prepare_commit_msg(
+                    &repo_root,
+                    &config,
+                    colocated,
+                    signer_kind,
+                    initial,
+                    source,
+                )?;
+                let final_msg = crate::hooks::run_commit_msg(
+                    &repo_root,
+                    &config,
+                    colocated,
+                    signer_kind,
+                    &prepared,
+                )?;
+                if !final_msg.is_empty() || resolved_message.is_some() {
+                    resolved_message = Some(final_msg);
+                }
                 repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
             }
         }
-        (args.message.clone(), repo)
+        (resolved_message, repo)
     };
 
     let mut idx = super::open_index_write(&repo)?;

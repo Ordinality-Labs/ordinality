@@ -11,9 +11,9 @@ from installed_tool import installed_tool
 
 
 REGISTRY = "crates/pqvcs-server-proofs/src/lib.rs"
-HEADER_END = "#![warn(missing_docs, missing_debug_implementations)]\n\n"
+HEADER_END = "#![warn(missing_docs, missing_debug_implementations, unreachable_pub)]\n\n"
 MODULE = re.compile(
-    r"(?:#\[(?:cfg\(test\)|rustfmt::skip)\]\n)?(?:(?:pub )?mod |pub use [a-z][a-z0-9_]*::)([a-z][a-z0-9_]*);\n"
+    r"(?:#\[(?:cfg\(test\)|cfg_attr\(not\(test\), allow\(dead_code\)\)|rustfmt::skip)\]\n)?(?:(?:pub(?:\(crate\))? )?mod |pub use [a-z][a-z0-9_]*::)([a-z][a-z0-9_]*);\n"
 )
 IDENT = r"[a-zA-Z_][a-zA-Z0-9_]*"
 NAME = rf"{IDENT}(?: as {IDENT})?"

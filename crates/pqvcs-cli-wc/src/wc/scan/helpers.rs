@@ -1,5 +1,6 @@
 //! Warning/report types and directory helpers for working-copy snapshot scanning.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -10,7 +11,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 
 use crate::wc::portable::Problem;
-use crate::wc::state::{WcState, WcStateDelta};
+use crate::wc::state::{WcRecord, WcState, WcStateDelta};
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Repo;
@@ -189,4 +190,53 @@ pub(super) fn nested_repository(dir: &Path) -> io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// Applies the tracked scan delta onto `old_state` when persistence is needed
+/// and returns `(save_state, state_delta)`.
+pub(super) fn finalize_state_delta(
+    old_state: &mut WcState,
+    visited_records: &[bool],
+    upserts: BTreeMap<Vec<u8>, WcRecord>,
+    gains_freshness: bool,
+    changed: bool,
+    state_existed: bool,
+    started: u64,
+) -> (bool, Option<WcStateDelta>) {
+    let deletes: Vec<Vec<u8>> = old_state
+        .records
+        .as_slice()
+        .iter()
+        .zip(visited_records.iter())
+        .filter(|(_, &visited)| !visited)
+        .map(|((path, _), _)| path.clone())
+        .collect();
+    let records_changed = !upserts.is_empty() || !deletes.is_empty();
+    let gains_freshness = !records_changed && gains_freshness;
+    let save_state = changed || !state_existed || records_changed || gains_freshness;
+    let state_delta = if save_state {
+        let upserts_vec: Vec<(Vec<u8>, WcRecord)> = upserts.into_iter().collect();
+        old_state.written_ms = started;
+        if records_changed {
+            old_state.records.apply_delta(&upserts_vec, &deletes);
+        }
+        if state_existed {
+            Some(if records_changed {
+                WcStateDelta::Records {
+                    written_ms: started,
+                    upserts: upserts_vec,
+                    deletes,
+                }
+            } else {
+                WcStateDelta::TimestampOnly {
+                    written_ms: started,
+                }
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    (save_state, state_delta)
 }

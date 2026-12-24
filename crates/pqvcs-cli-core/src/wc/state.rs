@@ -39,15 +39,14 @@ use crate::temp_name;
 mod journal;
 mod records;
 
-pub use journal::{
-    WcStateDelta, JOURNAL_FILE_NAME, JOURNAL_MAX_FRAMES, JOURNAL_MAX_SIZE_RATIO_DENOM,
-};
-pub use records::{
-    Iter as WcRecordsIter, IterMut as WcRecordsIterMut, Keys as WcRecordsKeys,
-    Values as WcRecordsValues, ValuesMut as WcRecordsValuesMut, WcRecords,
-};
+pub use journal::WcStateDelta;
+pub use records::WcRecords;
 
-use journal::{encode_frame, encode_header, replay_journal, JournalMeta, JOURNAL_HEADER_LEN};
+#[cfg(test)]
+use journal::JOURNAL_MAX_FRAMES;
+use journal::{
+    encode_frame, encode_header, replay_journal, JournalMeta, JOURNAL_FILE_NAME, JOURNAL_HEADER_LEN,
+};
 
 /// The cache's file name in `.ord`.
 pub const FILE_NAME: &str = "wc-state";
@@ -312,7 +311,7 @@ pub fn journal_path(repo: &Repo) -> PathBuf {
 }
 
 /// The journal path corresponding to an explicit base `wc-state` file path.
-pub fn journal_path_for(base_file: &Path) -> PathBuf {
+pub(crate) fn journal_path_for(base_file: &Path) -> PathBuf {
     let mut os = base_file.as_os_str().to_os_string();
     os.push(".journal");
     PathBuf::from(os)

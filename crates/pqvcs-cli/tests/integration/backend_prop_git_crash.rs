@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-use crate::common::git::{git_ok, ord_ok, RepoTemplate};
+use crate::common::git::{git_ok, init_git_on_branch, ord_ok, RepoTemplate};
 use crate::common::{self, OrdHarness};
 use pqvcs_cli::commands::save::record_save_commit;
 use pqvcs_cli::commands::verify::verify_repo;
@@ -375,13 +375,15 @@ fn interrupt_export(
     before_repo_payloads
 }
 
-fn interfere_while_marked(ord: &OrdHarness, seed: u64) {
+fn interfere_while_marked(ord: &OrdHarness, seed: u64) -> bool {
     // Optional Git interference while the marker is present. One class moves
     // only HEAD; the other creates a real commit that recovery must preserve
-    // by the drift rule rather than overwrite.
+    // by the drift rule rather than overwrite. Returns `true` only when the
+    // interference can write Git objects.
     match (seed / 8) % 4 {
         0 => {
             git_ok(ord, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
+            false
         }
         1 => {
             git_ok(
@@ -394,8 +396,9 @@ fn interfere_while_marked(ord: &OrdHarness, seed: u64) {
                     &format!("interference {seed:#x}"),
                 ],
             );
+            true
         }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -511,9 +514,13 @@ fn run_case(seed: u64, ord: OrdHarness, signer: &Signer, cli_verify_smoke: bool)
     // Requirement 13.1 stores before the marker. Interference below may add
     // more objects before recovery; those are captured separately.
     let after_crash = git_objects(&ord);
-    interfere_while_marked(&ord, seed);
-    let before_recovery = git_objects(&ord);
-    assert_git_objects_preserved(seed, &after_crash, &before_recovery, "Git interference");
+    let before_recovery = if interfere_while_marked(&ord, seed) {
+        let after_interference = git_objects(&ord);
+        assert_git_objects_preserved(seed, &after_crash, &after_interference, "Git interference");
+        after_interference
+    } else {
+        after_crash
+    };
 
     let (after_repo_payloads, recovered_mapping) = recover_export(&ord, signer, seed, &point);
     assert_repository_payloads_preserved(seed, &before_repo_payloads, &after_repo_payloads);
@@ -545,17 +552,7 @@ fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
     let signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
     let smoke_case = (shard == 0).then(|| cases[0]);
     let template = RepoTemplate::new("git-crash-template", |ord| {
-        git_ok(
-            ord,
-            &[
-                "init",
-                "--quiet",
-                "--template=",
-                "--object-format=sha1",
-                "-b",
-                "main",
-            ],
-        );
+        init_git_on_branch(ord, "main");
         init_repo_in_process(ord, &signer);
     });
     common::run_parallel(

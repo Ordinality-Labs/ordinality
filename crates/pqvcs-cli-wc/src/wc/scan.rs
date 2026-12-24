@@ -8,7 +8,7 @@ use std::fmt;
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufReader};
 use std::ops::Bound;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -25,9 +25,7 @@ use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
 #[cfg(not(windows))]
 use crate::wc::state::fingerprint_of_metadata;
-use crate::wc::state::{
-    mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState, WcStateDelta,
-};
+use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState};
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
@@ -332,7 +330,7 @@ pub fn scan_revision_with_store_and_rules(
     };
     // Requirement 5.1: a Repository with a Colocated_Git also reads Git's own
     // exclude files, below every `.gitignore`.
-    let excludes_read = scan.add_excludes(repo.root(), repo.dir());
+    let excludes_read = scan.add_excludes(repo.root(), repo.dir(), git_rules.excludes.as_deref());
     // Steps 1 to 3.
     if excludes_read {
         scan.walk(repo.root(), b"", false)?;
@@ -383,41 +381,15 @@ pub fn scan_revision_with_store_and_rules(
             }
         }
     }
-    let deletes: Vec<Vec<u8>> = old_state
-        .records
-        .as_slice()
-        .iter()
-        .zip(visited_records.iter())
-        .filter(|(_, &visited)| !visited)
-        .map(|((path, _), _)| path.clone())
-        .collect();
-    let records_changed = !upserts.is_empty() || !deletes.is_empty();
-    let gains_freshness = !records_changed && gains_freshness;
-    let save_state = changed.is_some() || !state_existed || records_changed || gains_freshness;
-    let state_delta = if save_state {
-        let upserts_vec: Vec<(Vec<u8>, WcRecord)> = upserts.into_iter().collect();
-        old_state.written_ms = started;
-        if records_changed {
-            old_state.records.apply_delta(&upserts_vec, &deletes);
-        }
-        if state_existed {
-            Some(if records_changed {
-                WcStateDelta::Records {
-                    written_ms: started,
-                    upserts: upserts_vec,
-                    deletes,
-                }
-            } else {
-                WcStateDelta::TimestampOnly {
-                    written_ms: started,
-                }
-            })
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let (save_state, state_delta) = helpers::finalize_state_delta(
+        &mut old_state,
+        &visited_records,
+        upserts,
+        gains_freshness,
+        changed.is_some(),
+        state_existed,
+        started,
+    );
     Ok(RevisionScan {
         changed,
         state: old_state,
@@ -572,11 +544,24 @@ impl Scan<'_> {
     /// missing, so the files it would keep out could come in, and the caller
     /// keeps the whole working copy as it was instead, as for an unreadable
     /// `.gitignore`.
-    fn add_excludes(&mut self, root: &Path, ord_dir: &Path) -> bool {
-        let Some(files) = git_excludes(root, ord_dir) else {
-            return true;
+    fn add_excludes(
+        &mut self,
+        root: &Path,
+        ord_dir: &Path,
+        pre_resolved: Option<&[(ExcludeSource, PathBuf)]>,
+    ) -> bool {
+        let fallback;
+        let files: &[(ExcludeSource, PathBuf)] = match pre_resolved {
+            Some(files) => files,
+            None => match git_excludes(root, ord_dir) {
+                Some(files) => {
+                    fallback = files;
+                    &fallback
+                }
+                None => return true,
+            },
         };
-        for (source, path) in &files {
+        for (source, path) in files {
             let read = match source {
                 ExcludeSource::InfoExclude => read_bounded(path, MAX_EXCLUDE_FILE_BYTES),
                 ExcludeSource::ExcludesFile => {

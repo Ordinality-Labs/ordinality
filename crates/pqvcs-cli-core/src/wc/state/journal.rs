@@ -26,14 +26,14 @@ use super::{
 };
 
 /// The delta journal's file name in `.ord`.
-pub const JOURNAL_FILE_NAME: &str = "wc-state.journal";
+pub(super) const JOURNAL_FILE_NAME: &str = "wc-state.journal";
 
 /// Maximum number of frames in `.ord/wc-state.journal` before compacting into
 /// a new atomic `.ord/wc-state`.
-pub const JOURNAL_MAX_FRAMES: usize = 256;
+pub(super) const JOURNAL_MAX_FRAMES: usize = 256;
 
 /// Denominator for the 10% base-file size threshold (`new_len * 10 > base_len`).
-pub const JOURNAL_MAX_SIZE_RATIO_DENOM: u64 = 10;
+const JOURNAL_MAX_SIZE_RATIO_DENOM: u64 = 10;
 
 /// Fixed 16-byte journal header magic.
 const JOURNAL_MAGIC: &[u8; 16] = b"pqvcs/wcjrn/v1\0\0";
