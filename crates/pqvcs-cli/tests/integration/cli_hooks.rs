@@ -689,3 +689,205 @@ fn init_and_colocate_surface_detected_git_hooks() {
         "{colocate_out}"
     );
 }
+
+#[cfg(not(windows))]
+#[test]
+fn save_runs_pre_save_commit_msg_and_post_save_in_order_and_warns_on_post_save_failure() {
+    let ord = OrdHarness::new("hook-save-lifecycle");
+    init_repo(&ord);
+    ok(ord.run(["config", "set", "allow_tracked_hooks", "true"]));
+
+    let ord_bin = binary();
+    let hooks_dir = ord.work().join(".ord").join("hooks");
+    write_executable_hook(
+        &hooks_dir.join("pre-save"),
+        "#!/bin/sh\necho pre-save >> lifecycle.log\n",
+        "",
+    );
+    write_executable_hook(
+        &hooks_dir.join("commit-msg"),
+        "#!/bin/sh\necho commit-msg >> lifecycle.log\nprintf '%s [OK]\\n' \"$(cat \"$1\")\" > \"$1\"\n",
+        "",
+    );
+    write_executable_hook(
+        &hooks_dir.join("post-save"),
+        &format!(
+            "#!/bin/sh\nset -e\n'{}' status >/dev/null\necho post-save >> lifecycle.log\n",
+            ord_bin.display()
+        ),
+        "",
+    );
+
+    write(&ord, "file.txt", b"v1\n");
+    let out = ok(ord.run(["save", "-m", "feat: lifecycle"]));
+    assert!(
+        stdout(&out).contains("feat: lifecycle [OK]"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(
+        fs::read_to_string(ord.work().join("lifecycle.log")).unwrap(),
+        "pre-save\ncommit-msg\npost-save\n"
+    );
+
+    // Failing commit-msg hook aborts save and leaves oplog unchanged.
+    ok(ord.run([
+        "config",
+        "set",
+        "commit_msg_hook",
+        "echo bad-msg >&2 && exit 1",
+    ]));
+    write(&ord, "file.txt", b"v2\n");
+    let ops_before = op_types(&ord);
+    let failed = ord.run(["save", "-m", "rejected"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(
+        stderr(&failed).contains("commit-msg hook"),
+        "{}",
+        stderr(&failed)
+    );
+    assert!(stderr(&failed).contains("bad-msg"), "{}", stderr(&failed));
+    assert_eq!(op_types(&ord), ops_before);
+    ok(ord.run(["config", "unset", "commit_msg_hook"]));
+
+    // Failing post-save hook warns on stderr without failing or rolling back the save.
+    ok(ord.run([
+        "config",
+        "set",
+        "post_save_hook",
+        "echo post-err >&2 && exit 1",
+    ]));
+    let saves_before = op_types(&ord)
+        .into_iter()
+        .filter(|&t| t == op_type::SAVE)
+        .count();
+    let warned = ok(ord.run(["save", "-m", "keeps save"]));
+    assert!(stdout(&warned).contains("saved "), "{}", stdout(&warned));
+    assert!(
+        stderr(&warned).contains("post-save hook"),
+        "{}",
+        stderr(&warned)
+    );
+    let saves_after = op_types(&ord)
+        .into_iter()
+        .filter(|&t| t == op_type::SAVE)
+        .count();
+    assert_eq!(saves_after, saves_before + 1);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn git_push_runs_native_and_configured_pre_push_and_warns_when_git_hook_disabled() {
+    let ord = OrdHarness::new("hook-native-pre-push");
+    let remote = ord.dir().join("remote.git");
+    fs::create_dir_all(&remote).unwrap();
+    let mut init_bare =
+        std::process::Command::new(pqvcs_cli_test_support::common::git::git_executable());
+    init_bare
+        .current_dir(&remote)
+        .args(["init", "--bare", "--quiet"]);
+    isolate_git(&mut init_bare, &ord);
+    assert!(init_bare.status().unwrap().success());
+
+    init_colocated_repo(&ord);
+    assert!(
+        git(&ord, ["remote", "add", "origin", remote.to_str().unwrap()])
+            .status
+            .success()
+    );
+    write(&ord, "a.txt", b"v1\n");
+    ok(run_colocated(&ord, &["save", "-m", "initial"]));
+
+    // 1. Git pre-push hook exists with git_pre_push_hook = false -> warns with enable command.
+    let git_hooks_dir = ord.work().join(".git").join("hooks");
+    write_executable_hook(
+        &git_hooks_dir.join("pre-push"),
+        "#!/bin/sh\necho git-pre-push-ran > git-pre-push.txt\nexit 0\n",
+        "",
+    );
+    let warned_push = ok(run_colocated(&ord, &["git", "push", "origin", "main"]));
+    assert!(
+        stderr(&warned_push).contains("ord config set git_pre_push_hook true"),
+        "{}",
+        stderr(&warned_push)
+    );
+    assert!(!ord.work().join("git-pre-push.txt").exists());
+
+    // 2. Native .ord/hooks/pre-push (with write lock released) and configured pre_push_hook run.
+    let ord_bin = binary();
+    ok(run_colocated(
+        &ord,
+        &["config", "set", "allow_tracked_hooks", "true"],
+    ));
+    write_executable_hook(
+        &ord.work().join(".ord").join("hooks").join("pre-push"),
+        &format!(
+            "#!/bin/sh\nset -e\n'{}' status >/dev/null\necho native-pre-push >> push.log\n",
+            ord_bin.display()
+        ),
+        "",
+    );
+    ok(run_colocated(
+        &ord,
+        &[
+            "config",
+            "set",
+            "pre_push_hook",
+            "echo cfg-pre-push >> push.log",
+        ],
+    ));
+    ok(run_colocated(
+        &ord,
+        &["config", "set", "git_pre_push_hook", "true"],
+    ));
+    write(&ord, "a.txt", b"v2\n");
+    ok(run_colocated(&ord, &["save", "-m", "second"]));
+    ok(run_colocated(&ord, &["git", "push", "origin", "main"]));
+    assert_eq!(
+        fs::read_to_string(ord.work().join("push.log")).unwrap(),
+        "native-pre-push\ncfg-pre-push\n"
+    );
+    assert!(ord.work().join("git-pre-push.txt").is_file());
+
+    // 3. Failing configured pre_push_hook blocks push with stage-specific error.
+    ok(run_colocated(
+        &ord,
+        &["config", "set", "pre_push_hook", "exit 1"],
+    ));
+    write(&ord, "a.txt", b"v3\n");
+    ok(run_colocated(&ord, &["save", "-m", "third"]));
+    let blocked = run_colocated(&ord, &["git", "push", "origin", "main"]);
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(
+        stderr(&blocked).contains("pre-push hook"),
+        "{}",
+        stderr(&blocked)
+    );
+
+    // 4. Human --no-verify skips native, configured, and Git pre-push hooks.
+    ok(run_colocated(
+        &ord,
+        &["git", "push", "--no-verify", "origin", "main"],
+    ));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn hook_timeout_terminates_slow_hooks_in_save_and_git_push() {
+    let ord = OrdHarness::new("hook-timeout-cli");
+    init_repo(&ord);
+    ok(ord.run(["config", "set", "hook_timeout_seconds", "1"]));
+    ok(ord.run(["config", "set", "pre_save_hook", "sleep 30"]));
+    write(&ord, "a.txt", b"slow\n");
+
+    let ops_before = op_types(&ord);
+    let out = ord.run(["save", "-m", "should timeout"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("pre-save hook"), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("timed out after 1s"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(op_types(&ord), ops_before);
+}

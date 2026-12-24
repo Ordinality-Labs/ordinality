@@ -1309,6 +1309,25 @@ class ArtifactSchemaValidationTests(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn("missing required property 'freeze'", bad.stderr)
 
+    def test_m9_rehearsal_and_repair_package_schemas(self) -> None:
+        m9_dir = str(REPO_ROOT / "docs" / "m9")
+        if m9_dir not in sys.path:
+            sys.path.insert(0, m9_dir)
+        import test_m9_schemas  # noqa: PLC0415
+
+        for rel_path in (
+            "docs/m9/schemas/rehearsal-v1.schema.json",
+            "docs/m9/schemas/repair-package-v1.schema.json",
+        ):
+            schema = load_json_strict(REPO_ROOT / rel_path)
+            self.assertEqual(validate_metaschema(schema, source=rel_path), [])
+            self.assertEqual(schema.get("$id"), f"https://ordinality.local/{rel_path}")
+        pkg_schema = load_json_strict(REPO_ROOT / "docs/m9/schemas/repair-package-v1.schema.json")
+        self.assertEqual(validate_instance(test_m9_schemas.repair_package(), pkg_schema), [])
+        bad = copy.deepcopy(test_m9_schemas.repair_package())
+        bad["data"]["advisory"] = False
+        self.assertTrue(validate_instance(bad, pkg_schema))
+
 
 if __name__ == "__main__":
     unittest.main()

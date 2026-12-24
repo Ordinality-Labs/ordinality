@@ -450,7 +450,7 @@ fn status_skips_noop_wc_state_rewrite_and_upgrades_freshness() {
         .get(&b"tracked.txt"[..])
         .unwrap()
         .clone();
-    assert!(before_state.is_fresh(&rec, rec.size, rec.mtime_ns));
+    assert!(before_state.is_fresh(&rec, rec.size, rec.mtime_ns, rec.fingerprint));
 
     // Clean status on an already-fresh wc-state must not rewrite wc-state.
     let out = ord.run(["status"]);
@@ -464,7 +464,7 @@ fn status_skips_noop_wc_state_rewrite_and_upgrades_freshness() {
     // Rewind written_ms within FAST_PATH_MARGIN_NS so the record is not yet fresh.
     let mut stale_state = before_state;
     stale_state.written_ms = rec.mtime_ns / 1_000_000;
-    assert!(!stale_state.is_fresh(&rec, rec.size, rec.mtime_ns));
+    assert!(!stale_state.is_fresh(&rec, rec.size, rec.mtime_ns, rec.fingerprint));
     stale_state.save(&open_repo(&ord, LockMode::Write)).unwrap();
 
     // Status now upgrades written_ms so future scans can take the fast path.
@@ -472,5 +472,65 @@ fn status_skips_noop_wc_state_rewrite_and_upgrades_freshness() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let upgraded_state = WcState::load(&open_repo(&ord, LockMode::Read)).unwrap();
     assert!(upgraded_state.written_ms > stale_state.written_ms);
-    assert!(upgraded_state.is_fresh(&rec, rec.size, rec.mtime_ns));
+    assert!(upgraded_state.is_fresh(&rec, rec.size, rec.mtime_ns, rec.fingerprint));
+}
+
+#[cfg(unix)]
+#[test]
+fn status_within_one_second_after_save_skips_rehash_and_delayed_wc_state_rewrite() {
+    let ord = OrdHarness::shared("status-subsec-fast-path");
+    init(&ord);
+
+    let big = ord.work().join("big.bin");
+    fs::write(&big, vec![b'a'; 512 * 1024]).unwrap();
+    let meta = fs::symlink_metadata(&big).unwrap();
+    if pqvcs_cli::wc::state::mtime_ns(&meta).is_multiple_of(1_000_000_000) {
+        return;
+    }
+
+    // Settle past the 1 ms fingerprint margin (well inside 1s), then save.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let save_out = ord.run(["save", "-m", "add big file"]);
+    assert_eq!(
+        save_out.status.code(),
+        Some(0),
+        "{}",
+        text(&save_out.stderr)
+    );
+
+    let wc_state_path = ord.work().join(".ord/wc-state");
+    let wc_journal_path = ord.work().join(".ord/wc-state.journal");
+    let before_state_bytes = fs::read(&wc_state_path).unwrap();
+    let before_journal_bytes = fs::read(&wc_journal_path).ok();
+
+    // Run `ord status` in-process within 1 second: must not open/re-hash big.bin.
+    pqvcs_cli::wc::scan::reset_file_open_count();
+    let ctx = pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
+        .unwrap()
+        .with_key_store_dir(ord.key_dir());
+    let status_args = pqvcs_cli::commands::status::StatusArgs::default();
+    pqvcs_cli::commands::status::status(&status_args, &ctx).unwrap();
+    assert_eq!(
+        pqvcs_cli::wc::scan::file_open_count(),
+        0,
+        "ord status within 1s after save must not open or re-hash unchanged files"
+    );
+    assert_eq!(fs::read(&wc_state_path).unwrap(), before_state_bytes);
+    assert_eq!(fs::read(&wc_journal_path).ok(), before_journal_bytes);
+
+    // After 2 seconds elapse, `ord status` must still not rewrite `.ord/wc-state`.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    pqvcs_cli::wc::scan::reset_file_open_count();
+    pqvcs_cli::commands::status::status(&status_args, &ctx).unwrap();
+    assert_eq!(pqvcs_cli::wc::scan::file_open_count(), 0);
+    assert_eq!(
+        fs::read(&wc_state_path).unwrap(),
+        before_state_bytes,
+        "ord status after 2s must not rewrite .ord/wc-state when no files changed"
+    );
+    assert_eq!(
+        fs::read(&wc_journal_path).ok(),
+        before_journal_bytes,
+        "ord status after 2s must not append to .ord/wc-state.journal when no files changed"
+    );
 }

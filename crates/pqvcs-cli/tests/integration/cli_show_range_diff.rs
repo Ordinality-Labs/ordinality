@@ -272,7 +272,7 @@ fn show_handles_root_merge_binary_symlink_conflict_and_escaped_descriptions() {
         "{stat_text}"
     );
     assert!(stat_text.contains("M blob.bin  [binary]"), "{stat_text}");
-    assert!(stat_text.contains("A link  [symlink]"), "{stat_text}");
+    assert!(stat_text.contains("A link      [symlink]"), "{stat_text}");
 
     let merge_plain = ord.run(["--color=never", "--time=utc", "show", &merge_prefix]);
     assert_eq!(
