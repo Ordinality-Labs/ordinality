@@ -1,6 +1,6 @@
 version: 2
 updates:
   - package-ecosystem: "github-actions"
-    directories: ["/", "/actions/setup-rust-toolchain"]
+    directories: ["/", "/actions/setup-rust-toolchain", "/actions/cargo-registry-cache"]
     schedule:
       interval: "weekly"
