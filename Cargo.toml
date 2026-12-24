@@ -65,17 +65,18 @@ pqvcs-server-qualification = { path = "crates/pqvcs-server-qualification" }
 pqvcs-hosted-net = { path = "crates/pqvcs-hosted-net" }
 pqvcs-hosted-store = { path = "crates/pqvcs-hosted-store", default-features = false }
 
-# Release builds strip symbols for compact binaries while keeping fast
-# incremental relinking for local benchmarking and development. Keep the
-# default panic = "unwind" because pqvcs-hosted-net and integration tests rely
-# on std::panic::catch_unwind. Use `--profile release-debug` for local
-# profiling or symbolized crash analysis (inherits fast relinking from
-# `release`), and use `--profile release-dist` for standalone CLI distribution
-# builds (`ord`, `pqvcs-sign`, Dockerfile, and install scripts) that never call
-# `std::panic::catch_unwind` and want thin LTO, a single codegen unit, and
-# `panic = "abort"` for maximum binary compaction.
+# Release builds enable thin LTO, a single codegen unit, and symbol stripping
+# for compact binaries and fewer BIND_NOW relocations. Keep the default
+# panic = "unwind" because pqvcs-hosted-net and integration tests rely on
+# std::panic::catch_unwind. Use `--profile release-debug` for local profiling
+# or symbolized crash analysis, and use `--profile release-dist` for standalone
+# CLI distribution builds (`ord`, `pqvcs-sign`, Dockerfile, and install
+# scripts) that never call `std::panic::catch_unwind` and want `panic = "abort"`
+# for maximum binary compaction.
 [profile.release]
 strip = "symbols"
+lto = "thin"
+codegen-units = 1
 
 [profile.release-debug]
 inherits = "release"
