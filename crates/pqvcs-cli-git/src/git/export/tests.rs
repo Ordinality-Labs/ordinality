@@ -2084,6 +2084,7 @@ pub(in crate::git::export) mod export {
             &view,
             wc.parents.first(),
             &resolved,
+            None,
             &mut reftable_report,
         )
         .unwrap();
@@ -2140,6 +2141,7 @@ pub(in crate::git::export) mod export {
             &view,
             wc.parents.first(),
             &resolved,
+            None,
             &mut report,
         )
         .unwrap();

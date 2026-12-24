@@ -237,6 +237,16 @@ target\release\ord.exe          # Windows
 target\release\pqvcs-sign.exe   # Windows
 ```
 
+**Entropy source configuration:** `.cargo/config.toml` sets
+`AWS_LC_SYS_NO_JITTER_ENTROPY = "1"` for workspace and container builds (including
+`cargo build`, `cargo test`, `scripts/install-ord.sh`, `scripts/install-ord.ps1`,
+`scripts/repro-record.ps1`, and `Dockerfile`). Because Ordinality ships no
+FIPS-validated build, disabling `aws-lc-sys`'s unoptimized CPU jitter entropy
+module removes its 60-83 ms cold-start stall and seeds AWS-LC's DRBG directly
+from the OS CSPRNG plus hardware RNG (`RDRAND` on x86-64 or `RNDR` on AArch64).
+The setting omits `force = true`, so callers can override it with
+`AWS_LC_SYS_NO_JITTER_ENTROPY=0` in their environment if needed.
+
 To build and install from local source with the collision-aware installer, pass
 `--from-source` (or `-FromSource` on PowerShell), or pass `--bin PATH` /
 `-Bin PATH` to install an already-built binary:
@@ -303,7 +313,7 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ## Command reference
 
-The `ord` CLI ships 41 local commands covering everyday version control,
+The `ord` CLI ships 42 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -314,9 +324,10 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord workspace` | Manage linked working copies sharing one `.ord` object store and signed operation log (`add`, `list`, `forget`, `update-stale`). |
 | `ord status` | Show what changed in the working copy. |
 | `ord diff` | Show line-level changes in the working copy or between revisions. |
-| `ord save` | Describe the current change and start a new one. |
-| `ord branch` | List, create/move, or delete named branches synced with colocated Git `refs/heads/*` (`list`, `set`, `delete`). |
-| `ord switch` | Switch the working copy and local `.ord/head` to a branch or detached revision (syncing colocated Git `HEAD`). |
+| `ord save` | Describe the current change and start a new one (supports `--amend` and path-scoped saves). |
+| `ord branch` | Create, list, move, or delete signed branches synced with colocated Git `refs/heads/*` (`list`, `create`, `set`, `delete`); also aliased as `ord bookmark`. |
+| `ord switch` | Switch the working copy and local `.ord/head` to a branch or detached revision, syncing colocated Git `HEAD` (alias `checkout`). |
+| `ord stash` | Save, list, reapply, or drop uncommitted working-copy changes as signed stashes (`push`, `list`, `pop`, `drop`). |
 | `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
 | `ord restore` | Take files back from another revision. |
 | `ord shelve` | Park and reapply uncommitted working-copy edits as named local shelves (`push`, `list`, `show`, `apply`, `pop`, `drop`). |
@@ -365,7 +376,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord op` | Inspect signed operations, compare repository views between operations, and restore prior views (`log`, `show`, `diff`, `restore`). |
 | `ord file` | Inspect files at any revision without modifying the working copy (`annotate`, `show`, `list`, `search`). |
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
-| `ord git` | Set up, sync, fetch, push, delegate LFS/submodule operations, or inspect commit mappings for a colocated Git repository (`colocate`, `sync`, `fetch`, `push`, `lfs`, `submodule`, `mapping`). |
+| `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`, `mapping`, and drift handling). |
 
 > **Experimental preview commands (hidden from default `ord --help`):**
 > `ord hosted` (strictly local, offline enrollment pins, signed policies, and sync gates; never contacts a remote server) and `ord rehearse` (read-only candidate integration rehearsal; unstable command name pending product decision D5) remain available for opted-in evaluation and qualification. Run `ord hosted --help` or `ord rehearse --help` to inspect their subcommands.
