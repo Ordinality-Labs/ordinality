@@ -40,6 +40,12 @@ except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback
 SNAPSHOT_SCHEMA = "ordinality.stitch.snapshot.v1"
 CLI_SCHEMA = "ordinality.cli.v1"
 DEFAULT_REPO_NAME = "ordinality"
+DEFAULT_RECENT_COMMITS = 20
+COMPACT_RECENT_COMMITS = 5
+SNAPSHOT_INDEX_DIRS: tuple[tuple[str, str], ...] = (
+    ("docsIndex", "docs"), ("artifactsIndex", "artifacts"),
+    ("workflowsIndex", ".github/workflows"), ("scriptsIndex", "scripts"),
+)
 
 ARCH_CRATE_RE = re.compile(r"^\s*-\s+`crates/([A-Za-z0-9_-]+)/`")
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
@@ -243,10 +249,14 @@ def _check_context_doc_paths(repo_root: Path) -> list[str]:
 def check_context_doc_drift(
     repo_root: Path,
     expected_hashes: dict[str, dict[str, Any]] | None = None,
+    *,
+    workspace_crates: list[str] | None = None,
+    actual_hashes: dict[str, dict[str, Any]] | None = None,
 ) -> list[str]:
     """Verify `docs/agent-context/architecture.md` crate coverage, doc links/paths, and hashes."""
     errors: list[str] = []
-    workspace_crates = parse_workspace_crates(repo_root)
+    if workspace_crates is None:
+        workspace_crates = parse_workspace_crates(repo_root)
     arch_doc = repo_root / "docs" / "agent-context" / "architecture.md"
     if not arch_doc.is_file():
         errors.append("missing docs/agent-context/architecture.md")
@@ -267,7 +277,8 @@ def check_context_doc_drift(
 
     errors.extend(_check_context_doc_paths(repo_root))
 
-    actual_hashes = collect_doc_hashes(repo_root)
+    if actual_hashes is None:
+        actual_hashes = collect_doc_hashes(repo_root)
     if "AGENTS.md" not in actual_hashes:
         errors.append("missing AGENTS.md")
     if not any(path.startswith("docs/agent-context/") for path in actual_hashes):
@@ -438,19 +449,54 @@ def _git(repo_root: Path, *args: str) -> str:
     return proc.stdout
 
 
-def collect_git_state(repo_root: Path) -> dict[str, Any]:
-    branch = _git(repo_root, "rev-parse", "--abbrev-ref", "HEAD").strip()
-    head_short = _git(repo_root, "rev-parse", "--short=8", "HEAD").strip()
-    head_full = _git(repo_root, "rev-parse", "HEAD").strip()
-    porcelain = [
-        line for line in _git(repo_root, "status", "--porcelain=v1").splitlines() if line.strip()
-    ]
-    recent = [
-        line for line in _git(repo_root, "log", "-n", "20", "--oneline").splitlines() if line.strip()
-    ]
+def _format_porcelain_v2_entry(line: str) -> str:
+    """Convert a `git status --porcelain=v2` entry line to porcelain v1 format."""
+    if line.startswith("1 "):
+        parts = line.split(" ", 8)
+        if len(parts) == 9:
+            return f"{parts[1].replace('.', ' ')} {parts[8]}"
+    elif line.startswith("2 "):
+        parts = line.split(" ", 9)
+        if len(parts) == 10:
+            xy = parts[1].replace(".", " ")
+            if "\t" in parts[9]:
+                new_path, orig_path = parts[9].split("\t", 1)
+                return f"{xy} {orig_path} -> {new_path}"
+            return f"{xy} {parts[9]}"
+    elif line.startswith("u "):
+        parts = line.split(" ", 10)
+        if len(parts) == 11:
+            return f"{parts[1].replace('.', ' ')} {parts[10]}"
+    elif line.startswith("? "):
+        return f"?? {line[2:]}"
+    return line
+
+
+def collect_git_state(repo_root: Path, *, recent_commits: int = DEFAULT_RECENT_COMMITS) -> dict[str, Any]:
+    if recent_commits < 0:
+        raise ValueError("recent_commits must be a non-negative integer")
+    branch, head_full, porcelain = "", "", []
+    for line in _git(repo_root, "status", "--porcelain=v2", "--branch").splitlines():
+        if not line:
+            continue
+        if line.startswith("# branch.oid "):
+            oid = line[13:].strip()
+            if oid != "(initial)":
+                head_full = oid
+        elif line.startswith("# branch.head "):
+            head_name = line[14:].strip()
+            branch = "HEAD" if head_name == "(detached)" else head_name
+        elif not line.startswith("# ") and line.strip():
+            porcelain.append(_format_porcelain_v2_entry(line))
+
+    recent = (
+        [line for line in _git(repo_root, "log", "-n", str(recent_commits), "--oneline").splitlines() if line.strip()]
+        if recent_commits > 0 and head_full
+        else []
+    )
     return {
         "branch": branch,
-        "head": head_short,
+        "head": head_full[:8],
         "head_full": head_full,
         "dirty_count": len(porcelain),
         "dirty_sample": porcelain[:40],
@@ -458,14 +504,47 @@ def collect_git_state(repo_root: Path) -> dict[str, Any]:
     }
 
 
-def _index_directory(repo_root: Path, rel_dir: str, limit: int = 20) -> dict[str, Any]:
+def _build_dir_index(files: list[str], *, limit: int, include_sample: bool) -> dict[str, Any]:
+    return {"count": len(files), "sample": files[:limit]} if include_sample else {"count": len(files)}
+
+
+def _index_directory(
+    repo_root: Path, rel_dir: str, limit: int = 20, *, include_sample: bool = True
+) -> dict[str, Any]:
     target = repo_root / rel_dir
     if not target.is_dir():
-        return {"count": 0, "sample": []}
-    files = sorted(
-        p.relative_to(repo_root).as_posix() for p in target.rglob("*") if p.is_file()
-    )
-    return {"count": len(files), "sample": files[:limit]}
+        return _build_dir_index([], limit=limit, include_sample=include_sample)
+    files = sorted(p.relative_to(repo_root).as_posix() for p in target.rglob("*") if p.is_file())
+    return _build_dir_index(files, limit=limit, include_sample=include_sample)
+
+
+def _index_directories(
+    repo_root: Path, rel_dirs: tuple[str, ...], limit: int = 20, *, include_sample: bool = True
+) -> dict[str, dict[str, Any]]:
+    """Index multiple repository directories using one batched `git ls-files` call when available."""
+    if (repo_root / ".git").exists():
+        try:
+            raw = _git(repo_root, "ls-files", "-z", "--", *rel_dirs)
+        except (subprocess.CalledProcessError, OSError):
+            raw = None
+        if raw is not None:
+            buckets: dict[str, list[str]] = {rel_dir: [] for rel_dir in rel_dirs}
+            prefixes = tuple((rel_dir, rel_dir.rstrip("/") + "/") for rel_dir in rel_dirs)
+            for path in raw.split("\0"):
+                if not path:
+                    continue
+                for rel_dir, prefix in prefixes:
+                    if path.startswith(prefix):
+                        buckets[rel_dir].append(path)
+                        break
+            return {
+                rel_dir: _build_dir_index(sorted(buckets[rel_dir]), limit=limit, include_sample=include_sample)
+                for rel_dir in rel_dirs
+            }
+    return {
+        rel_dir: _index_directory(repo_root, rel_dir, limit=limit, include_sample=include_sample)
+        for rel_dir in rel_dirs
+    }
 
 
 def _collect_top_docs(repo_root: Path) -> list[dict[str, Any]]:
@@ -536,6 +615,8 @@ def validate_snapshot(
     require_clean: bool = True,
     require_spannercg: bool = True,
     allow_no_repo_status: bool = True,
+    workspace_crates: list[str] | None = None,
+    doc_hashes: dict[str, dict[str, Any]] | None = None,
 ) -> list[str]:
     """Validate an `ordinality.stitch.snapshot.v1` payload."""
     if not isinstance(payload, dict):
@@ -569,14 +650,16 @@ def validate_snapshot(
                 + (f": {preview})" if preview else ")")
             )
 
+    resolved_crates = workspace_crates
     crates = payload.get("crates")
     if not isinstance(crates, list) or not all(isinstance(c, str) and c for c in crates):
         errors.append("snapshot.crates must be a non-empty list of crate names")
     elif repo_root is not None:
-        expected_crates = parse_workspace_crates(repo_root)
-        if sorted(crates) != expected_crates:
-            missing = sorted(set(expected_crates) - set(crates))
-            extra = sorted(set(crates) - set(expected_crates))
+        if resolved_crates is None:
+            resolved_crates = parse_workspace_crates(repo_root)
+        if sorted(crates) != resolved_crates:
+            missing = sorted(set(resolved_crates) - set(crates))
+            extra = sorted(set(crates) - set(resolved_crates))
             errors.append(
                 f"snapshot.crates does not match Cargo.toml (missing={missing}, extra={extra})"
             )
@@ -599,8 +682,15 @@ def validate_snapshot(
         )
 
     if repo_root is not None:
-        doc_hashes = payload.get("docHashes")
-        errors.extend(check_context_doc_drift(repo_root, expected_hashes=doc_hashes))
+        expected_doc_hashes = payload.get("docHashes")
+        errors.extend(
+            check_context_doc_drift(
+                repo_root,
+                expected_hashes=expected_doc_hashes,
+                workspace_crates=resolved_crates,
+                actual_hashes=doc_hashes,
+            )
+        )
 
     return errors
 
@@ -613,12 +703,27 @@ def build_snapshot(
     require_clean: bool = True,
     require_spannercg: bool = True,
     allow_no_repo_status: bool = True,
+    compact: bool = False,
+    recent_commits: int | None = None,
 ) -> dict[str, Any]:
     """Assemble and validate an `ordinality.stitch.snapshot.v1` payload."""
+    if recent_commits is None:
+        commit_limit = COMPACT_RECENT_COMMITS if compact else DEFAULT_RECENT_COMMITS
+    elif recent_commits < 0:
+        raise ValueError("recent_commits must be a non-negative integer")
+    else:
+        commit_limit = recent_commits
+
     crates = parse_workspace_crates(repo_root)
-    git = collect_git_state(repo_root)
+    git = collect_git_state(repo_root, recent_commits=commit_limit)
+    if isinstance(git, dict) and isinstance(git.get("recent_commits"), list) and len(git["recent_commits"]) > commit_limit:
+        git = {**git, "recent_commits": git["recent_commits"][:commit_limit]}
+
     doc_hashes = collect_doc_hashes(repo_root)
     ord_cli = collect_ord_cli(repo_root, ord_bin=ord_bin)
+    dir_indexes = _index_directories(
+        repo_root, tuple(rel_dir for _, rel_dir in SNAPSHOT_INDEX_DIRS), include_sample=not compact
+    )
     payload: dict[str, Any] = {
         "schema": SNAPSHOT_SCHEMA,
         "collectedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -626,10 +731,10 @@ def build_snapshot(
         "git": git,
         "crates": crates,
         "topDocs": _collect_top_docs(repo_root),
-        "docsIndex": _index_directory(repo_root, "docs"),
-        "artifactsIndex": _index_directory(repo_root, "artifacts"),
-        "workflowsIndex": _index_directory(repo_root, ".github/workflows"),
-        "scriptsIndex": _index_directory(repo_root, "scripts"),
+        "docsIndex": dir_indexes["docs"],
+        "artifactsIndex": dir_indexes["artifacts"],
+        "workflowsIndex": dir_indexes[".github/workflows"],
+        "scriptsIndex": dir_indexes["scripts"],
         "docHashes": doc_hashes,
         "ordCli": ord_cli,
         "spannercg": spannercg,
@@ -640,6 +745,8 @@ def build_snapshot(
         require_clean=require_clean,
         require_spannercg=require_spannercg,
         allow_no_repo_status=allow_no_repo_status,
+        workspace_crates=crates,
+        doc_hashes=doc_hashes,
     )
     if errors:
         raise ValueError("snapshot validation failed:\n- " + "\n- ".join(errors))
@@ -648,7 +755,6 @@ def build_snapshot(
 
 def run_offline_check(repo_root: Path) -> list[str]:
     """Run offline context-doc drift and snapshot contract checks (no network calls)."""
-    errors = check_context_doc_drift(repo_root)
     crates = parse_workspace_crates(repo_root)
     doc_hashes = collect_doc_hashes(repo_root)
     fixture_payload = {
@@ -711,8 +817,12 @@ def run_offline_check(repo_root: Path) -> list[str]:
             "references_resolved_pct": 99.2,
         },
     }
-    errors.extend(validate_snapshot(fixture_payload, repo_root=repo_root))
-    return errors
+    return validate_snapshot(
+        fixture_payload,
+        repo_root=repo_root,
+        workspace_crates=crates,
+        doc_hashes=doc_hashes,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -757,7 +867,19 @@ def main(argv: list[str] | None = None) -> int:
     build_cmd.add_argument(
         "--compact",
         action="store_true",
-        help="Emit compact single-line JSON with no extra whitespace.",
+        help=(
+            "Emit compact single-line JSON with no extra whitespace, cap "
+            "git.recent_commits to 5 entries, and omit directory index sample lists."
+        ),
+    )
+    build_cmd.add_argument(
+        "--recent-commits",
+        type=int,
+        default=None,
+        help=(
+            "Maximum number of recent commits to include in git.recent_commits "
+            "(default: 5 with --compact, 20 otherwise)."
+        ),
     )
     build_cmd.add_argument(
         "--output",
@@ -797,6 +919,8 @@ def main(argv: list[str] | None = None) -> int:
                 ord_bin=args.ord_bin,
                 require_clean=not args.allow_dirty,
                 require_spannercg=not args.allow_missing_spannercg,
+                compact=args.compact,
+                recent_commits=args.recent_commits,
             )
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
