@@ -16,7 +16,7 @@ Zero-clutter 1280px HTML prototypes for Ordinality, standardized on the flat Ord
 
 Self-contained, zero-dependency desktop interactive prototype suite (`index.html`, `styles.css`, `fixtures.js`, `app.js`) covering all ten `ord` CLI workflow families:
 
-1. **Action Log (`#action-log`)**: Chronological `ord log` history with actor filtering (`Human`, `Agent Runs`, `Git Bridge`), touched-path inspection, proof jump links, and `ord undo --dry-run` preview.
+1. **Action Log (`#action-log`)**: Chronological `ord log` history with actor and delegation-tree filtering (`Human`, `Agent Runs`, `Git Bridge`), interactive touched-path tabs (`+N -M`) with wrapped inline unified diff preview and `Open in Conflict Resolver` jump links, proof jump links, and two-step `ord undo --dry-run` / `Confirm ord undo` execution.
 2. **Conflict Resolver (`#conflict-resolver`)**: 3-way `ord resolve --3way` workbench with conflict queue (`220px`), split `Base | Ours | Theirs` comparison, per-hunk `Keep Ours` / `Keep Theirs` / `Combine Both` actions, editable `Resolved Output Preview`, and inline `ord proof verify --offline` receipt pane (`340px`).
 3. **Offline Proofs (`#offline-proofs`)**: Dedicated `ord proof verify --offline` and `ord proof show --json` inspector for local `.ocp` PCC proof bundles, Ed25519 signatures, BLAKE3 tree hashes, and local ACW warrant scopes.
 4. **Git Bridge (`#git-bridge`)**: Colocated `.ord <-> .git` drift inspector (`260px` sync rail, `560px` parked/diverged revisions table, `420px` side-by-side `.git tree` vs `.ord tree` inspector and `ord git sync --dry-run` preview).

@@ -168,7 +168,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            *.md|docs/*|sidecars/*|crates/pqvcs-cli/src/cli.rs|scripts/test_doc_honesty.py|scripts/check-cli-docs-coverage.py|docs/prototypes/prototype_audit.py|docs/prototypes/action-log-workbench/prototype_audit.py)
+            *.md|docs/*|sidecars/*|crates/pqvcs-cli/src/cli.rs|scripts/test_doc_honesty.py|scripts/check-cli-docs-coverage.py|docs/prototypes/prototype_audit.py)
                 docs_static=true
                 ;;
         esac

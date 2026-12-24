@@ -153,7 +153,6 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
           python3 scripts/check-cli-docs-coverage.py
           python3 docs/prototypes/prototype_audit.py
-          python3 docs/prototypes/action-log-workbench/prototype_audit.py
 
   linux_build:
     name: check (linux build)
