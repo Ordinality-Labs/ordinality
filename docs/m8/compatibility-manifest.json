@@ -1076,8 +1076,8 @@
       "path": "docs/m6/local_baseline.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 30890,
-      "sha384": "sha384:5bfb9f32fdaa931208ab9df1b716233195451f27936705fbee5e237f8368c10797fa0f4a08e3d2d8174c9bf35b9a3221",
+      "bytes": 30906,
+      "sha384": "sha384:c49f16daa38883f7483789e103f6de33effdc42470c5bcb192778c31d3e707a338fa59b590c7d312bb35b20239be23fe",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
