@@ -36,7 +36,7 @@ use pqvcs_kernel::record::op_type;
 
 mod helpers;
 mod verify;
-use helpers::list_dir;
+use helpers::{build_watch_seen, list_dir};
 #[cfg(any(test, debug_assertions))]
 pub use helpers::{file_open_count, reset_file_open_count};
 pub use helpers::{record_scan, record_scan_returning_state, scan_revision};
@@ -44,6 +44,8 @@ pub use helpers::{scan_revision_with_rules, scan_revision_with_store};
 pub use helpers::{scan_revision_with_store_and_rules, scan_revision_with_store_at};
 pub use helpers::{snapshot, snapshot_preserving_conflicts, snapshot_with};
 pub use helpers::{snapshot_with_rules, snapshot_with_rules_and_options};
+#[cfg(test)]
+use helpers::{ReusableBufReader, SYMLINK_METADATA_LOG};
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
 pub use verify::verify_wc_matches_state;
 
@@ -114,6 +116,7 @@ fn scan_revision_with_store_and_rules_inner(
             }
         }
     }
+    let watch_seen = build_watch_seen(&opaque, &old, &old_state);
     let mut scan = Scan {
         batch: scan_store,
         alg: repo.config().hash,
@@ -132,10 +135,12 @@ fn scan_revision_with_store_and_rules_inner(
         visited_records: vec![false; old_state.records.len()],
         upserts: BTreeMap::new(),
         gains_freshness: false,
+        watch_seen,
         seen: HashSet::new(),
         kept,
         small_batch: Vec::new(),
         small_batch_bytes: 0,
+        read_buf: Vec::new(),
         report: SnapshotReport::default(),
     };
     // Requirement 5.1: a Repository with a Colocated_Git also reads Git's own
@@ -268,20 +273,40 @@ struct Scan<'a> {
     upserts: BTreeMap<Vec<u8>, WcRecord>,
     /// Whether any unchanged record newly satisfies `is_fresh` at `started`.
     gains_freshness: bool,
-    /// Every path found on disk.
-    seen: HashSet<Vec<u8>>,
+    /// Special paths (`opaque` submodules and `Unmaterialized`, `Pending`, or
+    /// unwritten `ConflictWritten` records) whose on-disk presence `add_back`
+    /// queries via `seen`.
+    watch_seen: HashSet<&'a [u8]>,
+    /// Watched paths found on disk.
+    seen: HashSet<&'a [u8]>,
     /// Paths whose previous entries and records are kept as they were.
     kept: Vec<Vec<u8>>,
     /// Bounded accumulator of pre-encoded small-file `Blob`s awaiting `put_batch`.
     small_batch: Vec<PendingSmallFile<'a>>,
     /// Total encoded bytes currently buffered in `small_batch`.
     small_batch_bytes: usize,
+    /// Reusable 256 KiB read buffer for streamed file reads, allocated lazily.
+    read_buf: Vec<u8>,
     report: SnapshotReport,
 }
 
 impl<'a> Scan<'a> {
     fn warn(&mut self, w: Warning) {
         self.report.warnings.push(w);
+    }
+
+    fn mark_seen(&mut self, path: &[u8]) {
+        if !self.watch_seen.is_empty() {
+            if let Some(&watched) = self.watch_seen.get(path) {
+                self.seen.insert(watched);
+            }
+        }
+    }
+
+    fn unmark_seen(&mut self, path: &[u8]) {
+        if !self.seen.is_empty() {
+            self.seen.remove(path);
+        }
     }
 
     /// Keeps `path`'s previous entries and records, and warns (Requirement 8.8).
@@ -341,14 +366,11 @@ impl<'a> Scan<'a> {
     /// `path` or below, or WC_State has a Checkout record there (a Pending_Path
     /// that Checkout wanted removed has no entry, but must still be looked at).
     fn tracked_under(&self, path: &[u8]) -> bool {
-        keys_under(self.old, path).iter().any(|k| {
-            self.old
-                .get(k)
-                .is_some_and(|entry| entry.kind != EntryKind::Directory)
-        }) || self
-            .old_state
-            .records
-            .any_under(path, |r| !matches!(r.state, PathState::Normal(_)))
+        iter_under(self.old, path).any(|(_, entry)| entry.kind != EntryKind::Directory)
+            || self
+                .old_state
+                .records
+                .any_under(path, |r| !matches!(r.state, PathState::Normal(_)))
     }
 
     /// Puts `entry` at `path`, removing new entries and records at, below and
@@ -401,7 +423,7 @@ impl<'a> Scan<'a> {
     /// Whether scanning or another keep rule already put a structurally
     /// overlapping entry in the new Tree.
     fn overlaps_new_entry(&self, path: &[u8]) -> bool {
-        !keys_under(&self.new, path).is_empty()
+        has_key_under(&self.new, path)
             || ancestors(path).any(|ancestor| self.new.contains_key(ancestor))
     }
 
@@ -410,10 +432,8 @@ impl<'a> Scan<'a> {
         let old = self.old;
         let old_state = self.old_state;
         for prefix in std::mem::take(&mut self.kept) {
-            for k in keys_under(old, &prefix) {
-                if let Some(e) = old.get(&k) {
-                    self.put_entry(k, e.clone());
-                }
+            for (k, e) in iter_under(old, &prefix) {
+                self.put_entry(k.clone(), e.clone());
             }
             for k in old_state.records.keys_under(&prefix) {
                 if let Some(r) = old_state.records.get(&k) {
@@ -453,7 +473,7 @@ impl<'a> Scan<'a> {
                 .unwrap_or_else(|| reason::UNSUPPORTED_KIND.to_vec());
             let kept = self.new.get(path) == Some(e);
             let displaced = self.put_entry(path.clone(), e.clone());
-            if !kept && (displaced || self.seen.contains(path)) {
+            if !kept && (displaced || self.seen.contains(path.as_slice())) {
                 self.warn(Warning::UnmaterializedKept { path: path.clone() });
             }
             self.record_state_only(
@@ -477,7 +497,7 @@ impl<'a> Scan<'a> {
                 // Requirement 8.9.
                 PathState::Unmaterialized { entry, .. } => {
                     let displaced = self.put_entry(path.clone(), entry.clone());
-                    if displaced || self.seen.contains(path) {
+                    if displaced || self.seen.contains(path.as_slice()) {
                         self.warn(Warning::UnmaterializedKept { path: path.clone() });
                     }
                     true
@@ -487,14 +507,14 @@ impl<'a> Scan<'a> {
                 // that Checkout wrote no file for is untouched (Requirement 8.10).
                 PathState::Pending {
                     wanted: Some(w), ..
-                } if !self.seen.contains(path) => {
+                } if !self.seen.contains(path.as_slice()) => {
                     self.put_entry(path.clone(), w.clone());
                     true
                 }
                 PathState::ConflictWritten {
                     conflict,
                     written: None,
-                } if !self.seen.contains(path) => {
+                } if !self.seen.contains(path.as_slice()) => {
                     let entry = Entry {
                         kind: EntryKind::Conflict,
                         target: conflict.clone(),
