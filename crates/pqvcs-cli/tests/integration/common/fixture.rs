@@ -267,7 +267,7 @@ impl Hist {
         View::new(wc, view.branches().to_vec()).unwrap()
     }
 
-    fn record(
+    pub(crate) fn record(
         &mut self,
         signer: Option<&Signer>,
         t: u64,
@@ -631,19 +631,19 @@ pub(crate) type FileState = BTreeMap<Vec<u8>, Vec<u8>>;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum DiskSkip {
     /// Skip `.ord` at the working-copy root only.
-    RootSor,
+    RootOrd,
     /// Skip `.ord` and `.git` at the working-copy root.
-    RootSorAndGit,
+    RootOrdAndGit,
     /// Skip `.ord` and `.git` at any depth.
-    AnySorAndGit,
+    AnyOrdAndGit,
 }
 
 impl DiskSkip {
     fn should_skip(self, prefix: &[u8], name: &[u8]) -> bool {
         match self {
-            Self::RootSor => prefix.is_empty() && name == b".ord",
-            Self::RootSorAndGit => prefix.is_empty() && matches!(name, b".ord" | b".git"),
-            Self::AnySorAndGit => matches!(name, b".ord" | b".git"),
+            Self::RootOrd => prefix.is_empty() && name == b".ord",
+            Self::RootOrdAndGit => prefix.is_empty() && matches!(name, b".ord" | b".git"),
+            Self::AnyOrdAndGit => matches!(name, b".ord" | b".git"),
         }
     }
 }
@@ -884,6 +884,7 @@ impl Built {
     /// where `ord` reads it.
     pub(crate) fn agent(&mut self, run: [u8; 16], workload: &[u8]) -> By {
         let key = KeyPair::generate(self.repo.config().profile).unwrap();
+        let now = SystemClock.now();
         let delegation = SignedRecord::sign(
             &DelegationRecord {
                 delegator: self.you.key().key_id(),
@@ -895,8 +896,8 @@ impl Built {
                     patterns: vec![b"**".to_vec()],
                     actions: vec![ActionType::Land],
                 }],
-                not_before: 0,
-                expiry: u64::MAX,
+                not_before: now.saturating_sub(1_000),
+                expiry: now.saturating_add(3_600_000),
             },
             self.you.key(),
             self.repo.config().profile,

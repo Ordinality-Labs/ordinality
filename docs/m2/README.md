@@ -281,7 +281,7 @@ An unmaterialized path is still in history. It could not be written on this disk
 
 Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `"command":"status"`. The `data` object contains `working_copy`, `working_copy_prefix`, `parent`, `parent_prefix`, `changes`, `conflicts`, `unmaterialized_paths`, `pending_paths`, `too_large`, `rescues`, `portability_warnings`, `git` (`null` in standalone repositories, or an object with `status` `"active"`, `"unavailable"`, or `"ownership_refused"`), and `warnings`.
 
-### `ord diff [-r <rev> | --from <rev> --to <rev>] [-U <n>] [--stat] [--json] [<path>...]`
+### `ord diff [-r <rev> | --from <rev> --to <rev>] [-U <n>] [--stat] [--word-diff] [-M] [-c] [--tool <tool>] [--json] [<path>...]`
 
 Shows unified line-level diffs or per-file change summaries under a shared read lock (`LockMode::Read`). `ord diff` never takes a persisted working-copy snapshot and never records an operation.
 
@@ -294,7 +294,26 @@ Flags:
 - `--to <rev>`: ending revision for the comparison (defaults to `@`).
 - `-U <n>` / `--context <n>`: number of unchanged context lines around each unified diff hunk (default `3`).
 - `--stat`: show per-file change kinds and line counts instead of unified hunks.
+- `--word-diff`: render inline word-level diffs (`[-old-]{+new+}`) instead of line-only hunks.
+- `-M` / `--find-renames [N]`: detect renamed files (default similarity threshold `50%`).
+- `-c` / `--find-copies [N]`: detect copied files (default similarity threshold `50%`).
+- `--tool <tool>`: launch an external 2-way diff tool (`vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, `opendiff`, `custom`, or a command template); `$ORD_DIFFTOOL` is honored when set.
 - `--json`: emit the `ordinality.cli.v1` JSON envelope with `"command":"diff"` and `data` containing `from`, `to`, `files`, and `summary` (omitting patch text when combined with `--stat`).
+- `<path>...`: optional file or directory path filters relative to the current working directory.
+
+### `ord show [<rev>] [-U <n>] [--stat] [--word-diff] [-M] [-c] [--json] [<path>...]`
+
+Shows a single revision's metadata, verified signer provenance, and unified diff against its first parent (or the empty tree for a root revision) under a shared read lock (`LockMode::Read`). `ord show` never mutates `.ord/` or `.git/`; when `<rev>` is omitted or references `@`, unsaved working-copy edits are scanned into an ephemeral in-memory overlay.
+
+Flags:
+
+- `<rev>`: revision to inspect (defaults to `@`).
+- `-U <n>` / `--context <n>`: number of unchanged context lines around each unified diff hunk (default `3`).
+- `--stat`: show per-file change kinds and line counts instead of unified hunks.
+- `--word-diff`: render inline word-level diffs (`[-old-]{+new+}`).
+- `-M` / `--find-renames [N]`: detect renamed files (default similarity threshold `50%`).
+- `-c` / `--find-copies [N]`: detect copied files (default similarity threshold `50%`).
+- `--json`: emit the `ordinality.cli.v1` JSON envelope with `"command":"show"` containing revision metadata, provenance, `files`, and `summary`.
 - `<path>...`: optional file or directory path filters relative to the current working directory.
 
 ### `ord save [-m <message>] [--message <message>] [--include <path>...] [--allow-empty]`
@@ -594,6 +613,25 @@ With `--ops`, operations are listed newest first:
 `(undone)` appears only when the operation is undone. Operation types include `init`, `snapshot`, `save`, `undo`, `restore`, `run start`, `run end`, `undo run`, `rescue`, `run closed`, `git import`, `git export`, `rebase`, `merge`, `duplicate`, and `tag`.
 
 `ord log` is a listing, not a proof. A tampered operation log can make a false claim about a signer. Use `ord verify` to check it.
+
+### `ord range-diff (<range1> <range2> | <base> <rev1> <rev2> | -r <revision>) [--stat] [--no-patch] [-U <N>] [--json]`
+
+Opens the repository with a shared read lock (`LockMode::Read`), takes no persisted snapshot, and compares two revision ranges or a revision against its first `Change.predecessors` entry. Revisions are paired by stable `Change_ID` first, falling back to line-level patch similarity for unpaired or duplicated revisions.
+
+Input forms:
+
+- `<range1> <range2>`: compare two revset ranges (for example, `old_base..old_tip new_base..new_tip`).
+- `<base> <rev1> <rev2>`: shorthand for `<base>..<rev1>` against `<base>..<rev2>`.
+- `-r <revision>` / `--revision <revision>`: compare `<revision>` against its first predecessor in `Change.predecessors`.
+
+Flags:
+
+- `--stat`: include per-revision file stats.
+- `--no-patch`: omit unified inter-diff hunks for modified (`!`) entries.
+- `-U <N>` / `--context <N>`: number of unchanged context lines around each hunk (default `3`).
+- `--json`: emit an `ordinality.cli.v1` envelope (`"command":"range-diff"`).
+
+Each entry is classified as equal (`=`), modified (`!`), removed (`<`), or added (`>`). Modified entries display a unified inter-diff of the normalized per-revision patches.
 
 ### `ord evolog [-r <revision>] [-n <count>] [--no-graph] [--stat] [--json]`
 

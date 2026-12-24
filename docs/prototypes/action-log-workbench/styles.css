@@ -286,12 +286,17 @@ select:focus-visible,
   color: var(--ink);
 }
 
+.tree-agent-header {
+  display: block;
+}
+
 .tree-agent-name {
   font-weight: 600;
   color: var(--cobalt);
 }
 
 .tree-agent-meta {
+  display: block;
   margin-top: 4px;
   font-size: 10px;
   line-height: 1.3;
@@ -801,7 +806,9 @@ select:focus-visible,
   line-height: 22px;
 }
 
-.diff-scroll:focus-visible {
+.diff-card .diff-scroll:focus-visible,
+.diff-scroll:focus-visible,
+.diff-scroll.wb-2d-scroll:focus-visible {
   outline: 2px solid var(--cobalt);
   outline-offset: -2px;
 }

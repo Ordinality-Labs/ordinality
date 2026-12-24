@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://pqvcs.invalid/artifacts/contract-vector-checkpoint/contract-vector-checkpoint.schema.json",
+  "$id": "https://ordinality.local/artifacts/contract-vector-checkpoint/contract-vector-checkpoint.schema.json",
   "title": "M4 contract and vector checkpoint packet",
   "type": "object",
   "required": [
