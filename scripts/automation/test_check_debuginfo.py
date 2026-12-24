@@ -255,15 +255,22 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
             post_path = self.tmp_root / "post-env.json"
             if post_path.exists():
                 post_path.unlink()
-            quoted_args = " ".join(f"'{arg}'" for arg in ps1_args)
+            formatted_args = " ".join(
+                arg if arg.startswith("-") else "'" + arg.replace("'", "''") + "'"
+                for arg in ps1_args
+            )
+            ps1_literal = str(CHECK_PS1).replace("'", "''")
+            post_literal = str(post_path).replace("'", "''")
             cmd = (
-                f"& '{CHECK_PS1}' {quoted_args}; "
-                "$rc = $LASTEXITCODE; "
+                "$LASTEXITCODE = 0; "
+                f"& '{ps1_literal}' {formatted_args}; "
+                "$ok = $?; "
+                "$rc = if ($LASTEXITCODE) { $LASTEXITCODE } elseif (-not $ok) { 1 } else { 0 }; "
                 "@{ dev_present = (Test-Path Env:CARGO_PROFILE_DEV_DEBUG); "
                 "dev = $env:CARGO_PROFILE_DEV_DEBUG; "
                 "test_present = (Test-Path Env:CARGO_PROFILE_TEST_DEBUG); "
                 "test = $env:CARGO_PROFILE_TEST_DEBUG } | "
-                f"ConvertTo-Json -Compress | Set-Content -LiteralPath '{post_path}' -Encoding UTF8; "
+                f"ConvertTo-Json -Compress | Set-Content -LiteralPath '{post_literal}' -Encoding UTF8; "
                 "exit $rc"
             )
             proc = subprocess.run(
