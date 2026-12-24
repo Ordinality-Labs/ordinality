@@ -1463,3 +1463,5 @@ fn pack_prepared_objects_rejects_mismatched_hash_algorithm() {
         .unwrap_err();
     assert!(matches!(err, KernelError::InvalidParams(_)), "{err:?}");
 }
+
+mod batch_delegation;
