@@ -43,7 +43,7 @@ pub fn try_success_stream<E>(
 
 /// Streams one minified, newline-terminated success envelope directly into
 /// locked buffered standard output. A closed pipe (`BrokenPipe`) ends cleanly.
-pub fn print_success_stream(
+pub(crate) fn print_success_stream(
     command: &str,
     write_data: impl FnOnce(&mut JsonWriter<IoSink<io::StdoutLock<'_>>>),
 ) -> Result<(), CliError> {
@@ -78,7 +78,7 @@ pub fn error(command: &str, error: &CliError) -> String {
 
 /// Streams one runtime-error envelope directly into locked buffered standard
 /// error; write errors are ignored because there is nowhere left to report them.
-pub fn eprint_error_stream(command: &str, error: &CliError) {
+pub(crate) fn eprint_error_stream(command: &str, error: &CliError) {
     let message = error.to_string();
     let _ = pqvcs_kernel::json::write_error_envelope_stream(
         io::stderr().lock(),

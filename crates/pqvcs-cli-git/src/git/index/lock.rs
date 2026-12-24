@@ -254,7 +254,7 @@ pub(super) fn lock_path(git_dir: &Path) -> PathBuf {
     git_dir.join("index.lock")
 }
 
-pub(super) fn nul_join(paths: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn nul_join<'a>(paths: impl IntoIterator<Item = &'a Vec<u8>>) -> Vec<u8> {
     let mut out = Vec::new();
     for path in paths {
         out.extend_from_slice(path);

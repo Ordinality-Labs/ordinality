@@ -94,7 +94,7 @@ impl ObjectKindCounts {
 }
 
 /// Streams the stable JSON representation of a successful verification.
-pub fn write_summary_json<S: crate::json::JsonSink>(
+pub(crate) fn write_summary_json<S: crate::json::JsonSink>(
     w: &mut crate::json::JsonWriter<S>,
     summary: &Summary,
 ) {

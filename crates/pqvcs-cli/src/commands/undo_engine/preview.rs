@@ -142,7 +142,7 @@ fn render_patch_block(
     Ok(out)
 }
 
-pub(super) fn render_preview_diffs(
+pub(in crate::commands) fn render_preview_diffs(
     diff_cache: &mut PlanDiffCache<'_>,
     show_stat: bool,
     show_patch: bool,

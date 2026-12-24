@@ -741,7 +741,10 @@ pub fn render(summary: &GcSummary) -> String {
 }
 
 /// Streams the stable JSON representation of a `GcSummary`.
-pub fn write_summary_json<S: json::JsonSink>(w: &mut json::JsonWriter<S>, summary: &GcSummary) {
+pub(crate) fn write_summary_json<S: json::JsonSink>(
+    w: &mut json::JsonWriter<S>,
+    summary: &GcSummary,
+) {
     w.object(|obj| {
         obj.field_bool("dry_run", summary.dry_run);
         obj.field_u64("reachable_objects", summary.reachable_objects);

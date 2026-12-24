@@ -56,7 +56,7 @@ fn write_error_extra<S: JsonSink>(obj: &mut JsonObject<'_, S>, error: &ToolError
 }
 
 /// One success envelope, terminated by a newline.
-pub fn success(command: &str, data: Json) -> String {
+pub(crate) fn success(command: &str, data: Json) -> String {
     pqvcs_kernel::json::success_envelope(SCHEMA, command, data)
 }
 
