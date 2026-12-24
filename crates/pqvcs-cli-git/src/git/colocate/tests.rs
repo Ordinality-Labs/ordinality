@@ -545,3 +545,51 @@ fn preflight_missing_dot_git_reuses_git_handle_and_skips_rev_parse_after_init() 
         "expected no git rev-parse after local git init, got:\n{calls}"
     );
 }
+
+#[test]
+fn write_config_retries_transient_busy_errors_and_cleans_up_temp_on_failure() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use crate::git::atomic_write::TestRenameHookGuard;
+
+    let dir = TestDir::new("colocate-config-busy");
+    let bridge = BridgeConfig {
+        object_format: ObjectFormat::Sha1,
+    };
+
+    let attempts = Rc::new(Cell::new(0usize));
+    let attempts_hook = Rc::clone(&attempts);
+    let guard = TestRenameHookGuard::install(move |from, to| {
+        let n = attempts_hook.get() + 1;
+        attempts_hook.set(n);
+        if n <= 2 {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        } else {
+            fs::rename(from, to)
+        }
+    });
+    write_config(dir.path(), &bridge).unwrap();
+    drop(guard);
+    assert_eq!(attempts.get(), 3);
+    let initial = fs::read(dir.path().join("config")).unwrap();
+    assert_eq!(initial, b"format = 1\nobject_format = sha1\n");
+
+    let guard =
+        TestRenameHookGuard::install(|_, _| Err(io::Error::from(io::ErrorKind::PermissionDenied)));
+    assert!(write_config(
+        dir.path(),
+        &BridgeConfig {
+            object_format: ObjectFormat::Sha256,
+        }
+    )
+    .is_err());
+    drop(guard);
+    assert_eq!(fs::read(dir.path().join("config")).unwrap(), initial);
+    let leftover: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".tmp-"))
+        .collect();
+    assert!(leftover.is_empty(), "leftover temp files: {leftover:?}");
+}
