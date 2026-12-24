@@ -62,8 +62,6 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         # Prototype audits must run alongside doc honesty and CLI coverage.
         self.assertIn("$static_tmp/prototype_audit", ci_static_block)
         self.assertIn("docs/prototypes/prototype_audit.py", ci_static_block)
-        self.assertIn("$static_tmp/prototype_workbench_audit", ci_static_block)
-        self.assertIn("docs/prototypes/action-log-workbench/prototype_audit.py", ci_static_block)
 
         # Parallel Python worker pool must disable .pyc writes to avoid races.
         self.assertIn("export PYTHONDONTWRITEBYTECODE=1", ci_static_block)
@@ -154,7 +152,6 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         self.assertIn('$env:ORD_FMT_PARITY_RC_PATH = (Join-Path $tmpDir "fmt.rc")', ci_static_block)
         self.assertIn("CreateRunspacePool", ci_static_block)
         self.assertIn("docs/prototypes/prototype_audit.py", ci_static_block)
-        self.assertIn("docs/prototypes/action-log-workbench/prototype_audit.py", ci_static_block)
 
         worker_a_steps = re.findall(
             r'Invoke-BgStep\s+\(Join-Path\s+\$tmpDir\s+"([a-z0-9_]+)"\)',
@@ -178,29 +175,45 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
 
         # Windows -CiStatic must use an in-process RunspacePool with zero Start-Job spawns.
         self.assertNotIn("Start-Job", ci_static_block)
-        self.assertIn("Invoke-HostedClientLibTests -NoExit", ci_static_block)
+        # Worker B submits metadata-independent suites before cargo metadata; Worker A runs after.
+        positions = [ci_static_block.index(m) for m in ("CreateRunspacePool", "foreach ($spec in $stepSpecs)", 'Step "cargo metadata (shared static graph)"', "$psWorkerA = [powershell]::Create()")]
+        self.assertEqual(positions, sorted(positions))
+        self.assertTrue({"firewall", "check_fmt_tests"}.issubset(worker_a_steps) and {"firewall", "check_fmt_tests"}.isdisjoint(worker_b_steps))
 
-    def test_check_ps1_record_cargo_json_units_hosted_client_and_local_overlap_contracts(self) -> None:
+    def test_check_scripts_omit_hosted_client_and_reuse_default_workspace_e5_evidence(self) -> None:
+        sh_text = CHECK_SH.read_text(encoding="utf-8")
+        ps1_text = CHECK_PS1.read_text(encoding="utf-8")
+        for token in ("-p pqvcs-hosted-client --lib", "run_hosted_client_lib_tests_rc"):
+            self.assertNotIn(token, sh_text)
+        for token in ("-p pqvcs-hosted-client --lib", "HostedClientTests", "Invoke-HostedClientLibTests"):
+            self.assertNotIn(token, ps1_text)
+        self.assertIn("PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR=", sh_text)
+        self.assertIn('pqvcs-e5-test-adapter -- --from-evidence "$e5_evidence_dir/default-workspace-list.json" "$e5_evidence_dir/default-workspace-execution.jsonl"', sh_text)
+        self.assertIn("$env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR", ps1_text)
+        self.assertIn("pqvcs-e5-test-adapter -- --from-evidence $e5ListPath $e5ExecutionPath", ps1_text)
+
+    def test_check_sh_local_python_static_checks_run_in_parallel_and_pair_flushes(self) -> None:
+        block = _extract_block(
+            CHECK_SH.read_text(encoding="utf-8"),
+            'local_static_tmp="$(mktemp -d "${local_static_tmp_base%/}/ord-local-static-XXXXXX")"',
+            "cleanup_local_static\ntrap - EXIT INT TERM",
+        )
+        launched = re.findall(r'bg_pool_launch\s+"[^"]+"\s+"\$local_static_tmp/([a-z0-9_]+)"', block)
+        flushed = re.findall(r'flush_bg_step\s+"[^"]+"\s+"\$local_static_tmp/([a-z0-9_]+)"', block)
+        self.assertEqual(set(launched), set(flushed))
+        self.assertTrue({"fmt", "legacy_names", "no_path_attrs", "file_size_ratchet", "wildcard_reexports"}.issubset(launched))
+        self.assertIn("PYTHONDONTWRITEBYTECODE=1", block)
+
+    def test_check_ps1_record_cargo_json_units_and_local_overlap_contracts(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
 
         record_block = _extract_block(
             text,
             "    function Record-CargoJsonUnits(",
-            "    function Invoke-HostedClientLibTests(",
+            "    $isDeferred8WayArchiveShard =",
         )
         self.assertNotIn("ForEach-Object", record_block)
         self.assertIn("[IO.File]::AppendAllLines($ActiveUnitsFile", record_block)
-
-        hosted_block = _extract_block(
-            text,
-            "    function Invoke-HostedClientLibTests(",
-            "    $isDeferred8WayArchiveShard =",
-        )
-        self.assertIn(
-            "cargo test @cargoWrapperArgs --locked --no-run --message-format=json-render-diagnostics -p pqvcs-hosted-client --lib",
-            hosted_block,
-        )
-        self.assertIn('Step-TestRun "cargo test (hosted-client)" { & $hostedClientTestExe }', hosted_block)
 
         local_block = _extract_block(
             text,
@@ -213,6 +226,12 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         self.assertIn('Args = @("--metadata-path", $localStaticMetadataPath, ".")', local_block)
         self.assertIn('"--metadata-path", $metadataPath, "--locked", "--all-features", "check"', local_block)
         self.assertNotIn('if (Test-StepEnabled "CargoDeny") {', text)
+
+    def test_check_scripts_invoke_worker_plan_once_without_inline_reimport(self) -> None:
+        for script_path in (CHECK_SH, CHECK_PS1):
+            text = script_path.read_text(encoding="utf-8")
+            self.assertIn("scripts/ci-scope-graph.py --repo-root . --worker-plan", text)
+            self.assertNotIn('spec_from_file_location("ci_scope_graph"', text)
 
 
 class CheckShCiStaticBehaviorTest(unittest.TestCase):
@@ -734,6 +753,244 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertIn("FAILED: no #[path] attributes", fail_proc.stdout)
         self.assertIn("==> cargo deny check", fail_proc.stdout)
         self.assertNotIn("All checks passed.", fail_proc.stdout)
+
+    @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
+    def test_check_sh_active_units_capture_for_ci_build_static_and_lanes(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        repo = root / "repo"
+        bin_dir = root / "bin"
+        target_dir = root / "target"
+        (repo / "scripts").mkdir(parents=True)
+        bin_dir.mkdir(parents=True)
+        (target_dir / "debug").mkdir(parents=True)
+        shutil.copy2(CHECK_SH, repo / "scripts" / "check.sh")
+        (repo / "scripts" / "cargo-env.sh").write_text("# stub\n", encoding="utf-8")
+        (repo / "scripts" / "onramp-action-test.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        (repo / "scripts" / "onramp-action-test.sh").chmod(0o755)
+        (repo / "scripts" / "experiment-2").mkdir(parents=True)
+        (repo / "scripts" / "experiment-2" / "selftest.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        (repo / "scripts" / "experiment-2" / "selftest.sh").chmod(0o755)
+        (repo / "docs" / "m8").mkdir(parents=True)
+        (repo / "docs" / "m8" / "test_stub.py").write_text("", encoding="utf-8")
+        (target_dir / "debug" / "pqvcs-build-firewall").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        (target_dir / "debug" / "pqvcs-build-firewall").chmod(0o755)
+
+        cargo_log = root / "cargo.jsonl"
+        cargo_stub = textwrap.dedent(
+            """\
+            import json, os, sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            with Path(os.environ["STUB_CARGO_LOG"]).open("a", encoding="utf-8") as h:
+                h.write(json.dumps(args) + "\\n")
+
+            if os.environ.get("STUB_FAIL_CLIPPY") == "1" and args[:1] == ["clippy"]:
+                print("error[E0001]: simulated clippy diagnostic", file=sys.stderr)
+                raise SystemExit(101)
+
+            if args[:2] == ["nextest", "archive"] and "--archive-file" in args:
+                p = Path(args[args.index("--archive-file") + 1])
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"archive")
+                raise SystemExit(0)
+
+            if args[:1] == ["metadata"]:
+                print(json.dumps({"packages": [{"name": "pqvcs-kernel", "targets": [{"doctest": True}]}]}))
+                raise SystemExit(0)
+
+            if "--message-format=json-render-diagnostics" in args:
+                tag = args[0]
+                rec = {
+                    "reason": "compiler-artifact",
+                    "fresh": True,
+                    "filenames": [f"target/debug/build/{tag}/0123456789abcdef/out/lib{tag}-0123456789abcdef.rlib"],
+                }
+                print(json.dumps(rec))
+                print("rendered diagnostic line", file=sys.stderr)
+                if args[:1] == ["test"] and "--doc" in args:
+                    print("test result: ok. 2 passed; 0 failed")
+                raise SystemExit(0)
+
+            raise SystemExit(0)
+            """
+        )
+        _write_stub_binary(bin_dir, "cargo", cargo_stub)
+        _write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n")
+        _write_stub_binary(
+            bin_dir,
+            "python3",
+            "import sys\nif len(sys.argv) >= 2 and sys.argv[1] == '-c':\n    print('pqvcs-kernel')\nraise SystemExit(0)\n",
+        )
+
+        def run_sh(sh_args: list[str], extra_env: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+            if cargo_log.exists():
+                cargo_log.unlink()
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+            env["CARGO_TARGET_DIR"] = str(target_dir)
+            env["STUB_CARGO_LOG"] = str(cargo_log)
+            env.pop("CARGO_ACTIVE_UNITS_FILE", None)
+            env.pop("PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN", None)
+            env.pop("PQVCS_E5_TEST_ADAPTER_BIN", None)
+            env.pop("PQVCS_SIGN_BIN", None)
+            env.pop("ORD_M8_REPLAY_BIN", None)
+            env.pop("CI", None)
+            if extra_env:
+                env.update(extra_env)
+            proc = subprocess.run(["bash", str(repo / "scripts" / "check.sh"), *sh_args], cwd=repo, env=env, capture_output=True, text=True)
+            calls = [json.loads(l) for l in cargo_log.read_text(encoding="utf-8").splitlines() if l.strip()] if cargo_log.exists() else []
+            return proc, calls
+
+        # 1. --ci-build with --active-units-file records workspace, doctest, and adapter units.
+        units_build = root / "units-build.jsonl"
+        proc, calls = run_sh(["--ci-build", "--archive-file", str(root / "a.tar.zst"), "--active-units-file", str(units_build)])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        json_calls = [c for c in calls if "--message-format=json-render-diagnostics" in c]
+        self.assertEqual(len(json_calls), 3, calls)
+        self.assertEqual(len(units_build.read_text(encoding="utf-8").splitlines()), 3)
+        self.assertIn("rendered diagnostic line", proc.stderr)
+        self.assertIn("test result: ok. 2 passed; 0 failed", proc.stdout)
+
+        # 2. --ci-build with empty --active-units-file skips JSON recording.
+        proc_empty, calls_empty = run_sh(["--ci-build", "--archive-file", str(root / "b.tar.zst"), "--active-units-file", ""])
+        self.assertEqual(proc_empty.returncode, 0, proc_empty.stdout + proc_empty.stderr)
+        self.assertEqual([c for c in calls_empty if "--message-format=json-render-diagnostics" in c], [])
+
+        # 3. --ci-static honors CARGO_ACTIVE_UNITS_FILE for firewall, 3 clippy passes, and sign.
+        units_static = root / "units-static.jsonl"
+        proc_st, calls_st = run_sh(["--ci-static"], {"CARGO_ACTIVE_UNITS_FILE": str(units_static)})
+        self.assertEqual(proc_st.returncode, 0, proc_st.stdout + proc_st.stderr)
+        st_json = [c for c in calls_st if "--message-format=json-render-diagnostics" in c]
+        self.assertEqual(len(st_json), 5, st_json)
+        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 5)
+
+        # 4. Non-zero exit code and stderr diagnostics are preserved on failure.
+        proc_fail, _ = run_sh(["--ci-static", "--active-units-file", str(root / "units-fail.jsonl")], {"STUB_FAIL_CLIPPY": "1"})
+        self.assertEqual(proc_fail.returncode, 101, proc_fail.stdout + proc_fail.stderr)
+        self.assertIn("error[E0001]: simulated clippy diagnostic", proc_fail.stderr)
+
+        # 5. --ci-lane NoDefaultBackend, FaultInjection, and E5 (including doctests stdout split and pqvcs-cli).
+        for lane, extra, expected_json_count in (
+            ("NoDefaultBackend", ["--evidence-dir", str(root / "ev1")], 2),
+            ("FaultInjection", ["--evidence-dir", str(root / "ev2")], 2),
+            ("E5", [], 4),
+        ):
+            with self.subTest(lane=lane):
+                units_lane = root / f"units-{lane}.jsonl"
+                proc_l, calls_l = run_sh(["--ci-lane", lane, *extra, "--active-units-file", str(units_lane)])
+                self.assertEqual(proc_l.returncode, 0, proc_l.stdout + proc_l.stderr)
+                l_json = [c for c in calls_l if "--message-format=json-render-diagnostics" in c]
+                self.assertEqual(len(l_json), expected_json_count, l_json)
+                recorded = [json.loads(l) for l in units_lane.read_text(encoding="utf-8").splitlines() if l.strip()]
+                self.assertEqual(len(recorded), expected_json_count)
+                if lane == "E5":
+                    self.assertIn("test result: ok. 2 passed; 0 failed", proc_l.stdout)
+
+    @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
+    def test_ci_lane_e5_with_archive_file_runs_zero_cargo_and_reuses_extracted_ord(self) -> None:
+        repo = self.tmp_root / "repo-e5"
+        (repo / "scripts").mkdir(parents=True)
+        (repo / "docs" / "m8").mkdir(parents=True)
+        check_sh_copy = repo / "scripts" / "check.sh"
+        shutil.copy2(CHECK_SH, check_sh_copy)
+        check_sh_copy.chmod(0o755)
+        (repo / "scripts" / "cargo-env.sh").write_text(
+            "restore_sparse_registry_config() { :; }\n",
+            encoding="utf-8",
+        )
+        archive_file = self.tmp_root / "linux-nextest-archive.tar.zst"
+        archive_file.write_bytes(b"stub-archive")
+
+        bin_dir = self.tmp_root / "bin-e5"
+        bin_dir.mkdir()
+        adapter_log = self.tmp_root / "e5-adapter.log"
+        m8_log = self.tmp_root / "m8-replay.log"
+
+        # Fail immediately if `cargo` is invoked at all during archive-based E5.
+        cargo_fail = bin_dir / "cargo"
+        cargo_fail.write_text("#!/bin/sh\necho 'unexpected cargo call' >&2\nexit 99\n", encoding="utf-8")
+        cargo_fail.chmod(0o755)
+
+        nextest_stub = bin_dir / "cargo-nextest"
+        nextest_stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        nextest_stub.chmod(0o755)
+
+        adapter_bin = self.tmp_root / "pqvcs-e5-test-adapter"
+        adapter_bin.write_text(
+            textwrap.dedent(
+                """\
+                #!/usr/bin/env bash
+                set -euo pipefail
+                printf '%s\\n' "$@" > "$E5_ADAPTER_LOG"
+                extract_dir=""
+                while [[ $# -gt 0 ]]; do
+                  if [[ "$1" == "--extract-to" ]]; then
+                    extract_dir="$2"
+                    shift 2
+                  else
+                    shift
+                  fi
+                done
+                mkdir -p "$extract_dir/target/debug"
+                printf '#!/bin/sh\\nexit 0\\n' > "$extract_dir/target/debug/ord"
+                chmod +x "$extract_dir/target/debug/ord"
+                echo "E5 execution verified: stub"
+                """
+            ),
+            encoding="utf-8",
+        )
+        adapter_bin.chmod(0o755)
+
+        python_stub = bin_dir / "python3"
+        python_stub.write_text(
+            textwrap.dedent(
+                """\
+                #!/usr/bin/env bash
+                set -euo pipefail
+                printf '%s|%s\\n' "${ORD_M8_REPLAY_BIN:-}" "$*" > "$M8_REPLAY_LOG"
+                test -x "${ORD_M8_REPLAY_BIN:-}"
+                """
+            ),
+            encoding="utf-8",
+        )
+        python_stub.chmod(0o755)
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        env["CI"] = "true"
+        env["PQVCS_E5_TEST_ADAPTER_BIN"] = str(adapter_bin)
+        env["E5_ADAPTER_LOG"] = str(adapter_log)
+        env["M8_REPLAY_LOG"] = str(m8_log)
+        env.pop("ORD_M8_REPLAY_BIN", None)
+
+        proc = subprocess.run(
+            ["bash", str(check_sh_copy), "--ci-lane", "E5", "--archive-file", str(archive_file)],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Linux CI lane E5 checks passed.", proc.stdout)
+        self.assertNotIn("==> cargo test --doc", proc.stdout)
+
+        adapter_args = adapter_log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("--profile", adapter_args)
+        self.assertIn("ci", adapter_args)
+        self.assertIn("--e5-only", adapter_args)
+        self.assertIn("--archive-file", adapter_args)
+        self.assertEqual(adapter_args[adapter_args.index("--archive-file") + 1], str(archive_file))
+        self.assertIn("--extract-to", adapter_args)
+        extract_dir = adapter_args[adapter_args.index("--extract-to") + 1]
+
+        m8_record = m8_log.read_text(encoding="utf-8").strip()
+        recorded_ord_bin, recorded_py_args = m8_record.split("|", 1)
+        self.assertEqual(recorded_ord_bin, f"{extract_dir}/target/debug/ord")
+        self.assertIn("docs/m8/test_qualification_cases.py", recorded_py_args)
+        self.assertFalse(Path(extract_dir).exists(), f"extract_dir not cleaned up: {extract_dir}")
 
 
 if __name__ == "__main__":

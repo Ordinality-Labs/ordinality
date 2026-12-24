@@ -292,12 +292,20 @@ fn install_with_moved_simfs(fs: &mut SimFs, paths: &LogBootstrapPaths) {
 fn atc01_crash_matrix_exact_retry_converges_without_serving_staging() {
     let paths = paths(14);
     let seed = SimFs::new();
-    let runs = SimFs::enumerate_crash_plans(&seed, |fs| install_with_moved_simfs(fs, &paths))
-        .expect("enumerate every install crash point");
-    assert_eq!(runs.len(), 18);
+    let runs =
+        SimFs::enumerate_distinct_crash_plans(&seed, |fs| install_with_moved_simfs(fs, &paths))
+            .expect("enumerate distinct install crash states");
+    assert!(runs.len() >= 2);
 
+    let mut saw_pre_commit = false;
+    let mut saw_post_commit = false;
     for run in runs {
         let fs = run.into_fs();
+        if fs.durable_bytes(paths.hwm()).is_some() {
+            saw_post_commit = true;
+        } else {
+            saw_pre_commit = true;
+        }
         let mut recovery = bootstrap(fs, paths.clone(), StorageRole::A);
         recovery
             .install_empty()
@@ -326,6 +334,10 @@ fn atc01_crash_matrix_exact_retry_converges_without_serving_staging() {
         );
         assert_ne!(paths.journal(), paths.staging());
     }
+    assert!(
+        saw_pre_commit && saw_post_commit,
+        "distinct crash matrix must cover both pre-commit and post-commit states"
+    );
 }
 
 #[test]

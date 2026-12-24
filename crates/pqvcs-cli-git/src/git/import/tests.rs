@@ -9,7 +9,7 @@ use std::fs;
 use std::io::Write;
 use std::process::Command;
 
-fn git(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
+pub(super) fn git(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
     let out = real_git(root, args);
     assert!(out.status.success(), "git {args:?}: {out:?}");
     out.stdout
@@ -31,7 +31,7 @@ fn git_stdin(root: &std::path::Path, args: &[&str], input: &[u8]) -> Vec<u8> {
     out.stdout
 }
 
-fn root(f: &pqvcs_cli_core::ops::test_support::Fixture) -> std::path::PathBuf {
+pub(super) fn root(f: &pqvcs_cli_core::ops::test_support::Fixture) -> std::path::PathBuf {
     f._dir.0.clone()
 }
 
@@ -41,7 +41,10 @@ fn init_git(f: &pqvcs_cli_core::ops::test_support::Fixture) {
     git(&root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
 }
 
-fn commit_empty(f: &pqvcs_cli_core::ops::test_support::Fixture, message: &str) -> String {
+pub(super) fn commit_empty(
+    f: &pqvcs_cli_core::ops::test_support::Fixture,
+    message: &str,
+) -> String {
     let root = root(f);
     git(
         &root,
@@ -61,7 +64,7 @@ fn text(bytes: &[u8]) -> String {
     std::str::from_utf8(bytes).unwrap().trim().to_string()
 }
 
-fn import_now(f: &mut pqvcs_cli_core::ops::test_support::Fixture) {
+pub(super) fn import_now(f: &mut pqvcs_cli_core::ops::test_support::Fixture) {
     import(&f.repo, &mut f.idx, &f.device).unwrap();
 }
 
@@ -74,7 +77,7 @@ fn object<T: Canonical>(f: &pqvcs_cli_core::ops::test_support::Fixture, id: &Obj
     T::decode(&f.repo.store().get(id).unwrap()).unwrap()
 }
 
-fn change(f: &pqvcs_cli_core::ops::test_support::Fixture, id: &ObjectId) -> Change {
+pub(super) fn change(f: &pqvcs_cli_core::ops::test_support::Fixture, id: &ObjectId) -> Change {
     object(f, id)
 }
 
@@ -87,7 +90,7 @@ fn flat(
     out
 }
 
-fn start_repo(name: &str) -> (pqvcs_cli_core::ops::test_support::Fixture, EnvGuard) {
+pub(super) fn start_repo(name: &str) -> (pqvcs_cli_core::ops::test_support::Fixture, EnvGuard) {
     let _ = name;
     let mut f = fixture();
     let mut env = EnvGuard::new();
@@ -98,7 +101,7 @@ fn start_repo(name: &str) -> (pqvcs_cli_core::ops::test_support::Fixture, EnvGua
     (f, env)
 }
 
-fn commit_tree(
+pub(super) fn commit_tree(
     f: &pqvcs_cli_core::ops::test_support::Fixture,
     parent: &str,
     message: &str,
@@ -111,7 +114,10 @@ fn commit_tree(
     ))
 }
 
-fn branch_revision(f: &pqvcs_cli_core::ops::test_support::Fixture, branch: &[u8]) -> ObjectId {
+pub(super) fn branch_revision(
+    f: &pqvcs_cli_core::ops::test_support::Fixture,
+    branch: &[u8],
+) -> ObjectId {
     current_view(f)
         .branches()
         .iter()
@@ -120,7 +126,10 @@ fn branch_revision(f: &pqvcs_cli_core::ops::test_support::Fixture, branch: &[u8]
         .unwrap()
 }
 
-fn mapped_git(f: &pqvcs_cli_core::ops::test_support::Fixture, revision: &ObjectId) -> String {
+pub(super) fn mapped_git(
+    f: &pqvcs_cli_core::ops::test_support::Fixture,
+    revision: &ObjectId,
+) -> String {
     let mapping = super::super::mapping::load(&f.repo, &f.idx).unwrap();
     hex::encode(mapping.git_for_revision(revision).unwrap().bytes())
 }
@@ -188,7 +197,7 @@ fn build_nested_git_tree(root: &std::path::Path, levels: usize) -> (GitId, GitId
     (parse_git_id(tree_hex), parse_git_id(commit_hex))
 }
 
-fn current_view(f: &pqvcs_cli_core::ops::test_support::Fixture) -> View {
+pub(super) fn current_view(f: &pqvcs_cli_core::ops::test_support::Fixture) -> View {
     object(f, f.idx.current_view().unwrap())
 }
 
@@ -253,7 +262,7 @@ fn changed_tips_are_imported_before_ancestors_use_the_limit() {
 }
 
 #[test]
-fn conversion_modes_submodules_foreign_entries_and_sor_warning() {
+fn conversion_modes_submodules_foreign_entries_and_ord_warning() {
     let (mut f, _env) = start_repo("conversion");
     let root = root(&f);
     let base = commit_empty(&f, "base");
@@ -629,7 +638,7 @@ fn checkout_tree_for_move_probes_directory_deleted_from_working_copy() {
         &mut tree_cache,
     )
     .unwrap()
-    .expect("probe must include sub/.gitattributes when parent_sor lacks sub/");
+    .expect("probe must include sub/.gitattributes when parent_ord lacks sub/");
     let probe_flat = flat(&f, &probe);
     assert!(probe_flat.contains_key(b"sub/.gitattributes".as_slice()));
 
@@ -723,7 +732,7 @@ fn attribute_probe_memoizes_full_probes_and_never_caches_pruned_results() {
     super::super::colocate::colocate(&f.repo).unwrap();
     import_now(&mut f);
     let c1_rev = branch_revision(&f, b"main");
-    let c1_sor_tree = change(&f, &c1_rev).tree;
+    let c1_ord_tree = change(&f, &c1_rev).tree;
 
     fs::write(root.join("beta/b.txt"), b"v2\n").unwrap();
     git(&root, &["add", "beta/b.txt"]);
@@ -757,7 +766,7 @@ fn attribute_probe_memoizes_full_probes_and_never_caches_pruned_results() {
         cfg.object_format,
         &c2_tree,
         Some(&c1_tree),
-        Some(&c1_sor_tree),
+        Some(&c1_ord_tree),
         &mut cache,
         &mut tree_cache,
     )
@@ -2831,7 +2840,14 @@ fn import_failure_before_oplog_commit_leaves_wc_state_intact() {
     commit_empty(&f, "move head");
 
     let mut ctx = crate::bridge_context::BridgeContext::default();
-    let err = import_with_context(&f.repo, &mut f.idx, &FailingSigner, &mut ctx).unwrap_err();
+    let err = import_with_context_and_policy(
+        &f.repo,
+        &mut f.idx,
+        &FailingSigner,
+        &mut ctx,
+        GitUnavailablePolicy::WarnAndContinue,
+    )
+    .unwrap_err();
     assert!(
         matches!(err, CliError::Io { .. }),
         "expected injected signer error, got {err:?}"
@@ -2847,7 +2863,14 @@ fn import_failure_before_oplog_commit_leaves_wc_state_intact() {
 
     // A subsequent successful import commits GIT_IMPORT, persists the pruned wc-state,
     // and updates BridgeContext to match disk.
-    import_with_context(&f.repo, &mut f.idx, &f.device, &mut ctx).unwrap();
+    import_with_context_and_policy(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &mut ctx,
+        GitUnavailablePolicy::WarnAndContinue,
+    )
+    .unwrap();
     let on_disk = WcState::load(&f.repo).unwrap();
     assert!(on_disk.records.contains_key(b"same.txt".as_slice()));
     assert!(!on_disk.records.contains_key(b"changed.txt".as_slice()));
@@ -2864,7 +2887,7 @@ fn import_failure_before_oplog_commit_leaves_wc_state_intact() {
 
 fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
     let dot_git = crate::git::colocate::validate_dot_git(repo.root()).ok()?;
-    match fast_files_state_with_mapping(repo, &dot_git, format, None) {
+    match fast_files_state_with_mapping(repo, &dot_git, format, None, None) {
         FastFilesRead::State(state) => Some(state),
         FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
     }

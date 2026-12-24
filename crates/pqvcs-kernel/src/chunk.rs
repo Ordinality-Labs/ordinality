@@ -8,10 +8,9 @@
 //! Chunk boundaries are part of the format, so `fastcdc` is pinned exactly and
 //! a golden vector (`vectors/chunking/`) pins the boundaries for a fixed input.
 
-use std::fmt;
 use std::io::{self, Read as _};
 
-use fastcdc::v2020::{self, FastCDC, Normalization, StreamCDC};
+use fastcdc::v2020;
 
 use crate::encoding::{Canonical, DomainTag};
 use crate::error::KernelError;
@@ -22,12 +21,20 @@ use crate::object::{
 };
 use crate::store::{available_parallel_workers, ObjectStore};
 
+mod cdc;
 mod pipeline;
+mod reader;
+mod small_blob;
 
+#[cfg(test)]
+use cdc::{rounded_log2, select_masks};
+use cdc::{CdcConfig, ReaderCdc, SliceCdc};
 use pipeline::{
     prepare_chunk, run_pipelined_chunks, run_pipelined_owned_chunks, slice_chunk,
     store_chunks_serial, store_owned_chunks_serial,
 };
+pub use reader::{open_file, read_file_prefix, FileReader};
+pub use small_blob::{read_blob_from_reader, read_small_file_blob, SmallFileBlob};
 
 /// Maximum number of chunks processed in one parallel batch window.
 const MAX_BATCH_CHUNKS: usize = 64;
@@ -105,19 +112,12 @@ impl ChunkerParams {
                 "chunker sizes must satisfy min <= avg <= max",
             ));
         }
-        self.level().map(|_| ())
-    }
-
-    fn level(&self) -> Result<Normalization, KernelError> {
-        match self.normalization {
-            0 => Ok(Normalization::Level0),
-            1 => Ok(Normalization::Level1),
-            2 => Ok(Normalization::Level2),
-            3 => Ok(Normalization::Level3),
-            _ => Err(KernelError::InvalidParams(
+        if self.normalization > 3 {
+            return Err(KernelError::InvalidParams(
                 "chunker normalization level must be 0 to 3",
-            )),
+            ));
         }
+        Ok(())
     }
 }
 
@@ -142,14 +142,12 @@ fn put_with(
     }
 }
 
-/// Converts a [`StreamCDC`] item into an owned chunk payload and `u64` length.
-fn map_stream_chunk(
-    chunk_res: Result<v2020::ChunkData, v2020::Error>,
-) -> Result<(Vec<u8>, u64), KernelError> {
-    let c = chunk_res.map_err(|e| KernelError::Io(io::Error::from(e)))?;
-    let len = u64::try_from(c.length)
+/// Converts a [`ReaderCdc`] item into an owned chunk payload and `u64` length.
+fn map_reader_chunk(chunk_res: io::Result<Vec<u8>>) -> Result<(Vec<u8>, u64), KernelError> {
+    let data = chunk_res.map_err(KernelError::Io)?;
+    let len = u64::try_from(data.len())
         .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
-    Ok((c.data, len))
+    Ok((data, len))
 }
 
 /// Returns how many leading items fit in the next bounded batch window (at least 1 when non-empty).
@@ -181,29 +179,22 @@ pub fn store_file(
     params: &ChunkerParams,
 ) -> Result<ObjectId, KernelError> {
     params.validate()?;
-    let level = params.level()?;
     let total_length = u64::try_from(data.len())
         .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))?;
     if total_length < CHUNK_THRESHOLD {
         return put_with(store, alg, &encode_content(Blob::TAG, data)?);
     }
     // validate() checked every size fits the crate's usize limits.
-    let size = |v: u32| usize::try_from(v).map_err(|_| KernelError::InvalidParams("chunker size"));
-    let mut cdc = FastCDC::with_level(
-        data,
-        size(params.min)?,
-        size(params.avg)?,
-        size(params.max)?,
-        level,
-    );
-    let chunks = if let Some(first) = cdc.next() {
-        let first_slice = slice_chunk(data, first.offset, first.length)?;
-        if first.offset == 0 && first.length == data.len() {
+    let config = CdcConfig::from_params(params)?;
+    let mut cdc = SliceCdc::new(data, config);
+    let chunks = if let Some((offset, length)) = cdc.next() {
+        let first_slice = slice_chunk(data, offset, length)?;
+        if offset == 0 && length == data.len() {
             let id = put_with(store, alg, &encode_chunk(first_slice.0)?)?;
             vec![(id, first_slice.1)]
         } else {
             let iter = std::iter::once(Ok(first_slice))
-                .chain(cdc.map(|c| slice_chunk(data, c.offset, c.length)));
+                .chain(cdc.map(|(off, len)| slice_chunk(data, off, len)));
             let available = available_parallel_workers();
             if available <= 1 {
                 store_chunks_serial(store, alg, iter)?
@@ -226,57 +217,12 @@ pub fn store_file(
     put_with(store, alg, &manifest.encode()?)
 }
 
-/// Reads up to `limit` bytes from `reader` into a newly allocated buffer,
-/// retrying on [`io::ErrorKind::Interrupted`] and handling short reads.
-fn read_up_to<R: io::Read>(reader: &mut R, limit: usize) -> io::Result<Vec<u8>> {
-    const READ_STEP: usize = 64 << 10;
-    let mut out = Vec::new();
-    let mut scratch = [0u8; READ_STEP];
-    while out.len() < limit {
-        let remaining = limit.saturating_sub(out.len());
-        let to_read = remaining.min(scratch.len());
-        let Some(dst) = scratch.get_mut(..to_read) else {
-            break;
-        };
-        match reader.read(dst) {
-            Ok(0) => break,
-            Ok(n) => {
-                if let Some(got) = dst.get(..n) {
-                    if out.capacity() == out.len() {
-                        let grow = remaining.min(READ_STEP);
-                        out.reserve(grow.max(n));
-                    }
-                    out.extend_from_slice(got);
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(out)
-}
-
-/// Retries `io::Read::read` when the underlying reader returns `Interrupted`,
-/// since `fastcdc::v2020::StreamCDC` surfaces `EINTR` as an I/O error.
-struct RetryInterrupted<R>(R);
-
-impl<R: io::Read> io::Read for RetryInterrupted<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        loop {
-            match self.0.read(buf) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                other => return other,
-            }
-        }
-    }
-}
-
 /// Streams a file from `reader` into `store` and returns its Object_ID and
 /// total byte length.
 ///
 /// Buffers at most [`CHUNK_THRESHOLD`] (1 MiB) bytes to decide between storing
 /// one [`Blob`] (for files strictly under [`CHUNK_THRESHOLD`]) and streaming
-/// [`Chunk`] objects through [`StreamCDC`] followed by a [`FileManifest`].
+/// [`Chunk`] objects through FastCDC followed by a [`FileManifest`].
 /// Produces bit-identical chunk boundaries, manifests, and Object_IDs as
 /// [`store_file`].
 pub fn store_file_reader<R: io::Read>(
@@ -286,30 +232,21 @@ pub fn store_file_reader<R: io::Read>(
     params: &ChunkerParams,
 ) -> Result<(ObjectId, u64), KernelError> {
     params.validate()?;
-    let level = params.level()?;
-    let threshold = usize::try_from(CHUNK_THRESHOLD)
-        .map_err(|_| KernelError::InvalidParams("chunk threshold does not fit in usize"))?;
-    let prefix = read_up_to(&mut reader, threshold)?;
-    if prefix.len() < threshold {
-        let total_length = u64::try_from(prefix.len())
-            .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))?;
-        let id = put_with(store, alg, &encode_content(Blob::TAG, &prefix)?)?;
-        return Ok((id, total_length));
-    }
-    let size = |v: u32| usize::try_from(v).map_err(|_| KernelError::InvalidParams("chunker size"));
-    let chained = io::Cursor::new(prefix).chain(RetryInterrupted(reader));
-    let mut cdc = StreamCDC::with_level(
-        chained,
-        size(params.min)?,
-        size(params.avg)?,
-        size(params.max)?,
-        level,
-    );
-    let chunks = match cdc.next().map(map_stream_chunk) {
+    let prefix = match read_small_file_blob(&mut reader, 0)? {
+        SmallFileBlob::Blob { encoded, len } => {
+            let id = put_with(store, alg, &encoded)?;
+            return Ok((id, len));
+        }
+        SmallFileBlob::ReachedThreshold { prefix } => prefix,
+    };
+    let config = CdcConfig::from_params(params)?;
+    let chained = io::Cursor::new(prefix).chain(reader);
+    let mut cdc = ReaderCdc::new(chained, config);
+    let chunks = match cdc.next().map(map_reader_chunk) {
         None => Vec::new(),
         Some(first_res) => {
             let (first_data, first_len) = first_res?;
-            match cdc.next().map(map_stream_chunk) {
+            match cdc.next().map(map_reader_chunk) {
                 None => {
                     let id = put_with(store, alg, &encode_chunk(&first_data)?)?;
                     vec![(id, first_len)]
@@ -318,7 +255,7 @@ pub fn store_file_reader<R: io::Read>(
                     let (second_data, second_len) = second_res?;
                     let iter = [Ok((first_data, first_len)), Ok((second_data, second_len))]
                         .into_iter()
-                        .chain(cdc.map(map_stream_chunk));
+                        .chain(cdc.map(map_reader_chunk));
                     let available = available_parallel_workers();
                     if available <= 1 {
                         store_owned_chunks_serial(store, alg, iter)?
@@ -499,257 +436,6 @@ fn read_manifest_file(
     }
 }
 
-enum FileReaderState<'a> {
-    Blob {
-        encoded: Vec<u8>,
-        end: usize,
-        pos: usize,
-    },
-    Manifest {
-        store: &'a dyn ObjectStore,
-        manifest_id: ObjectId,
-        manifest: FileManifest,
-        next_chunk: usize,
-        current_encoded: Vec<u8>,
-        end: usize,
-        pos: usize,
-        bytes_read: u64,
-    },
-}
-
-/// Streams a stored file's verified bytes one [`Blob`] or [`Chunk`] at a time.
-///
-/// Created by [`open_file`], which validates the [`FileManifest`] upfront with
-/// [`check_manifest`] before any chunk is fetched. Each chunk is fetched,
-/// hash-verified by the store, decoded, and length-checked on demand.
-pub struct FileReader<'a> {
-    total_length: u64,
-    state: FileReaderState<'a>,
-}
-
-impl fmt::Debug for FileReader<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.state {
-            FileReaderState::Blob { end, pos, .. } => f
-                .debug_struct("FileReader")
-                .field("kind", &"Blob")
-                .field("total_length", &self.total_length)
-                .field("remaining", &end.saturating_sub(*pos))
-                .finish(),
-            FileReaderState::Manifest {
-                manifest_id,
-                manifest,
-                next_chunk,
-                bytes_read,
-                ..
-            } => f
-                .debug_struct("FileReader")
-                .field("kind", &"FileManifest")
-                .field("manifest_id", manifest_id)
-                .field("total_length", &self.total_length)
-                .field("next_chunk", next_chunk)
-                .field("chunk_count", &manifest.chunks.len())
-                .field("bytes_read", bytes_read)
-                .finish(),
-        }
-    }
-}
-
-impl FileReader<'_> {
-    /// Returns the total declared length of the file in bytes.
-    pub fn total_length(&self) -> u64 {
-        self.total_length
-    }
-
-    /// Ensures the internal buffer holds unread bytes (loading the next chunk
-    /// if needed) and returns the remaining unread slice, or `&[]` at EOF.
-    fn fill_current(&mut self) -> Result<&[u8], KernelError> {
-        match &mut self.state {
-            FileReaderState::Blob { encoded, end, pos } => {
-                if *pos < *end {
-                    Ok(encoded.get(*pos..*end).unwrap_or_default())
-                } else {
-                    Ok(&[])
-                }
-            }
-            FileReaderState::Manifest {
-                store,
-                manifest_id,
-                manifest,
-                next_chunk,
-                current_encoded,
-                end,
-                pos,
-                bytes_read,
-            } => {
-                if *pos < *end {
-                    return Ok(current_encoded.get(*pos..*end).unwrap_or_default());
-                }
-                let bad = || KernelError::Integrity(manifest_id.clone());
-                let Some((chunk_id, expected_len)) = manifest.chunks.get(*next_chunk) else {
-                    if *bytes_read == manifest.total_length {
-                        return Ok(&[]);
-                    }
-                    return Err(bad());
-                };
-                let encoded = store.get(chunk_id)?;
-                let (start, payload_end) = content_bounds(&encoded, Chunk::TAG)?;
-                let content_len = payload_end.saturating_sub(start);
-                if u64::try_from(content_len).ok() != Some(*expected_len) {
-                    return Err(bad());
-                }
-                let new_total = bytes_read.checked_add(*expected_len).ok_or_else(bad)?;
-                if new_total > manifest.total_length {
-                    return Err(bad());
-                }
-                *bytes_read = new_total;
-                *next_chunk = next_chunk.checked_add(1).ok_or_else(bad)?;
-                *current_encoded = encoded;
-                *pos = start;
-                *end = payload_end;
-                Ok(current_encoded.get(*pos..*end).unwrap_or_default())
-            }
-        }
-    }
-
-    /// Returns the next verified chunk's bytes (or the remaining unread bytes
-    /// of the current chunk / blob), consuming it, or `Ok(None)` at EOF.
-    pub fn next_chunk(&mut self) -> Result<Option<&[u8]>, KernelError> {
-        if self.fill_current()?.is_empty() {
-            return Ok(None);
-        }
-        match &mut self.state {
-            FileReaderState::Blob { encoded, end, pos } => {
-                let start = *pos;
-                *pos = *end;
-                Ok(encoded.get(start..*end))
-            }
-            FileReaderState::Manifest {
-                current_encoded,
-                end,
-                pos,
-                ..
-            } => {
-                let start = *pos;
-                *pos = *end;
-                Ok(current_encoded.get(start..*end))
-            }
-        }
-    }
-}
-
-impl io::Read for FileReader<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        let available = self.fill_current().map_err(|err| match err {
-            KernelError::Io(io_err) => io_err,
-            other => io::Error::other(other),
-        })?;
-        if available.is_empty() {
-            return Ok(0);
-        }
-        let n = available.len().min(buf.len());
-        if let (Some(src), Some(dst)) = (available.get(..n), buf.get_mut(..n)) {
-            dst.copy_from_slice(src);
-        }
-        match &mut self.state {
-            FileReaderState::Blob { pos, .. } | FileReaderState::Manifest { pos, .. } => {
-                *pos = pos.saturating_add(n);
-            }
-        }
-        Ok(n)
-    }
-}
-
-/// Opens a stored file for chunk-by-chunk streaming reads.
-///
-/// Validates a [`FileManifest`] upfront with [`check_manifest`] and declared
-/// length checks before any chunk is fetched. Each chunk is fetched,
-/// hash-verified, and decoded on demand as the caller reads from the returned
-/// [`FileReader`].
-pub fn open_file<'a>(
-    store: &'a dyn ObjectStore,
-    id: &ObjectId,
-) -> Result<FileReader<'a>, KernelError> {
-    let encoded = store.get(id)?;
-    if has_tag(&encoded, Blob::TAG) {
-        let (start, end) = content_bounds(&encoded, Blob::TAG)?;
-        let total_length = u64::try_from(end.saturating_sub(start))
-            .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))?;
-        return Ok(FileReader {
-            total_length,
-            state: FileReaderState::Blob {
-                encoded,
-                end,
-                pos: start,
-            },
-        });
-    }
-    if has_tag(&encoded, FileManifest::TAG) {
-        let manifest = FileManifest::decode(&encoded)?;
-        validate_manifest_for_read(id, &manifest)?;
-        let total_length = manifest.total_length;
-        return Ok(FileReader {
-            total_length,
-            state: FileReaderState::Manifest {
-                store,
-                manifest_id: id.clone(),
-                manifest,
-                next_chunk: 0,
-                current_encoded: Vec::new(),
-                end: 0,
-                pos: 0,
-                bytes_read: 0,
-            },
-        });
-    }
-    match check_object(&encoded)? {
-        ObjectKind::Blob => {
-            let (start, end) = content_bounds(&encoded, Blob::TAG)?;
-            let total_length = u64::try_from(end.saturating_sub(start))
-                .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))?;
-            Ok(FileReader {
-                total_length,
-                state: FileReaderState::Blob {
-                    encoded,
-                    end,
-                    pos: start,
-                },
-            })
-        }
-        ObjectKind::Chunk => Err(KernelError::InvalidParams("object is a chunk, not a file")),
-        ObjectKind::Tree | ObjectKind::Change | ObjectKind::View | ObjectKind::Conflict => Err(
-            KernelError::InvalidParams("object is a history object, not a file"),
-        ),
-        ObjectKind::GitCommit | ObjectKind::GitSync | ObjectKind::GitLink => Err(
-            KernelError::InvalidParams("object is a Git bridge object, not a file"),
-        ),
-        ObjectKind::AgentChangeWarrant => Err(KernelError::InvalidParams(
-            "object is a proof object, not a file",
-        )),
-        ObjectKind::FileManifest => {
-            let manifest = FileManifest::decode(&encoded)?;
-            validate_manifest_for_read(id, &manifest)?;
-            let total_length = manifest.total_length;
-            Ok(FileReader {
-                total_length,
-                state: FileReaderState::Manifest {
-                    store,
-                    manifest_id: id.clone(),
-                    manifest,
-                    next_chunk: 0,
-                    current_encoded: Vec::new(),
-                    end: 0,
-                    pos: 0,
-                    bytes_read: 0,
-                },
-            })
-        }
-    }
-}
-
 fn non_file_object_error(kind: ObjectKind) -> KernelError {
     match kind {
         ObjectKind::Chunk => KernelError::InvalidParams("object is a chunk, not a file"),
@@ -852,31 +538,6 @@ pub fn read_file_to_writer<W: io::Write>(
     }
 }
 
-/// Reads at most `max_bytes` leading bytes of a stored file without fetching
-/// chunks beyond the requested prefix.
-pub fn read_file_prefix(
-    store: &dyn ObjectStore,
-    id: &ObjectId,
-    max_bytes: usize,
-) -> Result<Vec<u8>, KernelError> {
-    let mut reader = open_file(store, id)?;
-    if max_bytes == 0 {
-        return Ok(Vec::new());
-    }
-    let mut out = Vec::new();
-    while out.len() < max_bytes {
-        let Some(chunk) = reader.next_chunk()? else {
-            break;
-        };
-        let need = max_bytes.saturating_sub(out.len());
-        let take = chunk.len().min(need);
-        if let Some(slice) = chunk.get(..take) {
-            out.extend_from_slice(slice);
-        }
-    }
-    Ok(out)
-}
-
 /// Reads a file stored by [`store_file`] and returns its bytes (Requirement 4.6).
 ///
 /// A manifest is first checked as in [`check_manifest`] (Requirement 4.9),
@@ -944,5 +605,9 @@ pub fn verify_chunk(
 
 #[cfg(test)]
 mod pipeline_tests;
+#[cfg(test)]
+mod reader_tests;
+#[cfg(test)]
+mod small_blob_tests;
 #[cfg(test)]
 mod tests;

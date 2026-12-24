@@ -12,6 +12,7 @@ _AUTOMATION_DIR = str(Path(__file__).resolve().parent)
 if _AUTOMATION_DIR not in sys.path:
     sys.path.insert(0, _AUTOMATION_DIR)
 
+from check_ps1_fault_workers_test import CheckPs1FaultWorkersMixin  # noqa: E402
 from harness_helpers import write_stub_binary as _write_stub_binary  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,7 +20,7 @@ CHECK_PS1 = ROOT / "scripts" / "check.ps1"
 PRUNE_SCRIPT = ROOT / "scripts" / "prune-target-cache.py"
 
 
-class CheckPs1ActiveUnitsTest(unittest.TestCase):
+class CheckPs1ActiveUnitsTest(CheckPs1FaultWorkersMixin, unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -102,6 +103,17 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         self.assertIn('[string]$ActiveUnitsFile = ""', text)
         self.assertIn("function Record-CargoJsonUnits", text)
 
+    def test_check_ps1_ci_build_uses_fast_zstd_level_1_for_nextest_archives(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertIn(
+            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs",
+            text,
+        )
+        self.assertIn(
+            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration",
+            text,
+        )
+
     def test_check_ps1_declares_precomputed_test_list_json_parameter(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         self.assertIn('[string]$TestListJson = ""', text)
@@ -155,6 +167,8 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         ]
         self.assertEqual(len(invocations), 2, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
+        self.assertIn("--zstd-level", invocations[0])
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
         self.assertEqual(invocations[1][:4], ["test", "--locked", "--no-run", "--message-format=json"])
 
         recorded_lines = [
@@ -219,6 +233,8 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
             if line.strip()
         ]
         self.assertEqual(len(invocations), 2, invocations)
+        self.assertIn("--zstd-level", invocations[0])
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
         self.assertIn("fault-injection", invocations[0])
         self.assertIn("--message-format=json", invocations[1])
         self.assertIn("fault-injection", invocations[1])
@@ -251,6 +267,8 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         ]
         self.assertEqual(len(invocations), 1, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
+        self.assertIn("--zstd-level", invocations[0])
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
 
     def test_check_ps1_worker_mode_declares_scoped_parallel_static_and_scope_graph_gating(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
@@ -258,7 +276,7 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         self.assertIn("ORD_WORKER_NEEDS_DEPS", text)
         self.assertIn("scripts/ci-scope-graph.py --repo-root .", text)
         self.assertIn("scripts/check_fmt.py", text)
-        self.assertIn("scripts/check-legacy-names.py", text)
+        self.assertIn("scripts/naming-guard.py", text)
         self.assertIn("scripts/check-no-path-attrs.py", text)
         self.assertIn("scripts/check-file-size-ratchet.py", text)
         self.assertIn("scripts/check-wildcard-reexports.py", text)
@@ -553,6 +571,16 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
                     dest = Path(os.environ["STUB_CAPTURE_CONFIG"])
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(src, dest)
+                if os.environ.get("STUB_WRITE_JUNIT") == "1":
+                    junit_base = None
+                    if "--extract-to" in args:
+                        junit_base = Path(args[args.index("--extract-to") + 1]) / "target"
+                    elif "--target-dir-remap" in args:
+                        junit_base = Path(args[args.index("--target-dir-remap") + 1])
+                    if junit_base is not None:
+                        junit_path = junit_base / "nextest/ci-windows-shard-combined/junit.xml"
+                        junit_path.parent.mkdir(parents=True, exist_ok=True)
+                        junit_path.write_text('<testsuites name="nextest-run"/>\\n', encoding="utf-8")
                 print("Summary [ 0.010s] 1 test run: 1 passed, 0 skipped")
                 raise SystemExit(0)
 
@@ -578,6 +606,7 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
         archive_path: Path | None = None,
         weights_file: Path | None = None,
         firewall_graph: Path | None = None,
+        junit_output: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
         env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
@@ -587,6 +616,10 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
         env["RUSTC_WRAPPER"] = ""
         env.pop("CI", None)
         env.pop("PQVCS_FIREWALL_PRECOMPUTED_GRAPH", None)
+        if junit_output is not None:
+            env["STUB_WRITE_JUNIT"] = "1"
+        else:
+            env.pop("STUB_WRITE_JUNIT", None)
         if weights_file is not None:
             env["ORD_WINDOWS_SHARD_WEIGHTS_FILE"] = str(weights_file)
         else:
@@ -597,6 +630,8 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
             ps1_args.extend(["-ArchiveFile", str(archive_path)])
         if firewall_graph is not None:
             ps1_args.extend(["-FirewallGraphJson", str(firewall_graph)])
+        if junit_output is not None:
+            ps1_args.extend(["-JunitOutput", str(junit_output)])
         return subprocess.run(
             ["pwsh", "-NoProfile", "-File", str(CHECK_PS1), *ps1_args],
             cwd=ROOT,
@@ -608,9 +643,12 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
     def test_check_ps1_declares_bin_packing_functions(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         self.assertIn("function Get-WindowsShardWeights", text)
+        self.assertIn("function Get-WindowsShardTestGroupConfig", text)
+        self.assertIn("function Resolve-WindowsShardTestGroup", text)
         self.assertIn("function Resolve-WindowsShardPartition", text)
         self.assertIn("function Get-ShardPreflightRequirements", text)
         self.assertIn("function New-CombinedShardNextestConfig", text)
+        self.assertIn('[string]$JunitOutput = ""', text)
 
     def test_check_ps1_unpins_toolchain_tests_fails_closed_without_firewall_graph_and_uses_direct_cargo_nextest(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
@@ -708,28 +746,23 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
 
         # Completeness & disjointness across shards 1..8
         union_archive: set[tuple[str, str]] = set()
+        export_s7_shard = None
+        index_s7_shard = None
         for shard, assigned in archive_assignments.items():
             overlap = union_archive & assigned
             self.assertEqual(overlap, set(), f"duplicate tests on shard {shard}: {overlap}")
             union_archive |= assigned
-            # Verify pinned _shard_<k-1> tests landed on shard k.
-            self.assertIn(
-                (
-                    "pqvcs-cli::cli_prop_git_integration",
-                    f"prop_git_export::exported_history_is_what_git_expects_shard_{shard - 1}",
-                ),
-                assigned,
-            )
-            self.assertIn(
-                (
-                    "pqvcs-cli::cli_prop_git_integration",
-                    f"prop_git_index::index_follows_head_and_staged_work_is_rescued_shard_{shard - 1}",
-                ),
-                assigned,
-            )
-            # Every shard (including Shard 1) receives unpinned tests under LPT.
-            self.assertGreater(len(assigned), 2, f"shard {shard} should receive unpinned tests: {assigned}")
+            if ("pqvcs-cli::cli_prop_git_integration", "prop_git_export::exported_history_is_what_git_expects_shard_7") in assigned:
+                export_s7_shard = shard
+            if ("pqvcs-cli::cli_prop_git_integration", "prop_git_index::index_follows_head_and_staged_work_is_rescued_shard_7") in assigned:
+                index_s7_shard = shard
+            # Every shard receives tests under unpinned concurrency-aware LPT.
+            self.assertGreaterEqual(len(assigned), 2, f"shard {shard} should receive tests: {assigned}")
         self.assertEqual(union_archive, expected)
+        # Heavy shard_7 property tests (88.46s and 80.784s) must be unpinned onto distinct shards.
+        self.assertIsNotNone(export_s7_shard)
+        self.assertIsNotNone(index_s7_shard)
+        self.assertNotEqual(export_s7_shard, index_s7_shard, "heavy shard_7 tests must not clump on one shard")
 
         # Missing precomputed firewall graph must fail closed on whichever shard receives pqvcs-build-firewall.
         fw_shards = [
@@ -906,6 +939,54 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
         self.assertEqual(counts[1], 0, counts)
         for shard in range(2, 9):
             self.assertEqual(counts[shard], 1, counts)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
+    def test_concurrency_group_makespan_balancing_and_junit_export(self) -> None:
+        # 24 windows-subprocess-heavy tests (60s each, max-threads=3) + 8 ungrouped (60s each)
+        # across 8 shards: each shard gets 3 heavy + 1 ungrouped (makespan=60s, spread=0s).
+        m = {"ignored": False, "filter-match": {"status": "matches"}}
+        payload = {
+            "rust-suites": {
+                "pqvcs-cli::cli_prop_git_integration": {
+                    "package-name": "pqvcs-cli",
+                    "binary-id": "pqvcs-cli::cli_prop_git_integration",
+                    "status": "listed",
+                    "testcases": {f"prop_git_export::case_shard_{i}": m for i in range(24)},
+                },
+                "pqvcs-cli::cli_git_integration": {
+                    "package-name": "pqvcs-cli",
+                    "binary-id": "pqvcs-cli::cli_git_integration",
+                    "status": "listed",
+                    "testcases": {f"cli_git_import::case_{i}": m for i in range(8)},
+                },
+            }
+        }
+        weights_path = self.tmp_root / "group-weights.json"
+        weights_path.write_text(json.dumps({
+            "schema_version": 1,
+            "default_weight_secs": 0.25,
+            "shard_overhead_secs": {"1": 0.0},
+            "module_weights_secs": {"pqvcs-cli::prop_git_export": 60.0, "pqvcs-cli::cli_git_import": 60.0},
+            "test_weights_secs": {},
+        }), encoding="utf-8")
+        bin_dir, _log_path, capture_dir = self._install_shard_stubs(payload)
+        archive_path = self.tmp_root / "group-archive.tar.zst"
+        archive_path.write_bytes(b"stub-archive")
+        junit_out = self.tmp_root / "out" / "shard-1-junit.xml"
+        for shard in range(1, 9):
+            proc = self._run_shard(
+                bin_dir, self.tmp_root / f"group-shard-{shard}.jsonl",
+                capture_dir / f"group-shard-{shard}.toml", shard,
+                archive_path=archive_path, weights_file=weights_path,
+                junit_output=junit_out if shard == 1 else None,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("est. 60s; spread est. 0s across 8 shards", proc.stdout)
+            assigned = _parse_combined_default_filter((capture_dir / f"group-shard-{shard}.toml").read_text(encoding="utf-8"))
+            self.assertEqual(sum(1 for b, _ in assigned if b == "pqvcs-cli::cli_prop_git_integration"), 3, assigned)
+            self.assertEqual(sum(1 for b, _ in assigned if b == "pqvcs-cli::cli_git_integration"), 1, assigned)
+        self.assertTrue(junit_out.is_file(), "expected -JunitOutput to copy junit.xml before cleanup")
+        self.assertIn("nextest-run", junit_out.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -10,25 +10,43 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+#[cfg(feature = "postgres")]
+use std::collections::BTreeMap;
+#[cfg(feature = "postgres")]
 use std::io::{Read as _, Write as _};
+#[cfg(feature = "postgres")]
 use std::net::{TcpStream, ToSocketAddrs};
-use std::{fmt, str::FromStr, time::Duration};
+use std::time::Duration;
+#[cfg(feature = "postgres")]
+use std::{fmt, str::FromStr};
 
 use aws_lc_rs::digest;
+#[cfg(feature = "postgres")]
 use native_tls::{Certificate, Protocol, TlsConnector};
+#[cfg(feature = "postgres")]
 use postgres::{config::SslMode, Config as PgConfig};
 use pqvcs_server_error::{BackendError, BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::storage::FenceToken;
+#[cfg(any(feature = "postgres", test))]
+use pqvcs_server_foundation::storage::StoragePath;
+#[cfg(feature = "postgres")]
 use pqvcs_server_foundation::{
     seams::{AdapterKind, SeamAdapter},
     storage::{
-        FenceToken, FloorStorageFs, HostedArchiveStore, PublishMode, PublishReceipt, StorageFs,
-        StorageObjectMetadata, StoragePath, DEFAULT_MAX_OBJECT_BYTES,
+        CreateExclusiveOutcome, FloorStorageFs, HostedArchiveStore, PublishMode, PublishReceipt,
+        StorageFs, StorageObjectMetadata, DEFAULT_MAX_OBJECT_BYTES,
     },
 };
+#[cfg(feature = "postgres")]
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
+#[cfg(feature = "postgres")]
+mod export_batch;
+#[cfg(feature = "postgres")]
 mod pool;
+#[cfg(feature = "postgres")]
 use pool::{ConnectionPool, DurableTx, PgBackend, PoolSettings, PooledClient};
+#[cfg(feature = "postgres")]
 pub use pool::{
     PoolStats, DEFAULT_POOL_CHECKOUT_TIMEOUT, DEFAULT_POOL_IDLE_TIMEOUT, DEFAULT_POOL_MAX_SIZE,
     DEFAULT_PROBE_CACHE_TTL,
@@ -55,8 +73,10 @@ pub const MAX_OUTBOX_ITEMS: usize = 256;
 /// Default lease duration before an orphaned pending reservation may be reaped.
 pub const DEFAULT_PENDING_RESERVATION_TTL: Duration = Duration::from_secs(30);
 
+#[cfg(feature = "postgres")]
 const PG_CHUNKED_EXPORT_TAG: &[u8] = b"pqvcs/pg-chunked-export/v1\0";
 
+#[cfg(any(feature = "postgres", test))]
 const SCHEMA_SQL: &str = "
 CREATE SCHEMA IF NOT EXISTS pqvcs_hosted_store;
 CREATE SEQUENCE IF NOT EXISTS pqvcs_hosted_store.fence_seq AS BIGINT NO CYCLE;
@@ -86,16 +106,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS pending_scope_operation_subject
  ON pqvcs_hosted_store.pending(scope_key,operation,subject) WHERE status=0;
 ";
 
+#[cfg(any(feature = "postgres", test))]
 const LIST_PREFIX_NON_EMPTY_SQL: &str = "SELECT path FROM ((SELECT path FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path=$2) UNION ALL (SELECT path FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path>=$3 AND path<$4 ORDER BY path LIMIT $5)) AS matched ORDER BY path LIMIT $5";
+#[cfg(feature = "postgres")]
+const VERIFY_CREATED_BATCH_SQL: &str = "SELECT path,generation,fence,digest FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path = ANY($2::bytea[])";
 
 const UNAVAILABLE: StorageFailure =
     StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable));
+#[cfg(any(feature = "postgres", test))]
 const CORRUPT: StorageFailure =
     StorageFailure::Backend(BackendError::new(BackendErrorKind::CorruptedState));
+#[cfg(feature = "postgres")]
 const REQUIRED_TLS_VERSION: &str = "TLSv1.3";
 
 /// PostgreSQL connection and resource limits. The connection field is redacted
 /// from Debug output because it may contain credentials.
+#[cfg(feature = "postgres")]
 #[derive(Clone)]
 pub struct StoreConfig {
     connection: String,
@@ -112,6 +138,7 @@ pub struct StoreConfig {
     probe_cache_ttl: Duration,
 }
 
+#[cfg(feature = "postgres")]
 impl fmt::Debug for StoreConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StoreConfig")
@@ -137,6 +164,7 @@ impl fmt::Debug for StoreConfig {
     }
 }
 
+#[cfg(feature = "postgres")]
 impl StoreConfig {
     /// Creates a TLS-verified configuration with finite default budgets.
     pub fn new(connection: impl Into<String>) -> Result<Self, StoreConfigError> {
@@ -244,17 +272,20 @@ impl StoreConfig {
 }
 
 /// Invalid store configuration.
+#[cfg(feature = "postgres")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreConfigError {
     /// A connection string, timeout or bound is invalid.
     Invalid,
 }
 
+#[cfg(feature = "postgres")]
 impl fmt::Display for StoreConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("invalid hosted-store configuration")
     }
 }
+#[cfg(feature = "postgres")]
 impl std::error::Error for StoreConfigError {}
 
 /// Redacted PostgreSQL TLS endpoint facts observed before authentication.
@@ -262,6 +293,7 @@ impl std::error::Error for StoreConfigError {}
 /// The digest is SHA-384 of the exact leaf certificate presented after the
 /// PostgreSQL SSLRequest upgrade. No credential, query or payload bytes are
 /// carried in this observation.
+#[cfg(feature = "postgres")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PgTlsEndpointObservation {
     /// SHA-384 of the authenticated leaf certificate.
@@ -269,6 +301,7 @@ pub struct PgTlsEndpointObservation {
 }
 
 /// Redacted PostgreSQL TLS session facts reread from the live backend.
+#[cfg(feature = "postgres")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PgTlsSessionObservation {
     /// Whether PostgreSQL reports SSL/TLS active for the backend.
@@ -280,6 +313,8 @@ pub struct PgTlsSessionObservation {
 }
 
 /// PostgreSQL adapter pinned to one validated hosted scope.
+#[cfg(feature = "postgres")]
+#[derive(Clone)]
 pub struct PgHostedStore {
     config: StoreConfig,
     scope: HostedScope,
@@ -287,6 +322,7 @@ pub struct PgHostedStore {
     pool: ConnectionPool,
 }
 
+#[cfg(feature = "postgres")]
 impl fmt::Debug for PgHostedStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PgHostedStore")
@@ -296,6 +332,7 @@ impl fmt::Debug for PgHostedStore {
     }
 }
 
+#[cfg(feature = "postgres")]
 impl PgHostedStore {
     /// Creates a scope-bound adapter. The scope digest is domain-separated and
     /// is included in every data query. PostgreSQL connection parameters and
@@ -470,12 +507,12 @@ impl PgHostedStore {
         decode_object_metadata(&generation, &fence, &stored_digest)
     }
 
-    fn insert_chunk(
+    fn insert_chunk_with_digest(
         tx: &mut DurableTx<'_>,
         scope: &[u8; 48],
+        digest: [u8; 48],
         bytes: &[u8],
     ) -> Result<[u8; 48], StorageFailure> {
-        let digest = sha384(bytes);
         let inserted = tx.execute(
             "INSERT INTO pqvcs_hosted_store.chunks(scope_key,digest,body) VALUES($1,$2,$3) ON CONFLICT(scope_key,digest) DO NOTHING",
             &[&&scope[..], &&digest[..], &bytes],
@@ -494,6 +531,14 @@ impl PgHostedStore {
             return Err(CORRUPT);
         }
         Ok(digest)
+    }
+
+    fn insert_chunk(
+        tx: &mut DurableTx<'_>,
+        scope: &[u8; 48],
+        bytes: &[u8],
+    ) -> Result<[u8; 48], StorageFailure> {
+        Self::insert_chunk_with_digest(tx, scope, sha384(bytes), bytes)
     }
 
     fn publish_bytes(
@@ -587,19 +632,6 @@ impl PgHostedStore {
         StoragePath::parse(&p).map_err(|_| StorageFailure::InvalidPath)
     }
 
-    fn export_part_path(
-        &self,
-        export_digest: &[u8; 48],
-        part_index: u32,
-    ) -> Result<StoragePath, StorageFailure> {
-        let mut p = b"archive/export/".to_vec();
-        for byte in export_digest {
-            p.extend_from_slice(format!("{byte:02x}").as_bytes());
-        }
-        p.extend_from_slice(format!("/part/{part_index:08}").as_bytes());
-        StoragePath::parse(&p).map_err(|_| StorageFailure::InvalidPath)
-    }
-
     fn ensure_scope(&self, scope: &HostedScope) -> Result<(), StorageFailure> {
         if scope == &self.scope {
             Ok(())
@@ -615,10 +647,12 @@ impl PgHostedStore {
     }
 }
 
+#[cfg(feature = "postgres")]
 impl SeamAdapter for PgHostedStore {
     const ADAPTER_KIND: AdapterKind = AdapterKind::Production;
 }
 
+#[cfg(feature = "postgres")]
 impl StorageFs for PgHostedStore {
     fn max_read_bytes(&self) -> usize {
         self.config.max_read_bytes
@@ -658,6 +692,79 @@ impl StorageFs for PgHostedStore {
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
         self.publish_bytes(path, bytes, PublishMode::NoReplace)
             .map(|_| ())
+    }
+    fn create_exclusive_batch(
+        &mut self,
+        items: &[(&StoragePath, &[u8])],
+    ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut prepared = Vec::with_capacity(items.len());
+        for (path, bytes) in items {
+            check_file(path)?;
+            if bytes.len() > self.config.max_object_bytes {
+                return Err(StorageFailure::BoundsExceeded);
+            }
+            prepared.push((path.as_bytes(), sha384(bytes), *bytes));
+        }
+
+        let mut client = self.checkout()?;
+        let mut tx = client.begin_durable(self.config.statement_timeout)?;
+        let mut outcomes = Vec::with_capacity(prepared.len());
+        let mut created = Vec::new();
+        for (path_bytes, digest, bytes) in prepared {
+            Self::insert_chunk_with_digest(&mut tx, &self.scope_key, digest, bytes)?;
+            let fence = fresh_fence(&mut tx)?;
+            let inserted = tx.execute(
+                "INSERT INTO pqvcs_hosted_store.objects(scope_key,path,digest,generation,fence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope_key,path) DO NOTHING",
+                &[
+                    &&self.scope_key[..],
+                    &path_bytes,
+                    &&digest[..],
+                    &&0u64.to_be_bytes()[..],
+                    &&fence.to_be_bytes()[..],
+                ],
+            )?;
+            if inserted == 1 {
+                outcomes.push(CreateExclusiveOutcome::Created);
+                created.push(ExpectedBatchObject {
+                    path_bytes,
+                    digest,
+                    fence: FenceToken::new(fence),
+                });
+            } else if inserted == 0 {
+                outcomes.push(CreateExclusiveOutcome::AlreadyExists);
+            } else {
+                return Err(CORRUPT);
+            }
+        }
+
+        if created.is_empty() {
+            return Ok(outcomes);
+        }
+
+        tx.commit()?;
+        let (_held, mut fresh) = self.checkout_verification(client)?;
+        let created_paths: Vec<Vec<u8>> = created
+            .iter()
+            .map(|entry| entry.path_bytes.clone())
+            .collect();
+        let rows = fresh.query(
+            VERIFY_CREATED_BATCH_SQL,
+            &[&&self.scope_key[..], &created_paths],
+        )?;
+        let observed: Vec<ObservedBatchRow> = rows
+            .into_iter()
+            .map(|row| ObservedBatchRow {
+                path_bytes: row.get(0),
+                generation: row.get(1),
+                fence: row.get(2),
+                digest: row.get(3),
+            })
+            .collect();
+        verify_created_batch_metadata(&created, &observed)?;
+        Ok(outcomes)
     }
     fn publish(
         &mut self,
@@ -701,6 +808,7 @@ impl StorageFs for PgHostedStore {
     }
 }
 
+#[cfg(feature = "postgres")]
 impl FloorStorageFs for PgHostedStore {
     fn object_metadata(&self, path: &StoragePath) -> Result<(u64, FenceToken), StorageFailure> {
         check_file(path)?;
@@ -710,6 +818,7 @@ impl FloorStorageFs for PgHostedStore {
     }
 }
 
+#[cfg(feature = "postgres")]
 impl HostedArchiveStore for PgHostedStore {
     fn stage_package(
         &mut self,
@@ -836,37 +945,17 @@ impl HostedArchiveStore for PgHostedStore {
             return Err(StorageFailure::BoundsExceeded);
         }
         let manifest_digest = sha384(&manifest);
-        let manifest_path_bytes = path.as_bytes();
         let mut client = self.checkout()?;
         let mut tx = client.begin_durable(self.config.statement_timeout)?;
-        for (idx, chunk) in chunks.iter().enumerate() {
-            let part_index = u32::try_from(idx).map_err(|_| StorageFailure::BoundsExceeded)?;
-            let part_path = self.export_part_path(export_digest, part_index)?;
-            let part_path_bytes = part_path.as_bytes();
-            let part_digest = Self::insert_chunk(&mut tx, &self.scope_key, chunk)?;
-            let fence = fresh_fence(&mut tx)?;
-            tx.execute(
-                "INSERT INTO pqvcs_hosted_store.objects(scope_key,path,digest,generation,fence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope_key,path) DO NOTHING",
-                &[
-                    &&self.scope_key[..],
-                    &part_path_bytes,
-                    &&part_digest[..],
-                    &&0u64.to_be_bytes()[..],
-                    &&fence.to_be_bytes()[..],
-                ],
-            )?;
-        }
-        let stored_manifest_digest = Self::insert_chunk(&mut tx, &self.scope_key, &manifest)?;
-        let fence = fresh_fence(&mut tx)?;
-        let inserted = tx.execute(
-            "INSERT INTO pqvcs_hosted_store.objects(scope_key,path,digest,generation,fence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope_key,path) DO NOTHING",
-            &[
-                &&self.scope_key[..],
-                &manifest_path_bytes,
-                &&stored_manifest_digest[..],
-                &&0u64.to_be_bytes()[..],
-                &&fence.to_be_bytes()[..],
-            ],
+        let inserted = export_batch::publish_chunked_export_tx(
+            &mut tx,
+            &self.scope_key,
+            export_digest,
+            &path,
+            &chunks,
+            &chunk_digests,
+            &manifest,
+            manifest_digest,
         )?;
         tx.commit()?;
         let (_held, mut fresh) = self.checkout_verification(client)?;
@@ -895,30 +984,12 @@ impl HostedArchiveStore for PgHostedStore {
             return Ok(bytes);
         }
         let manifest = decode_chunked_export_manifest(&bytes)?;
-        if manifest.whole_digest != *export_digest {
-            return Err(CORRUPT);
-        }
-        let total_usize = usize::try_from(manifest.total_len).map_err(|_| CORRUPT)?;
-        if total_usize > MAX_EXPORT_BLOB_BYTES {
-            return Err(CORRUPT);
-        }
-        let mut out = Vec::with_capacity(total_usize);
-        for (idx, expected_digest) in manifest.chunk_digests.iter().enumerate() {
-            let part_index = u32::try_from(idx).map_err(|_| CORRUPT)?;
-            let part_path = self.export_part_path(export_digest, part_index)?;
-            let (part_bytes, _) = self.read_object(&mut fresh, &part_path)?;
-            if sha384(&part_bytes) != *expected_digest {
-                return Err(CORRUPT);
-            }
-            if out.len().saturating_add(part_bytes.len()) > total_usize {
-                return Err(CORRUPT);
-            }
-            out.extend_from_slice(&part_bytes);
-        }
-        if out.len() != total_usize || sha384(&out) != manifest.whole_digest {
-            return Err(CORRUPT);
-        }
-        Ok(out)
+        export_batch::read_chunked_export_parts(
+            &mut fresh,
+            &self.scope_key,
+            export_digest,
+            &manifest,
+        )
     }
     fn delete_export_package(
         &mut self,
@@ -1067,6 +1138,7 @@ pub trait HostedAuditReplay {
     fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure>;
 }
 
+#[cfg(feature = "postgres")]
 impl HostedStateStore for PgHostedStore {
     fn load(&mut self, subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
         check_record(subject)?;
@@ -1523,6 +1595,7 @@ impl HostedStateStore for PgHostedStore {
     }
 }
 
+#[cfg(feature = "postgres")]
 fn build_tls_connector(config: &StoreConfig) -> Result<TlsConnector, StorageFailure> {
     let mut tls_builder = TlsConnector::builder();
     // native-tls 0.2 does not expose a Tlsv13 enum variant; enforce TLS 1.2
@@ -1534,6 +1607,7 @@ fn build_tls_connector(config: &StoreConfig) -> Result<TlsConnector, StorageFail
     tls_builder.build().map_err(|_| UNAVAILABLE)
 }
 
+#[cfg(feature = "postgres")]
 pub(crate) fn probe_leaf_digest_with(
     parsed: &PgConfig,
     tls_connector: &TlsConnector,
@@ -1586,6 +1660,7 @@ pub(crate) fn probe_leaf_digest_with(
     let der = certificate.to_der().map_err(|_| UNAVAILABLE)?;
     Ok(sha384(&der))
 }
+#[cfg(feature = "postgres")]
 impl HostedAuditReplay for PgHostedStore {
     fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
         check_record(subject)?;
@@ -1601,6 +1676,7 @@ impl HostedAuditReplay for PgHostedStore {
     }
 }
 
+#[cfg(any(feature = "postgres", test))]
 fn prefix_range_bounds(prefix: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut lower = Vec::with_capacity(prefix.len() + 1);
     lower.extend_from_slice(prefix);
@@ -1611,6 +1687,7 @@ fn prefix_range_bounds(prefix: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (lower, upper)
 }
 
+#[cfg(any(feature = "postgres", test))]
 fn check_file(path: &StoragePath) -> Result<(), StorageFailure> {
     if path.is_root() {
         Err(StorageFailure::InvalidPath)
@@ -1618,6 +1695,7 @@ fn check_file(path: &StoragePath) -> Result<(), StorageFailure> {
         Ok(())
     }
 }
+#[cfg(any(feature = "postgres", test))]
 fn check_id(v: &[u8]) -> Result<(), StorageFailure> {
     if v.is_empty() || v.len() > MAX_ID_BYTES {
         Err(StorageFailure::BoundsExceeded)
@@ -1625,6 +1703,7 @@ fn check_id(v: &[u8]) -> Result<(), StorageFailure> {
         Ok(())
     }
 }
+#[cfg(any(feature = "postgres", test))]
 fn check_record(v: &[u8]) -> Result<(), StorageFailure> {
     if v.is_empty() || v.len() > MAX_RECORD_BYTES {
         Err(StorageFailure::BoundsExceeded)
@@ -1632,6 +1711,7 @@ fn check_record(v: &[u8]) -> Result<(), StorageFailure> {
         Ok(())
     }
 }
+#[cfg(any(feature = "postgres", test))]
 fn check_outbox(v: &[Vec<u8>]) -> Result<(), StorageFailure> {
     if v.len() > MAX_OUTBOX_ITEMS {
         return Err(StorageFailure::BoundsExceeded);
@@ -1648,12 +1728,15 @@ fn check_outbox(v: &[Vec<u8>]) -> Result<(), StorageFailure> {
     }
     Ok(())
 }
+#[cfg(any(feature = "postgres", test))]
 fn decode_u64(bytes: &[u8]) -> Result<u64, StorageFailure> {
     Ok(u64::from_be_bytes(bytes.try_into().map_err(|_| CORRUPT)?))
 }
+#[cfg(feature = "postgres")]
 fn decode_digest(bytes: &[u8]) -> Result<[u8; 48], StorageFailure> {
     bytes.try_into().map_err(|_| CORRUPT)
 }
+#[cfg(feature = "postgres")]
 fn decode_object_metadata(
     generation: &[u8],
     fence: &[u8],
@@ -1667,6 +1750,7 @@ fn decode_object_metadata(
         decode_digest(digest)?,
     ))
 }
+#[cfg(any(feature = "postgres", test))]
 fn pg_read_at_slice_bounds(offset: u64, requested_len: usize) -> (i32, i32) {
     if requested_len == 0 {
         return (1, 0);
@@ -1682,6 +1766,7 @@ fn pg_read_at_slice_bounds(offset: u64, requested_len: usize) -> (i32, i32) {
         None => (1, 0),
     }
 }
+#[cfg(any(feature = "postgres", test))]
 fn finalize_read_at_slice(
     offset: u64,
     total_len: i32,
@@ -1700,6 +1785,52 @@ fn finalize_read_at_slice(
     buf[..expected].copy_from_slice(slice);
     Ok(expected)
 }
+#[cfg(feature = "postgres")]
+struct ExpectedBatchObject {
+    path_bytes: Vec<u8>,
+    digest: [u8; 48],
+    fence: FenceToken,
+}
+
+#[cfg(feature = "postgres")]
+#[derive(Clone)]
+struct ObservedBatchRow {
+    path_bytes: Vec<u8>,
+    generation: Vec<u8>,
+    fence: Vec<u8>,
+    digest: Vec<u8>,
+}
+
+#[cfg(feature = "postgres")]
+fn verify_created_batch_metadata(
+    expected: &[ExpectedBatchObject],
+    observed_rows: &[ObservedBatchRow],
+) -> Result<(), StorageFailure> {
+    if observed_rows.len() != expected.len() {
+        return Err(StorageFailure::Corrupted);
+    }
+    let mut by_path: BTreeMap<&[u8], (StorageObjectMetadata, [u8; 48])> = BTreeMap::new();
+    for row in observed_rows {
+        let decoded = decode_object_metadata(&row.generation, &row.fence, &row.digest)?;
+        if by_path.insert(row.path_bytes.as_slice(), decoded).is_some() {
+            return Err(CORRUPT);
+        }
+    }
+    for entry in expected {
+        let Some((metadata, stored_digest)) = by_path.get(entry.path_bytes.as_slice()) else {
+            return Err(StorageFailure::Corrupted);
+        };
+        if *stored_digest != entry.digest
+            || metadata.generation != 0
+            || metadata.fence != entry.fence
+        {
+            return Err(StorageFailure::Corrupted);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
 fn fresh_fence(tx: &mut DurableTx<'_>) -> Result<u64, StorageFailure> {
     let v: i64 = tx
         .query_one("SELECT nextval('pqvcs_hosted_store.fence_seq')", &[])?
@@ -1712,6 +1843,7 @@ fn sha384(bytes: &[u8]) -> [u8; 48] {
     out.copy_from_slice(hash.as_ref());
     out
 }
+#[cfg(feature = "postgres")]
 fn verify_leaf_pin(expected: Option<[u8; 48]>, actual: &[u8; 48]) -> Result<(), StorageFailure> {
     if let Some(pin) = expected {
         if actual != &pin {
@@ -1721,6 +1853,7 @@ fn verify_leaf_pin(expected: Option<[u8; 48]>, actual: &[u8; 48]) -> Result<(), 
     Ok(())
 }
 
+#[cfg(feature = "postgres")]
 fn validate_tls_session(
     ssl: bool,
     protocol_version: Option<String>,
@@ -1744,6 +1877,7 @@ fn validate_tls_session(
     })
 }
 
+#[cfg(feature = "postgres")]
 fn map_pg_error(error: postgres::Error) -> StorageFailure {
     if error.is_closed() {
         return UNAVAILABLE;
@@ -1763,6 +1897,20 @@ fn map_pg_error(error: postgres::Error) -> StorageFailure {
     UNAVAILABLE
 }
 
+#[cfg(feature = "postgres")]
+pub(crate) fn export_part_path(
+    export_digest: &[u8; 48],
+    part_index: u32,
+) -> Result<StoragePath, StorageFailure> {
+    let mut p = b"archive/export/".to_vec();
+    for byte in export_digest {
+        p.extend_from_slice(format!("{byte:02x}").as_bytes());
+    }
+    p.extend_from_slice(format!("/part/{part_index:08}").as_bytes());
+    StoragePath::parse(&p).map_err(|_| StorageFailure::InvalidPath)
+}
+
+#[cfg(feature = "postgres")]
 fn encode_chunked_export_manifest(
     total_len: u64,
     whole_digest: [u8; 48],
@@ -1785,12 +1933,14 @@ fn encode_chunked_export_manifest(
     Ok(out)
 }
 
+#[cfg(feature = "postgres")]
 struct ChunkedExportManifest {
     total_len: u64,
     whole_digest: [u8; 48],
     chunk_digests: Vec<[u8; 48]>,
 }
 
+#[cfg(feature = "postgres")]
 fn decode_chunked_export_manifest(bytes: &[u8]) -> Result<ChunkedExportManifest, StorageFailure> {
     let rest = bytes.strip_prefix(PG_CHUNKED_EXPORT_TAG).ok_or(CORRUPT)?;
     if rest.len() < 8 + 48 + 4 {
@@ -1816,409 +1966,4 @@ fn decode_chunked_export_manifest(bytes: &[u8]) -> Result<ChunkedExportManifest,
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn bounded_inputs_reject_before_database_access() {
-        assert_eq!(check_id(b""), Err(StorageFailure::BoundsExceeded));
-        assert_eq!(
-            check_id(&[0; MAX_ID_BYTES + 1]),
-            Err(StorageFailure::BoundsExceeded)
-        );
-        assert_eq!(check_record(b""), Err(StorageFailure::BoundsExceeded));
-        assert_eq!(
-            check_outbox(&vec![vec![1]; MAX_OUTBOX_ITEMS + 1]),
-            Err(StorageFailure::BoundsExceeded)
-        );
-    }
-    #[test]
-    fn metadata_encoding_is_exact() {
-        assert_eq!(decode_u64(&u64::MAX.to_be_bytes()), Ok(u64::MAX));
-        assert_eq!(decode_u64(&[0; 7]), Err(CORRUPT));
-    }
-    #[test]
-    fn scope_digest_is_domain_separated() {
-        assert_ne!(
-            sha384(b"pqvcs/hosted-store/scope/v1\0scope"),
-            sha384(b"scope")
-        );
-    }
-
-    #[test]
-    fn schema_serializes_pending_subject_reservations() {
-        assert!(SCHEMA_SQL.contains("PRIMARY KEY(scope_key,operation,request_id)"));
-        assert!(SCHEMA_SQL.contains("pending_scope_operation_subject"));
-    }
-
-    #[test]
-    fn schema_defines_append_only_journal_table() {
-        assert!(SCHEMA_SQL.contains("CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.journal"));
-        assert!(SCHEMA_SQL.contains("PRIMARY KEY(scope_key,subject,sequence)"));
-    }
-
-    #[test]
-    fn outbox_is_bounded_by_aggregate_bytes() {
-        let outbox = vec![
-            vec![0; MAX_RECORD_BYTES / 2],
-            vec![0; MAX_RECORD_BYTES / 2 + 1],
-        ];
-        assert_eq!(check_outbox(&outbox), Err(StorageFailure::BoundsExceeded));
-    }
-
-    #[test]
-    fn tls_session_accepts_tls13() {
-        let obs = validate_tls_session(
-            true,
-            Some("TLSv1.3".to_owned()),
-            Some("TLS_AES_256_GCM_SHA384".to_owned()),
-        )
-        .expect("TLSv1.3 session should be accepted");
-        assert!(obs.ssl);
-        assert_eq!(obs.protocol_version, "TLSv1.3");
-        assert_eq!(obs.cipher, "TLS_AES_256_GCM_SHA384");
-    }
-
-    #[test]
-    fn tls_session_rejects_tls12_plaintext_and_missing_version() {
-        assert_eq!(
-            validate_tls_session(
-                true,
-                Some("TLSv1.2".to_owned()),
-                Some("ECDHE-RSA-AES256-GCM-SHA384".to_owned()),
-            ),
-            Err(UNAVAILABLE)
-        );
-        assert_eq!(
-            validate_tls_session(
-                false,
-                Some("TLSv1.3".to_owned()),
-                Some("TLS_AES_256_GCM_SHA384".to_owned()),
-            ),
-            Err(UNAVAILABLE)
-        );
-        assert_eq!(
-            validate_tls_session(true, None, Some("TLS_AES_256_GCM_SHA384".to_owned())),
-            Err(CORRUPT)
-        );
-        assert_eq!(
-            validate_tls_session(
-                true,
-                Some(String::new()),
-                Some("TLS_AES_256_GCM_SHA384".to_owned()),
-            ),
-            Err(CORRUPT)
-        );
-        assert_eq!(
-            validate_tls_session(true, Some("TLSv1.3".to_owned()), None),
-            Err(CORRUPT)
-        );
-    }
-
-    #[test]
-    fn leaf_pin_verification_fails_closed_on_mismatch() {
-        let expected = [0x11; 48];
-        let actual = [0x22; 48];
-        assert_eq!(verify_leaf_pin(None, &actual), Ok(()));
-        assert_eq!(verify_leaf_pin(Some(expected), &expected), Ok(()));
-        assert_eq!(verify_leaf_pin(Some(expected), &actual), Err(UNAVAILABLE));
-    }
-
-    #[test]
-    fn store_config_redacts_leaf_pin_in_debug() {
-        let config = StoreConfig::new("host=127.0.0.1 dbname=test")
-            .expect("valid config")
-            .with_leaf_certificate_pin([0xAA; 48]);
-        let rendered = format!("{config:?}");
-        assert!(rendered.contains("<configured>"));
-        assert!(!rendered.contains("aa"));
-        assert!(rendered.contains("pool_max_size"));
-        assert!(rendered.contains("probe_cache_ttl"));
-    }
-
-    #[test]
-    fn store_config_validates_pool_bounds() {
-        let base = StoreConfig::new("host=127.0.0.1 dbname=test").expect("valid config");
-        assert_eq!(
-            base.clone().with_pool_max_size(0).unwrap_err(),
-            StoreConfigError::Invalid
-        );
-        assert_eq!(
-            base.clone()
-                .with_pool_checkout_timeout(Duration::ZERO)
-                .unwrap_err(),
-            StoreConfigError::Invalid
-        );
-        assert_eq!(
-            base.clone()
-                .with_pool_idle_timeout(Duration::ZERO)
-                .unwrap_err(),
-            StoreConfigError::Invalid
-        );
-        let configured = base
-            .with_pool_max_size(4)
-            .expect("valid max_size")
-            .with_pool_checkout_timeout(Duration::from_secs(3))
-            .expect("valid checkout timeout")
-            .with_pool_idle_timeout(Duration::from_secs(30))
-            .expect("valid idle timeout")
-            .with_probe_cache_ttl(Duration::from_secs(2));
-        assert_eq!(configured.pool_max_size, 4);
-        assert_eq!(configured.pool_checkout_timeout, Duration::from_secs(3));
-        assert_eq!(configured.pool_idle_timeout, Duration::from_secs(30));
-        assert_eq!(configured.probe_cache_ttl, Duration::from_secs(2));
-    }
-
-    #[test]
-    fn store_new_pre_parses_pg_config_and_tls_connector() {
-        let repo = pqvcs_wire::hosted_enrollment::HostedRepositoryIdentity::new(
-            [1u8; 16],
-            1,
-            b"sha-384".to_vec(),
-            b"ml-dsa-65".to_vec(),
-        )
-        .expect("valid repo identity");
-        let scope = HostedScope::new([2u8; 16], repo, [3u8; 16], [4u8; 16], b"main".to_vec())
-            .expect("valid scope");
-        let valid = StoreConfig::new("host=127.0.0.1 port=5432 dbname=test user=pqvcs")
-            .expect("valid config");
-        let store = PgHostedStore::new(valid, scope.clone()).expect("valid store construction");
-        assert_eq!(store.pool_stats(), PoolStats::default());
-
-        let bad_conn = StoreConfig::new("not a valid === pg config").expect("non-empty");
-        assert_eq!(
-            PgHostedStore::new(bad_conn, scope.clone()).unwrap_err(),
-            UNAVAILABLE
-        );
-
-        let bad_pem = StoreConfig::new("host=127.0.0.1 dbname=test")
-            .expect("valid config")
-            .with_root_certificate_pem(b"not-a-pem-cert".to_vec());
-        assert_eq!(PgHostedStore::new(bad_pem, scope).unwrap_err(), UNAVAILABLE);
-    }
-
-    #[test]
-    fn read_at_slice_bounds_use_one_based_pg_indices_and_handle_overflow() {
-        assert_eq!(pg_read_at_slice_bounds(0, 8192), (1, 8192));
-        assert_eq!(pg_read_at_slice_bounds(8192, 4096), (8193, 4096));
-        assert_eq!(pg_read_at_slice_bounds(0, 0), (1, 0));
-        assert_eq!(pg_read_at_slice_bounds(123, 0), (1, 0));
-        assert_eq!(
-            pg_read_at_slice_bounds(u64::from(i32::MAX as u32 - 1), 16),
-            (i32::MAX, 16)
-        );
-        // offset >= i32::MAX overflows 1-based INT4 start; pass (1, 0) so
-        // PostgreSQL still checks existence (NotFound) without fetching body bytes.
-        assert_eq!(
-            pg_read_at_slice_bounds(u64::from(i32::MAX as u32), 16),
-            (1, 0)
-        );
-        assert_eq!(
-            pg_read_at_slice_bounds(u64::from(i32::MAX as u32) + 1, 16),
-            (1, 0)
-        );
-        assert_eq!(pg_read_at_slice_bounds(u64::MAX, 16), (1, 0));
-        assert_eq!(pg_read_at_slice_bounds(0, usize::MAX), (1, i32::MAX));
-    }
-
-    #[test]
-    fn finalize_read_at_slice_handles_ranges_eof_out_of_range_and_corruption() {
-        let mut buf = [0u8; 4];
-        assert_eq!(finalize_read_at_slice(2, 10, b"cdef", &mut buf), Ok(4));
-        assert_eq!(&buf, b"cdef");
-
-        // Short read at tail.
-        let mut tail = [0u8; 8];
-        assert_eq!(finalize_read_at_slice(7, 10, b"hij", &mut tail), Ok(3));
-        assert_eq!(&tail[..3], b"hij");
-
-        // EOF probe (offset == total_len) with non-empty and empty buffers.
-        let mut probe = [0xFFu8; 1];
-        assert_eq!(finalize_read_at_slice(10, 10, b"", &mut probe), Ok(0));
-        assert_eq!(probe, [0xFF]);
-        assert_eq!(finalize_read_at_slice(10, 10, b"", &mut []), Ok(0));
-
-        // Zero-length buffer within bounds.
-        assert_eq!(finalize_read_at_slice(3, 10, b"", &mut []), Ok(0));
-
-        // Out-of-range offsets including > i32::MAX.
-        assert_eq!(
-            finalize_read_at_slice(11, 10, b"", &mut probe),
-            Err(StorageFailure::OutOfRange)
-        );
-        assert_eq!(
-            finalize_read_at_slice(u64::from(i32::MAX as u32) + 5, 10, b"", &mut probe),
-            Err(StorageFailure::OutOfRange)
-        );
-        assert_eq!(
-            finalize_read_at_slice(u64::MAX, 10, b"", &mut probe),
-            Err(StorageFailure::OutOfRange)
-        );
-
-        // Negative total_len or mismatched slice length from backend.
-        assert_eq!(finalize_read_at_slice(0, -1, b"", &mut probe), Err(CORRUPT));
-        assert_eq!(
-            finalize_read_at_slice(0, 10, b"ab", &mut [0u8; 4]),
-            Err(CORRUPT)
-        );
-    }
-
-    #[test]
-    fn object_metadata_decoding_validates_generation_fence_and_digest() {
-        let digest = sha384(b"payload");
-        let (meta, decoded_digest) =
-            decode_object_metadata(&42u64.to_be_bytes(), &99u64.to_be_bytes(), &digest)
-                .expect("valid metadata should decode");
-        assert_eq!(meta.generation, 42);
-        assert_eq!(meta.fence, FenceToken::new(99));
-        assert_eq!(decoded_digest, digest);
-
-        assert_eq!(
-            decode_object_metadata(&[0; 7], &99u64.to_be_bytes(), &digest),
-            Err(CORRUPT)
-        );
-        assert_eq!(
-            decode_object_metadata(&42u64.to_be_bytes(), &[0; 9], &digest),
-            Err(CORRUPT)
-        );
-        assert_eq!(
-            decode_object_metadata(&42u64.to_be_bytes(), &99u64.to_be_bytes(), &[0; 47]),
-            Err(CORRUPT)
-        );
-    }
-
-    #[test]
-    fn read_at_and_metadata_reject_bounds_and_root_path_before_db() {
-        let config = StoreConfig::with_limits(
-            "host=127.0.0.1 dbname=test",
-            Duration::from_secs(1),
-            Duration::from_secs(1),
-            64,
-            16,
-        )
-        .expect("valid config");
-        let repository = pqvcs_wire::hosted_enrollment::HostedRepositoryIdentity::new(
-            [0x11; 16],
-            1,
-            b"sha-384".to_vec(),
-            b"slh-dsa".to_vec(),
-        )
-        .expect("valid repository identity");
-        let scope = HostedScope::new(
-            [0x22; 16],
-            repository,
-            [0x33; 16],
-            [0x44; 16],
-            b"refs/heads/main".to_vec(),
-        )
-        .expect("valid scope");
-        let mut store = PgHostedStore::new(config, scope).expect("valid store");
-
-        let mut oversized = [0u8; 17];
-        assert_eq!(
-            store.read_at(&StoragePath::root(), 0, &mut oversized),
-            Err(StorageFailure::BoundsExceeded)
-        );
-        let mut small = [0u8; 8];
-        assert_eq!(
-            store.read_at(&StoragePath::root(), 0, &mut small),
-            Err(StorageFailure::InvalidPath)
-        );
-        assert_eq!(
-            store.stat(&StoragePath::root()),
-            Err(StorageFailure::InvalidPath)
-        );
-        assert_eq!(
-            store.object_metadata(&StoragePath::root()),
-            Err(StorageFailure::InvalidPath)
-        );
-    }
-
-    #[test]
-    fn prefix_range_bounds_match_only_nested_paths_and_exclude_siblings() {
-        let prefix = b"ledger";
-        let (lower, upper) = prefix_range_bounds(prefix);
-        assert_eq!(lower, b"ledger/");
-        assert_eq!(upper, b"ledger0");
-        assert!(prefix.as_slice() < lower.as_slice());
-        assert!(lower < upper);
-
-        let in_range = |path: &[u8]| path >= lower.as_slice() && path < upper.as_slice();
-        let matches_union = |path: &[u8]| path == prefix || in_range(path);
-
-        // Exact match is handled solely by the equality branch (disjoint from range).
-        assert!(!in_range(b"ledger"));
-        assert!(matches_union(b"ledger"));
-
-        // Nested paths under `prefix/` fall strictly within [lower, upper).
-        for nested in [
-            b"ledger/a".as_slice(),
-            b"ledger/a/b",
-            b"ledger/-",
-            b"ledger/.hidden",
-            b"ledger/0",
-            b"ledger/zzz",
-        ] {
-            assert!(
-                in_range(nested),
-                "expected nested path in range: {nested:?}"
-            );
-            assert!(matches_union(nested));
-        }
-
-        // Sibling paths with bytes below 0x2f ('/') or at/above 0x30 ('0') are excluded.
-        for sibling in [
-            b"ledge".as_slice(),
-            b"ledger-1",
-            b"ledger.bak",
-            b"ledger0",
-            b"ledger0/a",
-            b"ledger_other",
-        ] {
-            assert!(
-                !in_range(sibling),
-                "expected sibling path excluded from range: {sibling:?}"
-            );
-            assert!(
-                !matches_union(sibling),
-                "expected sibling path excluded from union: {sibling:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn list_prefix_non_empty_query_uses_sargable_range_scan() {
-        assert!(!LIST_PREFIX_NON_EMPTY_SQL.contains("substring("));
-        assert!(LIST_PREFIX_NON_EMPTY_SQL.contains("UNION ALL"));
-        assert!(LIST_PREFIX_NON_EMPTY_SQL.contains("scope_key=$1 AND path=$2"));
-        assert!(LIST_PREFIX_NON_EMPTY_SQL
-            .contains("scope_key=$1 AND path>=$3 AND path<$4 ORDER BY path LIMIT $5"));
-    }
-
-    #[test]
-    fn schema_drops_duplicate_objects_scope_path_index() {
-        assert!(SCHEMA_SQL.contains("PRIMARY KEY(scope_key,path)"));
-        assert!(!SCHEMA_SQL.contains("CREATE INDEX IF NOT EXISTS objects_scope_path"));
-        assert!(SCHEMA_SQL.contains("DROP INDEX IF EXISTS pqvcs_hosted_store.objects_scope_path;"));
-    }
-
-    #[test]
-    fn chunked_export_manifest_roundtrip_and_corruption_rejection() {
-        let whole = sha384(b"whole-export-payload");
-        let c0 = sha384(b"chunk-0");
-        let c1 = sha384(b"chunk-1");
-        let manifest = encode_chunked_export_manifest(67_108_864, whole, &[c0, c1]).unwrap();
-        assert!(manifest.starts_with(PG_CHUNKED_EXPORT_TAG));
-        let decoded = decode_chunked_export_manifest(&manifest).unwrap();
-        assert_eq!(decoded.total_len, 67_108_864);
-        assert_eq!(decoded.whole_digest, whole);
-        assert_eq!(decoded.chunk_digests, vec![c0, c1]);
-
-        let mut truncated = manifest.clone();
-        truncated.pop();
-        assert!(decode_chunked_export_manifest(&truncated).is_err());
-
-        let mut trailing = manifest;
-        trailing.push(0);
-        assert!(decode_chunked_export_manifest(&trailing).is_err());
-    }
-}
+mod tests;
