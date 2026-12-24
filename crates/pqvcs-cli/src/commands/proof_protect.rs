@@ -8,7 +8,7 @@ use clap::Args;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
-use pqvcs_wire::change_proof::{ProofTrustAnchors, TrustedProofKey, PCC_V2_MAX_BYTES};
+use pqvcs_wire_proofs::change_proof::{ProofTrustAnchors, TrustedProofKey, PCC_V2_MAX_BYTES};
 
 use super::RunContext;
 use crate::protected_compose::{compose_protected_v2, ProtectedComposeInput};

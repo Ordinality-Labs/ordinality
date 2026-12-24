@@ -269,6 +269,9 @@ impl RealFs {
         file.sync_all().map_err(io_failure)?;
         drop(file);
         self.maybe_exit(generation, RealOsWriteStage::TempSynced);
+        // Dev-only deterministic OS crash-injection adapter (`pqvcs-server-sim`
+        // does not depend on `pqvcs-kernel` in `[dependencies]`).
+        #[allow(clippy::disallowed_methods)]
         fs::rename(&temp, &host).map_err(io_failure)?;
         self.maybe_exit(generation, RealOsWriteStage::Renamed);
         Ok(())

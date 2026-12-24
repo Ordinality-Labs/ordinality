@@ -22,7 +22,7 @@ use pqvcs_server_ops::merge::{
 use pqvcs_server_ops::merge_conflict::MergeConflict as MergeConflictObject;
 use pqvcs_server_qualification::m5_handoff::M5BuildEvidenceInput;
 
-pub use pqvcs_wire::change_proof::{
+pub use pqvcs_wire_proofs::change_proof::{
     authorization_digest, authorization_record, bool_field, bytes_field, canonical_digest_preimage,
     canonical_envelope_prefix, canonical_policy_digest, check_witness_intake_reconciliation,
     checked_object_closure_roots, compute_evidence_digest, decode, decode_with_work_limit,

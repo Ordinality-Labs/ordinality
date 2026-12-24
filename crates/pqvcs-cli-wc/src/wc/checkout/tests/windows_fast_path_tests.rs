@@ -229,6 +229,7 @@ fn windows_settled_prepass_and_step4_reuse_and_fallbacks() {
         .set_modified(c_mtime)
         .unwrap();
     fs::remove_file(&c_path).unwrap();
+    #[allow(clippy::disallowed_methods)]
     fs::rename(&c_tmp, &c_path).unwrap();
 
     let mut map4 = current_flat(&f);

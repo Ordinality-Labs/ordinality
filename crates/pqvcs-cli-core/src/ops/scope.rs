@@ -1,7 +1,11 @@
 //! Delegated agent path-scope helpers and operation changed-path collection.
 
 use std::collections::{BTreeSet, HashMap};
+use std::fs::{self, File};
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
@@ -15,6 +19,13 @@ use crate::error::CliError;
 use crate::keys::Signer;
 use crate::repo::Repo;
 use crate::wc::tree::TreeCache;
+
+/// Filename inside `.ord/runs/<run_hex>/` recording rejected paths already
+/// reported by a child `ord` command so `ord agent` does not print them twice.
+const SCOPE_REPORTED_FILE: &str = "scope-reported";
+
+/// Maximum size of `.ord/runs/<run_hex>/scope-reported` (64 KiB).
+const MAX_SCOPE_REPORTED_BYTES: usize = 65_536;
 
 /// Collects `(allow_patterns, deny_patterns)` for `repository` from a
 /// [`DelegationRecord`], preserving order without duplicates.
@@ -66,14 +77,120 @@ pub fn uncovered_paths(
         .collect()
 }
 
+fn scope_reported_path(repo: &Repo, run: &[u8; 16]) -> PathBuf {
+    repo.dir()
+        .join("runs")
+        .join(hex::encode(run))
+        .join(SCOPE_REPORTED_FILE)
+}
+
+fn encode_reported_paths(paths: &[String]) -> Option<Vec<u8>> {
+    let unique: BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+    let count = u32::try_from(unique.len()).ok()?;
+    let mut out = Vec::new();
+    out.extend_from_slice(&count.to_be_bytes());
+    for path in unique {
+        let len = u32::try_from(path.len()).ok()?;
+        let next_len = out.len().checked_add(4)?.checked_add(path.len())?;
+        if next_len > MAX_SCOPE_REPORTED_BYTES {
+            return None;
+        }
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(path.as_bytes());
+    }
+    Some(out)
+}
+
+fn decode_reported_paths(bytes: &[u8]) -> Option<BTreeSet<String>> {
+    if bytes.len() < 4 || bytes.len() > MAX_SCOPE_REPORTED_BYTES {
+        return None;
+    }
+    let count = usize::try_from(u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?)).ok()?;
+    let mut cursor = 4usize;
+    let mut paths = BTreeSet::new();
+    for _ in 0..count {
+        let len_end = cursor.checked_add(4)?;
+        let len = usize::try_from(u32::from_be_bytes(
+            bytes.get(cursor..len_end)?.try_into().ok()?,
+        ))
+        .ok()?;
+        let str_end = len_end.checked_add(len)?;
+        let text = std::str::from_utf8(bytes.get(len_end..str_end)?).ok()?;
+        paths.insert(text.to_owned());
+        cursor = str_end;
+    }
+    (cursor == bytes.len()).then_some(paths)
+}
+
+/// Best-effort persistence of rejected scope paths under `.ord/runs/<run_hex>/`
+/// so the parent `ord agent` wrapper can avoid printing a duplicate violation.
+fn record_reported_scope_violation(repo: &Repo, run: &[u8; 16], paths: &[String]) {
+    let Some(bytes) = encode_reported_paths(paths) else {
+        return;
+    };
+    let path = scope_reported_path(repo, run);
+    let run_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    if !run_dir.is_dir() {
+        return;
+    }
+    let _ = atomic_publish_file(
+        &path,
+        &bytes,
+        AtomicPublishOptions::default()
+            .with_temp_prefix("scope-reported.tmp")
+            .with_sync_parent_dir(false),
+    );
+}
+
+/// Reads and removes `.ord/runs/<run_hex>/scope-reported` for an agent signer.
+pub fn take_reported_scope_violation(repo: &Repo, agent: &Signer) -> Option<BTreeSet<String>> {
+    let Signer::Agent { run, .. } = agent else {
+        return None;
+    };
+    let path = scope_reported_path(repo, run);
+    let result = (|| {
+        let file = File::open(&path).ok()?;
+        let limit = u64::try_from(MAX_SCOPE_REPORTED_BYTES).unwrap_or(u64::MAX);
+        let mut bytes = Vec::new();
+        file.take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .ok()?;
+        decode_reported_paths(&bytes)
+    })();
+    let _ = fs::remove_file(&path);
+    result
+}
+
 /// Enforces `pqvcs_kernel::identity::delegation_covers` for an agent signer
 /// before minting a warrant or recording an operation. Fails closed with
-/// [`CliError::AgentScopeViolation`] when any path is outside scope.
+/// [`CliError::AgentScopeViolation`] when any path is outside scope and records
+/// the rejected paths in `.ord/runs/<run_hex>/scope-reported`.
 pub fn enforce_agent_scope(
     repo: &Repo,
     signer: &Signer,
     paths: &[Vec<u8>],
     now: u64,
+) -> Result<(), CliError> {
+    check_agent_scope(repo, signer, paths, now, true)
+}
+
+/// Same as [`enforce_agent_scope`], without recording the per-run deduplication
+/// marker (used by `ord agent` end-of-run checks).
+pub fn enforce_agent_scope_unrecorded(
+    repo: &Repo,
+    signer: &Signer,
+    paths: &[Vec<u8>],
+    now: u64,
+) -> Result<(), CliError> {
+    check_agent_scope(repo, signer, paths, now, false)
+}
+
+fn check_agent_scope(
+    repo: &Repo,
+    signer: &Signer,
+    paths: &[Vec<u8>],
+    now: u64,
+    record_marker: bool,
 ) -> Result<(), CliError> {
     let Signer::Agent {
         key,
@@ -111,10 +228,14 @@ pub fn enforce_agent_scope(
                 ActionType::Land,
                 paths,
             );
+            let rejected_paths: Vec<String> = rejected.iter().map(|p| escape(p)).collect();
+            if record_marker {
+                record_reported_scope_violation(repo, run, &rejected_paths);
+            }
             let (allow, deny) =
                 delegation_scope_patterns(&delegation_record, &repo.config().repository);
             Err(CliError::AgentScopeViolation {
-                paths: rejected.iter().map(|p| escape(p)).collect(),
+                paths: rejected_paths,
                 allow_patterns: allow.iter().map(|p| escape(p)).collect(),
                 deny_patterns: deny.iter().map(|p| escape(p)).collect(),
             })

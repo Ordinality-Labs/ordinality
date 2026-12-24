@@ -30,7 +30,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use pqvcs_kernel::crypto::{
     ParsedVerifyKey, PublicKey, SigAlgorithm, VerifyTask, VerifyWorkerPool,
 };
-use pqvcs_wire::change_proof::{
+use pqvcs_wire_proofs::change_proof::{
     ProofSignatureVerifier, SignatureVerificationRefusal, SignatureVerificationRequest,
 };
 
