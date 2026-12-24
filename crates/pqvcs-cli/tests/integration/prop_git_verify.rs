@@ -240,16 +240,16 @@ fn commit_body(
 /// Writes encoded object bytes into the store under `.ord` with a plain file
 /// write. The bytes are exactly what the durable production path persists;
 /// only the crash-durability syscalls are skipped.
-fn put_object(sor_dir: &Path, encoded: &[u8]) -> ObjectId {
+fn put_object(ord_dir: &Path, encoded: &[u8]) -> ObjectId {
     let id = ObjectId::of_encoded(ALG, encoded);
-    let path = FsStore::new(sor_dir, ALG).object_path(&id);
+    let path = FsStore::new(ord_dir, ALG).object_path(&id);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, encoded).unwrap();
     id
 }
 
-fn put<T: Canonical>(sor_dir: &Path, object: &T) -> ObjectId {
-    put_object(sor_dir, &object.encode().unwrap())
+fn put<T: Canonical>(ord_dir: &Path, object: &T) -> ObjectId {
+    put_object(ord_dir, &object.encode().unwrap())
 }
 
 /// Signs one Operation and returns its frame body and chain link.
@@ -332,14 +332,14 @@ fn chain_head(oplog: &Path) -> Vec<u8> {
 /// Appends one properly signed and chained Operation frame to the copied
 /// repository's log.
 fn append_op(
-    copy_sor: &Path,
+    copy_ord: &Path,
     key: &KeyPair,
     repository: &[u8],
     operation_type: u64,
     inputs: Vec<ObjectId>,
     outputs: Vec<ObjectId>,
 ) {
-    let oplog = copy_sor.join("oplog");
+    let oplog = copy_ord.join("oplog");
     let previous = chain_head(&oplog);
     let (body, _) = sign_op(
         key,
@@ -355,10 +355,10 @@ fn append_op(
     write_frames(&oplog, &all);
 }
 
-/// A fresh revision in `copy_sor` with `parents` and the shared tree.
-fn new_revision(copy_sor: &Path, tree: &ObjectId, parents: Vec<ObjectId>) -> ObjectId {
+/// A fresh revision in `copy_ord` with `parents` and the shared tree.
+fn new_revision(copy_ord: &Path, tree: &ObjectId, parents: Vec<ObjectId>) -> ObjectId {
     put(
-        copy_sor,
+        copy_ord,
         &Change {
             id: ChangeId::random().unwrap(),
             parents,
@@ -370,10 +370,10 @@ fn new_revision(copy_sor: &Path, tree: &ObjectId, parents: Vec<ObjectId>) -> Obj
     )
 }
 
-/// Stores `record` and a sync record around it in `copy_sor`, then appends
+/// Stores `record` and a sync record around it in `copy_ord`, then appends
 /// the git import Operation. Returns nothing; the position is the caller's.
 fn import_records(
-    copy_sor: &Path,
+    copy_ord: &Path,
     key: &KeyPair,
     repository: &[u8],
     format: ObjectFormat,
@@ -381,7 +381,7 @@ fn import_records(
     record: GitCommitRecord,
     revision: ObjectId,
 ) {
-    let record_id = put(copy_sor, &record);
+    let record_id = put(copy_ord, &record);
     let sync = GitSyncRecord::new(
         format,
         HeadState::Attached(MAIN_REF.to_vec()),
@@ -390,9 +390,9 @@ fn import_records(
         vec![revision],
     )
     .unwrap();
-    let sync_id = put(copy_sor, &sync);
+    let sync_id = put(copy_ord, &sync);
     append_op(
-        copy_sor,
+        copy_ord,
         key,
         repository,
         op_type::GIT_IMPORT,
@@ -421,7 +421,7 @@ struct Built {
 }
 
 impl Built {
-    fn sor_dir(&self) -> PathBuf {
+    fn ord_dir(&self) -> PathBuf {
         self.root.join(".ord")
     }
 }
@@ -497,13 +497,13 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
 
     // The repository skeleton, instantiated from the template made once per run.
     copy_dir_linking_objects(template, &root.join(".ord"));
-    let sor_dir = root.join(".ord");
+    let ord_dir = root.join(".ord");
 
     // Objects: the Git_Link, the shared submodule Tree, the revisions, the
     // view and the bridge records.
-    let gitlink_object = put(&sor_dir, &GitLink { id: submodule });
+    let gitlink_object = put(&ord_dir, &GitLink { id: submodule });
     let tree_object = put(
-        &sor_dir,
+        &ord_dir,
         &Tree::new(vec![TreeEntry {
             name: b"sub".to_vec(),
             kind: EntryKind::Submodule,
@@ -513,7 +513,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
     );
     let mut revisions = Vec::new();
     let initial = put(
-        &sor_dir,
+        &ord_dir,
         &Change {
             id: initial_change_id,
             parents: vec![],
@@ -530,7 +530,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
             .map(|&p| revisions[p].clone())
             .collect();
         revisions.push(put(
-            &sor_dir,
+            &ord_dir,
             &Change {
                 id: ChangeId::random().unwrap(),
                 parents,
@@ -541,7 +541,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
             },
         ));
     }
-    let view = put(&sor_dir, &View::new(initial.clone(), vec![]).unwrap());
+    let view = put(&ord_dir, &View::new(initial.clone(), vec![]).unwrap());
 
     // Operations: init, export of the root commit, then the imports. Views
     // never change, which both git operation shapes allow.
@@ -549,7 +549,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
     writer.push(op_type::INIT, vec![], vec![view.clone(), initial.clone()]);
 
     let root_record = put(
-        &sor_dir,
+        &ord_dir,
         &GitCommitRecord::new(
             git_ids[0].clone(),
             bodies[0].clone(),
@@ -560,7 +560,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
         .unwrap(),
     );
     let export_sync = put(
-        &sor_dir,
+        &ord_dir,
         &GitSyncRecord::new(
             case.format,
             HeadState::Attached(MAIN_REF.to_vec()),
@@ -595,7 +595,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
         let mut revision_ids = Vec::new();
         for &i in &group {
             let record = put(
-                &sor_dir,
+                &ord_dir,
                 &GitCommitRecord::new(
                     git_ids[i].clone(),
                     bodies[i].clone(),
@@ -613,7 +613,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
             commit_objects.push((position, record.clone()));
         }
         let sync = put(
-            &sor_dir,
+            &ord_dir,
             &GitSyncRecord::new(
                 case.format,
                 HeadState::Attached(MAIN_REF.to_vec()),
@@ -631,7 +631,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
         );
     }
     let ops = writer.position();
-    write_frames(&sor_dir.join("oplog"), &writer.bodies);
+    write_frames(&ord_dir.join("oplog"), &writer.bodies);
 
     Built {
         dir,
@@ -655,7 +655,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
 fn tamper(
     case: &CaseInput,
     built: &Built,
-    copy_sor: &Path,
+    copy_ord: &Path,
     key: &KeyPair,
     repository: &[u8],
 ) -> (usize, Option<&'static str>) {
@@ -676,11 +676,11 @@ fn tamper(
                 .iter()
                 .map(|&p| built.revisions[p].clone())
                 .collect();
-            let revision = new_revision(copy_sor, &built.tree_object, parents);
+            let revision = new_revision(copy_ord, &built.tree_object, parents);
             let record =
                 GitCommitRecord::new(id, body, revision.clone(), Origin::Observed, vec![]).unwrap();
             import_records(
-                copy_sor,
+                copy_ord,
                 key,
                 repository,
                 case.format,
@@ -700,11 +700,11 @@ fn tamper(
                 b"parent mismatch\n",
             );
             let id = git_object_id(case.format, GitObjectType::Commit, &body);
-            let revision = new_revision(copy_sor, &built.tree_object, vec![]);
+            let revision = new_revision(copy_ord, &built.tree_object, vec![]);
             let record =
                 GitCommitRecord::new(id, body, revision.clone(), Origin::Observed, vec![]).unwrap();
             import_records(
-                copy_sor,
+                copy_ord,
                 key,
                 repository,
                 case.format,
@@ -720,7 +720,7 @@ fn tamper(
                 .iter()
                 .map(|&p| built.revisions[p].clone())
                 .collect();
-            let revision = new_revision(copy_sor, &built.tree_object, parents);
+            let revision = new_revision(copy_ord, &built.tree_object, parents);
             let record = GitCommitRecord::new(
                 built.git_ids[i].clone(),
                 built.bodies[i].clone(),
@@ -730,7 +730,7 @@ fn tamper(
             )
             .unwrap();
             import_records(
-                copy_sor,
+                copy_ord,
                 key,
                 repository,
                 case.format,
@@ -741,8 +741,8 @@ fn tamper(
             (built.ops, Some("maps its Git_ID to two revisions"))
         }
         Tamper::ExportView => {
-            let wc = new_revision(copy_sor, &built.tree_object, vec![]);
-            let new_view = put(copy_sor, &View::new(wc, vec![]).unwrap());
+            let wc = new_revision(copy_ord, &built.tree_object, vec![]);
+            let new_view = put(copy_ord, &View::new(wc, vec![]).unwrap());
             let sync = GitSyncRecord::new(
                 case.format,
                 HeadState::Attached(MAIN_REF.to_vec()),
@@ -751,9 +751,9 @@ fn tamper(
                 vec![],
             )
             .unwrap();
-            let sync_id = put(copy_sor, &sync);
+            let sync_id = put(copy_ord, &sync);
             append_op(
-                copy_sor,
+                copy_ord,
                 key,
                 repository,
                 op_type::GIT_EXPORT,
@@ -764,18 +764,18 @@ fn tamper(
         }
         Tamper::RemoveCommit => {
             let (position, id) = &built.commit_objects[case.pick % built.commit_objects.len()];
-            let path = FsStore::new(copy_sor, ALG).object_path(id);
+            let path = FsStore::new(copy_ord, ALG).object_path(id);
             fs::remove_file(path).unwrap();
             (*position, None)
         }
         Tamper::RemoveSync => {
             let (position, id) = &built.sync_objects[case.pick % built.sync_objects.len()];
-            let path = FsStore::new(copy_sor, ALG).object_path(id);
+            let path = FsStore::new(copy_ord, ALG).object_path(id);
             fs::remove_file(path).unwrap();
             (*position, None)
         }
         Tamper::RemoveGitLink => {
-            let path = FsStore::new(copy_sor, ALG).object_path(&built.gitlink_object);
+            let path = FsStore::new(copy_ord, ALG).object_path(&built.gitlink_object);
             fs::remove_file(path).unwrap();
             (0, None)
         }
@@ -798,9 +798,9 @@ fn run_case(
 
     // Tamper a copy without touching the original.
     let copy_root = built.dir.path().join("copy");
-    let copy_sor = copy_root.join(".ord");
-    copy_dir_linking_objects(&built.sor_dir(), &copy_sor);
-    let (expected, needle) = tamper(case, &built, &copy_sor, key, repository);
+    let copy_ord = copy_root.join(".ord");
+    copy_dir_linking_objects(&built.ord_dir(), &copy_ord);
+    let (expected, needle) = tamper(case, &built, &copy_ord, key, repository);
 
     match verify_at(&copy_root) {
         Err(CliError::Verify { position, reason }) => {
@@ -896,12 +896,12 @@ fn shared_fixture() -> &'static (KeyPair, TestDir, PathBuf, Vec<u8>) {
     static FIXTURE: LazyLock<(KeyPair, TestDir, PathBuf, Vec<u8>)> = LazyLock::new(|| {
         let key = KeyPair::generate(PROFILE).unwrap();
         let dir = TestDir::new("prop-git-verify-template");
-        let sor_dir = dir.path().join(".ord");
+        let ord_dir = dir.path().join(".ord");
         let repository = {
             let repo = Repo::init(dir.path(), ALG, PROFILE).unwrap();
             repo.config().repository.to_vec()
         };
-        let signers = sor_dir.join("signers");
+        let signers = ord_dir.join("signers");
         fs::create_dir_all(&signers).unwrap();
         let encoded = PublicKeyFile {
             key: key.public().clone(),
@@ -909,7 +909,7 @@ fn shared_fixture() -> &'static (KeyPair, TestDir, PathBuf, Vec<u8>) {
         .encode()
         .unwrap();
         fs::write(signers.join(hex::encode(key.key_id().as_bytes())), encoded).unwrap();
-        (key, dir, sor_dir, repository)
+        (key, dir, ord_dir, repository)
     });
     &FIXTURE
 }
@@ -945,11 +945,11 @@ fn verify_catches_tampered_bridge_records_shard(shard: usize) {
     if cases == 0 {
         return;
     }
-    let (key, _template_dir, template_sor, repository) = shared_fixture();
+    let (key, _template_dir, template_ord, repository) = shared_fixture();
     let mut runner = TestRunner::new(verify_config(shard, cases));
     runner
         .run(&case_input(), |case| {
-            run_case(&case, key, template_sor, repository)
+            run_case(&case, key, template_ord, repository)
         })
         .unwrap();
 }
