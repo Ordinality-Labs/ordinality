@@ -426,9 +426,20 @@ fn canonical_wc_state(f: &Fixture) -> Vec<u8> {
     s.written_ms = 0;
     for r in s.records.values_mut() {
         r.mtime_ns = 0;
-        if let Some(fp) = &mut r.fingerprint {
-            fp.ino = 0;
-            fp.ctime_ns = 0;
+        match &mut r.fingerprint {
+            Some(WcFingerprint::Unix { ino, ctime_ns, .. }) => {
+                *ino = 0;
+                *ctime_ns = 0;
+            }
+            Some(WcFingerprint::Windows {
+                file_index,
+                creation_time_ns,
+                ..
+            }) => {
+                *file_index = 0;
+                *creation_time_ns = 0;
+            }
+            None => {}
         }
     }
     s.encode().unwrap()
@@ -3235,3 +3246,5 @@ fn macos_rejects_non_utf8_names_as_not_utf8_while_linux_allows_raw_bytes() {
         assert!(os_name_for_unix(b".git", false).is_none());
     }
 }
+
+mod windows_fast_path_tests;
