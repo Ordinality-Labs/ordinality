@@ -10,7 +10,7 @@ use pqvcs_kernel::crypto::{verify_signature, PublicKey, SigAlgorithm, Signature}
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
-use pqvcs_wire::change_proof::{
+use pqvcs_wire_proofs::change_proof::{
     ProofSignatureVerifier, ProofTrustAnchors, SignatureVerificationRefusal, TrustedProofKey,
     PCC_V2_MAX_BYTES,
 };
