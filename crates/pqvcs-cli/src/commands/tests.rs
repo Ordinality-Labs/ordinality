@@ -215,6 +215,7 @@ fn prepare_invalidates_cached_wc_state_after_recovery_and_git_import() {
         let agent_key =
             pqvcs_kernel::crypto::KeyPair::generate(pqvcs_kernel::crypto::Profile::Default)
                 .unwrap();
+        let now = pqvcs_kernel::clock::Clock::now(&pqvcs_kernel::clock::SystemClock);
         let delegation_rec = pqvcs_kernel::record::DelegationRecord {
             delegator: f.device.key().key_id(),
             agent_public_key: agent_key.public().clone(),
@@ -225,8 +226,8 @@ fn prepare_invalidates_cached_wc_state_after_recovery_and_git_import() {
                 patterns: vec![b"**".to_vec()],
                 actions: vec![pqvcs_kernel::record::ActionType::Land],
             }],
-            not_before: 0,
-            expiry: u64::MAX,
+            not_before: now.saturating_sub(1_000),
+            expiry: now.saturating_add(3_600_000),
         };
         let delegation = pqvcs_kernel::record::SignedRecord::sign(
             &delegation_rec,

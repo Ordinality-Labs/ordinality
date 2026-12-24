@@ -249,6 +249,7 @@ fn build_template() -> Template {
     // A dead agent run: real delegation and active files in `.ord/runs`.
     let run = [0x42; 16];
     let agent_key = KeyPair::generate(PROFILE).unwrap();
+    let now = pqvcs_kernel::clock::Clock::now(&pqvcs_kernel::clock::SystemClock);
     let delegation_record = DelegationRecord {
         delegator: device.key().key_id(),
         agent_public_key: agent_key.public().clone(),
@@ -259,8 +260,8 @@ fn build_template() -> Template {
             patterns: vec![b"**".to_vec()],
             actions: ActionType::ALL.to_vec(),
         }],
-        not_before: 0,
-        expiry: u64::MAX,
+        not_before: now.saturating_sub(1_000),
+        expiry: now.saturating_add(3_600_000),
     };
     let delegation = SignedRecord::sign(&delegation_record, device.key(), PROFILE).unwrap();
     publish_delegation(&repo, &run, &delegation, device.key().public()).unwrap();

@@ -22,9 +22,15 @@ fn agent(f: &Fixture) -> Signer {
     agent_for(f, [3; 16])
 }
 
-/// An Agent signer for `run`, with a Delegation that is always valid.
+/// An Agent signer for `run`, with a Delegation that is valid around now.
 fn agent_for(f: &Fixture, run: [u8; 16]) -> Signer {
-    agent_within(f, run, 0, u64::MAX)
+    let now = SystemClock.now();
+    agent_within(
+        f,
+        run,
+        now.saturating_sub(1_000),
+        now.saturating_add(3_600_000),
+    )
 }
 
 /// An Agent signer for `run` whose Delegation covers `not_before..expiry`.
@@ -81,7 +87,7 @@ fn agent_operations_outside_the_delegation_window_are_refused() {
         );
     }
     // Accepted from not_before on; the stored time is the one checked.
-    let agent = agent_within(&f, [6; 16], now, u64::MAX);
+    let agent = agent_within(&f, [6; 16], now, now.saturating_add(3_600_000));
     record(
         &f.repo,
         &mut f.idx,

@@ -7,12 +7,9 @@ use std::fmt::Write as _;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::{Change, View};
-use pqvcs_kernel::identity::{
-    delegation_covers, scope_covers_path, split_scope_patterns, DENY_PATTERN_PREFIX,
-};
-use pqvcs_kernel::record::{ActionRecord, ActionScope, ActionType, DelegationRecord};
+use pqvcs_kernel::identity::DENY_PATTERN_PREFIX;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::{DelegationError, KernelError};
+use pqvcs_kernel::KernelError;
 
 use crate::display::escape;
 use crate::error::CliError;
@@ -23,6 +20,7 @@ use crate::repo::Repo;
 use crate::term::Style;
 use crate::wc::tree::TreeCache;
 
+pub(crate) use crate::ops::{delegation_scope_patterns, enforce_agent_scope, uncovered_paths};
 pub(crate) use crate::prefs::normalize_scope_pattern;
 
 /// Builds the signed `DelegationScope.patterns` list from validated `--scope`
@@ -56,113 +54,6 @@ pub(super) fn build_delegation_patterns(
 
 /// Allow and deny pattern lists extracted from a delegation scope.
 pub(super) type ScopePatterns = (Vec<Vec<u8>>, Vec<Vec<u8>>);
-
-/// Collects `(allow_patterns, deny_patterns)` for `repository` from a
-/// [`DelegationRecord`], preserving order without duplicates.
-pub(crate) fn delegation_scope_patterns(
-    delegation: &DelegationRecord,
-    repository: &[u8],
-) -> ScopePatterns {
-    let mut allow = Vec::new();
-    let mut deny = Vec::new();
-    for scope in delegation
-        .scopes
-        .iter()
-        .filter(|s| s.repository == repository)
-    {
-        let (a, d) = split_scope_patterns(&scope.patterns);
-        for pat in a {
-            let owned = pat.to_vec();
-            if !allow.contains(&owned) {
-                allow.push(owned);
-            }
-        }
-        for pat in d {
-            let owned = pat.to_vec();
-            if !deny.contains(&owned) {
-                deny.push(owned);
-            }
-        }
-    }
-    (allow, deny)
-}
-
-/// Returns the paths in `paths` that are not covered by any scope in
-/// `delegation` for `repository` permitting `action_type`.
-pub(crate) fn uncovered_paths(
-    delegation: &DelegationRecord,
-    repository: &[u8],
-    action_type: ActionType,
-    paths: &[Vec<u8>],
-) -> Vec<Vec<u8>> {
-    let matching_scopes: Vec<_> = delegation
-        .scopes
-        .iter()
-        .filter(|s| s.repository == repository && s.actions.contains(&action_type))
-        .collect();
-    paths
-        .iter()
-        .filter(|path| !matching_scopes.iter().any(|s| scope_covers_path(s, path)))
-        .cloned()
-        .collect()
-}
-
-/// Enforces `pqvcs_kernel::identity::delegation_covers` for an agent signer
-/// before minting a warrant or recording a snapshot. Fails closed with
-/// [`CliError::AgentScopeViolation`] when any path is outside scope.
-pub(crate) fn enforce_agent_scope(
-    repo: &Repo,
-    signer: &Signer,
-    paths: &[Vec<u8>],
-    now: u64,
-) -> Result<(), CliError> {
-    let Signer::Agent {
-        key,
-        delegation,
-        delegation_id,
-        run,
-    } = signer
-    else {
-        return Ok(());
-    };
-    let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
-    let action = ActionRecord {
-        action_type: ActionType::Land,
-        actor: key.key_id(),
-        device: delegation_record.workload.clone(),
-        delegation: Some(delegation_id.clone()),
-        agent_run: Some(run.to_vec()),
-        scope: ActionScope {
-            repository: repo.config().repository.to_vec(),
-            paths: paths.to_vec(),
-        },
-        base: None,
-        inputs: Vec::new(),
-        outputs: Vec::new(),
-        intent: None,
-        client_time: now,
-    };
-    match delegation_covers(&delegation_record, &action, now) {
-        Ok(()) => Ok(()),
-        Err(DelegationError::OutsideWindow) => Err(CliError::AgentWindow),
-        Err(DelegationError::NotCovered { reason: "paths" }) => {
-            let rejected = uncovered_paths(
-                &delegation_record,
-                &repo.config().repository,
-                ActionType::Land,
-                paths,
-            );
-            let (allow, deny) =
-                delegation_scope_patterns(&delegation_record, &repo.config().repository);
-            Err(CliError::AgentScopeViolation {
-                paths: rejected.iter().map(|p| escape(p)).collect(),
-                allow_patterns: allow.iter().map(|p| escape(p)).collect(),
-                deny_patterns: deny.iter().map(|p| escape(p)).collect(),
-            })
-        }
-        Err(err) => Err(KernelError::Delegation(err).into()),
-    }
-}
 
 /// Enforces the active agent delegation's path scope against the working-copy
 /// diff between the current indexed view and `new_view`.
