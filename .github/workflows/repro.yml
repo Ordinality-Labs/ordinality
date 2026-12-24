@@ -23,6 +23,7 @@ on:
       - 'scripts/repro-record.ps1'
       - 'scripts/diff-pe-summary.py'
       - 'actions/setup-rust-toolchain/**'
+      - 'actions/cargo-registry-cache/**'
       - 'actions/compare-repro-records/**'
       - '.github/workflows/repro.yml'
       - 'crates/pqvcs-build-firewall/src/repro.rs'
@@ -49,6 +50,7 @@ on:
       - 'scripts/repro-record.ps1'
       - 'scripts/diff-pe-summary.py'
       - 'actions/setup-rust-toolchain/**'
+      - 'actions/cargo-registry-cache/**'
       - 'actions/compare-repro-records/**'
       - '.github/workflows/repro.yml'
       - 'crates/pqvcs-build-firewall/src/repro.rs'
@@ -114,14 +116,7 @@ jobs:
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
       - name: Restore Cargo registry cache
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by windows_static on main.
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
+        uses: ./actions/cargo-registry-cache
       - name: Record build
         shell: pwsh
         run: |
