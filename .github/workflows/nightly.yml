@@ -81,7 +81,6 @@ jobs:
               logs+=("$log_file")
             fi
           done
-
           rcs=()
           for i in "${!pids[@]}"; do
             rc=0
@@ -98,3 +97,7 @@ jobs:
             fi
           done
           exit "$failed"
+      - name: Run static prototype audit and unit test suites
+        run: |
+          python3 docs/prototypes/prototype_audit.py --json
+          python3 -m unittest docs/prototypes/test_prototype_audit.py

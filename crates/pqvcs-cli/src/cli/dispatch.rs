@@ -7,7 +7,9 @@
 //! [`Cli::try_parse_from`] whenever top-level help/version, unknown flags, or
 //! unknown subcommands are encountered.
 
-use std::ffi::{OsStr, OsString};
+mod scan;
+
+use std::ffi::OsString;
 
 use clap::{Args, Command as ClapCommand, FromArgMatches, Parser, Subcommand};
 
@@ -738,68 +740,8 @@ pub(super) struct StageOneMatch {
     child: Option<NestedChild>,
 }
 
-fn is_hyphen_prefixed(arg: &OsStr) -> bool {
-    arg.as_encoded_bytes().first() == Some(&b'-')
-}
-
-/// Skip leading global flags starting at `idx`, returning the index of the
-/// first non-flag token if all skipped flags are well-formed known global
-/// flags, or `None` to fall back to a broader parser.
-fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
-    while let Some(arg) = args.get(idx) {
-        let text = arg.to_str()?;
-        if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
-            return None;
-        }
-        if matches!(text, "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose") {
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if matches!(text, "-C" | "-R" | "--repository" | "--color" | "--time") {
-            let next = args.get(idx.saturating_add(1))?;
-            if is_hyphen_prefixed(next) {
-                return None;
-            }
-            idx = idx.saturating_add(2);
-            continue;
-        }
-        if let Some(rest) = text
-            .strip_prefix("--repository=")
-            .or_else(|| text.strip_prefix("--color="))
-            .or_else(|| text.strip_prefix("--time="))
-        {
-            let _ = rest;
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if let Some(rest) = text.strip_prefix("-C").or_else(|| text.strip_prefix("-R")) {
-            if !rest.is_empty() {
-                idx = idx.saturating_add(1);
-                continue;
-            }
-        }
-        if text.starts_with('-') {
-            return None;
-        }
-        return Some(idx);
-    }
-    None
-}
-
-fn has_help_flag_before_separator(args: &[OsString]) -> bool {
-    for arg in args {
-        if arg == OsStr::new("--") {
-            return false;
-        }
-        if arg == OsStr::new("-h") || arg == OsStr::new("--help") {
-            return true;
-        }
-    }
-    false
-}
-
 pub(super) fn scan_stage_one(args: &[OsString]) -> Option<StageOneMatch> {
-    let top_idx = skip_global_flags(args, 1)?;
+    let top_idx = scan::skip_global_flags(args, 1)?;
     let top_name = args.get(top_idx)?.to_str()?;
     let top = TopCommand::from_name(top_name)?;
 
@@ -808,11 +750,11 @@ pub(super) fn scan_stage_one(args: &[OsString]) -> Option<StageOneMatch> {
     }
 
     let after_top = args.get(top_idx.saturating_add(1)..).unwrap_or_default();
-    if has_help_flag_before_separator(after_top) {
+    if scan::has_help_flag_before_separator(after_top) {
         return Some(StageOneMatch { top, child: None });
     }
 
-    let child = skip_global_flags(args, top_idx.saturating_add(1))
+    let child = scan::skip_global_flags(args, top_idx.saturating_add(1))
         .and_then(|child_idx| args.get(child_idx))
         .and_then(|arg| arg.to_str())
         .and_then(|child_name| NestedChild::from_group_and_name(top, child_name));
