@@ -11,21 +11,36 @@ doctest = false
 
 [features]
 default = ["mldsa-context"]
-mldsa-context = ["pqvcs-hosted-service/mldsa-context", "pqvcs-kernel/mldsa-context"]
+mldsa-context = ["pqvcs-hosted-service?/mldsa-context", "pqvcs-kernel?/mldsa-context"]
+postgres = [
+    "dep:aws-lc-rs",
+    "dep:pqvcs-hosted-net",
+    "dep:pqvcs-hosted-service",
+    "dep:pqvcs-hosted-store",
+    "dep:pqvcs-kernel",
+    "dep:pqvcs-server-error",
+    "dep:pqvcs-server-foundation",
+    "dep:pqvcs-server-hosted",
+    "dep:pqvcs-server-ops",
+    "dep:pqvcs-server-proofs",
+    "dep:pqvcs-wire",
+    "dep:serde_json",
+    "pqvcs-hosted-store/postgres",
+]
 
 [dependencies]
-aws-lc-rs.workspace = true
-pqvcs-hosted-net.workspace = true
-pqvcs-hosted-service = { path = "../pqvcs-hosted-service", default-features = false }
-pqvcs-hosted-store.workspace = true
-pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
-pqvcs-server-error.workspace = true
-pqvcs-server-foundation.workspace = true
-pqvcs-server-hosted.workspace = true
-pqvcs-server-ops.workspace = true
-pqvcs-server-proofs.workspace = true
-pqvcs-wire.workspace = true
-serde_json.workspace = true
+aws-lc-rs = { workspace = true, optional = true }
+pqvcs-hosted-net = { workspace = true, optional = true }
+pqvcs-hosted-service = { path = "../pqvcs-hosted-service", default-features = false, optional = true }
+pqvcs-hosted-store = { workspace = true, optional = true }
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false, optional = true }
+pqvcs-server-error = { workspace = true, optional = true }
+pqvcs-server-foundation = { workspace = true, optional = true }
+pqvcs-server-hosted = { workspace = true, optional = true }
+pqvcs-server-ops = { workspace = true, optional = true }
+pqvcs-server-proofs = { workspace = true, optional = true }
+pqvcs-wire = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
@@ -33,5 +48,6 @@ pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
 [[bin]]
 name = "pqvcs-m8-production-service"
 path = "src/main.rs"
+required-features = ["postgres"]
 test = false
 bench = false
