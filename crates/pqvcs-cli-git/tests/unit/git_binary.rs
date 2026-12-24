@@ -465,10 +465,11 @@ fn override_executable_is_thread_local_and_restores_on_drop() {
     env.remove("ORD_GIT");
     let baseline = selected_executable();
 
-    let guard = override_executable(custom.clone());
-    assert_eq!(selected_executable(), Some(custom.clone()));
+    let expected = resolved_path(&custom);
+    let guard = override_executable(custom);
+    assert_eq!(selected_executable(), Some(expected.clone()));
     let found = Git::find(&root).unwrap();
-    assert_eq!(found.exe(), custom.as_path());
+    assert_eq!(found.exe(), expected.as_path());
     assert_eq!(found.version(), (2, 41, 0));
 
     // Other threads do not see this thread's override.
