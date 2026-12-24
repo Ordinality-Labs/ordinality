@@ -286,11 +286,3 @@ fn reset_reports_changed_without_overwriting_newly_staged_content() {
         "newly staged content must remain untouched"
     );
 }
-
-/// Removes Windows' verbatim canonical-path prefix for batch files.
-#[cfg(windows)]
-fn batch_path(path: &Path) -> String {
-    let text = path.to_string_lossy().into_owned();
-    text.strip_prefix(r"\\?\")
-        .map_or_else(|| text.clone(), str::to_owned)
-}
