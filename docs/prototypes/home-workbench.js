@@ -1,5 +1,5 @@
 /* Synchronized direct-manipulation state controller for the 1280px Ordinality Home Workbench.
- * Couples Working Copy staging checkboxes, per-hunk Stage/Revert diff controls,
+ * Couples auto-snapshot Working Copy file inspection, per-hunk Revert/Restore diff controls,
  * interactive `ord` CLI execution, dynamic clickable SVG DAG nodes, and the timeline scrubber
  * across a unified per-repository reactive workspace store.
  */
@@ -50,13 +50,9 @@
     });
     if (allReverted) {
       fileEntry.status = 'REVERTED';
-      fileEntry.staged = false;
       return;
     }
     fileEntry.status = 'M';
-    fileEntry.staged = fileEntry.hunks.some(function (h) {
-      return h.status === 'staged';
-    });
   }
 
   function buildWorkspaceStore() {
@@ -108,7 +104,7 @@
   const paletteForm = document.getElementById('command-palette-form');
   const paletteInput = document.getElementById('command-palette-input');
   const fileTreeList = document.getElementById('file-tree-list');
-  const stagedCounter = document.getElementById('staged-counter');
+  const wcChangeCounter = document.getElementById('wc-change-counter');
   const wcHeadLabel = document.getElementById('wc-head-label');
   const wcSyncLabel = document.getElementById('wc-sync-label');
   const activeFileLabel = document.getElementById('active-file-label');
@@ -143,17 +139,17 @@
     const repo = getActiveRepo();
     const ws = getActiveWorkspace();
     const rev = getCurrentRevision();
-    const staged = [];
-    const modified = [];
+    const changes = [];
+    const conflicts = [];
     const clean = [];
 
     ws.fileOrder.forEach(function (filePath) {
       const entry = rev.files[filePath];
       if (!entry) return;
-      if (entry.staged) {
-        staged.push(filePath);
-      } else if (entry.status === 'M') {
-        modified.push(filePath);
+      if (entry.status === 'M') {
+        changes.push({ path: filePath, kind: 'modified' });
+      } else if (entry.status === 'C') {
+        conflicts.push({ path: filePath, kind: 'content' });
       } else {
         clean.push(filePath);
       }
@@ -162,9 +158,10 @@
     return {
       repo: repo.repo,
       branch: repo.branch,
+      working_copy: rev.changeId,
       head: rev.id,
-      staged: staged,
-      modified: modified,
+      changes: changes,
+      conflicts: conflicts,
       clean: clean,
     };
   }
@@ -174,10 +171,11 @@
     return JSON.stringify(
       {
         repo: p.repo,
-        branch: p.branch,
+        working_copy: p.working_copy,
         head: p.head,
-        staged: p.staged,
-        modified: p.modified,
+        branch: p.branch,
+        changes: p.changes,
+        conflicts: p.conflicts,
       },
       null,
       0
@@ -263,9 +261,9 @@
     return null;
   }
 
-  function computeSnapshotDigest(snapshotNum, stagedFiles) {
+  function computeSnapshotDigest(snapshotNum, changedFiles) {
     let acc = (snapshotNum * 2654435761) >>> 0;
-    const seed = stagedFiles.join(',');
+    const seed = changedFiles.join(',');
     for (let i = 0; i < seed.length; i += 1) {
       acc = ((acc << 5) - acc + seed.charCodeAt(i)) >>> 0;
     }
@@ -277,8 +275,7 @@
   function renderFileTree() {
     const ws = getActiveWorkspace();
     const rev = getCurrentRevision();
-    let stagedCount = 0;
-    const totalFiles = ws.fileOrder.length;
+    let modifiedCount = 0;
 
     preserveFocus(fileTreeList, function () {
       fileTreeList.innerHTML = '';
@@ -287,56 +284,14 @@
         const entry = rev.files[filePath];
         if (!entry) return;
         recomputeFileStatusFromHunks(entry);
-        if (entry.staged) {
-          stagedCount += 1;
+        if (entry.status === 'M') {
+          modifiedCount += 1;
         }
 
         const isSelected = filePath === ws.selectedFile;
         const li = document.createElement('li');
         li.className = 'file-row' + (isSelected ? ' is-selected' : '');
         li.dataset.file = filePath;
-
-        const cbWrap = document.createElement('label');
-        cbWrap.className = 'stage-checkbox-target';
-
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.className = 'stage-checkbox';
-        cb.checked = Boolean(entry.staged);
-        cb.dataset.stageCheckbox = filePath;
-        cb.setAttribute('aria-label', 'Stage ' + filePath);
-
-        cbWrap.addEventListener('click', function (e) {
-          e.stopPropagation();
-        });
-
-        cb.addEventListener('click', function (e) {
-          e.stopPropagation();
-        });
-
-        cb.addEventListener('change', function () {
-          if (entry.hunks && entry.hunks.length > 0) {
-            entry.hunks.forEach(function (h) {
-              if (cb.checked) {
-                h.status = 'staged';
-              } else if (h.status !== 'reverted') {
-                h.status = 'unstaged';
-              }
-            });
-            recomputeFileStatusFromHunks(entry);
-          } else {
-            entry.staged = cb.checked;
-          }
-          renderFileTree();
-          renderDiffPane();
-          setActiveVerbButton('ord status');
-          paletteInput.value = '$ ord status --json';
-          setCommandOutput(
-            formatStatusJson(),
-            0,
-            (cb.checked ? 'Staged ' : 'Unstaged ') + filePath + '. ' + stagedCounter.textContent + '.'
-          );
-        });
 
         const selectBtn = document.createElement('button');
         selectBtn.type = 'button';
@@ -348,12 +303,10 @@
         nameSpan.className = 'file-name';
         nameSpan.textContent = filePath;
 
-        cbWrap.appendChild(cb);
-
         const badge = document.createElement('span');
         let badgeClass = 'file-badge';
-        if (entry.staged && entry.status === 'M') {
-          badgeClass += ' is-staged';
+        if (entry.status === 'M') {
+          badgeClass += ' is-modified';
         } else if (entry.status === 'REVERTED') {
           badgeClass += ' is-reverted';
         }
@@ -366,11 +319,10 @@
           selectFile(filePath);
         });
 
-        li.appendChild(cbWrap);
         li.appendChild(selectBtn);
 
         li.addEventListener('click', function (e) {
-          if (e.target && e.target.closest('input, button, .stage-checkbox-target')) return;
+          if (e.target && e.target.closest('button')) return;
           selectFile(filePath);
         });
 
@@ -378,7 +330,7 @@
       });
     });
 
-    stagedCounter.textContent = stagedCount + '/' + totalFiles + ' staged';
+    wcChangeCounter.textContent = modifiedCount + ' modified';
     wcHeadLabel.textContent = 'HEAD: ' + rev.id;
     wcSyncLabel.textContent = rev.reverted ? 'run reverted' : '.git synced';
   }
@@ -467,40 +419,6 @@
           const actions = document.createElement('div');
           actions.className = 'hunk-actions';
 
-          const stageBtn = document.createElement('button');
-          stageBtn.type = 'button';
-          stageBtn.className = 'btn-hunk btn-hunk-stage' + (hunk.status === 'staged' ? ' is-staged' : '');
-          if (idx === 0) {
-            stageBtn.id = 'btn-stage-hunk';
-          }
-          stageBtn.dataset.hunkAction = 'stage';
-          stageBtn.disabled = hunk.status === 'reverted';
-          stageBtn.textContent = hunk.status === 'staged' ? 'Unstage Hunk' : 'Stage Hunk';
-
-          stageBtn.addEventListener('click', function () {
-            if (hunk.status === 'staged') {
-              hunk.status = 'unstaged';
-              recomputeFileStatusFromHunks(entry);
-              renderFileTree();
-              renderDiffPane();
-              setCommandOutput(
-                'Unstaged hunk ' + hunk.header + ' in ' + ws.selectedFile + '\n' + formatStatusJson(),
-                0,
-                'Unstaged hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + stagedCounter.textContent + '.'
-              );
-            } else {
-              hunk.status = 'staged';
-              recomputeFileStatusFromHunks(entry);
-              renderFileTree();
-              renderDiffPane();
-              setCommandOutput(
-                'Staged hunk ' + hunk.header + ' in ' + ws.selectedFile + '\n' + formatStatusJson(),
-                0,
-                'Staged hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + stagedCounter.textContent + '.'
-              );
-            }
-          });
-
           const revertBtn = document.createElement('button');
           revertBtn.type = 'button';
           revertBtn.className = 'btn-hunk btn-hunk-revert';
@@ -512,14 +430,14 @@
 
           revertBtn.addEventListener('click', function () {
             if (hunk.status === 'reverted') {
-              hunk.status = 'unstaged';
+              hunk.status = 'modified';
               recomputeFileStatusFromHunks(entry);
               renderFileTree();
               renderDiffPane();
               setCommandOutput(
                 'Restored hunk ' + hunk.header + ' in ' + ws.selectedFile + '\n' + formatStatusJson(),
                 0,
-                'Restored hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + stagedCounter.textContent + '.'
+                'Restored hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + wcChangeCounter.textContent + '.'
               );
             } else {
               hunk.status = 'reverted';
@@ -529,12 +447,11 @@
               setCommandOutput(
                 'Reverted hunk ' + hunk.header + ' in ' + ws.selectedFile + '\n' + formatStatusJson(),
                 0,
-                'Reverted hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + stagedCounter.textContent + '.'
+                'Reverted hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + wcChangeCounter.textContent + '.'
               );
             }
           });
 
-          actions.appendChild(stageBtn);
           actions.appendChild(revertBtn);
 
           header.appendChild(headerLeft);
@@ -582,7 +499,6 @@
             if (block) {
               return [
                 block.querySelector('[data-hunk-action="revert"]'),
-                block.querySelector('[data-hunk-action="stage"]'),
                 block.querySelector('button'),
               ];
             }
@@ -868,7 +784,7 @@
       0,
       opts.silent
         ? false
-        : 'Selected ' + rev.id + ' ' + rev.label + ' (' + rev.changedFilesLabel + '). ' + stagedCounter.textContent + '.'
+        : 'Selected ' + rev.id + ' ' + rev.label + ' (' + rev.changedFilesLabel + '). ' + wcChangeCounter.textContent + '.'
     );
     if (!opts.silent) {
       notifyChange('revision');
@@ -908,7 +824,7 @@
       0,
       opts.silent
         ? false
-        : 'Switched repository to ' + match.repo + ' on ' + match.branch + '. ' + stagedCounter.textContent + '.'
+        : 'Switched repository to ' + match.repo + ' on ' + match.branch + '. ' + wcChangeCounter.textContent + '.'
     );
     if (!opts.silent) {
       notifyChange('repo');
@@ -947,7 +863,7 @@
   function executeCommand(rawCmd) {
     const cleaned = rawCmd.replace(/^\$\s*/, '').trim();
     if (!cleaned) {
-      setCommandOutput('Usage: ord <status|diff|save|undo --run|log|proof verify>', 1);
+      setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|proof verify>', 1);
       return;
     }
 
@@ -964,10 +880,10 @@
         'ord status exited 0. ' +
           statusPayload.head +
           ', ' +
-          statusPayload.staged.length +
-          ' staged, ' +
-          statusPayload.modified.length +
-          ' modified.'
+          statusPayload.changes.length +
+          ' modified, ' +
+          statusPayload.conflicts.length +
+          ' conflicts.'
       );
       return;
     }
@@ -995,21 +911,26 @@
     if (cleaned === 'ord save' || cleaned.indexOf('ord save ') === 0) {
       setActiveVerbButton('ord save');
       const payload = getStatusPayload();
-      if (payload.staged.length === 0) {
+      const allowEmpty = cleaned.indexOf('--allow-empty') !== -1;
+      if (payload.changes.length === 0 && !allowEmpty) {
         setCommandOutput(
-          'Nothing staged at ' + rev.id + '. Check a file or click Stage Hunk before running ord save.',
+          'Working copy clean at ' + rev.id + '. Pass --allow-empty to record an empty snapshot.',
           1
         );
         return;
       }
-
+      const changedPaths = payload.changes.map(function (item) {
+        return item.path;
+      });
       const snapshotNum = ws.nextSnapshotNumber;
       ws.nextSnapshotNumber += 1;
       const nextId = '#' + snapshotNum;
       const changedFilesLabel =
-        payload.staged.length + ' changed file' + (payload.staged.length === 1 ? '' : 's');
+        changedPaths.length + ' changed file' + (changedPaths.length === 1 ? '' : 's');
       const defaultFile =
-        payload.staged.indexOf(ws.selectedFile) !== -1 ? ws.selectedFile : payload.staged[0];
+        changedPaths.indexOf(ws.selectedFile) !== -1
+          ? ws.selectedFile
+          : changedPaths[0] || ws.selectedFile;
 
       const clonedFiles = cloneState(rev.files);
       ws.fileOrder.forEach(function (filePath) {
@@ -1027,7 +948,7 @@
         parents: [rev.id],
         changedFilesLabel: changedFilesLabel,
         tooltipStatus: 'verified',
-        proofDigest: computeSnapshotDigest(snapshotNum, payload.staged),
+        proofDigest: computeSnapshotDigest(snapshotNum, changedPaths),
         reverted: false,
         defaultFile: defaultFile,
         files: clonedFiles,
@@ -1045,18 +966,17 @@
         'Saved local snapshot ' +
         nextId +
         ' (' +
-        payload.staged.length +
-        ' staged file' +
-        (payload.staged.length === 1 ? '' : 's') +
-        ': ' +
-        payload.staged.join(', ') +
-        '; signed locally, .git synced).';
+        changedPaths.length +
+        ' modified file' +
+        (changedPaths.length === 1 ? '' : 's') +
+        (changedPaths.length > 0 ? ': ' + changedPaths.join(', ') : '') +
+        '; auto-snapshot signed locally, .git synced).';
       setCommandOutput(saveMsg, 0, 'ord save exited 0. ' + saveMsg);
       return;
     }
 
-    if (cleaned === 'ord undo --run' || cleaned.indexOf('ord undo') === 0) {
-      setActiveVerbButton('ord undo --run');
+    if (cleaned.indexOf('ord undo --run ') === 0 || cleaned === 'ord undo' || cleaned.indexOf('ord undo ') === 0) {
+      setActiveVerbButton('ord undo --run 8f2a');
       const explicitTargetId = parseUndoTargetId(cleaned);
       let targetIdx = ws.selectedRevIndex;
 
@@ -1159,7 +1079,7 @@
     setCommandOutput(
       'Unknown command: "' +
         cleaned +
-        '". Try: ord status --json, ord diff, ord save, ord undo --run, ord log, ord proof verify',
+        '". Try: ord status --json, ord diff, ord save, ord undo --run 8f2a, ord log, ord proof verify',
       1
     );
   }

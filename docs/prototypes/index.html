@@ -120,7 +120,7 @@
             <aside class="file-tree-panel wb-rail" data-purpose="file-tree-panel" aria-label="Working Copy">
               <div class="panel-header">
                 <h2 class="section-heading">Working Copy</h2>
-                <span class="staged-counter" id="staged-counter">1/3 staged</span>
+                <span class="wc-change-counter" id="wc-change-counter">2 modified</span>
               </div>
 
               <ul
@@ -143,7 +143,7 @@
                   <button class="ord-verb-btn is-active" data-ord-cmd="ord status" aria-pressed="true" type="button">ord status</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord diff" aria-pressed="false" type="button">ord diff</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord save" aria-pressed="false" type="button">ord save</button>
-                  <button class="ord-verb-btn" data-ord-cmd="ord undo --run" aria-pressed="false" type="button">ord undo --run</button>
+                  <button class="ord-verb-btn" data-ord-cmd="ord undo --run 8f2a" aria-pressed="false" type="button">ord undo --run 8f2a</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord log" aria-pressed="false" type="button">ord log</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord proof verify" aria-pressed="false" type="button">ord proof verify</button>
                 </div>
@@ -269,7 +269,7 @@
             <div class="file-header">
               <div class="file-header-left">
                 <span class="file-header-path" id="resolver-file-path">src/auth/token.rs</span>
-                <span class="code-chip">ord resolve --3way</span>
+                <span class="code-chip">ord resolve --show</span>
               </div>
               <div class="file-header-right">
                 <span id="resolver-hunk-indicator">Hunk 1 of 2</span>
@@ -318,7 +318,7 @@
                 <button type="button" class="btn btn-sm" id="collapse-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" title="Hide Proof Rail">Collapse</button>
               </div>
               <div class="proof-cmd-strip">
-                <span class="code-chip">ord proof verify --offline</span>
+                <span class="code-chip" id="resolver-proof-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp</span>
                 <div class="proof-rail-actions">
                   <button type="button" class="btn btn-sm" id="resolver-reverify-proof-btn">Re-verify Offline</button>
                   <button type="button" class="btn btn-sm" id="resolver-open-proofs-btn">Open in Offline Proofs</button>
@@ -511,7 +511,7 @@
         </div>
       </section>
 
-      <!-- VIEW 3: Offline Proofs Inspector (ord proof show / ord proof verify --offline) -->
+      <!-- VIEW 3: Offline Proofs Inspector (ord proof show / ord proof verify) -->
       <section class="view-panel" id="view-offline-proofs" data-view-panel="offline-proofs" aria-label="Offline Proofs Inspector">
         <h1 class="sr-only">Offline Proofs Inspector</h1>
         <div class="workbench-container">
@@ -535,7 +535,7 @@
               <div class="card-header">
                 <div class="file-header-left">
                   <h2 class="panel-heading" id="proof-detail-title">pcc_8f2a9c41</h2>
-                  <span class="code-chip">ord proof verify --offline</span>
+                  <span class="code-chip" id="proof-detail-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json</span>
                 </div>
                 <span class="badge badge-accent badge-mono" id="proof-detail-verdict">ACCEPTED (EXIT 0)</span>
               </div>
@@ -585,7 +585,7 @@
               <div class="card-section">
                 <div class="diagnostic-banner" id="proof-diagnostic-banner">
                   <span class="mono">diagnosticOnly: true</span>
-                  <span>Unverified until <code class="mono">ord proof verify --offline</code> runs</span>
+                  <span>Unverified until <code class="mono">ord proof verify</code> runs</span>
                 </div>
                 <div class="json-viewer" id="proof-json-viewer" role="region" aria-label="Diagnostic JSON projection" tabindex="0"></div>
               </div>

@@ -26,7 +26,9 @@ from validate_artifact_schemas import (  # noqa: E402
 INVENTORY_SCHEMA = HERE / "schemas" / "rehearsal-inventory-v1.schema.json"
 TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "rehearse" / "types.rs"
 REHEARSAL_SCHEMA = HERE / "schemas" / "rehearsal-v1.schema.json"
+REPAIR_PACKAGE_SCHEMA = HERE / "schemas" / "repair-package-v1.schema.json"
 PAIRS_TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "rehearse" / "pairs_types.rs"
+PLAN_TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "rehearse" / "plan_types.rs"
 PATHS_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "rehearse" / "paths.rs"
 
 
@@ -224,6 +226,248 @@ class RehearsalSchema(unittest.TestCase):
         kinds = re.findall(r'=> "([a-z-]+)"', PATHS_RS.read_text(encoding="utf-8"))
         kinds += ["other"]
         self.assertEqual(sorted(set(kinds)), sorted(defs["conflict"]["properties"]["kind"]["enum"]))
+
+    def test_plan_stage_and_enum_sync(self) -> None:
+        plan = {
+            "schema": "ordinality.cli.v1",
+            "command": "rehearse plan",
+            "ok": True,
+            "data": {
+                "schema": "pqvcs/rehearsal/v1",
+                "stage": "plan",
+                "base": {"head": "a" * 40, "tree": "sha384:" + "b" * 96},
+                "complete": True,
+                "incomplete_reason": None,
+                "overlay_cap_bytes": 1 << 30,
+                "candidates": [candidate(0), candidate(1), candidate(2)],
+                "pairs": [pair("clean-overlap")],
+                "totals": {
+                    "candidates": 3,
+                    "pairs": 1,
+                    "clean_disjoint": 0,
+                    "clean_overlap": 1,
+                    "conflict": 0,
+                    "error": 0,
+                },
+                "groups": {
+                    "budget": {"group_size": 3, "orders": None, "max_groups": 512},
+                    "simulated": [
+                        {
+                            "key": "git-ref:refs/heads/f0+git-ref:refs/heads/f1+git-ref:refs/heads/f2",
+                            "members": [0, 1, 2],
+                            "class": "order-dependent-conflict",
+                            "orders": [
+                                {
+                                    "order": [0, 1, 2],
+                                    "order_keys": [
+                                        "git-ref:refs/heads/f0",
+                                        "git-ref:refs/heads/f1",
+                                        "git-ref:refs/heads/f2",
+                                    ],
+                                    "outcome": "clean",
+                                    "tree": "sha384:" + "d" * 96,
+                                    "conflicts": [],
+                                    "error": None,
+                                },
+                                {
+                                    "order": [1, 2, 0],
+                                    "order_keys": [
+                                        "git-ref:refs/heads/f1",
+                                        "git-ref:refs/heads/f2",
+                                        "git-ref:refs/heads/f0",
+                                    ],
+                                    "outcome": "conflict",
+                                    "tree": None,
+                                    "conflicts": [{"path": "a.txt", "kind": "content"}],
+                                    "error": None,
+                                },
+                            ],
+                            "distinct_trees": ["sha384:" + "d" * 96],
+                            "conflicts": [{"path": "a.txt", "kind": "content"}],
+                        }
+                    ],
+                    "skipped_groups": [],
+                    "totals": {
+                        "simulated": 1,
+                        "clean": 0,
+                        "conflict": 0,
+                        "order_dependent_conflict": 1,
+                        "divergent_trees": 0,
+                        "error": 0,
+                        "skipped": 0,
+                    },
+                },
+                "graph": {
+                    "nodes": [
+                        {"index": 0, "state": "rehearsed"},
+                        {"index": 1, "state": "rehearsed"},
+                        {"index": 2, "state": "rehearsed"},
+                    ],
+                    "edges": [
+                        {
+                            "a": 0,
+                            "b": 1,
+                            "evidence": [
+                                {
+                                    "kind": "order-dependent-conflict",
+                                    "paths": ["a.txt"],
+                                    "group": "git-ref:refs/heads/f0+git-ref:refs/heads/f1+git-ref:refs/heads/f2",
+                                    "orders": ["git-ref:refs/heads/f1 -> git-ref:refs/heads/f2 -> git-ref:refs/heads/f0"],
+                                }
+                            ],
+                        }
+                    ],
+                },
+                "waves": {
+                    "rule": "deterministic greedy smallest-wave coloring",
+                    "note": "Greedy wave assignment is deterministic and bounded; it is not claimed to be minimum-wave optimal.",
+                    "real_conflict_waves": 2,
+                    "file_overlap_waves": 3,
+                    "waves": [
+                        {
+                            "wave": 1,
+                            "members": [{"index": 0, "explanation": "wave 1: no conflicts with wave 1"}],
+                            "verified": True,
+                            "tree": "sha384:" + "e" * 96,
+                        },
+                        {
+                            "wave": 2,
+                            "members": [
+                                {"index": 1, "explanation": "wave 2: conflicts with wave 1"},
+                                {"index": 2, "explanation": "wave 2: no conflicts with wave 2"},
+                            ],
+                            "verified": True,
+                            "tree": "sha384:" + "f" * 96,
+                        },
+                    ],
+                    "splits": [],
+                    "excluded": [],
+                },
+            },
+        }
+        self.assertEqual(self.errors(plan), [])
+
+        # Mismatched command / stage must fail.
+        bad = copy.deepcopy(plan)
+        bad["command"] = "rehearse pairs"
+        self.assertTrue(self.errors(bad))
+
+        # Missing waves in stage plan must fail.
+        bad2 = copy.deepcopy(plan)
+        del bad2["data"]["waves"]
+        self.assertTrue(self.errors(bad2))
+
+        # Plan enums stay in sync with plan_types.rs.
+        defs = self.schema["$defs"]
+        plan_types = PLAN_TYPES_RS.read_text(encoding="utf-8")
+        labels = re.findall(r'Self::\w+ => "([a-z-]+)"', plan_types)
+        enums = (
+            defs["group_row"]["properties"]["class"]["enum"]
+            + defs["edge_evidence"]["properties"]["kind"]["enum"]
+        )
+        self.assertEqual(sorted(labels), sorted(enums))
+
+
+def repair_package(rehearsal_sha384: str | None = None, checks: list[str] | None = None) -> dict:
+    return {
+        "schema": "ordinality.cli.v1",
+        "command": "rehearse package",
+        "ok": True,
+        "data": {
+            "schema": "pqvcs/repair-package/v1",
+            "advisory": True,
+            "base": {
+                "head": "a" * 40,
+                "tree": "sha384:" + "b" * 96,
+                "hash_algorithm": "sha384",
+            },
+            "candidate": {
+                "source": "git-ref",
+                "name": "refs/heads/f1",
+                "head": "c" * 40,
+                "state": "rehearsed",
+            },
+            "conflicting_candidates": [
+                {
+                    "source": "git-ref",
+                    "name": "refs/heads/f0",
+                    "head": "d" * 40,
+                    "wave": 1,
+                    "paths": ["a.txt"],
+                    "reason": "pair-conflict",
+                }
+            ],
+            "conflicts": [{"path": "a.txt", "kind": "content"}],
+            "wave": 2,
+            "wave_explanation": "wave 2: conflicts with wave 1 (git-ref:refs/heads/f0)",
+            "suggested_order": [
+                "wave 1: git-ref:refs/heads/f0",
+                "wave 2: git-ref:refs/heads/f1",
+            ],
+            "checks": [] if checks is None else checks,
+            "digests": {
+                "hash_algorithm": "sha384",
+                "base_head": "a" * 40,
+                "base_tree": "sha384:" + "b" * 96,
+                "candidate_head": "c" * 40,
+                "conflicting_heads": [
+                    {
+                        "name": "git-ref:refs/heads/f0",
+                        "head": "d" * 40,
+                        "digest": "d" * 40,
+                    }
+                ],
+                "rehearsal_sha384": rehearsal_sha384,
+            },
+        },
+    }
+
+
+class RepairPackageSchema(unittest.TestCase):
+    def setUp(self) -> None:
+        self.schema = load_json_strict(REPAIR_PACKAGE_SCHEMA)
+
+    def errors(self, instance: dict) -> list[str]:
+        return validate_instance(instance, self.schema)
+
+    def test_schema_is_valid_draft_2020_12(self) -> None:
+        self.assertEqual(validate_metaschema(self.schema, source="repair-package"), [])
+
+    def test_valid_packages_pass(self) -> None:
+        self.assertEqual(self.errors(repair_package()), [])
+        self.assertEqual(
+            self.errors(
+                repair_package(
+                    rehearsal_sha384="sha384:" + "9" * 96,
+                    checks=["cargo test --locked"],
+                )
+            ),
+            [],
+        )
+
+    def test_advisory_must_be_true_and_envelope_pinned(self) -> None:
+        for path, value in (
+            (("data", "advisory"), False),
+            (("data", "schema"), "pqvcs/repair-package/v2"),
+            (("command",), "rehearse plan"),
+            (("ok",), False),
+            (("data", "candidate", "state"), "unavailable"),
+        ):
+            with self.subTest(path=path):
+                instance = copy.deepcopy(repair_package())
+                target = instance
+                for key in path[:-1]:
+                    target = target[key]
+                target[path[-1]] = value
+                self.assertTrue(self.errors(instance))
+
+    def test_extra_and_missing_fields_refused(self) -> None:
+        extra = copy.deepcopy(repair_package())
+        extra["data"]["extra"] = 1
+        self.assertTrue(self.errors(extra))
+        missing_digests = copy.deepcopy(repair_package())
+        del missing_digests["data"]["digests"]
+        self.assertTrue(self.errors(missing_digests))
 
 
 if __name__ == "__main__":

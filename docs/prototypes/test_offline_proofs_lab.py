@@ -78,7 +78,7 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             assert '"exitCode": 1' in json_refused, "exitCode should be 1"
 
             cli_text = page.locator("#cli-log-entries").text_content()
-            assert "ord proof verify --offline .ord/proofs/pcc_8f2a9c41.ocp" in cli_text
+            assert "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json" in cli_text
             assert "REFUSED (exit 1)" in cli_text
 
             if screenshots_dir is not None:

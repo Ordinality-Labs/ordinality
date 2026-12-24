@@ -2649,7 +2649,7 @@ textarea.hunk-card-editor:focus-visible {
   color: var(--ink-muted);
 }
 
-.staged-counter {
+.wc-change-counter {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--cobalt);
@@ -2697,25 +2697,6 @@ textarea.hunk-card-editor:focus-visible {
   font: inherit;
   text-align: left;
   cursor: pointer;
-}
-
-.stage-checkbox-target {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 24px;
-  min-height: 24px;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.stage-checkbox {
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  accent-color: var(--cobalt);
-  cursor: pointer;
-  flex-shrink: 0;
 }
 
 .file-name {

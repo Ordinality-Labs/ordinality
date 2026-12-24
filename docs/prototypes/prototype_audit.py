@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""Zero-clutter, CLI naming, and core workflow coverage audit gate for 1280px Ordinality prototypes.
+"""Zero-clutter, CLI naming, crypto honesty, and core workflow coverage audit gate for 1280px Ordinality prototypes.
 
 Checks:
   1. HTML prototype clutter classes (`backdrop-blur*`, `animate-pulse-dot`, `bg-hero-aura`, `shadow-2xl`),
-     legacy CLI naming, unshipped `forge --port` commands, and unverified compliance labels.
+     legacy CLI naming, unshipped `forge --port` commands, and unverified compliance labels across
+     all HTML files recursively under `docs/prototypes/`.
   2. Core workflow prototype suite (`index.html`, `styles.css`, `fixtures.js`, `app.js`, `README.md`):
      - Zero legacy naming mentions.
      - Zero unsupported compliance claims.
      - Zero decorative clutter patterns (gradients, box-shadow, backdrop-filter, animations, emojis).
      - 100% (10/10) core view prototype coverage across all `ord` CLI workflow families.
      - Baseline accessibility landmarks and semantic attributes.
+  3. Home workbench (`Home.html`, `home-fixtures.js`, `home-workbench.js`):
+     - Zero Git-style staging UI tokens (`Stage Hunk`, `stage-checkbox`, `staged`, `unstaged`).
+     - Zero canned swap controls; all direct-manipulation controls present.
+  4. Recursive prototype content integrity (`docs/prototypes/` including `action-log-workbench/`):
+     - Zero forbidden secondary crypto tokens parsed from `crates/pqvcs-build-firewall/src/firewall.rs`.
+     - Zero invalid `ord` CLI subcommands, flags, or unexpected positional args compared against
+       `crates/pqvcs-cli/src/cli.rs` and `crates/pqvcs-cli/src/commands/`.
 
 Usage:
     python3 docs/prototypes/prototype_audit.py [PATH ...]
@@ -36,6 +44,20 @@ from prototype_audit_a11y import (  # noqa: E402
     audit_html_icon_and_wordmark_a11y,
     audit_prototype_html_a11y,
 )
+from prototype_content_audit import (  # noqa: E402
+    CLI_COMMANDS_DIR,
+    CLI_RS,
+    FIREWALL_RS,
+    HOME_STAGING_PATTERNS,
+    audit_cli_commands,
+    audit_forbidden_crypto,
+    collect_prototype_files,
+    extract_ord_commands_from_text,
+    load_forbidden_crypto_tokens,
+    load_ord_cli_schema,
+    validate_ord_command,
+)
+
 ASSET_FILES = (
     "index.html",
     "styles.css",
@@ -283,7 +305,12 @@ def collect_html_files(targets: list[Path]) -> list[Path]:
     files: list[Path] = []
     for target in targets:
         if target.is_dir():
-            files.extend(sorted(target.rglob("*.html"), key=lambda path: path.as_posix()))
+            files.extend(
+                sorted(
+                    target.rglob("*.html"),
+                    key=lambda path: path.relative_to(target).as_posix(),
+                )
+            )
         elif target.is_file():
             files.append(target)
         else:
@@ -324,6 +351,7 @@ def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
     honesty_hits: list[dict[str, object]] = []
     clutter_hits: list[dict[str, object]] = []
     canned_swap_hits: list[dict[str, object]] = []
+    staging_hits: list[dict[str, object]] = []
     missing_files: list[str] = []
 
     for rel_name in HOME_WORKBENCH_FILES:
@@ -342,6 +370,17 @@ def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
             for rule, pattern in CANNED_SWAP_PATTERNS:
                 if pattern.search(line):
                     canned_swap_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+            for rule, pattern in HOME_STAGING_PATTERNS:
+                match = pattern.search(line)
+                if match:
+                    staging_hits.append(
+                        {
+                            "file": rel_name,
+                            "line": line_no,
+                            "rule": rule,
+                            "match": match.group(0),
+                        }
+                    )
             if rel_name == "Home.html":
                 for rule, pattern in SUITE_CLUTTER_PATTERNS:
                     if pattern.search(line):
@@ -358,6 +397,7 @@ def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
         and len(honesty_hits) == 0
         and len(clutter_hits) == 0
         and len(canned_swap_hits) == 0
+        and len(staging_hits) == 0
         and len(missing_controls) == 0
     )
 
@@ -368,6 +408,8 @@ def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
         "direct_controls_missing": missing_controls,
         "canned_swap_count": len(canned_swap_hits),
         "canned_swap_hits": canned_swap_hits,
+        "staging_violation_count": len(staging_hits),
+        "staging_violations": staging_hits,
         "legacy_naming_count": len(legacy_hits),
         "honesty_violation_count": len(honesty_hits),
         "decorative_clutter_count": len(clutter_hits),
@@ -706,6 +748,8 @@ def audit() -> dict[str, object]:
 
     home_report = audit_home_workbench(PROTOTYPE_DIR)
     contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
+    crypto_report = audit_forbidden_crypto(PROTOTYPE_DIR, FIREWALL_RS)
+    cli_report = audit_cli_commands(PROTOTYPE_DIR, CLI_RS, CLI_COMMANDS_DIR)
     walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
 
     passed = (
@@ -716,6 +760,8 @@ def audit() -> dict[str, object]:
         and len(a11y_errors) == 0
         and bool(home_report["passed"])
         and bool(contrast_report["passed"])
+        and bool(crypto_report["passed"])
+        and bool(cli_report["passed"])
         and bool(walkthrough_report["passed"])
     )
 
@@ -730,6 +776,8 @@ def audit() -> dict[str, object]:
         },
         "home_workbench": home_report,
         "token_contrast": contrast_report,
+        "forbidden_crypto": crypto_report,
+        "cli_commands": cli_report,
         "walkthrough": walkthrough_report,
         "legacy_naming_count": len(legacy_hits),
         "legacy_naming_hits": legacy_hits,
@@ -741,6 +789,12 @@ def audit() -> dict[str, object]:
         "a11y_errors": a11y_errors,
         "contrast_error_count": contrast_report["error_count"],
         "contrast_errors": contrast_report["errors"],
+        "crypto_violation_count": crypto_report["violation_count"],
+        "crypto_violations": crypto_report["violations"],
+        "cli_error_count": cli_report["error_count"],
+        "cli_errors": cli_report["errors"],
+        "staging_violation_count": home_report["staging_violation_count"],
+        "staging_violations": home_report["staging_violations"],
         "walkthrough_error_count": walkthrough_report["error_count"],
         "walkthrough_errors": walkthrough_report["errors"],
     }
@@ -800,6 +854,9 @@ def main(argv: list[str] | None = None) -> int:
             f"clutter={report['decorative_clutter_count']}, "
             f"a11y={report['a11y_error_count']}, "
             f"contrast={report['contrast_error_count']}, "
+            f"crypto={report['crypto_violation_count']}, "
+            f"cli={report['cli_error_count']}, "
+            f"staging={report['staging_violation_count']}, "
             f"walkthrough={report['walkthrough_error_count']}"
         )
         assert report["passed"], f"Core workflow prototype suite audit failed: {json.dumps(report)}"
