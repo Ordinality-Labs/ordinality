@@ -105,7 +105,7 @@ pub(crate) fn fail_next_dir_sync_for_test(dir: impl Into<PathBuf>, fault: DirSyn
 pub const DEVICE_KEY_DIR_VAR: &str = "ORD_KEY_DIR";
 /// The legacy environment variable alias for [`DEVICE_KEY_DIR_VAR`], consulted
 /// when `ORD_KEY_DIR` is unset or empty.
-pub const LEGACY_DEVICE_KEY_DIR_VAR: &str = "PQVCS_KEY_DIR";
+pub(crate) const LEGACY_DEVICE_KEY_DIR_VAR: &str = "PQVCS_KEY_DIR";
 /// The Device_Key_Dir's name under the per-user data directory.
 pub const DEVICE_KEY_DIR_NAME: &str = "pqvcs";
 /// Largest key file accepted. The longest current Secret_Key_Text is an

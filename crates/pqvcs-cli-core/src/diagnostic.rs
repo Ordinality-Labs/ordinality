@@ -71,7 +71,7 @@ impl From<&CliError> for CliDiagnostic {
 }
 
 /// Formats any [`CliError`] into a structured [`CliDiagnostic`].
-pub fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
+pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
     match error {
         CliError::NoRepository => CliDiagnostic::with_hint(
             "not in an ord repository (no .ord directory here or above)",
@@ -271,7 +271,7 @@ pub fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         ),
         CliError::Verify { position, reason } => CliDiagnostic::with_hint(
             format!("verification failed at operation {position}: {reason}"),
-            "run 'ord op log' or inspect '.ord/signers' and restore from backup if the log is corrupted",
+            "keep .ord intact; run 'ord verify --repair --dry-run' to check if the operation log prefix can be salvaged, or run 'ord bugreport' to collect sanitized diagnostics",
         ),
         CliError::ProofShowInvalid(msg) => CliDiagnostic::with_hint(
             format!("invalid proof bundle: {msg}"),
@@ -342,7 +342,7 @@ pub fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
 }
 
 /// Translates any [`KernelError`] into a plain-language [`CliDiagnostic`].
-pub fn format_kernel_diagnostic(error: &KernelError) -> CliDiagnostic {
+pub(crate) fn format_kernel_diagnostic(error: &KernelError) -> CliDiagnostic {
     match error {
         KernelError::Decode(decode) => format_decode_diagnostic(decode),
         KernelError::UnsupportedAlgorithm(alg) => CliDiagnostic::with_hint(
@@ -436,7 +436,7 @@ pub fn format_kernel_diagnostic(error: &KernelError) -> CliDiagnostic {
 }
 
 /// Translates any [`KeyStoreError`] into a plain-language [`CliDiagnostic`].
-pub fn format_keystore_diagnostic(error: &KeyStoreError) -> CliDiagnostic {
+pub(crate) fn format_keystore_diagnostic(error: &KeyStoreError) -> CliDiagnostic {
     match error {
         KeyStoreError::NoLocation => CliDiagnostic::with_hint(
             "no device key directory was found",
