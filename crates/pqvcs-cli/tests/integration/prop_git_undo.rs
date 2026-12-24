@@ -573,6 +573,8 @@ fn do_undo(ord: &OrdHarness, state: &mut CaseState, step: StepContext) -> bool {
             op: None,
             selective: false,
             run: None,
+            revision: None,
+            parent: None,
             yes: false,
             force: false,
             dry_run: false,

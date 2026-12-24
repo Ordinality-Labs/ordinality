@@ -1,4 +1,4 @@
-//! Repository-relative path normalization helpers for `ord save`.
+//! Repository-relative path normalization helpers for `ord save` and related commands.
 
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
