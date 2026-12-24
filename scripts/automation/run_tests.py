@@ -108,6 +108,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "Dockerfile": ("test_ci_runner",),
     "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks"),
     "scripts/check.sh": (
+        "test_check_debuginfo",
         "test_check_static_workers",
         "test_generate_firewall_graph",
         "test_gha_sccache_and_scoped_caches",
@@ -115,12 +116,14 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_sparse_registry_config",
     ),
     "scripts/check.ps1": (
+        "test_check_debuginfo",
         "test_check_ps1",
         "test_check_static_workers",
         "test_generate_firewall_graph",
         "test_sparse_registry_config",
     ),
     "scripts/generate-firewall-graph.py": ("test_generate_firewall_graph",),
+    ".config/linux-shard-weights.json": ("test_ci_scope",),
     ".config/windows-shard-weights.json": ("test_check_ps1", "test_windows_shard_weights"),
     "scripts/update-windows-shard-weights.py": ("test_windows_shard_weights",),
     "scripts/check-action-pins.py": ("test_check_action_pins", "test_githooks"),
@@ -168,6 +171,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/githooks_test_support.py": ("test_githooks",),
     "scripts/automation/harness_helpers.py": (
         "test_check_action_pins",
+        "test_check_debuginfo",
         "test_check_ps1",
         "test_check_static_workers",
         "test_ci_runner",

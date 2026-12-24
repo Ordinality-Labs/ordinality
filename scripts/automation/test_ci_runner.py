@@ -275,9 +275,12 @@ class WarmCacheScriptTest(unittest.TestCase):
                 "cargo build --locked -p pqvcs-sign",
                 "cargo build --locked -p pqvcs-cli --bin ord",
                 "cargo nextest run --locked --no-run --profile ci -p pqvcs-cli --features fault-injection --test fault_integration",
-                "cargo test --locked --no-run -p pqvcs-hosted-client --lib",
             ):
                 self.assertIn(expected, commands)
+            self.assertNotIn(
+                "cargo test --locked --no-run -p pqvcs-hosted-client --lib",
+                commands,
+            )
 
             env_lines = env_log.read_text(encoding="utf-8").splitlines()
             self.assertTrue(env_lines and all("DEV=0 TEST=0" in line for line in env_lines), env_lines)
