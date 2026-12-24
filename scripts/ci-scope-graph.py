@@ -16,6 +16,7 @@ import argparse
 import fnmatch
 import sys
 import tomllib
+from collections.abc import Iterable
 from pathlib import Path
 
 FAULT_ROOTS = frozenset({"pqvcs-cli", "pqvcs-cli-wc", "pqvcs-cli-git"})
@@ -250,6 +251,9 @@ def _extract_workspace_deps(
 
 def load_workspace_closures(
     repo_root: Path,
+    *,
+    roots: Iterable[str] | None = None,
+    include_root_dev: bool = True,
 ) -> tuple[dict[str, str], dict[str, tuple[frozenset[str], frozenset[str]]]]:
     root_manifest = _load_toml(repo_root / "Cargo.toml")
     workspace = root_manifest.get("workspace")
@@ -285,7 +289,12 @@ def load_workspace_closures(
         if _has_doctests(member_path, manifest):
             doctest_crates.add(pkg_name)
 
-    required_roots = FAULT_ROOTS | NO_DEFAULT_ROOTS | E5_STATIC_ROOTS
+    custom_roots = frozenset(roots) if roots is not None else None
+    required_roots = (
+        custom_roots
+        if custom_roots is not None
+        else (FAULT_ROOTS | NO_DEFAULT_ROOTS | E5_STATIC_ROOTS)
+    )
     missing_roots = sorted(required_roots - set(pkg_to_member_dir))
     if missing_roots:
         raise ValueError(f"Missing expected workspace crates: {', '.join(missing_roots)}")
@@ -312,11 +321,16 @@ def load_workspace_closures(
             include_dev=True,
         )
 
-    def compute_closure(roots: frozenset[str]) -> tuple[frozenset[str], frozenset[str]]:
-        seen: set[str] = set(roots)
+    def compute_closure(
+        closure_roots: frozenset[str],
+        *,
+        with_root_dev: bool = True,
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        seen: set[str] = set(closure_roots)
         stack: list[str] = []
-        for root_pkg in sorted(roots):
-            for dep in sorted(direct_deps_with_dev[root_pkg]):
+        root_dep_map = direct_deps_with_dev if with_root_dev else direct_deps_no_dev
+        for root_pkg in sorted(closure_roots):
+            for dep in sorted(root_dep_map[root_pkg]):
                 if dep not in seen:
                     seen.add(dep)
                     stack.append(dep)
@@ -326,7 +340,12 @@ def load_workspace_closures(
                 if dep not in seen:
                     seen.add(dep)
                     stack.append(dep)
-        return roots, frozenset(seen - roots)
+        return closure_roots, frozenset(seen - closure_roots)
+
+    if custom_roots is not None:
+        return member_dir_to_pkg, {
+            "custom": compute_closure(custom_roots, with_root_dev=include_root_dev),
+        }
 
     e5_roots = E5_STATIC_ROOTS | frozenset(doctest_crates)
     closures = {
