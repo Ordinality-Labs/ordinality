@@ -78,7 +78,7 @@ fn save_with_terminal(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    let (message, repo) = if args.message.is_none() && is_terminal {
+    let (message, repo, signer_kind) = if args.message.is_none() && is_terminal {
         let (editor_spec, template, repo_root, config, colocated, signer_kind) = {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
             let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
@@ -153,7 +153,7 @@ fn save_with_terminal(
             crate::hooks::run_commit_msg(&repo_root, &config, colocated, signer_kind, &prompted)?
         };
         let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-        (Some(final_message), repo)
+        (Some(final_message), repo, signer_kind)
     } else {
         let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
         let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
@@ -169,7 +169,7 @@ fn save_with_terminal(
             eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
-            if crate::hooks::has_pre_save_hooks(repo.root(), repo.config(), colocated)? {
+            if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
                 let repo_root = repo.root().to_path_buf();
                 let config = repo.config().clone();
                 // Drop `repo` and its write lock before running any hook subprocess.
@@ -198,7 +198,7 @@ fn save_with_terminal(
                 repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
             }
         }
-        (resolved_message, repo)
+        (resolved_message, repo, signer_kind)
     };
 
     let mut idx = super::open_index_write(&repo)?;
@@ -342,13 +342,37 @@ fn save_with_terminal(
         bridge.set_wc_state(scan.state);
         Ok(())
     };
+    let post_save_root = repo.root().to_path_buf();
+    let post_save_config = repo.config().clone();
     persist_wc_state()
         .and_then(|()| crate::term::print_human(&text, ctx.presentation()))
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
-        })
+        })?;
+    // Release the repository write lock before running `post-save` hooks so
+    // hooks can invoke read-only `ord` commands without lock contention.
+    drop(bridge);
+    drop(signer);
+    drop(idx);
+    drop(repo);
+    if !args.no_verify {
+        match crate::hooks::has_post_save_hooks(&post_save_root, &post_save_config) {
+            Ok(true) => {
+                if let Err(err) =
+                    crate::hooks::run_post_save(&post_save_root, &post_save_config, signer_kind)
+                {
+                    eprintln!("ord: warning: {err}");
+                }
+            }
+            Ok(false) => {}
+            Err(err) => {
+                eprintln!("ord: warning: {err}");
+            }
+        }
+    }
+    Ok(())
 }
 
 struct TreeDiffSummary {

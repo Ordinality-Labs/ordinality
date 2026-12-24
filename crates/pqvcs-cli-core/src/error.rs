@@ -73,13 +73,16 @@ pub enum CliError {
     /// `ord gc` refused to prune because locally-only promised work or active recovery markers exist.
     #[error("{0}")]
     GcBlocked(String),
-    /// A pre-save hook could not be validated, started, or exited non-zero.
+    /// A lifecycle hook could not be validated, started, timed out, or exited non-zero.
     #[error(
-        "pre-save hook '{}' failed: {}",
+        "{} hook '{}' failed: {}",
+        crate::display::escape(.stage.as_bytes()),
         crate::display::escape(.hook.as_bytes()),
         crate::display::escape(.reason.as_bytes())
     )]
     HookFailed {
+        /// The lifecycle hook stage (e.g. `pre-save`, `commit-msg`, `post-save`, `pre-push`).
+        stage: String,
         /// The hook identifier or path, before display escaping.
         hook: String,
         /// Why the hook failed, before display escaping.
