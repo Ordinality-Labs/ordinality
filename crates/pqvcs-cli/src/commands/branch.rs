@@ -29,11 +29,21 @@ use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 
+/// Top-level arguments of `ord branch` (and `ord bookmark`).
+#[derive(Debug, Args)]
+pub struct BranchArgs {
+    /// Branch subcommand (defaults to `list` when omitted).
+    #[command(subcommand)]
+    pub subcommand: Option<BranchCommand>,
+}
+
 /// Subcommands of `ord branch`.
 #[derive(Debug, Subcommand)]
 pub enum BranchCommand {
     /// List local branches in the current view.
     List(BranchListArgs),
+    /// Create a new local branch pointing to a saved revision.
+    Create(BranchCreateArgs),
     /// Create or move a local branch pointing to a saved revision.
     Set(BranchSetArgs),
     /// Delete a local branch from the current view.
@@ -43,6 +53,16 @@ pub enum BranchCommand {
 /// Arguments of `ord branch list`.
 #[derive(Debug, Args)]
 pub struct BranchListArgs {}
+
+/// Arguments of `ord branch create`.
+#[derive(Debug, Args)]
+pub struct BranchCreateArgs {
+    /// Branch name (must be a valid Git branch ref name).
+    pub name: String,
+    /// Target revision (defaults to `@-`).
+    #[arg(short = 'r', long = "revision", value_name = "REV")]
+    pub revision: Option<String>,
+}
 
 /// Arguments of `ord branch set`.
 #[derive(Debug, Args)]
@@ -67,12 +87,26 @@ pub struct BranchDeleteArgs {
     pub force: bool,
 }
 
-/// Dispatches an `ord branch` subcommand.
-pub fn branch(command: &BranchCommand, ctx: &RunContext) -> Result<(), CliError> {
-    match command {
-        BranchCommand::List(args) => list(args, ctx),
-        BranchCommand::Set(args) => set(args, ctx),
-        BranchCommand::Delete(args) => delete(args, ctx),
+/// Dispatches an `ord branch` invocation.
+pub fn branch(args: &BranchArgs, ctx: &RunContext) -> Result<(), CliError> {
+    match &args.subcommand {
+        None => list(&BranchListArgs {}, ctx),
+        Some(BranchCommand::List(list_args)) => list(list_args, ctx),
+        Some(BranchCommand::Create(create_args)) => set_branch(
+            &create_args.name,
+            create_args.revision.as_deref(),
+            false,
+            "branch create",
+            ctx,
+        ),
+        Some(BranchCommand::Set(set_args)) => set_branch(
+            &set_args.name,
+            set_args.revision.as_deref(),
+            set_args.force,
+            "branch set",
+            ctx,
+        ),
+        Some(BranchCommand::Delete(del_args)) => delete(del_args, ctx),
     }
 }
 
@@ -221,8 +255,14 @@ fn list(_args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
     write_stdout(&out)
 }
 
-fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
-    validate_branch_name(&args.name)?;
+fn set_branch(
+    name: &str,
+    revision: Option<&str>,
+    force: bool,
+    json_cmd: &'static str,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
+    validate_branch_name(name)?;
 
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -240,7 +280,7 @@ fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ))?;
         let view = load_view(repo.store(), &view_id)?;
 
-        let rev_expr = args.revision.as_deref().unwrap_or("@-");
+        let rev_expr = revision.unwrap_or("@-");
         let target = revset::resolve(&repo, &idx, rev_expr)?;
         if target == *repo.workspace_working_copy(&view)? {
             return Err(CliError::Branch(
@@ -249,7 +289,7 @@ fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ));
         }
 
-        let name_bytes = args.name.as_bytes();
+        let name_bytes = name.as_bytes();
         if let Some(conflict) = find_branch_conflict(view.branches(), name_bytes) {
             return Err(CliError::Branch(format!(
                 "cannot create branch '{}': conflicts with existing branch '{}'; delete '{}' or choose a different name",
@@ -259,7 +299,7 @@ fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             )));
         }
         let previous = view.branch(name_bytes).cloned();
-        if previous.is_some() && !args.force {
+        if previous.is_some() && !force {
             return Err(CliError::Branch(format!(
                 "branch '{}' already exists; pass --force to move it",
                 escape(name_bytes)
@@ -284,17 +324,17 @@ fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         &repo,
         &mut idx,
         signer.resolve()?,
-        op_type::RESTORE,
+        op_type::BRANCH,
         &next_view,
-        std::slice::from_ref(repo.workspace_working_copy(&next_view)?),
+        &[],
         None,
     )?;
 
-    let name_bytes = args.name.as_bytes();
+    let name_bytes = name.as_bytes();
     let created = previous.is_none();
     let output = if ctx.is_json() {
         json::success(
-            "branch set",
+            json_cmd,
             Json::Object(vec![
                 ("name", Json::text(escape(name_bytes))),
                 ("revision", Json::text(format_object_id(&target))),
@@ -379,9 +419,9 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
         &repo,
         &mut idx,
         signer.resolve()?,
-        op_type::RESTORE,
+        op_type::BRANCH,
         &next_view,
-        std::slice::from_ref(repo.workspace_working_copy(&next_view)?),
+        &[],
         None,
     )?;
 

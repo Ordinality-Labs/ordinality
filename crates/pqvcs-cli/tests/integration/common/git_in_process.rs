@@ -98,6 +98,7 @@ pub fn save_message_in_process(ord: &OrdHarness, message: &str, allow_empty: boo
             message: Some(message.to_owned()),
             include: Vec::new(),
             allow_empty,
+            amend: false,
             no_verify: false,
             verbose: false,
             paths: Vec::new(),

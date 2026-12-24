@@ -425,6 +425,7 @@ fn save_tty_checks_nothing_to_save_and_errors_when_no_editor_configured() {
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
+        amend: false,
         verbose: false,
         paths: Vec::new(),
     };
@@ -504,6 +505,7 @@ fn save_tty_launches_editor_releases_lock_and_picks_up_concurrent_edits() {
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
+        amend: false,
         verbose: false,
         paths: Vec::new(),
     };
@@ -591,6 +593,7 @@ fn save_tty_abort_and_missing_editor_leave_oplog_unchanged_and_defer_hooks() {
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
+        amend: false,
         verbose: false,
         paths: Vec::new(),
     };
@@ -736,6 +739,7 @@ fn save_tty_resolves_layered_editor_precedence_and_path_fallback() {
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
+        amend: false,
         verbose: false,
         paths: Vec::new(),
     };
@@ -812,6 +816,7 @@ fn save_tty_reuses_pre_editor_scan_and_falls_back_on_concurrent_edit_or_hook() {
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
+        amend: false,
         verbose: false,
         paths: Vec::new(),
     };

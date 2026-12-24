@@ -1158,6 +1158,7 @@ fn run_case(seed: u64, template: &RepoTemplate, base: &str) -> Result<(), TestCa
                     message: Some("setup export".to_owned()),
                     include: Vec::new(),
                     allow_empty: true,
+                    amend: false,
                     no_verify: false,
                     verbose: false,
                     paths: Vec::new(),

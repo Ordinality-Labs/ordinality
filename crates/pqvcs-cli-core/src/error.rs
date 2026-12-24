@@ -237,6 +237,9 @@ pub enum CliError {
     /// `ord switch` failed.
     #[error("{0}")]
     Switch(String),
+    /// `ord stash` failed.
+    #[error("{0}")]
+    Stash(String),
     /// `ord shelve` failed.
     #[error("{0}")]
     Shelve(String),
@@ -455,6 +458,7 @@ impl CliError {
             Self::WorkspaceForgotten(_) => "workspace_forgotten",
             Self::Branch(_) => "branch_error",
             Self::Switch(_) => "switch_error",
+            Self::Stash(_) => "stash_error",
             Self::Shelve(_) => "shelve_error",
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",

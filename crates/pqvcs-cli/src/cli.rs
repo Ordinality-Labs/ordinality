@@ -18,7 +18,7 @@ mod tests;
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
-use crate::commands::branch::{self, BranchCommand};
+use crate::commands::branch::{self, BranchArgs, BranchCommand};
 use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
@@ -49,6 +49,7 @@ use crate::commands::shelve::{self, ShelveCommand};
 use crate::commands::show::{self, ShowArgs};
 use crate::commands::split::{self, SplitArgs};
 use crate::commands::squash::{self, SquashArgs};
+use crate::commands::stash::{self, StashArgs, StashCommand};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::switch::{self, SwitchArgs};
 use crate::commands::tag::{self, TagCommand};
@@ -213,6 +214,14 @@ enum Command {
     RangeDiff(RangeDiffArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
+    /// List, create, move, or delete named branches.
+    #[command(visible_alias = "bookmark")]
+    Branch(BranchArgs),
+    /// Switch the working copy onto a branch or revision.
+    #[command(visible_alias = "checkout")]
+    Switch(SwitchArgs),
+    /// Stash, list, pop, or drop uncommitted working-copy edits.
+    Stash(StashArgs),
     /// Update the description of a revision.
     Describe(DescribeArgs),
     /// Fold changes from one revision into another.
@@ -280,11 +289,6 @@ enum Command {
     File(FileCommand),
     /// Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`).
     Blame(FileAnnotateArgs),
-    /// Create, list, move, or delete local branches.
-    #[command(subcommand)]
-    Branch(BranchCommand),
-    /// Switch branches or detach HEAD at a revision.
-    Switch(SwitchArgs),
     /// Create, list, or delete lightweight tags.
     #[command(subcommand)]
     Tag(TagCommand),
@@ -501,7 +505,9 @@ fn command_name(command: &Command) -> &'static str {
         Command::Git(cmd) => match cmd {
             GitCommand::Colocate(_) => "git colocate",
             GitCommand::Sync(_) => "git sync",
+            GitCommand::Clone(_) => "git clone",
             GitCommand::Fetch(_) => "git fetch",
+            GitCommand::Pull(_) => "git pull",
             GitCommand::Push(_) => "git push",
             GitCommand::Lfs(_) => "git lfs",
             GitCommand::Submodule(_) => "git submodule",
@@ -514,12 +520,19 @@ fn command_name(command: &Command) -> &'static str {
             FileCommand::Search(_) => "file search",
         },
         Command::Blame(_) => "file annotate",
-        Command::Branch(cmd) => match cmd {
-            BranchCommand::List(_) => "branch list",
-            BranchCommand::Set(_) => "branch set",
-            BranchCommand::Delete(_) => "branch delete",
+        Command::Branch(args) => match &args.subcommand {
+            None | Some(BranchCommand::List(_)) => "branch list",
+            Some(BranchCommand::Create(_)) => "branch create",
+            Some(BranchCommand::Set(_)) => "branch set",
+            Some(BranchCommand::Delete(_)) => "branch delete",
         },
         Command::Switch(_) => "switch",
+        Command::Stash(args) => match &args.subcommand {
+            None | Some(StashCommand::List(_)) => "stash list",
+            Some(StashCommand::Push(_)) => "stash push",
+            Some(StashCommand::Pop(_)) => "stash pop",
+            Some(StashCommand::Drop(_)) => "stash drop",
+        },
         Command::Tag(cmd) => match cmd {
             TagCommand::List(_) => "tag list",
             TagCommand::Set(_) => "tag set",
@@ -558,7 +571,13 @@ fn supports_json(command: &Command) -> bool {
         Command::File(FileCommand::Show(_)) | Command::Completions(_) => false,
         Command::Agent(args) if args.subcommand.is_none() => false,
         Command::Op(OpCommand::Restore(_)) => false,
-        Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
+        Command::Git(
+            GitCommand::Clone(_)
+            | GitCommand::Pull(_)
+            | GitCommand::Lfs(_)
+            | GitCommand::Submodule(_),
+        ) => false,
+        Command::Stash(args) => matches!(args.subcommand, None | Some(StashCommand::List(_))),
         Command::Proof(ProofCommand::Protect(_)) => false,
         Command::Hosted(cmd) => matches!(
             &**cmd,
@@ -621,6 +640,9 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Show(a) => show::show(a, &ctx),
         Command::RangeDiff(a) => range_diff::range_diff(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
+        Command::Branch(a) => branch::branch(a, &ctx),
+        Command::Switch(a) => switch::switch(a, &ctx),
+        Command::Stash(a) => stash::stash(a, &ctx),
         Command::Describe(a) => describe::describe(a, &ctx),
         Command::Squash(a) => squash::squash(a, &ctx),
         Command::Split(a) => split::split(a, &ctx),
@@ -652,8 +674,6 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Git(command) => git::git(command, &ctx),
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
-        Command::Branch(command) => branch::branch(command, &ctx),
-        Command::Switch(a) => switch::switch(a, &ctx),
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
@@ -700,6 +720,7 @@ fn command_label(command: &Command) -> &'static str {
         Command::Blame(_) => "blame",
         Command::Branch(_) => "branch",
         Command::Switch(_) => "switch",
+        Command::Stash(_) => "stash",
         Command::Tag(_) => "tag",
         Command::Key(_) => "key",
         Command::Rehearse(_) => "rehearse",
