@@ -1,14 +1,20 @@
 //! Git executable discovery and plumbing commands.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Write};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
 use std::sync::Mutex;
 
 use pqvcs_cli_core::CliError;
+
+mod batch;
+pub use batch::Batch;
 
 /// The oldest Git version the bridge supports.
 const MINIMUM_VERSION: (u32, u32, u32) = (2, 34, 0);
@@ -70,79 +76,6 @@ pub struct Unavailable(
     pub &'static str,
 );
 
-/// A long-running Git child with piped input and output.
-///
-/// The child implements [`Read`], [`BufRead`], and [`Write`]. Its standard
-/// error is null: batch protocols report protocol errors on standard output,
-/// and an unpiped error stream cannot deadlock the child while the Bridge is
-/// waiting for an answer. Dropping the child closes its input and terminates
-/// it if it does not exit by itself.
-#[derive(Debug)]
-pub struct Batch {
-    child: Child,
-    stdin: Option<BufWriter<ChildStdin>>,
-    stdout: BufReader<ChildStdout>,
-}
-
-impl Read for Batch {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.stdout.read(buf)
-    }
-}
-
-impl BufRead for Batch {
-    fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        self.stdout.fill_buf()
-    }
-
-    fn consume(&mut self, amt: usize) {
-        self.stdout.consume(amt);
-    }
-}
-
-impl Write for Batch {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match &mut self.stdin {
-            Some(stdin) => stdin.write(buf),
-            None => Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "batch stdin is closed",
-            )),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match &mut self.stdin {
-            Some(stdin) => stdin.flush(),
-            None => Ok(()),
-        }
-    }
-}
-
-impl Drop for Batch {
-    fn drop(&mut self) {
-        if let Some(mut stdin) = self.stdin.take() {
-            let _ = stdin.flush();
-            drop(stdin);
-        }
-        if matches!(self.child.try_wait(), Ok(Some(_))) {
-            return;
-        }
-        for delay_ms in [0u64, 1, 2, 5, 10, 20, 50] {
-            if delay_ms == 0 {
-                std::thread::yield_now();
-            } else {
-                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-            }
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
-                return;
-            }
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 type GitVersion = (u32, u32, u32);
 type VersionCache = BTreeMap<PathBuf, GitVersion>;
 
@@ -155,10 +88,51 @@ struct ExecutableEnvKey {
     msystem: Option<OsString>,
 }
 
+thread_local! {
+    static EXECUTABLE_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Restores the calling thread's explicit Git executable override when dropped.
+#[derive(Debug)]
+pub struct GitExecutableGuard {
+    previous: Option<PathBuf>,
+    _not_send: PhantomData<Rc<()>>,
+}
+
+impl Drop for GitExecutableGuard {
+    fn drop(&mut self) {
+        EXECUTABLE_OVERRIDE.with(|cell| *cell.borrow_mut() = self.previous.take());
+    }
+}
+
+/// Temporarily overrides the Git executable for the calling thread without
+/// mutating process-global environment variables.
+pub fn override_executable(exe: PathBuf) -> GitExecutableGuard {
+    let previous = EXECUTABLE_OVERRIDE.with(|cell| cell.borrow_mut().replace(exe));
+    GitExecutableGuard {
+        previous,
+        _not_send: PhantomData,
+    }
+}
+
+fn current_executable_override() -> Option<PathBuf> {
+    EXECUTABLE_OVERRIDE.with(|cell| cell.borrow().clone())
+}
+
+pub(crate) fn effective_ord_git() -> Option<OsString> {
+    current_executable_override()
+        .map(PathBuf::into_os_string)
+        .or_else(|| pqvcs_cli_core::env::var_os("ORD_GIT"))
+}
+
+pub(crate) fn effective_ord_git_bytes() -> Option<Vec<u8>> {
+    effective_ord_git().map(|value| value.as_encoded_bytes().to_vec())
+}
+
 impl ExecutableEnvKey {
     fn current() -> Self {
         Self {
-            ord_git: pqvcs_cli_core::env::var_os("ORD_GIT"),
+            ord_git: effective_ord_git(),
             path: pqvcs_cli_core::env::var_os("PATH"),
             pathext: pqvcs_cli_core::env::var_os("PATHEXT"),
             msystem: pqvcs_cli_core::env::var_os("MSYSTEM"),
@@ -648,11 +622,7 @@ fn spawn_batch(mut command: Command, name: &str) -> Result<Batch, CliError> {
         let _ = child.wait();
         return Err(git_error(name, None, "Git child stdout was not piped"));
     };
-    Ok(Batch {
-        child,
-        stdin: Some(BufWriter::new(stdin)),
-        stdout: BufReader::new(stdout),
-    })
+    Ok(Batch::new(child, stdin, stdout))
 }
 
 /// Runs a configured command with input on its stdin and returns stdout.
@@ -791,8 +761,11 @@ fn git_error(command: &str, status: Option<i32>, stderr: impl Into<String>) -> C
     }
 }
 
-/// Selects `ORD_GIT` when set, otherwise the first executable `git` on PATH.
+/// Selects an explicit thread-local override, else `ORD_GIT`, else `git` on PATH.
 fn select_executable() -> Option<PathBuf> {
+    if let Some(path) = current_executable_override() {
+        return pqvcs_cli_core::executable::is_executable(&path).then_some(path);
+    }
     if let Some(custom) = pqvcs_cli_core::env::var_os("ORD_GIT") {
         let path = PathBuf::from(custom);
         return pqvcs_cli_core::executable::is_executable(&path).then_some(path);

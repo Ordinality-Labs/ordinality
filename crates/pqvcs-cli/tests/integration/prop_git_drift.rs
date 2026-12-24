@@ -12,18 +12,21 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::LazyLock;
 
+use pqvcs_cli::commands::save::SaveArgs;
 use pqvcs_cli::git::mapping;
 use pqvcs_cli::git::objects::LooseWriter;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::history::View;
 use proptest::prelude::*;
 
 use crate::common::fixture::copy_dir_linking_objects;
 use crate::common::git::{
-    git_id_from_hex as git_id, git_ok, git_refs as refs, git_sync_in_process, ord_command, ord_ok,
-    try_git_sync_in_process, write_loose_commit,
+    git_id_from_hex as git_id, git_ok, git_refs as refs, git_sync_in_process,
+    init_default_in_process, save_message_in_process, try_git_sync_in_process,
+    try_save_with_git_shim_in_process, write_loose_commit,
 };
 use crate::common::{current_view as load_view, trimmed_text as text, OrdHarness};
 use crate::git_common::{init_git, isolate_git, test_git_shim};
@@ -178,9 +181,9 @@ fn template() -> &'static Template {
 
 fn build_template() -> Template {
     let ord = OrdHarness::new("git-drift-template");
-    ord_ok(&ord, &["init"]);
+    init_default_in_process(&ord);
     write(&ord, "story.txt", b"base\n");
-    ord_ok(&ord, &["save", "-m", "base"]);
+    save_message_in_process(&ord, "base", false);
     let base = text(&git_ok(&ord, &["rev-parse", "--verify", MAIN_REF]));
     let base_tree = text(&git_ok(
         &ord,
@@ -243,11 +246,6 @@ struct RaceEnv<'a> {
     case: &'a CaseInput,
 }
 
-struct RaceCommand<'a> {
-    env: RaceEnv<'a>,
-    args: &'a [&'a str],
-}
-
 impl RaceGit {
     fn new(ord: &OrdHarness, shim: &Path) -> Self {
         let trace = ord.dir().join("race-git-trace");
@@ -260,49 +258,41 @@ impl RaceGit {
         }
     }
 
-    fn configure(&self, command: &mut Command, input: RaceEnv<'_>) {
+    fn apply_vars(&self, input: RaceEnv<'_>, mut set: impl FnMut(&str, &std::ffi::OsStr)) {
         let hashes = input.hashes;
         let case = input.case;
-        command
-            .env("ORD_GIT", &self.exe)
-            .env("TEST_REAL_GIT", &self.real)
-            .env("TEST_GIT_DIR", input.ord.work().join(".git"))
-            .env("TEST_WORK_TREE", input.ord.work())
-            .env("TEST_TRACE", &self.trace)
-            .env("TEST_DONE", &self.done)
-            .env(
-                "TEST_INJECT_MAIN_COMMIT",
-                injected_hash(hashes, INJECT_MAIN),
-            )
-            .env(
-                "TEST_INJECT_TOPIC_COMMIT",
-                injected_hash(hashes, INJECT_TOPIC),
-            )
-            .env(
-                "TEST_INJECT_PARKED_COMMIT",
-                injected_hash(hashes, INJECT_PARKED),
-            )
-            .env(
-                "TEST_INJECT_UNMANAGED_COMMIT",
-                injected_hash(hashes, INJECT_UNMANAGED),
-            )
-            .env(
-                "TEST_INJECT_HEAD_COMMIT",
-                injected_hash(hashes, INJECT_HEAD),
-            )
-            .env("TEST_BASE", &hashes.base)
-            .env("TEST_PARKED", &hashes.parked)
-            .env("TEST_INJECT_MAIN", case.main.name())
-            .env("TEST_INJECT_TOPIC", case.topic.name())
-            .env("TEST_INJECT_PARKED", case.parked.name())
-            .env("TEST_INJECT_UNMANAGED", case.unmanaged.name())
-            .env("TEST_INJECT_HEAD", case.head.name());
+        set("TEST_REAL_GIT", self.real.as_os_str());
+        set("TEST_GIT_DIR", input.ord.work().join(".git").as_os_str());
+        set("TEST_WORK_TREE", input.ord.work().as_os_str());
+        set("TEST_TRACE", self.trace.as_os_str());
+        set("TEST_DONE", self.done.as_os_str());
+        for (name, label) in [
+            ("TEST_INJECT_MAIN_COMMIT", INJECT_MAIN),
+            ("TEST_INJECT_TOPIC_COMMIT", INJECT_TOPIC),
+            ("TEST_INJECT_PARKED_COMMIT", INJECT_PARKED),
+            ("TEST_INJECT_UNMANAGED_COMMIT", INJECT_UNMANAGED),
+            ("TEST_INJECT_HEAD_COMMIT", INJECT_HEAD),
+        ] {
+            set(name, injected_hash(hashes, label).as_ref());
+        }
+        set("TEST_BASE", hashes.base.as_ref());
+        set("TEST_PARKED", hashes.parked.as_ref());
+        set("TEST_INJECT_MAIN", case.main.name().as_ref());
+        set("TEST_INJECT_TOPIC", case.topic.name().as_ref());
+        set("TEST_INJECT_PARKED", case.parked.name().as_ref());
+        set("TEST_INJECT_UNMANAGED", case.unmanaged.name().as_ref());
+        set("TEST_INJECT_HEAD", case.head.name().as_ref());
     }
 
-    fn command(&self, input: RaceCommand<'_>) -> Command {
-        let mut command = ord_command(input.env.ord, input.args);
-        self.configure(&mut command, input.env);
-        command
+    fn configure(&self, command: &mut Command, input: RaceEnv<'_>) {
+        command.env("ORD_GIT", &self.exe);
+        self.apply_vars(input, |k, v| {
+            command.env(k, v);
+        });
+    }
+
+    fn configure_env(&self, env: &mut EnvGuard, input: RaceEnv<'_>) {
+        self.apply_vars(input, |k, v| env.set(k, v));
     }
 
     fn trace(&self) -> String {
@@ -532,22 +522,28 @@ fn run_race(
     case: &CaseInput,
 ) -> Result<(), TestCaseError> {
     let race = RaceGit::new(&prepared.ord, &template.race_git);
-    let save_args = ["save", "-m", prepared.subject.as_str()];
-    let mut command = race.command(RaceCommand {
-        env: RaceEnv {
-            ord: &prepared.ord,
-            hashes: &prepared.hashes,
-            case,
-        },
-        args: &save_args,
-    });
-    let output = command.output().unwrap();
-    prop_assert!(
-        output.status.success(),
-        "ord save failed for {case:?}: stdout {}; stderr {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let save_args = SaveArgs {
+        message: Some(prepared.subject.clone()),
+        include: Vec::new(),
+        allow_empty: false,
+        amend: false,
+        no_verify: false,
+        verbose: false,
+        json: false,
+        paths: Vec::new(),
+    };
+    let race_env = RaceEnv {
+        ord: &prepared.ord,
+        hashes: &prepared.hashes,
+        case,
+    };
+    if let Err(error) =
+        try_save_with_git_shim_in_process(&prepared.ord, &save_args, &race.exe, |env| {
+            race.configure_env(env, race_env)
+        })
+    {
+        prop_assert!(false, "ord save failed for {case:?}: {error}");
+    }
     prop_assert!(
         race.trace().contains("done"),
         "the Git command was not injected before update-ref: {case:?}; trace {:?}",
