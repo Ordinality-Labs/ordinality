@@ -4,14 +4,15 @@
 //! through an ordinary `ord status`, and checks the signed records against the
 //! exact objects, refs, commit topology and trees real Git wrote.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
-use std::io::Write;
-
+use crate::in_process_helpers::{init_default_in_process, GitProbeInProcessExt};
 use pqvcs_cli::commands::save::SaveArgs;
 use pqvcs_cli::git::objects::parse_tree;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli_test_support::common::git::{
+    cat_file_batch_all, git_ok, git_stdin, init_git, GitProbe, RepoTemplate,
+};
+use pqvcs_cli_test_support::common::{self, checked, load, OrdHarness, Rng};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::git::{
     git_object_id, parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType,
@@ -21,12 +22,9 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use proptest::prelude::*;
-
-use crate::in_process_helpers::{init_default_in_process, GitProbeInProcessExt};
-use pqvcs_cli_test_support::common::git::{
-    cat_file_batch_all, git_ok, git_stdin, init_git, GitProbe, RepoTemplate,
-};
-use pqvcs_cli_test_support::common::{self, checked, load, OrdHarness, Rng};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::io::Write;
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const BASE_CONTENT: &[u8] = b"base\n";

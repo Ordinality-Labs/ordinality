@@ -1,24 +1,22 @@
-use std::ffi::OsString;
-use std::fs;
-use std::process::{Command, Output};
-use std::sync::OnceLock;
-
+use crate::cli_git_colocate::git_ok;
+#[cfg(unix)]
+use crate::cli_git_colocate::ord_command;
+use crate::git_common::{append_git_config, init_git, isolate_git, RepoTemplate};
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli_test_support::common::git::{colocated_repo, colocated_with_save_repo};
+use pqvcs_cli_test_support::common::{binary, shared_keys, OrdHarness};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
-
-use crate::cli_git_colocate::git_ok;
-#[cfg(unix)]
-use crate::cli_git_colocate::ord_command;
-use crate::git_common::{append_git_config, init_git, isolate_git, RepoTemplate};
-use pqvcs_cli_test_support::common::git::{colocated_repo, colocated_with_save_repo};
-use pqvcs_cli_test_support::common::{binary, shared_keys, OrdHarness};
+use std::ffi::OsString;
+use std::fs;
+use std::process::{Command, Output};
+use std::sync::OnceLock;
 
 pub(crate) fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
     crate::in_process_helpers::run_ord_in_process(ord, args)
@@ -29,11 +27,8 @@ fn colocated_with_save(name: &str) -> OrdHarness {
 }
 
 fn merge_in_progress(ord: &OrdHarness) {
-    fs::write(
-        ord.work().join(".git/MERGE_HEAD"),
-        b"0123456789012345678901234567890123456789\n",
-    )
-    .unwrap();
+    let path = ord.work().join(".git/MERGE_HEAD");
+    fs::write(path, b"0123456789012345678901234567890123456789\n").unwrap();
 }
 
 fn assert_merge_refusal(out: &Output) {

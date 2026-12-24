@@ -4,15 +4,14 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::in_process_helpers::OrdHarnessInProcessExt;
+use pqvcs_cli_test_support::common::{binary, TestDir};
 use pqvcs_wire_proofs::change_proof::{
     self, missing_dependencies, sha384, MissingDependency, RecordKind,
 };
 use pqvcs_wire_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
-
-use crate::in_process_helpers::OrdHarnessInProcessExt;
-use pqvcs_cli_test_support::common::{binary, TestDir};
 
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
 

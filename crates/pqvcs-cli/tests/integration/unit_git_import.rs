@@ -11,17 +11,16 @@ use pqvcs_cli::git::import::*;
 use pqvcs_cli::ops::record;
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::state::{Entry, PathState, WcRecord, WcState};
+use pqvcs_cli_test_support::common::lib_fixture::{
+    apply_to_command, fake_git, fixture, init, isolate_git_env, real_git, root, EnvGuard, Fixture,
+};
+use pqvcs_cli_test_support::common::trimmed_text as text;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitObjectType, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
-
-use pqvcs_cli_test_support::common::lib_fixture::{
-    apply_to_command, fake_git, fixture, init, isolate_git_env, real_git, root, EnvGuard, Fixture,
-};
-use pqvcs_cli_test_support::common::trimmed_text as text;
 
 fn store<T: Canonical>(repo: &Repo, value: &T) -> Result<ObjectId, CliError> {
     let bytes = value.encode()?;

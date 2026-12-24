@@ -6,9 +6,12 @@
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use crate::in_process_helpers::OrdHarnessInProcessExt;
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo, LOCK_WAIT_ENV};
+use pqvcs_cli_test_support::common::fixture::{Built, By};
+use pqvcs_cli_test_support::common::{ok_output as ok, stdout as text, OrdHarness};
 use pqvcs_kernel::crypto::{default_composite_algorithm, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -17,10 +20,6 @@ use pqvcs_kernel::log::MAX_OP_RECORD;
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
-
-use crate::in_process_helpers::OrdHarnessInProcessExt;
-use pqvcs_cli_test_support::common::fixture::{Built, By};
-use pqvcs_cli_test_support::common::{ok_output as ok, stdout as text, OrdHarness};
 
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
 

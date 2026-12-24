@@ -2,9 +2,17 @@
 
 use std::fs;
 
+use crate::cli_git_colocate::git_ok;
+use crate::in_process_helpers::OrdHarnessInProcessExt;
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli_test_support::common::fixture::Hist;
+use pqvcs_cli_test_support::common::git::colocated_repo;
+use pqvcs_cli_test_support::common::{
+    current_view, inspect_read_only, load_change as load_change_from_repo, read_work, text,
+    write_work, OrdHarness,
+};
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -15,15 +23,6 @@ use pqvcs_kernel::history::{
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
-
-use crate::cli_git_colocate::git_ok;
-use crate::in_process_helpers::OrdHarnessInProcessExt;
-use pqvcs_cli_test_support::common::fixture::Hist;
-use pqvcs_cli_test_support::common::git::colocated_repo;
-use pqvcs_cli_test_support::common::{
-    current_view, inspect_read_only, load_change as load_change_from_repo, read_work, text,
-    write_work, OrdHarness,
-};
 
 fn init_repo(ord: &OrdHarness) {
     let mut hist = Hist::for_ord(ord);

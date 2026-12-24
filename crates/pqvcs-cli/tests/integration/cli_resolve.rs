@@ -2,23 +2,22 @@
 
 use std::fs;
 
+use crate::in_process_helpers::OrdHarnessInProcessExt;
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
 use pqvcs_cli::wc::state::{PathState, WcState};
+use pqvcs_cli_test_support::common::{
+    agent_signer as build_agent_signer, init_repo, inspect, text, with_write_repo, write_work,
+    OrdHarness, TestDir,
+};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
-
-use crate::in_process_helpers::OrdHarnessInProcessExt;
-use pqvcs_cli_test_support::common::{
-    agent_signer as build_agent_signer, init_repo, inspect, text, with_write_repo, write_work,
-    OrdHarness, TestDir,
-};
 
 fn current_tree(repo: &Repo, idx: &OpIndex) -> Tree {
     let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();

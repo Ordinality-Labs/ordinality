@@ -944,7 +944,8 @@ mod tests {
             &["config", "core.editor", abort_editor.to_str().unwrap()],
         );
         fs::write(ord.work().join("hello.txt"), b"hi\n").unwrap();
-        let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
+        let oplog_path = ord.work().join(".ord/oplog");
+        let oplog_before = fs::read(&oplog_path).unwrap();
         let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
         let key_store = KeyStore::file(ord.key_dir());
         let args = SaveArgs {
@@ -970,10 +971,7 @@ mod tests {
             !cache_path.exists(),
             "colocated git core.editor lookup must not write config-cache"
         );
-        assert_eq!(
-            fs::read(ord.work().join(".ord/oplog")).unwrap(),
-            oplog_before
-        );
+        assert_eq!(fs::read(&oplog_path).unwrap(), oplog_before);
         // Now point Git's `core.editor` at the succeeding script and verify it wins over PATH.
         git_ok(
             &ord,

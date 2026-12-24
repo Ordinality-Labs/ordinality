@@ -6,23 +6,22 @@
 
 use std::fs::{self, File};
 
+use crate::in_process_helpers::OrdHarnessInProcessExt;
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
+use pqvcs_cli_test_support::common::fixture::ord_store_snapshot;
+use pqvcs_cli_test_support::common::{
+    agent_signer as build_agent_signer, current_view, init_repo, inspect, load_change, read_work,
+    with_write_repo, write_work, OrdHarness,
+};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Conflict, ConflictOrigin, EntryKind, Tree};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
-
-use crate::in_process_helpers::OrdHarnessInProcessExt;
-use pqvcs_cli_test_support::common::fixture::ord_store_snapshot;
-use pqvcs_cli_test_support::common::{
-    agent_signer as build_agent_signer, current_view, init_repo, inspect, load_change, read_work,
-    with_write_repo, write_work, OrdHarness,
-};
 
 pub(super) struct RunInfo {
     run: [u8; 16],

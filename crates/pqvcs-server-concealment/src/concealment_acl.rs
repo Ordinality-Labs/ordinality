@@ -34,6 +34,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use pqvcs_path_guard::{is_hfs_repository_alias, is_repository_alias, is_windows_reserved_device};
 use pqvcs_server_error::error::{ErrorClass, StorageFailure};
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::storage::{StorageFs, StorageObjectMetadata, StoragePath};
@@ -424,7 +425,7 @@ fn segment_invalid_position(segment: &[u8], start: usize) -> Option<usize> {
     if segment.is_empty() {
         return Some(start);
     }
-    if segment.ends_with(b".") {
+    if segment.ends_with(b".") || segment.ends_with(b" ") {
         return Some(start.saturating_add(segment.len().saturating_sub(1)));
     }
     for (offset, byte) in segment.iter().enumerate() {
@@ -440,21 +441,13 @@ fn segment_invalid_position(segment: &[u8], start: usize) -> Option<usize> {
                 .map_or(start, |position| start.saturating_add(position)),
         );
     }
-    if segment.eq_ignore_ascii_case(b".git") || segment.eq_ignore_ascii_case(b".ord") {
+    if is_repository_alias(segment)
+        || is_hfs_repository_alias(segment)
+        || is_windows_reserved_device(segment)
+    {
         return Some(start);
     }
-    let stem = segment
-        .split(|byte| *byte == b'.')
-        .next()
-        .unwrap_or(segment);
-    let upper = stem.to_ascii_uppercase();
-    let device = matches!(upper.as_slice(), b"CON" | b"PRN" | b"AUX" | b"NUL")
-        || matches!(
-            upper.as_slice(),
-            [b'C', b'O', b'M', digit] | [b'L', b'P', b'T', digit]
-                if matches!(digit, b'1'..=b'9')
-        );
-    device.then_some(start)
+    None
 }
 
 fn first_invalid_target_byte(path: &[u8]) -> Option<usize> {
@@ -975,17 +968,29 @@ pub(crate) mod tests {
 
     #[test]
     fn malformed_target_positions_are_exact() {
-        let request = request();
-        let roster = roster(Some(key_facts()));
-        let policy = base_policy();
+        let (request, roster, policy) = (request(), roster(Some(key_facts())), base_policy());
         for (path, position) in [
             (&b""[..], 0),
             (b"/leading", 0),
             (b"double//slash", 7),
             (b"trailing/", 9),
             (b"dot.", 3),
+            (b"space ", 5),
+            (b"dir/space ", 9),
             (b"bad\\slash", 3),
             (b".git/config", 0),
+            (".g\u{131}t/config".as_bytes(), 0),
+            (b"src/GIT~1", 4),
+            (b"src/ORD~1", 4),
+            ("src/.g\u{200c}it".as_bytes(), 4),
+            ("src/.o\u{feff}rd".as_bytes(), 4),
+            ("src/.g\u{200c}\u{131}t".as_bytes(), 4),
+            (b"src/.g\x01it", 4),
+            (b"src/COM0", 4),
+            (b"src/LPT0.txt", 4),
+            ("src/COM\u{b9}".as_bytes(), 4),
+            ("src/LPT\u{b2}.log".as_bytes(), 4),
+            ("src/COM\u{b3}".as_bytes(), 4),
             (b"**/x", 0),
         ] {
             let mut input = input(&request, &roster, &policy);
@@ -999,9 +1004,7 @@ pub(crate) mod tests {
 
     #[test]
     fn invalid_policy_error_preserves_canonical_decode_position() {
-        let request = request();
-        let roster = roster(Some(key_facts()));
-        let mut policy = base_policy();
+        let (request, roster, mut policy) = (request(), roster(Some(key_facts())), base_policy());
         policy.update_threshold = 3;
         let encoded = policy.encode().expect("encode malformed typed policy");
         let expected = Policy::decode(&encoded)
@@ -1043,13 +1046,10 @@ pub(crate) mod tests {
 
     #[test]
     fn replay_permit_enforces_replayed_prestate_purposes_and_keys() {
-        let prestate = pqvcs_server_identity::governance_test_fixtures::prestate();
-        let voter_account = pqvcs_server_identity::governance_test_fixtures::account(
-            pqvcs_server_identity::governance_test_fixtures::VOTER1,
-        );
-        let voter_key = pqvcs_server_identity::governance_test_fixtures::key(
-            pqvcs_server_identity::governance_test_fixtures::VOTER1,
-        );
+        use pqvcs_server_identity::governance_test_fixtures as fixtures;
+        let prestate = fixtures::prestate();
+        let voter_account = fixtures::account(fixtures::VOTER1);
+        let voter_key = fixtures::key(fixtures::VOTER1);
         let header = SignedHeader {
             profile: Profile::Strict,
             algorithm: SignatureAlgorithm::MlDsa87,
