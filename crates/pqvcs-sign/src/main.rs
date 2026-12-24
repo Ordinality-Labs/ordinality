@@ -22,6 +22,7 @@ use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use pqvcs_sign::git_signer::{self, GitSignerArgs};
 use pqvcs_sign::json;
 use pqvcs_sign::keys::{self, KeyArgs};
 use pqvcs_sign::output::{self, OutputMode};
@@ -70,6 +71,8 @@ enum Command {
     SetupCi(SetupCiArgs),
     /// Generate a new local or CI signing key and write it to a new file.
     Keygen(KeygenArgs),
+    /// Git gpg.program adapter for signing and verifying commits and tags.
+    GitSigner(GitSignerArgs),
 }
 
 impl Command {
@@ -81,6 +84,7 @@ impl Command {
             Self::Key(_) => "key",
             Self::SetupCi(_) => "setup-ci",
             Self::Keygen(_) => "keygen",
+            Self::GitSigner(_) => "git-signer",
         }
     }
 }
@@ -93,6 +97,7 @@ fn run(command: &Command, mode: OutputMode) -> Result<(), ToolError> {
         Command::Key(a) => keys::key_with_mode(a, mode),
         Command::SetupCi(a) => setup_ci::setup_ci_with_mode(a, mode),
         Command::Keygen(a) => setup_ci::keygen_with_mode(a, mode),
+        Command::GitSigner(a) => git_signer::git_signer_with_mode(a, mode),
     }
 }
 

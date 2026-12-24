@@ -70,6 +70,7 @@ mod backend_cli_setup_ci;
 mod backend_cli_sign;
 mod backend_cli_verify;
 mod backend_cli_version;
+mod backend_git_oidc_revocation;
 mod backend_prop_keystore;
 mod format_doc;
 mod prop_display;

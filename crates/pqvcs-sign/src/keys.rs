@@ -24,7 +24,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use clap::{Args, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretKey};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::error::{DAMAGED, NO_ATOMIC_CREATE, PERMISSIONS, WRONG_OWNER};
@@ -35,7 +35,9 @@ use zeroize::Zeroizing;
 use crate::display::escape;
 use crate::error::ToolError;
 use crate::json::{self, Json};
+use crate::oidc::{self, AttestOidcArgs};
 use crate::output::{self, OutputMode};
+use crate::revocation::{self, KeyRevokeArgs, KeyRotateArgs};
 use crate::version::interim_key_note;
 
 pub use pqvcs_keystore::file::MAX_KEY_FILE_LEN;
@@ -94,6 +96,20 @@ pub struct KeyArgs {
     /// The profile the key must have.
     #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
+    /// Optional key lifecycle subcommand (`rotate`, `revoke`, `attest-oidc`).
+    #[command(subcommand)]
+    pub action: Option<KeyCommand>,
+}
+
+/// Lifecycle subcommands under `pqvcs-sign key`.
+#[derive(Debug, Subcommand)]
+pub enum KeyCommand {
+    /// Rotate a signing key, generating a replacement key and signed rotation manifest.
+    Rotate(KeyRotateArgs),
+    /// Revoke a signing key, emitting or updating a signed revocation manifest.
+    Revoke(KeyRevokeArgs),
+    /// Bind an ephemeral signing key to a GitHub OIDC JWT and optional RFC 3161 timestamp.
+    AttestOidc(AttestOidcArgs),
 }
 
 /// Where the signing key came from.
@@ -206,6 +222,13 @@ pub fn key(args: &KeyArgs) -> Result<(), ToolError> {
 
 /// Like [`key`], formatting output according to `mode`.
 pub fn key_with_mode(args: &KeyArgs, mode: OutputMode) -> Result<(), ToolError> {
+    if let Some(action) = &args.action {
+        return match action {
+            KeyCommand::Rotate(a) => revocation::key_rotate_with_mode(a, mode),
+            KeyCommand::Revoke(a) => revocation::key_revoke_with_mode(a, mode),
+            KeyCommand::AttestOidc(a) => oidc::attest_oidc_with_mode(a, mode),
+        };
+    }
     let selected = select_key_with_env_and_mode(
         args.key_file.as_deref(),
         args.profile.map(Profile::from),

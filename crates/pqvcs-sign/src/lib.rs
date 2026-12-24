@@ -27,11 +27,16 @@ compile_error!(
 
 #[macro_use]
 pub mod output;
+pub(crate) mod base64;
 pub mod display;
 pub mod error;
+pub mod git_signer;
 pub mod json;
+pub(crate) mod json_parse;
 pub mod keys;
+pub mod oidc;
 mod regular_file;
+pub mod revocation;
 pub mod setup_ci;
 pub mod sign;
 #[cfg(all(debug_assertions, feature = "test-utils"))]

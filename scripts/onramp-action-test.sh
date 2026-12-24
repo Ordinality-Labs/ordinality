@@ -448,6 +448,166 @@ group_tamper() {
     check "a changed file exits 1" test "$changed" = 1
 }
 
+# 12. Keyless GitHub OIDC mode: ephemeral keypair, mock OIDC server issuing
+#     real RS256 JWT + offline JWKS snapshot, attestation generation, and
+#     offline `pqvcs-sign verify --oidc-repo`.
+group_oidc_keyless() {
+    if ! command -v python3 >/dev/null 2>&1 || ! python3 -c "import cryptography" >/dev/null 2>&1; then
+        echo "ok: keyless OIDC test skipped (python3 cryptography unavailable)"
+        passed=$((passed + 1))
+        return 0
+    fi
+    new_workspace oidc-keyless
+    local oidc_dir="$tmp/oidc-mock"
+    mkdir -p "$oidc_dir"
+    local port_file="$oidc_dir/port"
+    local jwks_file="$oidc_dir/jwks.json"
+    local server_log="$oidc_dir/server.log"
+
+    python3 - "$port_file" "$jwks_file" "$repo" > "$server_log" 2>&1 <<'PYEOF' &
+import base64, http.server, json, sys, time, urllib.parse
+from cryptography.hazmat.primitives.asymmetric import rsa, padding
+from cryptography.hazmat.primitives import hashes
+
+port_file, jwks_file, repo = sys.argv[1], sys.argv[2], sys.argv[3]
+priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+pub_nums = priv.public_key().public_numbers()
+
+def b64u(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+
+def int_bytes(n: int) -> bytes:
+    return n.to_bytes((n.bit_length() + 7) // 8, "big")
+
+jwks = {
+    "keys": [{
+        "kty": "RSA",
+        "kid": "mock-gh-oidc-1",
+        "alg": "RS256",
+        "use": "sig",
+        "n": b64u(int_bytes(pub_nums.n)),
+        "e": b64u(int_bytes(pub_nums.e)),
+    }]
+}
+with open(jwks_file, "w") as f:
+    json.dump(jwks, f)
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+    def do_GET(self):
+        if self.headers.get("Authorization") != "Bearer mock-oidc-bearer-secret":
+            self.send_response(401)
+            self.end_headers()
+            return
+        parsed = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        aud = qs.get("audience", [""])[0]
+        now = int(time.time())
+        header = {"alg": "RS256", "kid": "mock-gh-oidc-1", "typ": "JWT"}
+        payload = {
+            "iss": "https://token.actions.githubusercontent.com",
+            "sub": f"repo:{repo}:ref:refs/heads/main",
+            "aud": aud,
+            "repository": repo,
+            "workflow": "Release",
+            "sha": "0123456789abcdef0123456789abcdef01234567",
+            "ref": "refs/heads/main",
+            "iat": now - 10,
+            "nbf": now - 10,
+            "exp": now + 300,
+        }
+        signing_input = f"{b64u(json.dumps(header, separators=(',', ':')).encode())}.{b64u(json.dumps(payload, separators=(',', ':')).encode())}".encode("ascii")
+        sig = priv.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
+        jwt = f"{signing_input.decode('ascii')}.{b64u(sig)}"
+        body = json.dumps({"value": jwt}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+with open(port_file, "w") as f:
+    f.write(str(srv.server_address[1]))
+srv.handle_request()
+PYEOF
+    local server_pid=$!
+    local waited=0
+    while [ ! -s "$port_file" ] && [ "$waited" -lt 50 ]; do
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+    [ -s "$port_file" ] || { kill "$server_pid" 2>/dev/null || true; echo "FAILED: mock OIDC server did not start" >&2; exit 1; }
+    local port
+    port="$(cat "$port_file")"
+
+    run_action \
+        INPUT_KEY= \
+        INPUT_PROFILE="$profile" \
+        INPUT_UPLOAD=none \
+        ACTIONS_ID_TOKEN_REQUEST_URL="http://127.0.0.1:${port}/token?api-version=2.0" \
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN="mock-oidc-bearer-secret" \
+        PQVCS_OIDC_JWKS_FILE="$jwks_file" \
+        > "$log" 2>&1 || { cat "$log"; kill "$server_pid" 2>/dev/null || true; exit 1; }
+    wait "$server_pid" 2>/dev/null || true
+
+    check "keyless OIDC writes attestation files" test -f "$ws/dist/random.bin.pqsig.oidc.json"
+    check "keyless OIDC emits attestations output" test "$(output_lines attestations | wc -l)" = 4
+    check "keyless OIDC passes offline verify --oidc-repo" \
+        "$bin" verify --quiet --oidc-repo "$repo" --oidc-jwks "$jwks_file" -- "$ws/dist/random.bin"
+    check "keyless OIDC rejects wrong --oidc-repo" bash -c '
+        ! "$1" verify --quiet --oidc-repo "other/repo" --oidc-jwks "$2" -- "$3" 2>/dev/null
+    ' _ "$bin" "$jwks_file" "$ws/dist/random.bin"
+}
+
+# 13. Prebuilt release binary downloader (actions/sign/fetch-binary.sh):
+#     verifies SHA-384 on hit, fails closed on mismatch, and falls back when unset.
+group_prebuilt_binary() {
+    local ptmp="$tmp/prebuilt-test"
+    mkdir -p "$ptmp/runner-temp" "$ptmp/out"
+    local sha
+    if command -v sha384sum >/dev/null 2>&1; then
+        sha="$(sha384sum -- "$bin" | awk '{print tolower($1)}')"
+    else
+        sha="$(shasum -a 384 -- "$bin" | awk '{print tolower($1)}')"
+    fi
+
+    # Fallback when no pinned binary is configured.
+    : > "$ptmp/out/fallback.out"
+    env -u INPUT_BINARY_VERSION -u INPUT_BINARY_SHA384 -u INPUT_BINARY_URL \
+        RUNNER_OS=Linux RUNNER_ARCH=X64 RUNNER_TEMP="$ptmp/runner-temp" \
+        GITHUB_OUTPUT="$ptmp/out/fallback.out" \
+        "$bash_bin" "$root/actions/sign/fetch-binary.sh" > "$ptmp/out/fallback.log" 2>&1
+    check "fetch-binary falls back when unconfigured" grep -q '^prebuilt-hit=false$' "$ptmp/out/fallback.out"
+
+    # Verified hit using local file:// URL and matching SHA-384.
+    : > "$ptmp/out/hit.out"
+    env RUNNER_OS=Linux RUNNER_ARCH=X64 RUNNER_TEMP="$ptmp/runner-temp" \
+        GITHUB_OUTPUT="$ptmp/out/hit.out" \
+        INPUT_BINARY_VERSION="v0.1.0" \
+        INPUT_BINARY_SHA384="$sha" \
+        INPUT_BINARY_URL="file://${bin}" \
+        "$bash_bin" "$root/actions/sign/fetch-binary.sh" > "$ptmp/out/hit.log" 2>&1
+    check "fetch-binary succeeds on matching SHA-384" grep -q '^prebuilt-hit=true$' "$ptmp/out/hit.out"
+    check "fetch-binary logs verified SHA-384 digest" grep -q "sha384:${sha}" "$ptmp/out/hit.log"
+    check "fetch-binary installs executable binary" test -x "$ptmp/runner-temp/pqvcs-sign-target/release/pqvcs-sign"
+
+    # Mismatched SHA-384 fails closed.
+    local bad_sha
+    bad_sha="$(printf '0%.0s' {1..96})"
+    if env RUNNER_OS=Linux RUNNER_ARCH=X64 RUNNER_TEMP="$ptmp/runner-temp" \
+        GITHUB_OUTPUT="$ptmp/out/bad.out" \
+        INPUT_BINARY_VERSION="v0.1.0" \
+        INPUT_BINARY_SHA384="$bad_sha" \
+        INPUT_BINARY_URL="file://${bin}" \
+        "$bash_bin" "$root/actions/sign/fetch-binary.sh" > "$ptmp/out/bad.log" 2>&1; then
+        echo "FAILED: fetch-binary should fail closed on SHA-384 mismatch" >&2
+        exit 1
+    fi
+    check "fetch-binary fails closed on SHA-384 mismatch" grep -q 'SHA-384 mismatch' "$ptmp/out/bad.log"
+}
+
 jobs="${ONRAMP_TEST_JOBS:-4}"
 case "$jobs" in
     '' | *[!0-9]* | 0)
@@ -475,6 +635,8 @@ groups=(
     group_validate_only
     group_failures
     group_tamper
+    group_oidc_keyless
+    group_prebuilt_binary
 )
 
 declare -A pid_to_idx=()

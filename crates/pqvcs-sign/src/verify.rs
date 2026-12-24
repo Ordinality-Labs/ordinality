@@ -22,8 +22,13 @@ use crate::display::{escape, utc_time};
 use crate::error::ToolError;
 use crate::json::{self, Json};
 use crate::keys::{profile_name, ProfileArg};
+use crate::oidc::{
+    check_signing_time_within_oidc_window, load_offline_jwks, resolve_attestation_path,
+    verify_oidc_attestation, OfflineJwks, VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
+};
 use crate::output::{self, BatchOut, OutputMode};
 use crate::regular_file::open_regular_file;
+use crate::revocation::{load_revocation_manifest, RevocationManifest};
 use crate::sign::{name_bytes, SIGNATURE_SUFFIX};
 
 /// Maximum size of a `--key-file`, in bytes (64 KiB).
@@ -44,16 +49,31 @@ pub struct VerifyArgs {
         long = "key",
         value_name = "KEY_ID",
         value_parser = parse_key_id,
-        required_unless_present = "key_files"
+        required_unless_present_any = ["key_files", "oidc_repo", "oidc_issuer"]
     )]
     pub keys: Vec<KeyId>,
     /// Read pinned Key_IDs from this file (one 96-hex Key_ID per line; blank lines and `#` comments ignored). Repeat for several.
     #[arg(
         long = "key-file",
         value_name = "PATH",
-        required_unless_present = "keys"
+        required_unless_present_any = ["keys", "oidc_repo", "oidc_issuer"]
     )]
     pub key_files: Vec<PathBuf>,
+    /// Verify an OIDC-attested ephemeral key issued by this issuer URL (default: GitHub Actions).
+    #[arg(long = "oidc-issuer", value_name = "URL")]
+    pub oidc_issuer: Option<String>,
+    /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`).
+    #[arg(long = "oidc-repo", value_name = "OWNER/NAME")]
+    pub oidc_repo: Option<String>,
+    /// Path to an offline OIDC JWKS JSON snapshot (or set PQVCS_OIDC_JWKS_FILE).
+    #[arg(long = "oidc-jwks", value_name = "PATH")]
+    pub oidc_jwks: Option<PathBuf>,
+    /// Explicit OIDC attestation file (default: <FILE>.pqsig.oidc.json or oidc-attestation.json).
+    #[arg(long = "oidc-attestation", value_name = "PATH")]
+    pub oidc_attestation: Option<PathBuf>,
+    /// Signed revocation manifest (`pqvcs-sign key revoke` / `key rotate`) checked offline.
+    #[arg(long = "revocation-file", value_name = "PATH")]
+    pub revocation_file: Option<PathBuf>,
     /// The signature file (default: FILE.pqsig; one input only).
     #[arg(long, value_name = "S", conflicts_with = "sig_dir")]
     pub sig: Option<PathBuf>,
@@ -92,7 +112,7 @@ pub struct InspectArgs {
 }
 
 /// A Key_ID: exactly 96 hexadecimal characters, either case.
-fn parse_key_id(s: &str) -> Result<KeyId, String> {
+pub(crate) fn parse_key_id(s: &str) -> Result<KeyId, String> {
     let bad = || "expected a Key_ID: 96 hexadecimal characters".to_owned();
     if s.len() != KeyId::LEN.saturating_mul(2) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(bad());
@@ -130,6 +150,11 @@ fn parse_key_file_bytes(path: &Path, bytes: &[u8]) -> Result<Vec<KeyId>, ToolErr
         });
     }
     Ok(ids)
+}
+
+/// Loads pinned Key_IDs from a regular `--key-file`, capped at 64 KiB.
+pub(crate) fn load_key_file_public(path: &Path) -> Result<Vec<KeyId>, ToolError> {
+    load_key_file(path)
 }
 
 /// Loads pinned Key_IDs from a regular `--key-file`, capped at 64 KiB.
@@ -191,7 +216,7 @@ fn validate_sig_dir(dir: &Path) -> Result<(), ToolError> {
 
 /// Merges inline `--key` pins and `--key-file` pins, validating all key files
 /// before any artifact is read.
-fn load_pins(args: &VerifyArgs) -> Result<Vec<KeyId>, ToolError> {
+fn load_pins(args: &VerifyArgs, oidc_mode: bool) -> Result<Vec<KeyId>, ToolError> {
     let mut pins = args.keys.clone();
     for path in &args.key_files {
         for id in load_key_file(path)? {
@@ -200,7 +225,7 @@ fn load_pins(args: &VerifyArgs) -> Result<Vec<KeyId>, ToolError> {
             }
         }
     }
-    if pins.is_empty() {
+    if pins.is_empty() && !oidc_mode {
         return Err(ToolError::Verify(ArtifactError::NoPins));
     }
     Ok(pins)
@@ -246,19 +271,56 @@ fn resolve_sig_path(input: &Path, args: &VerifyArgs) -> Result<PathBuf, ToolErro
     Ok(PathBuf::from(p))
 }
 
-type FileVerifyOutcome = Result<(PathBuf, VerifiedArtifact), ToolError>;
+type FileVerifyOutcome =
+    Result<(PathBuf, VerifiedArtifact, Option<VerifiedOidcAttestation>), ToolError>;
 
-/// Verifies a single file against `pins` and `args`.
-fn verify_one(input: &Path, pins: &[KeyId], args: &VerifyArgs) -> FileVerifyOutcome {
+struct VerifyContext {
+    pins: Vec<KeyId>,
+    revocations: Option<RevocationManifest>,
+    oidc_jwks: Option<OfflineJwks>,
+    oidc_mode: bool,
+}
+
+/// Verifies a single file against `ctx` and `args`.
+fn verify_one(input: &Path, ctx: &VerifyContext, args: &VerifyArgs) -> FileVerifyOutcome {
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
+    let attested = if ctx.oidc_mode {
+        let jwks = ctx.oidc_jwks.as_ref().ok_or_else(|| {
+            ToolError::OidcVerification("missing offline OIDC JWKS snapshot".to_owned())
+        })?;
+        let issuer = args
+            .oidc_issuer
+            .as_deref()
+            .unwrap_or(DEFAULT_GITHUB_OIDC_ISSUER);
+        let att_path = resolve_attestation_path(&sig_path, args.oidc_attestation.as_deref());
+        let att = verify_oidc_attestation(&att_path, jwks, issuer, args.oidc_repo.as_deref())?;
+        if !ctx.pins.is_empty() && !ctx.pins.contains(&att.key_id) {
+            return Err(ToolError::Verify(ArtifactError::KeyNotPinned {
+                signer: att.key_id,
+            }));
+        }
+        if let Some(ref rev) = ctx.revocations {
+            rev.check_not_revoked(&att.key_id)?;
+        }
+        Some(att)
+    } else {
+        None
+    };
+
+    let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
+    let effective_pins: &[KeyId] = match &oidc_pin {
+        Some(p) => p,
+        None => &ctx.pins,
+    };
+
     let file = open_regular_file(input)?;
     let expected_name = match &args.name {
         Some(n) => n.as_bytes().to_vec(),
         None => input.file_name().map(name_bytes).unwrap_or_default(),
     };
     let opts = VerifyOptions {
-        pins,
+        pins: effective_pins,
         profile: args.profile.map(Profile::from),
         digest_pin: args.digest.as_ref(),
         expected_name: &expected_name,
@@ -271,27 +333,62 @@ fn verify_one(input: &Path, pins: &[KeyId], args: &VerifyArgs) -> FileVerifyOutc
         ArtifactError::Io(source) => io_error(input, source),
         other => other.into(),
     })?;
-    Ok((sig_path, v))
+    if let Some(ref rev) = ctx.revocations {
+        rev.check_not_revoked(&v.key_id)?;
+    }
+    if let Some(ref att) = attested {
+        check_signing_time_within_oidc_window(v.claims.signing_time, att)?;
+    }
+    Ok((sig_path, v, attested))
 }
 
 /// Verifies a single file using a shared [`ArtifactVerifier`] and per-worker
 /// [`ArtifactVerifyScratch`].
 fn verify_one_with(
     input: &Path,
-    pins: &[KeyId],
+    ctx: &VerifyContext,
     args: &VerifyArgs,
     verifier: &ArtifactVerifier,
     scratch: &mut ArtifactVerifyScratch,
 ) -> FileVerifyOutcome {
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
+    let attested = if ctx.oidc_mode {
+        let jwks = ctx.oidc_jwks.as_ref().ok_or_else(|| {
+            ToolError::OidcVerification("missing offline OIDC JWKS snapshot".to_owned())
+        })?;
+        let issuer = args
+            .oidc_issuer
+            .as_deref()
+            .unwrap_or(DEFAULT_GITHUB_OIDC_ISSUER);
+        let att_path = resolve_attestation_path(&sig_path, args.oidc_attestation.as_deref());
+        let att = verify_oidc_attestation(&att_path, jwks, issuer, args.oidc_repo.as_deref())?;
+        if !ctx.pins.is_empty() && !ctx.pins.contains(&att.key_id) {
+            return Err(ToolError::Verify(ArtifactError::KeyNotPinned {
+                signer: att.key_id,
+            }));
+        }
+        if let Some(ref rev) = ctx.revocations {
+            rev.check_not_revoked(&att.key_id)?;
+        }
+        Some(att)
+    } else {
+        None
+    };
+
+    let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
+    let effective_pins: &[KeyId] = match &oidc_pin {
+        Some(p) => p,
+        None => &ctx.pins,
+    };
+
     let file = open_regular_file(input)?;
     let expected_name = match &args.name {
         Some(n) => n.as_bytes().to_vec(),
         None => input.file_name().map(name_bytes).unwrap_or_default(),
     };
     let opts = VerifyOptions {
-        pins,
+        pins: effective_pins,
         profile: args.profile.map(Profile::from),
         digest_pin: args.digest.as_ref(),
         expected_name: &expected_name,
@@ -306,7 +403,13 @@ fn verify_one_with(
             ArtifactError::Io(source) => io_error(input, source),
             other => other.into(),
         })?;
-    Ok((sig_path, v))
+    if let Some(ref rev) = ctx.revocations {
+        rev.check_not_revoked(&v.key_id)?;
+    }
+    if let Some(ref att) = attested {
+        check_signing_time_within_oidc_window(v.claims.signing_time, att)?;
+    }
+    Ok((sig_path, v, attested))
 }
 
 /// Selects the worker count for multi-file batch verification, falling back to
@@ -324,7 +427,7 @@ fn batch_worker_count(file_count: usize) -> usize {
 fn verify_batch_chunk(
     verifier: &ArtifactVerifier,
     files: &[PathBuf],
-    pins: &[KeyId],
+    ctx: &VerifyContext,
     args: &VerifyArgs,
     out: &mut [Option<FileVerifyOutcome>],
 ) {
@@ -340,7 +443,7 @@ fn verify_batch_chunk(
         }
     };
     for (input, slot) in files.iter().zip(out.iter_mut()) {
-        *slot = Some(verify_one_with(input, pins, args, verifier, &mut scratch));
+        *slot = Some(verify_one_with(input, ctx, args, verifier, &mut scratch));
     }
 }
 
@@ -349,7 +452,7 @@ fn verify_batch_chunk(
 /// to stdout or stderr from worker threads.
 fn verify_batch_with_workers(
     files: &[PathBuf],
-    pins: &[KeyId],
+    ctx: &VerifyContext,
     args: &VerifyArgs,
     workers: usize,
 ) -> Vec<FileVerifyOutcome> {
@@ -361,7 +464,7 @@ fn verify_batch_with_workers(
         std::iter::repeat_with(|| None).take(files.len()).collect();
     let workers = workers.max(1).min(files.len());
     if workers <= 1 {
-        verify_batch_chunk(&verifier, files, pins, args, &mut slots);
+        verify_batch_chunk(&verifier, files, ctx, args, &mut slots);
     } else {
         let chunk_size = files.len().div_ceil(workers);
         std::thread::scope(|scope| {
@@ -371,10 +474,10 @@ fn verify_batch_with_workers(
             let last_out = out_chunks.next_back();
             for (in_chunk, out_chunk) in in_chunks.zip(out_chunks) {
                 let verifier = &verifier;
-                scope.spawn(move || verify_batch_chunk(verifier, in_chunk, pins, args, out_chunk));
+                scope.spawn(move || verify_batch_chunk(verifier, in_chunk, ctx, args, out_chunk));
             }
             if let (Some(in_chunk), Some(out_chunk)) = (last_in, last_out) {
-                verify_batch_chunk(&verifier, in_chunk, pins, args, out_chunk);
+                verify_batch_chunk(&verifier, in_chunk, ctx, args, out_chunk);
             }
         });
     }
@@ -389,8 +492,13 @@ fn verify_batch_with_workers(
 }
 
 /// Builds the JSON object for a single verified file.
-fn verified_json(input: &Path, sig_path: &Path, v: &VerifiedArtifact) -> Json {
-    Json::Object(vec![
+fn verified_json(
+    input: &Path,
+    sig_path: &Path,
+    v: &VerifiedArtifact,
+    attested: Option<&VerifiedOidcAttestation>,
+) -> Json {
+    let mut fields = vec![
         ("verified", Json::Bool(true)),
         ("file", Json::text(input.display().to_string())),
         ("signature", Json::text(sig_path.display().to_string())),
@@ -400,12 +508,31 @@ fn verified_json(input: &Path, sig_path: &Path, v: &VerifiedArtifact) -> Json {
         ("algorithm", Json::text(escape(v.alg.id()))),
         ("statement_id", Json::text(v.statement_id.to_string())),
         ("claims", claims_json(&v.claims)),
-    ])
+    ];
+    if let Some(att) = attested {
+        fields.push((
+            "oidc",
+            Json::Object(vec![
+                ("issuer", Json::text(&att.issuer)),
+                ("repository", Json::opt_text(att.repository.as_deref())),
+                ("subject", Json::opt_text(att.subject.as_deref())),
+                ("workflow", Json::opt_text(att.workflow.as_deref())),
+                ("has_timestamp_token", Json::Bool(att.has_timestamp_token)),
+            ]),
+        ));
+    }
+    Json::Object(fields)
 }
 
 /// Writes the human-readable verification block for one file into `out`,
 /// separating claims checked by `verify` from unchecked signer claims.
-fn write_verified_human(out: &mut BatchOut, input: &Path, v: &VerifiedArtifact, args: &VerifyArgs) {
+fn write_verified_human(
+    out: &mut BatchOut,
+    input: &Path,
+    v: &VerifiedArtifact,
+    attested: Option<&VerifiedOidcAttestation>,
+    args: &VerifyArgs,
+) {
     out.line(format_args!("verified {}", input.display()));
     out.line(format_args!("  digest     {}", v.digest));
     out.line(format_args!(
@@ -418,6 +545,12 @@ fn write_verified_human(out: &mut BatchOut, input: &Path, v: &VerifiedArtifact, 
         escape(v.alg.id())
     ));
     out.line(format_args!("  statement  {}", v.statement_id));
+    if let Some(att) = attested {
+        out.line(format_args!("  oidc       issuer={}", att.issuer));
+        if let Some(repo) = &att.repository {
+            out.line(format_args!("  oidc_repo  {repo}"));
+        }
+    }
     write_verified_claims_batch(out, &v.claims, args);
 }
 
@@ -456,17 +589,33 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
         }
     }
 
-    let pins = load_pins(args)?;
+    let oidc_mode = args.oidc_repo.is_some() || args.oidc_issuer.is_some();
+    let pins = load_pins(args, oidc_mode)?;
     if let Some(dir) = &args.sig_dir {
         validate_sig_dir(dir)?;
     }
+    let revocations = match &args.revocation_file {
+        Some(path) => Some(load_revocation_manifest(path)?),
+        None => None,
+    };
+    let oidc_jwks = if oidc_mode {
+        Some(load_offline_jwks(args.oidc_jwks.as_deref())?)
+    } else {
+        None
+    };
+    let ctx = VerifyContext {
+        pins,
+        revocations,
+        oidc_jwks,
+        oidc_mode,
+    };
 
     if let [single] = args.files.as_slice() {
-        let (sig_path, v) = verify_one(single, &pins, args)?;
+        let (sig_path, v, attested) = verify_one(single, &ctx, args)?;
         return match mode {
             OutputMode::Human => {
                 let mut out = BatchOut::default();
-                write_verified_human(&mut out, single, &v, args);
+                write_verified_human(&mut out, single, &v, attested.as_ref(), args);
                 out.line(format_args!(
                     "Pin the digest and the key, not the .pqsig file."
                 ));
@@ -475,14 +624,14 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
             OutputMode::Quiet => Ok(()),
             OutputMode::Json => output::write_raw_out(&json::success(
                 "verify",
-                verified_json(single, &sig_path, &v),
+                verified_json(single, &sig_path, &v, attested.as_ref()),
             )),
         };
     }
 
     let outcomes = verify_batch_with_workers(
         &args.files,
-        &pins,
+        &ctx,
         args,
         batch_worker_count(args.files.len()),
     );
@@ -494,11 +643,15 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
 
     for (input, outcome) in args.files.iter().zip(outcomes) {
         match outcome {
-            Ok((sig_path, v)) => {
+            Ok((sig_path, v, attested)) => {
                 verified_paths.push(input.clone());
                 match mode {
-                    OutputMode::Human => write_verified_human(&mut out, input, &v, args),
-                    OutputMode::Json => json_files.push(verified_json(input, &sig_path, &v)),
+                    OutputMode::Human => {
+                        write_verified_human(&mut out, input, &v, attested.as_ref(), args)
+                    }
+                    OutputMode::Json => {
+                        json_files.push(verified_json(input, &sig_path, &v, attested.as_ref()))
+                    }
                     OutputMode::Quiet => {}
                 }
             }
@@ -855,6 +1008,11 @@ mod tests {
             files: files.clone(),
             keys: pins.clone(),
             key_files: Vec::new(),
+            oidc_issuer: None,
+            oidc_repo: None,
+            oidc_jwks: None,
+            oidc_attestation: None,
+            revocation_file: None,
             sig: None,
             sig_dir: None,
             digest: None,
@@ -865,9 +1023,15 @@ mod tests {
             tag: None,
             run: None,
         };
+        let ctx = VerifyContext {
+            pins,
+            revocations: None,
+            oidc_jwks: None,
+            oidc_mode: false,
+        };
 
-        let seq = verify_batch_with_workers(&files, &pins, &args, 1);
-        let par = verify_batch_with_workers(&files, &pins, &args, 4);
+        let seq = verify_batch_with_workers(&files, &ctx, &args, 1);
+        let par = verify_batch_with_workers(&files, &ctx, &args, 4);
         assert_eq!(seq.len(), par.len());
         for (idx, (a, b)) in seq.into_iter().zip(par).enumerate() {
             match (a, b) {

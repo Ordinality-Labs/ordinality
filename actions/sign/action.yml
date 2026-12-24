@@ -24,8 +24,12 @@ inputs:
     description: Glob patterns of the files to sign, one per line, relative to the workspace. `**` is allowed.
     required: true
   key:
-    description: The signing key's Secret_Key_Text, normally secrets.PQVCS_SIGNING_KEY (made by `pqvcs-sign setup-ci`).
-    required: true
+    description: The signing key's Secret_Key_Text, normally secrets.PQVCS_SIGNING_KEY (made by `pqvcs-sign setup-ci`). Omit when using keyless GitHub OIDC (`permissions: id-token: write`).
+    required: false
+    default: ""
+  profile:
+    description: Signing profile for ephemeral keys generated in keyless OIDC mode (`default` or `strict`).
+    default: default
   hash:
     description: The artifact digest's hash, sha384 or sha512.
     default: sha384
@@ -50,6 +54,18 @@ inputs:
   cache:
     description: "Opt-in Cargo registry and `pqvcs-sign` target caching via SHA-pinned `actions/cache`. Defaults to false for clean uncached builds."
     default: "false"
+  timestamp-url:
+    description: Optional RFC 3161 TSA URL for binding a timestamp token to OIDC attestations.
+    default: ""
+  binary-version:
+    description: Optional pinned release tag for downloading a SHA-384 verified prebuilt `pqvcs-sign` binary instead of building from source.
+    default: ""
+  binary-sha384:
+    description: Optional expected 96-hex SHA-384 digest for the prebuilt `pqvcs-sign` binary (otherwise looked up in `actions/sign/prebuilt-checksums.txt`).
+    default: ""
+  binary-url:
+    description: Optional explicit download URL for the prebuilt `pqvcs-sign` binary.
+    default: ""
 
 outputs:
   key-id:
@@ -61,6 +77,9 @@ outputs:
   digests:
     description: One line per file, "<Artifact_Digest>  <path>".
     value: ${{ steps.sign.outputs.digests }}
+  attestations:
+    description: The .oidc.json OIDC attestation paths, one per line (populated in keyless OIDC mode).
+    value: ${{ steps.sign.outputs.attestations }}
 
 runs:
   using: composite
@@ -69,6 +88,7 @@ runs:
       shell: bash
       env:
         INPUT_KEY: ${{ inputs.key }}
+        INPUT_PROFILE: ${{ inputs.profile }}
         INPUT_FILES: ${{ inputs.files }}
         INPUT_HASH: ${{ inputs.hash }}
         INPUT_TAG: ${{ inputs.tag }}
@@ -77,12 +97,22 @@ runs:
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
         INPUT_CACHE: ${{ inputs.cache }}
+        INPUT_TIMESTAMP_URL: ${{ inputs.timestamp-url }}
         RELEASE_TAG: ${{ github.event.release.tag_name }}
       run: '"$GITHUB_ACTION_PATH/run.sh" --validate-only'
 
+    - name: Fetch prebuilt pqvcs-sign
+      id: prebuilt
+      shell: bash
+      env:
+        INPUT_BINARY_VERSION: ${{ inputs.binary-version }}
+        INPUT_BINARY_SHA384: ${{ inputs.binary-sha384 }}
+        INPUT_BINARY_URL: ${{ inputs.binary-url }}
+      run: 'env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN "$GITHUB_ACTION_PATH/fetch-binary.sh"'
+
     - name: Resolve cache keys (opt-in)
       id: cache_keys
-      if: inputs.cache == 'true'
+      if: inputs.cache == 'true' && steps.prebuilt.outputs.prebuilt-hit != 'true'
       shell: bash
       run: |
         set -euo pipefail
@@ -105,7 +135,7 @@ runs:
 
     - name: Restore pqvcs-sign build cache (opt-in)
       id: build_cache
-      if: inputs.cache == 'true'
+      if: inputs.cache == 'true' && steps.prebuilt.outputs.prebuilt-hit != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -119,6 +149,7 @@ runs:
 
     - name: Build pqvcs-sign
       id: build
+      if: steps.prebuilt.outputs.prebuilt-hit != 'true'
       shell: bash
       env:
         BUILD_CACHE_HIT: ${{ steps.build_cache.outputs.cache-hit }}
@@ -134,14 +165,14 @@ runs:
         # rust-toolchain.toml in the action's checkout picks the pinned compiler.
         cd "$GITHUB_ACTION_PATH/../.."
         rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install
-        # No signing key in the build's environment, even if the caller put
-        # one in the job environment.
-        env -u PQVCS_SIGNING_KEY -u INPUT_KEY \
+        # No signing key or OIDC bearer token in the build's environment, even if
+        # the caller put one in the job environment.
+        env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
           cargo build --release --locked -p pqvcs-sign --target-dir "$target"
         echo "bin=$bin" >> "$GITHUB_OUTPUT"
 
     - name: Save pqvcs-sign build cache (opt-in)
-      if: inputs.cache == 'true' && steps.build_cache.outputs.cache-hit != 'true'
+      if: inputs.cache == 'true' && steps.prebuilt.outputs.prebuilt-hit != 'true' && steps.build_cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
@@ -157,6 +188,7 @@ runs:
       shell: bash
       env:
         INPUT_KEY: ${{ inputs.key }}
+        INPUT_PROFILE: ${{ inputs.profile }}
         INPUT_FILES: ${{ inputs.files }}
         INPUT_HASH: ${{ inputs.hash }}
         INPUT_TAG: ${{ inputs.tag }}
@@ -165,7 +197,8 @@ runs:
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
         INPUT_CACHE: ${{ inputs.cache }}
+        INPUT_TIMESTAMP_URL: ${{ inputs.timestamp-url }}
         RELEASE_TAG: ${{ github.event.release.tag_name }}
         GH_TOKEN: ${{ inputs.token }}
-        PQVCS_SIGN_BIN: ${{ steps.build.outputs.bin }}
+        PQVCS_SIGN_BIN: ${{ steps.prebuilt.outputs.prebuilt-hit == 'true' && steps.prebuilt.outputs.bin || steps.build.outputs.bin }}
       run: '"$GITHUB_ACTION_PATH/run.sh"'
