@@ -52,6 +52,9 @@ pub struct SaveArgs {
     /// Skip pre-save hooks (allowed for human device signers only; refused in `ord agent` runs).
     #[arg(long)]
     pub no_verify: bool,
+    /// Save only changes under these paths (default: all working-copy changes).
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
 }
 
 /// Describes the working-copy change and starts a new one.
@@ -92,6 +95,7 @@ fn save_with_terminal(
 
             let idx = super::open_index_read_only(&repo)?;
             let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
+            let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
             let scan = crate::wc::scan::scan_revision_with_store(&repo, &idx, &include, &overlay)?;
 
@@ -113,14 +117,17 @@ fn save_with_terminal(
                 None => None,
             };
             let empty_tree = empty_tree_id(&repo)?;
-            let unchanged = match &parent_tree {
-                Some(tree) => current.tree == *tree,
-                None => current.tree == empty_tree,
-            };
-            if unchanged && !args.allow_empty {
+            let (base_tree, saved_tree) = select_save_tree(
+                &repo,
+                &overlay,
+                parent_tree.as_ref(),
+                &current.tree,
+                &save_paths,
+            )?;
+            if saved_tree == base_tree && !args.allow_empty {
                 return Err(CliError::NothingToSave);
             }
-            let diff = diff_trees(&overlay, parent_tree.as_ref(), &current.tree, &empty_tree)?;
+            let diff = diff_trees(&overlay, Some(&base_tree), &saved_tree, &empty_tree)?;
             let template = save_editor_template(&diff);
             let editor_spec = editor::resolve_editor_for_repo(&repo)?;
             let colocated = crate::git::colocate::is_colocated(&repo);
@@ -204,6 +211,7 @@ fn save_with_terminal(
     let mut idx = super::open_index_write(&repo)?;
     let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
+    let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
     let batch = repo.store().batch();
     let scan = crate::wc::scan::scan_revision_with_store_and_context(
@@ -213,34 +221,6 @@ fn save_with_terminal(
         &batch,
         Some(&mut bridge),
     )?;
-    let proof_path = if signer.is_agent() {
-        let resolved = signer.resolve()?;
-        let intent = message.as_deref().unwrap_or("").as_bytes();
-        let snapshot = proof::capture_scan_with_store(
-            &repo,
-            &idx,
-            &scan,
-            CaptureInput {
-                authority: AuthorityScope {
-                    authority_domain: repo.config().repository,
-                    authority_journal_id: repo.config().repository,
-                    target_log_id: repo.config().repository,
-                },
-                signer: resolved,
-                intent,
-            },
-            &batch,
-        )
-        .map_err(|error| match error {
-            proof::ProofSnapshotError::Cli(error) => error,
-            error => CliError::Proof(error.to_string()),
-        })?;
-        Some(create_agent_proof(
-            &repo, &batch, resolved, key_store, &snapshot,
-        )?)
-    } else {
-        None
-    };
     print_snapshot_warnings(&scan.report);
 
     let (view, working_copy_rev, current) = match &scan.changed {
@@ -267,28 +247,67 @@ fn save_with_terminal(
         None => None,
     };
     let empty_tree = empty_tree_id(&repo)?;
-    let unchanged = match &parent_tree {
-        Some(tree) => current.tree == *tree,
-        None => current.tree == empty_tree,
-    };
-    if unchanged && !args.allow_empty {
+    let (base_tree, saved_tree) = select_save_tree(
+        &repo,
+        &batch,
+        parent_tree.as_ref(),
+        &current.tree,
+        &save_paths,
+    )?;
+    if saved_tree == base_tree && !args.allow_empty {
         drop(batch);
         return Err(CliError::NothingToSave);
     }
 
-    let diff = diff_trees(&batch, parent_tree.as_ref(), &current.tree, &empty_tree)?;
+    let diff = diff_trees(&batch, Some(&base_tree), &saved_tree, &empty_tree)?;
     let description = message.as_deref().unwrap_or("").as_bytes().to_vec();
     let now = SystemClock.now();
-    let (described, next, next_view) = stage_save_objects_in_batch(
+    let (described, next, next_view) = stage_save_objects_with_trees_in_batch(
         &repo,
         &idx,
         &batch,
         &view,
         &working_copy_rev,
         &current,
+        &saved_tree,
+        &current.tree,
         &description,
         now,
     )?;
+    let proof_path = if signer.is_agent() {
+        let resolved = signer.resolve()?;
+        let intent = message.as_deref().unwrap_or("").as_bytes();
+        let capture_input = CaptureInput {
+            authority: AuthorityScope {
+                authority_domain: repo.config().repository,
+                authority_journal_id: repo.config().repository,
+                target_log_id: repo.config().repository,
+            },
+            signer: resolved,
+            intent,
+        };
+        let snapshot = if save_paths.is_empty() && scan.changed.is_some() {
+            proof::capture_scan_with_store(&repo, &idx, &scan, capture_input, &batch)
+        } else {
+            proof::capture_change_with_store(
+                &repo,
+                &idx,
+                &next_view,
+                &described,
+                capture_input,
+                &batch,
+            )
+        }
+        .map_err(|error| match error {
+            proof::ProofSnapshotError::Cli(error) => error,
+            error => CliError::Proof(error.to_string()),
+        })?;
+        Some(create_agent_proof(
+            &repo, &batch, resolved, key_store, &snapshot,
+        )?)
+    } else {
+        None
+    };
     batch.finish()?;
 
     let save_created = [described, next];
@@ -567,19 +586,84 @@ pub(super) fn stage_save_objects_in_batch(
     description: &[u8],
     now: u64,
 ) -> Result<(ObjectId, ObjectId, View), CliError> {
+    stage_save_objects_with_trees_in_batch(
+        repo,
+        idx,
+        store,
+        view,
+        base_revision,
+        current,
+        &current.tree,
+        &current.tree,
+        description,
+        now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_save_objects_with_trees_in_batch(
+    repo: &Repo,
+    idx: &OpIndex,
+    store: &dyn ObjectStore,
+    view: &View,
+    base_revision: &ObjectId,
+    current: &Change,
+    saved_tree: &ObjectId,
+    next_tree: &ObjectId,
+    description: &[u8],
+    now: u64,
+) -> Result<(ObjectId, ObjectId, View), CliError> {
     let attached = attached_sync_point_branch(repo, idx)?;
     let described_change = Change {
         id: current.id,
         parents: current.parents.clone(),
         predecessors: vec![base_revision.clone()],
-        tree: current.tree.clone(),
+        tree: saved_tree.clone(),
         description: description.to_vec(),
         time: now,
     };
     let described = store.put(&described_change.encode()?)?;
-    let (next, next_view) =
-        stage_saved_revision(store, view, &described, &described_change, &attached, now)?;
+    let (next, next_view) = stage_saved_revision_with_next_tree(
+        store,
+        view,
+        &described,
+        &described_change,
+        next_tree,
+        &attached,
+        now,
+    )?;
     Ok((described, next, next_view))
+}
+
+fn select_save_tree(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    parent_tree: Option<&ObjectId>,
+    current_tree: &ObjectId,
+    paths: &[Vec<u8>],
+) -> Result<(ObjectId, ObjectId), CliError> {
+    let base_tree = match parent_tree {
+        Some(tree) => tree.clone(),
+        None => super::integrate::empty_tree_id(store)?,
+    };
+    if paths.is_empty() {
+        return Ok((base_tree, current_tree.clone()));
+    }
+    let mut cache = TreeCache::new(store);
+    let folding = repo.config().name_folding();
+    let mut resolved = Vec::with_capacity(paths.len());
+    for path in paths {
+        resolved.push(super::restore::resolve_restore_path(
+            &mut cache,
+            &base_tree,
+            current_tree,
+            path,
+            folding,
+        )?);
+    }
+    let saved_tree =
+        super::restore::apply_restore_paths(&mut cache, &base_tree, current_tree, &resolved)?;
+    Ok((base_tree, saved_tree))
 }
 
 /// Records the described save change, advances the resolved attached branch
@@ -654,11 +738,31 @@ fn stage_saved_revision(
     attached: &SyncPointBranch,
     now: u64,
 ) -> Result<(ObjectId, View), CliError> {
+    stage_saved_revision_with_next_tree(
+        store,
+        view,
+        saved_revision,
+        saved_change,
+        &saved_change.tree,
+        attached,
+        now,
+    )
+}
+
+fn stage_saved_revision_with_next_tree(
+    store: &dyn ObjectStore,
+    view: &View,
+    saved_revision: &ObjectId,
+    saved_change: &Change,
+    next_tree: &ObjectId,
+    attached: &SyncPointBranch,
+    now: u64,
+) -> Result<(ObjectId, View), CliError> {
     let next_change = Change {
         id: ChangeId::random()?,
         parents: vec![saved_revision.clone()],
         predecessors: Vec::new(),
-        tree: saved_change.tree.clone(),
+        tree: next_tree.clone(),
         description: Vec::new(),
         time: now,
     };
