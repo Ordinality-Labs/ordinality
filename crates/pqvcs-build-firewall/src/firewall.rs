@@ -754,8 +754,7 @@ fn check_crypto_provider(metadata: &Metadata) -> Vec<Violation> {
             let controlled_crypto = is_secondary_crypto(&name) || name == "chacha20";
             let allowed_crypto =
                 is_scoped_postgres_crypto(metadata, &production_reachable, &id, &name)
-                    || is_inert_webpki_ring(metadata, &production_reachable, &id, &name)
-                    || (name == "chacha20" && root.name == "pqvcs-bench");
+                    || is_inert_webpki_ring(metadata, &production_reachable, &id, &name);
             if controlled_crypto && !allowed_crypto {
                 out.push(Violation::SecondaryCrypto {
                     dependent: root.name.clone(),
@@ -1648,8 +1647,8 @@ mod tests {
     }
 
     #[test]
-    fn at_c20_chacha20_is_scoped_to_the_benchmark_rng_exception() {
-        for (root, expect_violation) in [("pqvcs-kernel", true), ("pqvcs-bench", false)] {
+    fn at_c20_chacha20_is_rejected_for_workspace_crates() {
+        for root in ["pqvcs-kernel", "pqvcs-bench"] {
             let mut metadata = fixture();
             if root == "pqvcs-bench" {
                 add_workspace(&mut metadata, root);
@@ -1657,14 +1656,11 @@ mod tests {
             let id = add_registry(&mut metadata, "chacha20", "0.10.2");
             add_edge(&mut metadata, root, &id, KIND_NORMAL);
             let violations = analyze(&metadata, &[]);
-            assert_eq!(
-                violations.iter().any(|violation| matches!(
-                    violation,
-                    Violation::SecondaryCrypto { dependent, dependency }
-                        if dependent == root && dependency == "chacha20"
-                )),
-                expect_violation
-            );
+            assert!(violations.iter().any(|violation| matches!(
+                violation,
+                Violation::SecondaryCrypto { dependent, dependency }
+                    if dependent == root && dependency == "chacha20"
+            )));
         }
     }
 
