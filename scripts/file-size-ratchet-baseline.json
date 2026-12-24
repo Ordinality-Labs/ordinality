@@ -65,9 +65,9 @@
     "crates/pqvcs-server-governance/src/client_freshness.rs": 1739,
     "crates/pqvcs-server-governance/src/closed_run_admission.rs": 1687,
     "crates/pqvcs-server-governance/src/conflict_resolution.rs": 2038,
-    "crates/pqvcs-server-governance/src/detector_engine.rs": 1834,
+    "crates/pqvcs-server-governance/src/detector_engine.rs": 1478,
     "crates/pqvcs-server-governance/src/detector_promotion.rs": 3439,
-    "crates/pqvcs-server-governance/src/detector_provider_adapter.rs": 2478,
+    "crates/pqvcs-server-governance/src/detector_provider_adapter.rs": 1496,
     "crates/pqvcs-server-governance/src/differential_harness.rs": 2211,
     "crates/pqvcs-server-governance/src/earliest_error.rs": 2033,
     "crates/pqvcs-server-governance/src/evidence_operations_checkpoint.rs": 2043,
@@ -241,8 +241,8 @@
     "crates/pqvcs-sign/tests/integration/backend_cli_verify.rs": 1239,
     "crates/pqvcs-wire/src/protected_proof/tests.rs": 1300,
     "docs/m4/test_python_replay.py": 1229,
-    "scripts/automation/test_ci_scope.py": 5119,
-    "scripts/automation/test_githooks.py": 3018,
+    "scripts/automation/test_ci_scope.py": 4949,
+    "scripts/automation/test_githooks.py": 3161,
     "scripts/automation/test_prune_target_cache.py": 1925,
     "scripts/test_artifact_schemas.py": 1334
   }

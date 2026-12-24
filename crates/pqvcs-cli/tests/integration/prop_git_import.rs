@@ -26,6 +26,7 @@ use crate::common::{self, checked, load, OrdHarness, Rng};
 use crate::git_common::{cat_file_batch_all, init_git, RepoTemplate};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
+const BASE_CONTENT: &[u8] = b"base\n";
 
 fn git_text(ord: &OrdHarness, args: &[&str]) -> String {
     String::from_utf8(git_ok(ord, args).trim_ascii_end().to_vec()).unwrap()
@@ -125,7 +126,7 @@ impl History {
             "base.txt".to_owned(),
             TreeEntry::Inline {
                 mode: "100644",
-                data: format!("base {seed:016x}\n").into_bytes(),
+                data: BASE_CONTENT.to_vec(),
             },
         );
         let mut commits = vec![base_ref.clone()];
@@ -1143,26 +1144,27 @@ fn run_ord(probe: &GitProbe, ord: &OrdHarness, args: &[&str]) {
     ok(probe.command(ord, args));
 }
 
-fn run_case(seed: u64, template: &RepoTemplate) -> Result<(), TestCaseError> {
+fn run_case(seed: u64, template: &RepoTemplate, base: &str) -> Result<(), TestCaseError> {
     let ord = template.instantiate("git-import-prop");
     let probe = GitProbe::new(&ord);
 
-    write_worktree(&ord, "base.txt", format!("base {seed:016x}\n").as_bytes());
-    git_ok(&ord, &["add", "--", "base.txt"]);
-    git_ok(&ord, &["commit", "-q", "-m", "base"]);
-    let base = head_hex(&ord);
-    match seed % 10 {
-        0..=3 => run_ord(&probe, &ord, &["status"]),
-        4..=7 => run_ord(
-            &probe,
-            &ord,
-            &["save", "--allow-empty", "-m", "setup export"],
-        ),
-        _ => {}
-    }
+    let setup_tip = match seed % 10 {
+        0..=3 => {
+            run_ord(&probe, &ord, &["status"]);
+            base.to_owned()
+        }
+        4..=7 => {
+            run_ord(
+                &probe,
+                &ord,
+                &["save", "--allow-empty", "-m", "setup export"],
+            );
+            head_hex(&ord)
+        }
+        _ => base.to_owned(),
+    };
 
-    let setup_tip = head_hex(&ord);
-    generate_history(&ord, seed, base, setup_tip);
+    generate_history(&ord, seed, base.to_owned(), setup_tip);
     let (freeze_before, objects) = freeze_with_objects(&ord);
     let oracle = Oracle {
         graph: commit_graph(&ord, &freeze_before),
@@ -1225,15 +1227,21 @@ fn import_then_export_changes_nothing_in_git_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
+    let mut base = None;
     let template = RepoTemplate::new("git-import-template", |ord| {
         init_git(ord, "false");
         ok(crate::common::git::ord_command(ord, &["init"]));
+        write_worktree(ord, "base.txt", BASE_CONTENT);
+        git_ok(ord, &["add", "--", "base.txt"]);
+        git_ok(ord, &["commit", "-q", "-m", "base"]);
+        base = Some(head_hex(ord));
     });
+    let base = base.expect("base template recorded HEAD");
     common::run_property_shard(
         count,
         IMPORT_SHARD_SEEDS[shard],
         || any::<u64>().no_shrink(),
-        |&seed| run_case(seed, &template),
+        |&seed| run_case(seed, &template, &base),
     )
     .unwrap_or_else(|failure| panic!("{failure}"));
 }
