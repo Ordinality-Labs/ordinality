@@ -779,6 +779,7 @@ dependencies = [
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
+ "pqvcs-proof-verifier",
  "pqvcs-wire",
  "pqvcs-wire-proofs",
  "proptest",
@@ -894,6 +895,7 @@ dependencies = [
  "pqvcs-hosted-net",
  "pqvcs-hosted-store",
  "pqvcs-kernel",
+ "pqvcs-proof-verifier",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-server-hosted",
@@ -1001,6 +1003,15 @@ dependencies = [
 [[package]]
 name = "pqvcs-path-guard"
 version = "0.1.0"
+
+[[package]]
+name = "pqvcs-proof-verifier"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-dev-feature-unify",
+ "pqvcs-kernel",
+ "pqvcs-wire-proofs",
+]
 
 [[package]]
 name = "pqvcs-server-admission"

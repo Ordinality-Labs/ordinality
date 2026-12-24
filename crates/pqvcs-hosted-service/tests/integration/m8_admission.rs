@@ -766,3 +766,60 @@ fn m8_admission_rejects_unknown_signer_key_id() {
         .unwrap_err();
     assert_eq!(err, ServiceAdmissionError::UnknownSignerKey("operations"));
 }
+
+#[test]
+fn m8_admission_batch_verify_preserves_exact_role_precedence_across_all_corruption_subsets() {
+    let terms = terms();
+    let terms_bytes = terms.encode_vec().unwrap();
+    let (base_approval, pinned) = signed_approval_and_keys(&terms);
+
+    // Exhaustively test all 15 non-empty subsets of (founder, operations, legal, tenant_consent).
+    for mask in 1u8..16u8 {
+        let mut forged = base_approval.clone();
+        if mask & 0b0001 != 0 {
+            forged.founder.signature[0] ^= 0xFF;
+        }
+        if mask & 0b0010 != 0 {
+            forged.operations.signature[0] ^= 0xFF;
+        }
+        if mask & 0b0100 != 0 {
+            forged.legal.signature[0] ^= 0xFF;
+        }
+        if mask & 0b1000 != 0 {
+            forged.tenant_consent.signature[0] ^= 0xFF;
+        }
+        let expected_role = if mask & 0b0001 != 0 {
+            "founder"
+        } else if mask & 0b0010 != 0 {
+            "operations"
+        } else if mask & 0b0100 != 0 {
+            "legal"
+        } else {
+            "tenant_consent"
+        };
+
+        let approval_bytes = forged.encode_vec().unwrap();
+        let mut decoded = SignedRevisionInputs::decode(&terms_bytes, &approval_bytes).unwrap();
+        let err = decoded.verify_signatures(&pinned).unwrap_err();
+        assert_eq!(
+            err,
+            ServiceAdmissionError::InvalidSignature(expected_role),
+            "mask={mask:04b}"
+        );
+        // All signature_valid flags must remain false on any failure.
+        assert!(!decoded.approval().founder.signature_valid);
+        assert!(!decoded.approval().operations.signature_valid);
+        assert!(!decoded.approval().legal.signature_valid);
+        assert!(!decoded.approval().tenant_consent.signature_valid);
+    }
+
+    // Mixed failure precedence: earlier role invalid signature precedes later role unknown signer key.
+    let mut mixed = base_approval.clone();
+    mixed.founder.signature[0] ^= 0xFF;
+    let rogue = KeyPair::generate(Profile::Strict).unwrap();
+    mixed.operations = signed_g1(terms.digest().unwrap(), "operations", b"rogue-ops", &rogue);
+    let approval_bytes = mixed.encode_vec().unwrap();
+    let err = SignedRevisionInputs::decode_and_verify(&terms_bytes, &approval_bytes, &pinned)
+        .unwrap_err();
+    assert_eq!(err, ServiceAdmissionError::InvalidSignature("founder"));
+}
