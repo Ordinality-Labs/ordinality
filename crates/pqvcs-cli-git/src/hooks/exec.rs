@@ -140,10 +140,13 @@ pub(super) fn verify_no_symlink_components(
         Ok(meta)
     };
 
-    let rel_inside_repo = hook_path.strip_prefix(repo_root).ok().filter(|rel| {
-        rel.components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-    });
+    let rel_inside_repo =
+        pqvcs_cli_core::helpers::strip_repo_prefix(hook_path, repo_root, cfg!(windows)).filter(
+            |rel| {
+                rel.components()
+                    .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+            },
+        );
 
     if let Some(rel) = rel_inside_repo {
         let mut cursor = repo_root.to_path_buf();
@@ -243,7 +246,7 @@ pub(super) fn run_hook_file(
     timeout: Option<Duration>,
 ) -> Result<(), CliError> {
     verify_no_symlink_components(repo_root, hook_path, stage, label)?;
-    let mut command = build_hook_file_command(hook_path)?;
+    let mut command = build_hook_file_command(hook_path, stage, label)?;
     command.args(extra_args);
     prepare_hook_command(&mut command, repo_root, stage, signer_kind, extra_env);
     run_prepared_command(&mut command, stage, label, timeout)
@@ -359,12 +362,20 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn build_hook_file_command(hook_path: &Path) -> Result<Command, CliError> {
+fn build_hook_file_command(
+    hook_path: &Path,
+    _stage: &str,
+    _label: &str,
+) -> Result<Command, CliError> {
     Ok(Command::new(hook_path))
 }
 
 #[cfg(windows)]
-fn build_hook_file_command(hook_path: &Path) -> Result<Command, CliError> {
+fn build_hook_file_command(
+    hook_path: &Path,
+    stage: &str,
+    label: &str,
+) -> Result<Command, CliError> {
     let ext = hook_path
         .extension()
         .and_then(OsStr::to_str)
@@ -376,54 +387,20 @@ fn build_hook_file_command(hook_path: &Path) -> Result<Command, CliError> {
             Ok(cmd)
         }
         Some("exe" | "com") => Ok(Command::new(hook_path)),
-        _ => {
-            if has_shebang(hook_path) {
-                let sh = find_windows_sh().unwrap_or_else(|| PathBuf::from("sh"));
-                let mut cmd = Command::new(sh);
-                cmd.arg(hook_path);
-                Ok(cmd)
-            } else {
-                Ok(Command::new(hook_path))
+        _ => match super::shebang::read_shebang_line(hook_path, stage, label)? {
+            Some(line) => {
+                let target = super::shebang::parse_shebang(&line, stage, label)?;
+                super::shebang::resolve_shebang_command_with(
+                    &target,
+                    hook_path,
+                    stage,
+                    label,
+                    super::shebang::find_windows_sh,
+                )
             }
-        }
+            None => Ok(Command::new(hook_path)),
+        },
     }
-}
-
-#[cfg(windows)]
-fn has_shebang(path: &Path) -> bool {
-    use std::io::Read;
-    let Ok(mut file) = fs::File::open(path) else {
-        return false;
-    };
-    let mut prefix = [0u8; 2];
-    file.read_exact(&mut prefix).is_ok() && prefix == *b"#!"
-}
-
-#[cfg(windows)]
-fn find_windows_sh() -> Option<PathBuf> {
-    if let Some(git_exe) = crate::git::binary::selected_executable() {
-        let mut cursor = git_exe.parent();
-        while let Some(dir) = cursor {
-            for rel in [
-                Path::new("usr").join("bin").join("sh.exe"),
-                Path::new("bin").join("sh.exe"),
-            ] {
-                let candidate = dir.join(rel);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-            cursor = dir.parent();
-        }
-    }
-    let path = pqvcs_cli_core::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        let candidate = dir.join("sh.exe");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
 }
 
 fn prepare_hook_command(

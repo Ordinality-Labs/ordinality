@@ -20,6 +20,8 @@
 //! - configurable timeout enforcement via `hook_timeout_seconds` (`0` disables).
 
 mod exec;
+#[cfg(any(windows, test))]
+mod shebang;
 #[cfg(test)]
 mod tests;
 
@@ -40,13 +42,13 @@ pub const BRIDGED_GIT_HOOKS: &[&str] =
     &["pre-commit", "prepare-commit-msg", "commit-msg", "pre-push"];
 
 /// Repository-root metadata variable passed to every hook subprocess.
-pub const HOOK_REPO_ROOT_ENV: &str = "ORD_REPO_ROOT";
+pub(crate) const HOOK_REPO_ROOT_ENV: &str = "ORD_REPO_ROOT";
 /// Signer kind metadata variable (`"device"` or `"agent"`) passed to hooks.
-pub const HOOK_SIGNER_KIND_ENV: &str = "ORD_SIGNER_KIND";
+pub(crate) const HOOK_SIGNER_KIND_ENV: &str = "ORD_SIGNER_KIND";
 /// Lifecycle stage metadata variable (`"pre-save"`, `"commit-msg"`, `"post-save"`, `"pre-push"`).
-pub const HOOK_STAGE_ENV: &str = "ORD_HOOK_STAGE";
+pub(crate) const HOOK_STAGE_ENV: &str = "ORD_HOOK_STAGE";
 /// Temporary commit-message file path variable exported to `commit-msg` hooks.
-pub const HOOK_COMMIT_MSG_FILE_ENV: &str = "ORD_COMMIT_MSG_FILE";
+pub(crate) const HOOK_COMMIT_MSG_FILE_ENV: &str = "ORD_COMMIT_MSG_FILE";
 
 /// Lifecycle hook stage supported by the unified local hook runner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
