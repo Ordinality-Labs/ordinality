@@ -31,6 +31,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+use pqvcs_cli_core::diag::{closest_match, format_span_diagnostic};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitSyncRecord;
@@ -39,7 +40,6 @@ use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use crate::diag::{closest_match, format_span_diagnostic};
 use crate::diff_search::DiffFilter;
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
