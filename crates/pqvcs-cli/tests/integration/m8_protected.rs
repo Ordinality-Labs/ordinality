@@ -220,7 +220,7 @@ fn prepare_v1_case(dir: &TestDir, name: &str, evidence: &[u8]) -> PreparedV1Case
     let git_evidence = case.join("git-evidence.bin");
     fs::write(&git_evidence, receipt).unwrap();
     let store_objects = case.join("store-objects");
-    copy_dir(&ord.work().join(".ord/objects/sha384"), &store_objects);
+    hardlink_dir(&ord.work().join(".ord/objects/sha384"), &store_objects);
     let trust_anchors = case.join("trust-anchors");
     copy_dir(&ord.work().join(".ord/signers"), &trust_anchors);
     PreparedV1Case {
@@ -292,6 +292,19 @@ fn copy_dir(source: &Path, target: &Path) {
         if entry.is_dir() {
             copy_dir(&entry, &destination);
         } else {
+            fs::copy(&entry, &destination).unwrap();
+        }
+    }
+}
+
+fn hardlink_dir(source: &Path, target: &Path) {
+    fs::create_dir(target).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap().path();
+        let destination = target.join(entry.file_name().unwrap());
+        if entry.is_dir() {
+            hardlink_dir(&entry, &destination);
+        } else if fs::hard_link(&entry, &destination).is_err() {
             fs::copy(&entry, &destination).unwrap();
         }
     }

@@ -519,6 +519,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
     for root in &object_roots {
         validate_read_only(root)?;
     }
+    let style = ctx.presentation().style();
     let bundle_path = ctx.resolve_external(&args.path);
     if let Ok(metadata) = fs::metadata(&bundle_path) {
         if metadata.is_file() && metadata.len() > PCC_MAX_BYTES as u64 {
@@ -532,6 +533,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 args.evaluation_time,
                 ProofVersion::V1,
                 ctx.is_json(),
+                style,
             ));
         }
     }
@@ -549,6 +551,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 args.evaluation_time,
                 detected_version,
                 ctx.is_json(),
+                style,
             )
         })?;
     let version = bundle.envelope.version;
@@ -566,13 +569,14 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                         "repository.repositoryId",
                     );
                     return Err(proof_output::verify_error(
-                        proof_output::format_verify_refusal(
+                        proof_output::format_verify_refusal_styled(
                             &refusal,
                             None,
                             None,
                             args.evaluation_time,
                             version,
                             ctx.is_json(),
+                            style,
                         ),
                         1,
                         ctx.is_json(),
@@ -653,12 +657,13 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             } else {
                 proof_output::WitnessQuorumState::NotRequired
             };
-            let output = proof_output::format_verify_accepted(
+            let output = proof_output::format_verify_accepted_styled(
                 &proof.digests,
                 witness_quorum,
                 args.evaluation_time,
                 version,
                 ctx.is_json(),
+                style,
             );
             if ctx.is_json() {
                 crate::term::print_direct(&output)?;
@@ -677,24 +682,26 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 })
                 .flatten();
             Err(proof_output::verify_error(
-                proof_output::format_verify_refusal(
+                proof_output::format_verify_refusal_styled(
                     &refusal,
                     expected_scope,
                     None,
                     args.evaluation_time,
                     version,
                     ctx.is_json(),
+                    style,
                 ),
                 1,
                 ctx.is_json(),
             ))
         }
         ProofVerdict::Incomplete(incomplete) => Err(proof_output::verify_error(
-            proof_output::format_verify_incomplete(
+            proof_output::format_verify_incomplete_styled(
                 &incomplete,
                 args.evaluation_time,
                 version,
                 ctx.is_json(),
+                style,
             ),
             3,
             ctx.is_json(),

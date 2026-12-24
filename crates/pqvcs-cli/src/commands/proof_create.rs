@@ -528,10 +528,11 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             ) {
                 if ctx.is_json() {
                     return Err(proof_output::create_refused(
-                        proof_output::format_create_refusal(
+                        proof_output::format_create_refusal_styled(
                             &error,
                             &warrant.fields.paths,
                             ctx.is_json(),
+                            ctx.presentation().style(),
                         ),
                         ctx.is_json(),
                     ));
@@ -583,10 +584,11 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             let emit_refusal = |refusal: PccRefusal| {
                 if refusal.code == RefusalCode::AcwScope || ctx.is_json() {
                     proof_output::create_refused(
-                        proof_output::format_create_refusal(
+                        proof_output::format_create_refusal_styled(
                             &refusal,
                             &warrant.fields.paths,
                             ctx.is_json(),
+                            ctx.presentation().style(),
                         ),
                         ctx.is_json(),
                     )
@@ -1184,7 +1186,13 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
                 Ok(json::success("proof create", Json::Object(fields)))
             }
         } else {
-            Ok(format!("proof {}\n", proof_path.display()))
+            let style = ctx.presentation().style();
+            let escaped_path = crate::display::escape(proof_path.as_os_str().as_encoded_bytes());
+            Ok(format!(
+                "{} {}\n",
+                style.ok("proof"),
+                style.path(&escaped_path)
+            ))
         }
     })()
     .and_then(|rendered| {

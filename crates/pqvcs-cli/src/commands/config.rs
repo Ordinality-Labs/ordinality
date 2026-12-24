@@ -25,6 +25,7 @@ use crate::prefs::{
 };
 use crate::repo::{
     bad, parse_bool_setting, parse_hook_command, parse_size, Config, LockMode, Repo,
+    DEFAULT_AUTO_PACK_LOOSE_BYTES, DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
     DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
 };
 
@@ -148,9 +149,11 @@ enum ConfigKey {
     GitHooks,
     GitPrePushHook,
     HookTimeoutSeconds,
+    AutoPackLooseObjects,
+    AutoPackLooseBytes,
 }
 
-const ALL_STORAGE_KEYS: [ConfigKey; 19] = [
+const ALL_STORAGE_KEYS: [ConfigKey; 21] = [
     ConfigKey::Format,
     ConfigKey::Repository,
     ConfigKey::Hash,
@@ -170,6 +173,8 @@ const ALL_STORAGE_KEYS: [ConfigKey; 19] = [
     ConfigKey::GitHooks,
     ConfigKey::GitPrePushHook,
     ConfigKey::HookTimeoutSeconds,
+    ConfigKey::AutoPackLooseObjects,
+    ConfigKey::AutoPackLooseBytes,
 ];
 
 impl ConfigKey {
@@ -194,6 +199,8 @@ impl ConfigKey {
             "git_hooks" => Some(Self::GitHooks),
             "git_pre_push_hook" => Some(Self::GitPrePushHook),
             "hook_timeout_seconds" => Some(Self::HookTimeoutSeconds),
+            "auto_pack_loose_objects" => Some(Self::AutoPackLooseObjects),
+            "auto_pack_loose_bytes" => Some(Self::AutoPackLooseBytes),
             _ => None,
         }
     }
@@ -219,6 +226,8 @@ impl ConfigKey {
             Self::GitHooks => "git_hooks",
             Self::GitPrePushHook => "git_pre_push_hook",
             Self::HookTimeoutSeconds => "hook_timeout_seconds",
+            Self::AutoPackLooseObjects => "auto_pack_loose_objects",
+            Self::AutoPackLooseBytes => "auto_pack_loose_bytes",
         }
     }
 
@@ -238,6 +247,8 @@ impl ConfigKey {
                 | Self::GitHooks
                 | Self::GitPrePushHook
                 | Self::HookTimeoutSeconds
+                | Self::AutoPackLooseObjects
+                | Self::AutoPackLooseBytes
         )
     }
 
@@ -269,7 +280,9 @@ impl ConfigKey {
             | Self::GitPreCommitHook
             | Self::GitHooks
             | Self::GitPrePushHook
-            | Self::HookTimeoutSeconds => None,
+            | Self::HookTimeoutSeconds
+            | Self::AutoPackLooseObjects
+            | Self::AutoPackLooseBytes => None,
         }
     }
 
@@ -294,6 +307,8 @@ impl ConfigKey {
             Self::GitHooks => config.git_hooks.to_string(),
             Self::GitPrePushHook => config.git_pre_push_hook.to_string(),
             Self::HookTimeoutSeconds => config.hook_timeout_seconds.to_string(),
+            Self::AutoPackLooseObjects => config.auto_pack_loose_objects.to_string(),
+            Self::AutoPackLooseBytes => config.auto_pack_loose_bytes.to_string(),
         }
     }
 
@@ -320,6 +335,8 @@ impl ConfigKey {
             Self::GitHooks => obj.field_bool(field, config.git_hooks),
             Self::GitPrePushHook => obj.field_bool(field, config.git_pre_push_hook),
             Self::HookTimeoutSeconds => obj.field_u64(field, config.hook_timeout_seconds),
+            Self::AutoPackLooseObjects => obj.field_u64(field, config.auto_pack_loose_objects),
+            Self::AutoPackLooseBytes => obj.field_u64(field, config.auto_pack_loose_bytes),
         }
     }
 }
@@ -553,6 +570,8 @@ enum ParsedUpdate {
     GitHooks(bool),
     GitPrePushHook(bool),
     HookTimeoutSeconds(u64),
+    AutoPackLooseObjects(u64),
+    AutoPackLooseBytes(u64),
 }
 
 fn validate_pref_value(
@@ -652,6 +671,12 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ConfigKey::HookTimeoutSeconds => ParsedUpdate::HookTimeoutSeconds(
                 parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
             ),
+            ConfigKey::AutoPackLooseObjects => ParsedUpdate::AutoPackLooseObjects(
+                parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
+            ConfigKey::AutoPackLooseBytes => ParsedUpdate::AutoPackLooseBytes(
+                parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
             _ => {
                 return Err(CliError::ConfigImmutable {
                     key: key.as_str(),
@@ -680,6 +705,8 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ParsedUpdate::GitHooks(enabled) => updated.git_hooks = enabled,
             ParsedUpdate::GitPrePushHook(enabled) => updated.git_pre_push_hook = enabled,
             ParsedUpdate::HookTimeoutSeconds(seconds) => updated.hook_timeout_seconds = seconds,
+            ParsedUpdate::AutoPackLooseObjects(count) => updated.auto_pack_loose_objects = count,
+            ParsedUpdate::AutoPackLooseBytes(bytes) => updated.auto_pack_loose_bytes = bytes,
         }
         repo.write_config(updated)?;
 
@@ -781,6 +808,12 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ConfigKey::GitPrePushHook => updated.git_pre_push_hook = false,
             ConfigKey::HookTimeoutSeconds => {
                 updated.hook_timeout_seconds = DEFAULT_HOOK_TIMEOUT_SECONDS;
+            }
+            ConfigKey::AutoPackLooseObjects => {
+                updated.auto_pack_loose_objects = DEFAULT_AUTO_PACK_LOOSE_OBJECTS;
+            }
+            ConfigKey::AutoPackLooseBytes => {
+                updated.auto_pack_loose_bytes = DEFAULT_AUTO_PACK_LOOSE_BYTES;
             }
             _ => {}
         }

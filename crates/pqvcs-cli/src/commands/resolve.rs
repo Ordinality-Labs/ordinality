@@ -252,12 +252,16 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
         {
             return apply_tool_workflow(ctx, rev_expr, args.force, args.all, &args.paths, None);
         }
-        return Err(CliError::Resolve(
-            "choose one of --list, --show, --extract, --take, --mark-resolved, or --tool (or configure merge.tool / merge.tool_cmd)".to_owned(),
-        ));
     }
     if rev_expr.is_some() || ctx.is_json() {
-        let out = render_conflict_list(ctx, rev_expr, &args.paths)?;
+        let mut out = render_conflict_list(ctx, rev_expr, &args.paths)?;
+        if rev_expr.is_some() && !ctx.is_json() {
+            let style = ctx.presentation().style();
+            out.push_str(&format!(
+                "{} interactive resolve targets `@` only; pass --take, --show, or --tool with -r\n",
+                style.warning("note:"),
+            ));
+        }
         return write_stdout(&out);
     }
     resolve_interactive(ctx, args.force, &args.paths)

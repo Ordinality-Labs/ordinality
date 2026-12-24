@@ -98,7 +98,8 @@ pub(crate) fn operation_records(work: &Path) -> Vec<LocalOperationRecord> {
     // holds the write lock. Read a stable snapshot without changing the log.
     let repo = Repo::open(work, LockMode::Read).unwrap();
     let (log, _) = OpLogFile::open_read_only(repo.dir().join("oplog")).unwrap();
-    log.records()
+    log.read_all()
+        .unwrap()
         .iter()
         .map(|stored| {
             stored

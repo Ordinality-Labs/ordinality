@@ -30,7 +30,7 @@ use pqvcs_keystore::KeyStore;
 
 use super::log::print as print_stdout;
 use super::undo::working_copy_tree;
-use super::verify::{diagnose_repo_with_len, verify_repo, Summary, VerifyArgs};
+use super::verify::{diagnose_repo_with_len, verify_repo_with_progress, Summary, VerifyArgs};
 use super::verify_output::{render_styled, summary_json};
 use super::{open_index_write, RunContext};
 use crate::display::escape;
@@ -91,7 +91,7 @@ pub(crate) fn classify_failure(
     }
 }
 
-fn diagnose_repo(repo: &Repo) -> Result<RepairDiagnosis, CliError> {
+fn diagnose_repo(repo: &Repo, local_trust_only: bool) -> Result<RepairDiagnosis, CliError> {
     let oplog_path = repo.dir().join("oplog");
     let oplog_len = match fs::symlink_metadata(&oplog_path) {
         Ok(m) if m.is_file() => m.len(),
@@ -114,16 +114,16 @@ fn diagnose_repo(repo: &Repo) -> Result<RepairDiagnosis, CliError> {
             });
         }
     };
-    diagnose_repo_with_len(repo, oplog_len)
+    diagnose_repo_with_len(repo, oplog_len, local_trust_only)
 }
 
 /// Entry point for `ord verify --repair [--dry-run] [--yes]`.
 pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
-        return repair_dry_run(ctx);
+        return repair_dry_run(args, ctx);
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let diagnosis = diagnose_repo(&repo)?;
+    let diagnosis = diagnose_repo(&repo, args.local_trust_only)?;
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
             if ctx.is_json() {
@@ -168,7 +168,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
             truncate_oplog(&repo, valid_prefix_bytes)?;
             sync_working_copy_to_view(&repo, &last_valid_view)?;
 
-            let verified = verify_repo(&repo)?;
+            let verified = verify_repo_with_progress(&repo, args.local_trust_only, &mut |_| {})?;
             if ctx.is_json() {
                 return print_stdout(&json::success(
                     "verify",
@@ -206,9 +206,9 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
     }
 }
 
-fn repair_dry_run(ctx: &RunContext) -> Result<(), CliError> {
+fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let diagnosis = diagnose_repo(&repo)?;
+    let diagnosis = diagnose_repo(&repo, args.local_trust_only)?;
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
             if ctx.is_json() {
