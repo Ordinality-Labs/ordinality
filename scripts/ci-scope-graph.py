@@ -133,6 +133,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/file-size-ratchet-baseline.json",
     "scripts/check-cli-docs-coverage.py",
     "scripts/prune-target-cache.py",
+    "scripts/prune_target_cache_units.py",
     "scripts/test_artifact_schemas.py",
     "scripts/validate_artifact_schemas.py",
     "scripts/test_doc_honesty.py",

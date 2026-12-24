@@ -17,6 +17,7 @@ from ruleset_sync import EXPECTED_REQUIRED_CHECKS  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 MERGIFY_CONFIG = ROOT / ".mergify.yml"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
+BENCHER_WORKFLOW = ROOT / ".github" / "workflows" / "bencher.yml"
 GITLEAKS_WORKFLOW = ROOT / ".github" / "workflows" / "gitleaks.yml"
 PRIVACY_GUARD_WORKFLOW = ROOT / ".github" / "workflows" / "privacy-guard.yml"
 RULESET_DRIFT_WORKFLOW = ROOT / ".github" / "workflows" / "ruleset-drift.yml"
@@ -273,11 +274,27 @@ class RequiredChecksContractTest(unittest.TestCase):
                     f"{workflow_path.name} job {job_id!r} must not have a job-level if condition",
                 )
 
-    def test_target_cache_jobs_with_cache_miss_save_gate_hash_rust_sources(self) -> None:
+    def test_target_cache_jobs_use_daily_bucket_and_hash_unit_pruner(self) -> None:
         check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         key_re = re.compile(r"^\s+key:\s*(?P<value>rust-target-.+?)\s*$")
-        checked_jobs: set[str] = set()
+        restore_re = re.compile(r"^\s+(?P<value>rust-target-.+?)\s*$")
+        pruner_hash = "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')"
+        manifest_hash = "hashFiles('Cargo.toml', 'crates/**/Cargo.toml')"
+        bucket_expr = "${{ needs.scope.outputs.cache_bucket }}"
 
+        scope_block = "\n".join(extract_workflow_job_block(check_text, "scope"))
+        self.assertIn(
+            "cache_bucket: ${{ steps.cache_bucket.outputs.date }}",
+            scope_block,
+            "scope job must expose cache_bucket output",
+        )
+        self.assertIn(
+            "date -u +%Y-%m-%d",
+            scope_block,
+            "scope job must compute UTC YYYY-MM-DD cache bucket",
+        )
+
+        checked_jobs: set[str] = set()
         for job_id in extract_workflow_job_ids(check_text):
             job_block = extract_workflow_job_block(check_text, job_id)
             primary_keys = [
@@ -293,14 +310,56 @@ class RequiredChecksContractTest(unittest.TestCase):
                 continue
 
             checked_jobs.add(job_id)
+            restore_entries: list[str] = []
+            in_restore_keys = False
+            restore_indent = 0
+            for line in job_block:
+                stripped = line.strip()
+                if stripped.startswith("restore-keys:"):
+                    in_restore_keys = True
+                    restore_indent = len(line) - len(line.lstrip(" "))
+                    continue
+                if in_restore_keys:
+                    if not stripped:
+                        continue
+                    indent = len(line) - len(line.lstrip(" "))
+                    if indent <= restore_indent:
+                        in_restore_keys = False
+                        continue
+                    if match := restore_re.match(line):
+                        restore_entries.append(match.group("value"))
+
+            self.assertTrue(
+                restore_entries,
+                f"{CHECK_WORKFLOW.name} job {job_id!r} must define rust-target-* restore-keys",
+            )
+            self.assertIn(
+                pruner_hash,
+                restore_entries[0],
+                f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must hash both pruner scripts: {restore_entries[0]}",
+            )
+
             for key_value in primary_keys:
                 with self.subTest(job_id=job_id):
-                    self.assertIn(
+                    self.assertNotIn(
                         "'crates/**/*.rs'",
                         key_value,
-                        f"{CHECK_WORKFLOW.name} job {job_id!r} gates cache saving on a "
-                        f"cache miss and must include 'crates/**/*.rs' in its primary "
-                        f"rust-target-* cache key: {key_value}",
+                        f"{CHECK_WORKFLOW.name} job {job_id!r} must not hash 'crates/**/*.rs' in its primary key: {key_value}",
+                    )
+                    self.assertIn(
+                        manifest_hash,
+                        key_value,
+                        f"{CHECK_WORKFLOW.name} job {job_id!r} must hash Cargo manifests in its primary key: {key_value}",
+                    )
+                    self.assertIn(
+                        bucket_expr,
+                        key_value,
+                        f"{CHECK_WORKFLOW.name} job {job_id!r} must include the shared UTC cache bucket in its primary key: {key_value}",
+                    )
+                    self.assertIn(
+                        pruner_hash,
+                        key_value,
+                        f"{CHECK_WORKFLOW.name} job {job_id!r} must hash both pruner scripts in its primary key: {key_value}",
                     )
 
         expected_jobs = {
@@ -310,12 +369,35 @@ class RequiredChecksContractTest(unittest.TestCase):
             "windows_build",
             "windows_static",
             "windows_secondary",
+            "macos",
         }
         self.assertTrue(
             expected_jobs.issubset(checked_jobs),
             f"expected all target-cache jobs {sorted(expected_jobs)} to be checked, "
             f"got {sorted(checked_jobs)}",
         )
+
+        bencher_text = BENCHER_WORKFLOW.read_text(encoding="utf-8")
+        self.assertGreaterEqual(
+            bencher_text.count("'scripts/prune_target_cache_units.py'"),
+            2,
+            "bencher.yml push and pull_request path triggers must include scripts/prune_target_cache_units.py",
+        )
+        bench_block = extract_workflow_job_block(bencher_text, "bench")
+        bench_keys = [
+            strip_yaml_scalar(match.group("value"))
+            for line in bench_block
+            if (match := key_re.match(line))
+        ]
+        self.assertEqual(len(bench_keys), 1)
+        self.assertIn(pruner_hash, bench_keys[0])
+        bench_restores = [
+            match.group("value")
+            for line in bench_block
+            if (match := restore_re.match(line)) and not line.strip().startswith("key:")
+        ]
+        self.assertTrue(bench_restores)
+        self.assertIn(pruner_hash, bench_restores[0])
 
     def test_parsers_detect_filters_and_branch_styles(self) -> None:
         block_list_workflow = (

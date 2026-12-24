@@ -917,6 +917,65 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(err_proc.returncode, 1, err_proc.stdout + err_proc.stderr)
         self.assertIn("failed to delete cache 6003", err_proc.stderr)
 
+    def test_daily_bucket_keys_group_by_lane_and_keep_newest_day(self) -> None:
+        tc_hash = "a" * 64
+        lock_hash = "b" * 64
+        pruner_hash_v1 = "c" * 64
+        pruner_hash_v2 = "d" * 64
+        manifest_hash = "e" * 64
+        legacy_src_hash = "f" * 64
+
+        caches = [
+            # Linux build: legacy source-hashed entry + two daily-bucket entries -> keep newest day (7003)
+            {
+                "id": 7001,
+                "ref": "refs/heads/main",
+                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{pruner_hash_v1}-{legacy_src_hash}",
+                "created_at": "2026-12-21T12:00:00Z",
+                "last_accessed_at": "2026-12-21T12:00:00Z",
+                "size_in_bytes": 310_000_000,
+            },
+            {
+                "id": 7002,
+                "ref": "refs/heads/main",
+                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{pruner_hash_v2}-{manifest_hash}-2026-12-22",
+                "created_at": "2026-12-22T01:00:00Z",
+                "last_accessed_at": "2026-12-22T23:00:00Z",
+                "size_in_bytes": 310_000_000,
+            },
+            {
+                "id": 7003,
+                "ref": "refs/heads/main",
+                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{pruner_hash_v2}-{manifest_hash}-2026-12-23",
+                "created_at": "2026-12-23T00:15:00Z",
+                "last_accessed_at": "2026-12-23T00:15:00Z",
+                "size_in_bytes": 310_000_000,
+            },
+            # Windows NoDefaultTests: two daily-bucket entries -> keep newest day (7102)
+            {
+                "id": 7101,
+                "ref": "refs/heads/main",
+                "key": f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{pruner_hash_v2}-{manifest_hash}-2026-12-22",
+                "created_at": "2026-12-22T02:00:00Z",
+                "last_accessed_at": "2026-12-22T18:00:00Z",
+                "size_in_bytes": 200_000_000,
+            },
+            {
+                "id": 7102,
+                "ref": "refs/heads/main",
+                "key": f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{pruner_hash_v2}-{manifest_hash}-2026-12-23",
+                "created_at": "2026-12-23T00:20:00Z",
+                "last_accessed_at": "2026-12-23T00:20:00Z",
+                "size_in_bytes": 200_000_000,
+            },
+        ]
+
+        env, deleted_log = self.make_gh_stub(caches)
+        proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", "2026-12-23T12:00:00Z")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(set(deleted_ids), {"7001", "7002", "7101"})
+
 
 if __name__ == "__main__":
     unittest.main()
