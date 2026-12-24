@@ -144,6 +144,35 @@ mod test_dir_tests {
     }
 
     #[test]
+    fn git_test_dir_routes_executable_to_disk_and_default_to_temp_root() {
+        use crate::common::lib_fixture::{shared_device_signer, GitTestDir};
+
+        let exe = GitTestDir::new_executable("git-exe-check");
+        let exe_path = exe.path().to_path_buf();
+        assert!(exe_path.starts_with(std::env::temp_dir()));
+        assert!(exe_path.is_dir());
+        drop(exe);
+        assert!(!exe_path.exists());
+
+        let default = GitTestDir::new("git-default-check");
+        let default_path = default.path().to_path_buf();
+        assert!(default_path.is_dir());
+        #[cfg(target_os = "linux")]
+        if disk_tmp_requested() {
+            assert!(default_path.starts_with(std::env::temp_dir()));
+        } else if Path::new("/dev/shm").is_dir() {
+            assert!(
+                default_path.starts_with(Path::new("/dev/shm"))
+                    || default_path.starts_with(std::env::temp_dir())
+            );
+        }
+        drop(default);
+        assert!(!default_path.exists());
+
+        assert!(std::ptr::eq(shared_device_signer(), shared_device_signer()));
+    }
+
+    #[test]
     fn shard_indices_partitions_range_without_drops_or_duplicates() {
         for shards in [4usize, 8] {
             for total in [0u32, 1, 3, 4, 8, 10, 100, 256] {
