@@ -5,9 +5,10 @@
 # automation unit tests when relevant paths change, and runs targeted worker
 # checks (scripts/check.sh --worker / pwsh scripts/check.ps1 -Worker with
 # PROPTEST_CASES=16) when Rust paths change. Set ORD_FULL_PREPUSH=1 to run
-# the full automation and workspace validation suite matching CI. Fails open
-# on detached HEAD, ref-resolution errors, empty ranges, or branch creations
-# with no resolvable upstream base.
+# the full automation and workspace validation suite matching CI. Fast-paths
+# verified zero-commit/zero-diff tag and branch pushes, and fails open on
+# ref-resolution or diff errors, empty stdin, or branch creations with no
+# resolvable upstream base.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -83,6 +84,80 @@ run_automation_tests_for_pushed_paths() {
     printf '%s\n' "$pushed_changed_files" | without_hook_git_environment "$python_bin" scripts/automation/run_tests.py --paths-stdin
 }
 
+resolve_replay_ord_bin() {
+    if [ -n "${ORD_M8_REPLAY_BIN:-}" ]; then
+        if [ -f "${ORD_M8_REPLAY_BIN}" ] && [ -x "${ORD_M8_REPLAY_BIN}" ]; then
+            printf '%s\n' "${ORD_M8_REPLAY_BIN}"
+            return 0
+        fi
+        return 1
+    fi
+    _target_dir="${CARGO_TARGET_DIR:-${repo_root}/target}"
+    _target_dir="${_target_dir%/}"
+    if is_windows_host && [ -f "${_target_dir}/debug/ord.exe" ] && [ -x "${_target_dir}/debug/ord.exe" ]; then
+        printf '%s\n' "${_target_dir}/debug/ord.exe"
+        return 0
+    fi
+    if [ -f "${_target_dir}/debug/ord" ] && [ -x "${_target_dir}/debug/ord" ]; then
+        printf '%s\n' "${_target_dir}/debug/ord"
+        return 0
+    fi
+    return 1
+}
+
+run_binary_replay_unittest() {
+    (
+        export ORD_M8_REPLAY_BIN="$1"
+        without_hook_git_environment "$python_bin" -m unittest docs/m8/test_qualification_cases.py
+    )
+}
+
+has_existing_pushed_binary_replay_files() {
+    for _candidate in \
+        docs/m8/test_qualification_cases.py \
+        docs/m7/protected_journey_evidence.py \
+        scripts/m8-check.py \
+        scripts/m8_replay.py; do
+        case "
+${pushed_changed_files}
+" in
+            *"
+${_candidate}
+"*)
+                if [ -f "$_candidate" ]; then
+                    return 0
+                fi
+                ;;
+        esac
+    done
+    return 1
+}
+
+run_pushed_binary_replay_syntax_check() {
+    set --
+    for _candidate in \
+        docs/m8/test_qualification_cases.py \
+        docs/m7/protected_journey_evidence.py \
+        scripts/m8-check.py \
+        scripts/m8_replay.py; do
+        case "
+${pushed_changed_files}
+" in
+            *"
+${_candidate}
+"*)
+                if [ -f "$_candidate" ]; then
+                    set -- "$@" "$_candidate"
+                fi
+                ;;
+        esac
+    done
+    if [ "$#" -eq 0 ]; then
+        return 0
+    fi
+    without_hook_git_environment "$python_bin" -m py_compile "$@"
+}
+
 without_hook_git_environment_command() {
     _launcher_python="$1"
     shift
@@ -109,6 +184,7 @@ fail_open_all() {
     needs_action_pins=true
     needs_automation=true
     needs_m8_lab=true
+    needs_binary_replay=true
     rust_fail_open=true
 }
 
@@ -132,6 +208,7 @@ classify_diff() {
     parsed_action_pins=""
     parsed_automation=""
     parsed_m8_lab=""
+    parsed_binary_replay=""
     for line in $scope_out; do
         case "$line" in
             rust=true|rust=false) parsed_rust="${line#rust=}" ;;
@@ -141,9 +218,10 @@ classify_diff() {
             action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
             automation=true|automation=false) parsed_automation="${line#automation=}" ;;
             m8_lab=true|m8_lab=false) parsed_m8_lab="${line#m8_lab=}" ;;
+            binary_replay=true|binary_replay=false) parsed_binary_replay="${line#binary_replay=}" ;;
         esac
     done
-    if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ]; then
+    if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ] || [ -z "$parsed_binary_replay" ]; then
         return 1
     fi
     if is_windows_host; then
@@ -165,6 +243,9 @@ classify_diff() {
     fi
     if [ "$parsed_m8_lab" = "true" ]; then
         needs_m8_lab=true
+    fi
+    if [ "$parsed_binary_replay" = "true" ]; then
+        needs_binary_replay=true
     fi
     return 0
 }
@@ -189,10 +270,34 @@ resolve_upstream_base() {
     return 1
 }
 
+is_default_branch_ref() {
+    ref_name="$1"
+    case "$ref_name" in
+        refs/heads/main|refs/heads/master)
+            return 0
+            ;;
+    esac
+    if [ -n "$remote_name" ]; then
+        head_target="$(git symbolic-ref -q "refs/remotes/${remote_name}/HEAD" 2>/dev/null || true)"
+        remote_prefix="refs/remotes/${remote_name}/"
+        case "$head_target" in
+            "${remote_prefix}"*)
+                default_branch="${head_target#"$remote_prefix"}"
+                if [ -n "$default_branch" ] && [ "$ref_name" = "refs/heads/${default_branch}" ]; then
+                    return 0
+                fi
+                ;;
+        esac
+    fi
+    return 1
+}
+
 saw_line=false
 has_non_delete_push=false
+has_new_commits=false
 privacy_fail_open=false
 privacy_ranges=""
+naming_full=false
 pushed_changed_files=""
 rust_fail_open=false
 needs_rust=false
@@ -200,72 +305,128 @@ needs_deps=false
 needs_action_pins=false
 needs_automation=false
 needs_m8_lab=false
+needs_binary_replay=false
 
-if ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
-    fail_open_all
-    has_non_delete_push=true
-    privacy_fail_open=true
-else
-    while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
-        if [ -z "${local_ref:-}" ] && [ -z "${local_sha:-}" ]; then
-            continue
-        fi
-        saw_line=true
+while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
+    if [ -z "${local_ref:-}" ] && [ -z "${local_sha:-}" ]; then
+        continue
+    fi
+    saw_line=true
 
-        remote_sha="$(printf '%s' "${remote_sha:-}" | tr -d '\r')"
-        if [ -z "${local_sha:-}" ] || [ -z "${remote_ref:-}" ] || [ -z "$remote_sha" ]; then
-            fail_open_all
-            has_non_delete_push=true
-            privacy_fail_open=true
-            break
-        fi
-
-        # Ref deletion: no new commits are being pushed for this ref.
-        if is_zero_oid "$local_sha"; then
-            continue
-        fi
-
-        has_non_delete_push=true
-
-        if ! git cat-file -e "${local_sha}^{commit}" 2>/dev/null; then
-            fail_open_all
-            privacy_fail_open=true
-            break
-        fi
-
-        if is_zero_oid "$remote_sha"; then
-            base_sha="$(resolve_upstream_base "$local_sha" || true)"
-            if [ -z "$base_sha" ]; then
-                fail_open_all
-                privacy_fail_open=true
-                break
-            fi
-            privacy_ranges="${privacy_ranges:+${privacy_ranges} }${base_sha}..${local_sha}"
-            changed="$(git diff --name-only --no-renames "$base_sha..$local_sha" 2>/dev/null || true)"
-        else
-            if ! git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
-                fail_open_all
-                privacy_fail_open=true
-                break
-            fi
-            privacy_ranges="${privacy_ranges:+${privacy_ranges} }${remote_sha}..${local_sha}"
-            changed="$(git diff --name-only --no-renames "$remote_sha...$local_sha" 2>/dev/null || true)"
-        fi
-
-        if ! classify_diff "$changed"; then
-            fail_open_all
-            rust_fail_open=true
-        else
-            pushed_changed_files="${pushed_changed_files}
-${changed}"
-        fi
-    done
-
-    if [ "$saw_line" = "false" ]; then
+    remote_sha="$(printf '%s' "${remote_sha:-}" | tr -d '\r')"
+    if [ -z "${local_sha:-}" ] || [ -z "${remote_ref:-}" ] || [ -z "$remote_sha" ]; then
         fail_open_all
         has_non_delete_push=true
+        has_new_commits=true
         privacy_fail_open=true
+        break
     fi
+
+    # Ref deletion: no new commits are being pushed for this ref.
+    if is_zero_oid "$local_sha"; then
+        continue
+    fi
+
+    has_non_delete_push=true
+
+    if ! git cat-file -e "${local_sha}^{commit}" 2>/dev/null; then
+        fail_open_all
+        has_new_commits=true
+        privacy_fail_open=true
+        break
+    fi
+
+    if is_zero_oid "$remote_sha"; then
+        base_sha="$(resolve_upstream_base "$local_sha" || true)"
+        if [ -z "$base_sha" ]; then
+            fail_open_all
+            has_new_commits=true
+            privacy_fail_open=true
+            break
+        fi
+        compare_base="$base_sha"
+        rev_range="${base_sha}..${local_sha}"
+        diff_spec="${base_sha}..${local_sha}"
+    else
+        if ! git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+            fail_open_all
+            has_new_commits=true
+            privacy_fail_open=true
+            break
+        fi
+        effective_base=""
+        if ! is_default_branch_ref "$remote_ref"; then
+            old_upstream_base="$(resolve_upstream_base "$remote_sha" || true)"
+            upstream_base="$(resolve_upstream_base "$local_sha" || true)"
+            if [ -n "$old_upstream_base" ] \
+                && [ -n "$upstream_base" ] \
+                && [ "$upstream_base" != "$old_upstream_base" ] \
+                && git merge-base --is-ancestor "$old_upstream_base" "$upstream_base" 2>/dev/null; then
+                effective_base="$upstream_base"
+            fi
+        fi
+        if [ -n "$effective_base" ]; then
+            compare_base="$effective_base"
+            rev_range="${effective_base}..${local_sha}"
+            diff_spec="${effective_base}..${local_sha}"
+        else
+            compare_base="$remote_sha"
+            rev_range="${remote_sha}..${local_sha}"
+            diff_spec="${remote_sha}...${local_sha}"
+        fi
+    fi
+
+    diff_rc=0
+    changed="$(git diff --name-only --no-renames "$diff_spec" 2>/dev/null)" || diff_rc=$?
+    if [ "$diff_rc" -ne 0 ]; then
+        fail_open_all
+        has_new_commits=true
+        privacy_fail_open=true
+        break
+    fi
+
+    if [ -z "$changed" ]; then
+        # Verified zero-commit/zero-diff push: local commit is already
+        # reachable from the upstream or remote base.
+        if git merge-base --is-ancestor "${local_sha}^{commit}" "${compare_base}^{commit}" 2>/dev/null; then
+            continue
+        fi
+        # New commit(s) with an empty tree diff (e.g. --allow-empty): still
+        # scan commit metadata with privacy/naming guards without failing
+        # open to Cargo or automation checks.
+        has_new_commits=true
+        privacy_ranges="${privacy_ranges:+${privacy_ranges} }${rev_range}"
+        continue
+    fi
+
+    has_new_commits=true
+    privacy_ranges="${privacy_ranges:+${privacy_ranges} }${rev_range}"
+
+    case "
+${changed}
+" in
+        *"
+scripts/naming-guard.py
+"*|*"
+scripts/naming-guard-baseline.json
+"*)
+            naming_full=true
+            ;;
+    esac
+    if ! classify_diff "$changed"; then
+        fail_open_all
+        rust_fail_open=true
+    else
+        pushed_changed_files="${pushed_changed_files}
+${changed}"
+    fi
+done
+
+if [ "$saw_line" = "false" ]; then
+    fail_open_all
+    has_non_delete_push=true
+    has_new_commits=true
+    privacy_fail_open=true
 fi
 
 run_privacy_guard() {
@@ -280,17 +441,35 @@ run_privacy_guard() {
     step "privacy and hygiene guard" without_hook_git_environment "$python_bin" scripts/privacy-guard.py "$@"
 }
 
-if [ "$has_non_delete_push" = "true" ]; then
+run_naming_guard() {
+    if [ "$privacy_fail_open" = "true" ] \
+        || [ -z "$privacy_ranges" ] \
+        || [ "${ORD_FULL_PREPUSH:-0}" = "1" ] \
+        || [ "$naming_full" = "true" ]; then
+        step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py --strict-baseline
+        return
+    fi
+    set --
+    for rev_range in $privacy_ranges; do
+        set -- "$@" --rev-range "$rev_range"
+    done
+    step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py "$@"
+}
+
+if [ "$has_new_commits" = "true" ] || [ "$privacy_fail_open" = "true" ]; then
     if ! python_bin="$(resolve_python)"; then
         printf 'FAILED [pre-push]: Python (python3 or python) is required for privacy, action-pin, automation, and isolated full checks but was not found on PATH.\n' >&2
         exit 1
     fi
     run_privacy_guard
-    step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py
+    run_naming_guard
+elif [ "$has_non_delete_push" = "true" ]; then
+    printf '==> [pre-push] no new commits or file changes in pushed refs; skipping checks\n'
+    exit 0
 fi
 
-if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ]; then
-    printf '==> [pre-push] no Rust, dependency, workflow, automation, or M8 lab files changed; skipping remaining checks\n'
+if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_binary_replay" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, or binary replay files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -325,11 +504,39 @@ if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ] || [ "$
 fi
 
 if [ "$needs_rust" = "false" ]; then
+    if [ "$needs_binary_replay" = "true" ]; then
+        if [ -f docs/m8/test_qualification_cases.py ] && replay_ord_bin="$(resolve_replay_ord_bin)"; then
+            step "binary replay conformance tests" run_binary_replay_unittest "$replay_ord_bin"
+        elif has_existing_pushed_binary_replay_files; then
+            step "binary replay syntax check" run_pushed_binary_replay_syntax_check
+        fi
+    fi
     if [ "$needs_deps" = "true" ]; then
         # shellcheck source=scripts/cargo-env.sh
         . "$repo_root/scripts/cargo-env.sh"
 
-        step "locked dependency qualification and build firewall" without_hook_git_environment_command "$python_bin" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
+        deps_metadata_json=""
+        cleanup_deps_metadata() {
+            if [ -n "${deps_metadata_json:-}" ]; then
+                "$python_bin" -c 'import os, sys; p = sys.argv[1]; os.path.exists(p) and os.unlink(p)' "$deps_metadata_json" 2>/dev/null || rm -f "$deps_metadata_json" 2>/dev/null || true
+                deps_metadata_json=""
+            fi
+        }
+        generate_deps_cargo_metadata() {
+            _out_path="$1"
+            if without_hook_git_environment_command "$python_bin" cargo metadata --locked --format-version 1 --all-features --offline > "$_out_path" 2>/dev/null; then
+                return 0
+            fi
+            without_hook_git_environment_command "$python_bin" cargo metadata --locked --format-version 1 --all-features > "$_out_path"
+        }
+
+        deps_metadata_json="$("$python_bin" -c 'import tempfile; f = tempfile.NamedTemporaryFile(prefix="ord-pre-push-metadata-", suffix=".json", delete=False); f.close(); print(f.name)' | tr -d '\r')"
+        trap cleanup_deps_metadata EXIT
+        trap 'cleanup_deps_metadata; exit 130' INT
+        trap 'cleanup_deps_metadata; exit 143' TERM
+
+        step "cargo metadata (shared dependency graph)" generate_deps_cargo_metadata "$deps_metadata_json"
+        step "locked dependency qualification and build firewall" without_hook_git_environment_command "$python_bin" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- --metadata-path "$deps_metadata_json" .
 
         if ! command -v cargo-deny >/dev/null 2>&1; then
             printf 'FAILED [pre-push]: cargo-deny is required for dependency policy checks but was not found on PATH.\n' >&2
@@ -338,7 +545,7 @@ if [ "$needs_rust" = "false" ]; then
             exit 1
         fi
 
-        step "cargo deny check" without_hook_git_environment_command "$python_bin" cargo deny --locked --all-features check
+        step "cargo deny check" without_hook_git_environment_command "$python_bin" cargo deny --metadata-path "$deps_metadata_json" --locked --all-features check
     fi
     printf '==> [pre-push] no Rust files changed; skipping full check suite\n'
     exit 0

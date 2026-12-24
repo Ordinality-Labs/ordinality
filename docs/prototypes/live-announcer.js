@@ -8,6 +8,9 @@
   var STATUS_ID = 'ord-live-status';
   var ALERT_ID = 'ord-live-alert';
   var rafIds = { status: null, alert: null };
+  var timerIds = { status: null, alert: null };
+  var lastMessage = { status: '', alert: '' };
+  var repeatToggle = { status: false, alert: false };
 
   function applyVisuallyHiddenStyles(el) {
     el.style.position = 'fixed';
@@ -74,11 +77,26 @@
       cancelFrame(rafIds[channel]);
       rafIds[channel] = null;
     }
+    if (timerIds[channel] !== null) {
+      global.clearTimeout(timerIds[channel]);
+      timerIds[channel] = null;
+    }
+
+    if (text === lastMessage[channel]) {
+      repeatToggle[channel] = !repeatToggle[channel];
+    } else {
+      lastMessage[channel] = text;
+      repeatToggle[channel] = false;
+    }
+    var spokenText = repeatToggle[channel] ? text + '\u200B' : text;
 
     region.textContent = '';
     rafIds[channel] = requestFrame(function () {
       rafIds[channel] = null;
-      region.textContent = text;
+      timerIds[channel] = global.setTimeout(function () {
+        timerIds[channel] = null;
+        region.textContent = spokenText;
+      }, 16);
     });
   }
 
