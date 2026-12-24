@@ -747,6 +747,7 @@ pub(crate) fn read_frame_at(
 }
 
 /// The frame for `body`, and the body's length.
+#[cfg(test)]
 fn encode_frame(body: &[u8]) -> Result<(Vec<u8>, u32), KernelError> {
     let len = u32::try_from(body.len())
         .map_err(|_| KernelError::InvalidParams("frame body is longer than u32::MAX bytes"))?;
@@ -805,6 +806,7 @@ fn rollback_append(file: &mut impl AppendIo, start: u64) -> io::Result<()> {
 /// flushed. A rollback failure poisons `state`: the in-memory prefix is still
 /// valid, but whether the failed frame is present on disk is unknown, so no
 /// later append is safe until the log is reopened and replayed.
+#[cfg(test)]
 pub(crate) fn append(
     file: &mut impl AppendIo,
     frames: &mut Vec<Frame>,
@@ -832,42 +834,62 @@ pub(crate) fn append(
     Ok(())
 }
 
-/// Appends every body in `bodies` as contiguous frames starting at `end` with
-/// one `seek_to`, one `write_frame`, and one `sync_data` call. `frames` and
-/// `end` are updated only after `sync_data` succeeds. If the write or sync
-/// fails, the file is cut back to the pre-batch offset and that rollback is
-/// flushed; a rollback failure poisons `state` exactly as in [`append`].
-pub(crate) fn append_batch(
+/// Appends every item in `items` as contiguous frames starting at `end` by
+/// encoding each body directly into one contiguous frame buffer with one
+/// `seek_to`, one `write_frame`, and one `sync_data` call. `frames` and `end`
+/// are updated only after `sync_data` succeeds. If the write or sync fails,
+/// the file is cut back to the pre-batch offset and that rollback is flushed;
+/// a rollback failure poisons `state` exactly as in [`append`].
+pub(crate) fn append_batch_with<T>(
     file: &mut impl AppendIo,
     frames: &mut Vec<Frame>,
     end: &mut u64,
     state: &mut AppendState,
-    bodies: &[impl AsRef<[u8]>],
+    items: &[T],
+    estimated_body_len: impl Fn(&T) -> usize,
+    encode_body: impl Fn(&T, &mut Vec<u8>) -> Result<(), KernelError>,
 ) -> Result<(), KernelError> {
     state.refuse_if_uncertain()?;
-    if bodies.is_empty() {
+    if items.is_empty() {
         return Ok(());
     }
     let batch_start = *end;
     let mut total_bytes: usize = 0;
-    for body in bodies {
-        let frame_bytes = body.as_ref().len().saturating_add(8);
+    for item in items {
+        let frame_bytes = estimated_body_len(item).saturating_add(8);
         total_bytes = total_bytes.saturating_add(frame_bytes);
     }
     let mut buf = Vec::with_capacity(total_bytes);
-    let mut pending_frames = Vec::with_capacity(bodies.len());
+    let mut pending_frames = Vec::with_capacity(items.len());
     let mut offset = batch_start;
-    for body in bodies {
-        let body = body.as_ref();
-        let len = u32::try_from(body.len())
+    for item in items {
+        let prefix_pos = buf.len();
+        buf.extend_from_slice(&[0u8; 4]);
+        let body_start = buf.len();
+        encode_body(item, &mut buf)?;
+        let body_len = buf
+            .len()
+            .checked_sub(body_start)
+            .ok_or(KernelError::InvalidParams("frame body length underflow"))?;
+        let len = u32::try_from(body_len)
             .map_err(|_| KernelError::InvalidParams("frame body is longer than u32::MAX bytes"))?;
         let frame_len = frame_size(len);
         let next_offset = offset
             .checked_add(frame_len)
             .ok_or(KernelError::InvalidParams("log file is too long"))?;
-        buf.extend_from_slice(&len.to_be_bytes());
-        buf.extend_from_slice(body);
-        buf.extend_from_slice(&crc32c::crc32c(body).to_be_bytes());
+        let crc = {
+            let body = buf
+                .get(body_start..)
+                .ok_or(KernelError::InvalidParams("frame body slice out of bounds"))?;
+            crc32c::crc32c(body)
+        };
+        let prefix = buf
+            .get_mut(prefix_pos..body_start)
+            .ok_or(KernelError::InvalidParams(
+                "frame prefix slice out of bounds",
+            ))?;
+        prefix.copy_from_slice(&len.to_be_bytes());
+        buf.extend_from_slice(&crc.to_be_bytes());
         pending_frames.push(Frame { offset, len });
         offset = next_offset;
     }
@@ -881,6 +903,32 @@ pub(crate) fn append_batch(
     frames.extend(pending_frames);
     *end = offset;
     Ok(())
+}
+
+/// Appends every body in `bodies` as contiguous frames starting at `end` with
+/// one `seek_to`, one `write_frame`, and one `sync_data` call. `frames` and
+/// `end` are updated only after `sync_data` succeeds. If the write or sync
+/// fails, the file is cut back to the pre-batch offset and that rollback is
+/// flushed; a rollback failure poisons `state` exactly as in [`append`].
+pub(crate) fn append_batch(
+    file: &mut impl AppendIo,
+    frames: &mut Vec<Frame>,
+    end: &mut u64,
+    state: &mut AppendState,
+    bodies: &[impl AsRef<[u8]>],
+) -> Result<(), KernelError> {
+    append_batch_with(
+        file,
+        frames,
+        end,
+        state,
+        bodies,
+        |body| body.as_ref().len(),
+        |body, buf| {
+            buf.extend_from_slice(body.as_ref());
+            Ok(())
+        },
+    )
 }
 
 #[cfg(test)]

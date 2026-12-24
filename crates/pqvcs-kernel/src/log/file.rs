@@ -110,27 +110,18 @@ impl LogStorage for FileLogStorage {
     /// unchanged, and further appends are refused with
     /// [`KernelError::AppendStateUncertain`] until the log is reopened.
     fn append(&mut self, stored: &StoredEntry) -> Result<(), KernelError> {
-        let body = stored.encode()?;
-        frames::append(
-            &mut self.file,
-            &mut self.frames,
-            &mut self.end,
-            &mut self.append_state,
-            &body,
-        )
+        self.append_batch(std::slice::from_ref(stored))
     }
 
     fn append_batch(&mut self, entries: &[StoredEntry]) -> Result<(), KernelError> {
-        let mut bodies = Vec::with_capacity(entries.len());
-        for stored in entries {
-            bodies.push(stored.encode()?);
-        }
-        frames::append_batch(
+        frames::append_batch_with(
             &mut self.file,
             &mut self.frames,
             &mut self.end,
             &mut self.append_state,
-            &bodies,
+            entries,
+            StoredEntry::encoded_len_hint,
+            StoredEntry::encode_into,
         )
     }
 
@@ -687,5 +678,33 @@ mod backend_tests {
         // Truncate inside the last frame (short read at EOF).
         fs::write(&path, &clean[..clean.len() - 2]).unwrap();
         assert!(matches!(log.get(2), Err(KernelError::Corrupt { index: 2 })));
+    }
+
+    #[test]
+    fn append_batch_writes_exact_length_entry_bytes_and_crc32c_frames() {
+        let dir = TestDir::new("log-batch-frames");
+        let path = log_path(&dir);
+        let (mut log, _) = FileLogStorage::open(&path).unwrap();
+        let entries: Vec<_> = (0..5u8).map(entry).collect();
+        log.append_batch(&entries).unwrap();
+        assert_eq!(log.len(), 5);
+
+        let mut expected = Vec::new();
+        for e in &entries {
+            let body = e.encode().unwrap();
+            expected.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
+            expected.extend_from_slice(&body);
+            expected.extend_from_slice(&crc32c::crc32c(&body).to_be_bytes());
+        }
+        assert_eq!(fs::read(&path).unwrap(), expected);
+
+        drop(log);
+        let (reopened, report) = FileLogStorage::open(&path).unwrap();
+        check_clean(&report, expected.len());
+        assert_eq!(reopened.len(), 5);
+        assert_eq!(read_all(&reopened), entries);
+        for (i, e) in entries.iter().enumerate() {
+            assert_eq!(&reopened.get(i as u64).unwrap(), e);
+        }
     }
 }

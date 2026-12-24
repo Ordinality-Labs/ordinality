@@ -33,7 +33,7 @@ pub use memory::MemoryLogStorage;
 pub use oplog::{OpLogFile, OpLogPrefix, MAX_OP_RECORD};
 
 use crate::crypto::{SigAlgorithm, Signature};
-use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};
+use crate::encoding::{Canonical, Decoder, DomainTag};
 use crate::error::{DecodeError, KernelError};
 
 /// One log entry as stored (`pqvcs/storedentry/v1`).
@@ -50,16 +50,56 @@ pub struct StoredEntry {
     pub signature: Signature,
 }
 
+impl StoredEntry {
+    /// Exact encoded byte length of this entry, saturating on overflow (used as
+    /// a buffer capacity hint).
+    pub(crate) fn encoded_len_hint(&self) -> usize {
+        let tag_len = Self::TAG.name().len().saturating_add(1);
+        let fields = [
+            self.envelope.len(),
+            self.payload.len(),
+            self.signature.alg().id().len(),
+            self.signature.bytes().len(),
+        ];
+        fields.into_iter().fold(tag_len, |acc, len| {
+            acc.saturating_add(4).saturating_add(len)
+        })
+    }
+
+    /// Appends the canonical encoding of this entry directly to `buf` without
+    /// allocating an intermediate vector.
+    pub(crate) fn encode_into(&self, buf: &mut Vec<u8>) -> Result<(), KernelError> {
+        let fields = [
+            self.envelope.as_slice(),
+            self.payload.as_slice(),
+            self.signature.alg().id(),
+            self.signature.bytes(),
+        ];
+        let mut lengths = [0u32; 4];
+        for (dst, field) in lengths.iter_mut().zip(fields.iter()) {
+            *dst = u32::try_from(field.len()).map_err(|_| {
+                KernelError::InvalidParams(
+                    "byte string or list longer than u32::MAX can't be encoded",
+                )
+            })?;
+        }
+        buf.extend_from_slice(Self::TAG.name().as_bytes());
+        buf.push(0);
+        for (len, field) in lengths.into_iter().zip(fields) {
+            buf.extend_from_slice(&len.to_be_bytes());
+            buf.extend_from_slice(field);
+        }
+        Ok(())
+    }
+}
+
 impl Canonical for StoredEntry {
     const TAG: DomainTag = DomainTag::STORED_ENTRY;
 
     fn encode(&self) -> Result<Vec<u8>, KernelError> {
-        let mut e = Encoder::new(Self::TAG);
-        e.bytes(&self.envelope);
-        e.bytes(&self.payload);
-        e.bytes(self.signature.alg().id());
-        e.bytes(self.signature.bytes());
-        e.finish()
+        let mut buf = Vec::with_capacity(self.encoded_len_hint());
+        self.encode_into(&mut buf)?;
+        Ok(buf)
     }
 
     /// [`DecodeError::InvalidValue`] if the signature algorithm ID is not one
@@ -125,6 +165,7 @@ fn index_out_of_range() -> KernelError {
 #[cfg(test)]
 mod backend_tests {
     use super::*;
+    use crate::encoding::Encoder;
 
     pub(crate) fn entry(i: u8) -> StoredEntry {
         let n = usize::from(i);

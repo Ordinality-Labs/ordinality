@@ -608,7 +608,9 @@ pub struct ConcurrentActionLog<S: LogStorage> {
     profile: Profile,
     alg: HashAlgorithm,
     max_batch_size: usize,
-    log: Mutex<ActionLog<S>>,
+    state: RwLock<LogState>,
+    storage: Mutex<S>,
+    clock: Mutex<Box<dyn Clock>>,
     delegation_cache: RwLock<DelegationCache>,
     queue: Mutex<QueueState>,
 }
@@ -628,14 +630,25 @@ impl<S: LogStorage> fmt::Debug for ConcurrentActionLog<S> {
 impl<S: LogStorage> ConcurrentActionLog<S> {
     /// Wraps `log` with the default group-commit batch limit.
     pub fn new(log: ActionLog<S>) -> Self {
-        let delegation_cache = RwLock::new(log.state.delegations.clone());
+        let ActionLog {
+            log_id,
+            storage,
+            clock,
+            state,
+        } = log;
+        let is_identity = state.identity.is_some();
+        let profile = state.profile;
+        let alg = state.alg;
+        let delegation_cache = RwLock::new(state.delegations.clone());
         Self {
-            log_id: log.log_id.clone(),
-            is_identity: log.state.identity.is_some(),
-            profile: log.state.profile,
-            alg: log.state.alg,
+            log_id,
+            is_identity,
+            profile,
+            alg,
             max_batch_size: DEFAULT_MAX_BATCH_SIZE,
-            log: Mutex::new(log),
+            state: RwLock::new(state),
+            storage: Mutex::new(storage),
+            clock: Mutex::new(clock),
             delegation_cache,
             queue: Mutex::new(QueueState::default()),
         }
@@ -654,8 +667,9 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         identity_position: u64,
     ) -> Result<ServerEnvelope, KernelError> {
         if self.is_identity {
-            return self
-                .with_exclusive_log(|log| log.append(payload, sig, keys, identity_position));
+            return self.with_exclusive_log(|| {
+                self.append_exclusive(payload, sig, keys, identity_position)
+            });
         }
 
         // 1. Single-pass tag, profile, header, and record decode outside the commit lock.
@@ -679,13 +693,8 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                 Some(delegation_id) => {
                     let cached = self.read_delegation_cache()?.get(delegation_id);
                     let Some(del) = cached else {
-                        return self.with_exclusive_log(|log| {
-                            let (res, newly_cached) =
-                                log.append_inner(payload, sig, keys, identity_position);
-                            if let Some((id, verified)) = newly_cached {
-                                self.write_delegation_cache()?.insert(id, verified);
-                            }
-                            res
+                        return self.with_exclusive_log(|| {
+                            self.append_exclusive(payload, sig, keys, identity_position)
                         });
                     };
                     preverify_cached_delegated_action(
@@ -729,8 +738,9 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         })
     }
 
-    /// Closes a batch over the current durable prefix, signing the checkpoint
-    /// outside the log lock so concurrent writers are not stalled during signing.
+    /// Closes a batch over the current durable prefix, snapshotting from the
+    /// durable read state without acquiring the storage lock and signing the
+    /// checkpoint outside all locks so concurrent writers are not stalled.
     pub fn close_batch(&self, log_key: &KeyPair) -> Result<SignedRecord<Checkpoint>, KernelError> {
         if log_key.profile() != self.profile {
             return Err(KernelError::ProfileMismatch {
@@ -739,45 +749,65 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             });
         }
         let checkpoint = {
-            let log = self.lock_log()?;
-            log.snapshot_checkpoint(log_key)?
+            let state = self.read_state()?;
+            let tree_size = state.merkle.len();
+            let root_hash = state.merkle.root(tree_size)?;
+            let time = self.clock_now()?;
+            Checkpoint {
+                log_id: self.log_id.clone(),
+                tree_size,
+                root_hash,
+                time,
+                log_key_id: log_key.key_id(),
+            }
         };
         SignedRecord::sign(&checkpoint, log_key, self.profile)
     }
 
     /// Unwraps and returns the inner [`ActionLog`].
     pub fn into_inner(self) -> Result<ActionLog<S>, KernelError> {
-        self.log.into_inner().map_err(|_| lock_poisoned())
+        let state = self.state.into_inner().map_err(|_| lock_poisoned())?;
+        let storage = self.storage.into_inner().map_err(|_| lock_poisoned())?;
+        let clock = self.clock.into_inner().map_err(|_| lock_poisoned())?;
+        Ok(ActionLog {
+            log_id: self.log_id,
+            storage,
+            clock,
+            state,
+        })
     }
 
     /// The number of committed entries.
     pub fn len(&self) -> Result<u64, KernelError> {
-        Ok(self.lock_log()?.len())
+        Ok(self.read_state()?.merkle.len())
     }
 
     /// Whether the log has no committed entries.
     pub fn is_empty(&self) -> Result<bool, KernelError> {
-        Ok(self.lock_log()?.is_empty())
+        Ok(self.read_state()?.merkle.len() == 0)
     }
 
     /// The stored entry at `index`.
     pub fn get(&self, index: u64) -> Result<StoredEntry, KernelError> {
-        self.lock_log()?.get(index)
+        self.lock_storage()?.get(index)
     }
 
     /// The envelope of the entry at `index`.
     pub fn envelope(&self, index: u64) -> Result<ServerEnvelope, KernelError> {
-        self.lock_log()?.envelope(index)
+        Ok(ServerEnvelope::decode(
+            &self.lock_storage()?.get(index)?.envelope,
+        )?)
     }
 
     /// The log index of the entry with this Entry_ID, if it is in the log.
     pub fn index_of(&self, entry_id: &[u8]) -> Result<Option<u64>, KernelError> {
-        Ok(self.lock_log()?.index_of(entry_id))
+        Ok(self.read_state()?.entry_ids.get(entry_id).copied())
     }
 
     /// The Merkle root over every committed entry.
     pub fn root(&self) -> Result<Vec<u8>, KernelError> {
-        self.lock_log()?.root()
+        let state = self.read_state()?;
+        Ok(state.merkle.root(state.merkle.len())?)
     }
 
     /// The log's ID.
@@ -804,8 +834,20 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         self.queue.lock().map_err(|_| lock_poisoned())
     }
 
-    fn lock_log(&self) -> Result<MutexGuard<'_, ActionLog<S>>, KernelError> {
-        self.log.lock().map_err(|_| lock_poisoned())
+    fn read_state(&self) -> Result<RwLockReadGuard<'_, LogState>, KernelError> {
+        self.state.read().map_err(|_| lock_poisoned())
+    }
+
+    fn write_state(&self) -> Result<RwLockWriteGuard<'_, LogState>, KernelError> {
+        self.state.write().map_err(|_| lock_poisoned())
+    }
+
+    fn lock_storage(&self) -> Result<MutexGuard<'_, S>, KernelError> {
+        self.storage.lock().map_err(|_| lock_poisoned())
+    }
+
+    fn clock_now(&self) -> Result<u64, KernelError> {
+        Ok(self.clock.lock().map_err(|_| lock_poisoned())?.now())
     }
 
     fn finish_leadership(
@@ -830,7 +872,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
 
     fn with_exclusive_log<R>(
         &self,
-        f: impl FnOnce(&mut ActionLog<S>) -> Result<R, KernelError>,
+        f: impl FnOnce() -> Result<R, KernelError>,
     ) -> Result<R, KernelError> {
         let waiter = {
             let mut q = self.lock_queue()?;
@@ -855,14 +897,162 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         }
 
         let mut guard = LeaderGuard::new(&self.queue);
-        let result = {
-            let mut log = self.lock_log()?;
-            f(&mut log)
-        };
+        let result = f();
 
         let next = self.finish_leadership(&mut guard, false)?;
         notify_next_leader(next);
         result
+    }
+
+    /// Runs a single sequential append while holding exclusive leadership from
+    /// `self.queue`. Releases `state` before calling `storage.append` and
+    /// publishes in-memory state updates only after `storage.append` returns
+    /// `Ok(())`.
+    fn append_exclusive(
+        &self,
+        payload: &[u8],
+        sig: &Signature,
+        keys: &dyn KeyResolver,
+        identity_position: u64,
+    ) -> Result<ServerEnvelope, KernelError> {
+        // 1. Record type and profile.
+        let (kind, tag) = record_type(self.is_identity, payload)?;
+        check_profile(payload, tag, self.profile)?;
+
+        // 2. Duplicates and durable prefix metadata under a brief read lock.
+        let entry_id = self.alg.digest(payload);
+        let (existing_index, index, prev_entry_hash) = {
+            let state = self.read_state()?;
+            (
+                state.entry_ids.get(&entry_id).copied(),
+                state.merkle.len(),
+                state.prev_entry_hash.clone(),
+            )
+        };
+        if let Some(existing) = existing_index {
+            let env = self.envelope(existing)?;
+            return Err(KernelError::DuplicateEntry {
+                entry_id: hex::encode(&entry_id),
+                existing: Box::new(env),
+            });
+        }
+
+        // 3. One server time for the checks and the envelope.
+        let server_time = self.clock_now()?;
+
+        // 4. Signer and authorization.
+        let mut pending_delegation: Option<Arc<VerifiedDelegation>> = None;
+        let (identity_position, change) = if self.is_identity {
+            let change = {
+                let state = self.read_state()?;
+                let id_state = state
+                    .identity
+                    .as_ref()
+                    .ok_or(KernelError::InvalidParams("missing identity state"))?;
+                id_state.check(kind, index, &entry_id, self.profile, payload, sig, true)?
+            };
+            (index, Some(change))
+        } else {
+            let decoded = decode_repo_entry(self.profile, payload)?;
+            match decoded {
+                DecodedRepoEntry::Action { header, record } => match &record.delegation {
+                    None => {
+                        authorize_decoded_direct_action(
+                            &header,
+                            &record,
+                            self.profile,
+                            payload,
+                            sig,
+                            keys,
+                            identity_position,
+                        )?;
+                    }
+                    Some(delegation_id) => {
+                        let cached = self.read_state()?.delegations.get(delegation_id);
+                        let del = match cached {
+                            Some(del) => del,
+                            None => {
+                                let i = self
+                                    .read_state()?
+                                    .entry_ids
+                                    .get(delegation_id)
+                                    .copied()
+                                    .ok_or(DelegationError::Missing)?;
+                                let stored = self.get(i)?;
+                                let signed =
+                                    SignedRecord::from_parts(stored.payload, stored.signature);
+                                let verified = verify_stored_delegation(
+                                    &signed,
+                                    self.profile,
+                                    keys,
+                                    identity_position,
+                                )?;
+                                self.write_state()?
+                                    .delegations
+                                    .insert(delegation_id.clone(), Arc::clone(&verified));
+                                self.write_delegation_cache()?
+                                    .insert(delegation_id.clone(), Arc::clone(&verified));
+                                verified
+                            }
+                        };
+                        preverify_cached_delegated_action(
+                            &header,
+                            &record,
+                            &del,
+                            payload,
+                            sig,
+                            keys,
+                            identity_position,
+                        )?;
+                        delegation_covers(&del.record, &record, server_time)?;
+                    }
+                },
+                DecodedRepoEntry::Delegation { header, record } => {
+                    let verified = authorize_decoded_delegation(
+                        &header,
+                        record,
+                        self.profile,
+                        payload,
+                        sig,
+                        keys,
+                        identity_position,
+                    )?;
+                    pending_delegation = Some(Arc::new(verified));
+                }
+            }
+            (identity_position, None)
+        };
+
+        // 5. Envelope, durable persistence (without holding `state`), then in-memory state.
+        let envelope = ServerEnvelope {
+            index,
+            prev_entry_hash,
+            entry_id: entry_id.clone(),
+            sig_hash: self.alg.digest(sig.bytes()),
+            server_time,
+            identity_position,
+            merge_record: None,
+        };
+        let envelope_bytes = envelope.encode()?;
+        {
+            let mut storage = self.lock_storage()?;
+            storage.append(&StoredEntry {
+                envelope: envelope_bytes.clone(),
+                payload: payload.to_vec(),
+                signature: sig.clone(),
+            })?;
+        }
+        {
+            let mut state = self.write_state()?;
+            state.record_accepted(index, entry_id.clone(), &envelope_bytes, change);
+            if let Some(ref del) = pending_delegation {
+                state.delegations.insert(entry_id.clone(), Arc::clone(del));
+            }
+        }
+        if let Some(del) = pending_delegation {
+            self.write_delegation_cache()?.insert(entry_id, del);
+        }
+        Ok(envelope)
     }
 
     fn submit_verified(&self, item: VerifiedAppend) -> Result<ServerEnvelope, KernelError> {
@@ -930,8 +1120,6 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                 };
 
                 let completed = self.commit_batch(batch)?;
-                let next = self.finish_leadership(&mut guard, true)?;
-                notify_next_leader(next);
 
                 let mut my_result = None;
                 for (follower, res) in completed {
@@ -940,6 +1128,10 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                         Some(handle) => handle.complete(res),
                     }
                 }
+
+                let next = self.finish_leadership(&mut guard, true)?;
+                notify_next_leader(next);
+
                 my_result.unwrap_or(Err(KernelError::InvalidParams(
                     "missing leader commit result",
                 )))
@@ -951,18 +1143,25 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         &self,
         batch: Vec<(Option<FollowerHandle>, VerifiedAppend)>,
     ) -> Result<Vec<CompletedAppend>, KernelError> {
-        let mut log = self.lock_log()?;
-        let mut next_index = log.storage.len();
-        let mut prev_entry_hash = log.state.prev_entry_hash.clone();
+        let (mut next_index, mut prev_entry_hash, existing_dups) = {
+            let state = self.read_state()?;
+            let next_index = state.merkle.len();
+            let prev_entry_hash = state.prev_entry_hash.clone();
+            let mut existing_dups: Vec<Option<u64>> = Vec::with_capacity(batch.len());
+            for (_, item) in &batch {
+                existing_dups.push(state.entry_ids.get(&item.entry_id).copied());
+            }
+            (next_index, prev_entry_hash, existing_dups)
+        };
         let mut batch_envelopes: HashMap<Vec<u8>, ServerEnvelope> =
             HashMap::with_capacity(batch.len());
         let mut to_persist: Vec<StoredEntry> = Vec::with_capacity(batch.len());
         let mut outcomes: Vec<(Option<FollowerHandle>, BatchItemOutcome)> =
             Vec::with_capacity(batch.len());
 
-        for (id, item) in batch {
-            if let Some(&existing_index) = log.state.entry_ids.get(&item.entry_id) {
-                let err = match log.envelope(existing_index) {
+        for ((id, item), existing_index) in batch.into_iter().zip(existing_dups) {
+            if let Some(existing_index) = existing_index {
+                let err = match self.envelope(existing_index) {
                     Ok(existing) => KernelError::DuplicateEntry {
                         entry_id: hex::encode(&item.entry_id),
                         existing: Box::new(existing),
@@ -993,7 +1192,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                 continue;
             };
 
-            let server_time = log.clock.now();
+            let server_time = self.clock_now()?;
             if let Some((ref action, ref del)) = item.delegated_action {
                 if let Err(err) = delegation_covers(&del.record, action, server_time) {
                     outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(err.into())));
@@ -1017,7 +1216,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                 }
             };
 
-            prev_entry_hash = log.state.alg.digest(&envelope_bytes);
+            prev_entry_hash = self.alg.digest(&envelope_bytes);
             next_index = incremented;
             batch_envelopes.insert(item.entry_id.clone(), envelope.clone());
             to_persist.push(StoredEntry {
@@ -1039,41 +1238,43 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         let persist_result = if to_persist.is_empty() {
             Ok(())
         } else {
-            log.storage.append_batch(&to_persist)
+            let mut storage = self.lock_storage()?;
+            storage.append_batch(&to_persist)
         };
 
         let mut completed = Vec::with_capacity(outcomes.len());
         match persist_result {
             Ok(()) => {
                 let mut newly_cached: Vec<CachedDelegation> = Vec::new();
-                for (id, outcome) in outcomes {
-                    let res = match outcome {
-                        BatchItemOutcome::Accepted {
-                            envelope,
-                            envelope_bytes,
-                            entry_id,
-                            verified_delegation,
-                        } => {
-                            if let Some(del) = verified_delegation {
-                                log.state
-                                    .delegations
-                                    .insert(entry_id.clone(), Arc::clone(&del));
-                                newly_cached.push((entry_id.clone(), del));
-                            }
-                            log.state.record_accepted(
-                                envelope.index,
+                {
+                    let mut state = self.write_state()?;
+                    for (id, outcome) in outcomes {
+                        let res = match outcome {
+                            BatchItemOutcome::Accepted {
+                                envelope,
+                                envelope_bytes,
                                 entry_id,
-                                &envelope_bytes,
-                                None,
-                            );
-                            Ok(envelope)
-                        }
-                        BatchItemOutcome::IntraBatchDuplicate { entry_id, existing } => {
-                            Err(KernelError::DuplicateEntry { entry_id, existing })
-                        }
-                        BatchItemOutcome::AlreadyCommittedError(err) => Err(err),
-                    };
-                    completed.push((id, res));
+                                verified_delegation,
+                            } => {
+                                if let Some(del) = verified_delegation {
+                                    state.delegations.insert(entry_id.clone(), Arc::clone(&del));
+                                    newly_cached.push((entry_id.clone(), del));
+                                }
+                                state.record_accepted(
+                                    envelope.index,
+                                    entry_id,
+                                    &envelope_bytes,
+                                    None,
+                                );
+                                Ok(envelope)
+                            }
+                            BatchItemOutcome::IntraBatchDuplicate { entry_id, existing } => {
+                                Err(KernelError::DuplicateEntry { entry_id, existing })
+                            }
+                            BatchItemOutcome::AlreadyCommittedError(err) => Err(err),
+                        };
+                        completed.push((id, res));
+                    }
                 }
                 if !newly_cached.is_empty() {
                     let mut cache = self.write_delegation_cache()?;
