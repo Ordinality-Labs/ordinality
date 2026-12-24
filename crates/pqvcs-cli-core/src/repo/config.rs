@@ -16,6 +16,10 @@ pub const DEFAULT_MAX_NEW_FILE_SIZE: u64 = 1_048_576;
 pub const DEFAULT_GIT_PROVENANCE_TRAILERS: bool = false;
 /// Default execution timeout in seconds for local lifecycle hooks (`0` disables timeout).
 pub const DEFAULT_HOOK_TIMEOUT_SECONDS: u64 = 60;
+/// Default loose-object count threshold for automatic post-save packing (`0` disables).
+pub const DEFAULT_AUTO_PACK_LOOSE_OBJECTS: u64 = 256;
+/// Default total loose-object byte threshold for automatic post-save packing (32 MiB; `0` disables).
+pub const DEFAULT_AUTO_PACK_LOOSE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Supported built-in merge tool preset names.
 pub const MERGETOOL_PRESET_NAMES: &[&str] =
@@ -75,6 +79,10 @@ pub struct Config {
     pub git_pre_push_hook: bool,
     /// Maximum runtime in seconds for each local lifecycle hook (`0` disables timeout).
     pub hook_timeout_seconds: u64,
+    /// Loose-object count threshold for automatic post-save packing (`0` disables).
+    pub auto_pack_loose_objects: u64,
+    /// Total loose-object byte threshold for automatic post-save packing (`0` disables).
+    pub auto_pack_loose_bytes: u64,
 }
 
 impl Config {
@@ -108,7 +116,7 @@ impl Config {
     }
 
     /// The config text: the keys of Requirement 6.2 in order, LF endings,
-    /// followed by any non-default optional hook settings.
+    /// followed by any non-default optional settings.
     pub fn render(&self) -> String {
         let profile = match self.profile {
             Profile::Default => "default",
@@ -157,6 +165,18 @@ impl Config {
                 self.hook_timeout_seconds
             ));
         }
+        if self.auto_pack_loose_objects != DEFAULT_AUTO_PACK_LOOSE_OBJECTS {
+            rendered.push_str(&format!(
+                "auto_pack_loose_objects = {}\n",
+                self.auto_pack_loose_objects
+            ));
+        }
+        if self.auto_pack_loose_bytes != DEFAULT_AUTO_PACK_LOOSE_BYTES {
+            rendered.push_str(&format!(
+                "auto_pack_loose_bytes = {}\n",
+                self.auto_pack_loose_bytes
+            ));
+        }
         rendered
     }
 
@@ -198,6 +218,8 @@ impl Config {
         let mut git_hooks = None;
         let mut git_pre_push_hook = None;
         let mut hook_timeout_seconds = None;
+        let mut auto_pack_loose_objects = None;
+        let mut auto_pack_loose_bytes = None;
         for line in body.split('\n') {
             let Some((key, value)) = line.split_once(" = ") else {
                 return Err(bad(line, ""));
@@ -262,6 +284,12 @@ impl Config {
                 "hook_timeout_seconds" => hook_timeout_seconds
                     .replace(parse_size(value).ok_or_else(invalid)?)
                     .is_some(),
+                "auto_pack_loose_objects" => auto_pack_loose_objects
+                    .replace(parse_size(value).ok_or_else(invalid)?)
+                    .is_some(),
+                "auto_pack_loose_bytes" => auto_pack_loose_bytes
+                    .replace(parse_size(value).ok_or_else(invalid)?)
+                    .is_some(),
                 _ => return Err(invalid()),
             };
             if repeated {
@@ -290,6 +318,9 @@ impl Config {
             git_hooks: git_hooks.unwrap_or(false),
             git_pre_push_hook: git_pre_push_hook.unwrap_or(false),
             hook_timeout_seconds: hook_timeout_seconds.unwrap_or(DEFAULT_HOOK_TIMEOUT_SECONDS),
+            auto_pack_loose_objects: auto_pack_loose_objects
+                .unwrap_or(DEFAULT_AUTO_PACK_LOOSE_OBJECTS),
+            auto_pack_loose_bytes: auto_pack_loose_bytes.unwrap_or(DEFAULT_AUTO_PACK_LOOSE_BYTES),
         })
     }
 }

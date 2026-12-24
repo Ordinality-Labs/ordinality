@@ -24,7 +24,6 @@ mod output;
 use super::editor;
 use super::integrate::load_change;
 use super::RunContext;
-use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_view, strip_repo_prefix};
 use crate::keys::LazySigner;
@@ -35,6 +34,10 @@ use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::scan::{RevisionScan, SnapshotReport};
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
+mod format;
+use format::{format_save_confirmation, save_editor_template};
+
+const CHANGE_PREFIX_CHARS: usize = 8;
 /// Arguments of `ord save`.
 #[derive(Debug, Args)]
 pub struct SaveArgs {
@@ -333,7 +336,7 @@ fn save_with_terminal(
         now,
     )?;
     let mut scan = scan;
-    let proof_path = if signer.is_agent() {
+    let (proof_path, preserve_loose) = if signer.is_agent() {
         let resolved = signer.resolve()?;
         let intent = message.as_deref().unwrap_or("").as_bytes();
         let capture_input = CaptureInput {
@@ -357,11 +360,11 @@ fn save_with_terminal(
             proof::ProofSnapshotError::Cli(error) => error,
             error => CliError::Proof(error.to_string()),
         })?;
-        Some(agent_proof::create_agent_proof(
-            &repo, &batch, resolved, key_store, &snapshot,
-        )?)
+        let (path, warrant_id) =
+            agent_proof::create_agent_proof(&repo, &batch, resolved, key_store, &snapshot)?;
+        (Some(path), Some(warrant_id))
     } else {
-        None
+        (None, None)
     };
     batch.finish()?;
 
@@ -389,20 +392,38 @@ fn save_with_terminal(
         .cloned()
         .ok_or(KernelError::InvalidParams("save recorded no operation"))?;
 
-    let text = output::render_save_output(
-        &output::SaveOutput {
-            change_id: &current.id,
-            described_revision: &described_render,
-            next_working_copy: &next_render,
-            op: &op,
-            description: &description,
-            added: &diff.added,
-            modified: &diff.modified,
-            deleted: &diff.deleted,
-            proof_path: proof_path.as_deref(),
-        },
-        ctx.json(),
-    );
+    let text = if ctx.json() {
+        output::render_save_output(
+            &output::SaveOutput {
+                change_id: &current.id,
+                described_revision: &described_render,
+                next_working_copy: &next_render,
+                op: &op,
+                description: &description,
+                added: &diff.added,
+                modified: &diff.modified,
+                deleted: &diff.deleted,
+                proof_path: proof_path.as_deref(),
+            },
+            true,
+        )
+    } else {
+        let short_id: String = current
+            .id
+            .render()
+            .chars()
+            .take(CHANGE_PREFIX_CHARS)
+            .collect();
+        format_save_confirmation(
+            &short_id,
+            diff.added.len(),
+            diff.modified.len(),
+            diff.deleted.len(),
+            &description,
+            proof_path.as_deref(),
+            ctx.presentation().style(),
+        )
+    };
     let persist_wc_state = || -> Result<(), CliError> {
         if scan.changed.is_some() || scan.save_state() {
             scan.persist_state(&repo)?;
@@ -425,6 +446,9 @@ fn save_with_terminal(
             op: id_prefix(&op),
             source: Box::new(source),
         })?;
+    if let Err(err) = super::auto_pack::maybe_auto_pack(&repo, preserve_loose.as_ref()) {
+        eprintln!("ord: warning: automatic packfile compaction skipped: {err}");
+    }
     // Release the repository write lock before running `post-save` hooks so
     // hooks can invoke read-only `ord` commands without lock contention.
     drop(bridge);
@@ -486,28 +510,6 @@ fn diff_trees(
         modified,
         deleted,
     })
-}
-
-fn save_editor_template(diff: &TreeDiffSummary) -> String {
-    let mut out = String::from(
-        "\n# Please enter the description for your change. Lines starting\n\
-         # with '#' will be ignored, and an empty message aborts the save.\n#\n\
-         # Changes to be saved:\n",
-    );
-    if diff.added.is_empty() && diff.modified.is_empty() && diff.deleted.is_empty() {
-        out.push_str("#   (no file changes)\n");
-    } else {
-        for path in &diff.added {
-            out.push_str(&format!("#   A {}\n", escape(path)));
-        }
-        for path in &diff.modified {
-            out.push_str(&format!("#   M {}\n", escape(path)));
-        }
-        for path in &diff.deleted {
-            out.push_str(&format!("#   D {}\n", escape(path)));
-        }
-    }
-    out
 }
 
 /// Result of recording a save commit shared by `ord save` and `ord proof create`.

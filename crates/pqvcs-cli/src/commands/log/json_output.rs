@@ -125,7 +125,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                     op.created.as_slice()
                 } else {
                     self.details
-                        .get(op.position)
+                        .get(&op.position)
                         .and_then(|d| d.outputs.get(1..))
                         .unwrap_or(&[])
                 };

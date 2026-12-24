@@ -308,9 +308,11 @@ fn is_json_invocation(cli: &Cli) -> bool {
 fn run(cli: &Cli) -> Result<(), CliError> {
     let is_json = is_json_invocation(cli);
     if let Command::Version(_) = &cli.command {
-        if cli.global.change_dir.is_empty() && cli.global.repository.is_none() {
-            return version::version_with_options(is_json, cli.global.quiet && !is_json);
+        if !cli.global.change_dir.is_empty() || cli.global.repository.is_some() {
+            let _ctx =
+                RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?;
         }
+        return version::version_with_options(is_json, cli.global.quiet && !is_json);
     }
     let presentation = Presentation::resolve(
         cli.global.color,
@@ -442,7 +444,7 @@ fn command_name(command: &Command) -> &'static str {
         },
         Command::Git(command) => match command {
             GitCommand::Colocate => "git colocate",
-            GitCommand::Sync => "git sync",
+            GitCommand::Sync(_) => "git sync",
             GitCommand::Fetch(_) => "git fetch",
             GitCommand::Push(_) => "git push",
             GitCommand::Mapping(_) => "git mapping",

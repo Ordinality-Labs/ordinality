@@ -95,8 +95,10 @@ fn commit_noun(count: usize) -> &'static str {
 pub(super) fn format_sync_summary(import: &ImportSummary, export: &ExportSummary) -> String {
     let mut combined_import = import.clone();
     combined_import.extend(export.reimported.clone());
+    let degraded = combined_import.unavailable || export.unavailable;
 
-    if combined_import.is_empty()
+    if !degraded
+        && combined_import.is_empty()
         && export.commits == 0
         && export.updates.is_empty()
         && export.head.is_none()
@@ -156,6 +158,19 @@ pub(super) fn format_sync_summary(import: &ImportSummary, export: &ExportSummary
         let _ = writeln!(out, "Warnings ({}):", export.warnings.len());
         for warning in &export.warnings {
             let _ = writeln!(out, "  {warning}");
+        }
+    }
+    if degraded {
+        if out.is_empty() {
+            let _ = writeln!(
+                out,
+                "Git sync: degraded (Git unavailable; no Git refs were synced)."
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "Git sync: degraded (Git became unavailable before sync completed)."
+            );
         }
     }
     out
