@@ -256,7 +256,8 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
     let keep_shelf_tree = ObjectId::parse(&extract_json_str(&keep_raw, "shelf_tree")).unwrap();
 
     // Run GC while keep-me is active: its shelf_tree and descendants must remain readable.
-    ok(ord.run(["gc"]));
+    // Pass --force because b.txt is intentionally left dirty in this path-scoped shelf test.
+    ok(ord.run(["gc", "--force"]));
     {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         assert!(
@@ -283,7 +284,7 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
     );
 
     ok(ord.run(["shelve", "drop", "drop-me"]));
-    let gc_out = ok(ord.run(["gc", "--json"]));
+    let gc_out = ok(ord.run(["gc", "--force", "--json"]));
     assert!(
         !drop_loose_path.exists(),
         "dropped shelf's unreferenced loose shelf_tree should be reclaimed by ord gc; gc={}",

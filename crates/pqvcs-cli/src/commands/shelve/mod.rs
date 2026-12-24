@@ -40,7 +40,7 @@ use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
-pub use store::collect_gc_roots;
+pub(crate) use store::collect_gc_roots;
 use store::{
     delete_shelf, load_all_shelves, load_shelf, shelf_exists, validate_shelf_name, write_shelf,
     ShelfManifest, SHELF_SCHEMA,
@@ -163,7 +163,7 @@ pub struct ShelveDropArgs {
 }
 
 /// Dispatches an `ord shelve` subcommand.
-pub fn shelve(command: &ShelveCommand, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn shelve(command: &ShelveCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         ShelveCommand::Push(args) => push(args, ctx),
         ShelveCommand::List(args) => list(args, ctx),
@@ -407,6 +407,7 @@ fn push_dry_run(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError>
             &header,
             &plan.current.tree,
             &plan.restore_target_tree,
+            ctx.presentation().style(),
         )?;
         write_stdout(&preview)
     })
@@ -725,7 +726,13 @@ fn apply_or_pop_dry_run(
         } else {
             format!("would apply shelf {}", escape(shelf.name.as_bytes()))
         };
-        let mut out = render_dry_run_preview(state.overlay, &header, &current.tree, &merged.tree)?;
+        let mut out = render_dry_run_preview(
+            state.overlay,
+            &header,
+            &current.tree,
+            &merged.tree,
+            ctx.presentation().style(),
+        )?;
         if !conflict_strings.is_empty() {
             let _ = writeln!(out, "conflicts ({}):", conflict_strings.len());
             for path in &conflict_strings {

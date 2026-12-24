@@ -18,7 +18,7 @@ use crate::json::{self, Json};
 use crate::repo::Repo;
 
 /// Payload schema identifier inside the `ordinality.cli.v1` envelope.
-pub const DOCTOR_PAYLOAD_SCHEMA: &str = "ordinality.doctor.v1";
+pub(crate) const DOCTOR_PAYLOAD_SCHEMA: &str = "ordinality.doctor.v1";
 
 /// Arguments of `ord doctor`.
 #[derive(Debug, Default, Args)]
@@ -29,7 +29,7 @@ pub struct DoctorArgs {
 }
 
 /// Runs `ord doctor` in strictly read-only, non-blocking mode.
-pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (repo, lock_status) = Repo::open_read_only_nonblocking(ctx.repo_dir())?;
     let idx = super::open_index_read_only(&repo)?;
     let report = orphan::scan_repo(&repo, &idx, lock_status)?;
@@ -43,7 +43,7 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Renders the human-readable `ord doctor` report following R11 guidance
 /// (what happened, what was kept, what to do next).
-pub fn render(report: &OrphanReport) -> String {
+pub(crate) fn render(report: &OrphanReport) -> String {
     let mut out = String::new();
     let root_display = escape(report.root.as_os_str().as_encoded_bytes());
     if report.is_clean() {
@@ -89,7 +89,7 @@ pub fn render(report: &OrphanReport) -> String {
 }
 
 /// Serializes an [`OrphanReport`] into the `ordinality.cli.v1` JSON payload.
-pub fn report_json(report: &OrphanReport) -> Json {
+pub(crate) fn report_json(report: &OrphanReport) -> Json {
     let root_display = escape(report.root.as_os_str().as_encoded_bytes());
     let counts = Json::Object(vec![
         (

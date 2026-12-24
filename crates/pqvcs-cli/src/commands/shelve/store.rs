@@ -21,13 +21,13 @@ use crate::json::Json;
 use crate::repo::{flush_dir, Repo};
 
 /// Schema identifier recorded in every shelf manifest.
-pub const SHELF_SCHEMA: &str = "pqvcs/shelf/v1";
+pub(super) const SHELF_SCHEMA: &str = "pqvcs/shelf/v1";
 
 /// Subdirectory under `.ord/` holding local shelf manifests.
-pub const SHELVES_DIR: &str = "shelves";
+pub(super) const SHELVES_DIR: &str = "shelves";
 
 /// Maximum shelf manifest size read (64 KiB, per M9 local-file rules).
-pub const MAX_SHELF_MANIFEST_LEN: u64 = 64 * 1024;
+pub(super) const MAX_SHELF_MANIFEST_LEN: u64 = 64 * 1024;
 
 /// Maximum length of a shelf name in bytes.
 const MAX_SHELF_NAME_LEN: usize = 128;
@@ -46,7 +46,7 @@ const WINDOWS_RESERVED_NAMES: &[&str] = &[
 
 /// One local shelf manifest stored at `.ord/shelves/<name>.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShelfManifest {
+pub(super) struct ShelfManifest {
     /// Validated shelf name (matches `<name>.json`).
     pub name: String,
     /// Optional human-readable description.
@@ -244,7 +244,7 @@ impl ShelfManifest {
 
 /// Validates a shelf name so manifests always stay strictly inside
 /// `.ord/shelves/` across POSIX and Windows filesystems.
-pub fn validate_shelf_name(name: &str) -> Result<(), CliError> {
+pub(super) fn validate_shelf_name(name: &str) -> Result<(), CliError> {
     let bytes = name.as_bytes();
     if bytes.is_empty() {
         return Err(CliError::Shelve("shelf name cannot be empty".to_owned()));
@@ -290,18 +290,18 @@ pub fn validate_shelf_name(name: &str) -> Result<(), CliError> {
 }
 
 /// Returns the `.ord/shelves` directory path for `repo`.
-pub fn shelves_dir(repo: &Repo) -> PathBuf {
+pub(super) fn shelves_dir(repo: &Repo) -> PathBuf {
     repo.dir().join(SHELVES_DIR)
 }
 
 /// Returns the `.ord/shelves/<name>.json` path for a validated shelf `name`.
-pub fn shelf_path(repo: &Repo, name: &str) -> Result<PathBuf, CliError> {
+pub(super) fn shelf_path(repo: &Repo, name: &str) -> Result<PathBuf, CliError> {
     validate_shelf_name(name)?;
     Ok(shelves_dir(repo).join(format!("{name}.json")))
 }
 
 /// Loads one shelf manifest by `name`.
-pub fn load_shelf(repo: &Repo, name: &str) -> Result<ShelfManifest, CliError> {
+pub(super) fn load_shelf(repo: &Repo, name: &str) -> Result<ShelfManifest, CliError> {
     let path = shelf_path(repo, name)?;
     let bytes = match read_bounded(&path, MAX_SHELF_MANIFEST_LEN) {
         Ok(bytes) => bytes,
@@ -325,7 +325,7 @@ pub fn load_shelf(repo: &Repo, name: &str) -> Result<ShelfManifest, CliError> {
 }
 
 /// Returns `true` if a shelf manifest already exists on disk for `name`.
-pub fn shelf_exists(repo: &Repo, name: &str) -> Result<bool, CliError> {
+pub(super) fn shelf_exists(repo: &Repo, name: &str) -> Result<bool, CliError> {
     let path = shelf_path(repo, name)?;
     match fs::symlink_metadata(&path) {
         Ok(_) => Ok(true),
@@ -336,7 +336,7 @@ pub fn shelf_exists(repo: &Repo, name: &str) -> Result<bool, CliError> {
 
 /// Atomically writes `manifest` to `.ord/shelves/<name>.json` using a sibling
 /// temporary file, `sync_all`, `rename`, and parent directory flush.
-pub fn write_shelf(repo: &Repo, manifest: &ShelfManifest) -> Result<PathBuf, CliError> {
+pub(super) fn write_shelf(repo: &Repo, manifest: &ShelfManifest) -> Result<PathBuf, CliError> {
     let target = shelf_path(repo, &manifest.name)?;
     let dir = shelves_dir(repo);
     fs::create_dir_all(&dir).map_err(|source| CliError::Io {
@@ -369,7 +369,7 @@ pub fn write_shelf(repo: &Repo, manifest: &ShelfManifest) -> Result<PathBuf, Cli
 }
 
 /// Deletes the shelf manifest for `name` and flushes `.ord/shelves/`.
-pub fn delete_shelf(repo: &Repo, name: &str) -> Result<PathBuf, CliError> {
+pub(super) fn delete_shelf(repo: &Repo, name: &str) -> Result<PathBuf, CliError> {
     let path = shelf_path(repo, name)?;
     match fs::remove_file(&path) {
         Ok(()) => {}
@@ -390,7 +390,7 @@ pub fn delete_shelf(repo: &Repo, name: &str) -> Result<PathBuf, CliError> {
 /// Temporary crash artifacts (`.tmp-*`) are skipped; any other damaged,
 /// oversized, non-regular, non-`.json`, or unknown-version entry returns a
 /// clear error naming the file path.
-pub fn load_all_shelves(repo: &Repo) -> Result<Vec<ShelfManifest>, CliError> {
+pub(super) fn load_all_shelves(repo: &Repo) -> Result<Vec<ShelfManifest>, CliError> {
     let dir = shelves_dir(repo);
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -450,7 +450,7 @@ pub fn load_all_shelves(repo: &Repo) -> Result<Vec<ShelfManifest>, CliError> {
 
 /// Collects all `base_tree` and `shelf_tree` object IDs from every active shelf
 /// manifest under `.ord/shelves/` so `ord gc` preserves their reachability.
-pub fn collect_gc_roots(repo: &Repo) -> Result<Vec<ObjectId>, CliError> {
+pub(crate) fn collect_gc_roots(repo: &Repo) -> Result<Vec<ObjectId>, CliError> {
     let shelves = load_all_shelves(repo)?;
     let mut roots = Vec::with_capacity(shelves.len().saturating_mul(2));
     for shelf in shelves {

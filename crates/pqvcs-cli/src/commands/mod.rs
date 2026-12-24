@@ -31,7 +31,7 @@ pub(crate) mod log_graph;
 pub mod merge;
 pub(crate) mod mergetool;
 pub mod op;
-pub mod orphan;
+pub(crate) mod orphan;
 pub mod proof_create;
 pub(crate) mod proof_output;
 pub mod proof_protect;
