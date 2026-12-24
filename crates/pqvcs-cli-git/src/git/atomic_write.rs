@@ -72,9 +72,10 @@ fn rename_for_atomic_write(from: &Path, to: &Path) -> io::Result<()> {
     TEST_RENAME_HOOK.with(|slot| {
         let mut guard = slot.borrow_mut();
         if let Some(hook) = guard.as_mut() {
-            pqvcs_kernel::atomic_rename::rename_with_retry_using(
+            pqvcs_kernel::atomic_rename::rename_with_retry_for_platform(
                 from,
                 to,
+                true,
                 |src, dst| hook(src, dst),
                 |_| {},
             )
@@ -186,7 +187,7 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 mod tests {
     use super::*;
     use pqvcs_cli_core::ops::test_support::TestDir;
-    use pqvcs_kernel::atomic_rename::{rename_with_retry_using, BUSY_BACKOFF_MS};
+    use pqvcs_kernel::atomic_rename::{rename_with_retry_for_platform, BUSY_BACKOFF_MS};
 
     fn list_entries(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(dir)
@@ -239,6 +240,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn retries_transient_busy_errors_and_replaces_target() {
         let dir = TestDir::new();
         let target = dir.0.join("mapping-cache");
@@ -251,9 +253,10 @@ mod tests {
             b"after",
             WriteDurability::FULL,
             |src, dst| {
-                rename_with_retry_using(
+                rename_with_retry_for_platform(
                     src,
                     dst,
+                    true,
                     |from, to| {
                         attempts += 1;
                         // Verify the temp file was written and is readable before rename.
@@ -289,9 +292,10 @@ mod tests {
             b"updated",
             WriteDurability::SYNC_FILE,
             |src, dst| {
-                rename_with_retry_using(
+                rename_with_retry_for_platform(
                     src,
                     dst,
+                    true,
                     |_, _| {
                         attempts += 1;
                         Err(io::Error::from(io::ErrorKind::PermissionDenied))
@@ -328,9 +332,10 @@ mod tests {
             b"discard",
             WriteDurability::FULL,
             |src, dst| {
-                rename_with_retry_using(
+                rename_with_retry_for_platform(
                     src,
                     dst,
+                    true,
                     |_, _| {
                         attempts += 1;
                         Err(io::Error::from(io::ErrorKind::NotFound))

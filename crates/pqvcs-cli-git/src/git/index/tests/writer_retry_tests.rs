@@ -6,6 +6,7 @@ use crate::git::atomic_write::TestRenameHookGuard;
 use crate::git::binary::test_support::TestDir;
 
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn write_last_index_state_and_write_marked_retry_busy_errors_and_clean_up_temps() {
     let dir = TestDir::new("index-writers-busy");
     let last_state_path = dir.path().join("last-index-state");
