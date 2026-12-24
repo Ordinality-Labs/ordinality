@@ -196,7 +196,7 @@
     "crates/pqvcs-cli/tests/integration/unit_git_import.rs": 1210,
     "crates/pqvcs-cli/tests/integration/unit_proof.rs": 1283,
     "crates/pqvcs-cli/tests/integration/unit_wc_checkout.rs": 1151,
-    "crates/pqvcs-cli/tests/integration/unit_wc_scan.rs": 1597,
+    "crates/pqvcs-cli/tests/integration/unit_wc_scan.rs": 1496,
     "crates/pqvcs-feature-qualification-adapter/src/tests.rs": 2029,
     "crates/pqvcs-hosted-service/src/m8_production_service/m8_service_ext/tests.rs": 4451,
     "crates/pqvcs-hosted-service/tests/integration/lifecycle.rs": 1231,
