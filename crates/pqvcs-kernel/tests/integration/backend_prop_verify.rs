@@ -52,8 +52,8 @@ struct Keys {
 
 impl Keys {
     fn new(profile: Profile) -> Self {
-        let gen = || KeyPair::generate(profile).unwrap();
-        let admins = [gen(), gen()];
+        let gen_key = || KeyPair::generate(profile).unwrap();
+        let admins = [gen_key(), gen_key()];
         let policy = RecoveryPolicy::new(
             &[admins[0].public().clone(), admins[1].public().clone()],
             2,
@@ -61,8 +61,8 @@ impl Keys {
         )
         .unwrap();
         Self {
-            devices: [gen(), gen(), gen(), gen()],
-            agents: [gen(), gen()],
+            devices: [gen_key(), gen_key(), gen_key(), gen_key()],
+            agents: [gen_key(), gen_key()],
             admins,
             policy,
         }

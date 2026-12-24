@@ -305,7 +305,7 @@ where
 
     let mut ready: BinaryHeap<Reverse<DigestOrder>> = indegree
         .iter()
-        .filter(|(_, &deg)| deg == 0)
+        .filter(|&(_, &deg)| deg == 0)
         .map(|(id, _)| Reverse(DigestOrder(id.clone())))
         .collect();
 
@@ -531,7 +531,7 @@ mod tests {
         }
         let mut ready: Vec<ObjectId> = indeg
             .iter()
-            .filter(|(_, &d)| d == 0)
+            .filter(|&(_, &d)| d == 0)
             .map(|(id, _)| id.clone())
             .collect();
         ready.sort_by(|a, b| a.digest().cmp(b.digest()));

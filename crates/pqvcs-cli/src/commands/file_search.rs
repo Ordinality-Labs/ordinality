@@ -694,7 +694,7 @@ impl Nfa {
         let mut current = Vec::new();
         let mut next = Vec::new();
         let mut seen = vec![0u64; state_count];
-        let mut gen = 1u64;
+        let mut generation = 1u64;
 
         // Unanchored search: a match may start at any character position `0..=chars.len()`.
         for pos in 0..=chars.len() {
@@ -708,10 +708,10 @@ impl Nfa {
                 at_end: pos == chars.len(),
                 at_word_boundary: prev_is_word != curr_is_word,
             };
-            gen = gen.wrapping_add(1);
-            if gen == 0 {
+            generation = generation.wrapping_add(1);
+            if generation == 0 {
                 seen.fill(0);
-                gen = 1;
+                generation = 1;
             }
             // Carry over active states from previous step, plus start a new thread at `self.start`.
             let mut seeds = Vec::with_capacity(current.len().saturating_add(1));
@@ -719,7 +719,7 @@ impl Nfa {
             seeds.push(self.start);
             current.clear();
 
-            if self.epsilon_closure(&seeds, pos_ctx, &mut current, &mut seen, gen) {
+            if self.epsilon_closure(&seeds, pos_ctx, &mut current, &mut seen, generation) {
                 return true;
             }
 
@@ -747,17 +747,17 @@ impl Nfa {
         pos: PosContext,
         out: &mut Vec<usize>,
         seen: &mut [u64],
-        gen: u64,
+        generation: u64,
     ) -> bool {
         let mut stack: Vec<usize> = seeds.to_vec();
         while let Some(state) = stack.pop() {
             let Some(mark) = seen.get_mut(state) else {
                 continue;
             };
-            if *mark == gen {
+            if *mark == generation {
                 continue;
             }
-            *mark = gen;
+            *mark = generation;
             match self.insts.get(state) {
                 Some(Inst::Match) => return true,
                 Some(Inst::Split { a, b }) => {
