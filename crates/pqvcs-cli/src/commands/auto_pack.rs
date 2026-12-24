@@ -13,13 +13,13 @@ use crate::repo::{parse_size, Config, Repo};
 
 /// Environment variable that disables automatic post-save packing when set to
 /// `"0"` or `"false"` (case-insensitive).
-pub const AUTO_PACK_ENV: &str = "ORD_AUTO_PACK";
+pub(crate) const AUTO_PACK_ENV: &str = "ORD_AUTO_PACK";
 /// Environment variable overriding `auto_pack_loose_objects` (`0` disables the
 /// count threshold).
-pub const AUTO_PACK_LOOSE_OBJECTS_ENV: &str = "ORD_AUTO_PACK_LOOSE_OBJECTS";
+pub(crate) const AUTO_PACK_LOOSE_OBJECTS_ENV: &str = "ORD_AUTO_PACK_LOOSE_OBJECTS";
 /// Environment variable overriding `auto_pack_loose_bytes` (`0` disables the
 /// byte threshold).
-pub const AUTO_PACK_LOOSE_BYTES_ENV: &str = "ORD_AUTO_PACK_LOOSE_BYTES";
+pub(crate) const AUTO_PACK_LOOSE_BYTES_ENV: &str = "ORD_AUTO_PACK_LOOSE_BYTES";
 
 /// Summary of an automatic post-save compaction run.
 #[derive(Debug, Clone, PartialEq, Eq)]
