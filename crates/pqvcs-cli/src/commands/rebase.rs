@@ -120,18 +120,19 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
     if needs_checkout {
-        checkout::checkout(
+        let (_, wc_state) = checkout::checkout_with_state(
             &repo,
             &mut idx,
             &signer,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
+            bridge.take_wc_state(),
         )
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
         })?;
-        bridge.invalidate_wc_state();
+        bridge.set_wc_state(wc_state);
     }
 
     let mut out = format!(

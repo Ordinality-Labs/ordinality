@@ -1386,70 +1386,11 @@ impl Interference {
     }
 }
 
-fn recovery_ref_keys(
-    previous: Option<&GitSyncRecord>,
-    marker: &Marker,
-    planned: &GitSyncRecord,
-) -> BTreeSet<Vec<u8>> {
-    let mut keys = BTreeSet::new();
-    if let Some(before_refs) = &marker.before_refs {
-        keys.extend(before_refs.keys().cloned());
-    } else {
-        if let Some(previous) = previous {
-            keys.extend(previous.refs().iter().map(|(name, _)| name.clone()));
-        }
-        keys.extend(planned.refs().iter().map(|(name, _)| name.clone()));
-    }
-    keys
-}
-
-fn recovery_before_ref(
-    previous: Option<&GitSyncRecord>,
-    marker: &Marker,
-    name: &[u8],
-) -> Option<GitId> {
-    if let Some(before_refs) = &marker.before_refs {
-        before_refs.get(name).cloned().flatten()
-    } else {
-        previous.and_then(|sync| sync_ref_map(sync).get(name).cloned())
-    }
-}
-
-/// Values at neither their pre-export value nor the plan are Git-side
-/// interference. They stay in Git, and the recorded Sync_Point uses their
-/// previous values so Import applies the ordinary drift rule to them.
-fn detect_interference(
-    current: &GitState,
-    previous: Option<&GitSyncRecord>,
-    marker: &Marker,
-    planned: &GitSyncRecord,
-) -> Interference {
-    let planned_refs = sync_ref_map(planned);
-    let mut keys = recovery_ref_keys(previous, marker, planned);
-    keys.extend(current.refs.keys().cloned());
-    let mut interference = Interference::default();
-    for name in keys {
-        let before = recovery_before_ref(previous, marker, &name);
-        let target = planned_refs.get(&name).cloned();
-        let now = current.refs.get(&name).cloned();
-        if now != target && now != before {
-            interference.refs.insert(name);
-        }
-    }
-    let before_head = marker
-        .before_head
-        .clone()
-        .or_else(|| previous.map(|sync| sync.head.clone()));
-    if current.head != planned.head && before_head.is_some_and(|before| current.head != before) {
-        interference.head = true;
-    }
-    interference
-}
-
 mod state;
 use state::{
-    copy_state, derive_post_export_state, first_sync_has_unreconciled_commit, logical_sync_state,
-    marker_observed_state, resolve_git_and_config, same_git_state, state_from_sync, sync_for_state,
+    copy_state, derive_post_export_state, detect_interference, first_sync_has_unreconciled_commit,
+    logical_sync_state, marker_observed_state, planned_interference, resolve_git_and_config,
+    same_git_state, state_from_sync, sync_for_state,
 };
 
 fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
@@ -1497,20 +1438,6 @@ fn apply_carried_deletions(
     }
     updates.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(())
-}
-
-fn planned_interference(planned: &GitSyncRecord, actual: &GitState) -> Interference {
-    let planned_refs = sync_ref_map(planned);
-    let mut names: BTreeSet<Vec<u8>> = planned_refs.keys().cloned().collect();
-    names.extend(actual.refs.keys().cloned());
-    let mut interference = Interference::default();
-    for name in names {
-        if planned_refs.get(&name) != actual.refs.get(&name) {
-            interference.refs.insert(name);
-        }
-    }
-    interference.head = planned.head != actual.head;
-    interference
 }
 
 fn import_interference_if_needed(
@@ -2313,7 +2240,18 @@ pub fn resume_export(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
 ) -> Result<(), CliError> {
-    resume_export_with_policy(repo, idx, signer, false)
+    resume_export_with_policy(repo, idx, signer, false, None)
+}
+
+/// Same as [`resume_export`], reusing and invalidating cached colocated probe
+/// state on `ctx`.
+pub fn resume_export_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    ctx: &mut crate::bridge_context::BridgeContext,
+) -> Result<(), CliError> {
+    resume_export_with_policy(repo, idx, signer, false, Some(ctx))
 }
 
 /// Resumes an interrupted export for a recovery command (`ord undo`,
@@ -2325,7 +2263,18 @@ pub fn resume_export_for_recovery(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
 ) -> Result<(), CliError> {
-    resume_export_with_policy(repo, idx, signer, true)
+    resume_export_with_policy(repo, idx, signer, true, None)
+}
+
+/// Same as [`resume_export_for_recovery`], reusing and invalidating cached
+/// colocated probe state on `ctx`.
+pub fn resume_export_for_recovery_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    ctx: &mut crate::bridge_context::BridgeContext,
+) -> Result<(), CliError> {
+    resume_export_with_policy(repo, idx, signer, true, Some(ctx))
 }
 
 fn resume_export_with_policy(
@@ -2333,11 +2282,26 @@ fn resume_export_with_policy(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
     allow_supersede_ref_conflict: bool,
+    mut ctx: Option<&mut crate::bridge_context::BridgeContext>,
 ) -> Result<(), CliError> {
-    if !marker_exists(repo) {
+    let has_marker = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.export_pending(repo),
+        None => marker_exists(repo),
+    };
+    if !has_marker {
         return Ok(());
     }
-    super::colocate::validate_dot_git(repo.root())?;
+    if let Some(ctx) = ctx.as_deref_mut() {
+        ctx.invalidate_export_pending();
+    }
+    match ctx.as_deref_mut() {
+        Some(ctx) => {
+            ctx.validated_dot_git(repo)?;
+        }
+        None => {
+            super::colocate::validate_dot_git(repo.root())?;
+        }
+    }
     let (git, cfg) = match config::find_and_read(repo) {
         Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
         Ok(FoundGitConfig::Unavailable(unavailable)) => {
@@ -2458,6 +2422,9 @@ fn resume_export_with_policy(
         write_marker(repo, &marker)?;
     } else {
         remove_marker(repo)?;
+    }
+    if let Some(ctx) = ctx {
+        ctx.invalidate_after_export();
     }
     Ok(())
 }

@@ -111,14 +111,15 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         std::slice::from_ref(&restored),
         None,
     )?;
-    let report = match checkout::checkout(
+    let (report, wc_state) = match checkout::checkout_with_state(
         &repo,
         &mut idx,
         &signer,
         &plan.current.tree,
         &plan.target_tree,
+        bridge.take_wc_state(),
     ) {
-        Ok(report) => report,
+        Ok(res) => res,
         Err(source) => {
             return Err(CliError::RecordedThenFailed {
                 op: id_prefix(&op),
@@ -126,7 +127,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
             })
         }
     };
-    bridge.invalidate_wc_state();
+    bridge.set_wc_state(wc_state);
     let text = render_restore(&plan.resolved_paths, &report);
     write_stdout(&text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))

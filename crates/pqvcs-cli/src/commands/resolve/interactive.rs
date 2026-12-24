@@ -427,12 +427,19 @@ fn commit_wizard_resolution(
         None,
     )
     .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
-    let checkout_report = checkout::checkout(&repo, &mut idx, &signer, &current.tree, &target_tree)
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
-    bridge.invalidate_wc_state();
+    let (checkout_report, wc_state) = checkout::checkout_with_state(
+        &repo,
+        &mut idx,
+        &signer,
+        &current.tree,
+        &target_tree,
+        bridge.take_wc_state(),
+    )
+    .map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(&op),
+        source: Box::new(source),
+    })?;
+    bridge.set_wc_state(wc_state);
     crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(
         |source| CliError::RecordedThenFailed {
             op: id_prefix(&op),

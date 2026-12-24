@@ -76,8 +76,8 @@ pub fn snapshot_preserving_conflicts(
 }
 
 /// Same as [`snapshot_preserving_conflicts`], reusing cached Git config/state
-/// from `ctx` and storing the updated [`WcState`](pqvcs_cli_core::wc::state::WcState)
-/// back into `ctx`.
+/// and [`WcState`](pqvcs_cli_core::wc::state::WcState) from `ctx` and storing
+/// the updated `WcState` back into `ctx`.
 pub(crate) fn snapshot_preserving_conflicts_with_context(
     repo: &Repo,
     idx: &mut OpIndex,

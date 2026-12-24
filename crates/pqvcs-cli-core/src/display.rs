@@ -3,6 +3,8 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
+use unicode_width::UnicodeWidthStr;
+
 /// Returns `true` when `ch` must be byte-escaped in terminal output:
 /// ASCII C0 controls (`U+0000..=U+001F`), DEL (`U+007F`), C1 controls
 /// (`U+0080..=U+009F`), Unicode bidirectional controls (`U+061C`, `U+200E`,
@@ -29,6 +31,26 @@ fn push_hex_bytes(out: &mut String, bytes: &[u8]) {
     }
 }
 
+fn escape_with(bytes: &[u8], preserve_tabs: bool) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    let mut utf8_buf = [0u8; 4];
+    for chunk in bytes.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            if ch == '\\' {
+                out.push_str("\\\\");
+            } else if preserve_tabs && ch == '\t' {
+                out.push('\t');
+            } else if is_unsafe_display_char(ch) {
+                push_hex_bytes(&mut out, ch.encode_utf8(&mut utf8_buf).as_bytes());
+            } else {
+                out.push(ch);
+            }
+        }
+        push_hex_bytes(&mut out, chunk.invalid());
+    }
+    out
+}
+
 /// The displayed form of untrusted bytes: valid printable UTF-8 characters stay
 /// as they are, except `\`, which becomes `\\`; invalid UTF-8 bytes, ASCII C0
 /// controls (`0x00..=0x1f`), `0x7f`, C1 controls (`U+0080..=U+009F`), Unicode
@@ -37,19 +59,35 @@ fn push_hex_bytes(out: &mut String, bytes: &[u8]) {
 /// become lowercase `\xHH` bytes. The result is safe for terminal display and
 /// maps back to exactly one byte string.
 pub fn escape(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len());
-    let mut utf8_buf = [0u8; 4];
-    for chunk in bytes.utf8_chunks() {
-        for ch in chunk.valid().chars() {
-            if ch == '\\' {
-                out.push_str("\\\\");
-            } else if is_unsafe_display_char(ch) {
-                push_hex_bytes(&mut out, ch.encode_utf8(&mut utf8_buf).as_bytes());
-            } else {
-                out.push(ch);
-            }
-        }
-        push_hex_bytes(&mut out, chunk.invalid());
+    escape_with(bytes, false)
+}
+
+/// Like [`escape`], but keeps ASCII horizontal tab (`\t`, `0x09`) literal so
+/// indented diff hunks preserve tab indentation while still neutralizing
+/// terminal escape sequences, other control bytes, Unicode bidirectional
+/// overrides, and invalid UTF-8 bytes.
+pub fn escape_preserving_tabs(bytes: &[u8]) -> String {
+    escape_with(bytes, true)
+}
+
+/// Returns the terminal column display width of `text` according to Unicode
+/// Standard Annex #11.
+pub fn display_width(text: &str) -> usize {
+    UnicodeWidthStr::width(text)
+}
+
+/// Right-pads `text` with ASCII spaces so its terminal display width is at
+/// least `target_width` columns. Uses saturating subtraction when `text` is
+/// already at least `target_width` columns wide.
+pub fn pad_right_display_width(text: &str, target_width: usize) -> String {
+    let pad = target_width.saturating_sub(display_width(text));
+    if pad == 0 {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len().saturating_add(pad));
+    out.push_str(text);
+    for _ in 0..pad {
+        out.push(' ');
     }
     out
 }
@@ -128,6 +166,39 @@ mod tests {
             escape("\u{2066}\u{2069}".as_bytes()),
             "\\xe2\\x81\\xa6\\xe2\\x81\\xa9"
         );
+        // `escape` still hex-escapes horizontal tabs.
+        assert_eq!(escape(b"a\tb"), "a\\x09b");
+    }
+
+    #[test]
+    fn escape_preserving_tabs_examples() {
+        assert_eq!(
+            escape_preserving_tabs(b"\tindented\tline"),
+            "\tindented\tline"
+        );
+        assert_eq!(
+            escape_preserving_tabs(b"\t\x1b[31mred\x1b[0m\r\n\\x\xff"),
+            "\t\\x1b[31mred\\x1b[0m\\x0d\\x0a\\\\x\\xff"
+        );
+        assert_eq!(
+            escape_preserving_tabs("café\t日本語\u{202e}rtl".as_bytes()),
+            "café\t日本語\\xe2\\x80\\xaertl"
+        );
+    }
+
+    #[test]
+    fn display_width_and_padding_handle_multibyte_combining_and_cjk() {
+        assert_eq!(display_width("abc"), 3);
+        assert_eq!(display_width("café"), 4);
+        assert_eq!(display_width("e\u{0301}"), 1);
+        assert_eq!(display_width("日本語"), 6);
+
+        assert_eq!(pad_right_display_width("abc", 6), "abc   ");
+        assert_eq!(pad_right_display_width("café", 6), "café  ");
+        assert_eq!(pad_right_display_width("e\u{0301}", 4), "e\u{0301}   ");
+        assert_eq!(pad_right_display_width("日本語", 8), "日本語  ");
+        // Target narrower than text width uses saturating subtraction (no panic, no truncation).
+        assert_eq!(pad_right_display_width("日本語", 4), "日本語");
     }
 
     #[test]

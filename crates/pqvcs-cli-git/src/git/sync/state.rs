@@ -1,8 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
 
-use super::{print_git_ownership_refused, print_git_unavailable, Interference, Marker};
+use super::{
+    print_git_ownership_refused, print_git_unavailable, sync_ref_map, Interference, Marker,
+};
 use crate::bridge_context::BridgeContext;
 use crate::git::binary::Git;
 use crate::git::colocate;
@@ -185,4 +187,78 @@ pub(super) fn marker_observed_state(marker: &Marker) -> Option<GitState> {
         refs,
         raw_tag_oids: BTreeMap::new(),
     })
+}
+
+fn recovery_ref_keys(
+    previous: Option<&GitSyncRecord>,
+    marker: &Marker,
+    planned: &GitSyncRecord,
+) -> BTreeSet<Vec<u8>> {
+    let mut keys = BTreeSet::new();
+    if let Some(before_refs) = &marker.before_refs {
+        keys.extend(before_refs.keys().cloned());
+    } else {
+        if let Some(previous) = previous {
+            keys.extend(previous.refs().iter().map(|(name, _)| name.clone()));
+        }
+        keys.extend(planned.refs().iter().map(|(name, _)| name.clone()));
+    }
+    keys
+}
+
+fn recovery_before_ref(
+    previous: Option<&GitSyncRecord>,
+    marker: &Marker,
+    name: &[u8],
+) -> Option<GitId> {
+    if let Some(before_refs) = &marker.before_refs {
+        before_refs.get(name).cloned().flatten()
+    } else {
+        previous.and_then(|sync| sync_ref_map(sync).get(name).cloned())
+    }
+}
+
+/// Values at neither their pre-export value nor the plan are Git-side
+/// interference. They stay in Git, and the recorded Sync_Point uses their
+/// previous values so Import applies the ordinary drift rule to them.
+pub(super) fn detect_interference(
+    current: &GitState,
+    previous: Option<&GitSyncRecord>,
+    marker: &Marker,
+    planned: &GitSyncRecord,
+) -> Interference {
+    let planned_refs = sync_ref_map(planned);
+    let mut keys = recovery_ref_keys(previous, marker, planned);
+    keys.extend(current.refs.keys().cloned());
+    let mut interference = Interference::default();
+    for name in keys {
+        let before = recovery_before_ref(previous, marker, &name);
+        let target = planned_refs.get(&name).cloned();
+        let now = current.refs.get(&name).cloned();
+        if now != target && now != before {
+            interference.refs.insert(name);
+        }
+    }
+    let before_head = marker
+        .before_head
+        .clone()
+        .or_else(|| previous.map(|sync| sync.head.clone()));
+    if current.head != planned.head && before_head.is_some_and(|before| current.head != before) {
+        interference.head = true;
+    }
+    interference
+}
+
+pub(super) fn planned_interference(planned: &GitSyncRecord, actual: &GitState) -> Interference {
+    let planned_refs = sync_ref_map(planned);
+    let mut names: BTreeSet<Vec<u8>> = planned_refs.keys().cloned().collect();
+    names.extend(actual.refs.keys().cloned());
+    let mut interference = Interference::default();
+    for name in names {
+        if planned_refs.get(&name) != actual.refs.get(&name) {
+            interference.refs.insert(name);
+        }
+    }
+    interference.head = planned.head != actual.head;
+    interference
 }
