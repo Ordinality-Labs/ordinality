@@ -69,10 +69,19 @@ jobs:
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Run pqvcs-bench smoke suite
         run: |
-          cargo run --release --locked -p pqvcs-bench -- \
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo build --release --locked -p pqvcs-bench --bin pqvcs-bench --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
+          else
+            cargo build --release --locked -p pqvcs-bench --bin pqvcs-bench
+          fi
+          ./target/release/pqvcs-bench \
             --writers 1,16 \
             --sizes 1024,65536 \
             --actions-per-config 200 \
@@ -100,7 +109,7 @@ jobs:
           PY
       - name: Prune stale target artifacts
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl"
       - name: Save target cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

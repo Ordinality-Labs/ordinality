@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use pqvcs_hosted_service::appliance::{
     bootstrap_appliance, export_evidence, publish_policy, record_witness, BootstrapOptions,
+    BootstrapOutput,
 };
 
 fn main() {
@@ -147,7 +148,7 @@ fn run_bootstrap(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let out = bootstrap_appliance(&opts)?;
+    let out: BootstrapOutput = bootstrap_appliance(&opts)?;
     println!("Appliance bootstrapped in {}", out.output_dir.display());
     println!("  service_config:       {}", out.service_config.display());
     println!(

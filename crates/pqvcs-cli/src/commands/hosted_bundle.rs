@@ -10,7 +10,7 @@ use pqvcs_kernel::crypto::{verify_signature, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 use pqvcs_wire::hosted_bundle::{
-    SignedEnrollmentBundle, MAX_BUNDLE_CERT_BYTES, MAX_BUNDLE_TEXT_BYTES,
+    HostedBundleError, SignedEnrollmentBundle, MAX_BUNDLE_CERT_BYTES, MAX_BUNDLE_TEXT_BYTES,
 };
 use pqvcs_wire::hosted_enrollment::{EvidenceClass, HostedGrant, TransferKind};
 
@@ -263,8 +263,10 @@ pub(crate) fn load_and_verify_bundle(
     };
     let text = std::str::from_utf8(&raw)
         .map_err(|_| hosted_error("enrollment bundle is not valid UTF-8"))?;
-    let bundle = SignedEnrollmentBundle::decode_text(text)
-        .map_err(|error| hosted_error(&format!("invalid enrollment bundle: {error}")))?;
+    let bundle =
+        SignedEnrollmentBundle::decode_text(text).map_err(|error: HostedBundleError| {
+            hosted_error(&format!("invalid enrollment bundle: {error}"))
+        })?;
     let key_file =
         PublicKeyFile::decode(&bundle.payload.publisher_public_key).map_err(|error| {
             hosted_error(&format!(

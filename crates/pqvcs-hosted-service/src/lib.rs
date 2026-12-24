@@ -2788,7 +2788,7 @@ pub fn encode_export_artifact(artifact: &ExportArtifact) -> Result<Vec<u8>, Life
 }
 
 /// Decodes an export artifact result returned by the `export` and `download` operations.
-pub fn decode_export_artifact(bytes: &[u8]) -> Result<ExportArtifact, LifecycleError> {
+pub(crate) fn decode_export_artifact(bytes: &[u8]) -> Result<ExportArtifact, LifecycleError> {
     let mut reader = Reader::new(bytes);
     reader
         .tag(b"pqvcs/export-artifact-result/v1\0")

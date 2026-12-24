@@ -21,15 +21,15 @@ use crate::hosted_enrollment::{
 use crate::rec_codec::{put_b, put_n, put_u64, RecordError};
 
 /// Exact schema identifier for text-encoded signed enrollment bundles.
-pub const BUNDLE_SCHEMA: &str = "pqvcs/hosted-enrollment-bundle/v1";
+const BUNDLE_SCHEMA: &str = "pqvcs/hosted-enrollment-bundle/v1";
 /// Domain-separated canonical prefix signed by the policy publisher key.
-pub const BUNDLE_SIGNING_DOMAIN: &[u8] = b"pqvcs/hosted-enrollment-bundle/v1\0";
+const BUNDLE_SIGNING_DOMAIN: &[u8] = b"pqvcs/hosted-enrollment-bundle/v1\0";
 /// Maximum decoded size of a publisher public key file inside a bundle.
-pub const MAX_BUNDLE_PUBKEY_BYTES: usize = 16_384;
+const MAX_BUNDLE_PUBKEY_BYTES: usize = 16_384;
 /// Maximum decoded size of a DER root CA certificate inside a bundle.
 pub const MAX_BUNDLE_CERT_BYTES: usize = 32_768;
 /// Maximum decoded size of a post-quantum signature inside a bundle.
-pub const MAX_BUNDLE_SIGNATURE_BYTES: usize = 32_768;
+const MAX_BUNDLE_SIGNATURE_BYTES: usize = 32_768;
 /// Maximum text bundle bytes accepted on decode.
 pub const MAX_BUNDLE_TEXT_BYTES: usize = 262_144;
 

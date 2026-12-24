@@ -44,6 +44,7 @@ use crate::commands::proof_protect::ProofProtectArgs;
 use crate::commands::proof_show::{ProofCommand, ShowArgs as ProofShowArgs};
 use crate::commands::proof_verify::ProofVerifyArgs;
 use crate::commands::provenance::ProvenanceArgs;
+use crate::commands::range_diff::RangeDiffArgs;
 use crate::commands::rebase::RebaseArgs;
 use crate::commands::redo::RedoArgs;
 use crate::commands::rehearse::{InventoryArgs, PairsArgs, PrArgs, RehearseCommand};
@@ -64,6 +65,7 @@ pub(super) enum TopCommand {
     Status,
     Diff,
     Show,
+    RangeDiff,
     Save,
     Rebase,
     Merge,
@@ -101,6 +103,7 @@ impl TopCommand {
             "status" => Some(Self::Status),
             "diff" => Some(Self::Diff),
             "show" => Some(Self::Show),
+            "range-diff" => Some(Self::RangeDiff),
             "save" => Some(Self::Save),
             "rebase" => Some(Self::Rebase),
             "merge" => Some(Self::Merge),
@@ -139,6 +142,7 @@ impl TopCommand {
             Self::Status => "status",
             Self::Diff => "diff",
             Self::Show => "show",
+            Self::RangeDiff => "range-diff",
             Self::Save => "save",
             Self::Rebase => "rebase",
             Self::Merge => "merge",
@@ -198,6 +202,9 @@ impl TopCommand {
                 .long_about(None),
             Self::Show => cmd
                 .about("Show revision metadata, signer provenance, and diff output")
+                .long_about(None),
+            Self::RangeDiff => cmd
+                .about("Compare two revision ranges or a revision against its predecessor using Change_IDs")
                 .long_about(None),
             Self::Save => cmd
                 .about("Describe the current change and start a new one")
@@ -686,6 +693,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Status => StatusArgs::augment_args(base),
             TopCommand::Diff => DiffArgs::augment_args(base),
             TopCommand::Show => ShowArgs::augment_args(base),
+            TopCommand::RangeDiff => RangeDiffArgs::augment_args(base),
             TopCommand::Save => SaveArgs::augment_args(base),
             TopCommand::Rebase => RebaseArgs::augment_args(base),
             TopCommand::Merge => MergeArgs::augment_args(base),
@@ -766,6 +774,7 @@ fn extract_top_command(
         TopCommand::Status => Command::Status(StatusArgs::from_arg_matches(sub_matches)?),
         TopCommand::Diff => Command::Diff(DiffArgs::from_arg_matches(sub_matches)?),
         TopCommand::Show => Command::Show(ShowArgs::from_arg_matches(sub_matches)?),
+        TopCommand::RangeDiff => Command::RangeDiff(RangeDiffArgs::from_arg_matches(sub_matches)?),
         TopCommand::Save => Command::Save(SaveArgs::from_arg_matches(sub_matches)?),
         TopCommand::Rebase => Command::Rebase(RebaseArgs::from_arg_matches(sub_matches)?),
         TopCommand::Merge => Command::Merge(MergeArgs::from_arg_matches(sub_matches)?),
