@@ -24,6 +24,7 @@ use crate::store::{available_parallel_workers, ObjectStore};
 
 mod cdc;
 mod pipeline;
+mod small_blob;
 
 #[cfg(test)]
 use cdc::{rounded_log2, select_masks};
@@ -32,6 +33,7 @@ use pipeline::{
     prepare_chunk, run_pipelined_chunks, run_pipelined_owned_chunks, slice_chunk,
     store_chunks_serial, store_owned_chunks_serial,
 };
+pub use small_blob::{read_blob_from_reader, read_small_file_blob, SmallFileBlob};
 
 /// Maximum number of chunks processed in one parallel batch window.
 const MAX_BATCH_CHUNKS: usize = 64;
@@ -214,36 +216,6 @@ pub fn store_file(
     put_with(store, alg, &manifest.encode()?)
 }
 
-/// Reads up to `limit` bytes from `reader` into a newly allocated buffer,
-/// retrying on [`io::ErrorKind::Interrupted`] and handling short reads.
-fn read_up_to<R: io::Read>(reader: &mut R, limit: usize) -> io::Result<Vec<u8>> {
-    const READ_STEP: usize = 64 << 10;
-    let mut out = Vec::new();
-    let mut scratch = [0u8; READ_STEP];
-    while out.len() < limit {
-        let remaining = limit.saturating_sub(out.len());
-        let to_read = remaining.min(scratch.len());
-        let Some(dst) = scratch.get_mut(..to_read) else {
-            break;
-        };
-        match reader.read(dst) {
-            Ok(0) => break,
-            Ok(n) => {
-                if let Some(got) = dst.get(..n) {
-                    if out.capacity() == out.len() {
-                        let grow = remaining.min(READ_STEP);
-                        out.reserve(grow.max(n));
-                    }
-                    out.extend_from_slice(got);
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(out)
-}
-
 /// Streams a file from `reader` into `store` and returns its Object_ID and
 /// total byte length.
 ///
@@ -259,15 +231,13 @@ pub fn store_file_reader<R: io::Read>(
     params: &ChunkerParams,
 ) -> Result<(ObjectId, u64), KernelError> {
     params.validate()?;
-    let threshold = usize::try_from(CHUNK_THRESHOLD)
-        .map_err(|_| KernelError::InvalidParams("chunk threshold does not fit in usize"))?;
-    let prefix = read_up_to(&mut reader, threshold)?;
-    if prefix.len() < threshold {
-        let total_length = u64::try_from(prefix.len())
-            .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))?;
-        let id = put_with(store, alg, &encode_content(Blob::TAG, &prefix)?)?;
-        return Ok((id, total_length));
-    }
+    let prefix = match read_small_file_blob(&mut reader, 0)? {
+        SmallFileBlob::Blob { encoded, len } => {
+            let id = put_with(store, alg, &encoded)?;
+            return Ok((id, len));
+        }
+        SmallFileBlob::ReachedThreshold { prefix } => prefix,
+    };
     let config = CdcConfig::from_params(params)?;
     let chained = io::Cursor::new(prefix).chain(reader);
     let mut cdc = ReaderCdc::new(chained, config);
@@ -910,5 +880,7 @@ pub fn verify_chunk(
 
 #[cfg(test)]
 mod pipeline_tests;
+#[cfg(test)]
+mod small_blob_tests;
 #[cfg(test)]
 mod tests;
