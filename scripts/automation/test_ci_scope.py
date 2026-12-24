@@ -1629,6 +1629,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
                 ["scripts/check.sh"],
                 [
                     "test_check_static_workers",
+                    "test_generate_firewall_graph",
                     "test_githooks",
                     "test_sparse_registry_config",
                 ],
@@ -1638,6 +1639,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
                 [
                     "test_check_ps1",
                     "test_check_static_workers",
+                    "test_generate_firewall_graph",
                     "test_sparse_registry_config",
                 ],
             ),
