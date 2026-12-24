@@ -10,5 +10,6 @@ mod final_unresolved_register;
 mod hosted_policy;
 mod portable_contracts;
 mod public_release_gate;
+mod schema_cross_validation;
 mod strict_json_adapters;
 mod verifier_admission_checkpoint;

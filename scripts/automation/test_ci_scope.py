@@ -1187,7 +1187,6 @@ class CiScopeTest(unittest.TestCase):
             "scripts/evidence-gate.sh",
             "scripts/final-unresolved-items-register.ps1",
             "scripts/independent-acceptance.sh",
-            "scripts/onramp-action-test.sh",
             "scripts/public-release-gate.sh",
             "scripts/repro-record.ps1",
             "scripts/update-third-party-notice.py",
@@ -2822,6 +2821,10 @@ elif "files" in payload:
             "conformance_static: ${{ steps.scope.outputs.conformance_static }}",
             scope_block,
         )
+        self.assertIn(
+            "docs_static: ${{ steps.scope.outputs.docs_static }}",
+            scope_block,
+        )
 
         conformance_static_block = job_block("linux_conformance_static")
         self.assertIn(
@@ -2830,7 +2833,19 @@ elif "files" in payload:
         )
         self.assertIn("python3 docs/m4/gen_wire_table.py --check", conformance_static_block)
         self.assertIn("python3 docs/m7/gen_wire_table.py --check", conformance_static_block)
+        self.assertIn("docs/m4 docs/m5 docs/m6 docs/m7 docs/m9", conformance_static_block)
         self.assertIn("! -name 'test_qualification_cases.py'", conformance_static_block)
+
+        docs_static_block = job_block("linux_docs_static")
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.docs_static == 'true' && needs.scope.outputs.linux_rust != 'true'",
+            docs_static_block,
+        )
+        self.assertIn("python3 scripts/check-cli-docs-coverage.py", docs_static_block)
+        self.assertIn(
+            "python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'",
+            docs_static_block,
+        )
 
         for job_name in ("linux_build", "linux_secondary", "linux_shard"):
             with self.subTest(linux_job=job_name):
@@ -2873,6 +2888,14 @@ elif "files" in payload:
         )
         self.assertIn(
             "LINUX_CONFORMANCE_STATIC_RESULT: ${{ needs.linux_conformance_static.result }}",
+            linux_gate,
+        )
+        self.assertIn(
+            "SCOPE_DOCS_STATIC: ${{ needs.scope.outputs.docs_static }}",
+            linux_gate,
+        )
+        self.assertIn(
+            "LINUX_DOCS_STATIC_RESULT: ${{ needs.linux_docs_static.result }}",
             linux_gate,
         )
         self.assertNotIn("needs.scope.outputs.rust", linux_gate)
@@ -3098,6 +3121,8 @@ elif "files" in payload:
                     env = os.environ.copy()
                     env["SCOPE_CONFORMANCE_STATIC"] = "false"
                     env["LINUX_CONFORMANCE_STATIC_RESULT"] = "skipped"
+                    env["SCOPE_DOCS_STATIC"] = "false"
+                    env["LINUX_DOCS_STATIC_RESULT"] = "skipped"
                     env.update(env_overrides)
                     env["GITHUB_OUTPUT"] = str(gh_output)
                     proc = subprocess.run(
@@ -4030,6 +4055,29 @@ elif "files" in payload:
                 1,
                 None,
             ),
+            *(
+                (
+                    label,
+                    {
+                        "SCOPE_RESULT": "success", "SCOPE_SKIP": "false", "SCOPE_LINUX_RUST": "false",
+                        "SCOPE_STATIC_SCRIPTS": "false", "SCOPE_CONFORMANCE_STATIC": "false", "SCOPE_DOCS_STATIC": "true",
+                        "SCOPE_ACTIONS": "false", "SCOPE_SIGN_ACTION": "false", "SCOPE_FAULT": "false",
+                        "SCOPE_NO_DEFAULT": "false", "SCOPE_E5": "false", "LINUX_SECONDARY_LANES": "[]",
+                        "LINUX_AUTOMATION_RESULT": "skipped", "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+                        "LINUX_DOCS_STATIC_RESULT": docs_result, "LINUX_BUILD_RESULT": "skipped",
+                        "LINUX_STATIC_RESULT": "skipped", "LINUX_SECONDARY_RESULT": "skipped",
+                        "LINUX_SHARD_RESULT": "skipped", "LINUX_SIGN_ACTION_RESULT": "skipped",
+                        "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                    },
+                    rc,
+                    verify_out,
+                )
+                for label, docs_result, rc, verify_out in (
+                    ("docs_static_only_with_job_success_passes", "success", 0, "verify=false"),
+                    ("docs_static_only_with_job_skipped_fails", "skipped", 1, None),
+                    ("docs_static_only_with_job_failure_fails", "failure", 1, None),
+                )
+            ),
         )
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -4040,6 +4088,8 @@ elif "files" in payload:
                     env = os.environ.copy()
                     env["SCOPE_CONFORMANCE_STATIC"] = "false"
                     env["LINUX_CONFORMANCE_STATIC_RESULT"] = "skipped"
+                    env["SCOPE_DOCS_STATIC"] = "false"
+                    env["LINUX_DOCS_STATIC_RESULT"] = "skipped"
                     env.update(env_overrides)
                     env["GITHUB_OUTPUT"] = str(gh_output)
                     proc = subprocess.run(
@@ -4516,11 +4566,12 @@ elif "files" in payload:
             "scripts/test_doc_honesty.py",
         )
 
-        # Empty diff must fail open to static_scripts=true and conformance_static=true as well.
+        # Empty diff must fail open to static_scripts=true, conformance_static=true, and docs_static=true as well.
         for mode in ("check", "codeql"):
             empty_out = self.run_classify_stdin("", mode=mode, include_metadata=True)
             self.assertEqual(empty_out["static_scripts"], "true")
             self.assertEqual(empty_out["conformance_static"], "true")
+            self.assertEqual(empty_out["docs_static"], "true")
             self.assertEqual(empty_out["rust"], "true")
 
         for path in non_rust_paths:
@@ -4859,6 +4910,29 @@ elif "files" in payload:
         self.assertIn("rustc --version", win_install)
         self.assertIn("cargo --version", win_install)
         self.assertIn("$LASTEXITCODE", win_install)
+
+    def test_classify_stdin_m9_public_docs_format_md_and_onramp_action_test(self) -> None:
+        cases = (
+            ("docs/m9/test_m9_schemas.py", {"conformance_static": "true", "docs_static": "false", "rust": "false", "linux_rust": "false", "windows_rust": "false", "macos_rust": "false", "tier": "milestone-python"}),
+            ("docs/m9/requirements.md", {"conformance_static": "true", "docs_static": "false", "rust": "false", "linux_rust": "false", "tier": "docs"}),
+            ("README.md", {"docs_static": "true", "conformance_static": "false", "rust": "false", "linux_rust": "false", "windows_rust": "false", "macos_rust": "false", "tier": "docs"}),
+            ("docs/format-spec/index.md", {"docs_static": "true", "rust": "false", "linux_rust": "false", "tier": "docs"}),
+            ("docs/guides/proofs-and-hosted.md", {"docs_static": "true", "rust": "false", "linux_rust": "false", "tier": "docs"}),
+            ("docs/m2/README.md", {"docs_static": "true", "rust": "false", "linux_rust": "false", "tier": "docs"}),
+            ("docs/m3/README.md", {"docs_static": "true", "rust": "false", "linux_rust": "false", "tier": "docs"}),
+            ("docs/onramp/README.md", {"docs_static": "true", "rust": "false", "linux_rust": "false", "tier": "docs"}),
+            ("docs/architecture.md", {"docs_static": "false", "rust": "false", "linux_rust": "false"}),
+            ("docs/onramp/format.md", {"rust": "true", "linux_rust": "true", "windows_rust": "false", "macos_rust": "false", "docs_static": "true"}),
+            ("scripts/onramp-action-test.sh", {"rust": "true", "linux_rust": "true", "macos_rust": "true", "windows_rust": "false", "deps": "false"}),
+        )
+        for path, expected in cases:
+            with self.subTest(path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                for key, val in expected.items():
+                    self.assertEqual(out[key], val, f"{path}: {key}")
+        for path in ("docs/onramp/format.md", "scripts/onramp-action-test.sh"):
+            with self.subTest(codeql_path=path):
+                self.assertEqual(self.run_classify_stdin(f"{path}\n", mode="codeql")["rust"], "false")
 
 
 if __name__ == "__main__":

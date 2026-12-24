@@ -7,8 +7,10 @@ compatible) on Linux, macOS, and Windows CI runners.
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -460,3 +462,50 @@ def validate_instance(
             errors.append(f"{path}: instance unexpectedly matched `not` schema")
 
     return errors
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Validate a JSON document against a Draft 2020-12 JSON Schema offline."
+    )
+    parser.add_argument(
+        "--schema",
+        required=True,
+        type=Path,
+        help="Path to the Draft 2020-12 JSON Schema file.",
+    )
+    parser.add_argument(
+        "instance",
+        type=Path,
+        help="Path to the JSON instance file to validate.",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        schema = load_json_strict(args.schema)
+    except (OSError, SchemaError, json.JSONDecodeError) as exc:
+        print(f"schema load error ({args.schema}): {exc}", file=sys.stderr)
+        return 1
+
+    meta_errors = validate_metaschema(schema, source=str(args.schema))
+    if meta_errors:
+        for err in meta_errors:
+            print(f"metaschema error: {err}", file=sys.stderr)
+        return 1
+
+    try:
+        instance = load_json_strict(args.instance)
+    except (OSError, SchemaError, json.JSONDecodeError) as exc:
+        print(f"instance load error ({args.instance}): {exc}", file=sys.stderr)
+        return 1
+
+    errors = validate_instance(instance, schema)
+    if errors:
+        for err in errors:
+            print(f"validation error: {err}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
