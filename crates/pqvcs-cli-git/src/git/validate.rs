@@ -262,7 +262,7 @@ pub fn validate_sync_revisions(
 /// 5. Every `boundary_parents` entry has matching `ObjectFormat` and appears in `parsed.parents`
 /// 6. Every non-boundary parent is mapped in `mapping` and mapped parents equal `change.parents` in exact order (unmapped non-boundary parents present in `sync_git_ids` yield `ChildBeforeParent`, others yield `ParentMismatch`)
 /// 7. `ord-change` header equals `change.id` whenever present, and is required for newly exported commits
-/// 8. `commit.id` is not already claimed by a different revision in `claims`
+/// 8. `commit.id` is not already claimed by a different revision in `mapping` or `extra_claims`
 #[allow(clippy::too_many_arguments)]
 pub fn validate_commit_record(
     commit_id: &ObjectId,
@@ -271,7 +271,7 @@ pub fn validate_commit_record(
     expected_origin: Option<Origin>,
     change: &Change,
     mapping: &Mapping,
-    claims: &HashMap<GitId, ObjectId>,
+    extra_claims: Option<&HashMap<GitId, ObjectId>>,
     sync_git_ids: Option<&HashSet<GitId>>,
 ) -> Result<ValidatedCommit, BridgeViolation> {
     check_object_format(
@@ -344,10 +344,10 @@ pub fn validate_commit_record(
             commit_id: commit_id.clone(),
         });
     }
-    if claims
-        .get(&commit.id)
-        .is_some_and(|revision| revision != &commit.revision)
-    {
+    let existing_claim = mapping
+        .revision_for_git(&commit.id)
+        .or_else(|| extra_claims.and_then(|claims| claims.get(&commit.id)));
+    if existing_claim.is_some_and(|revision| revision != &commit.revision) {
         return Err(BridgeViolation::DuplicateGitIdClaim {
             commit_id: commit_id.clone(),
         });
@@ -503,7 +503,7 @@ mod tests {
             Some(Origin::Observed),
             &child_change,
             &mapping,
-            &claims,
+            Some(&claims),
             None,
         )
         .unwrap();
@@ -536,7 +536,7 @@ mod tests {
             Some(Origin::Observed),
             &change,
             &mapping,
-            &claims,
+            Some(&claims),
             None,
         )
         .unwrap_err();
@@ -568,7 +568,7 @@ mod tests {
             Some(Origin::Exported),
             &change,
             &mapping,
-            &claims,
+            Some(&claims),
             None,
         )
         .unwrap_err();
@@ -591,7 +591,7 @@ mod tests {
             Some(Origin::Exported),
             &change,
             &mapping,
-            &claims,
+            Some(&claims),
             None,
         )
         .unwrap();
@@ -614,7 +614,7 @@ mod tests {
             Some(Origin::Exported),
             &change,
             &mapping,
-            &claims,
+            Some(&claims),
             None,
         )
         .unwrap_err();
@@ -713,7 +713,7 @@ mod tests {
             Some(Origin::Observed),
             &root_change,
             &mapping,
-            &claims,
+            Some(&claims),
             None,
         )
         .unwrap_err();
@@ -729,7 +729,7 @@ mod tests {
             Some(Origin::Observed),
             &root_change,
             &mapping,
-            &claims,
+            Some(&claims),
             Some(&sync_git_ids),
         )
         .unwrap_err();
@@ -752,7 +752,7 @@ mod tests {
             Some(Origin::Observed),
             &root_change,
             &mapping,
-            &claims,
+            Some(&claims),
             Some(&sync_git_ids),
         )
         .unwrap();
@@ -770,7 +770,7 @@ mod tests {
             Some(Origin::Observed),
             &root_change,
             &mapping,
-            &claims,
+            Some(&claims),
             Some(&sync_git_ids),
         )
         .unwrap_err();
@@ -785,7 +785,7 @@ mod tests {
             Some(Origin::Observed),
             &child_with_parent,
             &mapping,
-            &claims,
+            Some(&claims),
             Some(&sync_git_ids),
         )
         .unwrap_err();
@@ -809,7 +809,7 @@ mod tests {
             Some(Origin::Observed),
             &mixed_change,
             &mapping,
-            &claims,
+            Some(&claims),
             Some(&sync_git_ids),
         )
         .unwrap_err();
@@ -833,7 +833,7 @@ mod tests {
             Some(Origin::Observed),
             &mixed_change,
             &mapping,
-            &claims,
+            Some(&claims),
             Some(&sync_git_ids),
         )
         .unwrap_err();

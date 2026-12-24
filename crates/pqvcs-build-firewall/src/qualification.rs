@@ -1081,11 +1081,26 @@ pub(crate) fn qualify_locked_graph_with_metadata(
     approved_policy_toml: &str,
     cargo_deny_toml: &str,
 ) -> Result<(QualificationReport, Metadata), QualificationRefusal> {
-    let policy = parse_approved_policy(approved_policy_toml)?;
-    validate_license_alignment(&policy, cargo_deny_toml)?;
-    validate_advisory_denial(cargo_deny_toml)?;
-    let lock = parse_cargo_lock(cargo_lock_toml)?;
-    let metadata = parse_metadata(cargo_metadata_json).map_err(metadata_error)?;
+    let (policy, lock, metadata) = std::thread::scope(|scope| {
+        let metadata_handle =
+            scope.spawn(|| parse_metadata(cargo_metadata_json).map_err(metadata_error));
+        let policy_and_lock = (|| -> Result<(ApprovedPolicy, CargoLock), QualificationRefusal> {
+            let policy = parse_approved_policy(approved_policy_toml)?;
+            validate_license_alignment(&policy, cargo_deny_toml)?;
+            validate_advisory_denial(cargo_deny_toml)?;
+            let lock = parse_cargo_lock(cargo_lock_toml)?;
+            Ok((policy, lock))
+        })();
+        let metadata_result = match metadata_handle.join() {
+            Ok(result) => result,
+            Err(_) => Err(QualificationRefusal::MetadataInput {
+                detail: "metadata parser worker thread panicked".to_owned(),
+            }),
+        };
+        let (policy, lock) = policy_and_lock?;
+        let metadata = metadata_result?;
+        Ok((policy, lock, metadata))
+    })?;
     let candidates = candidates(&metadata)?;
     let resolved_keys = validate_key_sets(&candidates, &lock)?;
     validate_lock_edges(&candidates, &lock, &metadata)?;

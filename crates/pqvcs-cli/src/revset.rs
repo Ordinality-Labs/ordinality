@@ -749,8 +749,15 @@ fn days_from_civil(year: u64, month: u64, day: u64) -> Option<u64> {
         .checked_sub(719_468)
 }
 
-/// Parses a repository-relative path string for `files(path)` into path
-/// components.
+/// Parses a repository-relative path string for `files(path)` and
+/// `diff_contains(..., path)` into path components.
+///
+/// Both `/` and `\` are treated as path separators across platforms so
+/// Windows-style relative paths work consistently in revset queries.
+/// Literal backslashes in filenames are not supported (matching prior
+/// rejection of `\`). Absolute paths (leading `/` or `\`), Windows
+/// drive-letter prefixes (such as `C:\...` or `C:...`), empty paths, and
+/// `..` traversal components are rejected.
 fn parse_revset_path(raw: &str) -> Result<Vec<Vec<u8>>, CliError> {
     let trimmed = raw.trim();
     let invalid = || {
@@ -759,11 +766,15 @@ fn parse_revset_path(raw: &str) -> Result<Vec<Vec<u8>>, CliError> {
             escape(trimmed.as_bytes())
         ))
     };
-    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains('\\') {
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || has_windows_drive_prefix(trimmed)
+    {
         return Err(invalid());
     }
     let mut parts: Vec<Vec<u8>> = Vec::new();
-    for comp in trimmed.split('/') {
+    for comp in trimmed.split(['/', '\\']) {
         match comp {
             "" | "." => continue,
             ".." => return Err(invalid()),
@@ -774,6 +785,14 @@ fn parse_revset_path(raw: &str) -> Result<Vec<Vec<u8>>, CliError> {
         return Err(invalid());
     }
     Ok(parts)
+}
+
+fn has_windows_drive_prefix(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    matches!(
+        (bytes.first(), bytes.get(1)),
+        (Some(drive), Some(b':')) if drive.is_ascii_alphabetic()
+    )
 }
 
 /// All Revisions reachable from `view.working_copy`, every branch in

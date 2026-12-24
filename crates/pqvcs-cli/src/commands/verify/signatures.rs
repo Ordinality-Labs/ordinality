@@ -8,7 +8,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{DelegationRecord, SignedRecord, StoredRecord};
 use pqvcs_kernel::KernelError;
 
-use super::{io_err, read_bounded, Op, SignerKeys, Verify, MAX_DELEGATION_FILE_LEN};
+use super::{read_bounded, Op, SignerKeys, Verify, MAX_DELEGATION_FILE_LEN};
 use crate::error::CliError;
 
 impl Verify<'_> {
@@ -95,7 +95,7 @@ impl Verify<'_> {
                 );
                 return Ok(None);
             }
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(path.as_path(), e)),
         };
         let (record, signed) = match StoredRecord::decode(&bytes)
             .and_then(|s| s.to_signed::<DelegationRecord>())

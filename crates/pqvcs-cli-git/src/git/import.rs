@@ -63,7 +63,10 @@ fn print_warning(message: &str) {
 }
 
 mod fast_files;
-use fast_files::{fast_files_state_with_mapping, same_git_dir, FastFilesRead};
+use fast_files::{
+    fast_files_state_with_mapping, load_cached_sync_point_with_bridge, load_mapping_with_bridge,
+    resolve_fast_state, state_is_stale, FastFilesRead,
+};
 
 fn load<T: Canonical>(object_store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&object_store.get(id)?).map_err(KernelError::from)?)
@@ -143,15 +146,28 @@ fn same_state(state: &GitState, sync: &GitSyncRecord) -> bool {
 fn same_state_for_sync(
     repo: &Repo,
     idx: &OpIndex,
-    mapping: &Mapping,
+    mapping: Option<&Mapping>,
     state: &GitState,
     sync: &GitSyncRecord,
     sync_override: Option<&GitSyncRecord>,
+    allow_write: bool,
 ) -> Result<bool, CliError> {
     if !same_state(state, sync) {
         return Ok(false);
     }
     if state.head_commit.is_some() {
+        let loaded;
+        let mapping = match mapping {
+            Some(mapping) => mapping,
+            None => {
+                loaded = if allow_write {
+                    super::mapping::load(repo, idx)?
+                } else {
+                    super::mapping::load_read_only(repo, idx)?
+                };
+                &loaded
+            }
+        };
         let old_head = sync_head_commit(repo, idx, mapping, sync, sync_override)?;
         return Ok(old_head == state.head_commit);
     }
@@ -985,8 +1001,9 @@ fn parked_numbering(
     state: &GitState,
     sync: Option<&GitSyncRecord>,
     view: &View,
+    cfg: &GitConfig,
 ) -> Result<ParkedNumbering, CliError> {
-    let mut numbering = ParkedNumbering::default();
+    let mut numbering = ParkedNumbering::new(refs::files_ignorecase(cfg));
     for (branch, _) in view.branches() {
         numbering.observe_branch(branch);
     }
@@ -1482,7 +1499,7 @@ fn prepare_import(
         revisions.push(revision);
     }
 
-    let mut numbering = parked_numbering(object_store, idx, state, sync, &old_view)?;
+    let mut numbering = parked_numbering(object_store, idx, state, sync, &old_view, cfg)?;
     let (mut branches, tags, mut parked) = update_refs(
         object_store,
         mapping,
@@ -1635,32 +1652,6 @@ fn copy_state(state: &GitState) -> GitState {
     }
 }
 
-fn resolve_fast_state(
-    git: &Git,
-    cfg: &GitConfig,
-    mapping: &Mapping,
-    fast_state: Option<(std::path::PathBuf, ObjectFormat, GitState)>,
-    fast_fallback: Option<(std::path::PathBuf, ObjectFormat)>,
-) -> Result<GitState, CliError> {
-    match fast_state {
-        Some((git_dir, format, state))
-            if matches!(cfg.ref_storage, RefStorage::Files)
-                && format == cfg.object_format
-                && same_git_dir(git.git_dir(), &git_dir) =>
-        {
-            Ok(state)
-        }
-        _ if matches!(cfg.ref_storage, RefStorage::Files)
-            && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
-                cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
-            }) =>
-        {
-            refs::read_state_fallback(git.git_dir(), cfg, git)
-        }
-        _ => refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping)),
-    }
-}
-
 /// Reports whether colocated Git refs or `HEAD` have drifted from the last
 /// recorded sync point and would be imported by `commands::prepare`.
 ///
@@ -1668,15 +1659,49 @@ fn resolve_fast_state(
 /// Returns `Ok(false)` if the repository is not colocated or if Git is
 /// unavailable or refuses ownership.
 pub fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> {
+    has_pending_import_inner(repo, idx, None)
+}
+
+/// Like [`has_pending_import`], but reuses an already-loaded [`Mapping`]
+/// instead of reading `.ord/git/mapping-cache` again.
+pub(crate) fn has_pending_import_with_mapping(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: &Mapping,
+) -> Result<bool, CliError> {
+    has_pending_import_inner(repo, idx, Some(mapping))
+}
+
+fn has_pending_import_inner(
+    repo: &Repo,
+    idx: &OpIndex,
+    existing_mapping: Option<&Mapping>,
+) -> Result<bool, CliError> {
     if !super::colocate::is_colocated(repo) {
         return Ok(false);
     }
     let dot_git = super::colocate::validate_dot_git(repo.root())?;
-    let mapping = super::mapping::load_read_only(repo, idx)?;
-    let effective_sync = mapping.sync_point();
+    let mut loaded_mapping: Option<Mapping> = None;
+    let mut cached_sync: Option<GitSyncRecord> = None;
+    if existing_mapping.is_none() && !idx.git_sync_entries().is_empty() {
+        match super::mapping::load_cached_sync_point(repo, idx)? {
+            Some(sync) => cached_sync = Some(sync),
+            None => loaded_mapping = Some(super::mapping::load_read_only(repo, idx)?),
+        }
+    }
+    let mapping_ref = existing_mapping.or(loaded_mapping.as_ref());
+    let effective_sync = mapping_ref
+        .and_then(Mapping::sync_point)
+        .or(cached_sync.as_ref());
     let mut fast_fallback = None;
     if let Some(bridge) = super::colocate::read_config(repo)? {
-        match fast_files_state_with_mapping(repo, &dot_git, bridge.object_format, Some(&mapping)) {
+        match fast_files_state_with_mapping(
+            repo,
+            &dot_git,
+            bridge.object_format,
+            mapping_ref,
+            effective_sync,
+        ) {
             FastFilesRead::State(state) => {
                 return Ok(state_is_stale(&state, effective_sync));
             }
@@ -1693,9 +1718,9 @@ pub fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> 
         }
         Err(error) => return Err(error),
     };
-    let state = resolve_fast_state(&git, &cfg, &mapping, None, fast_fallback)?;
+    let state = resolve_fast_state(&git, &cfg, mapping_ref, effective_sync, None, fast_fallback)?;
     if let Some(sync) = effective_sync
-        && same_state_for_sync(repo, idx, &mapping, &state, sync, None)?
+        && same_state_for_sync(repo, idx, mapping_ref, &state, sync, None, false)?
     {
         return Ok(false);
     }
@@ -1704,19 +1729,24 @@ pub fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> 
         && matches!(state.head, HeadState::Unborn(_))))
 }
 
-fn state_is_stale(state: &GitState, sync: Option<&GitSyncRecord>) -> bool {
-    if let Some(sync) = sync {
-        !same_state(state, sync)
-    } else {
-        !(state.refs.is_empty() && matches!(state.head, HeadState::Unborn(_)))
-    }
-}
-
 /// Checks whether colocated `.git` `HEAD` or managed refs moved past the last
 /// recorded `GitSyncRecord` without mutating `.ord`, the working copy,
 /// or `.git`, and writes a warning to `stderr` when stale.
 pub fn warn_if_git_stale(repo: &Repo, idx: &OpIndex) {
     if matches!(has_pending_import(repo, idx), Ok(true)) {
+        print_warning(
+            "colocated Git state has moved since the last sync; run 'ord git sync' to update",
+        );
+    }
+}
+
+/// Like [`warn_if_git_stale`], but reuses an already-loaded [`Mapping`] so
+/// callers such as `ord git mapping` read `.ord/git/mapping-cache` at most once.
+pub fn warn_if_git_stale_with_mapping(repo: &Repo, idx: &OpIndex, mapping: &Mapping) {
+    if matches!(
+        has_pending_import_with_mapping(repo, idx, mapping),
+        Ok(true)
+    ) {
         print_warning(
             "colocated Git state has moved since the last sync; run 'ord git sync' to update",
         );
@@ -1750,26 +1780,39 @@ fn import_impl(
     } else {
         None
     };
-    let mapping = match ctx.as_deref_mut().and_then(|c| c.take_mapping(idx)) {
-        Some(mapping) => mapping,
-        None => match bridge_config {
-            Some(bridge) => {
-                super::mapping::load_with_format(repo, idx, Some(bridge.object_format))?
+    let mut mapping = ctx.as_deref_mut().and_then(|c| c.take_mapping(idx));
+    let mut cached_sync: Option<GitSyncRecord> = None;
+    if mapping.is_none() && baseline.is_none() {
+        if idx.git_sync_entries().is_empty() {
+            mapping = Some(Mapping::empty());
+        } else {
+            match load_cached_sync_point_with_bridge(repo, idx, bridge_config)? {
+                Some(sync) => cached_sync = Some(sync),
+                None => mapping = Some(load_mapping_with_bridge(repo, idx, bridge_config)?),
             }
-            None => super::mapping::load(repo, idx)?,
-        },
-    };
-    let effective_sync = baseline.or_else(|| mapping.sync_point());
+        }
+    }
+    let effective_sync = baseline
+        .or_else(|| mapping.as_ref().and_then(Mapping::sync_point))
+        .or(cached_sync.as_ref());
     let mut fast_state = None;
     let mut fast_fallback = None;
     if baseline.is_none()
         && let Some(bridge) = bridge_config
     {
-        match fast_files_state_with_mapping(repo, &dot_git, bridge.object_format, Some(&mapping)) {
+        match fast_files_state_with_mapping(
+            repo,
+            &dot_git,
+            bridge.object_format,
+            mapping.as_ref(),
+            effective_sync,
+        ) {
             FastFilesRead::State(state) => {
                 if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
                     if let Some(ctx) = ctx.as_deref_mut() {
-                        ctx.set_mapping(idx, mapping);
+                        if let Some(mapping) = mapping {
+                            ctx.set_mapping(idx, mapping);
+                        }
                         ctx.set_git_state(state.clone());
                     }
                     return Ok(Some((state, ImportSummary::default())));
@@ -1814,12 +1857,21 @@ fn import_impl(
         }
         Err(error) => return Err(error),
     };
-    let state = resolve_fast_state(&git, &cfg, &mapping, fast_state, fast_fallback)?;
+    let state = resolve_fast_state(
+        &git,
+        &cfg,
+        mapping.as_ref(),
+        effective_sync,
+        fast_state,
+        fast_fallback,
+    )?;
     if let Some(sync) = effective_sync
-        && same_state_for_sync(repo, idx, &mapping, &state, sync, baseline)?
+        && same_state_for_sync(repo, idx, mapping.as_ref(), &state, sync, baseline, true)?
     {
         if let Some(ctx) = ctx.as_deref_mut() {
-            ctx.set_mapping(idx, mapping);
+            if let Some(mapping) = mapping {
+                ctx.set_mapping(idx, mapping);
+            }
             ctx.set_git(git);
             ctx.set_config(cfg);
             ctx.set_git_state(state.clone());
@@ -1831,13 +1883,19 @@ fn import_impl(
         && matches!(state.head, HeadState::Unborn(_))
     {
         if let Some(ctx) = ctx.as_deref_mut() {
-            ctx.set_mapping(idx, mapping);
+            if let Some(mapping) = mapping {
+                ctx.set_mapping(idx, mapping);
+            }
             ctx.set_git(git);
             ctx.set_config(cfg);
             ctx.set_git_state(state.clone());
         }
         return Ok(Some((state, ImportSummary::default())));
     }
+    let mapping = match mapping {
+        Some(mapping) => mapping,
+        None => load_mapping_with_bridge(repo, idx, bridge_config)?,
+    };
     let observed = copy_state(&state);
     let batch = repo.store().batch();
     let prepared = prepare_import(repo, &batch, idx, &mapping, &git, &cfg, &state, baseline)?;
@@ -1961,5 +2019,7 @@ pub(crate) fn import_transient(
     import_impl(repo, idx, signer, baseline, publish, None)
 }
 
+#[cfg(test)]
+mod sync_point_tests;
 #[cfg(test)]
 mod tests;
