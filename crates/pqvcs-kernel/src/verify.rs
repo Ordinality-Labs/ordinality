@@ -58,11 +58,9 @@ use self::state::{
     ParsedIdentityKeyCache, PendingIdentityEntry, PendingRepoEntry, VerifiedDelegation,
     VerifiedKeyCache, MIN_VERIFY_BATCH_SIZE,
 };
-use crate::crypto::sign::{
-    verify_entries_parallel, verify_signatures_parallel, EntryVerifyTask, ParsedVerifyKey, SigTask,
-};
+use crate::crypto::sign::{verify_entries_parallel, EntryVerifyTask, ParsedVerifyKey};
 use crate::crypto::{KeyId, Profile, PublicKey};
-use crate::error::{DecodeError, DelegationError, KernelError, SigError};
+use crate::error::{DecodeError, DelegationError, KernelError};
 use crate::hash::HashAlgorithm;
 use crate::identity::{
     delegation_covers, Approval, KeyStateModel, RecoveryPolicy, MAX_DELEGATION_MS,
@@ -729,65 +727,22 @@ impl Verifier {
         if ops.is_empty() {
             return Ok(());
         }
-        let parsed_key = ParsedVerifyKey::from_public_key(device_key);
-        let key_id = parsed_key.key_id();
-        let mut previous: Option<&SignedRecord<LocalOperationRecord>> = None;
-        let mut position: u64 = 0;
-
-        let batch_size = verify_batch_size();
-        for chunk in ops.chunks(batch_size) {
-            let mut tasks: Vec<SigTask<'_>> = Vec::with_capacity(chunk.len());
-            let mut phase1_err: Option<KernelError> = None;
-
-            for op in chunk {
-                let decoded = match op.decode_payload() {
-                    Ok(p) => p,
-                    Err(e) => {
-                        phase1_err = Some(e.into());
-                        break;
-                    }
-                };
-                if decoded.record.previous != previous_operation_hash(previous, self.alg) {
-                    phase1_err = Some(KernelError::BrokenChain { position });
-                    break;
-                }
-                if decoded.record.signer != key_id {
-                    phase1_err = Some(SigError::KeyIdMismatch.into());
-                    break;
-                }
-                if decoded.header.profile != self.profile {
-                    phase1_err = Some(KernelError::ProfileMismatch {
-                        expected: self.profile,
-                        found: decoded.header.profile.id().to_vec(),
-                    });
-                    break;
-                }
-                if let Err(e) = check_header_binding(&decoded.header, &parsed_key, &op.signature) {
-                    phase1_err = Some(e);
-                    break;
-                }
-                tasks.push(SigTask {
-                    key: &parsed_key,
-                    payload: &op.payload,
-                    signature: &op.signature,
-                });
-                previous = Some(op);
-                position = position.saturating_add(1);
-            }
-
-            let sig_results = verify_signatures_parallel(&tasks);
-            for res in sig_results {
-                res?;
-            }
-            if let Some(err) = phase1_err {
-                return Err(err);
-            }
+        match self
+            .verify_local_ops_batches(&[(ops, device_key)])
+            .into_iter()
+            .next()
+        {
+            Some(Ok(())) | None => Ok(()),
+            Some(Err((_, err))) => Err(err),
         }
-        Ok(())
     }
 }
 
+mod batch;
+
 #[cfg(test)]
 mod backend_tests;
+#[cfg(test)]
+mod batch_tests;
 #[cfg(test)]
 mod parallel_tests;
