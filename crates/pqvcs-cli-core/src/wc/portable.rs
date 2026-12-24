@@ -182,7 +182,7 @@ fn hfs_nfd(s: &str) -> String {
 }
 
 /// How a volume treats canonically equivalent Unicode names.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Normalization {
     /// Canonically equivalent byte strings name distinct entries.
     #[default]
@@ -222,7 +222,7 @@ impl Normalization {
 /// How a volume compares names, from the case and normalization probes
 /// (Requirements 6.4, 10.1). NTFS ignores case only; APFS and HFS+ ignore
 /// both case and their own Unicode normalization rule.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct NameFolding {
     /// Names equal after [`fold`] name one entry.
     pub case: bool,

@@ -2151,62 +2151,101 @@ impl<'a> TreeCache<'a> {
                     },
                 };
 
-                let mut entries: BTreeMap<Vec<u8>, TreeEntry> = match &original_tree {
-                    Some((_, t)) => t
-                        .entries()
-                        .iter()
-                        .map(|e| (e.name.clone(), e.clone()))
-                        .collect(),
-                    None => BTreeMap::new(),
-                };
-
+                let orig_entries: &[TreeEntry] =
+                    original_tree.as_ref().map_or(&[][..], |(_, t)| t.entries());
                 let child_depth = depth.saturating_add(1);
+                let mut updates: Vec<(&[u8], Option<Entry>)> = Vec::with_capacity(children.len());
                 for (name, child_patch) in children {
                     let child_prefix = join(prefix, name);
-                    let child_existing = entries.get(name).cloned();
-                    match self.apply_patch(
+                    let child_existing = original_tree
+                        .as_ref()
+                        .and_then(|(_, orig_tree)| orig_tree.get(name));
+                    let updated = self.apply_patch(
                         write_store,
-                        child_existing.as_ref(),
+                        child_existing,
                         child_patch,
                         &child_prefix,
                         child_depth,
                         budget,
-                    )? {
-                        None => {
-                            entries.remove(name);
-                        }
-                        Some(updated) => {
-                            entries.insert(
-                                name.clone(),
-                                TreeEntry {
-                                    name: name.clone(),
-                                    kind: updated.kind,
-                                    target: updated.target,
-                                },
-                            );
-                        }
+                    )?;
+                    let changed = match (child_existing, &updated) {
+                        (None, None) => false,
+                        (Some(old), Some(new)) => old.kind != new.kind || old.target != new.target,
+                        _ => true,
+                    };
+                    if changed {
+                        updates.push((name.as_slice(), updated));
                     }
                 }
 
-                if entries.is_empty() && depth > 0 {
+                if updates.is_empty() {
+                    if orig_entries.is_empty() && depth > 0 {
+                        return Ok(None);
+                    }
+                    if let Some((orig_id, _)) = original_tree {
+                        return Ok(Some(Entry {
+                            kind: EntryKind::Directory,
+                            target: orig_id,
+                        }));
+                    }
+                    let tree = Tree::new(Vec::new())?;
+                    budget.enter(&tree, prefix)?;
+                    let new_id = write_store.unwrap_or(self.store).put(&tree.encode()?)?;
+                    self.trees.insert(new_id.clone(), Some(Rc::new(tree)));
+                    return Ok(Some(Entry {
+                        kind: EntryKind::Directory,
+                        target: new_id,
+                    }));
+                }
+
+                let mut out = Vec::with_capacity(orig_entries.len().saturating_add(updates.len()));
+                let mut old_iter = orig_entries.iter().peekable();
+                let mut update_iter = updates.into_iter().peekable();
+                while let (Some(&old_entry), Some(&(patch_name, _))) =
+                    (old_iter.peek(), update_iter.peek())
+                {
+                    match old_entry.name.as_slice().cmp(patch_name) {
+                        Ordering::Less => {
+                            old_iter.next();
+                            out.push(old_entry.clone());
+                        }
+                        Ordering::Greater => {
+                            if let Some((name, Some(updated))) = update_iter.next() {
+                                out.push(TreeEntry {
+                                    name: name.to_vec(),
+                                    kind: updated.kind,
+                                    target: updated.target,
+                                });
+                            }
+                        }
+                        Ordering::Equal => {
+                            old_iter.next();
+                            if let Some((name, Some(updated))) = update_iter.next() {
+                                out.push(TreeEntry {
+                                    name: name.to_vec(),
+                                    kind: updated.kind,
+                                    target: updated.target,
+                                });
+                            }
+                        }
+                    }
+                }
+                out.extend(old_iter.cloned());
+                for (name, updated) in update_iter {
+                    if let Some(updated) = updated {
+                        out.push(TreeEntry {
+                            name: name.to_vec(),
+                            kind: updated.kind,
+                            target: updated.target,
+                        });
+                    }
+                }
+
+                if out.is_empty() && depth > 0 {
                     return Ok(None);
                 }
 
-                if let Some((orig_id, orig_tree)) = &original_tree {
-                    let unchanged = entries.len() == orig_tree.entries().len()
-                        && entries
-                            .values()
-                            .zip(orig_tree.entries().iter())
-                            .all(|(a, b)| a == b);
-                    if unchanged {
-                        return Ok(Some(Entry {
-                            kind: EntryKind::Directory,
-                            target: orig_id.clone(),
-                        }));
-                    }
-                }
-
-                let tree = Tree::new(entries.into_values().collect())?;
+                let tree = Tree::new(out)?;
                 budget.enter(&tree, prefix)?;
                 let new_id = write_store.unwrap_or(self.store).put(&tree.encode()?)?;
                 self.trees.insert(new_id.clone(), Some(Rc::new(tree)));
