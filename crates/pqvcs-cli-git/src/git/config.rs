@@ -16,9 +16,10 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
 
 mod cache_codec;
+
 #[cfg(test)]
-use cache_codec::{parse_cache, render_cache};
-use cache_codec::{read_cache, write_cache};
+use self::cache_codec::{parse_cache, render_cache};
+use self::cache_codec::{read_cache, write_cache};
 
 /// The `core.autocrlf` setting.
 #[derive(Debug, Clone, Copy)]

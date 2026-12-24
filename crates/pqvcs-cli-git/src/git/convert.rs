@@ -216,7 +216,7 @@ const FILTERED_CAT_FILE_OBJECT_LIMIT: usize = 256 * 1024 * 1024;
 ///
 /// Drop this reader after any stream error or `.gitattributes` change.
 #[derive(Debug)]
-pub struct FilteredCatFile {
+pub(crate) struct FilteredCatFile {
     batch: Batch,
 }
 
@@ -391,7 +391,7 @@ fn batch_smudge_path_is_safe(path: &[u8]) -> bool {
 /// directory is created on first use, reused across commits with incremental
 /// `.gitattributes` synchronization, and removed on drop.
 #[derive(Debug)]
-pub struct AttributeScratch {
+pub(crate) struct AttributeScratch {
     dir: PathBuf,
     attributes_file: Option<PathBuf>,
     filter_commands: BTreeMap<Vec<u8>, Vec<u8>>,
