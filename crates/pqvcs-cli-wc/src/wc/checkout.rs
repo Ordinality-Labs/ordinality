@@ -54,9 +54,9 @@ use crate::wc::conflict;
 #[cfg(not(unix))]
 use crate::wc::portable::windows_name_problem;
 use crate::wc::portable::{is_hfs_repository_alias, NameFolding, Problem};
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), not(windows)))]
 use crate::wc::state::fingerprint_of_metadata;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use crate::wc::state::WcFingerprint;
 use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 #[cfg(test)]
@@ -105,7 +105,7 @@ use self::sync::{PendingSync, SyncPool};
 
 /// Cap for pre-allocating a file read buffer from `st_size` so a corrupt or
 /// sparse size cannot trigger an oversized allocation.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const MAX_PREALLOC_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 /// One rescue Operation.
@@ -1229,12 +1229,12 @@ struct Ctx<'a> {
     dir_cache: DirFdCache,
     #[cfg(not(unix))]
     dir_cache: DirCache,
-    /// Step 3 `fstat` fingerprints for regular files read during this checkout.
-    #[cfg(unix)]
+    /// Step 3 file fingerprints for regular files read during this checkout.
+    #[cfg(any(unix, windows))]
     prepass_files: HashMap<Vec<u8>, PrepassFile>,
     /// Wall-clock timestamp captured before Step 3 begins, used as the
     /// conservative racy-clean reference for single-read Step 4 rechecks.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     observed_ns: u64,
     /// Remaining Step 4 staging uses per target `ObjectId` so cached blobs can
     /// serve duplicate paths and be freed immediately after their last use.
@@ -1264,7 +1264,7 @@ impl<'a> Ctx<'a> {
         #[cfg(unix)]
         let dir_cache = DirFdCache::new(repo.root(), configured_dir_fd_cache_cap())?;
         #[cfg(not(unix))]
-        let dir_cache = DirCache::default();
+        let dir_cache = DirCache::new(folding);
         Ok(Self {
             repo,
             idx,
@@ -1297,9 +1297,9 @@ impl<'a> Ctx<'a> {
             #[cfg(target_os = "linux")]
             syncfs_enabled: true,
             dir_cache,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             prepass_files: HashMap::new(),
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             observed_ns: now_ns(),
             remaining_blob_uses: HashMap::new(),
         })
@@ -2026,7 +2026,7 @@ impl<'a> Ctx<'a> {
                                         == FileType::RegularFile)
                                         .then(|| {
                                             let f = FileFingerprint::from_stat(&st);
-                                            WcFingerprint {
+                                            WcFingerprint::Unix {
                                                 dev: f.dev,
                                                 ino: f.ino,
                                                 ctime_ns: f.ctime_ns,
@@ -2058,7 +2058,21 @@ impl<'a> Ctx<'a> {
                     None => (0, 0, None),
                 }
             }
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            {
+                abs_path(self.root(), path).map_or((0, 0, None), |a| {
+                    if let Ok(Some(info)) =
+                        pqvcs_cli_core::windows_file_info::regular_file_info_for_path(&a)
+                    {
+                        (info.size, info.mtime_ns, Some(info.wc_fingerprint()))
+                    } else {
+                        fs::symlink_metadata(a)
+                            .ok()
+                            .map_or((0, 0, None), |m| (m.len(), mtime_ns(&m), None))
+                    }
+                })
+            }
+            #[cfg(not(any(unix, windows)))]
             {
                 abs_path(self.root(), path)
                     .and_then(|a| fs::symlink_metadata(a).ok())
@@ -2836,7 +2850,7 @@ impl<'a> Ctx<'a> {
             };
             match op_res {
                 Ok(()) => {
-                    #[cfg(unix)]
+                    #[cfg(any(unix, windows))]
                     self.prepass_files.remove(path);
                     self.note_dirty_parent(&abs);
                     if let Some(staged) = staged_guard.0.take() {
@@ -3374,6 +3388,7 @@ mod dir_cache;
 mod fs_ops;
 mod parents;
 mod plan;
+mod prepass;
 mod sync;
 
 use self::dir_cache::*;

@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   workflow_dispatch:
     inputs:
       runner:
@@ -29,6 +29,7 @@ jobs:
       contents: read
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
+      cache_bucket: ${{ steps.cache_bucket.outputs.date }}
       rust: ${{ steps.scope.outputs.rust }}
       linux_rust: ${{ steps.scope.outputs.linux_rust }}
       windows_rust: ${{ steps.scope.outputs.windows_rust }}
@@ -36,6 +37,8 @@ jobs:
       static_scripts: ${{ steps.scope.outputs.static_scripts }}
       conformance_static: ${{ steps.scope.outputs.conformance_static }}
       actions: ${{ steps.scope.outputs.actions }}
+      automation: ${{ steps.scope.outputs.automation }}
+      m8_lab: ${{ steps.scope.outputs.m8_lab }}
       cache_pruning: ${{ steps.scope.outputs.cache_pruning }}
       sign_action: ${{ steps.scope.outputs.sign_action }}
       tier: ${{ steps.scope.outputs.tier }}
@@ -58,6 +61,11 @@ jobs:
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Compute UTC cache bucket
+        id: cache_bucket
+        if: steps.gate.outputs.skip != 'true'
+        shell: bash
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.skip != 'true'
         with:
@@ -80,7 +88,8 @@ jobs:
 
   linux_automation:
     name: check (linux automation)
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.automation == 'true' || needs.scope.outputs.m8_lab == 'true' || (github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -89,11 +98,13 @@ jobs:
           # The PR merge result and its first parent are enough for review prompts.
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - name: Test worker helpers
+        if: needs.scope.outputs.automation == 'true'
         run: python3 scripts/automation/run_tests.py
       - name: Test M8 lab harness
+        if: needs.scope.outputs.m8_lab == 'true'
         run: python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'
       - name: Check M4 review risks
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'
         run: |
           python3 scripts/automation/review_check.py --base HEAD^1 --head HEAD >> "$GITHUB_STEP_SUMMARY"
 
@@ -170,14 +181,7 @@ jobs:
         with:
           tool: mold@3.0.0
       - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by linux_static on main.
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
+        uses: ./actions/cargo-registry-cache
       - name: Configure mold
         if: runner.environment == 'github-hosted'
         run: |
@@ -193,9 +197,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
@@ -307,14 +311,9 @@ jobs:
         with:
           tool: mold@3.0.0
       - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./actions/cargo-registry-cache
         with:
-          # Cache only ~/.cargo/registry, ~/.cargo/git, and ~/.cargo/bin; linux_static populates on main.
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Configure mold
         if: runner.environment == 'github-hosted'
         run: |
@@ -330,9 +329,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          key: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-
+            rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
@@ -432,14 +431,7 @@ jobs:
         with:
           tool: mold@3.0.0
       - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by linux_static on main.
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
+        uses: ./actions/cargo-registry-cache
       - name: Configure mold
         if: runner.environment == 'github-hosted'
         run: |
@@ -455,9 +447,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          key: rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-
+            rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
@@ -787,6 +779,8 @@ jobs:
           SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}
           SCOPE_CONFORMANCE_STATIC: ${{ needs.scope.outputs.conformance_static }}
           SCOPE_ACTIONS: ${{ needs.scope.outputs.actions }}
+          SCOPE_AUTOMATION: ${{ needs.scope.outputs.automation }}
+          SCOPE_M8_LAB: ${{ needs.scope.outputs.m8_lab }}
           SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_SIGN_ACTION: ${{ needs.scope.outputs.sign_action }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
@@ -803,7 +797,7 @@ jobs:
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, actions=$SCOPE_ACTIONS, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
@@ -821,6 +815,20 @@ jobs:
             if [[ "$PRUNE_TARGET_CACHES_DRY_RUN_RESULT" != "success" ]]; then
               echo "prune_target_caches_dry_run failed, was cancelled, or did not complete (result=$PRUNE_TARGET_CACHES_DRY_RUN_RESULT)."
               exit 1
+            fi
+          fi
+          need_linux_automation=false
+          if [[ "$SCOPE_AUTOMATION" == "true" || "$SCOPE_M8_LAB" == "true" || ( "$EVENT_NAME" == "pull_request" && "$SCOPE_LINUX_RUST" == "true" ) ]]; then
+            need_linux_automation=true
+          fi
+          linux_automation_ok=false
+          if [[ "$need_linux_automation" == "true" ]]; then
+            if [[ "$LINUX_AUTOMATION_RESULT" == "success" ]]; then
+              linux_automation_ok=true
+            fi
+          else
+            if [[ "$LINUX_AUTOMATION_RESULT" == "skipped" || "$LINUX_AUTOMATION_RESULT" == "success" ]]; then
+              linux_automation_ok=true
             fi
           fi
           need_sign_action=false
@@ -887,7 +895,7 @@ jobs:
                 linux_conformance_static_ok=true
               fi
             fi
-            if [[ "$LINUX_AUTOMATION_RESULT" == "success" &&
+            if [[ "$linux_automation_ok" == "true" &&
                   "$linux_conformance_static_ok" == "true" &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   "$linux_static_ok" == "true" &&
@@ -899,8 +907,8 @@ jobs:
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            if [[ "$LINUX_AUTOMATION_RESULT" != "success" ]]; then
-              echo "linux_automation failed, was cancelled, or did not complete (result=$LINUX_AUTOMATION_RESULT)."
+            if [[ "$linux_automation_ok" != "true" ]]; then
+              echo "linux_automation failed, was cancelled, or did not complete (result=$LINUX_AUTOMATION_RESULT, required=$need_linux_automation)."
             fi
             if [[ "$linux_conformance_static_ok" != "true" ]]; then
               echo "linux_conformance_static failed, was cancelled, or was unexpectedly skipped (result=$LINUX_CONFORMANCE_STATIC_RESULT, conformance_static=$SCOPE_CONFORMANCE_STATIC)."
@@ -928,8 +936,11 @@ jobs:
             fi
           done
           failed=0
+          if [[ "$linux_automation_ok" != "true" ]]; then
+            echo "linux_automation failed, was cancelled, or did not complete (result=$LINUX_AUTOMATION_RESULT, required=$need_linux_automation)."
+            failed=1
+          fi
           for pair in \
-            "linux_automation:$LINUX_AUTOMATION_RESULT" \
             "linux_build:$LINUX_BUILD_RESULT" \
             "linux_static:$LINUX_STATIC_RESULT" \
             "linux_shard:$LINUX_SHARD_RESULT"; do
@@ -1041,14 +1052,7 @@ jobs:
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by windows_static on main.
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
+        uses: ./actions/cargo-registry-cache
       - name: Configure lld-link
         shell: pwsh
         run: |
@@ -1074,9 +1078,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
@@ -1189,14 +1193,9 @@ jobs:
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./actions/cargo-registry-cache
         with:
-          # Cache only ~/.cargo/registry, ~/.cargo/git, and ~/.cargo/bin; windows_static populates on main.
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Configure lld-link
         shell: pwsh
         run: |
@@ -1222,9 +1221,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          key: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-
+            rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
@@ -1331,14 +1330,7 @@ jobs:
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by windows_static on main.
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
+        uses: ./actions/cargo-registry-cache
       - name: Configure lld-link
         shell: pwsh
         run: |
@@ -1364,9 +1356,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          key: rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-
+            rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
@@ -1636,22 +1628,18 @@ jobs:
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./actions/cargo-registry-cache
         with:
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-macos-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          key: rust-target-macos-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-macos-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-
+            rust-target-macos-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-macos-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-macos-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
@@ -1697,8 +1685,48 @@ jobs:
             fi
           done
           if [[ -n "$onramp_bash" ]] && command -v jq >/dev/null 2>&1; then
-            PQVCS_SIGN_BIN="$PWD/target/debug/pqvcs-sign" "$onramp_bash" scripts/onramp-action-test.sh default
-            PQVCS_SIGN_BIN="$PWD/target/debug/pqvcs-sign" "$onramp_bash" scripts/onramp-action-test.sh strict
+            tmp_onramp="$(mktemp -d)"
+            trap 'rm -rf "$tmp_onramp"' EXIT
+            default_log="$tmp_onramp/default.log"
+            strict_log="$tmp_onramp/strict.log"
+            total_jobs="${ONRAMP_TEST_JOBS:-4}"
+            if [[ ! "$total_jobs" =~ ^[0-9]+$ ]] || (( total_jobs < 2 )); then
+              per_mode_jobs=1
+            else
+              per_mode_jobs=$(( total_jobs / 2 ))
+            fi
+            (
+              PQVCS_SIGN_BIN="$PWD/target/debug/pqvcs-sign" \
+              ONRAMP_TEST_JOBS="$per_mode_jobs" \
+                "$onramp_bash" scripts/onramp-action-test.sh default
+            ) >"$default_log" 2>&1 &
+            default_pid=$!
+            (
+              PQVCS_SIGN_BIN="$PWD/target/debug/pqvcs-sign" \
+              ONRAMP_TEST_JOBS="$per_mode_jobs" \
+                "$onramp_bash" scripts/onramp-action-test.sh strict
+            ) >"$strict_log" 2>&1 &
+            strict_pid=$!
+            default_rc=0
+            strict_rc=0
+            wait "$default_pid" || default_rc=$?
+            wait "$strict_pid" || strict_rc=$?
+            echo "==> onramp-action-test (default)"
+            cat "$default_log"
+            echo "==> onramp-action-test (strict)"
+            cat "$strict_log"
+            if (( default_rc != 0 )); then
+              echo "onramp-action-test (default) failed with exit code $default_rc" >&2
+            fi
+            if (( strict_rc != 0 )); then
+              echo "onramp-action-test (strict) failed with exit code $strict_rc" >&2
+            fi
+            if (( default_rc != 0 )); then
+              exit "$default_rc"
+            fi
+            if (( strict_rc != 0 )); then
+              exit "$strict_rc"
+            fi
           else
             echo "Bash 4+ or jq unavailable on macOS runner; running direct pqvcs-sign smoke check."
             tmp_smoke="$(mktemp -d)"
@@ -1727,7 +1755,7 @@ jobs:
 
   prune_target_caches:
     name: prune target caches
-    needs: [linux_build, linux_static, linux_secondary, linux_verify_proof_action, windows_build, windows_static, windows_secondary, macos]
+    needs: [linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, windows_build, windows_static, windows_secondary, macos]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
