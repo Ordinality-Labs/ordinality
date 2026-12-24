@@ -213,9 +213,16 @@
       .map(function (line) {
         var rowClass = 'code-line';
         var prefix = '';
+        var displayText = line.text;
         if (line.diff) {
           if (sideType === 'base') {
             rowClass += ' is-base-diff';
+            prefix = '<span class="diff-marker-base" aria-label="Changed base line">~</span>';
+            if (displayText.charAt(0) === ' ') {
+              displayText = displayText.slice(1);
+            } else {
+              prefix += ' ';
+            }
           } else if (sideType === 'ours') {
             rowClass += ' is-ours-diff';
             prefix = '<span class="diff-marker-ours">+</span>   ';
@@ -233,7 +240,7 @@
           '</span>' +
           '<span class="code-line-text">' +
           prefix +
-          escapeHtml(line.text) +
+          escapeHtml(displayText) +
           '</span>' +
           '</div>'
         );
@@ -1369,7 +1376,9 @@
   function navigateToActionLogByChangeId(changeId) {
     state.selectedLogActor = 'all';
     document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (btn) {
-      btn.classList.toggle('is-active', btn.getAttribute('data-actor') === 'all');
+      var isActive = btn.getAttribute('data-actor') === 'all';
+      btn.classList.toggle('is-active', isActive);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
     });
     var match = state.data.actionLog.find(function (op) {
       return op.changeId === changeId;
@@ -2967,7 +2976,9 @@
       btn.addEventListener('click', function () {
         state.selectedLogActor = btn.getAttribute('data-actor');
         document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (b) {
-          b.classList.toggle('is-active', b === btn);
+          var isActive = b === btn;
+          b.classList.toggle('is-active', isActive);
+          b.setAttribute('aria-pressed', isActive ? 'true' : 'false');
         });
         renderActionLog();
       });

@@ -173,7 +173,8 @@ pre,
 .icon-btn[aria-expanded="true"] {
   background: var(--accent-tint);
   color: var(--accent);
-  border-color: var(--accent-border);
+  border: 2px solid var(--accent-border);
+  border-bottom: 2px solid var(--accent);
 }
 
 .icon-svg {
@@ -580,6 +581,10 @@ pre,
   background: var(--surface);
 }
 
+.code-line.is-base-diff .code-line-num {
+  border-left: 2px solid var(--control-border);
+}
+
 .code-line.is-base-diff .code-line-text {
   color: var(--ink-muted);
 }
@@ -600,6 +605,11 @@ pre,
 .code-line.is-theirs-diff .code-line-num {
   background: #ffdbcf;
   color: var(--warn);
+}
+
+.diff-marker-base {
+  color: var(--ink-secondary);
+  font-weight: 600;
 }
 
 .diff-marker-ours {
@@ -1372,8 +1382,10 @@ pre,
 .filter-btn.is-active {
   background: var(--accent-tint);
   border-color: var(--accent-border);
+  border-left: 3px solid var(--accent);
+  padding-left: 6px;
   color: var(--accent);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .json-viewer {
