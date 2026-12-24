@@ -723,7 +723,7 @@ mod tests {
     fn runtime_commands_refuse_symlinked_dot_git_and_leave_foreign_repo_untouched() {
         use std::os::unix::fs::symlink;
 
-        let sor = colocated_with_save_repo("runtime-symlink-dot-git");
+        let ord = colocated_with_save_repo("runtime-symlink-dot-git");
 
         // Set up a separate foreign Git repository with its own commit.
         let foreign = OrdHarness::shared("foreign-git-repo");
@@ -735,16 +735,16 @@ mod tests {
         let foreign_refs_before = git_ok(&foreign, &["show-ref"]);
 
         // Replace local .git with a symlink pointing to the foreign .git directory.
-        fs::remove_dir_all(sor.work().join(".git")).unwrap();
-        symlink(foreign.work().join(".git"), sor.work().join(".git")).unwrap();
+        fs::remove_dir_all(ord.work().join(".git")).unwrap();
+        symlink(foreign.work().join(".git"), ord.work().join(".git")).unwrap();
 
-        fs::write(sor.work().join("local.txt"), b"mutated\n").unwrap();
+        fs::write(ord.work().join("local.txt"), b"mutated\n").unwrap();
         for args in [
             &["status"][..],
             &["save", "-m", "should fail"][..],
             &["git", "sync"][..],
         ] {
-            let out = ord_command(&sor, args).output().unwrap();
+            let out = ord_command(&ord, args).output().unwrap();
             assert!(
                 !out.status.success(),
                 "expected ord {args:?} to fail on symlinked .git; stdout={} stderr={}",
@@ -767,46 +767,46 @@ mod tests {
 
     #[test]
     fn runtime_commands_refuse_gitfile_missing_dot_git_and_missing_git_config() {
-        let sor = colocated_with_save_repo("runtime-invalid-dot-git");
+        let ord = colocated_with_save_repo("runtime-invalid-dot-git");
 
         // 1. Missing .git/config in a colocated repository fails closed.
-        let saved_config = fs::read(sor.work().join(".git/config")).unwrap();
-        fs::remove_file(sor.work().join(".git/config")).unwrap();
-        let status_missing_cfg = ord_command(&sor, &["status"]).output().unwrap();
+        let saved_config = fs::read(ord.work().join(".git/config")).unwrap();
+        fs::remove_file(ord.work().join(".git/config")).unwrap();
+        let status_missing_cfg = ord_command(&ord, &["status"]).output().unwrap();
         assert!(
             !status_missing_cfg.status.success(),
             "{status_missing_cfg:?}"
         );
-        let sync_missing_cfg = ord_command(&sor, &["git", "sync"]).output().unwrap();
+        let sync_missing_cfg = ord_command(&ord, &["git", "sync"]).output().unwrap();
         assert!(!sync_missing_cfg.status.success(), "{sync_missing_cfg:?}");
-        fs::write(sor.work().join(".git/config"), &saved_config).unwrap();
+        fs::write(ord.work().join(".git/config"), &saved_config).unwrap();
 
         // 2. Replacing .git with a gitfile fails closed.
-        let backup = sor.dir().join("git-backup");
-        fs::rename(sor.work().join(".git"), &backup).unwrap();
+        let backup = ord.dir().join("git-backup");
+        fs::rename(ord.work().join(".git"), &backup).unwrap();
         fs::write(
-            sor.work().join(".git"),
+            ord.work().join(".git"),
             format!("gitdir: {}\n", backup.display()),
         )
         .unwrap();
-        fs::write(sor.work().join("a.txt"), b"two\n").unwrap();
+        fs::write(ord.work().join("a.txt"), b"two\n").unwrap();
         for args in [
             &["status"][..],
             &["save", "-m", "fail"][..],
             &["git", "sync"][..],
         ] {
-            let out = ord_command(&sor, args).output().unwrap();
+            let out = ord_command(&ord, args).output().unwrap();
             assert!(!out.status.success(), "ord {args:?} should fail on gitfile");
         }
 
         // 3. Removing .git altogether fails closed.
-        fs::remove_file(sor.work().join(".git")).unwrap();
+        fs::remove_file(ord.work().join(".git")).unwrap();
         for args in [
             &["status"][..],
             &["save", "-m", "fail"][..],
             &["git", "sync"][..],
         ] {
-            let out = ord_command(&sor, args).output().unwrap();
+            let out = ord_command(&ord, args).output().unwrap();
             assert!(
                 !out.status.success(),
                 "ord {args:?} should fail on missing .git"
@@ -816,21 +816,21 @@ mod tests {
 
     #[test]
     fn runtime_commands_refuse_post_colocation_bare_and_worktree_on_fresh_and_cached_reads() {
-        let sor = colocated_with_save_repo("runtime-bare-worktree");
+        let ord = colocated_with_save_repo("runtime-bare-worktree");
         // Warm config-cache for this instantiated worktree before tampering it.
-        ok(ord_command(&sor, &["status"]));
+        ok(ord_command(&ord, &["status"]));
 
         // Cache hit path: tamper config-cache to bare = true without touching .git/config.
-        let cache_path = sor.work().join(".ord/git/config-cache");
+        let cache_path = ord.work().join(".ord/git/config-cache");
         let valid_cache = fs::read_to_string(&cache_path).unwrap();
         fs::write(
             &cache_path,
             valid_cache.replacen("bare = false\n", "bare = true\n", 1),
         )
         .unwrap();
-        fs::write(sor.work().join("a.txt"), b"two\n").unwrap();
+        fs::write(ord.work().join("a.txt"), b"two\n").unwrap();
         for args in [&["save", "-m", "cached bare"][..], &["git", "sync"][..]] {
-            let out = ord_command(&sor, args).output().unwrap();
+            let out = ord_command(&ord, args).output().unwrap();
             assert!(
                 !out.status.success(),
                 "ord {args:?} should fail on cached bare = true"
@@ -841,9 +841,9 @@ mod tests {
 
         // Fresh read path: restore cache, then set core.bare = true in .git/config.
         fs::write(&cache_path, &valid_cache).unwrap();
-        git_ok(&sor, &["config", "core.bare", "true"]);
+        git_ok(&ord, &["config", "core.bare", "true"]);
         for args in [&["save", "-m", "fresh bare"][..], &["git", "sync"][..]] {
-            let out = ord_command(&sor, args).output().unwrap();
+            let out = ord_command(&ord, args).output().unwrap();
             assert!(
                 !out.status.success(),
                 "ord {args:?} should fail on fresh core.bare = true"
@@ -853,15 +853,15 @@ mod tests {
         }
 
         // Fresh read path: unset core.bare and set core.worktree.
-        git_ok(&sor, &["config", "core.bare", "false"]);
-        let elsewhere = sor.dir().join("elsewhere");
+        git_ok(&ord, &["config", "core.bare", "false"]);
+        let elsewhere = ord.dir().join("elsewhere");
         fs::create_dir_all(&elsewhere).unwrap();
         git_ok(
-            &sor,
+            &ord,
             &["config", "core.worktree", elsewhere.to_str().unwrap()],
         );
         for args in [&["save", "-m", "fresh worktree"][..], &["git", "sync"][..]] {
-            let out = ord_command(&sor, args).output().unwrap();
+            let out = ord_command(&ord, args).output().unwrap();
             assert!(
                 !out.status.success(),
                 "ord {args:?} should fail on fresh core.worktree"
@@ -876,17 +876,17 @@ mod tests {
     fn runtime_commands_succeed_under_symlinked_parent_directory() {
         use std::os::unix::fs::symlink;
 
-        let sor = colocated_with_save_repo("runtime-symlink-parent");
+        let ord = colocated_with_save_repo("runtime-symlink-parent");
 
-        let link_work = sor.dir().join("work-link");
-        symlink(sor.work(), &link_work).unwrap();
+        let link_work = ord.dir().join("work-link");
+        symlink(ord.work(), &link_work).unwrap();
 
         fs::write(link_work.join("a.txt"), b"two\n").unwrap();
-        let mut status_cmd = ord_command(&sor, &["status"]);
+        let mut status_cmd = ord_command(&ord, &["status"]);
         status_cmd.current_dir(&link_work);
         ok(status_cmd);
 
-        let mut save_cmd = ord_command(&sor, &["save", "-m", "via symlink parent"]);
+        let mut save_cmd = ord_command(&ord, &["save", "-m", "via symlink parent"]);
         save_cmd.current_dir(&link_work);
         ok(save_cmd);
     }
