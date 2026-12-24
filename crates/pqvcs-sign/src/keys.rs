@@ -34,7 +34,7 @@ use zeroize::Zeroizing;
 
 use crate::display::escape;
 use crate::error::ToolError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::output::{self, OutputMode};
 use crate::version::interim_key_note;
 
@@ -231,18 +231,20 @@ pub fn key_with_mode(args: &KeyArgs, mode: OutputMode) -> Result<(), ToolError> 
                     ("laptop_key", Some(path.display().to_string()), *created)
                 }
             };
-            let data = Json::Object(vec![
-                (
-                    "key_id",
-                    Json::text(hex::encode(selected.pair.key_id().as_bytes())),
-                ),
-                ("profile", Json::text(profile_name(selected.pair.profile()))),
-                ("algorithm", Json::text(escape(selected.pair.alg().id()))),
-                ("source_kind", Json::text(source_kind)),
-                ("source_path", Json::opt_text(source_path)),
-                ("created", Json::Bool(created)),
-            ]);
-            output::write_raw_out(&json::success("key", data))
+            let key_id_hex = hex::encode(selected.pair.key_id().as_bytes());
+            let algorithm = escape(selected.pair.alg().id());
+            let capacity = 384usize.saturating_add(source_path.as_ref().map_or(0, String::len));
+            let rendered = json::success_stream("key", capacity, |w| {
+                w.object(|data| {
+                    data.field_str("key_id", &key_id_hex);
+                    data.field_str("profile", profile_name(selected.pair.profile()));
+                    data.field_str("algorithm", &algorithm);
+                    data.field_str("source_kind", source_kind);
+                    data.field_opt_str("source_path", source_path.as_deref());
+                    data.field_bool("created", created);
+                });
+            });
+            output::write_raw_out(&rendered)
         }
     }
 }
