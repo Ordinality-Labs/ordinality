@@ -6,18 +6,16 @@
 //! Environment variables (including `ORD_AGENT_KEY`) are never written here.
 
 use std::fmt::Write as _;
-use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json::Json;
 use crate::repo::{flush_dir, Repo};
-use crate::temp_name;
 
 use super::RunStatus;
 
@@ -59,7 +57,7 @@ pub(super) fn metadata_path(repo: &Repo, run: &[u8; 16]) -> PathBuf {
 }
 
 /// Persists `meta` atomically to `.ord/runs/<run_id>/metadata` via a sibling
-/// temporary file, `sync_all`, `fs::rename`, and parent directory flush.
+/// temporary file, `sync_all`, `rename_with_retry`, and parent directory flush.
 pub(super) fn write_run_metadata(
     repo: &Repo,
     run: &[u8; 16],
@@ -68,27 +66,19 @@ pub(super) fn write_run_metadata(
     let path = metadata_path(repo, run);
     let run_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let bytes = encode_run_metadata(meta);
+    let prefix = format!("{RUN_METADATA_FILE}.tmp");
 
-    let (temp_path, mut temp_file) = temp_name::create_temp_file(run_dir, |suffix| {
-        format!("{RUN_METADATA_FILE}.tmp-{suffix}")
-    })
-    .map_err(|(p, source)| CliError::Io { path: p, source })?;
-
-    let write_res = temp_file
-        .write_all(&bytes)
-        .and_then(|()| temp_file.sync_all());
-    drop(temp_file);
-    if let Err(source) = write_res {
-        let _ = fs::remove_file(&temp_path);
-        return Err(CliError::Io {
-            path: temp_path,
-            source,
-        });
-    }
-    if let Err(source) = fs::rename(&temp_path, &path) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(CliError::Io { path, source });
-    }
+    atomic_publish_file(
+        &path,
+        &bytes,
+        AtomicPublishOptions::default()
+            .with_temp_prefix(&prefix)
+            .with_sync_parent_dir(false),
+    )
+    .map_err(|err| CliError::Io {
+        path: err.path,
+        source: err.source,
+    })?;
     flush_dir(run_dir)
 }
 

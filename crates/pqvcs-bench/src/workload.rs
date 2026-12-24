@@ -2,7 +2,7 @@
 //!
 //! [`generate`] is a pure function of its [`WorkloadConfig`]: the same
 //! configuration gives byte-identical changes and action records. All
-//! randomness comes from a `ChaCha20Rng` seeded from the config. Nothing is
+//! randomness comes from a [`BenchRng`] seeded from the config. Nothing is
 //! signed here, and nothing reads the clock; signing randomness comes from
 //! AWS-LC.
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile};
@@ -11,8 +11,8 @@ use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::record::{ActionRecord, ActionScope, ActionType, Base, Payload, SignedHeader};
-use rand_chacha::rand_core::{Rng, SeedableRng};
-use rand_chacha::ChaCha20Rng;
+
+use crate::prng::BenchRng;
 
 /// The change sizes of Requirement 15.2, in bytes: 500 B, 2 KB, 10 KB, 50 KB.
 pub const CHANGE_SIZES: [usize; 4] = [500, 2048, 10 * 1024, 50 * 1024];
@@ -29,7 +29,7 @@ const MAX_INPUTS: u64 = 2;
 pub struct WorkloadConfig {
     /// The `--seed` value.
     pub seed: u64,
-    /// The writer this workload is for. Each writer gets its own ChaCha
+    /// The writer this workload is for. Each writer gets its own PRNG
     /// stream, so writers produce different workloads from one seed.
     pub writer: u64,
     /// The size of each change, in bytes.
@@ -81,23 +81,23 @@ impl Workload {
 }
 
 /// A value in `0..n`, or 0 when `n` is 0. The modulo bias is irrelevant here.
-pub(crate) fn below(rng: &mut ChaCha20Rng, n: u64) -> u64 {
+pub(crate) fn below(rng: &mut BenchRng, n: u64) -> u64 {
     rng.next_u64().checked_rem(n).unwrap_or(0)
 }
 
-pub(crate) fn random_bytes(rng: &mut ChaCha20Rng, len: usize) -> Vec<u8> {
+pub(crate) fn random_bytes(rng: &mut BenchRng, len: usize) -> Vec<u8> {
     let mut v = vec![0u8; len];
     rng.fill_bytes(&mut v);
     v
 }
 
-fn random_key_id(rng: &mut ChaCha20Rng) -> KeyId {
+fn random_key_id(rng: &mut BenchRng) -> KeyId {
     let mut id = [0u8; 48];
     rng.fill_bytes(&mut id);
     KeyId(id)
 }
 
-fn random_path(rng: &mut ChaCha20Rng) -> Vec<u8> {
+fn random_path(rng: &mut BenchRng) -> Vec<u8> {
     let module = below(rng, 8);
     let file = below(rng, 64);
     format!("src/m{module}/f{file}.rs").into_bytes()
@@ -110,7 +110,7 @@ fn random_path(rng: &mut ChaCha20Rng) -> Vec<u8> {
 /// (with a random Entry_ID), and its client time rises by about a second per
 /// action.
 pub fn generate(config: &WorkloadConfig) -> Result<Workload, KernelError> {
-    let mut rng = ChaCha20Rng::seed_from_u64(config.seed);
+    let mut rng = BenchRng::seed_from_u64(config.seed);
     rng.set_stream(config.writer);
 
     let actor = random_key_id(&mut rng);

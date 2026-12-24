@@ -330,6 +330,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         shared_action_counts,
         {
             ".github/workflows/check.yml": 7,
+            ".github/workflows/preview-release.yml": 2,
             ".github/workflows/repro.yml": 1,
             ".github/workflows/nightly.yml": 2,
             ".github/workflows/bencher.yml": 1,
@@ -432,7 +433,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         check_path = ROOT / ".github" / "workflows" / "check.yml"
         text = check_path.read_text(encoding="utf-8")
 
-        for job_name in ("windows_build", "windows_static", "windows_secondary"):
+        for job_name in ("windows_build", "windows_static", "windows_secondary_build"):
             with self.subTest(job=job_name):
                 job_match = re.search(
                     rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
@@ -666,6 +667,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             "crates/pqvcs-kernel",
             "crates/pqvcs-keystore",
             "crates/pqvcs-wire",
+            "crates/pqvcs-wire-proofs",
             "crates/pqvcs-server-error",
         ):
             self.assertIn(crate_dir, text)
@@ -719,7 +721,7 @@ def assert_secondary_jobs_restore_cargo_nextest_cache(
         "          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152\n"
         "      - name: Check preinstalled cargo-nextest\n"
     )
-    for job_name in ("linux_secondary", "windows_secondary"):
+    for job_name in ("linux_secondary", "windows_secondary_build"):
         with test_case.subTest(nextest_restore_job=job_name):
             match = re.search(
                 rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
