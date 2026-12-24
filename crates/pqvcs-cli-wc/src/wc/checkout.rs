@@ -883,12 +883,21 @@ fn dirs_of<'a>(paths: impl Iterator<Item = &'a Vec<u8>>) -> BTreeSet<Vec<u8>> {
     dirs
 }
 
-/// One component as an OS name: raw bytes on Unix; elsewhere UTF-8 that
+/// One component as an OS name: raw bytes on non-macOS Unix; valid UTF-8 on
+/// macOS (APFS rejects non-UTF-8 with `EILSEQ`); elsewhere UTF-8 that
 /// Windows can hold as written (Requirement 10.2), else `None`.
 #[cfg(unix)]
-fn os_name(c: &[u8]) -> Option<&OsStr> {
+fn os_name_for_unix(c: &[u8], is_macos: bool) -> Option<&OsStr> {
     use std::os::unix::ffi::OsStrExt;
-    (!is_hfs_repository_alias(c)).then(|| OsStr::from_bytes(c))
+    if is_hfs_repository_alias(c) || (is_macos && std::str::from_utf8(c).is_err()) {
+        return None;
+    }
+    Some(OsStr::from_bytes(c))
+}
+
+#[cfg(unix)]
+fn os_name(c: &[u8]) -> Option<&OsStr> {
+    os_name_for_unix(c, cfg!(target_os = "macos"))
 }
 
 #[cfg(not(unix))]
@@ -3401,6 +3410,8 @@ mod prepass;
 mod sync;
 
 use self::dir_cache::*;
+#[cfg(test)]
+use self::plan::name_problem_for_platform;
 use self::plan::{plan_and_diff_trees, Plan};
 
 #[cfg(test)]

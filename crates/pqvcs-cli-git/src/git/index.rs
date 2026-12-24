@@ -51,7 +51,7 @@ pub struct CapturedIndex {
 }
 
 /// Reads the current `.git/index` bytes, or `None` if `.git/index` is absent.
-pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
+pub(crate) fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
     let path = git_dir.join("index");
     match fs::read(&path) {
         Ok(bytes) => Ok(IndexSnapshot(Some(bytes))),
@@ -198,7 +198,7 @@ pub(crate) fn capture_staged_once_in_session(
 
 /// What an index reset replaces the index with.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResetTarget {
+pub(crate) enum ResetTarget {
     /// The tree of this commit, after `HEAD` moved to it.
     Commit(GitId),
     /// No entries, after `HEAD` became unborn.
@@ -217,7 +217,7 @@ pub fn empty_tree(format: ObjectFormat) -> GitId {
 /// re-listing would find nothing. Serialized into the export marker by the
 /// caller in whatever form it chooses.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingReset {
+pub(crate) struct PendingReset {
     /// What the index must be reset to.
     pub target: ResetTarget,
     /// The sparse-checkout paths captured before the first reset attempt.
@@ -227,7 +227,7 @@ pub struct PendingReset {
 
 /// The outcome of [`reset_to_head`] and [`retry_pending_reset`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResetOutcome {
+pub(crate) enum ResetOutcome {
     /// The index was reset to the commit's tree, sparse-checkout
     /// skip-worktree marks were set again and the stat information refreshed.
     Updated,
@@ -254,7 +254,8 @@ pub enum ResetOutcome {
 /// leaves it untouched and returns [`ResetOutcome::Changed`]. A crashed
 /// attempt leaves an owned textual lock or recognisable temporary files, both
 /// of which the next bridge command removes before retrying.
-pub fn reset_to_head(
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn reset_to_head(
     git: &Git,
     cfg: &GitConfig,
     target: &ResetTarget,
@@ -286,7 +287,8 @@ pub(crate) fn reset_to_head_in_session(
 /// Retries a pending index reset, preserving the sparse paths captured before
 /// the first attempt, only if `.git/index` still matches `expected` under
 /// `.git/index.lock` (Requirement 8.9).
-pub fn retry_pending_reset(
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn retry_pending_reset(
     git: &Git,
     cfg: &GitConfig,
     pending: &PendingReset,
@@ -516,6 +518,7 @@ fn capture_staged_with_session(
     Ok(CaptureOutcome::Rescue(captured))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn reset_with(
     git: &Git,
     cfg: &GitConfig,

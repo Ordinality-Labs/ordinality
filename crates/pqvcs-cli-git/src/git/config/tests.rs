@@ -3,8 +3,7 @@ use crate::git::binary::test_support::{fake_git, isolate_git_env, real_git, EnvG
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
-use std::fs;
-use std::fs::File;
+use std::fs::{self, File};
 
 #[cfg(not(windows))]
 use crate::git::binary::test_support::shell_quote;
