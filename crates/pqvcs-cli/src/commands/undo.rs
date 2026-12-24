@@ -16,7 +16,7 @@ use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
 use super::redo::redo_target_label;
-use super::save::{id_prefix, write_stdout};
+use super::save::id_prefix;
 use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
 use crate::commands::{prepare, prepare_for_recovery, RunContext};
 use crate::display::escape;
@@ -47,10 +47,10 @@ pub struct UndoArgs {
     #[arg(long, group = "confirmable_undo")]
     pub run: Option<String>,
     /// Apply an undo by agent run or selective undo without asking.
-    #[arg(long, requires = "confirmable_undo")]
+    #[arg(short = 'y', long, requires = "confirmable_undo")]
     pub yes: bool,
     /// Allow undo during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what undo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
@@ -224,7 +224,7 @@ pub(crate) fn apply_undo_operation(
         &checkout_report,
         ctx.presentation().style(),
     );
-    write_stdout(&text)
+    crate::term::print_human(&text, ctx.presentation())
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -376,7 +376,7 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             &to,
             ctx.presentation().style(),
         )?;
-        super::log::print(&out)
+        crate::term::print_human(&out, ctx.presentation())
     })
 }
 

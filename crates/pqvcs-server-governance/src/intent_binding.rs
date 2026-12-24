@@ -430,12 +430,6 @@ mod tests {
     const RUN: [u8; 16] = [9; 16];
     const RUN_END: u64 = 7;
 
-    fn typed(byte: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![byte; 48],
-        }
-    }
     fn bytes48(byte: u8) -> Vec<u8> {
         vec![byte; 48]
     }
@@ -569,12 +563,12 @@ mod tests {
     fn fixture() -> Fixture {
         let ops = run_ops();
         let presented: Vec<_> = ops.iter().map(|evidence| evidence.op.clone()).collect();
-        let boundary_id = typed(61);
-        let summary_id = typed(60);
+        let boundary_id = TypedId::sha384_filled(61);
+        let summary_id = TypedId::sha384_filled(60);
         let summary = E5Summary {
             domain: DOMAIN,
             repo: REPO,
-            final_view: typed(30),
+            final_view: TypedId::sha384_filled(30),
             body: Body::Agent(pqvcs_server_identity::e5_attachment::AgentSummary {
                 run: RUN,
                 grant: bytes48(1),
@@ -600,7 +594,7 @@ mod tests {
             terminal_type: RUN_END,
             observed_count: presented.len() as u64,
             order_digest: hash(&order_preimage(&presented).unwrap()),
-            final_view: typed(30),
+            final_view: TypedId::sha384_filled(30),
         };
         let action = ActionV2 {
             signed_header: header(DEVICE),
@@ -617,8 +611,8 @@ mod tests {
             },
             base_index: 1,
             base_entry: bytes48(40),
-            inputs: vec![typed(50), summary_id.clone()],
-            outputs: vec![typed(30)],
+            inputs: vec![TypedId::sha384_filled(50), summary_id.clone()],
+            outputs: vec![TypedId::sha384_filled(30)],
             intent: None,
             client_time: 500,
         };
@@ -640,7 +634,7 @@ mod tests {
             boundary,
             action,
             summary_id,
-            source: typed(50),
+            source: TypedId::sha384_filled(50),
             boundary_id,
             grant: bytes48(1),
             device: device(),
@@ -651,7 +645,7 @@ mod tests {
             },
             revocations: Vec::new(),
             evidence: vec![RequiredPolicyEvidence {
-                id: typed(70),
+                id: TypedId::sha384_filled(70),
                 state: RequiredEvidenceState::Verified,
             }],
             ops,
@@ -923,7 +917,7 @@ mod tests {
     #[test]
     fn mutant_different_object_is_not_the_policy_named_object() {
         let (mut fixture, bytes, required_id) = required_fixture(b"required intent");
-        fixture.action.intent = Some(typed(99));
+        fixture.action.intent = Some(TypedId::sha384_filled(99));
         let charge = charge(vec![(required_id.clone(), bytes.len() as u64)]);
         let error = run_binding(
             &fixture,
@@ -940,7 +934,7 @@ mod tests {
     #[test]
     fn mutant_required_object_must_be_verified_policy_evidence() {
         let (mut fixture, bytes, id) = required_fixture(b"required intent");
-        fixture.evidence[0].id = typed(70);
+        fixture.evidence[0].id = TypedId::sha384_filled(70);
         let charge = charge(vec![(id.clone(), bytes.len() as u64)]);
         let error = run_binding(
             &fixture,
@@ -1001,7 +995,7 @@ mod tests {
     #[test]
     fn mutant_omitted_optional_intent_still_validates_full_closure() {
         let fixture = fixture();
-        let mut charge = charge(vec![(typed(80), 12)]);
+        let mut charge = charge(vec![(TypedId::sha384_filled(80), 12)]);
         charge.object_measurements.clear();
         let error = run_binding(
             &fixture,
@@ -1069,7 +1063,7 @@ mod tests {
     #[test]
     fn mutant_signed_name_must_digest_match_exact_payload() {
         let (bytes, _id) = intent_object(b"original intent");
-        let wrong = typed(99);
+        let wrong = TypedId::sha384_filled(99);
         let mut fixture = fixture();
         fixture.action.intent = Some(wrong.clone());
         let charge = charge(vec![(wrong, bytes.len() as u64)]);
@@ -1108,7 +1102,7 @@ mod tests {
     #[test]
     fn mutant_intent_outside_closure_is_not_accounted() {
         let (fixture, bytes, id) = required_fixture(b"required intent");
-        let charge = charge(vec![(typed(80), bytes.len() as u64)]);
+        let charge = charge(vec![(TypedId::sha384_filled(80), bytes.len() as u64)]);
         let error = run_binding(
             &fixture,
             IntentPolicyRequirement::Required { object: id },

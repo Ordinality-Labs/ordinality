@@ -16,7 +16,7 @@ use crate::ops::{IndexedOp, OpIndex};
 #[derive(Debug, Args)]
 pub struct RedoArgs {
     /// Allow redo during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what redo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
@@ -90,6 +90,6 @@ fn redo_dry_run(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
             &to,
             ctx.presentation().style(),
         )?;
-        super::log::print(&out)
+        crate::term::print_human(&out, ctx.presentation())
     })
 }
