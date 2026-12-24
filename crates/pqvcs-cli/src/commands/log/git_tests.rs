@@ -763,3 +763,232 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
         "expected <= 6 Change reads for bounded -G, got {decoded_regex}"
     );
 }
+
+#[test]
+fn warm_cache_bounded_log_skips_historical_git_records() {
+    let mut f = fixture();
+    let _root_wc = init(&mut f);
+    let empty_tree = f
+        .repo
+        .store()
+        .put(
+            &pqvcs_kernel::history::Tree::new(vec![])
+                .unwrap()
+                .encode()
+                .unwrap(),
+        )
+        .unwrap();
+
+    let num_syncs = 20usize;
+    let commits_per_sync = 2usize;
+    let mut parent_rev: Option<ObjectId> = None;
+    let mut parent_git: Option<pqvcs_kernel::git::GitId> = None;
+    let mut import_sync_ids = Vec::with_capacity(num_syncs);
+    let mut import_commit_ids = Vec::with_capacity(num_syncs * commits_per_sync);
+
+    for s in 0..num_syncs {
+        let mut batch_commits = Vec::with_capacity(commits_per_sync);
+        let mut batch_revs = Vec::with_capacity(commits_per_sync);
+        for c in 0..commits_per_sync {
+            let idx_num = s * commits_per_sync + c;
+            let desc = format!("imported commit {idx_num:03}");
+            let rev = revision_with_tree(
+                &f.repo,
+                parent_rev.clone().into_iter().collect(),
+                empty_tree.clone(),
+                desc.as_bytes(),
+                1_000_000 + (idx_num as u64) * 1_000,
+            );
+            let mut body = String::from("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n");
+            if let Some(pg) = &parent_git {
+                body.push_str(&format!("parent {}\n", hex::encode(pg.bytes())));
+            }
+            body.push_str(&format!(
+                "author Author {idx_num} <author{idx_num}@example.invalid> {} +0000\n\
+                 committer Committer {idx_num} <committer{idx_num}@example.invalid> {} +0000\n\n\
+                 {desc}\n",
+                1_000 + idx_num,
+                1_000 + idx_num
+            ));
+            let (git, commit_id) = store_commit(&f, &rev, body.into_bytes(), Origin::Observed);
+            parent_rev = Some(rev.clone());
+            parent_git = Some(git);
+            batch_commits.push(commit_id.clone());
+            batch_revs.push(rev);
+            import_commit_ids.push(commit_id);
+        }
+        let head_rev = parent_rev.as_ref().unwrap();
+        let head_git = parent_git.clone().unwrap();
+        let sync = GitSyncRecord::new(
+            FORMAT,
+            HeadState::Attached(b"refs/heads/main".to_vec()),
+            vec![(b"refs/heads/main".to_vec(), head_git)],
+            batch_commits,
+            batch_revs,
+        )
+        .unwrap();
+        let sync_id = f.repo.store().put(&sync.encode().unwrap()).unwrap();
+        let v = view(head_rev, Some(head_rev));
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::GIT_IMPORT,
+            &v,
+            std::slice::from_ref(&sync_id),
+            None,
+        )
+        .unwrap();
+        import_sync_ids.push(sync_id);
+    }
+
+    // Re-export the latest imported revision under a new Git commit ID.
+    let latest_imported_rev = parent_rev.clone().unwrap();
+    let latest_imported_change =
+        Change::decode(&f.repo.store().get(&latest_imported_rev).unwrap()).unwrap();
+    let prev_parent_git = {
+        let prev_commit = pqvcs_kernel::git::GitCommitRecord::decode(
+            &f.repo
+                .store()
+                .get(&import_commit_ids[import_commit_ids.len() - 2])
+                .unwrap(),
+        )
+        .unwrap();
+        prev_commit.id
+    };
+    let reexport_body = format!(
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
+         parent {}\n\
+         author Reexporter <reexport@example.invalid> 9999 +0000\n\
+         committer Reexporter <reexport@example.invalid> 9999 +0000\n\
+         ord-change {}\n\n\
+         reexported latest\n",
+        hex::encode(prev_parent_git.bytes()),
+        latest_imported_change.id.render(),
+    )
+    .into_bytes();
+    let (reexport_git, reexport_commit_id) =
+        store_commit(&f, &latest_imported_rev, reexport_body, Origin::Exported);
+    let export_sync = GitSyncRecord::new(
+        FORMAT,
+        HeadState::Attached(b"refs/heads/main".to_vec()),
+        vec![(b"refs/heads/main".to_vec(), reexport_git.clone())],
+        vec![reexport_commit_id.clone()],
+        vec![],
+    )
+    .unwrap();
+    let export_sync_id = f.repo.store().put(&export_sync.encode().unwrap()).unwrap();
+    let imported_view = view(&latest_imported_rev, Some(&latest_imported_rev));
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::GIT_EXPORT,
+        &imported_view,
+        std::slice::from_ref(&export_sync_id),
+        None,
+    )
+    .unwrap();
+
+    // Add one native Ordinality revision on top of the latest imported revision.
+    let native_rev = revision_with_tree(
+        &f.repo,
+        vec![latest_imported_rev.clone()],
+        empty_tree,
+        b"native tip",
+        2_000_000,
+    );
+    let tip_view = view(&native_rev, Some(&native_rev));
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SNAPSHOT,
+        &tip_view,
+        std::slice::from_ref(&native_rev),
+        None,
+    )
+    .unwrap();
+
+    // Warm `.ord/git/mapping-cache` and record its bytes to assert read-only behavior.
+    let _ = crate::git::mapping::load(&f.repo, &f.idx).unwrap();
+    let cache_path = f.repo.dir().join("git").join("mapping-cache");
+    let cache_before = std::fs::read(&cache_path).expect("mapping-cache should exist");
+
+    let last_import_sync_id = import_sync_ids.last().unwrap();
+    let last_import_commit_id = import_commit_ids.last().unwrap();
+    let expected_git_badge = format!("git:{}", hex_prefix(reexport_git.bytes(), HEX_PREFIX));
+
+    for no_graph in [false, true] {
+        let counted = CountingStore::new(f.repo.store());
+        let mut listing = Listing::open_with_store(&f.repo, &counted, &f.idx, |_| None).unwrap();
+        let out = listing
+            .revisions(&RevisionQuery {
+                limit: 2,
+                revision: None,
+                all: false,
+                no_graph,
+                format: LogFormat::Text,
+                render_options: RenderOptions::ascii_plain(),
+                grep: None,
+                diff_filter: None,
+                author: None,
+                since_ms: None,
+                until_ms: None,
+                stat: false,
+                name_status: false,
+                reverse: false,
+                paths: &[],
+                template: None,
+            })
+            .unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2, "{out}");
+        assert!(lines[0].contains("native tip"), "{out}");
+        assert!(!lines[0].contains("git author"), "{out}");
+        assert!(lines[1].contains("imported commit 039"), "{out}");
+        assert!(lines[1].contains(&expected_git_badge), "{out}");
+        assert!(
+            lines[1].contains(
+                "git author Author 39 <author39@example.invalid> 1039 +0000 (unverified)"
+            ),
+            "{out}"
+        );
+        assert!(
+            lines[1].contains(
+                "git committer Committer 39 <committer39@example.invalid> 1039 +0000 (unverified)"
+            ),
+            "{out}"
+        );
+
+        // Zero store reads for all older historical GitSyncRecord objects.
+        for old_sync in &import_sync_ids[..import_sync_ids.len() - 1] {
+            assert_eq!(
+                counted.count(old_sync),
+                0,
+                "warm-cache bounded log must not read historical GitSyncRecord"
+            );
+        }
+        // Zero store reads for all unrendered historical GitCommitRecord objects.
+        for old_commit in &import_commit_ids[..import_commit_ids.len() - 1] {
+            assert_eq!(
+                counted.count(old_commit),
+                0,
+                "warm-cache bounded log must not read historical GitCommitRecord"
+            );
+        }
+        // Zero store reads for the GIT_EXPORT sync and commit records.
+        assert_eq!(counted.count(&export_sync_id), 0);
+        assert_eq!(counted.count(&reexport_commit_id), 0);
+
+        // Exactly 1 read each for the displayed imported revision's creating sync and commit.
+        assert_eq!(counted.count(last_import_sync_id), 1);
+        assert_eq!(counted.count(last_import_commit_id), 1);
+    }
+
+    assert_eq!(
+        std::fs::read(&cache_path).unwrap(),
+        cache_before,
+        "ord log must not modify .ord/git/mapping-cache"
+    );
+}
