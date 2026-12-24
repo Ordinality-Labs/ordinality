@@ -298,7 +298,7 @@ fn open_without_oplog_check_skips_oplog_until_op_index_verifies_it() {
     let ord = dir.0.join(".ord");
     let oplog = ord.join("oplog");
     let target = dir.0.join("real-oplog");
-    fs::rename(&oplog, &target).unwrap();
+    pqvcs_kernel::atomic_rename::rename_with_retry(&oplog, &target).unwrap();
     symlink(&target, &oplog).unwrap();
 
     // Config-only open and directory discovery succeed without checking oplog.

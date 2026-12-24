@@ -172,7 +172,7 @@ fn read_only_config_commands_skip_oplog_while_log_rejects_symlinked_oplog() {
 
     let oplog = ord.work().join(".ord/oplog");
     let target = ord.work().join("real-oplog");
-    fs::rename(&oplog, &target).unwrap();
+    pqvcs_kernel::atomic_rename::rename_with_retry(&oplog, &target).unwrap();
     symlink(&target, &oplog).unwrap();
 
     let get = ord.run(["config", "get", "format", "--json"]);
