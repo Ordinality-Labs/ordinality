@@ -96,7 +96,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Err(source) = rename_with_retry(&staged_repo, &target) {
         let error = match exists(&target) {
             Ok(true) => CliError::RepositoryExists(target.clone()),
-            _ => io_error(&target, source),
+            _ => CliError::io(target.as_path(), source),
         };
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
@@ -104,7 +104,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let result = (|| {
         flush_dir(&root)?;
-        fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
+        fs::remove_dir(&staging).map_err(|source| CliError::io(staging.as_path(), source))?;
         finish_snapshot(&root, &signer, !args.no_git, preflight, ctx.presentation())
     })();
     if let Err(source) = result {
@@ -121,7 +121,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn prepare_target_dir(root: &Path) -> Result<(), CliError> {
     match fs::metadata(root) {
         Ok(metadata) if metadata.is_dir() => Ok(()),
-        Ok(_) => Err(io_error(
+        Ok(_) => Err(CliError::io(
             root,
             io::Error::new(
                 io::ErrorKind::NotADirectory,
@@ -129,9 +129,9 @@ fn prepare_target_dir(root: &Path) -> Result<(), CliError> {
             ),
         )),
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir_all(root).map_err(|err| io_error(root, err))
+            fs::create_dir_all(root).map_err(|err| CliError::io(root, err))
         }
-        Err(source) => Err(io_error(root, source)),
+        Err(source) => Err(CliError::io(root, source)),
     }
 }
 
@@ -278,20 +278,13 @@ fn colocate_after_init(
 
 fn make_staging_dir(root: &Path) -> Result<PathBuf, CliError> {
     temp_name::create_temp_dir(root, |suffix| format!(".ord-init-{suffix}"))
-        .map_err(|(path, source)| io_error(&path, source))
+        .map_err(|(path, source)| CliError::io(path, source))
 }
 
 fn exists(path: &Path) -> Result<bool, CliError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(io_error(path, source)),
-    }
-}
-
-fn io_error(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
+        Err(source) => Err(CliError::io(path, source)),
     }
 }

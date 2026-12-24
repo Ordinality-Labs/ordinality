@@ -233,7 +233,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     if let Err(e) = written {
         // Best effort: the temporary file is ours and useless now.
         let _ = fs::remove_file(&temp);
-        return Err(io_err(&target, e));
+        return Err(CliError::io(target.as_path(), e));
     }
     flush_dir(dir)
 }
@@ -262,10 +262,10 @@ fn read_marker(repo: &Repo) -> Result<Option<Marker>, CliError> {
     let bytes = match fs::read(&path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io_err(&path, e)),
+        Err(e) => return Err(CliError::io(path.as_path(), e)),
     };
     parse_marker(&bytes).map(Some).ok_or_else(|| {
-        io_err(
+        CliError::io(
             &path,
             io::Error::new(io::ErrorKind::InvalidData, "corrupt checkout-pending"),
         )
@@ -338,7 +338,7 @@ fn remove_marker(repo: &Repo) -> Result<(), CliError> {
     match fs::remove_file(&path) {
         Ok(()) => flush_dir(repo.dir()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(io_err(&path, e)),
+        Err(e) => Err(CliError::io(path.as_path(), e)),
     }
 }
 
@@ -1368,7 +1368,7 @@ impl<'a> Ctx<'a> {
                 {
                     return Ok(());
                 }
-                Err(e) => return Err(io_err(&cur, e)),
+                Err(e) => return Err(CliError::io(cur.as_path(), e)),
             }
         }
         self.dirty_dirs.insert(cur);
@@ -1403,7 +1403,7 @@ impl<'a> Ctx<'a> {
                 {
                     break;
                 }
-                Err(e) => return Err(io_err(&cur, e)),
+                Err(e) => return Err(CliError::io(cur.as_path(), e)),
             }
         }
         Ok(())
@@ -1428,7 +1428,7 @@ impl<'a> Ctx<'a> {
                 match fs::read_dir(&abs) {
                     Ok(rd) => {
                         for e in rd {
-                            let e = e.map_err(|e| io_err(&abs, e))?;
+                            let e = e.map_err(|e| CliError::io(abs.as_path(), e))?;
                             if let Some(n) = os_bytes(&e.file_name()) {
                                 let names: &mut Vec<Vec<u8>> =
                                     names.entry(self.folding.key(&n)).or_default();
@@ -1437,7 +1437,7 @@ impl<'a> Ctx<'a> {
                         }
                     }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(io_err(&abs, e)),
+                    Err(e) => return Err(CliError::io(abs.as_path(), e)),
                 }
             }
             self.listings.insert(parent.to_vec(), names);
@@ -1492,7 +1492,7 @@ impl<'a> Ctx<'a> {
         let Some(other_abs) = abs_path(self.root(), &other) else {
             return Ok(None);
         };
-        let same = same_entry(abs, &other_abs).map_err(|e| io_err(abs, e))?;
+        let same = same_entry(abs, &other_abs).map_err(|e| CliError::io(abs, e))?;
         Ok(same.then_some(other))
     }
 
@@ -1604,7 +1604,7 @@ impl<'a> Ctx<'a> {
         match fs::symlink_metadata(parent_abs.join(os)) {
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(io_err(&parent_abs, e)),
+            Err(e) => return Err(CliError::io(parent_abs.as_path(), e)),
         }
         let folding = self.folding;
         let found = self
@@ -2351,7 +2351,7 @@ impl<'a> Ctx<'a> {
                         {
                             continue 'dirs;
                         }
-                        Err(e) if strict => return Err(io_err(&cur, e)),
+                        Err(e) if strict => return Err(CliError::io(cur.as_path(), e)),
                         Err(_) => continue 'dirs,
                     }
                 }
@@ -2366,13 +2366,13 @@ impl<'a> Ctx<'a> {
                 {
                     continue;
                 }
-                Err(e) if strict => return Err(io_err(&cur, e)),
+                Err(e) if strict => return Err(CliError::io(cur.as_path(), e)),
                 Err(_) => continue,
             };
             for entry in rd {
                 let entry = match entry {
                     Ok(entry) => entry,
-                    Err(e) if strict => return Err(io_err(&cur, e)),
+                    Err(e) if strict => return Err(CliError::io(cur.as_path(), e)),
                     Err(_) => continue 'dirs,
                 };
                 let name = entry.file_name();
@@ -2422,11 +2422,11 @@ impl<'a> Ctx<'a> {
                     Err(err) if is_busy(&err) => {
                         Ok(Err(PreparedWrite::Pending(state::reason::IN_USE)))
                     }
-                    Err(err) => Err(io_err(abs, err)),
+                    Err(err) => Err(CliError::io(abs, err)),
                 }
             }
             Err(err) if is_busy(&err) => Ok(Err(PreparedWrite::Pending(state::reason::IN_USE))),
-            Err(err) => Err(io_err(abs, err)),
+            Err(err) => Err(CliError::io(abs, err)),
         }
     }
 
@@ -2456,11 +2456,11 @@ impl<'a> Ctx<'a> {
                     Err(err) if is_busy(&err) => {
                         Ok(Err(PreparedWrite::Pending(state::reason::IN_USE)))
                     }
-                    Err(err) => Err(io_err(abs, err)),
+                    Err(err) => Err(CliError::io(abs, err)),
                 }
             }
             Err(err) if is_busy(&err) => Ok(Err(PreparedWrite::Pending(state::reason::IN_USE))),
-            Err(err) => Err(io_err(abs, err)),
+            Err(err) => Err(CliError::io(abs, err)),
         }
     }
 
@@ -2487,11 +2487,11 @@ impl<'a> Ctx<'a> {
                     Err(err) if is_busy(&err) => {
                         Ok(Err(PreparedWrite::Pending(state::reason::IN_USE)))
                     }
-                    Err(err) => Err(io_err(abs, err)),
+                    Err(err) => Err(CliError::io(abs, err)),
                 }
             }
             Err(err) if is_busy(&err) => Ok(Err(PreparedWrite::Pending(state::reason::IN_USE))),
-            Err(err) => Err(io_err(abs, err)),
+            Err(err) => Err(CliError::io(abs, err)),
         }
     }
 
@@ -2894,7 +2894,7 @@ impl<'a> Ctx<'a> {
                 }
                 Err(err) => {
                     staged_guard.cleanup();
-                    return Err(io_err(&abs, err));
+                    return Err(CliError::io(abs.as_path(), err));
                 }
             }
         }
@@ -2915,7 +2915,7 @@ impl<'a> Ctx<'a> {
                 drop(file);
                 if let Err(err) = res {
                     staged.cleanup();
-                    return Err(io_err(abs, err));
+                    return Err(CliError::io(abs.as_path(), err));
                 }
             }
         }
@@ -3388,13 +3388,6 @@ fn run(
     next.save(repo)?;
     remove_marker(repo)?;
     Ok((report, next))
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 mod dir_cache;
