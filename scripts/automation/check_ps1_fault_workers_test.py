@@ -99,21 +99,7 @@ class CheckPs1FaultWorkersMixin:
         self.assertIn('PrototypeAudit = "static"', text)
         self.assertIn('PrototypeAuditTests = "static"', text)
 
-        # Worker B parallel pool entries
-        self.assertIn(
-            '@{ Prefix = (Join-Path $tmpDir "prototype_audit"); Exe = $pythonCommand; Args = @("docs/prototypes/prototype_audit.py", "--json") }',
-            text,
-        )
-        self.assertIn(
-            '@{ Prefix = (Join-Path $tmpDir "prototype_audit_tests"); Exe = $pythonCommand; Args = @("-m", "unittest", "docs/prototypes/test_prototype_audit.py") }',
-            text,
-        )
-
-        # Worker B deterministic flush entries
-        self.assertIn('@{ Name = "prototype suite audit"; Prefix = (Join-Path $staticTmpDir "prototype_audit") }', text)
-        self.assertIn('@{ Name = "prototype audit unit tests"; Prefix = (Join-Path $staticTmpDir "prototype_audit_tests") }', text)
-
-        # Local static steps entries
+        # Local static steps entries (OS-independent Python checks run on Linux in CI)
         self.assertIn('if (Test-StepEnabled "PrototypeAuditTests") {', text)
         self.assertIn(
             '$localStaticSteps.Add(@{ Name = "prototype suite audit"; Key = "prototype_audit"; Weight = 1; Args = @("docs/prototypes/prototype_audit.py", "--json") })',
