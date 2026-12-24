@@ -121,7 +121,12 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
         "--no-default-features",
     ];
 
-    for package in ["syn@3.0.10", "rand@0.10.4", "pqvcs-wire"] {
+    for package in [
+        "syn@3.0.10",
+        "rand@0.10.4",
+        "pqvcs-wire",
+        "pqvcs-wire-proofs",
+    ] {
         let workspace_features = resolved_features(
             &root,
             precomputed.as_ref(),
@@ -142,28 +147,30 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
         );
     }
 
-    assert!(
-        resolved_features(
-            &root,
-            precomputed.as_ref(),
-            "workspace",
-            &workspace_args,
-            "pqvcs-wire"
-        )
-        .is_empty(),
-        "pqvcs-wire must resolve with empty features in --workspace builds"
-    );
-    assert!(
-        resolved_features(
-            &root,
-            precomputed.as_ref(),
-            "interim",
-            &interim_args,
-            "pqvcs-wire"
-        )
-        .is_empty(),
-        "pqvcs-wire must resolve with empty features in interim --no-default-features builds"
-    );
+    for wire_crate in ["pqvcs-wire", "pqvcs-wire-proofs"] {
+        assert!(
+            resolved_features(
+                &root,
+                precomputed.as_ref(),
+                "workspace",
+                &workspace_args,
+                wire_crate
+            )
+            .is_empty(),
+            "{wire_crate} must resolve with empty features in --workspace builds"
+        );
+        assert!(
+            resolved_features(
+                &root,
+                precomputed.as_ref(),
+                "interim",
+                &interim_args,
+                wire_crate
+            )
+            .is_empty(),
+            "{wire_crate} must resolve with empty features in interim --no-default-features builds"
+        );
+    }
 }
 
 #[test]
