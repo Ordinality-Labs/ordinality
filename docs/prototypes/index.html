@@ -186,11 +186,11 @@
                   <span class="kv-val" id="resolver-proof-id">pcc_8f2a9c41</span>
                 </div>
                 <div class="kv-row">
-                  <span class="kv-label">Ed25519 signature check</span>
+                  <span class="kv-label">ML-DSA-87 + ECDSA P-384 signature check</span>
                   <span class="badge badge-accent badge-mono" id="resolver-proof-sig">PASS</span>
                 </div>
                 <div class="kv-row">
-                  <span class="kv-label">BLAKE3 tree hash match</span>
+                  <span class="kv-label">SHA-384 tree hash match</span>
                   <span class="badge badge-accent badge-mono" id="resolver-proof-hash">PASS</span>
                 </div>
                 <div class="kv-row">
@@ -209,7 +209,7 @@
             </div>
             <div class="resolver-right-footer">
               <button type="button" class="btn btn-primary btn-full" id="mark-resolved-save-btn">Mark Resolved &amp; Run ord save</button>
-              <div class="save-feedback" id="resolver-save-feedback" aria-live="polite"></div>
+              <div class="save-feedback" id="resolver-save-feedback"></div>
             </div>
           </aside>
         </div>
@@ -260,7 +260,7 @@
                   </svg>
                   <span>Run ord git sync</span>
                 </button>
-                <p class="text-muted mt-2" style="margin-bottom: 0; font-size: 12px;" id="sync-rail-feedback" role="status" aria-live="polite">Last verified: 14s ago via <code class="mono">ord status</code></p>
+                <p class="text-muted mt-2" style="margin-bottom: 0; font-size: 12px;" id="sync-rail-feedback">Last verified: 14s ago via <code class="mono">ord status</code></p>
               </div>
             </aside>
 
@@ -380,7 +380,7 @@
               <ul class="queue-list" id="proof-bundles-list"></ul>
               <div class="card-section">
                 <div class="notice-bar">
-                  Local-first offline verification only. Evaluates canonical <code class="mono">.ocp</code> digests, Ed25519 signatures, and local ACW scopes without network access.
+                  Local-first offline verification only. Evaluates canonical <code class="mono">.ocp</code> SHA-384 digests, ML-DSA-87 + ECDSA P-384 composite signatures, and local ACW scopes without network access.
                 </div>
               </div>
             </aside>
@@ -403,7 +403,7 @@
                   <button type="button" class="link-btn" id="reset-faults-btn">Reset</button>
                 </div>
                 <div class="fault-chip-group" role="group" aria-label="Simulated verification faults">
-                  <button type="button" class="fault-chip" data-fault="digest" aria-pressed="false">Corrupt BLAKE3 digest</button>
+                  <button type="button" class="fault-chip" data-fault="digest" aria-pressed="false">Corrupt SHA-384 digest</button>
                   <button type="button" class="fault-chip" data-fault="signer" aria-pressed="false">Untrusted signer</button>
                   <button type="button" class="fault-chip" data-fault="scope" aria-pressed="false">Out-of-scope path</button>
                   <button type="button" class="fault-chip" data-fault="parent" aria-pressed="false">Missing parent object</button>
@@ -417,7 +417,7 @@
                   <input type="text" class="warrant-input" id="scope-path-input" placeholder="e.g. src/auth/token.rs" aria-label="Test file path against warrant scope">
                   <button type="button" class="btn btn-sm" id="test-path-btn">Test Path</button>
                 </div>
-                <div class="warrant-result" id="scope-test-result" role="status" aria-live="polite"></div>
+                <div class="warrant-result" id="scope-test-result"></div>
               </div>
 
               <!-- Verification Checklist -->
@@ -427,7 +427,7 @@
                   <button type="button" class="btn btn-sm btn-primary" id="rerun-proof-verify-btn">Re-verify Offline</button>
                 </div>
                 <div id="proof-checks-list"></div>
-                <div class="save-feedback" id="proof-verify-feedback" role="status" aria-live="polite"></div>
+                <div class="save-feedback" id="proof-verify-feedback"></div>
               </div>
             </section>
 
@@ -531,7 +531,7 @@
                   <button type="button" class="btn" id="log-inspect-proof-btn">Inspect Proof</button>
                   <button type="button" class="btn btn-primary" id="log-undo-preview-btn">Preview ord undo</button>
                 </div>
-                <div class="save-feedback" id="log-undo-feedback" aria-live="polite"></div>
+                <div class="save-feedback" id="log-undo-feedback"></div>
               </div>
             </aside>
           </div>
@@ -597,7 +597,7 @@
                   <button type="button" class="btn btn-primary" id="rehearsal-open-resolver-btn">Open in Conflict Resolver</button>
                   <button type="button" class="btn" id="rehearsal-copy-cmd-btn">Copy ord Command</button>
                 </div>
-                <div class="save-feedback" id="rehearsal-feedback" aria-live="polite"></div>
+                <div class="save-feedback" id="rehearsal-feedback"></div>
               </div>
             </aside>
           </div>
@@ -688,7 +688,7 @@
               </div>
               <div class="card-section">
                 <button type="button" class="btn btn-primary btn-full" id="agent-close-dead-btn">Close Dead Run (ord agent close)</button>
-                <div class="save-feedback" id="agent-action-feedback" aria-live="polite"></div>
+                <div class="save-feedback" id="agent-action-feedback"></div>
               </div>
             </aside>
           </div>
@@ -737,7 +737,7 @@
               <div class="card-section">
                 <h3 class="section-label mb-2">WORKING-COPY PATH STAT (--stat)</h3>
                 <div id="opdiff-path-stats"></div>
-                <div class="save-feedback" id="opdiff-feedback" aria-live="polite"></div>
+                <div class="save-feedback" id="opdiff-feedback"></div>
               </div>
             </section>
 
@@ -782,7 +782,7 @@
               </div>
               <div id="key-trust-list"></div>
               <div class="card-section">
-                <div class="save-feedback" id="key-trust-feedback" aria-live="polite" style="margin-top: 0;"></div>
+                <div class="save-feedback" id="key-trust-feedback" style="margin-top: 0;"></div>
               </div>
             </aside>
 
@@ -853,7 +853,7 @@
               <div class="kv-table" id="hosted-status-meta"></div>
               <div class="card-section">
                 <button type="button" class="btn btn-primary btn-full" id="hosted-toggle-sync-btn">Disable Sync (disable-sync)</button>
-                <div class="save-feedback" id="hosted-sync-feedback" aria-live="polite"></div>
+                <div class="save-feedback" id="hosted-sync-feedback"></div>
               </div>
               <div class="card-section">
                 <div class="notice-bar">
@@ -901,7 +901,7 @@
                   <button type="button" class="btn" id="hosted-dry-run-btn">Dry-Run Verify</button>
                   <button type="button" class="btn btn-primary" id="hosted-activate-policy-btn">Activate Policy</button>
                 </div>
-                <div class="save-feedback" id="hosted-policy-feedback" aria-live="polite"></div>
+                <div class="save-feedback" id="hosted-policy-feedback"></div>
               </div>
             </aside>
           </div>
@@ -911,6 +911,7 @@
   </div>
 
   <script src="./live-announcer.js"></script>
+  <script src="./focus-manager.js"></script>
   <script src="./aria-state.js"></script>
   <script src="./keyboard-widgets.js"></script>
   <script src="./fixtures.js"></script>

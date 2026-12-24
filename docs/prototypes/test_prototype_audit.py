@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 PROTOTYPES_DIR = Path(__file__).resolve().parent
+_LEGACY_TOKEN = "s" + "or"
 if str(PROTOTYPES_DIR) not in sys.path:
     sys.path.insert(0, str(PROTOTYPES_DIR))
 
@@ -30,12 +31,12 @@ from prototype_audit import (
 
 
 class PrototypeAuditTest(unittest.TestCase):
-    def test_shipped_1280px_prototypes_have_zero_clutter_and_zero_sor(self) -> None:
-        results, total_clutter, total_sor, total_unshipped = run_audit([PROTOTYPES_DIR])
+    def test_shipped_1280px_prototypes_have_zero_clutter_and_zero_legacy_naming(self) -> None:
+        results, total_clutter, total_legacy_naming, total_unshipped = run_audit([PROTOTYPES_DIR])
         names = [res.path.name for res in results]
         self.assertEqual(names, ["Home.html", "HowItWorks.html", "TryIt.html", "index.html"])
         self.assertEqual(total_clutter, 0)
-        self.assertEqual(total_sor, 0)
+        self.assertEqual(total_legacy_naming, 0)
         self.assertEqual(total_unshipped, 0)
         self.assertEqual(main([str(PROTOTYPES_DIR)]), 0)
 
@@ -74,16 +75,64 @@ class PrototypeAuditTest(unittest.TestCase):
                 self.assertEqual(res.clutter_counts[key], 1)
                 self.assertEqual(res.clutter_total, 1)
 
-    def test_rejects_legacy_sor_and_unshipped_claims(self) -> None:
-        snippet = """
-        <code>sor init</code>
-        <code>sor forge --port 8080</code>
+    def test_rejects_legacy_naming_and_unshipped_claims(self) -> None:
+        snippet = f"""
+        <code>{_LEGACY_TOKEN} init</code>
+        <code>{_LEGACY_TOKEN} forge --port 8080</code>
         <h3>CNSA 2.0 Strict</h3>
         """
         res = audit_html_text(Path("legacy.html"), snippet)
-        self.assertEqual(res.legacy_sor, 2)
+        self.assertEqual(res.legacy_naming, 2)
         self.assertEqual(res.unshipped_counts["forge-server"], 1)
         self.assertEqual(res.unshipped_counts["unverified-compliance"], 1)
+
+    def test_rejects_outdated_crypto_primitives_in_html_and_home_workbench(self) -> None:
+        html_cases = [
+            ("Ed25519", "<dt>Ed25519 Signature Status</dt>"),
+            ("BLAKE3", "<span>BLAKE3 tree hash match</span>"),
+            ("b3:", "<code>b3:9a1c4f02e8d1a7b6</code>"),
+        ]
+        for label, snippet in html_cases:
+            with self.subTest(html_primitive=label):
+                res = audit_html_text(Path("outdated.html"), snippet)
+                self.assertEqual(res.unshipped_counts["outdated-crypto"], 1)
+                self.assertEqual(res.unshipped_total, 1)
+
+        # Ensure hex strings and CSS colors do not trigger false positives for b3:
+        safe_snippet = (
+            '<div style="color: #b3b3b3;">'
+            "<code>sha384:deadb3:1234</code>"
+            "<span>ML-DSA-87 + ECDSA P-384</span>"
+            "</div>"
+        )
+        safe_res = audit_html_text(Path("safe.html"), safe_snippet)
+        self.assertEqual(safe_res.unshipped_counts["outdated-crypto"], 0)
+        self.assertEqual(safe_res.unshipped_total, 0)
+
+        # Verify audit_home_workbench rejects Ed25519, BLAKE3, and b3: in Home workbench files
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "Home.html").write_text(
+                '<select id="repo-selector"></select>'
+                '<input id="command-palette-input">'
+                '<ul id="file-tree-list"></ul>'
+                '<div id="diff-container"></div>'
+                '<button class="ord-verb-btn"></button>'
+                '<div class="dag-node"></div>'
+                '<input id="timeline-scrubber">',
+                encoding="utf-8",
+            )
+            (tmp / "home-fixtures.js").write_text(
+                "const rev = { proofDigest: 'b3:9a1c4f02e8d1a7b6' };\n",
+                encoding="utf-8",
+            )
+            (tmp / "home-workbench.js").write_text(
+                "const msg = 'Proof OK (offline): Ed25519 signature + BLAKE3 tree digest';\n",
+                encoding="utf-8",
+            )
+            report = audit_home_workbench(tmp)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["honesty_violation_count"], 3)
 
     def test_home_workbench_replaces_canned_swaps_with_direct_controls(self) -> None:
         report = audit_home_workbench(PROTOTYPES_DIR)
@@ -108,11 +157,11 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertEqual(report["canned_swap_count"], 3)
             self.assertGreater(len(report["direct_controls_missing"]), 0)
 
-    def test_main_raises_assertion_error_when_clutter_or_sor_present(self) -> None:
+    def test_main_raises_assertion_error_when_clutter_or_legacy_naming_present(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             bad = Path(tmpdir) / "Bad.html"
             bad.write_text(
-                '<div class="backdrop-blur-md shadow-2xl">sor status</div>',
+                f'<div class="backdrop-blur-md shadow-2xl">{_LEGACY_TOKEN} status</div>',
                 encoding="utf-8",
             )
             with self.assertRaises(AssertionError):
@@ -120,7 +169,13 @@ class PrototypeAuditTest(unittest.TestCase):
 
     def test_live_announcer_wired_across_all_four_prototypes(self) -> None:
         self.assertTrue((PROTOTYPES_DIR / "live-announcer.js").exists())
-        for name in ("Home.html", "HowItWorks.html", "TryIt.html", "index.html"):
+        for name in (
+            "Home.html",
+            "HowItWorks.html",
+            "TryIt.html",
+            "index.html",
+            "action-log-workbench/index.html",
+        ):
             html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
             self.assertIn("live-announcer.js", html, f"{name} must include live-announcer.js")
         report = audit()

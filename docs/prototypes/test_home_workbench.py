@@ -250,8 +250,37 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
     page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
     assert_live_regions_mounted(page, "index.html")
     assert_aria_state_api_mounted(page, "index.html")
-    assert page.locator("#sync-rail-feedback").get_attribute("role") == "status"
-    assert page.locator("#sync-rail-feedback").get_attribute("aria-live") == "polite"
+    # Initial page load must not announce status or alert messages
+    page.wait_for_timeout(100)
+    assert (page.locator("#ord-live-status").text_content() or "") == ""
+    assert (page.locator("#ord-live-alert").text_content() or "") == ""
+
+    # Visual feedback banners must not declare inline aria-live or role="status" (no double announcements)
+    for banner_id in (
+        "resolver-save-feedback",
+        "sync-rail-feedback",
+        "scope-test-result",
+        "proof-verify-feedback",
+        "log-undo-feedback",
+    ):
+        banner = page.locator(f"#{banner_id}")
+        assert banner.get_attribute("aria-live") is None, f"#{banner_id} must not declare aria-live"
+        assert banner.get_attribute("role") != "status", f"#{banner_id} must not declare role=status"
+
+    # Conflict Resolver: repeat validation refusal on pending hunks announces distinctly via #ord-live-alert without moving focus
+    save_btn = page.locator("#mark-resolved-save-btn")
+    save_btn.click()
+    first_alert = wait_for_live_text(page, "#ord-live-alert", "Refused:")
+    assert page.evaluate("document.activeElement && document.activeElement.id") == "mark-resolved-save-btn"
+    save_btn.click()
+    page.wait_for_function(
+        "(prev) => { const t = document.querySelector('#ord-live-alert').textContent || ''; return t.includes('Refused:') && t !== prev; }",
+        arg=first_alert,
+        timeout=3000,
+    )
+    second_alert = page.locator("#ord-live-alert").text_content() or ""
+    assert second_alert != first_alert, "Repeat refusal must produce distinct DOM mutation in #ord-live-alert"
+    assert page.evaluate("document.activeElement && document.activeElement.id") == "mark-resolved-save-btn"
 
     # Conflict queue aria-current="true" on active item, omitted on inactive items
     conflict_btns = page.locator("#conflict-queue-list .queue-item-btn")
@@ -271,6 +300,18 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
     assert page.locator('#hunk-actions button[data-choice="ours"]').get_attribute("aria-pressed") == "false"
     assert page.locator('#hunk-actions button[data-choice="theirs"]').get_attribute("aria-pressed") == "true"
 
+    # Conflict Resolver: hunk navigation, resolution, and save confirmation announce via #ord-live-status
+    page.locator("#next-hunk-btn").click()
+    wait_for_live_text(page, "#ord-live-status", "Selected Hunk 2 of 2")
+    page.locator('#hunk-actions button[data-choice="ours"]').click()
+    wait_for_live_text(page, "#ord-live-status", "Resolved Hunk 2")
+    page.locator("#prev-hunk-btn").click()
+    wait_for_live_text(page, "#ord-live-status", "Selected Hunk 1 of 2")
+    page.locator('#hunk-actions button[data-choice="theirs"]').click()
+    wait_for_live_text(page, "#ord-live-status", "Resolved Hunk 1")
+    save_btn.click()
+    wait_for_live_text(page, "#ord-live-status", "Saved src/auth/token.rs via ord save")
+
     # Proof bundle queue aria-current="true" on active item, omitted on inactive items
     page.locator('button.nav-tab[data-view="offline-proofs"]').click()
     proof_btns = page.locator("#proof-bundles-list .queue-item-btn")
@@ -280,6 +321,8 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
     proof_btns.nth(1).click()
     assert proof_btns.nth(0).get_attribute("aria-current") is None
     assert proof_btns.nth(1).get_attribute("aria-current") == "true"
+    proof_btns.nth(0).click()
+    assert proof_btns.nth(0).get_attribute("aria-current") == "true"
 
     # Action Log actor filter buttons aria-pressed on load and click
     page.locator('button.nav-tab[data-view="action-log"]').click()
@@ -288,20 +331,55 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
     page.locator('#log-filter-list .filter-btn[data-actor="agent"]').click()
     assert page.locator('#log-filter-list .filter-btn[data-actor="all"]').get_attribute("aria-pressed") == "false"
     assert page.locator('#log-filter-list .filter-btn[data-actor="agent"]').get_attribute("aria-pressed") == "true"
+    page.locator('#log-filter-list .filter-btn[data-actor="all"]').click()
 
+    # Git Bridge: centralized sync + repeat sync + row actions announce via #ord-live-status
     page.locator('button.nav-tab[data-view="git-bridge"]').click()
+    page.locator('button[data-row-action="preview-import"][data-change-id="ord-change-7c1b"]').click()
+    wait_for_live_text(page, "#ord-live-status", "Loaded import dry-run preview for ord-change-7c1b.")
+    page.locator('button[data-row-action="re-park"][data-change-id="ord-change-3e90"]').click()
+    wait_for_live_text(page, "#ord-live-status", "Re-parked ord-change-3e90")
     page.locator("#run-sync-btn").click()
     assert "Synced just now via ord git sync" in (page.locator("#sync-rail-feedback").text_content() or "")
-    # First sync updates #sync-rail-feedback directly without double-speaking via #ord-live-status
-    page.wait_for_timeout(100)
-    assert (page.locator("#ord-live-status").text_content() or "") == "", (
-        "index.html: first sync should not double-speak in #ord-live-status"
-    )
-    # Repeated sync announces cleanly via #ord-live-status
+    first_sync = wait_for_live_text(page, "#ord-live-status", "Synced just now via ord git sync.")
     page.locator("#run-sync-btn").click()
-    wait_for_live_text(page, "#ord-live-status", "Synced just now via ord git sync.")
+    page.wait_for_function(
+        "(prev) => { const t = document.querySelector('#ord-live-status').textContent || ''; return t.includes('Synced just now via ord git sync.') && t !== prev; }",
+        arg=first_sync,
+        timeout=3000,
+    )
     page.locator("#apply-sync-btn").click()
     wait_for_live_text(page, "#ord-live-status", "via ord git sync.")
+
+    # Offline Proofs: clicking Re-verify Offline twice produces distinct #ord-live-status mutations
+    page.locator('button.nav-tab[data-view="offline-proofs"]').click()
+    page.locator("#rerun-proof-verify-btn").click()
+    first_proof = wait_for_live_text(page, "#ord-live-status", "ACCEPTED (exit 0)")
+    page.locator("#rerun-proof-verify-btn").click()
+    page.wait_for_function(
+        "(prev) => { const t = document.querySelector('#ord-live-status').textContent || ''; return t.includes('ACCEPTED (exit 0)') && t !== prev; }",
+        arg=first_proof,
+        timeout=3000,
+    )
+
+    # Action Log: actor filter counts + repeat Preview ord undo announce via #ord-live-status
+    page.locator('button.nav-tab[data-view="action-log"]').click()
+    page.locator('#log-filter-list .filter-btn[data-actor="agent"]').click()
+    wait_for_live_text(page, "#ord-live-status", "Showing 1 operation for Agent Runs.")
+    page.locator("#log-undo-preview-btn").click()
+    first_undo = wait_for_live_text(page, "#ord-live-status", "Dry-run: ord undo")
+    page.locator("#log-undo-preview-btn").click()
+    page.wait_for_function(
+        "(prev) => { const t = document.querySelector('#ord-live-status').textContent || ''; return t.includes('Dry-run: ord undo') && t !== prev; }",
+        arg=first_undo,
+        timeout=3000,
+    )
+
+    # Fixture reset announces via #ord-live-status
+    page.locator("#toggle-settings-btn").click()
+    page.locator("#reset-fixtures-btn").click()
+    wait_for_live_text(page, "#ord-live-status", "Prototype fixtures reset to initial state.")
+
     assert not console_errors, f"index.html console errors: {console_errors}"
     assert not page_errors, f"index.html page errors: {page_errors}"
     page.close()
@@ -560,9 +638,10 @@ def verify_dag_zoom_resize_and_keyboard_scroll(
     page.locator("#timeline-scrubber").dispatch_event("input")
     assert_selected_node_visible_in_container("scrub to #4092")
 
-    # Running ord undo --run scrolls back to #4090 and keeps it visible
+    # Running ord undo --run from #4092 scrolls back to parent #4091 and keeps it visible
     page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run']").click()
-    assert_selected_node_visible_in_container("ord undo --run (#4090)")
+    assert page.locator("#wc-head-label").text_content() == "HEAD: #4091"
+    assert_selected_node_visible_in_container("ord undo --run (#4091)")
 
     if screenshots_dir is not None:
         screenshots_dir.mkdir(parents=True, exist_ok=True)
@@ -738,11 +817,40 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#staged-counter").text_content() == "1/3 staged"
             assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
 
-            # 3. Clicking Stage Hunk updates hunk status and output
+            # 3. Initial file-hunk staging parity on #4091, #4089, and #4092
+            assert page.locator("input[data-stage-checkbox='src/auth/token.rs']").is_checked()
+            assert "is-staged" in (
+                page.locator(".file-row[data-file='src/auth/token.rs'] .file-badge").get_attribute("class") or ""
+            )
+            assert page.locator("#hunk-status-badge").text_content() == "STAGED"
+            assert page.locator("#btn-stage-hunk").text_content() == "Unstage Hunk"
+
+            # Verify #4089 (Cargo.toml) and #4092 (src/auth/session.rs) also agree on initial load
+            page.locator(".dag-node[data-id='#4089']").click()
+            assert page.locator("input[data-stage-checkbox='Cargo.toml']").is_checked()
+            assert page.locator("#hunk-status-badge").text_content() == "STAGED"
+            assert page.locator("#btn-stage-hunk").text_content() == "Unstage Hunk"
+
+            page.locator(".dag-node[data-id='#4092']").click()
+            assert page.locator("input[data-stage-checkbox='src/auth/session.rs']").is_checked()
+            assert page.locator("#hunk-status-badge").text_content() == "STAGED"
+            assert page.locator("#btn-stage-hunk").text_content() == "Unstage Hunk"
+
+            # Return to #4091 and toggle Unstage Hunk -> Stage Hunk
+            page.locator(".dag-node[data-id='#4091']").click()
+            page.locator("#btn-stage-hunk").click()
             assert page.locator("#hunk-status-badge").text_content() == "UNSTAGED"
+            assert page.locator("#btn-stage-hunk").text_content() == "Stage Hunk"
+            assert not page.locator("input[data-stage-checkbox='src/auth/token.rs']").is_checked()
+            assert page.locator("#staged-counter").text_content() == "0/3 staged"
+            assert "Unstaged hunk" in (page.locator("#command-output-pre").text_content() or "")
+            wait_for_live_text(page, "#ord-live-status", "Unstaged hunk")
+
             page.locator("#btn-stage-hunk").click()
             assert page.locator("#hunk-status-badge").text_content() == "STAGED"
             assert page.locator("#btn-stage-hunk").text_content() == "Unstage Hunk"
+            assert page.locator("input[data-stage-checkbox='src/auth/token.rs']").is_checked()
+            assert page.locator("#staged-counter").text_content() == "1/3 staged"
             assert "Staged hunk" in (page.locator("#command-output-pre").text_content() or "")
             wait_for_live_text(page, "#ord-live-status", "Staged hunk")
 
@@ -750,6 +858,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.locator(".file-row[data-file='src/auth/session.rs']").click()
             assert page.locator("#active-file-label").text_content() == "src/auth/session.rs"
             assert "Duration::hours(12)" in (page.locator("#diff-lines").text_content() or "")
+            assert page.locator("#hunk-status-badge").text_content() == "UNSTAGED"
             page.locator("#btn-stage-hunk").click()
             assert page.locator("#hunk-status-badge").text_content() == "STAGED"
             assert page.locator("#staged-counter").text_content() == "2/3 staged"
@@ -798,7 +907,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
             assert "Duration::seconds(15)" in (page.locator("#diff-lines").text_content() or "")
 
-            # 5. Live ord verb buttons & command input
+            # 5. Live ord verb buttons, dynamic ord save graph expansion, & target-aware ord undo
             page.locator(".ord-verb-btn[data-ord-cmd='ord status']").click()
             status_announcement = wait_for_live_text(page, "#ord-live-status", "ord status exited 0")
             assert "{" not in status_announcement, "ord status live announcement must not recite raw JSON"
@@ -812,22 +921,119 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.locator(".ord-verb-btn[data-ord-cmd='ord proof verify']").click()
             proof_out = page.locator("#command-output-pre").text_content() or ""
             assert "Proof OK (offline)" in proof_out
-            assert "Ed25519" in proof_out
+            assert "ML-DSA-87 + ECDSA P-384" in proof_out
+            assert "SHA-384" in proof_out
+            assert "sha384:" in proof_out
             wait_for_live_text(page, "#ord-live-status", "Proof OK (offline)")
 
+            # ord save mutates revision graph, expands scrubber max/readout, updates HEAD, and appears in ord log
+            assert page.locator(".dag-node").count() == 4
+            assert page.locator("#timeline-scrubber").get_attribute("max") == "3"
             page.locator(".ord-verb-btn[data-ord-cmd='ord save']").click()
             save_out = page.locator("#command-output-pre").text_content() or ""
             assert "Saved local snapshot #4093" in save_out
             wait_for_live_text(page, "#ord-live-status", "Saved local snapshot #4093")
+            assert page.locator(".dag-node").count() == 5
+            assert page.locator(".dag-node[data-id='#4093']").count() == 1
+            assert page.locator("#timeline-scrubber").get_attribute("max") == "4"
+            assert page.locator("#scrubber-readout").text_content() == "Rev 5 / 5 (#4093)"
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #4093"
+            assert "#4093 Local Snapshot" in (page.locator("#selected-revision-summary").text_content() or "")
+            assert page.locator("#hunk-status-badge").text_content() == "STAGED"
+            assert page.locator("#btn-stage-hunk").text_content() == "Unstage Hunk"
 
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "home-workbench-after-save.png"), full_page=False)
+
+            page.locator(".ord-verb-btn[data-ord-cmd='ord log']").click()
+            log_after_save = page.locator("#command-output-pre").text_content() or ""
+            assert log_after_save.splitlines()[0].startswith("@ #4093 Local Snapshot"), (
+                f"Expected #4093 Local Snapshot at top of ord log, got: {log_after_save}"
+            )
+
+            # 5b. Repository switching loads distinct workspace state and preserves session edits on return
+            page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #2203"
+            assert page.locator("#active-file-label").text_content() == "crates/sdk/src/verify.rs"
+            assert "ord-proof-v0" in (page.locator("#diff-lines").text_content() or "")
+            assert page.locator(".dag-node").count() == 3
+            assert page.locator(".dag-node[data-id='#2203']").count() == 1
+            assert page.locator("#timeline-scrubber").get_attribute("max") == "2"
+            assert page.locator("#scrubber-readout").text_content() == "Rev 3 / 3 (#2203)"
+            sdk_json = json.loads(page.locator("#command-output-pre").text_content() or "{}")
+            assert sdk_json["repo"] == "my-team/core-sdk"
+            assert sdk_json["branch"] == "main"
+            assert sdk_json["head"] == "#2203"
+            assert sdk_json["staged"] == ["crates/sdk/src/verify.rs"]
+
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "home-workbench-core-sdk.png"), full_page=False)
+
+            page.locator("#repo-selector").select_option("my-team/app-repo@feat/auth-v2")
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #5103"
+            assert page.locator("#active-file-label").text_content() == "src/auth/oauth2.rs"
+            assert page.locator(".dag-node").count() == 3
+            assert page.locator("#scrubber-readout").text_content() == "Rev 3 / 3 (#5103)"
+
+            # Switching back to my-team/app-repo@main restores #4093 snapshot from earlier in session
+            page.locator("#repo-selector").select_option("my-team/app-repo@main")
+            assert page.locator(".dag-node").count() == 5
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #4093"
+            assert page.locator("#scrubber-readout").text_content() == "Rev 5 / 5 (#4093)"
+
+            # 5c. Target-aware ord undo --run from #4092 reverts #4092 and moves HEAD to #4091 (leaving #4091 active)
+            page.locator(".dag-node[data-id='#4092']").click()
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #4092"
             page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run']").click()
-            undo_out = page.locator("#command-output-pre").text_content() or ""
-            assert "Reverted Agent Run #8f2a" in undo_out
-            assert page.locator("#wc-head-label").text_content() == "HEAD: #4090"
-            wait_for_live_text(page, "#ord-live-status", "Reverted Agent Run #8f2a")
+            undo_4092_out = page.locator("#command-output-pre").text_content() or ""
+            assert "Reverted Human Checkpoint (#4092)" in undo_4092_out
+            assert "#4091" in undo_4092_out
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #4091"
+            assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
+            assert "is-reverted" in (page.locator(".dag-node[data-id='#4092']").get_attribute("class") or "")
+            assert "is-reverted" not in (page.locator(".dag-node[data-id='#4091']").get_attribute("class") or "")
+            wait_for_live_text(page, "#ord-live-status", "Reverted Human Checkpoint (#4092)")
+
+            page.locator(".ord-verb-btn[data-ord-cmd='ord log']").click()
+            log_after_undo = page.locator("#command-output-pre").text_content() or ""
+            assert "o #4092 Human Checkpoint [human:dan] [reverted]" in log_after_undo
+            assert "@ #4091 Agent Run #8f2a [agent:refactor-bot] (HEAD)" in log_after_undo
 
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "home-workbench-after-undo.png"), full_page=False)
+
+            # Attempting ord undo --run on already-reverted #4092 returns exit 1
+            page.locator(".dag-node[data-id='#4092']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run']").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 1"
+            assert "already reverted" in (page.locator("#command-output-pre").text_content() or "")
+            wait_for_live_text(page, "#ord-live-alert", "already reverted")
+
+            # Attempting ord undo --run on root revision #4089 returns exit 1
+            page.locator(".dag-node[data-id='#4089']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run']").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 1"
+            assert "root revision #4089" in (page.locator("#command-output-pre").text_content() or "")
+            wait_for_live_text(page, "#ord-live-alert", "root revision #4089")
+
+            # Repeated ord save (>5 nodes) scrolls only inside .svg-dag-container with zero page overflow
+            page.locator(".dag-node[data-id='#4093']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord save']").click()
+            assert page.locator(".dag-node").count() == 6
+            assert page.locator("#scrubber-readout").text_content() == "Rev 6 / 6 (#4094)"
+            scroll_metrics = page.evaluate(
+                """() => {
+                    const container = document.querySelector('.svg-dag-container');
+                    return {
+                        pageOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+                        containerOverflow: container.scrollWidth > container.clientWidth,
+                    };
+                }"""
+            )
+            assert not scroll_metrics["pageOverflow"], f"Page overflowed horizontally at 6 DAG nodes: {scroll_metrics}"
+            assert scroll_metrics["containerOverflow"], (
+                f"Expected .svg-dag-container to scroll horizontally when >5 nodes exist: {scroll_metrics}"
+            )
 
             # 6. Triggering exit 1 error announces assertively via role="alert" without moving focus
             page.locator("#command-palette-input").fill("ord unknown-cmd")
