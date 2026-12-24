@@ -27,7 +27,7 @@ class CliDocsCoverageTests(unittest.TestCase):
     def test_repo_passes_with_full_coverage(self) -> None:
         cli_commands, documented, errors = self.mod.check_coverage()
         self.assertEqual(errors, [], f"unexpected coverage errors: {errors}")
-        self.assertEqual(len(cli_commands), 30)
+        self.assertEqual(len(cli_commands), 31)
         self.assertIn("tag", cli_commands)
         for cmd in cli_commands:
             self.assertIn(cmd, documented)
@@ -36,17 +36,18 @@ class CliDocsCoverageTests(unittest.TestCase):
             self.mod.CLI_MAIN.read_text(encoding="utf-8"),
             commands_dir=self.mod.CLI_COMMANDS_DIR,
         )
-        self.assertEqual(len(visible_surface), 28)
+        self.assertEqual(len(visible_surface), 29)
         self.assertEqual(hidden_commands, {"hosted", "rehearse"})
         self.assertNotIn("hosted", visible_surface)
         self.assertNotIn("rehearse", visible_surface)
-        for cmd in ("diff", "redo", "apply", "gc", "provenance"):
+        for cmd in ("diff", "show", "redo", "apply", "gc", "provenance"):
             self.assertIn(cmd, visible_surface)
         self.assertEqual(
             visible_surface["agent"], ["list", "show", "diff", "policy", "close"]
         )
         self.assertEqual(
-            visible_surface["git"], ["colocate", "sync", "fetch", "push", "mapping"]
+            visible_surface["git"],
+            ["colocate", "sync", "fetch", "push", "lfs", "submodule", "mapping"],
         )
         self.assertEqual(
             visible_surface["file"], ["annotate", "show", "list", "search"]
