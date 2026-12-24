@@ -22,6 +22,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
+use crate::json;
 use crate::keys::{ensure_key_store_outside_repo, LazySigner, VerifiedKeyStore};
 use crate::ops::{record, OpIndex};
 use crate::prefs::{LayeredPreferences, PrefKey};
@@ -29,7 +30,7 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutReport};
 use crate::wc::conflict;
 use crate::wc::file_kind::{self, ConflictSideKinds};
-use crate::wc::portable::fold_key;
+use crate::wc::portable::{fold_key, is_hfs_repository_alias};
 use crate::wc::scan;
 use crate::wc::state::{mtime_ns, Entry, PathState, WcState};
 use crate::wc::tree::{build_tree, flatten, join, EmptyDirs};
@@ -113,6 +114,9 @@ impl ConflictSideArg {
 /// hunk in `ord resolve --show` and the interactive wizard preview.
 const PREVIEW_CONTEXT_LINES: usize = 3;
 
+/// Stable schema tag for `ord resolve --json` payloads.
+pub(crate) const RESOLVE_JSON_SCHEMA: &str = "pqvcs/resolve/v1";
+
 /// Arguments of `ord resolve`.
 #[derive(Debug, Args)]
 #[command(group(
@@ -176,6 +180,10 @@ pub struct ResolveArgs {
     #[arg(short = 'f', long)]
     pub force: bool,
 
+    /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
+    #[arg(long, conflicts_with = "tool")]
+    pub json: bool,
+
     /// Conflicted paths to inspect or resolve.
     pub paths: Vec<PathBuf>,
 }
@@ -184,13 +192,13 @@ pub struct ResolveArgs {
 pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let rev_expr = args.revision.as_deref();
     if args.list {
-        return list_conflicts(ctx, rev_expr);
+        return list_conflicts(ctx, rev_expr, args.json);
     }
     if args.show {
-        return show_conflicts(ctx, rev_expr, args.all, &args.paths);
+        return show_conflicts(ctx, rev_expr, args.all, &args.paths, args.json);
     }
     if let (Some(dest), Some(side)) = (&args.extract, args.side) {
-        return extract_side(ctx, rev_expr, dest, side, &args.paths);
+        return extract_side(ctx, rev_expr, dest, side, &args.paths, args.json);
     }
     if let Some(side) = args.take {
         return apply_resolution(
@@ -200,6 +208,7 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             args.all,
             &args.paths,
             ResolutionMode::Take(side),
+            args.json,
         );
     }
     if args.mark_resolved {
@@ -212,7 +221,13 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             ResolutionMode::MarkResolved {
                 allow_markers: args.allow_markers,
             },
+            args.json,
         );
+    }
+    if args.json {
+        return Err(CliError::Resolve(
+            "--json requires an explicit non-interactive mode (--list, --show, --extract, --take, or --mark-resolved)".to_owned(),
+        ));
     }
     if let Some(raw_tool) = args.tool.as_deref() {
         let (explicit_tool, effective_paths) =
@@ -407,10 +422,35 @@ fn render_conflict_list(
     Ok(out)
 }
 
-fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>) -> Result<(), CliError> {
-    let out = render_conflict_list(ctx, rev_expr, &[])?;
+fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>, as_json: bool) -> Result<(), CliError> {
+    if !as_json {
+        let out = render_conflict_list(ctx, rev_expr, &[])?;
+        return write_stdout(&out);
+    }
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let idx = super::open_index_read_only(&repo)?;
+    let target = load_target_revision(&repo, &idx, rev_expr)?;
+    let conflicts = conflict_entries(&target.flat);
+    let wc_state = if target.is_wc {
+        Some(WcState::load(&repo)?)
+    } else {
+        None
+    };
+    let mut items = Vec::with_capacity(conflicts.len());
+    for (path, entry) in &conflicts {
+        let conflict = load_conflict(&repo, &entry.target)?;
+        let summary = conflict::summarize_multi(repo.store(), &conflict)?;
+        let modified = match &wc_state {
+            Some(state) => is_conflict_modified_on_disk(&repo, state, path, &conflict)?,
+            None => false,
+        };
+        items.push((path.clone(), summary, modified));
+    }
+    let out = json_output::format_list_json(&target.rev_id, target.is_wc, &items);
     write_stdout(&out)
 }
+
+use json_output::write_conflict_summary_fields;
 
 fn load_working_copy(repo: &Repo, idx: &OpIndex) -> Result<TargetRevision, CliError> {
     load_target_revision(repo, idx, None)
@@ -487,6 +527,7 @@ fn extract_side(
     dest: &Path,
     side_arg: ConflictSideArg,
     raw_paths: &[PathBuf],
+    as_json: bool,
 ) -> Result<(), CliError> {
     if raw_paths.len() != 1 {
         return Err(CliError::Resolve(
@@ -549,6 +590,18 @@ fn extract_side(
         }
     }
 
+    if as_json {
+        let out = json_output::format_extract_json(
+            &target.rev_id,
+            target.is_wc,
+            &resolved,
+            &side_label,
+            dest,
+            side.kind,
+        );
+        return write_stdout(&out);
+    }
+
     let text = format!(
         "extracted {side_label} side of {} to {}\n",
         escape(&resolved),
@@ -564,6 +617,7 @@ fn apply_resolution(
     all: bool,
     raw_paths: &[PathBuf],
     mode: ResolutionMode,
+    as_json: bool,
 ) -> Result<(), CliError> {
     if all && !raw_paths.is_empty() {
         return Err(CliError::Resolve(
@@ -769,6 +823,25 @@ fn apply_resolution(
         None
     };
 
+    if as_json {
+        let out = json_output::format_apply_json(
+            mode,
+            &pre_target.rev_id,
+            pre_target.is_wc,
+            &op,
+            &rewrite.resolved_id,
+            &rewrite.created,
+            &resolved_details,
+            checkout_report.as_ref(),
+        );
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| write_stdout(&out))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            });
+    }
+
     let text = render_resolved(&resolved_details, checkout_report.as_ref());
     write_stdout(&text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
@@ -849,13 +922,13 @@ fn apply_tool_workflow(
     mergetool::validate_tool(&tool, configured_cmd.as_deref())?;
 
     let key_store = KeyStore::device_default()?;
-    let (mut current_target_rev, is_wc, resolved_paths, snapshot_op, verified_key_store) = {
+    let verified;
+    let (mut current_target_rev, is_wc, resolved_paths, snapshot_op) = {
         let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
         super::undo::refuse_git_in_progress(&repo, force)?;
         let mut idx = super::open_index_write(&repo)?;
-        let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
-        let signer =
-            LazySigner::from_verified(&repo, verified_key_store.clone(), SystemClock.now())?;
+        verified = ensure_key_store_outside_repo(repo.root(), &key_store)?;
+        let signer = LazySigner::from_verified(&repo, verified.clone(), SystemClock.now())?;
         let paths = if all {
             Vec::new()
         } else {
@@ -908,13 +981,7 @@ fn apply_tool_workflow(
         } else {
             pre_target.rev_id
         };
-        (
-            target_rev,
-            pre_target.is_wc,
-            resolved_paths,
-            report.op,
-            verified_key_store,
-        )
+        (target_rev, pre_target.is_wc, resolved_paths, report.op)
     };
     // `repo` and its OS file lock are now dropped before any external merge tool runs.
 
@@ -948,7 +1015,7 @@ fn apply_tool_workflow(
             let (new_target_rev, checkout_report) = commit_tool_resolution(
                 ctx,
                 force,
-                &verified_key_store,
+                &verified,
                 &current_target_rev,
                 is_wc,
                 path,
@@ -1075,8 +1142,7 @@ fn commit_tool_resolution(
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer = LazySigner::from_verified(&repo, key_store.clone(), SystemClock.now())?;
-    let mut bridge =
-        super::prepare_before_snapshot(&repo, &mut idx, &signer, signer.verified_key_store())?;
+    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
 
     let target = if is_wc {
         load_target_revision(&repo, &idx, None)?
@@ -1706,6 +1772,11 @@ fn scan_dir_into_flat(
                 "path contains a name a tree cannot hold",
             )));
         }
+        if is_hfs_repository_alias(&name) {
+            return Err(CliError::Kernel(KernelError::InvalidParams(
+                "path contains a repository directory alias",
+            )));
+        }
         children.push((name, entry.path()));
     }
     children.sort_by(|a, b| a.0.cmp(&b.0));
@@ -2191,5 +2262,6 @@ mod interactive;
 use interactive::resolve_interactive_in;
 use interactive::{resolve_interactive, show_conflicts};
 
+mod json_output;
 #[cfg(test)]
 mod tests;
