@@ -4,7 +4,7 @@
 
 This document defines the M2 history objects, the Operation_Log and the files next to it, so that an independent verifier can be written from it and the M1 format specification alone. M2 changes no M1 tag or encoding (M2 Requirement 2.1).
 
-Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`), and the golden vectors in `crates/pqvcs-kernel/vectors/history/`, which `crates/pqvcs-kernel/tests/integration/golden_history.rs` checks against both the kernel and an independent reference encoder. Historical requirement numbers such as "Requirement N.M" and "M1 Req. N.M" are internal milestone labels not shipped in this repository.
+Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`), and the golden vectors in `crates/pqvcs-kernel/vectors/history/`, which `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` checks against both the kernel and an independent reference encoder. Historical requirement numbers such as "Requirement N.M" and "M1 Req. N.M" are internal milestone labels not shipped in this repository.
 
 ## 1. Conventions
 
@@ -136,7 +136,7 @@ Vector `tree.txt`, case `sha512`: one file `a` pointing at the SHA-512 Object_ID
 
 ## 4. Room for encrypted objects (E11)
 
-The E11 format check (`docs/research/m2-e11-tree-format-check.md`) asked whether an M2 Tree can later point at a Phase 2 encrypted object without a new Tree version and without changing any existing ID. The answer is yes, because the formats follow these rules (Requirement 3):
+The E11 format check asked whether an M2 Tree can later point at a Phase 2 encrypted object without a new Tree version and without changing any existing ID. The answer is yes, because the formats follow these rules (Requirement 3):
 
 1. **A Tree_Entry holds its name, its kind and its target Object_ID, and nothing else** (Requirement 3.1). No plaintext size, plaintext digest, content type or line-ending flag of the target appears in a Tree, so nothing about a restricted target leaks and no field has to be added later.
 2. **The kind says what to put on disk, not which object kind the target is.** The target's own domain tag says whether it is a blob, a manifest, a Tree, a Conflict or, later, a sealed object (Requirement 3.3). A Tree accepts an Object_ID of any object kind as the target of any Entry_Kind.
@@ -489,7 +489,7 @@ Vector `stored-record.txt`, case `snapshot-operation`: the payload is the `snaps
 00001213 {sig_bytes}                          ; 3 enc(signature), 4,627 bytes
 ```
 
-The frame that `OpLogFile::append` writes for it, 5,133 bytes, which `stored_record_frames_are_what_the_operation_log_writes` in `golden_history.rs` checks against a real file:
+The frame that `OpLogFile::append` writes for it, 5,133 bytes, which `stored_record_frames_are_what_the_operation_log_writes` in `backend_golden_history.rs` checks against a real file:
 
 ```hex stored-record.txt snapshot-operation frame
 00001405    ; length: 5,125 bytes
@@ -567,7 +567,7 @@ The two composite cases hold the same key bytes bound to different algorithm IDs
 
 ### WC_State (`pqvcs/wcstate/v1`)
 
-`.ord/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The layout implemented in `crates/pqvcs-cli/src/wc/state.rs` (golden vectors: `crates/pqvcs-kernel/vectors/history/wc-state.txt`):
+`.ord/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The layout implemented in `crates/pqvcs-cli-core/src/wc/state.rs` (golden vectors: `crates/pqvcs-kernel/vectors/history/wc-state.txt`):
 
 | # | Field | Encoding |
 | --- | --- | --- |

@@ -91,7 +91,7 @@
       "when": "cryptographic verification failed (spelling follows `crates/pqvcs-kernel/src/error.rs`)"
     }
   ],
-  "positionRule": "3.1a Position rule for InvalidValue and ScopeMismatch. This is the FD-15 checker convention (`check_vectors.py`): for a U field the position is the LAST (least significant) byte of the 8; for a B, D or K field it is the first content byte after the N prefix; for an N count it is its first byte. Examples: rootdigest purpose field at 20..27 -> 27; capsule kind at 17..24 -> 24; foreign-domain action -> the first domain content byte. Corpus rows that predate this rule and disagree are listed in section 7.",
+  "positionRule": "3.1a Position rule for InvalidValue and ScopeMismatch. This is the FD-15 checker convention: for a U field the position is the LAST (least significant) byte of the 8; for a B, D or K field it is the first content byte after the N prefix; for an N count it is its first byte. Examples: rootdigest purpose field at 20..27 -> 27; capsule kind at 17..24 -> 24; foreign-domain action -> the first domain content byte. Corpus rows that predate this rule and disagree are listed in section 7.",
   "proofErrorNamespaces": [
     {
       "family": "sections 1/2 subject replay",
@@ -129,7 +129,7 @@
   "schema": "m4-standalone-error-map/v1",
   "sourceWireTable": {
     "path": "docs/m4/approved-wire-table.json",
-    "sha256": "800f9d243ba722cac06d7db2bbdc1d9d1f56241cb0b8acb0332f493917ab425a"
+    "sha256": "aceb2b0b0eb10a020a3828f8e7fe6aa8eb21228ee98ca3aa0d7a08b46c4ee8dc"
   },
   "stateErrorRule": "semantic/state refusals without an authenticated byte offset use offset 0 and a stable field/predicate name; they never carry payload bytes",
   "status": "private-candidate"

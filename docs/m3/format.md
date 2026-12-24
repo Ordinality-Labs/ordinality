@@ -4,7 +4,7 @@
 
 This document defines the Git bridge objects and the bytes that tie Git commits to Revisions. An independent verifier needs this document, the [M1 specification](../format-spec/README.md) and the [M2 formats](../m2/format.md). Existing layouts are not repeated here.
 
-Sources, highest first: the kernel ([Git formats](../../crates/pqvcs-kernel/src/git.rs), [object dispatch](../../crates/pqvcs-kernel/src/object.rs), [entry kinds](../../crates/pqvcs-kernel/src/history.rs) and [Operation types](../../crates/pqvcs-kernel/src/record/localop.rs)), the [golden vectors](../../crates/pqvcs-kernel/vectors/git/) and their [reference encoder](../../crates/pqvcs-kernel/tests/reference/git.rs), and the [M3 design](../../.kiro/specs/m3-colocated-git/design.md#data-models). “Requirement N.M” below refers to the [M3 requirements](../../.kiro/specs/m3-colocated-git/requirements.md).
+Sources, highest first: the kernel ([Git formats](../../crates/pqvcs-kernel/src/git.rs), [object dispatch](../../crates/pqvcs-kernel/src/object.rs), [entry kinds](../../crates/pqvcs-kernel/src/history.rs) and [Operation types](../../crates/pqvcs-kernel/src/record/localop.rs)), and the [golden vectors](../../crates/pqvcs-kernel/vectors/git/) and their [reference encoder](../../crates/pqvcs-kernel/tests/integration/reference/git.rs). Historical requirement numbers such as "Requirement N.M" below are internal milestone labels not shipped in this repository.
 
 ## 1. Conventions
 
@@ -129,7 +129,7 @@ Each Foreign_Entry records a Git tree entry that the [M2 Tree](../m2/format.md#3
 
 In addition to an undefined format, wrong Git_ID length or invalid Object_ID, the decoder rejects an undefined origin, a mode above `u32::MAX`, or out-of-order or repeated paths. Path order is checked after the end-of-record check. The writer's constructor sorts by path and refuses duplicate paths and foreign Git_IDs of another format.
 
-Decoding does not parse the body, recompute the Git_ID or resolve the Revision. Those are verification checks: hash the body as a `commit`, parse it as in section 5, resolve the Revision as a Change, and compare its parents in order with the body's parents that were mapped when the record was added. Across the Operation_Log one Git_ID must not map to two Revisions (Requirement 15; [design's Verify rules](../../.kiro/specs/m3-colocated-git/design.md#cli-verify-requirement-15)).
+Decoding does not parse the body, recompute the Git_ID or resolve the Revision. Those are verification checks: hash the body as a `commit`, parse it as in section 5, resolve the Revision as a Change, and compare its parents in order with the body's parents that were mapped when the record was added. Across the Operation_Log one Git_ID must not map to two Revisions (Requirement 15).
 
 ### Worked examples: SHA-1 commit records
 
@@ -377,7 +377,7 @@ f3d5a509e7f8579ba9efba252c1ef42474afbcaa5846582ddb16509d8ab1c7768d4006c9a13407ca
 
 ## 5. Parsing a Git commit body
 
-[The kernel parser](../../crates/pqvcs-kernel/src/git.rs#L602) takes the Object_Format and the body, not the loose-object header. It scans bytes up to the first empty LF-terminated line. A line ends at LF and excludes that LF; nothing else is stripped. In particular, CRLF is not normalized, a line containing only spaces or CR is not empty, and bodies need not be UTF-8. The message is all bytes after the empty line, unchanged. It can be empty, can contain header-like text and need not end in LF.
+[The kernel parser](../../crates/pqvcs-kernel/src/git.rs#L686) takes the Object_Format and the body, not the loose-object header. It scans bytes up to the first empty LF-terminated line. A line ends at LF and excludes that LF; nothing else is stripped. In particular, CRLF is not normalized, a line containing only spaces or CR is not empty, and bodies need not be UTF-8. The message is all bytes after the empty line, unchanged. It can be empty, can contain header-like text and need not end in LF.
 
 A nonempty line must pass the rule for the current stage in this order:
 
@@ -404,7 +404,7 @@ The `sha1-fixed-commit` and `sha256-fixed-commit` examples in section 3 exercise
 
 ### Advisory provenance trailers on export
 
-When `git_provenance_trailers` is enabled in `.ord/config` (default `false`), Git commit export (`crates/pqvcs-cli/src/git/objects.rs` and `crates/pqvcs-cli/src/git/export.rs`) appends optional Git trailers to the exported commit message:
+When `git_provenance_trailers` is enabled in `.ord/config` (default `false`), Git commit export (`crates/pqvcs-cli-git/src/git/objects.rs` and `crates/pqvcs-cli-git/src/git/export.rs`) appends optional Git trailers to the exported commit message:
 
 - `Ord-Signer: <Key_ID hex>`: 96 lowercase ASCII hex digits for the change's signing `Key_ID`.
 - `Ord-Agent-Run: <Run_ID hex>`: lowercase ASCII hex digits for the agent `Run_ID` (emitted only when the change was recorded inside an agent run).
@@ -751,7 +751,7 @@ c9420ccb0b63e5ed275ad3ef92852682e7af3d7d0d6edfea286c1baef161689934ddcd015ac8ce82
 
 ## 9. Local bridge files (design)
 
-The [M3 Data Models](../../.kiro/specs/m3-colocated-git/design.md#data-models) also specify these local files. They are not canonical objects or inputs to offline verification. The CLI readers and writers for these layouts are not in this snapshot.
+The M3 design also specifies these local files. They are not canonical objects or inputs to offline verification. The CLI readers and writers for these layouts are not in this snapshot.
 
 | File | Text layout | Notes |
 | --- | --- | --- |
@@ -761,4 +761,4 @@ The [M3 Data Models](../../.kiro/specs/m3-colocated-git/design.md#data-models) a
 
 ## 10. How the worked examples were checked
 
-All 27 cases in the six vector files are shown (Requirements 2.10, 19.2). The worked blocks and known-answer table were compared with the named fields byte for byte. The object and payload digests were recomputed over the canonical encodings; the Git_IDs were recomputed over the Git object headers and bodies and checked with `git hash-object`. The cross-references between the vectors were checked separately. The repository's [golden tests](../../crates/pqvcs-kernel/tests/golden_git.rs) check the vectors against both the reference encoder and the kernel; they do not read this document.
+All 27 cases in the six vector files are shown (Requirements 2.10, 19.2). The worked blocks and known-answer table were compared with the named fields byte for byte. The object and payload digests were recomputed over the canonical encodings; the Git_IDs were recomputed over the Git object headers and bodies and checked with `git hash-object`. The cross-references between the vectors were checked separately. The repository's [golden tests](../../crates/pqvcs-kernel/tests/integration/golden_git.rs) check the vectors against both the reference encoder and the kernel; they do not read this document.

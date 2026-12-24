@@ -117,6 +117,7 @@ NEXT_ACTIONS = {
     "ERR_PCC_WITNESS_QUORUM_INSUFFICIENT": "obtain-witness-quorum",
     "ERR_PCC_WITNESS_STALE": "refresh-witness-evidence",
     "ERR_PCC_WITNESS_MISMATCH": "rebind-witness-evidence",
+    "ERR_PCC_WITNESS_INTERSECTION_INSUFFICIENT": "reconcile-witness-quorum-intersection",
     "ERR_ACW_SCHEMA_UNSUPPORTED": "use-supported-warrant",
     "ERR_ACW_UNKNOWN_FIELD": "remove-unknown-field",
     "ERR_ACW_NONCANONICAL": "reencode-canonical",

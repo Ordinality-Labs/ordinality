@@ -181,9 +181,10 @@ generic digest or mismatch code when both describe the same first failure.
 | `ERR_PCC_PUBLICATION_RACE` | No-replace publication finds an existing or changed target, or the observed pre-publication head changed. | R12, R14, R20, R24 | `refresh-and-retry` |
 | `ERR_PCC_PUBLICATION_INDETERMINATE` | Publication may have completed but parent sync or final reread failed; acceptance is indeterminate until explicit reconciliation. | R11, R12, R14 | `reconcile-publication` |
 | `ERR_PCC_WITNESS_REQUIRED` | Policy requires witness/quorum or strict-witness evidence and the required evidence is absent. | R12, R14 | `supply-required-witness` |
-| `ERR_PCC_WITNESS_QUORUM_INSUFFICIENT` | Witness evidence does not establish the required distinct-operator quorum or intersection. | R12, R14 | `obtain-witness-quorum` |
+| `ERR_PCC_WITNESS_QUORUM_INSUFFICIENT` | Witness evidence does not establish the required distinct-operator quorum. | R12, R14 | `obtain-witness-quorum` |
 | `ERR_PCC_WITNESS_STALE` | Required witness intake or check-clock evidence is stale under the policy freshness bound. | R12, R14 | `refresh-witness-evidence` |
 | `ERR_PCC_WITNESS_MISMATCH` | Witness/quorum bytes, signatures, roster operators, head, tree/cut roots, or publication position contradict the bound publication. | R12, R14 | `rebind-witness-evidence` |
+| `ERR_PCC_WITNESS_INTERSECTION_INSUFFICIENT` | Protected-write reconciliation finds an insufficient witness quorum intersection under the policy threshold. | R12, R14 | `reconcile-witness-quorum-intersection` |
 
 ### 3.3 ACW codes
 
@@ -255,6 +256,7 @@ supply-required-witness
 obtain-witness-quorum
 refresh-witness-evidence
 rebind-witness-evidence
+reconcile-witness-quorum-intersection
 use-supported-warrant
 supply-complete-warrant
 reissue-warrant
@@ -499,7 +501,7 @@ semantic refusal in a decode-only harness is acceptable.
 | TP-WIT-003 | L3 | Witness evidence is present only as a content reference and the object is not supplied. | R12, R13, R14 | `ERR_PCC_MISSING_OBJECT`, exact witness object field |
 | TP-WIT-004 | L1-L3 | Supply one fewer distinct roster operator than the required quorum. | R12, R14 | `ERR_PCC_WITNESS_QUORUM_INSUFFICIENT`, `publication.witness.quorum` |
 | TP-WIT-005 | L1-L3 | Duplicate one operator while claiming distinct-operator quorum. | R12, R14 | `ERR_PCC_WITNESS_QUORUM_INSUFFICIENT`, duplicate operator field |
-| TP-WIT-006 | L1-L3 | Required witness/check intersection is below the policy threshold. | R12, R14 | `ERR_PCC_WITNESS_QUORUM_INSUFFICIENT`, exact intersection field |
+| TP-WIT-006 | L1-L3 | Required witness/check intersection is below the policy threshold. | R12, R14 | `ERR_PCC_WITNESS_INTERSECTION_INSUFFICIENT`, exact intersection field |
 | TP-WIT-007 | L1-L3 | Pair/intake clock exceeds the policy freshness bound. | R12, R14 | `ERR_PCC_WITNESS_STALE`, exact intake/pair clock field |
 | TP-WIT-008 | L1-L3 | Check clock exceeds the policy freshness bound. | R12, R14 | `ERR_PCC_WITNESS_STALE`, exact check-clock field |
 | TP-WIT-009 | L1-L3 | Mutate strict-witness signature, native head payload, tree/cut root, origin, roster operator, or publication position; one subcase each. | R12, R14 | `ERR_PCC_WITNESS_MISMATCH`, exact witness field, nested M4 witness/crypto cause |

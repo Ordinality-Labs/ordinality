@@ -2,8 +2,8 @@
 
 Run `python docs/m4/gen_wire_table.py` to regenerate both files and
 `python docs/m4/gen_wire_table.py --check` to fail when they are stale.
-Citations name `.kiro/specs/m4-server-core/{design,requirements,tasks}.md` at
-labs/master f54ac66424d770302dee747409e1f2048fa5d5e9 ("D:" design.md heading,
+Citations name the historical M4 server-core specification at
+labs/master f54ac66424d770302dee747409e1f2048fa5d5e9 ("D:" design heading,
 "R:" requirement number, "T:" task, "FD15:" FD-15 corpus file).
 """
 
@@ -56,7 +56,7 @@ ERRORS = [
     ("EcdsaFailed / HssFailed / MlDsaFailed", "cryptographic verification failed (spelling follows `crates/pqvcs-kernel/src/error.rs`)", "offset 0 of the signature slot", "Crypto(CryptoErrorClass)"),
 ]
 
-POSITION_RULE = ("3.1a Position rule for InvalidValue and ScopeMismatch. This is the FD-15 checker convention (`check_vectors.py`): "
+POSITION_RULE = ("3.1a Position rule for InvalidValue and ScopeMismatch. This is the FD-15 checker convention: "
     "for a U field the position is the LAST (least significant) byte of the 8; for a B, D or K field it is the first content byte after the N prefix; for an N count it is its first byte. "
     "Examples: rootdigest purpose field at 20..27 -> 27; capsule kind at 17..24 -> 24; foreign-domain action -> the first domain content byte. "
     "Corpus rows that predate this rule and disagree are listed in section 7.")
@@ -91,7 +91,7 @@ DECISIONS = [
      "Replace the grammar rows; no stored data exists because admission is off."),
     ("DW-05", "envelope/v2 trailing slots",
      "Layout is the FD-15 R32b structural form: the v1 prefix through the empty M1 field, then D(domain), D(journal), U(seq), D(repo), B(merge), three raw-hash refs (evidence, policy, time), U(identitySize), B(identityRoot).",
-     "It is the only form that matches the design text ('stamp and identity tuple from land ... same evidence/policy/time refs'). `fd15_complete.py` envelope_v2() has one extra B(hash) slot and a U(2) placeholder tier; regenerate that fixture to this layout.",
+     "It is the only form that matches the design text ('stamp and identity tuple from land ... same evidence/policy/time refs').",
      "Insert the extra slot back in `envelope/v2`; both are one-field changes before any signed vector depends on the bytes."),
     ("DW-06", "delegation/v2 terminal fields",
      "After the v1 fields 1..7 (exactly one scope for the CTX repo): U(maxFiles), U(maxDeletes), U(maxBytes), U(maxOperations), L(B(denyPattern)). Zero budget means 'no additional allowance specified'; core refuses nonzero budget or deny fields it cannot enforce. `delegation/v1` keeps its wire layout unchanged and encodes deny rules with a leading `!` (`0x21`) in field 5b, whereas `delegation/v2` moves them to `denyPatterns`.",
@@ -102,7 +102,7 @@ DECISIONS = [
      "Follows D-05 (core/companion split) and D: Admission registry; least legal and compliance risk.",
      "Flip `activation` for a format once its capability manifest entry exists. Per D-05 a policy rule that needs a companion capability (k=3 with reviewRequired=1, or a required-check rule) is refused at install (Refused{DisabledCapability}) while that capability is off, as R: 12 requires."),
     ("DW-08", "Approval mechanism",
-     "This file is the founder-approved wire table by delegation: Dan's blanket authority of 2026-12-14. Closing evidence for EXT-APPROVED-WIRE-TABLE is the SHA-256 of `docs/m4/approved-wire-table.md` as merged, recorded in `docs/decisions-log.md` by the integrator. Any later edit invalidates it.",
+     "This file is the founder-approved wire table by delegation: Dan's blanket authority of 2026-12-14. Closing evidence for EXT-APPROVED-WIRE-TABLE is the SHA-256 of `docs/m4/approved-wire-table.md` as merged. Any later edit invalidates it.",
      "Matches R: 17.3 ('silent edits ... invalidate the approval'); free and quick.",
      "Revert the PR; the external prerequisite returns to unproduced."),
 ]
@@ -615,5 +615,4 @@ OPERATIONAL_CONTEXTS = "Operational signing contexts (`ord/auth/1`, `ord/copy/1`
 SECTION7_EXTRA = [
     "Grammar written by this table, not covered by any spec hash: review-verdict, checkstmt, evidencemanifest, rulemanifest, scanevidence, release-manifest, intent (DW-04). They need K06 independent review before any capability manifest enables them.",
     "FD-15 corpus rows that disagree with section 3.1a must be regenerated or re-expected before they are goldens: none known after the checker convention was adopted; re-verify when the generator is rerun.",
-    "D-13 and DW-01..DW-08 are not yet in `docs/decisions-log.md` (that file is not in this repo yet); the integrator records them with the SHA-256 when this PR merges.",
 ]

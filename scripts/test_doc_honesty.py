@@ -30,6 +30,18 @@ PUBLIC_DOC_DIRS = (
     Path("docs/m2"),
     Path("docs/m3"),
 )
+SPEC_PATH_CHECK_DIRS = (
+    Path("docs/format-spec"),
+    Path("docs/m2"),
+    Path("docs/m3"),
+    Path("docs/m4"),
+    Path("docs/m5"),
+)
+
+BACKTICK_CRATE_PATH_RE = re.compile(r"`(crates/[^`\s]+)`")
+MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+FORBIDDEN_SPEC_REF_RE = re.compile(r"(?:\.kiro/|docs/decisions-log\.md)")
+FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 # Published NIST algorithm standards allowed as factual algorithm citations.
 # Intentionally excludes FIPS 140 / 140-2 / 140-3 (cryptographic module
@@ -307,6 +319,85 @@ def scan_repository(repo_root: Path) -> list[str]:
     return violations
 
 
+def iter_spec_markdown_files(repo_root: Path) -> list[Path]:
+    """Return sorted M1-M5 spec markdown paths relative to repo_root."""
+    files: list[Path] = []
+    for rel_dir in SPEC_PATH_CHECK_DIRS:
+        abs_dir = repo_root / rel_dir
+        if abs_dir.is_dir():
+            for path in sorted(abs_dir.rglob("*.md")):
+                files.append(path.relative_to(repo_root))
+    return files
+
+
+def _is_placeholder_path(raw: str) -> bool:
+    return "<" in raw or ">" in raw or "*" in raw
+
+
+def scan_spec_paths_in_text(repo_root: Path, rel_path: Path, text: str) -> list[str]:
+    """Check backticked crate paths, relative links, and forbidden refs outside code fences."""
+    violations: list[str] = []
+    rel_posix = rel_path.as_posix()
+    fence_char: str | None = None
+    fence_len = 0
+
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        fence_match = FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)
+            if fence_char is None:
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len and not line[fence_match.end():].strip():
+                fence_char = None
+                fence_len = 0
+            continue
+        if fence_char is not None:
+            continue
+
+        forbidden = FORBIDDEN_SPEC_REF_RE.search(line)
+        if forbidden:
+            violations.append(
+                f"{rel_posix}:{lineno}: forbidden dead spec reference `{forbidden.group(0)}`"
+            )
+
+        for match in BACKTICK_CRATE_PATH_RE.finditer(line):
+            raw = match.group(1)
+            if _is_placeholder_path(raw):
+                continue
+            target = raw.split("#", 1)[0].rstrip(".,;:")
+            if not (repo_root / target).exists():
+                violations.append(
+                    f"{rel_posix}:{lineno}: unresolved crate path `{raw}`"
+                )
+
+        for match in MARKDOWN_LINK_RE.finditer(line):
+            raw = match.group(1)
+            if raw.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            if _is_placeholder_path(raw):
+                continue
+            target = raw.split("#", 1)[0]
+            if not target:
+                continue
+            resolved = (repo_root / rel_path.parent / target).resolve()
+            if not resolved.exists():
+                violations.append(
+                    f"{rel_posix}:{lineno}: unresolved relative markdown link `{raw}`"
+                )
+
+    return violations
+
+
+def scan_spec_paths(repo_root: Path) -> list[str]:
+    """Scan M1-M5 specification markdown files for dead paths, links, and forbidden refs."""
+    violations: list[str] = []
+    for rel in iter_spec_markdown_files(repo_root):
+        content = (repo_root / rel).read_text(encoding="utf-8")
+        violations.extend(scan_spec_paths_in_text(repo_root, rel, content))
+    return violations
+
+
 class DocHonestyRepositoryTests(unittest.TestCase):
     def test_public_docs_pass_honesty_scan(self) -> None:
         files = iter_public_markdown_files(REPO)
@@ -353,6 +444,20 @@ class DocHonestyRepositoryTests(unittest.TestCase):
 
     def test_check_workflow_macos_gate_is_detected(self) -> None:
         self.assertTrue(repo_macos_ci_is_manual_only(REPO))
+
+    def test_spec_paths_and_links_resolve(self) -> None:
+        files = iter_spec_markdown_files(REPO)
+        self.assertIn(Path("docs/format-spec/01-encoding.md"), files)
+        self.assertIn(Path("docs/m2/format.md"), files)
+        self.assertIn(Path("docs/m3/format.md"), files)
+        self.assertIn(Path("docs/m4/approved-wire-table.md"), files)
+        self.assertIn(Path("docs/m5/verifier-contract.md"), files)
+        violations = scan_spec_paths(REPO)
+        self.assertEqual(
+            violations,
+            [],
+            "Spec path-integrity violations found:\n" + "\n".join(violations),
+        )
 
 
 class DocHonestySyntheticTests(unittest.TestCase):
@@ -528,6 +633,54 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(scan_repository(root), [])
+
+    def test_spec_path_check_rejects_missing_paths_broken_links_and_forbidden_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs/m3").mkdir(parents=True)
+            (root / "crates/demo/src").mkdir(parents=True)
+            (root / "crates/demo/src/lib.rs").write_text("", encoding="utf-8")
+            (root / "docs/m3/format.md").write_text(
+                "See `crates/demo/src/missing.rs` and [gone](../m2/missing.md).\n"
+                "Legacy `.kiro/specs/m3/design.md` and `docs/decisions-log.md`.\n",
+                encoding="utf-8",
+            )
+            violations = scan_spec_paths(root)
+            self.assertEqual(len(violations), 3)
+            self.assertTrue(any("crates/demo/src/missing.rs" in v for v in violations))
+            self.assertTrue(any("../m2/missing.md" in v for v in violations))
+            self.assertTrue(any(".kiro/" in v for v in violations))
+
+            (root / "docs/m3/format.md").write_text(
+                "Recorded in `docs/decisions-log.md`.\n",
+                encoding="utf-8",
+            )
+            decisions_violations = scan_spec_paths(root)
+            self.assertEqual(len(decisions_violations), 1)
+            self.assertIn("docs/decisions-log.md", decisions_violations[0])
+
+    def test_spec_path_check_skips_fenced_blocks_and_placeholder_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs/m2").mkdir(parents=True)
+            (root / "docs/m3").mkdir(parents=True)
+            (root / "crates/demo/src").mkdir(parents=True)
+            (root / "crates/demo/src/lib.rs").write_text("", encoding="utf-8")
+            (root / "docs/m2/format.md").write_text("# M2\n", encoding="utf-8")
+            (root / "docs/m3/format.md").write_text(
+                "Valid `crates/demo/src/lib.rs#L1` and [M2](../m2/format.md#m2).\n"
+                "Placeholders `crates/demo/src/<module>.rs`, `crates/*/src/lib.rs`, "
+                "and [example](../m2/<name>.md) are ignored.\n"
+                "External [link](https://example.com/nonexistent) and [anchor](#top) are ignored.\n"
+                "```text\n"
+                "Inside fence: `crates/missing/file.rs` .kiro/specs/foo docs/decisions-log.md [bad](../nope.md)\n"
+                "```\n"
+                "~~~sh\n"
+                "Inside tilde fence: `crates/also/missing.rs` .kiro/bar\n"
+                "~~~\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(scan_spec_paths(root), [])
 
 
 if __name__ == "__main__":
