@@ -71,20 +71,25 @@ select:focus-visible,
 
 /* Topbar */
 .topbar {
-  height: 48px;
+  min-height: 48px;
+  height: auto;
   flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  padding: 0 16px;
+  gap: 8px 12px;
+  padding: 6px 16px;
   background-color: var(--surface);
   border-bottom: 1px solid var(--hairline);
 }
 
 .topbar-left {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
+  min-width: 0;
 }
 
 .wordmark {
@@ -105,8 +110,10 @@ select:focus-visible,
 
 .breadcrumb {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   font-family: var(--font-mono);
   font-size: 12px;
 }
@@ -128,8 +135,10 @@ select:focus-visible,
 
 .topbar-right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
+  min-width: 0;
 }
 
 .status-badge-btn {
@@ -160,10 +169,11 @@ select:focus-visible,
 
 /* Three-Column Grid */
 .workbench-grid {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 240fr) minmax(0, 460fr) minmax(0, 578fr);
   flex: 1;
   min-height: 0;
-  overflow: hidden;
+  overflow-x: visible;
 }
 
 .section-label {
@@ -175,10 +185,10 @@ select:focus-visible,
   color: var(--subtle);
 }
 
-/* Left Rail (240px) */
+/* Left Rail (proportional 240fr) */
 .left-rail {
-  width: 240px;
-  flex: 0 0 240px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   border-right: 1px solid var(--hairline);
   background-color: var(--canvas);
   padding: 16px;
@@ -290,6 +300,7 @@ select:focus-visible,
 
 .tree-agent-scope {
   display: inline-block;
+  max-width: 100%;
   margin-top: 6px;
   padding: 2px 6px;
   border-radius: 4px;
@@ -297,6 +308,7 @@ select:focus-visible,
   background-color: var(--canvas);
   font-size: 10px;
   color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 .tree-node.is-active .tree-agent-scope {
@@ -304,10 +316,10 @@ select:focus-visible,
   color: var(--cobalt);
 }
 
-/* Center Action Stream (460px) */
+/* Center Action Stream (proportional 460fr) */
 .center-stream {
-  width: 460px;
-  flex: 0 0 460px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   overflow-y: auto;
   border-right: 1px solid var(--hairline);
   background-color: var(--canvas);
@@ -371,16 +383,20 @@ select:focus-visible,
 
 .card-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 4px 8px;
   font-family: var(--font-mono);
   font-size: 11px;
 }
 
 .card-badges {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .card-id {
@@ -459,6 +475,7 @@ select:focus-visible,
 
 .card-actions-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -478,6 +495,9 @@ select:focus-visible,
   color: var(--surface);
   font-size: 12px;
   font-weight: 500;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
 }
 
 .btn-primary:hover {
@@ -494,8 +514,10 @@ select:focus-visible,
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 500;
-  white-space: nowrap;
-  flex-shrink: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  flex-shrink: 1;
 }
 
 .btn-outline:hover {
@@ -550,6 +572,7 @@ select:focus-visible,
 
 .dry-run-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -581,6 +604,7 @@ select:focus-visible,
 
 .dry-run-files li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -604,6 +628,7 @@ select:focus-visible,
 .dry-run-controls {
   margin-top: 10px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -626,10 +651,10 @@ select:focus-visible,
   color: var(--muted);
 }
 
-/* Right Detail Inspector (520px+) */
+/* Right Detail Inspector (proportional 578fr) */
 .right-inspector {
-  flex: 1;
-  min-width: 520px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   overflow-y: auto;
   background-color: var(--surface);
   padding: 20px;
@@ -642,6 +667,7 @@ select:focus-visible,
 
 .inspector-title-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -670,6 +696,7 @@ select:focus-visible,
 .inspector-tabs {
   margin-top: 12px;
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   border-bottom: 1px solid var(--hairline);
 }
@@ -745,8 +772,10 @@ select:focus-visible,
 
 .diff-card-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 4px 8px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--hairline);
   background-color: var(--canvas);
@@ -832,9 +861,10 @@ select:focus-visible,
 
 .checklist-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 4px 12px;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--hairline);
 }
@@ -846,6 +876,8 @@ select:focus-visible,
 
 .checklist-row dt {
   color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .checklist-row dd {
@@ -853,14 +885,23 @@ select:focus-visible,
   font-weight: 500;
   color: var(--ink);
   text-align: right;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .proof-card-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 12px;
+}
+
+.proof-card-top > div {
+  min-width: 0;
+  flex: 1 1 180px;
 }
 
 .proof-title {
