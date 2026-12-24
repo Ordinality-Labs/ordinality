@@ -4,14 +4,17 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Write};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::Mutex;
 
 use pqvcs_cli_core::CliError;
+
+mod batch;
+pub use batch::Batch;
 
 /// The oldest Git version the bridge supports.
 const MINIMUM_VERSION: (u32, u32, u32) = (2, 34, 0);
@@ -73,79 +76,6 @@ pub struct Unavailable(
     pub &'static str,
 );
 
-/// A long-running Git child with piped input and output.
-///
-/// The child implements [`Read`], [`BufRead`], and [`Write`]. Its standard
-/// error is null: batch protocols report protocol errors on standard output,
-/// and an unpiped error stream cannot deadlock the child while the Bridge is
-/// waiting for an answer. Dropping the child closes its input and terminates
-/// it if it does not exit by itself.
-#[derive(Debug)]
-pub struct Batch {
-    child: Child,
-    stdin: Option<BufWriter<ChildStdin>>,
-    stdout: BufReader<ChildStdout>,
-}
-
-impl Read for Batch {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.stdout.read(buf)
-    }
-}
-
-impl BufRead for Batch {
-    fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        self.stdout.fill_buf()
-    }
-
-    fn consume(&mut self, amt: usize) {
-        self.stdout.consume(amt);
-    }
-}
-
-impl Write for Batch {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match &mut self.stdin {
-            Some(stdin) => stdin.write(buf),
-            None => Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "batch stdin is closed",
-            )),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match &mut self.stdin {
-            Some(stdin) => stdin.flush(),
-            None => Ok(()),
-        }
-    }
-}
-
-impl Drop for Batch {
-    fn drop(&mut self) {
-        if let Some(mut stdin) = self.stdin.take() {
-            let _ = stdin.flush();
-            drop(stdin);
-        }
-        if matches!(self.child.try_wait(), Ok(Some(_))) {
-            return;
-        }
-        for delay_ms in [0u64, 1, 2, 5, 10, 20, 50] {
-            if delay_ms == 0 {
-                std::thread::yield_now();
-            } else {
-                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-            }
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
-                return;
-            }
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 type GitVersion = (u32, u32, u32);
 type VersionCache = BTreeMap<PathBuf, GitVersion>;
 
@@ -189,12 +119,20 @@ fn current_executable_override() -> Option<PathBuf> {
     EXECUTABLE_OVERRIDE.with(|cell| cell.borrow().clone())
 }
 
+pub(crate) fn effective_ord_git() -> Option<OsString> {
+    current_executable_override()
+        .map(PathBuf::into_os_string)
+        .or_else(|| pqvcs_cli_core::env::var_os("ORD_GIT"))
+}
+
+pub(crate) fn effective_ord_git_bytes() -> Option<Vec<u8>> {
+    effective_ord_git().map(|value| value.as_encoded_bytes().to_vec())
+}
+
 impl ExecutableEnvKey {
     fn current() -> Self {
         Self {
-            ord_git: current_executable_override()
-                .map(PathBuf::into_os_string)
-                .or_else(|| pqvcs_cli_core::env::var_os("ORD_GIT")),
+            ord_git: effective_ord_git(),
             path: pqvcs_cli_core::env::var_os("PATH"),
             pathext: pqvcs_cli_core::env::var_os("PATHEXT"),
             msystem: pqvcs_cli_core::env::var_os("MSYSTEM"),
@@ -305,27 +243,57 @@ impl Git {
         &self.work_tree
     }
 
-    /// Runs one remote Git transport command (`fetch` or `push`) with inherited
-    /// stdio so progress, remote hooks, pull request links, and interactive
-    /// authentication prompts reach the user.
+    /// Runs one remote Git transport command (`fetch`, `push`, `lfs`, or
+    /// `submodule`) with inherited stdio so progress, remote hooks, pull
+    /// request links, and interactive authentication prompts reach the user.
     ///
     /// Keeps [`REMOVED_ENVIRONMENT`] scrubbing and [`HOOKS_OVERRIDE`] active,
     /// and only disables `GIT_TERMINAL_PROMPT` when standard input is not a
     /// terminal.
     pub fn run_interactive(&self, args: &[&OsStr]) -> Result<(), CliError> {
-        self.run_interactive_with_tty(args, io::stdin().is_terminal())
+        self.run_interactive_inner(args, io::stdin().is_terminal(), false)
     }
 
+    /// Runs one interactive Git command (specifically `ord git push` when push
+    /// hooks are enabled) with inherited stdio and [`REMOVED_ENVIRONMENT`]
+    /// scrubbing, omitting [`HOOKS_OVERRIDE`] so repository hooks such as
+    /// `pre-push` and `git-lfs pre-push` execute normally.
+    pub fn run_interactive_with_hooks(&self, args: &[&OsStr]) -> Result<(), CliError> {
+        self.run_interactive_inner(args, io::stdin().is_terminal(), true)
+    }
+
+    #[cfg(all(test, unix))]
     pub(crate) fn run_interactive_with_tty(
         &self,
         args: &[&OsStr],
         stdin_is_tty: bool,
     ) -> Result<(), CliError> {
+        self.run_interactive_inner(args, stdin_is_tty, false)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn run_interactive_with_hooks_and_tty(
+        &self,
+        args: &[&OsStr],
+        stdin_is_tty: bool,
+    ) -> Result<(), CliError> {
+        self.run_interactive_inner(args, stdin_is_tty, true)
+    }
+
+    fn run_interactive_inner(
+        &self,
+        args: &[&OsStr],
+        stdin_is_tty: bool,
+        allow_hooks: bool,
+    ) -> Result<(), CliError> {
         let mut command = Command::new(&self.exe);
         command
             .arg(prefixed_os("--git-dir=", &self.git_dir))
-            .arg(prefixed_os("--work-tree=", &self.work_tree))
-            .args(["-c", HOOKS_OVERRIDE])
+            .arg(prefixed_os("--work-tree=", &self.work_tree));
+        if !allow_hooks {
+            command.args(["-c", HOOKS_OVERRIDE]);
+        }
+        command
             .args(args)
             .current_dir(&self.work_tree)
             .stdin(Stdio::inherit())
@@ -553,6 +521,16 @@ impl Git {
     }
 }
 
+/// Seeds the in-process selected-executable cache for the current environment
+/// selection key when warm `config-cache` validation confirms `exe`.
+pub(crate) fn cache_selected_executable(exe: PathBuf) {
+    let key = ExecutableEnvKey::current();
+    SELECTED_EXECUTABLES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, exe);
+}
+
 /// The Git executable the next lookup would use, resolved like [`Git::find`]
 /// resolves it, without starting the executable. Positive results are cached
 /// per environment selection key for this process.
@@ -625,11 +603,7 @@ fn spawn_batch(mut command: Command, name: &str) -> Result<Batch, CliError> {
         let _ = child.wait();
         return Err(git_error(name, None, "Git child stdout was not piped"));
     };
-    Ok(Batch {
-        child,
-        stdin: Some(BufWriter::new(stdin)),
-        stdout: BufReader::new(stdout),
-    })
+    Ok(Batch::new(child, stdin, stdout))
 }
 
 /// Runs a configured command with input on its stdin and returns stdout.

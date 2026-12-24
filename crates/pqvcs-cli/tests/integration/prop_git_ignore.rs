@@ -21,8 +21,8 @@ use pqvcs_cli::commands::status::StatusArgs;
 use proptest::prelude::*;
 
 use crate::common::git::{git_stdin, init_default_in_process, status_output_in_process};
-use crate::common::{self, assert_checked_action, OrdHarness};
-use crate::git_common::{append_git_config, git, init_git, RepoTemplate};
+use crate::common::{self, OrdHarness};
+use crate::git_common::{append_git_config, init_git, RepoTemplate};
 
 const CASES: u32 = 100;
 
@@ -127,7 +127,7 @@ enum Excludes {
     Default(Vec<String>),
     /// `core.excludesFile` in the Repository's own `.git/config`.
     Local(Vec<String>),
-    /// `core.excludesFile` in the global `$HOME/.gitconfig`.
+    /// `core.excludesFile` in the global `$XDG_CONFIG_HOME/git/config`.
     Global(Vec<String>),
     /// An empty value: Git reads no exclude file at all, not even the default
     /// one, although that file is there.
@@ -394,18 +394,45 @@ fn default_excludes(ord: &OrdHarness) -> PathBuf {
     ord.dir().join(".config").join("git").join("ignore")
 }
 
-fn set_excludes(ord: &OrdHarness, scope: &str, file: &Path) {
-    let value = file.to_string_lossy().into_owned();
-    let output = git(ord, ["config", scope, "core.excludesFile", value.as_str()]);
-    assert_checked_action(&output, "set core.excludesFile");
+/// Formats a value as a double-quoted Git config string, escaping backslashes
+/// and quotes so Windows paths and special characters round-trip cleanly.
+fn git_config_quote(value: &str) -> String {
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            _ => quoted.push(ch),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
-/// Points `core.excludesFile` in `scope` at a file beside the work tree, so
-/// that the Snapshot never sees the file itself, and fills that file.
-fn write_scoped(ord: &OrdHarness, scope: &str, name: &str, lines: &[String], endings: Endings) {
+fn excludes_config_entry(file: &Path) -> String {
+    let value = file.to_string_lossy();
+    format!("\n[core]\n\texcludesFile = {}\n", git_config_quote(&value))
+}
+
+/// Points `core.excludesFile` in `.git/config` or `$XDG_CONFIG_HOME/git/config`
+/// at a file beside the work tree, so that the Snapshot never sees the file
+/// itself, and fills that file.
+fn write_scoped(ord: &OrdHarness, global: bool, name: &str, lines: &[String], endings: Endings) {
     let file = ord.dir().join(format!("{name}-excludes"));
     write_patterns(&file, lines, endings);
-    set_excludes(ord, scope, &file);
+    let entry = excludes_config_entry(&file);
+    if global {
+        let config_path = ord.dir().join(".config").join("git").join("config");
+        if let Some(parent) = config_path.parent() {
+            fs::create_dir_all(parent).expect("create isolated XDG git config directory");
+        }
+        fs::write(&config_path, entry).expect("write isolated XDG git config");
+    } else {
+        append_git_config(ord, &entry);
+    }
 }
 
 fn write_ignore_files(ord: &OrdHarness, case: &Case) {
@@ -423,12 +450,11 @@ fn write_ignore_files(ord: &OrdHarness, case: &Case) {
     match &case.excludes {
         Excludes::Absent => {}
         Excludes::Default(lines) => write_patterns(&default_excludes(ord), lines, endings),
-        Excludes::Local(lines) => write_scoped(ord, "--local", "local", lines, endings),
-        Excludes::Global(lines) => write_scoped(ord, "--global", "global", lines, endings),
+        Excludes::Local(lines) => write_scoped(ord, false, "local", lines, endings),
+        Excludes::Global(lines) => write_scoped(ord, true, "global", lines, endings),
         Excludes::Off(lines) => {
             write_patterns(&default_excludes(ord), lines, endings);
-            let off = git(ord, ["config", "--local", "core.excludesFile", ""]);
-            assert_checked_action(&off, "turn core.excludesFile off");
+            append_git_config(ord, "\n[core]\n\texcludesFile = \"\"\n");
         }
     }
 }
