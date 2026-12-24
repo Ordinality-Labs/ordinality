@@ -40,6 +40,7 @@ TREE_PACKAGES: tuple[str, ...] = (
     "syn@3.0.10",
     "rand@0.10.4",
     "pqvcs-wire",
+    "pqvcs-wire-proofs",
 )
 
 MAX_WORKERS = 1 + len(TREE_SCOPES) * len(TREE_PACKAGES)
