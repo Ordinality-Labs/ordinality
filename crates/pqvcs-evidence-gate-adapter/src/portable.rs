@@ -44,7 +44,7 @@ use pqvcs_server_proofs::witness_intake_reconciliation::MAX_ORIGIN_BYTES;
 use serde_json::Value;
 
 use crate::json_util::{count_u64, shape};
-use crate::strict_json::{exact_keys, lowercase_hex_field, reject_duplicate_keys};
+use crate::strict_json::{exact_keys, lowercase_hex_field, parse_strict_json};
 use crate::AdapterError;
 
 /// Schema identifier for the portable policy-binding contract.
@@ -285,10 +285,7 @@ fn json_root(bytes: &[u8], label: &str) -> Result<Value, AdapterError> {
     if bytes.len() > MAX_CONTROL_MESSAGE_BYTES {
         return Err(shape(label, "control message exceeds byte budget"));
     }
-    let value: Value = serde_json::from_slice(bytes)
-        .map_err(|error| shape(label, format!("invalid JSON: {error}")))?;
-    reject_duplicate_keys(bytes, MAX_CONTROL_JSON_DEPTH)?;
-    Ok(value)
+    parse_strict_json(bytes, MAX_CONTROL_JSON_DEPTH)
 }
 
 fn digest_list(
@@ -1152,6 +1149,25 @@ pub fn parse_inventory_contract(
             "proofs",
             "selected proof count exceeds export budget",
         ));
+    }
+    if purpose == PortableInventoryPurpose::Export {
+        if let Some(report_values) = value.get("reports").and_then(Value::as_array) {
+            let mut total_objects = report_values.len();
+            let mut all_object_arrays = true;
+            for item in proof_values {
+                let Some(objects) = item.get("objects").and_then(Value::as_array) else {
+                    all_object_arrays = false;
+                    break;
+                };
+                let Some(next) = total_objects.checked_add(objects.len()) else {
+                    return Err(shape("proofs", "aggregate object count overflows"));
+                };
+                total_objects = next;
+            }
+            if all_object_arrays && total_objects > MAX_EXPORT_OBJECTS {
+                return Err(shape("proofs", "export inventory exceeds fixture budget"));
+            }
+        }
     }
     let mut proofs = Vec::with_capacity(proof_values.len());
     for (index, item) in proof_values.iter().enumerate() {

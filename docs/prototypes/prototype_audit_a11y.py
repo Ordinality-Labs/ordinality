@@ -1,4 +1,5 @@
-"""HTML accessibility parsers and audit helpers for docs/prototypes/prototype_audit.py."""
+#!/usr/bin/env python3
+"""Accessibility HTML parsers and audit helpers for 1280px Ordinality prototypes."""
 
 from __future__ import annotations
 
@@ -8,31 +9,15 @@ from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
 
-_VOID_HTML_TAGS = frozenset(
-    {
-        "area",
-        "base",
-        "br",
-        "col",
-        "embed",
-        "hr",
-        "img",
-        "input",
-        "link",
-        "meta",
-        "param",
-        "source",
-        "track",
-        "wbr",
-    }
-)
-
 
 class StructuralA11yParser(HTMLParser):
     """Inspects skip links, landmarks, headings, button phrasing, and div/span section-labels."""
 
     _HEADING_TAGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
-    _VOID_TAGS = set(_VOID_HTML_TAGS)
+    _VOID_TAGS = {
+        "area", "base", "br", "col", "embed", "hr", "img", "input",
+        "link", "meta", "param", "source", "track", "wbr",
+    }
 
     def __init__(self) -> None:
         super().__init__()
@@ -221,6 +206,26 @@ def audit_core_suite_structure(
                 errors.append(f"workbench-layout.css: missing required accessibility selector '{css_token}'")
 
     return errors
+
+
+_VOID_HTML_TAGS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
 
 
 class _IconAndWordmarkA11yParser(HTMLParser):

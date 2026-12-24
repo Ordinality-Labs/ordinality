@@ -264,6 +264,84 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
 }
 
 #[test]
+fn validate_tool_conflict_hints_include_shell_quoted_path_and_parse_with_clap() {
+    use clap::Parser;
+
+    #[derive(Debug, Parser)]
+    struct ResolveHarness {
+        #[command(flatten)]
+        args: ResolveArgs,
+    }
+
+    let (dir, repo) = temp_repo("validate-tool-hints");
+    let bin_a = store_bytes(&repo, b"\x00\x01\x02\x03");
+    let bin_b = store_bytes(&repo, b"\x00\x04\x05\x06");
+    let binary_conflict = MultiConflict {
+        bases: vec![empty_side()],
+        adds: vec![side(EntryKind::File, bin_a), side(EntryKind::File, bin_b)],
+        origin: ConflictOrigin::Merge,
+    };
+
+    let bin_err = validate_tool_conflict(repo.store(), b"dir/my bin.dat", &binary_conflict)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        bin_err.contains("ord resolve --take <side> 'dir/my bin.dat'"),
+        "{bin_err}"
+    );
+    assert!(
+        bin_err.contains("ord resolve --extract <dest> --side <side> 'dir/my bin.dat'"),
+        "{bin_err}"
+    );
+
+    let text_a = store_bytes(&repo, b"target");
+    let text_b = store_bytes(&repo, b"plain\n");
+    let non_file_conflict = MultiConflict {
+        bases: vec![empty_side()],
+        adds: vec![
+            side(EntryKind::Symlink, text_a),
+            side(EntryKind::File, text_b),
+        ],
+        origin: ConflictOrigin::Merge,
+    };
+    let non_file_err = validate_tool_conflict(repo.store(), b"mixed", &non_file_conflict)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        non_file_err.contains("ord resolve --take <side> mixed"),
+        "{non_file_err}"
+    );
+    assert!(
+        non_file_err.contains("ord resolve --extract <dest> --side <side> mixed"),
+        "{non_file_err}"
+    );
+
+    let take_parsed =
+        ResolveHarness::try_parse_from(["resolve", "--take", "ours", "dir/my bin.dat"])
+            .expect("printed --take hint should parse cleanly with clap");
+    assert_eq!(
+        take_parsed.args.paths,
+        vec![PathBuf::from("dir/my bin.dat")]
+    );
+
+    let extract_parsed = ResolveHarness::try_parse_from([
+        "resolve",
+        "--extract",
+        "out.bin",
+        "--side",
+        "ours",
+        "dir/my bin.dat",
+    ])
+    .expect("printed --extract hint should parse cleanly with clap");
+    assert_eq!(
+        extract_parsed.args.paths,
+        vec![PathBuf::from("dir/my bin.dat")]
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn prepare_tool_file_reads_torn_tail_without_modifying_oplog() {
     let (dir, repo) = temp_repo("prepare-torn-tail");
     let mut idx = super::super::open_index_write(&repo).unwrap();
@@ -582,6 +660,7 @@ fn wizard_tty_handles_preview_take_skip_quit_and_origin_labels() {
     assert!(text.contains("c=current, a=after, t=before"), "{text}");
     assert!(text.contains("resolved b.txt (took current)"), "{text}");
     assert!(text.contains("skipped c.txt"), "{text}");
+    assert!(text.contains("done: 2 resolved, 1 skipped\n"), "{text}");
 
     assert_eq!(fs::read(work.path.join("a.txt")).unwrap(), b"ours_a\n");
     assert_eq!(fs::read(work.path.join("b.txt")).unwrap(), b"cur_b\n");
@@ -849,132 +928,5 @@ fn wizard_tty_handles_base_theirs_mark_resolved_and_quit() {
     );
 }
 
-#[test]
-fn resolve_mark_resolved_rejects_hfs_repository_aliases_in_conflict_dir() {
-    let aliases: &[&str] = &[
-        ".g\u{200c}it",
-        ".o\u{feff}rd",
-        ".g\u{200c}\u{0131}t",
-        #[cfg(unix)]
-        ".\x01git",
-        #[cfg(unix)]
-        ".\x08ord",
-        #[cfg(unix)]
-        ".\x7fgit",
-        #[cfg(unix)]
-        ".\x01g\u{0131}t",
-    ];
-
-    for (i, alias) in aliases.iter().copied().enumerate() {
-        let (work, _keys, _env, ctx) = setup_repo_with_conflicts(&format!("hfs-alias-{i}"), vec![]);
-        let repo = Repo::open(&work.path, LockMode::Write).unwrap();
-        let (mut idx, _) = OpIndex::open(&repo).unwrap();
-        let key_store = KeyStore::file(_keys.path.clone());
-        let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
-
-        let id_a = store_bytes(&repo, b"side-a\n");
-        let id_b = store_bytes(&repo, b"side-b\n");
-        let mut cur_entries = BTreeMap::new();
-        cur_entries.insert(
-            b"ok.txt".to_vec(),
-            Entry {
-                kind: EntryKind::File,
-                target: id_a,
-            },
-        );
-        let cur_tree = build_tree(repo.store(), &cur_entries).unwrap();
-        let mut oth_entries = BTreeMap::new();
-        oth_entries.insert(
-            b"ok.txt".to_vec(),
-            Entry {
-                kind: EntryKind::File,
-                target: id_b,
-            },
-        );
-        let oth_tree = build_tree(repo.store(), &oth_entries).unwrap();
-
-        let conflict = Conflict {
-            origin: ConflictOrigin::Merge,
-            current: ConflictSide::entry(EntryKind::Directory, cur_tree),
-            base: ConflictSide::absent(),
-            other: ConflictSide::entry(EntryKind::Directory, oth_tree),
-        };
-        let cid = repo.store().put(&conflict.encode().unwrap()).unwrap();
-        let mut flat = BTreeMap::new();
-        flat.insert(
-            b"dir".to_vec(),
-            Entry {
-                kind: EntryKind::Conflict,
-                target: cid,
-            },
-        );
-        let tree = build_tree(repo.store(), &flat).unwrap();
-        let change = Change {
-            id: ChangeId::random().unwrap(),
-            parents: vec![],
-            predecessors: vec![],
-            tree,
-            description: vec![],
-            time: SystemClock.now(),
-        };
-        let rev = repo.store().put(&change.encode().unwrap()).unwrap();
-        let view = View::new(rev.clone(), vec![]).unwrap();
-        record(
-            &repo,
-            &mut idx,
-            &signer,
-            op_type::RESTORE,
-            &view,
-            &[rev],
-            None,
-        )
-        .unwrap();
-        drop(repo);
-
-        // Place an HFS+ repository alias inside the conflicted directory on disk.
-        let alias_dir = work.path.join("dir").join("sub").join(alias);
-        fs::create_dir_all(&alias_dir).unwrap();
-        fs::write(alias_dir.join("payload"), b"malicious").unwrap();
-        fs::write(work.path.join("dir/ok.txt"), b"resolved\n").unwrap();
-
-        let args = ResolveArgs {
-            revision: None,
-            list: false,
-            show: false,
-            extract: None,
-            side: None,
-            take: None,
-            mark_resolved: true,
-            allow_markers: false,
-            tool: None,
-            all: false,
-            force: false,
-            paths: vec![PathBuf::from("dir")],
-        };
-        let err = resolve(&args, &ctx).expect_err(&format!(
-            "expected ord resolve --mark-resolved to reject alias {alias:?}"
-        ));
-        assert!(
-            matches!(
-                err,
-                CliError::Kernel(KernelError::InvalidParams(msg))
-                    if msg.contains("repository directory alias")
-            ),
-            "unexpected error for {alias:?}: {err:?}"
-        );
-
-        // Verify the conflict was not resolved or committed with the alias entry.
-        let repo = Repo::open(&work.path, LockMode::Read).unwrap();
-        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
-        let wc = load_working_copy(&repo, &idx).unwrap();
-        assert_eq!(
-            wc.flat.get(b"dir".as_slice()).map(|e| e.kind),
-            Some(EntryKind::Conflict),
-            "conflict should remain unresolved after rejecting {alias:?}"
-        );
-        assert!(
-            !wc.flat.keys().any(|k| k.starts_with(b"dir/")),
-            "no child entries under dir/ should have been committed for {alias:?}"
-        );
-    }
-}
+mod hfs_alias;
+mod wizard;

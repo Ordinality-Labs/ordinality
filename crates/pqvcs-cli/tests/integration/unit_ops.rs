@@ -38,7 +38,7 @@ mod git_tests {
         record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_IMPORT,
             &imported_view,
             std::slice::from_ref(&sync),
@@ -63,7 +63,7 @@ mod git_tests {
         record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_IMPORT,
             &imported_view,
             std::slice::from_ref(&sync),
@@ -93,7 +93,7 @@ mod git_tests {
         let error = record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_EXPORT,
             &changed,
             &[sync],
@@ -106,7 +106,7 @@ mod git_tests {
                 "this operation type keeps the view unchanged"
             ))
         ));
-        assert_eq!(f.idx.records().len(), 1);
+        assert_eq!(f.idx.ops().len(), 1);
         assert_eq!(f.idx.current_view(), before.as_ref());
         assert!(!f.repo.store().contains(&changed_id).unwrap());
     }
@@ -125,17 +125,17 @@ mod git_tests {
         let imported = record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_IMPORT,
             &imported_view,
             std::slice::from_ref(&sync),
             None,
         )
         .unwrap();
+        let last_pos = f.idx.ops().len() - 1;
         let op = f
             .idx
-            .records()
-            .last()
+            .record(last_pos)
             .unwrap()
             .to_signed::<LocalOperationRecord>()
             .unwrap()
@@ -173,7 +173,7 @@ mod git_tests {
         let imported = record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_IMPORT,
             &imported_view,
             &[sync],
@@ -187,7 +187,7 @@ mod git_tests {
         let exported = record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_EXPORT,
             &imported_view,
             &[sync],
@@ -200,7 +200,7 @@ mod git_tests {
         record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_IMPORT,
             &imported_view,
             &[sync],
@@ -221,7 +221,7 @@ mod git_tests {
         record(
             &f.repo,
             &mut f.idx,
-            &f.device,
+            f.device,
             op_type::GIT_EXPORT,
             &post_undo_view,
             &[post_sync],
@@ -277,5 +277,116 @@ mod git_tests {
             matches!(err, CliError::Kernel(KernelError::InvalidParams(_))),
             "expected InvalidParams when opening OpIndex under LockMode::Read, got {err:?}"
         );
+    }
+
+    #[test]
+    fn on_demand_reads_match_across_open_read_only_and_post_append() {
+        let mut f = fixture();
+        init(&mut f);
+        let change = ChangeId([9; 16]);
+        let _ = snapshot(&mut f, change, b"s1");
+        let _ = snapshot(&mut f, change, b"s2");
+
+        let (ro, _) = OpIndex::open_read_only(&f.repo).unwrap();
+        assert_eq!(f.idx.ops().len(), 3);
+        assert_eq!(ro.ops().len(), 3);
+
+        // OpLogFile stores only frame offsets (no retained Vec<StoredRecord>),
+        // so its stack size stays small and constant regardless of record size.
+        assert!(std::mem::size_of::<pqvcs_kernel::log::OpLogFile>() < 256);
+
+        for pos in 0..3 {
+            let rw_stored = f.idx.record(pos).unwrap();
+            let ro_stored = ro.record(pos).unwrap();
+            assert_eq!(rw_stored, ro_stored);
+            let rw_op = f.idx.operation(pos).unwrap();
+            let ro_op = ro.operation(pos).unwrap();
+            assert_eq!(rw_op, ro_op);
+            assert_eq!(
+                rw_op,
+                rw_stored
+                    .decode_signed_payload::<LocalOperationRecord>()
+                    .unwrap()
+                    .record
+            );
+            assert_eq!(f.idx.ops()[pos].client_time, rw_op.client_time);
+        }
+        assert!(matches!(
+            f.idx.record(3),
+            Err(KernelError::InvalidParams(_))
+        ));
+        assert!(matches!(ro.record(3), Err(KernelError::InvalidParams(_))));
+
+        // Appending via record() makes the new frame immediately readable on demand.
+        let _ = snapshot(&mut f, change, b"s3");
+        assert_eq!(f.idx.ops().len(), 4);
+        let appended_stored = f.idx.record(3).unwrap();
+        let appended_op = f.idx.operation(3).unwrap();
+        assert_eq!(
+            appended_op,
+            appended_stored
+                .decode_signed_payload::<LocalOperationRecord>()
+                .unwrap()
+                .record
+        );
+        let (reopened_ro, _) = OpIndex::open_read_only(&f.repo).unwrap();
+        assert_eq!(reopened_ro.record(3).unwrap(), appended_stored);
+        assert_eq!(reopened_ro.operation(3).unwrap(), appended_op);
+        assert_eq!(
+            reopened_ro.read_all_records().unwrap(),
+            f.idx.read_all_records().unwrap()
+        );
+    }
+
+    #[test]
+    fn nested_undo_and_redo_marks_preserve_exact_undone_state() {
+        let mut f = fixture();
+        init(&mut f);
+        let change = ChangeId([11; 16]);
+        let (s1, _) = snapshot(&mut f, change, b"one");
+        let (_s2, _) = snapshot(&mut f, change, b"two");
+        let (s3, _) = snapshot(&mut f, change, b"three");
+        let (s4, _) = snapshot(&mut f, change, b"four");
+
+        // u1 undoes s3.. (marks s3, s4).
+        let u1 = undo(&mut f, &s3);
+        let undone_flags =
+            |idx: &OpIndex| -> Vec<bool> { idx.ops().iter().map(|op| op.undone).collect() };
+        assert_eq!(
+            undone_flags(&f.idx),
+            vec![false, false, false, true, true, false]
+        );
+        assert_eq!(f.idx.redo_target().unwrap().op_id, u1);
+
+        // u2 undoes s1.. (marks s1, s2, s3, s4; overlaps u1's marks on s3, s4).
+        let u2 = undo(&mut f, &s1);
+        assert_eq!(
+            undone_flags(&f.idx),
+            vec![false, true, true, true, true, false, false]
+        );
+        assert_eq!(f.idx.redo_target().unwrap().op_id, u2);
+
+        // Redoing u1 clears only u1's marks: s3 and s4 remain undone because u2 still marks them.
+        undo(&mut f, &u1);
+        assert_eq!(
+            undone_flags(&f.idx),
+            vec![false, true, true, true, true, false, false, false]
+        );
+        assert_eq!(f.idx.redo_target().unwrap().op_id, u2);
+
+        // Redoing u2 clears u2's marks: all snapshots are restored to undone == false.
+        undo(&mut f, &u2);
+        assert_eq!(
+            undone_flags(&f.idx),
+            vec![false, false, false, false, false, false, false, false, false]
+        );
+        assert!(f.idx.redo_target().is_none());
+        assert_eq!(f.idx.undo_target().unwrap().op_id, s4);
+
+        // Replaying from disk produces identical undo/redo state.
+        let (replayed, _) = OpIndex::open_read_only(&f.repo).unwrap();
+        assert_eq!(undone_flags(&replayed), undone_flags(&f.idx));
+        assert_eq!(replayed.redo_target(), f.idx.redo_target());
+        assert_eq!(replayed.undo_target(), f.idx.undo_target());
     }
 }

@@ -43,7 +43,7 @@ fn remove_work(ord: &OrdHarness, path: &str) {
 }
 
 fn disk_files(root: &Path) -> FileState {
-    read_disk_files(root, DiskSkip::RootSorAndGit)
+    read_disk_files(root, DiskSkip::RootOrdAndGit)
 }
 
 fn files_in_view(repo: &Repo, view_id: &ObjectId) -> FileState {

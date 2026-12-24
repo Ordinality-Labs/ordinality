@@ -10,12 +10,15 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
+use std::fs;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_nextest_adapter_common::{
     decode_utf8, os_args, parse_test_events, parse_test_list as parse_nextest_list,
-    run_cargo as run_cargo_process, TestEventKind,
+    run_cargo as run_cargo_process, run_nextest_with_env as run_nextest_process, TestEventKind,
 };
 use pqvcs_server_qualification::e5_test_inventory::{
     m4_e5_test_inventory, ExecutionError, ExecutionVerification, FeatureInventory, InventoryError,
@@ -64,11 +67,101 @@ pub struct ExecutionOptions {
     /// `cargo nextest run`. When `None`, `verify_execution_with_options` falls
     /// back to `NEXTEST_PROFILE` if non-empty, or `"ci"` when `CI` is non-empty.
     pub nextest_profile: Option<String>,
+    /// Verify offline nextest evidence files `(list_json, execution_jsonl)`
+    /// captured from a workspace run instead of invoking `cargo nextest`.
+    pub from_evidence: Option<(PathBuf, PathBuf)>,
+    /// Optional prebuilt nextest `.tar.zst` archive to execute instead of
+    /// compiling crates.
+    pub archive_file: Option<PathBuf>,
+    /// Optional destination directory for extracting `archive_file` so
+    /// subsequent invocations (including `nextest run`) can reuse it.
+    pub extract_to: Option<PathBuf>,
+    /// Optional directory containing an already-extracted nextest archive.
+    pub extracted_archive_dir: Option<PathBuf>,
+}
+
+impl ExecutionOptions {
+    fn uses_archive(&self) -> bool {
+        self.archive_file.is_some() || self.extracted_archive_dir.is_some()
+    }
+}
+
+fn take_path_flag_value<'a>(
+    flag: &str,
+    iter: &mut std::slice::Iter<'a, String>,
+) -> Result<&'a str, AdapterError> {
+    let value = iter
+        .next()
+        .ok_or_else(|| AdapterError::InvalidArgs(format!("{flag} requires a path")))?;
+    if value.is_empty() {
+        return Err(AdapterError::InvalidArgs(format!(
+            "{flag} requires a non-empty path"
+        )));
+    }
+    Ok(value.as_str())
+}
+
+fn set_unique_path(
+    slot: &mut Option<PathBuf>,
+    flag: &str,
+    value: &str,
+) -> Result<(), AdapterError> {
+    if value.is_empty() {
+        return Err(AdapterError::InvalidArgs(format!(
+            "{flag} requires a non-empty path"
+        )));
+    }
+    if slot.replace(PathBuf::from(value)).is_some() {
+        return Err(AdapterError::InvalidArgs(format!(
+            "{flag} cannot be specified more than once"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_options(options: &ExecutionOptions, cargo_args: &[String]) -> Result<(), AdapterError> {
+    if options.from_evidence.is_some()
+        && (options.workspace_build
+            || options.e5_only
+            || options.nextest_profile.is_some()
+            || options.uses_archive()
+            || options.extract_to.is_some()
+            || !cargo_args.is_empty())
+    {
+        return Err(AdapterError::InvalidArgs(
+            "--from-evidence cannot be combined with live execution flags or cargo arguments"
+                .to_owned(),
+        ));
+    }
+    if options.archive_file.is_some() && options.extracted_archive_dir.is_some() {
+        return Err(AdapterError::InvalidArgs(
+            "--archive-file and --extracted-archive-dir are mutually exclusive".to_owned(),
+        ));
+    }
+    if options.extract_to.is_some() && options.archive_file.is_none() {
+        return Err(AdapterError::InvalidArgs(
+            "--extract-to requires --archive-file <path>".to_owned(),
+        ));
+    }
+    if options.uses_archive() && options.workspace_build {
+        return Err(AdapterError::InvalidArgs(
+            "--workspace-build cannot be combined with --archive-file or --extracted-archive-dir"
+                .to_owned(),
+        ));
+    }
+    if options.uses_archive() && !cargo_args.is_empty() {
+        return Err(AdapterError::InvalidArgs(
+            "--archive-file and --extracted-archive-dir cannot be combined with Cargo arguments"
+                .to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Parse adapter flags (`--workspace-build`, `--e5-only`, `--profile <name>`,
-/// `--profile=<name>`) and return the remaining arguments to forward to
-/// `cargo nextest`.
+/// `--profile=<name>`, `--archive-file <path>`, `--extract-to <dir>`,
+/// `--extracted-archive-dir <dir>`, `--from-evidence <list.json> <execution.jsonl>`)
+/// and return the remaining arguments to forward to `cargo nextest`.
 ///
 /// Any arguments after a literal `--` delimiter are forwarded verbatim to Cargo.
 pub fn parse_cli_args(args: &[String]) -> Result<(ExecutionOptions, Vec<String>), AdapterError> {
@@ -96,6 +189,45 @@ pub fn parse_cli_args(args: &[String]) -> Result<(ExecutionOptions, Vec<String>)
                 }
                 options.nextest_profile = Some(value.clone());
             }
+            "--from-evidence" => {
+                let list_path = iter.next().ok_or_else(|| {
+                    AdapterError::InvalidArgs(
+                        "--from-evidence requires <list.json> <execution.jsonl>".to_owned(),
+                    )
+                })?;
+                let execution_path = iter.next().ok_or_else(|| {
+                    AdapterError::InvalidArgs(
+                        "--from-evidence requires <list.json> <execution.jsonl>".to_owned(),
+                    )
+                })?;
+                if list_path.is_empty()
+                    || list_path.starts_with('-')
+                    || execution_path.is_empty()
+                    || execution_path.starts_with('-')
+                {
+                    return Err(AdapterError::InvalidArgs(format!(
+                        "--from-evidence requires two valid file paths, got {list_path:?} {execution_path:?}"
+                    )));
+                }
+                options.from_evidence =
+                    Some((PathBuf::from(list_path), PathBuf::from(execution_path)));
+            }
+            "--archive-file" => {
+                let value = take_path_flag_value("--archive-file", &mut iter)?;
+                set_unique_path(&mut options.archive_file, "--archive-file", value)?;
+            }
+            "--extract-to" => {
+                let value = take_path_flag_value("--extract-to", &mut iter)?;
+                set_unique_path(&mut options.extract_to, "--extract-to", value)?;
+            }
+            "--extracted-archive-dir" => {
+                let value = take_path_flag_value("--extracted-archive-dir", &mut iter)?;
+                set_unique_path(
+                    &mut options.extracted_archive_dir,
+                    "--extracted-archive-dir",
+                    value,
+                )?;
+            }
             "--" => passthrough = true,
             _ => {
                 if let Some(value) = arg.strip_prefix("--profile=") {
@@ -105,6 +237,16 @@ pub fn parse_cli_args(args: &[String]) -> Result<(ExecutionOptions, Vec<String>)
                         )));
                     }
                     options.nextest_profile = Some(value.to_owned());
+                } else if let Some(value) = arg.strip_prefix("--archive-file=") {
+                    set_unique_path(&mut options.archive_file, "--archive-file", value)?;
+                } else if let Some(value) = arg.strip_prefix("--extract-to=") {
+                    set_unique_path(&mut options.extract_to, "--extract-to", value)?;
+                } else if let Some(value) = arg.strip_prefix("--extracted-archive-dir=") {
+                    set_unique_path(
+                        &mut options.extracted_archive_dir,
+                        "--extracted-archive-dir",
+                        value,
+                    )?;
                 } else {
                     cargo_args.push(arg.clone());
                 }
@@ -112,6 +254,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<(ExecutionOptions, Vec<String>)
         }
     }
 
+    validate_options(&options, &cargo_args)?;
     Ok((options, cargo_args))
 }
 
@@ -220,11 +363,144 @@ impl From<ExecutionError> for AdapterError {
     }
 }
 
-fn run_cargo(args: Vec<OsString>, libtest_json: bool) -> Result<Output, AdapterError> {
-    run_cargo_process(args, libtest_json).map_err(|source| AdapterError::Io {
-        action: "cargo process launch",
-        source,
-    })
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveSource<'a> {
+    Extract {
+        archive_file: &'a Path,
+        extract_to: Option<&'a Path>,
+        workspace_root: &'a Path,
+    },
+    Extracted {
+        extracted_dir: &'a Path,
+        workspace_root: &'a Path,
+    },
+}
+
+impl<'a> ArchiveSource<'a> {
+    fn from_options(options: &'a ExecutionOptions, workspace_root: &'a Path) -> Option<Self> {
+        if let Some(extracted_dir) = options.extracted_archive_dir.as_deref() {
+            Some(Self::Extracted {
+                extracted_dir,
+                workspace_root,
+            })
+        } else {
+            options
+                .archive_file
+                .as_deref()
+                .map(|archive_file| Self::Extract {
+                    archive_file,
+                    extract_to: options.extract_to.as_deref(),
+                    workspace_root,
+                })
+        }
+    }
+
+    fn into_reused(self) -> Self {
+        match self {
+            Self::Extract {
+                extract_to: Some(extract_to),
+                workspace_root,
+                ..
+            } => Self::Extracted {
+                extracted_dir: extract_to,
+                workspace_root,
+            },
+            other => other,
+        }
+    }
+}
+
+fn push_archive_source_args(args: &mut Vec<OsString>, source: ArchiveSource<'_>) {
+    match source {
+        ArchiveSource::Extract {
+            archive_file,
+            extract_to,
+            workspace_root,
+        } => {
+            args.push(OsString::from("--archive-file"));
+            args.push(archive_file.as_os_str().to_os_string());
+            if let Some(extract_to) = extract_to {
+                args.push(OsString::from("--extract-to"));
+                args.push(extract_to.as_os_str().to_os_string());
+            }
+            args.push(OsString::from("--workspace-remap"));
+            args.push(workspace_root.as_os_str().to_os_string());
+        }
+        ArchiveSource::Extracted {
+            extracted_dir,
+            workspace_root,
+        } => {
+            let target_dir = extracted_dir.join("target");
+            let nextest_dir = target_dir.join("nextest");
+            args.push(OsString::from("--cargo-metadata"));
+            args.push(nextest_dir.join("cargo-metadata.json").into_os_string());
+            args.push(OsString::from("--binaries-metadata"));
+            args.push(nextest_dir.join("binaries-metadata.json").into_os_string());
+            args.push(OsString::from("--target-dir-remap"));
+            args.push(target_dir.into_os_string());
+            args.push(OsString::from("--workspace-remap"));
+            args.push(workspace_root.as_os_str().to_os_string());
+        }
+    }
+}
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn create(prefix: &str) -> Result<Self, AdapterError> {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        for _ in 0..64 {
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate = base.join(format!("{prefix}-{pid}-{seq}"));
+            match fs::create_dir(&candidate) {
+                Ok(()) => return Ok(Self(candidate)),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(AdapterError::Io {
+                        action: "create temporary archive extraction directory",
+                        source: err,
+                    });
+                }
+            }
+        }
+        Err(AdapterError::Io {
+            action: "create temporary archive extraction directory",
+            source: io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "exhausted temporary directory candidates",
+            ),
+        })
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_cargo(
+    args: Vec<OsString>,
+    libtest_json: bool,
+    archive_based: bool,
+) -> Result<Output, AdapterError> {
+    if archive_based {
+        run_nextest_process(args, libtest_json, &[]).map_err(|source| AdapterError::Io {
+            action: "cargo-nextest process launch",
+            source,
+        })
+    } else {
+        run_cargo_process(args, libtest_json).map_err(|source| AdapterError::Io {
+            action: "cargo process launch",
+            source,
+        })
+    }
 }
 
 fn require_success(output: &Output, phase: &'static str) -> Result<(), AdapterError> {
@@ -269,8 +545,10 @@ pub fn parse_test_list(input: &str) -> Result<Vec<String>, AdapterError> {
     Ok(tests)
 }
 
-/// Parse final per-test events from nextest `libtest-json-plus` output.
-pub fn parse_execution_results(input: &str) -> Result<Vec<ParsedExecution>, AdapterError> {
+fn parse_execution_results_inner(
+    input: &str,
+    allow_foreign_binaries: bool,
+) -> Result<Vec<ParsedExecution>, AdapterError> {
     let events = parse_test_events(input).map_err(|detail| evidence_error("execution", detail))?;
     let mut executions = Vec::new();
     for event in events {
@@ -296,6 +574,9 @@ pub fn parse_execution_results(input: &str) -> Result<Vec<ParsedExecution>, Adap
             )
         })?;
         if !is_expected_binary(binary) {
+            if allow_foreign_binaries {
+                continue;
+            }
             return Err(evidence_error(
                 "execution",
                 format!(
@@ -312,18 +593,35 @@ pub fn parse_execution_results(input: &str) -> Result<Vec<ParsedExecution>, Adap
     Ok(executions)
 }
 
-/// Build the `cargo` argument vector for `cargo nextest list`.
-///
-/// The listing command always keeps `--ignore-default-filter` unfiltered so
-/// `compare_execution` still catches any uninventoried test added to an E5
-/// module.
-pub fn build_list_args(options: &ExecutionOptions, cargo_args: &[String]) -> Vec<OsString> {
-    let mut list_args = os_args(&["nextest", "list", "--locked"]);
-    if options.workspace_build {
-        list_args.push(OsString::from("--workspace"));
+/// Parse final per-test events from nextest `libtest-json-plus` output.
+pub fn parse_execution_results(input: &str) -> Result<Vec<ParsedExecution>, AdapterError> {
+    parse_execution_results_inner(input, false)
+}
+
+/// Parse final per-test events from a workspace-wide nextest `libtest-json-plus`
+/// stream, ignoring non-`pqvcs-server-*` test binaries.
+pub(crate) fn parse_workspace_execution_results(
+    input: &str,
+) -> Result<Vec<ParsedExecution>, AdapterError> {
+    parse_execution_results_inner(input, true)
+}
+
+fn build_list_args_with_archive(
+    options: &ExecutionOptions,
+    cargo_args: &[String],
+    archive: Option<ArchiveSource<'_>>,
+) -> Vec<OsString> {
+    let mut list_args = os_args(&["nextest", "list"]);
+    if let Some(source) = archive {
+        push_archive_source_args(&mut list_args, source);
     } else {
-        for package in PACKAGES {
-            list_args.extend(os_args(&["-p", package]));
+        list_args.push(OsString::from("--locked"));
+        if options.workspace_build {
+            list_args.push(OsString::from("--workspace"));
+        } else {
+            for package in PACKAGES {
+                list_args.extend(os_args(&["-p", package]));
+            }
         }
     }
     list_args.extend(os_args(&[
@@ -331,8 +629,20 @@ pub fn build_list_args(options: &ExecutionOptions, cargo_args: &[String]) -> Vec
         "--message-format",
         "json",
     ]));
-    list_args.extend(cargo_args.iter().map(OsString::from));
+    if archive.is_none() {
+        list_args.extend(cargo_args.iter().map(OsString::from));
+    }
     list_args
+}
+
+/// Build the `cargo` argument vector for `cargo nextest list`.
+///
+/// The listing command always keeps `--ignore-default-filter` unfiltered so
+/// `compare_execution` still catches any uninventoried test added to an E5
+/// module.
+pub fn build_list_args(options: &ExecutionOptions, cargo_args: &[String]) -> Vec<OsString> {
+    let archive = ArchiveSource::from_options(options, Path::new("."));
+    build_list_args_with_archive(options, cargo_args, archive)
 }
 
 /// Build the nextest filterset expression for `cargo nextest run`.
@@ -360,13 +670,16 @@ pub fn build_run_filter(options: &ExecutionOptions, inventory: &FeatureInventory
     }
 }
 
-/// Build the `cargo` argument vector for `cargo nextest run`.
-pub fn build_run_args(
+fn build_run_args_with_archive(
     options: &ExecutionOptions,
     inventory: &FeatureInventory,
     cargo_args: &[String],
+    archive: Option<ArchiveSource<'_>>,
 ) -> Vec<OsString> {
-    let mut run_args = os_args(&["nextest", "run", "--locked"]);
+    let mut run_args = os_args(&["nextest", "run"]);
+    if archive.is_none() {
+        run_args.push(OsString::from("--locked"));
+    }
     if let Some(profile) = options
         .nextest_profile
         .as_deref()
@@ -375,7 +688,9 @@ pub fn build_run_args(
         run_args.push(OsString::from("--profile"));
         run_args.push(OsString::from(profile));
     }
-    if options.workspace_build {
+    if let Some(source) = archive {
+        push_archive_source_args(&mut run_args, source);
+    } else if options.workspace_build {
         run_args.push(OsString::from("--workspace"));
     } else {
         for package in PACKAGES {
@@ -394,8 +709,65 @@ pub fn build_run_args(
         "--message-format-version",
         "0.1",
     ]));
-    run_args.extend(cargo_args.iter().map(OsString::from));
+    if archive.is_none() {
+        run_args.extend(cargo_args.iter().map(OsString::from));
+    }
     run_args
+}
+
+/// Build the `cargo` argument vector for `cargo nextest run`.
+pub fn build_run_args(
+    options: &ExecutionOptions,
+    inventory: &FeatureInventory,
+    cargo_args: &[String],
+) -> Vec<OsString> {
+    let archive = ArchiveSource::from_options(options, Path::new("."));
+    build_run_args_with_archive(options, inventory, cargo_args, archive)
+}
+
+fn compare_parsed_evidence(
+    inventory: &FeatureInventory,
+    listing: &[String],
+    parsed: &[ParsedExecution],
+) -> Result<ExecutionVerification, AdapterError> {
+    let listing_refs: Vec<&str> = listing.iter().map(String::as_str).collect();
+    let executions: Vec<TestExecution<'_>> = parsed
+        .iter()
+        .map(|execution| TestExecution {
+            selector: execution.selector.as_str(),
+            status: execution.status,
+        })
+        .collect();
+    Ok(inventory.compare_execution(EXECUTION_SCHEMA_VERSION, &listing_refs, &executions)?)
+}
+
+/// Verify E5 execution coverage from pre-captured workspace `nextest list`
+/// JSON and `libtest-json-plus` execution JSONL strings.
+pub(crate) fn verify_evidence(
+    list_json: &str,
+    execution_jsonl: &str,
+) -> Result<ExecutionVerification, AdapterError> {
+    let inventory = m4_e5_test_inventory()?;
+    let listing = parse_test_list(list_json)?;
+    let parsed = parse_workspace_execution_results(execution_jsonl)?;
+    compare_parsed_evidence(&inventory, &listing, &parsed)
+}
+
+/// Verify E5 execution coverage from pre-captured workspace evidence files.
+pub(crate) fn verify_evidence_files(
+    list_path: &Path,
+    execution_path: &Path,
+) -> Result<ExecutionVerification, AdapterError> {
+    let list_json = fs::read_to_string(list_path).map_err(|source| AdapterError::Io {
+        action: "read test-list evidence",
+        source,
+    })?;
+    let execution_jsonl =
+        fs::read_to_string(execution_path).map_err(|source| AdapterError::Io {
+            action: "read execution evidence",
+            source,
+        })?;
+    verify_evidence(&list_json, &execution_jsonl)
 }
 
 /// List, run and compare `pqvcs-server-core` test evidence with explicit
@@ -408,35 +780,68 @@ pub fn verify_execution_with_options(
     options: &ExecutionOptions,
     cargo_args: &[String],
 ) -> Result<ExecutionVerification, AdapterError> {
+    validate_options(options, cargo_args)?;
+    if let Some((list_path, execution_path)) = &options.from_evidence {
+        return verify_evidence_files(list_path, execution_path);
+    }
     let inventory = m4_e5_test_inventory()?;
     let mut effective_options = options.clone();
     effective_options.nextest_profile =
         resolve_nextest_profile_from_env(options.nextest_profile.as_deref());
 
-    let list_args = build_list_args(&effective_options, cargo_args);
-    let list_output = run_cargo(list_args, false)?;
+    let archive_based = effective_options.uses_archive();
+    let workspace_root = if archive_based {
+        Some(std::env::current_dir().map_err(|source| AdapterError::Io {
+            action: "resolve workspace root",
+            source,
+        })?)
+    } else {
+        None
+    };
+    let _temp_extract_dir =
+        if effective_options.archive_file.is_some() && effective_options.extract_to.is_none() {
+            Some(TempDirGuard::create("pqvcs-e5-nextest-archive")?)
+        } else {
+            None
+        };
+    let list_archive = workspace_root.as_deref().and_then(|root| {
+        if let Some(extracted_dir) = effective_options.extracted_archive_dir.as_deref() {
+            Some(ArchiveSource::Extracted {
+                extracted_dir,
+                workspace_root: root,
+            })
+        } else {
+            effective_options
+                .archive_file
+                .as_deref()
+                .map(|archive_file| ArchiveSource::Extract {
+                    archive_file,
+                    extract_to: effective_options
+                        .extract_to
+                        .as_deref()
+                        .or_else(|| _temp_extract_dir.as_ref().map(TempDirGuard::path)),
+                    workspace_root: root,
+                })
+        }
+    });
+
+    let list_args = build_list_args_with_archive(&effective_options, cargo_args, list_archive);
+    let list_output = run_cargo(list_args, false, archive_based)?;
     require_success(&list_output, "test list")?;
     let list_json =
         decode_utf8(list_output.stdout).map_err(|detail| evidence_error("test-list", detail))?;
     let listing = parse_test_list(&list_json)?;
 
-    let run_args = build_run_args(&effective_options, &inventory, cargo_args);
-    let run_output = run_cargo(run_args, true)?;
+    let run_archive = list_archive.map(ArchiveSource::into_reused);
+    let run_args =
+        build_run_args_with_archive(&effective_options, &inventory, cargo_args, run_archive);
+    let run_output = run_cargo(run_args, true, archive_based)?;
     let run_status = run_output.status;
     let run_json =
         decode_utf8(run_output.stdout).map_err(|detail| evidence_error("execution", detail))?;
     let parsed = parse_execution_results(&run_json)?;
 
-    let listing_refs: Vec<&str> = listing.iter().map(String::as_str).collect();
-    let executions: Vec<TestExecution<'_>> = parsed
-        .iter()
-        .map(|execution| TestExecution {
-            selector: execution.selector.as_str(),
-            status: execution.status,
-        })
-        .collect();
-    let verification =
-        inventory.compare_execution(EXECUTION_SCHEMA_VERSION, &listing_refs, &executions)?;
+    let verification = compare_parsed_evidence(&inventory, &listing, &parsed)?;
     if !run_status.success() {
         return Err(AdapterError::CommandFailed {
             phase: "test run",
@@ -454,415 +859,4 @@ pub fn verify_execution(cargo_args: &[String]) -> Result<ExecutionVerification, 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn strings(items: &[&str]) -> Vec<String> {
-        items.iter().map(|item| (*item).to_owned()).collect()
-    }
-
-    fn as_str_vec(args: &[OsString]) -> Vec<String> {
-        args.iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect()
-    }
-
-    #[test]
-    fn parse_cli_args_defaults_to_package_scope_and_all_server_core_tests() {
-        let (options, cargo_args) = parse_cli_args(&[]).unwrap();
-        assert_eq!(
-            options,
-            ExecutionOptions {
-                workspace_build: false,
-                e5_only: false,
-                nextest_profile: None,
-            }
-        );
-        assert!(cargo_args.is_empty());
-    }
-
-    #[test]
-    fn parse_cli_args_extracts_adapter_flags_and_preserves_cargo_args() {
-        let input = strings(&[
-            "--workspace-build",
-            "--e5-only",
-            "--profile",
-            "ci",
-            "--config",
-            "build.rustc-wrapper=''",
-            "--features",
-            "pqvcs-kernel/mldsa-context",
-        ]);
-        let (options, cargo_args) = parse_cli_args(&input).unwrap();
-        assert_eq!(
-            options,
-            ExecutionOptions {
-                workspace_build: true,
-                e5_only: true,
-                nextest_profile: Some("ci".to_owned()),
-            }
-        );
-        assert_eq!(
-            cargo_args,
-            strings(&[
-                "--config",
-                "build.rustc-wrapper=''",
-                "--features",
-                "pqvcs-kernel/mldsa-context",
-            ])
-        );
-    }
-
-    #[test]
-    fn parse_cli_args_parses_equals_profile_flag() {
-        let input = strings(&["--profile=ci", "--features", "pqvcs-kernel/mldsa-context"]);
-        let (options, cargo_args) = parse_cli_args(&input).unwrap();
-        assert_eq!(
-            options,
-            ExecutionOptions {
-                workspace_build: false,
-                e5_only: false,
-                nextest_profile: Some("ci".to_owned()),
-            }
-        );
-        assert_eq!(
-            cargo_args,
-            strings(&["--features", "pqvcs-kernel/mldsa-context"])
-        );
-    }
-
-    #[test]
-    fn parse_cli_args_rejects_missing_or_empty_profile_value() {
-        assert!(parse_cli_args(&strings(&["--profile"])).is_err());
-        assert!(parse_cli_args(&strings(&["--profile", ""])).is_err());
-        assert!(parse_cli_args(&strings(&["--profile", "--", "--features", "x"])).is_err());
-        assert!(parse_cli_args(&strings(&["--profile", "--e5-only"])).is_err());
-        assert!(parse_cli_args(&strings(&["--profile="])).is_err());
-        assert!(parse_cli_args(&strings(&["--profile=-bad"])).is_err());
-    }
-
-    #[test]
-    fn parse_cli_args_stops_parsing_adapter_flags_after_double_dash() {
-        let input = strings(&[
-            "--e5-only",
-            "--",
-            "--workspace-build",
-            "--profile",
-            "ci",
-            "--profile=other",
-            "--features",
-            "x",
-        ]);
-        let (options, cargo_args) = parse_cli_args(&input).unwrap();
-        assert_eq!(
-            options,
-            ExecutionOptions {
-                workspace_build: false,
-                e5_only: true,
-                nextest_profile: None,
-            }
-        );
-        assert_eq!(
-            cargo_args,
-            strings(&[
-                "--workspace-build",
-                "--profile",
-                "ci",
-                "--profile=other",
-                "--features",
-                "x",
-            ])
-        );
-    }
-
-    #[test]
-    fn build_args_default_uses_package_scope_for_list_and_run() {
-        let inventory = m4_e5_test_inventory().unwrap();
-        let cargo_args = strings(&["--features", "pqvcs-kernel/mldsa-context"]);
-        let options = ExecutionOptions::default();
-
-        let mut expected_list = vec!["nextest", "list", "--locked"];
-        for package in PACKAGES {
-            expected_list.push("-p");
-            expected_list.push(package);
-        }
-        expected_list.extend([
-            "--ignore-default-filter",
-            "--message-format",
-            "json",
-            "--features",
-            "pqvcs-kernel/mldsa-context",
-        ]);
-        assert_eq!(
-            as_str_vec(&build_list_args(&options, &cargo_args)),
-            strings(&expected_list)
-        );
-        let filter = package_filter();
-        let mut expected_run = vec!["nextest", "run", "--locked"];
-        for package in PACKAGES {
-            expected_run.push("-p");
-            expected_run.push(package);
-        }
-        expected_run.extend([
-            "--ignore-default-filter",
-            "-E",
-            filter.as_str(),
-            "--retries",
-            "0",
-            "--no-fail-fast",
-            "--message-format",
-            "libtest-json-plus",
-            "--message-format-version",
-            "0.1",
-            "--features",
-            "pqvcs-kernel/mldsa-context",
-        ]);
-        assert_eq!(
-            as_str_vec(&build_run_args(&options, &inventory, &cargo_args)),
-            strings(&expected_run)
-        );
-    }
-
-    #[test]
-    fn build_args_profile_is_emitted_only_for_run_and_keeps_explicit_retry_flags() {
-        let inventory = m4_e5_test_inventory().unwrap();
-        let options = ExecutionOptions {
-            workspace_build: false,
-            e5_only: false,
-            nextest_profile: Some("ci".to_owned()),
-        };
-
-        let list_args = as_str_vec(&build_list_args(&options, &[]));
-        assert!(!list_args.contains(&"--profile".to_owned()));
-        assert!(!list_args.contains(&"ci".to_owned()));
-
-        let filter = package_filter();
-        let mut expected_run = vec!["nextest", "run", "--locked", "--profile", "ci"];
-        for package in PACKAGES {
-            expected_run.push("-p");
-            expected_run.push(package);
-        }
-        expected_run.extend([
-            "--ignore-default-filter",
-            "-E",
-            filter.as_str(),
-            "--retries",
-            "0",
-            "--no-fail-fast",
-            "--message-format",
-            "libtest-json-plus",
-            "--message-format-version",
-            "0.1",
-        ]);
-        assert_eq!(
-            as_str_vec(&build_run_args(&options, &inventory, &[])),
-            strings(&expected_run)
-        );
-    }
-
-    #[test]
-    fn resolve_nextest_profile_follows_explicit_then_nextest_profile_then_ci() {
-        assert_eq!(
-            resolve_nextest_profile(Some("custom"), Some("env-profile"), Some("true")),
-            Some("custom".to_owned())
-        );
-        assert_eq!(
-            resolve_nextest_profile(None, Some("env-profile"), Some("true")),
-            Some("env-profile".to_owned())
-        );
-        assert_eq!(
-            resolve_nextest_profile(Some(""), Some(""), Some("true")),
-            Some("ci".to_owned())
-        );
-        assert_eq!(
-            resolve_nextest_profile(None, None, Some("1")),
-            Some("ci".to_owned())
-        );
-        assert_eq!(resolve_nextest_profile(None, None, Some("")), None);
-        assert_eq!(resolve_nextest_profile(None, None, None), None);
-    }
-
-    #[test]
-    fn build_args_workspace_build_uses_workspace_flag_for_list_and_run() {
-        let inventory = m4_e5_test_inventory().unwrap();
-        let options = ExecutionOptions {
-            workspace_build: true,
-            e5_only: false,
-            nextest_profile: None,
-        };
-
-        let list_args = as_str_vec(&build_list_args(&options, &[]));
-        assert!(list_args.contains(&"--workspace".to_owned()));
-        assert!(!list_args.contains(&"-p".to_owned()));
-
-        let run_args = as_str_vec(&build_run_args(&options, &inventory, &[]));
-        assert!(run_args.contains(&"--workspace".to_owned()));
-        assert!(!run_args.contains(&"-p".to_owned()));
-        assert!(run_args.contains(&package_filter()));
-    }
-
-    #[test]
-    fn build_run_filter_e5_only_unions_all_inventory_feature_modules_and_keeps_list_unfiltered() {
-        let inventory = m4_e5_test_inventory().unwrap();
-        let options = ExecutionOptions {
-            workspace_build: true,
-            e5_only: true,
-            nextest_profile: None,
-        };
-
-        let list_args = as_str_vec(&build_list_args(&options, &[]));
-        assert!(list_args.contains(&"--ignore-default-filter".to_owned()));
-        assert!(!list_args.contains(&"-E".to_owned()));
-
-        let filter = build_run_filter(&options, &inventory);
-        let modules: Vec<&str> = inventory
-            .features()
-            .map(|(_, feature)| feature.module)
-            .collect();
-        assert_eq!(modules.len(), 7);
-        let expected_clauses: Vec<String> = modules
-            .iter()
-            .map(|module| format!("test(/^{module}::/)"))
-            .collect();
-        assert_eq!(
-            filter,
-            format!(
-                "({}) & ({})",
-                package_filter(),
-                expected_clauses.join(" | ")
-            )
-        );
-
-        let run_args = as_str_vec(&build_run_args(&options, &inventory, &[]));
-        let filter_index = run_args
-            .iter()
-            .position(|arg| arg == "-E")
-            .expect("run args must include -E");
-        assert_eq!(run_args[filter_index + 1], filter);
-    }
-
-    fn synthetic_list_json(extra_suite: Option<&str>, count_delta: usize) -> String {
-        let mut suites = Vec::new();
-        let mut total = 0usize;
-        if let Some(extra) = extra_suite {
-            suites.push(extra.to_owned());
-            total += 2;
-        }
-        for (idx, package) in PACKAGES.iter().enumerate() {
-            let testcases = if *package == "pqvcs-server-identity" {
-                total += 2;
-                r#""agentrun::tests::kinds_roundtrip":{"ignored":false},"agentrun_boundary::tests::order_preimage_keeps_execution_order":{"ignored":false}"#.to_owned()
-            } else if *package == "pqvcs-server-qualification" {
-                total += 1;
-                r#""decoder_corpus::tests::at13_inventory_compiles_every_m4_decoder_target":{"ignored":false}"#.to_owned()
-            } else {
-                total += 1;
-                format!(r#""mod_{idx}::tests::smoke":{{"ignored":false}}"#)
-            };
-            suites.push(format!(
-                r#""{package}":{{"package-name":"{package}","testcases":{{{testcases}}}}}"#
-            ));
-        }
-        format!(
-            r#"{{"test-count":{},"rust-suites":{{{}}}}}"#,
-            total + count_delta,
-            suites.join(",")
-        )
-    }
-
-    #[test]
-    fn test_list_parser_extracts_exact_server_core_testcase_names() {
-        let input = synthetic_list_json(None, 0);
-        let parsed = parse_test_list(&input).unwrap();
-        assert!(parsed.contains(&"agentrun::tests::kinds_roundtrip".to_owned()));
-        assert!(parsed.contains(
-            &"agentrun_boundary::tests::order_preimage_keeps_execution_order".to_owned()
-        ));
-        assert!(parsed.contains(
-            &"decoder_corpus::tests::at13_inventory_compiles_every_m4_decoder_target".to_owned()
-        ));
-        assert_eq!(parsed.len(), PACKAGES.len() + 1);
-    }
-
-    #[test]
-    fn test_list_parser_extracts_server_core_from_multi_package_workspace_listing() {
-        let extra = r#""pqvcs-kernel":{"package-name":"pqvcs-kernel","testcases":{"kernel::tests::alpha":{"ignored":false},"kernel::tests::beta":{"ignored":false}}}"#;
-        let input = synthetic_list_json(Some(extra), 0);
-        let parsed = parse_test_list(&input).unwrap();
-        assert!(parsed.contains(&"agentrun::tests::kinds_roundtrip".to_owned()));
-        assert!(!parsed.iter().any(|name| name.starts_with("kernel::")));
-        assert_eq!(parsed.len(), PACKAGES.len() + 1);
-    }
-
-    #[test]
-    fn test_list_parser_rejects_missing_server_core_suite_and_count_mismatch() {
-        let missing_package = r#"{"test-count":1,"rust-suites":{"x":{"package-name":"other","testcases":{"x::tests::y":{}}}}}"#;
-        assert!(parse_test_list(missing_package).is_err());
-        let missing_qualification = r#"{"test-count":1,"rust-suites":{"x":{"package-name":"pqvcs-server-identity","testcases":{"x::tests::y":{}}}}}"#;
-        assert!(parse_test_list(missing_qualification).is_err());
-        let missing_core = r#"{"test-count":1,"rust-suites":{"x":{"package-name":"pqvcs-server-qualification","testcases":{"x::tests::y":{}}}}}"#;
-        assert!(parse_test_list(missing_core).is_err());
-        let empty_suites = r#"{"test-count":0,"rust-suites":{}}"#;
-        assert!(parse_test_list(empty_suites).is_err());
-        let count_mismatch = synthetic_list_json(None, 1);
-        assert!(parse_test_list(&count_mismatch).is_err());
-        let extra =
-            r#""other":{"package-name":"other","testcases":{"o::tests::a":{},"o::tests::b":{}}}"#;
-        let workspace_count_mismatch = synthetic_list_json(Some(extra), 1);
-        assert!(parse_test_list(&workspace_count_mismatch).is_err());
-    }
-
-    #[test]
-    fn execution_parser_maps_terminal_events_and_strips_binary_prefix() {
-        let input = concat!(
-            r#"{"type":"suite","event":"started","test_count":5}"#,
-            "\n",
-            r#"{"type":"test","event":"started","name":"pqvcs-server-identity::pqvcs_server_identity$agentrun::tests::a"}"#,
-            "\n",
-            r#"{"type":"test","event":"ok","name":"pqvcs-server-identity::pqvcs_server_identity$agentrun::tests::a"}"#,
-            "\n",
-            r#"{"type":"test","event":"failed","name":"pqvcs-server-identity::pqvcs_server_identity$agentrun::tests::b"}"#,
-            "\n",
-            r#"{"type":"test","event":"ignored","name":"pqvcs-server-identity::pqvcs_server_identity$agentrun::tests::c"}"#,
-            "\n",
-            r#"{"type":"test","event":"timeout","name":"pqvcs-server-identity::pqvcs_server_identity$agentrun::tests::d"}"#,
-            "\n",
-            r#"{"type":"test","event":"ok","name":"pqvcs-server-qualification::pqvcs_server_qualification$decoder_corpus::tests::e"}"#,
-            "\n"
-        );
-        let parsed = parse_execution_results(input).unwrap();
-        assert_eq!(
-            parsed,
-            vec![
-                ParsedExecution {
-                    selector: "agentrun::tests::a".to_owned(),
-                    status: TestStatus::Passed
-                },
-                ParsedExecution {
-                    selector: "agentrun::tests::b".to_owned(),
-                    status: TestStatus::Failed
-                },
-                ParsedExecution {
-                    selector: "agentrun::tests::c".to_owned(),
-                    status: TestStatus::Skipped
-                },
-                ParsedExecution {
-                    selector: "agentrun::tests::d".to_owned(),
-                    status: TestStatus::Failed
-                },
-                ParsedExecution {
-                    selector: "decoder_corpus::tests::e".to_owned(),
-                    status: TestStatus::Passed
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn execution_parser_rejects_unknown_terminal_events_and_foreign_binaries() {
-        let unknown = r#"{"type":"test","event":"mystery","name":"pqvcs-server-identity::pqvcs_server_identity$agentrun::tests::a"}"#;
-        assert!(parse_execution_results(unknown).is_err());
-        let foreign = r#"{"type":"test","event":"ok","name":"other::bin$agentrun::tests::a"}"#;
-        assert!(parse_execution_results(foreign).is_err());
-    }
-}
+mod tests;
