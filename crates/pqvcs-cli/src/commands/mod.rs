@@ -3,7 +3,8 @@
 
 pub mod agent;
 pub mod apply;
-pub mod config;
+pub(crate) mod bugreport;
+pub(crate) mod config;
 pub mod diff;
 pub(crate) mod difftool;
 pub(crate) mod dry_run;
@@ -45,8 +46,10 @@ pub mod tag;
 pub(crate) use crate::tree_path;
 pub mod undo;
 pub mod undo_run;
+pub(crate) mod undo_selective;
 pub mod verify;
 pub(crate) mod verify_output;
+pub(crate) mod verify_repair;
 pub mod version;
 pub mod who;
 
