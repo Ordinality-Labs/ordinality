@@ -8,11 +8,13 @@ test shards can execute AT-C20 firewall tests without restoring ~/.cargo/registr
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 SCHEMA_VERSION = "1"
@@ -40,6 +42,22 @@ TREE_PACKAGES: tuple[str, ...] = (
     "pqvcs-wire",
 )
 
+MAX_WORKERS = 1 + len(TREE_SCOPES) * len(TREE_PACKAGES)
+_STDERR_LOCK = threading.Lock()
+
+
+class CargoCommandError(RuntimeError):
+    """Structured error raised when a Cargo subprocess exits non-zero."""
+
+    def __init__(self, cmd: list[str], returncode: int, stderr: str) -> None:
+        self.cmd = list(cmd)
+        self.returncode = returncode or 1
+        self.stderr = stderr
+        super().__init__(
+            f"generate-firewall-graph: command failed ({self.returncode}): {' '.join(self.cmd)}\n"
+            f"{self.stderr}\n"
+        )
+
 
 def run_cargo(
     repo_root: Path,
@@ -64,10 +82,11 @@ def run_cargo(
     if allow_online_fallback and "--offline" in cmd_args:
         online_args = [arg for arg in cmd_args if arg != "--offline"]
         online_cmd = ["cargo", *online_args[:1], *cargo_args, *online_args[1:]]
-        sys.stderr.write(
-            f"generate-firewall-graph: offline command failed ({proc.returncode}); "
-            f"retrying locked online: {' '.join(online_cmd)}\n"
-        )
+        with _STDERR_LOCK:
+            sys.stderr.write(
+                f"generate-firewall-graph: offline command failed ({proc.returncode}); "
+                f"retrying locked online: {' '.join(online_cmd)}\n"
+            )
         retry = subprocess.run(
             online_cmd,
             cwd=repo_root,
@@ -79,17 +98,9 @@ def run_cargo(
         )
         if retry.returncode == 0:
             return retry.stdout
-        sys.stderr.write(
-            f"generate-firewall-graph: command failed ({retry.returncode}): {' '.join(online_cmd)}\n"
-            f"{retry.stderr}\n"
-        )
-        raise SystemExit(retry.returncode or 1)
+        raise CargoCommandError(online_cmd, retry.returncode, retry.stderr)
 
-    sys.stderr.write(
-        f"generate-firewall-graph: command failed ({proc.returncode}): {' '.join(cmd)}\n"
-        f"{proc.stderr}\n"
-    )
-    raise SystemExit(proc.returncode or 1)
+    raise CargoCommandError(cmd, proc.returncode, proc.stderr)
 
 
 def parse_tree_features(stdout: str) -> list[str]:
@@ -101,39 +112,78 @@ def generate_bundle(repo_root: Path, cargo_args: list[str]) -> dict[str, object]
     lock_bytes = lock_path.read_bytes()
     cargo_lock_sha256 = hashlib.sha256(lock_bytes).hexdigest()
 
-    metadata_json = run_cargo(
-        repo_root,
-        cargo_args,
-        ["metadata", "--format-version", "1", "--locked", "--all-features", "--offline"],
-    )
+    tree_specs: list[tuple[str, str, list[str]]] = []
+    for scope_name, scope_args in TREE_SCOPES.items():
+        for package in TREE_PACKAGES:
+            tree_specs.append(
+                (
+                    scope_name,
+                    package,
+                    [
+                        "tree",
+                        "--locked",
+                        "--offline",
+                        *scope_args,
+                        "-i",
+                        package,
+                        "-e",
+                        "features",
+                        "--depth",
+                        "0",
+                        "-f",
+                        "{f}",
+                    ],
+                )
+            )
+
+    max_workers = min(MAX_WORKERS, 1 + len(tree_specs))
+    first_error: CargoCommandError | None = None
+    metadata_json = ""
+    raw_tree_outputs: dict[tuple[str, str], str] = {}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+        metadata_future = executor.submit(
+            run_cargo,
+            repo_root,
+            cargo_args,
+            ["metadata", "--format-version", "1", "--locked", "--all-features", "--offline"],
+        )
+        tree_futures: dict[tuple[str, str], concurrent.futures.Future[str]] = {
+            (scope_name, package): executor.submit(
+                run_cargo,
+                repo_root,
+                cargo_args,
+                cmd_args,
+            )
+            for scope_name, package, cmd_args in tree_specs
+        }
+        all_futures = [metadata_future, *tree_futures.values()]
+        try:
+            metadata_json = metadata_future.result()
+            for scope_name in TREE_SCOPES:
+                for package in TREE_PACKAGES:
+                    raw_tree_outputs[(scope_name, package)] = tree_futures[
+                        (scope_name, package)
+                    ].result()
+        except CargoCommandError as exc:
+            first_error = exc
+            for fut in all_futures:
+                fut.cancel()
+
+    if first_error is not None:
+        sys.stderr.write(str(first_error))
+        raise SystemExit(first_error.returncode)
+
     parsed_meta = json.loads(metadata_json)
     workspace_root = parsed_meta.get("workspace_root")
     if not isinstance(workspace_root, str) or not workspace_root:
         raise ValueError("cargo metadata output is missing a non-empty workspace_root")
 
     tree_features: dict[str, dict[str, list[str]]] = {}
-    for scope_name, scope_args in TREE_SCOPES.items():
+    for scope_name in TREE_SCOPES:
         scope_map: dict[str, list[str]] = {}
         for package in TREE_PACKAGES:
-            stdout = run_cargo(
-                repo_root,
-                cargo_args,
-                [
-                    "tree",
-                    "--locked",
-                    "--offline",
-                    *scope_args,
-                    "-i",
-                    package,
-                    "-e",
-                    "features",
-                    "--depth",
-                    "0",
-                    "-f",
-                    "{f}",
-                ],
-            )
-            scope_map[package] = parse_tree_features(stdout)
+            scope_map[package] = parse_tree_features(raw_tree_outputs[(scope_name, package)])
         tree_features[scope_name] = scope_map
 
     return {
