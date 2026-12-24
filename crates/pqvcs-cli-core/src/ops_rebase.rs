@@ -2,10 +2,47 @@
 
 use std::collections::BTreeMap;
 
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
+use crate::ops::PendingOp;
+
+/// Rebases each pending operation's `View` delta from `stale_base_view_id` onto
+/// `latest_view_id` when another workspace appended to the shared oplog while
+/// this workspace was scanning.
+pub(crate) fn rebase_pending_views<S: ObjectStore + ?Sized>(
+    store: &S,
+    stale_base_view_id: Option<&ObjectId>,
+    latest_view_id: Option<&ObjectId>,
+    ops: &[PendingOp<'_>],
+    is_same_view: impl Fn(u64) -> Result<bool, CliError>,
+) -> Result<Option<Vec<View>>, CliError> {
+    let old_base = stale_base_view_id
+        .map(|id| View::decode(&store.get(id)?).map_err(KernelError::from))
+        .transpose()?;
+    let latest_base = latest_view_id
+        .map(|id| View::decode(&store.get(id)?).map_err(KernelError::from))
+        .transpose()?;
+    let (Some(mut prev_old), Some(mut cur_latest)) = (old_base, latest_base) else {
+        return Ok(None);
+    };
+    let mut merged = Vec::with_capacity(ops.len());
+    for spec in ops {
+        let next_latest = if is_same_view(spec.op_type)? {
+            cur_latest.clone()
+        } else {
+            rebase_view_delta(&prev_old, spec.view, &cur_latest)?
+        };
+        prev_old = spec.view.clone();
+        cur_latest = next_latest.clone();
+        merged.push(next_latest);
+    }
+    Ok(Some(merged))
+}
 
 /// Applies the delta between `old_base` and `proposed` onto `latest` so
 /// concurrent workspace operations compose without losing updates from other

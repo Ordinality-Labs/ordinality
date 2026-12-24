@@ -267,7 +267,7 @@ impl Hist {
         View::new(wc, view.branches().to_vec()).unwrap()
     }
 
-    fn record(
+    pub(crate) fn record(
         &mut self,
         signer: Option<&Signer>,
         t: u64,
@@ -884,6 +884,7 @@ impl Built {
     /// where `ord` reads it.
     pub(crate) fn agent(&mut self, run: [u8; 16], workload: &[u8]) -> By {
         let key = KeyPair::generate(self.repo.config().profile).unwrap();
+        let now = SystemClock.now();
         let delegation = SignedRecord::sign(
             &DelegationRecord {
                 delegator: self.you.key().key_id(),
@@ -895,8 +896,8 @@ impl Built {
                     patterns: vec![b"**".to_vec()],
                     actions: vec![ActionType::Land],
                 }],
-                not_before: 0,
-                expiry: u64::MAX,
+                not_before: now.saturating_sub(1_000),
+                expiry: now.saturating_add(3_600_000),
             },
             self.you.key(),
             self.repo.config().profile,

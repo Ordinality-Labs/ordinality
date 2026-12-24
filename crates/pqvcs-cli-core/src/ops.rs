@@ -31,6 +31,13 @@ use pqvcs_kernel::KernelError;
 use crate::error::CliError;
 use crate::keys::{ensure_signer_file, Signer};
 use crate::repo::{LockMode, Repo};
+use crate::wc::tree::TreeCache;
+
+mod scope;
+pub use scope::{
+    collect_operation_changed_paths, delegation_scope_patterns, enforce_agent_scope,
+    uncovered_paths,
+};
 
 /// One Operation as the index keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -587,37 +594,20 @@ pub fn record_batch(
         }
     };
 
-    // If another workspace appended to the shared oplog while this workspace
-    // was scanning, rebase each pending operation's View delta onto the latest
-    // View so concurrent workspaces never clobber each other or break the
-    // View chain.
+    // Rebase each pending View delta onto the latest View if another workspace
+    // appended concurrently.
     let rebased_views: Option<Vec<View>> = if refreshed {
-        let old_base = stale_base_view_id
-            .as_ref()
-            .map(|id| View::decode(&store.get(id)?).map_err(KernelError::from))
-            .transpose()?;
-        let latest_id = idx.current_view().cloned();
-        let latest_base = latest_id
-            .as_ref()
-            .map(|id| View::decode(&store.get(id)?).map_err(KernelError::from))
-            .transpose()?;
-        if let (Some(mut prev_old), Some(mut cur_latest)) = (old_base, latest_base) {
-            let mut merged = Vec::with_capacity(ops.len());
-            for spec in ops {
-                let s = shape(spec.op_type).ok_or(bad("unknown operation type"))?;
-                let next_latest = if s.same_view {
-                    cur_latest.clone()
-                } else {
-                    crate::ops_rebase::rebase_view_delta(&prev_old, spec.view, &cur_latest)?
-                };
-                prev_old = spec.view.clone();
-                cur_latest = next_latest.clone();
-                merged.push(next_latest);
-            }
-            Some(merged)
-        } else {
-            None
-        }
+        crate::ops_rebase::rebase_pending_views(
+            store,
+            stale_base_view_id.as_ref(),
+            idx.current_view(),
+            ops,
+            |t| {
+                shape(t)
+                    .map(|s| s.same_view)
+                    .ok_or(bad("unknown operation type"))
+            },
+        )?
     } else {
         None
     };
@@ -631,6 +621,11 @@ pub fn record_batch(
 
     // Step 1: validate every operation and ensure all referenced objects exist.
     let mut previous_view = idx.current_view().cloned();
+    let mut previous_view_obj = match (is_agent, previous_view.as_ref()) {
+        (true, Some(id)) => Some(View::decode(&store.get(id)?).map_err(KernelError::from)?),
+        _ => None,
+    };
+    let mut tree_cache = is_agent.then(|| TreeCache::new(store));
     let mut validated = Vec::with_capacity(ops.len());
     let mut unstored_views: Vec<Vec<u8>> = Vec::new();
     for (i, spec) in ops.iter().enumerate() {
@@ -711,6 +706,24 @@ pub fn record_batch(
             }
         }
 
+        if let (Some(window), Some(cache)) = (agent_window, tree_cache.as_mut()) {
+            let created = git_sync
+                .as_ref()
+                .map_or(spec.created, |(_, s)| s.revisions.as_slice());
+            scope::enforce_pending_op_scope(
+                repo,
+                signer,
+                window,
+                cache,
+                previous_view_obj.as_ref(),
+                effective_view,
+                created,
+            )?;
+        }
+
+        if is_agent {
+            previous_view_obj = Some(effective_view.clone());
+        }
         previous_view = Some(view_id);
         validated.push(ValidatedOp {
             op_type: spec.op_type,
