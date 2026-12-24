@@ -159,18 +159,18 @@ impl fmt::Debug for KeyId {
     }
 }
 
-/// Appends `enc_bytes(b)`: 4-byte big-endian length, then the bytes.
+/// Feeds `enc_bytes(b)` (4-byte big-endian length, then the bytes) into `ctx`.
 ///
 /// Every input here is an algorithm ID or a validated public key, far below
 /// `u32::MAX` bytes.
-fn push_enc(out: &mut Vec<u8>, b: &[u8]) {
+fn update_enc(ctx: &mut digest::Context, b: &[u8]) {
     let len = u32::try_from(b.len()).unwrap_or(u32::MAX);
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(b);
+    ctx.update(&len.to_be_bytes());
+    ctx.update(b);
 }
 
-fn sha384_key_id(input: &[u8]) -> KeyId {
-    let d = digest::digest(&digest::SHA384, input);
+fn finish_key_id(ctx: digest::Context) -> KeyId {
+    let d = ctx.finish();
     let mut out = [0u8; 48];
     out.copy_from_slice(d.as_ref());
     KeyId(out)
@@ -178,19 +178,19 @@ fn sha384_key_id(input: &[u8]) -> KeyId {
 
 /// The component Key_ID of one component public key (Requirement 5.3).
 pub fn component_key_id(component: SigAlgorithmComponent, public_key: &[u8]) -> KeyId {
-    let mut input = Vec::new();
-    push_enc(&mut input, component.id());
-    push_enc(&mut input, public_key);
-    sha384_key_id(&input)
+    let mut ctx = digest::Context::new(&digest::SHA384);
+    update_enc(&mut ctx, component.id());
+    update_enc(&mut ctx, public_key);
+    finish_key_id(ctx)
 }
 
 /// The composite Key_ID of a key bound to `alg` (Requirement 5.4).
 fn composite_key_id(alg: SigAlgorithm, mldsa: &[u8], ecdsa: &[u8]) -> KeyId {
-    let mut input = Vec::new();
-    push_enc(&mut input, alg.id());
-    push_enc(&mut input, mldsa);
-    push_enc(&mut input, ecdsa);
-    sha384_key_id(&input)
+    let mut ctx = digest::Context::new(&digest::SHA384);
+    update_enc(&mut ctx, alg.id());
+    update_enc(&mut ctx, mldsa);
+    update_enc(&mut ctx, ecdsa);
+    finish_key_id(ctx)
 }
 
 /// A public key, bound to one signature algorithm.
@@ -294,7 +294,8 @@ impl PublicKey {
     /// by the ECDSA point, 2,689 bytes (Requirement 5.5); strict keys are the
     /// ML-DSA-87 key.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = self.mldsa.clone();
+        let mut out = Vec::with_capacity(self.mldsa.len().saturating_add(self.ecdsa.len()));
+        out.extend_from_slice(&self.mldsa);
         out.extend_from_slice(&self.ecdsa);
         out
     }
@@ -329,7 +330,7 @@ impl PublicKey {
     /// Writes the Typed_Public_Key form: algorithm ID (bytes), then key encoding (bytes).
     pub fn encode_typed_into(&self, e: &mut Encoder) {
         e.bytes(self.alg.id());
-        e.bytes(&self.encode());
+        e.bytes_concat(&self.mldsa, &self.ecdsa);
     }
 
     /// Reads a Typed_Public_Key.

@@ -17,6 +17,28 @@ pub mod submodule;
 pub mod sync;
 pub mod validate;
 
+/// How colocated Git import, export, and recovery handle a missing/unsupported
+/// Git binary or a `safe.directory` ownership refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GitUnavailablePolicy {
+    /// Warn on stderr and continue without syncing Git (best-effort for
+    /// implicit bridge hooks in normal writing commands).
+    #[default]
+    WarnAndContinue,
+    /// Return a `CliError` so explicit sync commands fail non-zero.
+    Fail,
+}
+
+/// Builds the `CliError` returned when Git is unavailable under
+/// [`GitUnavailablePolicy::Fail`].
+pub(crate) fn git_unavailable_error(reason: &'static str) -> pqvcs_cli_core::CliError {
+    pqvcs_cli_core::CliError::Git {
+        command: "git".to_owned(),
+        status: None,
+        stderr: reason.to_owned(),
+    }
+}
+
 /// Maximum size for Git configuration files (`.git/config`, global/system configs).
 pub use pqvcs_cli_core::wc::MAX_GIT_CONFIG_BYTES;
 /// Maximum size for `.git/shallow`.

@@ -529,8 +529,22 @@ pub const CAT_FILE_OBJECT_LIMIT: u64 = 256 * 1024 * 1024;
 
 #[cfg(debug_assertions)]
 std::thread_local! {
+    static CAT_FILE_STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CAT_FILE_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CAT_FILE_BLOB_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(debug_assertions)]
+fn record_cat_file_start() {
+    CAT_FILE_STARTS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// Resets and returns the number of `CatFile` processes started on the current
+/// thread.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_cat_file_starts() -> usize {
+    CAT_FILE_STARTS.with(|count| count.replace(0))
 }
 
 #[cfg(debug_assertions)]
@@ -565,12 +579,16 @@ pub struct CatFile {
 impl CatFile {
     /// Starts one Git child for all reads through this reader.
     pub fn start(git: &Git) -> Result<Self, CliError> {
+        #[cfg(debug_assertions)]
+        record_cat_file_start();
         let batch = git.batch(&[OsStr::new("cat-file"), OsStr::new("--batch")])?;
         Ok(Self { batch })
     }
 
     #[doc(hidden)]
     pub fn start_without_replacements(git: &Git) -> Result<Self, CliError> {
+        #[cfg(debug_assertions)]
+        record_cat_file_start();
         let batch = git.batch(&[
             OsStr::new("--no-replace-objects"),
             OsStr::new("cat-file"),

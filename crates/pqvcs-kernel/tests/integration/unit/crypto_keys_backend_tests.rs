@@ -383,3 +383,49 @@ fn debug_prints_only_key_ids() {
         format!("KeyPair {{ key_id: {:?} }}", strict.key_id())
     );
 }
+
+#[test]
+fn public_key_encode_preallocates_exact_capacity() {
+    let (pk_bytes, _) = rfc_composite();
+    let (m, e) = pk_bytes.split_at(MLDSA87_PUBLIC_KEY_LEN);
+    let composite = PublicKey::composite(SigAlgorithm::CompositeMlDsa87EcdsaP384, m, e).unwrap();
+    let encoded = composite.encode();
+    assert_eq!(encoded.len(), COMPOSITE_PUBLIC_KEY_LEN);
+    assert_eq!(encoded.capacity(), COMPOSITE_PUBLIC_KEY_LEN);
+
+    let strict = PublicKey::strict(m).unwrap();
+    let strict_encoded = strict.encode();
+    assert_eq!(strict_encoded.len(), MLDSA87_PUBLIC_KEY_LEN);
+    assert_eq!(strict_encoded.capacity(), MLDSA87_PUBLIC_KEY_LEN);
+}
+
+#[test]
+fn streaming_key_ids_match_single_buffer_sha384() {
+    fn ref_enc(parts: &[&[u8]]) -> KeyId {
+        let mut buf = Vec::new();
+        for p in parts {
+            buf.extend_from_slice(&u32::try_from(p.len()).unwrap().to_be_bytes());
+            buf.extend_from_slice(p);
+        }
+        let d = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, &buf);
+        KeyId::from_slice(d.as_ref()).unwrap()
+    }
+
+    let (pk_bytes, _) = rfc_composite();
+    let (m, e) = pk_bytes.split_at(MLDSA87_PUBLIC_KEY_LEN);
+    assert_eq!(
+        component_key_id(SigAlgorithmComponent::MlDsa87, m),
+        ref_enc(&[b"ML-DSA-87", m])
+    );
+    assert_eq!(
+        component_key_id(SigAlgorithmComponent::EcdsaP384, e),
+        ref_enc(&[b"ECDSA-P384", e])
+    );
+    for alg in [
+        SigAlgorithm::CompositeMlDsa87EcdsaP384,
+        SigAlgorithm::InterimMlDsa87EcdsaP384,
+    ] {
+        let pk = PublicKey::composite(alg, m, e).unwrap();
+        assert_eq!(pk.key_id(), ref_enc(&[alg.id(), m, e]));
+    }
+}

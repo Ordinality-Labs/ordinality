@@ -424,3 +424,178 @@ fn plan_refs_skips_simultaneous_folded_df_colliding_refs_on_ignorecase_files() {
         assert!(exact_report.warnings.is_empty());
     }
 }
+
+#[test]
+fn plan_refs_does_not_skip_exact_case_df_collisions_on_ignorecase_files() {
+    let mut scratch = Scratch::new();
+    let repo = &scratch.fixture.repo;
+    let tree1 = tree(
+        repo,
+        vec![entry(b"a.txt", EntryKind::File, blob(repo, b"one\n"))],
+    );
+    let rev1 = scratch.revision(1, &tree1, &[]);
+    let empty = store(repo, &Tree::empty()).unwrap();
+    let wc1 = scratch.revision(91, &empty, std::slice::from_ref(&rev1));
+    let view = View::new_with_tags(
+        wc1.clone(),
+        vec![(b"main".to_vec(), rev1.clone())],
+        vec![
+            (b"v1".to_vec(), rev1.clone()),
+            (b"v1/rc1".to_vec(), rev1.clone()),
+        ],
+    )
+    .unwrap();
+    record(
+        &scratch.fixture.repo,
+        &mut scratch.fixture.idx,
+        &scratch.fixture.device,
+        op_type::SAVE,
+        &view,
+        &[rev1.clone(), wc1],
+        None,
+    )
+    .unwrap();
+
+    let mapping = mapping::Mapping::empty();
+    let wc: Change = load(&scratch.fixture.repo, &view.working_copy).unwrap();
+    let git1 = GitId::new(FORMAT, &[1; 20]).unwrap();
+    let mut resolved = HashMap::new();
+    resolved.insert(rev1.clone(), Ok(git1.clone()));
+
+    let mut cfg = config::read(&scratch.git, &scratch.fixture.repo).unwrap();
+    cfg.ref_storage = RefStorage::Files;
+    cfg.ignorecase = true;
+
+    // 1. Existing exact-case parent ref `refs/tags/v1` vs new `refs/tags/v1/rc1`.
+    let mut observed_parent = BTreeMap::new();
+    observed_parent.insert(b"refs/heads/main".to_vec(), git1.clone());
+    observed_parent.insert(b"refs/tags/v1".to_vec(), git1.clone());
+    let mut parent_report = ExportReport {
+        observed: GitState {
+            head: HeadState::Attached(b"refs/heads/main".to_vec()),
+            head_commit: Some(git1.clone()),
+            refs: observed_parent,
+            raw_tag_oids: BTreeMap::new(),
+        },
+        updates: Vec::new(),
+        head: None,
+        head_commit: None,
+        commits: Vec::new(),
+        warnings: Vec::new(),
+    };
+    plan_refs(
+        &scratch.fixture.repo,
+        &scratch.fixture.idx,
+        &mapping,
+        &cfg,
+        &view,
+        wc.parents.first(),
+        &resolved,
+        &mut parent_report,
+    )
+    .unwrap();
+    assert!(
+        parent_report.warnings.is_empty(),
+        "exact-case D/F collision must not be warned/skipped as case collision: {:?}",
+        parent_report.warnings
+    );
+    assert!(
+        parent_report
+            .updates
+            .iter()
+            .any(|u| u.name == b"refs/tags/v1/rc1" && u.new.as_ref() == Some(&git1)),
+        "expected refs/tags/v1/rc1 update to remain planned: {:?}",
+        parent_report.updates
+    );
+
+    // 2. Existing exact-case child ref `refs/tags/v1/rc1` vs new `refs/tags/v1`.
+    let mut observed_child = BTreeMap::new();
+    observed_child.insert(b"refs/heads/main".to_vec(), git1.clone());
+    observed_child.insert(b"refs/tags/v1/rc1".to_vec(), git1.clone());
+    let mut child_report = ExportReport {
+        observed: GitState {
+            head: HeadState::Attached(b"refs/heads/main".to_vec()),
+            head_commit: Some(git1.clone()),
+            refs: observed_child,
+            raw_tag_oids: BTreeMap::new(),
+        },
+        updates: Vec::new(),
+        head: None,
+        head_commit: None,
+        commits: Vec::new(),
+        warnings: Vec::new(),
+    };
+    plan_refs(
+        &scratch.fixture.repo,
+        &scratch.fixture.idx,
+        &mapping,
+        &cfg,
+        &view,
+        wc.parents.first(),
+        &resolved,
+        &mut child_report,
+    )
+    .unwrap();
+    assert!(
+        child_report.warnings.is_empty(),
+        "exact-case D/F collision must not be warned/skipped as case collision: {:?}",
+        child_report.warnings
+    );
+    assert!(
+        child_report
+            .updates
+            .iter()
+            .any(|u| u.name == b"refs/tags/v1" && u.new.as_ref() == Some(&git1)),
+        "expected refs/tags/v1 update to remain planned: {:?}",
+        child_report.updates
+    );
+
+    // 3. Both `refs/tags/v1` and `refs/tags/v1/rc1` are new in the same export.
+    let mut observed_neither = BTreeMap::new();
+    observed_neither.insert(b"refs/heads/main".to_vec(), git1.clone());
+    let mut both_new_report = ExportReport {
+        observed: GitState {
+            head: HeadState::Attached(b"refs/heads/main".to_vec()),
+            head_commit: Some(git1.clone()),
+            refs: observed_neither,
+            raw_tag_oids: BTreeMap::new(),
+        },
+        updates: Vec::new(),
+        head: None,
+        head_commit: None,
+        commits: Vec::new(),
+        warnings: Vec::new(),
+    };
+    plan_refs(
+        &scratch.fixture.repo,
+        &scratch.fixture.idx,
+        &mapping,
+        &cfg,
+        &view,
+        wc.parents.first(),
+        &resolved,
+        &mut both_new_report,
+    )
+    .unwrap();
+    assert!(
+        both_new_report.warnings.is_empty(),
+        "simultaneous exact-case D/F collision must not be skipped: {:?}",
+        both_new_report.warnings
+    );
+    assert!(
+        both_new_report
+            .updates
+            .iter()
+            .any(|u| u.name == b"refs/tags/v1" && u.new.as_ref() == Some(&git1)),
+        "{:?}",
+        both_new_report.updates
+    );
+    assert!(
+        both_new_report
+            .updates
+            .iter()
+            .any(|u| u.name == b"refs/tags/v1/rc1" && u.new.as_ref() == Some(&git1)),
+        "{:?}",
+        both_new_report.updates
+    );
+}

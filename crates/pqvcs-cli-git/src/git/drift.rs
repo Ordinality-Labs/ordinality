@@ -140,6 +140,14 @@ pub fn base_for_parked_branch(branch: &[u8]) -> Option<&[u8]> {
     parked_parts(branch).map(|(base, _)| base)
 }
 
+/// The percent-encoded Git ref name for a well-formed Parked_Branch
+/// `parked:<branch>:<n>`, or `None` when `branch` is not a well-formed
+/// Parked_Branch.
+pub fn parked_ref_for_branch(branch: &[u8]) -> Option<Vec<u8>> {
+    let (base, number) = parked_parts(branch)?;
+    Some(parked_ref_for(base, number))
+}
+
 /// The base name used to park displaced commits for a ref: `<branch>` for
 /// `refs/heads/<branch>`, `tags/<tag>` for `refs/tags/<tag>`, or the parked
 /// ref's own base for `refs/ord/parked/<encoded-base>/<n>`. `HEAD` is handled

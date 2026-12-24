@@ -1,6 +1,7 @@
 use pqvcs_cli_core::ops::test_support::{fixture, init};
 use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
 use pqvcs_cli_git::git::import::*;
+use pqvcs_cli_git::git::GitUnavailablePolicy;
 use pqvcs_cli_git::git::{colocate, mapping, refs};
 use pqvcs_kernel::git::{GitCommitRecord, GitId, ObjectFormat, Origin};
 use pqvcs_kernel::hash::ObjectId;
@@ -76,7 +77,14 @@ fn steady_state_drift_checks_and_import_skip_full_mapping_decode_with_10000_comm
     // 2. Steady-state import_with_context skips full Mapping decoding.
     mapping::reset_cache_read_counts();
     let mut ctx = pqvcs_cli_git::bridge_context::BridgeContext::default();
-    let summary = import_with_context(&f.repo, &mut f.idx, &f.device, &mut ctx).unwrap();
+    let summary = import_with_context_and_policy(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &mut ctx,
+        GitUnavailablePolicy::WarnAndContinue,
+    )
+    .unwrap();
     assert_eq!(summary.commits, 0);
     assert_eq!(mapping::header_cache_read_count(), 1);
     assert_eq!(mapping::full_cache_read_count(), 0);
@@ -110,7 +118,14 @@ fn steady_state_drift_checks_and_import_skip_full_mapping_decode_with_10000_comm
 
     mapping::reset_cache_read_counts();
     let mut drift_ctx = pqvcs_cli_git::bridge_context::BridgeContext::default();
-    let imported = import_with_context(&f.repo, &mut f.idx, &f.device, &mut drift_ctx).unwrap();
+    let imported = import_with_context_and_policy(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &mut drift_ctx,
+        GitUnavailablePolicy::WarnAndContinue,
+    )
+    .unwrap();
     assert_eq!(imported.commits, 1);
     assert_eq!(mapping::header_cache_read_count(), 1);
     assert_eq!(mapping::full_cache_read_count(), 1);

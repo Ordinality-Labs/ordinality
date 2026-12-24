@@ -498,3 +498,171 @@ fn pre_prefixed_content_buf_matches_encode_content() {
         Err(KernelError::InvalidParams(_))
     ));
 }
+
+#[test]
+fn child_refs_extracts_all_object_edges_and_expectations() {
+    use pqvcs_kernel::git::{git_object_id, GitObjectType, HeadState, ObjectFormat, Origin};
+    use pqvcs_kernel::history::{ChangeId, ConflictOrigin, ConflictSide, EntryKind, TreeEntry};
+
+    let id = |s: &[u8]| ObjectId::of_encoded(HashAlgorithm::Sha384, s);
+    let (wc, br, tag) = (id(b"wc"), id(b"br"), id(b"tag"));
+    let view = View::new_with_tags(
+        wc.clone(),
+        vec![(b"main".to_vec(), br.clone())],
+        vec![(b"v1".to_vec(), tag.clone())],
+    )
+    .unwrap();
+    assert_eq!(
+        InspectedObject::View(view).child_refs(),
+        vec![
+            ChildRef {
+                id: wc.clone(),
+                expect: ChildExpect::Change
+            },
+            ChildRef {
+                id: br,
+                expect: ChildExpect::Change
+            },
+            ChildRef {
+                id: tag,
+                expect: ChildExpect::Change
+            },
+        ]
+    );
+
+    let (p, pred, tree_id) = (id(b"p"), id(b"pred"), id(b"tree"));
+    let change = Change {
+        id: ChangeId([1; 16]),
+        parents: vec![p.clone()],
+        predecessors: vec![pred.clone()],
+        tree: tree_id.clone(),
+        description: vec![],
+        time: 0,
+    };
+    assert_eq!(
+        InspectedObject::Change(change).child_refs(),
+        vec![
+            ChildRef {
+                id: p,
+                expect: ChildExpect::Change
+            },
+            ChildRef {
+                id: pred,
+                expect: ChildExpect::Change
+            },
+            ChildRef {
+                id: tree_id,
+                expect: ChildExpect::Tree
+            },
+        ]
+    );
+
+    let (b, c, o) = (id(b"b"), id(b"c"), id(b"o"));
+    let conflict = Conflict {
+        origin: ConflictOrigin::Merge,
+        base: ConflictSide::entry(EntryKind::File, b.clone()),
+        current: ConflictSide::absent(),
+        other: ConflictSide::entry(EntryKind::File, o.clone()),
+    };
+    assert_eq!(
+        InspectedObject::Conflict(conflict).child_refs(),
+        vec![
+            ChildRef {
+                id: b.clone(),
+                expect: ChildExpect::Any
+            },
+            ChildRef {
+                id: o.clone(),
+                expect: ChildExpect::Any
+            },
+        ]
+    );
+    let mc = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![ConflictSide::entry(EntryKind::File, b.clone())],
+        adds: vec![
+            ConflictSide::entry(EntryKind::File, c.clone()),
+            ConflictSide::absent(),
+        ],
+    };
+    assert_eq!(
+        InspectedObject::MultiConflict(mc).child_refs(),
+        vec![
+            ChildRef {
+                id: b,
+                expect: ChildExpect::Any
+            },
+            ChildRef {
+                id: c.clone(),
+                expect: ChildExpect::Any
+            },
+        ]
+    );
+
+    let tree = Tree::new(vec![TreeEntry {
+        name: b"f".to_vec(),
+        kind: EntryKind::File,
+        target: c.clone(),
+    }])
+    .unwrap();
+    assert_eq!(
+        InspectedObject::Tree(tree).child_refs(),
+        vec![ChildRef {
+            id: c.clone(),
+            expect: ChildExpect::Any
+        }]
+    );
+
+    let manifest = FileManifest {
+        chunker_id: "fastcdc-2020".into(),
+        params: ChunkerParams {
+            min: 1,
+            avg: 2,
+            max: 3,
+            normalization: 1,
+        },
+        total_length: 12,
+        chunks: vec![(c.clone(), 12)],
+    };
+    assert_eq!(
+        InspectedObject::FileManifest(manifest).child_refs(),
+        vec![ChildRef {
+            id: c,
+            expect: ChildExpect::Chunk { len: 12 }
+        }]
+    );
+
+    let git_id = git_object_id(ObjectFormat::Sha1, GitObjectType::Commit, b"");
+    let commit =
+        GitCommitRecord::new(git_id, vec![], wc.clone(), Origin::Exported, vec![]).unwrap();
+    assert_eq!(
+        InspectedObject::GitCommit(commit).child_refs(),
+        vec![ChildRef {
+            id: wc.clone(),
+            expect: ChildExpect::Change
+        }]
+    );
+    let sync = GitSyncRecord::new(
+        ObjectFormat::Sha1,
+        HeadState::Unborn(b"refs/heads/main".to_vec()),
+        vec![],
+        vec![o.clone()],
+        vec![wc.clone()],
+    )
+    .unwrap();
+    assert_eq!(
+        InspectedObject::GitSync(sync).child_refs(),
+        vec![
+            ChildRef {
+                id: o,
+                expect: ChildExpect::GitCommit
+            },
+            ChildRef {
+                id: wc,
+                expect: ChildExpect::Change
+            },
+        ]
+    );
+    assert!(InspectedObject::Blob { len: 1 }.child_refs().is_empty());
+    assert!(InspectedObject::Chunk { len: 1 }.child_refs().is_empty());
+}

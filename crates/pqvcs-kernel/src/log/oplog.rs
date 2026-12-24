@@ -13,20 +13,29 @@
 //! The Operation_Log is the commit point for every M2 command, which is why
 //! it never cuts off a record that may have been acknowledged.
 //!
+//! [`OpLogFile`] retains only lightweight frame offsets (`Vec<Frame>`) in
+//! memory for both writable and read-only handles and reads full records on
+//! demand by log position.
+//!
 //! [`OpLogFile::open_read_only`] is for readers holding only the shared
-//! repository lock: it reads the same records with the same tail rule, but
+//! repository lock: it reads the same frames with the same tail rule, but
 //! never creates, writes or truncates the file, and leaves an accepted tail
 //! for the next writer to recover.
 //!
 //! Opening doesn't verify signatures; `ord verify` does.
 
 use std::fs::File;
-use std::path::Path;
+use std::io::BufReader;
+#[cfg(not(unix))]
+use std::io::{Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 
 use super::frames::{self, AppendState, Frame, OpenReport, ReadReport, TailRule, FRAME_OVERHEAD};
+use super::index_out_of_range;
 use crate::encoding::Canonical;
 use crate::error::KernelError;
-use crate::record::{LocalOperationRecord, StoredRecord};
+use crate::record::{LocalOperationRecord, Payload, SignedRecord, StoredRecord};
+use crate::regular_file;
 
 /// The longest Stored_Record an Operation_Log frame holds: 64 KiB. A
 /// composite Operation is about 6 KB.
@@ -47,18 +56,20 @@ const STRICT_TAIL_RULE: TailRule = TailRule::Strict {
     body_prefix: STORED_RECORD_PREFIX,
 };
 
-/// An open Operation_Log, with every record read into memory.
+/// An open Operation_Log retaining only lightweight frame offsets in memory.
 #[derive(Debug)]
 pub struct OpLogFile {
-    /// `None` when opened read-only.
+    path: PathBuf,
+    /// Open file handle (`Some` for both writable and read-only opens; taken
+    /// only temporarily during `append_batch`).
     #[doc(hidden)]
     pub file: Option<File>,
+    writable: bool,
     frames: Vec<Frame>,
     /// Where the next frame goes: the end of the last acknowledged frame.
     #[doc(hidden)]
     pub end: u64,
     append_state: AppendState,
-    records: Vec<StoredRecord>,
 }
 
 /// The good prefix of an Operation_Log scanned for an audit without write access.
@@ -91,38 +102,84 @@ impl OpLogPrefix {
     }
 }
 
-/// `body` as a Stored_Record and the well-formed Local_Operation_Record it
-/// holds, with the payload decoded once and the header algorithm checked
-/// against the signature's, or `None`.
-fn decode_operation_parts(body: &[u8]) -> Option<(StoredRecord, LocalOperationRecord)> {
-    let stored = StoredRecord::decode(body).ok()?;
-    let payload = stored
-        .decode_signed_payload::<LocalOperationRecord>()
-        .ok()?;
-    Some((stored, payload.record))
+/// One decoded Operation_Log entry pairing its signed bytes with its
+/// already-decoded header and record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedOpLogEntry {
+    /// The signed operation bytes and signature.
+    pub signed: SignedRecord<LocalOperationRecord>,
+    /// The already-decoded signed header and local operation record.
+    pub payload: Payload<LocalOperationRecord>,
+}
+
+/// The good prefix of an Operation_Log scanned once for audit verification,
+/// retaining each entry's [`SignedRecord`] and already-decoded [`Payload`].
+#[derive(Debug)]
+pub struct DecodedOpLogPrefix {
+    entries: Vec<DecodedOpLogEntry>,
+    report: ReadReport,
+    corruption: Option<u64>,
+}
+
+impl DecodedOpLogPrefix {
+    /// Every good decoded entry before the first corruption boundary.
+    pub fn entries(&self) -> &[DecodedOpLogEntry] {
+        &self.entries
+    }
+
+    /// Consumes the prefix and returns its decoded entries without cloning.
+    pub fn into_entries(self) -> Vec<DecodedOpLogEntry> {
+        self.entries
+    }
+
+    /// The accepted tail left in place.
+    pub fn report(&self) -> &ReadReport {
+        &self.report
+    }
+
+    /// The first damaged frame, if the scan hit one.
+    pub fn corruption(&self) -> Option<u64> {
+        self.corruption
+    }
+
+    /// The byte offset immediately after the last valid frame in the scanned prefix.
+    pub fn valid_prefix_bytes(&self) -> u64 {
+        self.report.unrecovered_tail_offset
+    }
+}
+
+/// Validates that `body` is a `StoredRecord` holding a well-formed
+/// `LocalOperationRecord` without allocating payload or signature buffers.
+fn validate_operation(body: &[u8]) -> Option<()> {
+    StoredRecord::decode_borrowed_signed_payload::<LocalOperationRecord>(body)
+        .ok()
+        .map(|_| ())
 }
 
 /// `body` as a Stored_Record holding a well-formed Local_Operation_Record
 /// payload whose header algorithm is the signature's, or `None`.
 fn decode_operation(body: &[u8]) -> Option<StoredRecord> {
-    decode_operation_parts(body).map(|(stored, _)| stored)
+    let stored = StoredRecord::decode(body).ok()?;
+    stored
+        .decode_signed_payload::<LocalOperationRecord>()
+        .ok()?;
+    Some(stored)
 }
 
-fn split_operation_parts(
-    bodies: Vec<(StoredRecord, LocalOperationRecord)>,
-) -> (Vec<StoredRecord>, Vec<LocalOperationRecord>) {
-    let mut records = Vec::with_capacity(bodies.len());
-    let mut operations = Vec::with_capacity(bodies.len());
-    for (stored, operation) in bodies {
-        records.push(stored);
-        operations.push(operation);
-    }
-    (records, operations)
+/// Decodes `body` once into a [`DecodedOpLogEntry`], moving `StoredRecord`'s
+/// payload and signature into [`SignedRecord`] without cloning.
+fn decode_signed_operation_entry(body: &[u8]) -> Option<DecodedOpLogEntry> {
+    let stored = StoredRecord::decode(body).ok()?;
+    let payload = stored
+        .decode_signed_payload::<LocalOperationRecord>()
+        .ok()?;
+    let signed = SignedRecord::from_parts(stored.payload, stored.signature);
+    Some(DecodedOpLogEntry { signed, payload })
 }
 
 impl OpLogFile {
     /// Opens the Operation_Log at `path`, creating an empty one if there is
-    /// none, and reads every record.
+    /// none, and indexes every frame offset without retaining record payloads.
     ///
     /// - [`KernelError::Corrupt`] with the index of the first damaged frame:
     ///   one that fails its CRC32C or doesn't decode as a Stored_Record of a
@@ -133,16 +190,58 @@ impl OpLogFile {
     ///   or the sidecar can't be written. If the sidecar can't be written the
     ///   log is left as it was.
     pub fn open(path: impl AsRef<Path>) -> Result<(Self, OpenReport), KernelError> {
-        let opened = frames::open(path.as_ref(), STRICT_TAIL_RULE, decode_operation)?;
+        let path = path.as_ref().to_path_buf();
+        let opened = frames::open(&path, STRICT_TAIL_RULE, validate_operation)?;
         Ok((
             Self {
+                path,
                 file: Some(opened.file),
+                writable: true,
                 frames: opened.frames,
                 end: opened.end,
                 append_state: AppendState::default(),
-                records: opened.bodies,
             },
             opened.report,
+        ))
+    }
+
+    /// [`open`](Self::open), streaming each accepted frame's canonical payload
+    /// slice and decoded [`LocalOperationRecord`] to `visit` in a single pass
+    /// so decoded records and signature bytes are dropped immediately.
+    ///
+    /// Frame-level corruption and tail recovery follow [`open`](Self::open)
+    /// identically. If `visit` returns an error on some frame, the first such
+    /// error is returned in the third tuple element once frame scanning and
+    /// recovery complete without frame-level corruption.
+    pub fn open_and_stream<E>(
+        path: impl AsRef<Path>,
+        mut visit: impl FnMut(usize, &[u8], LocalOperationRecord) -> Result<(), E>,
+    ) -> Result<(Self, OpenReport, Option<E>), KernelError> {
+        let path = path.as_ref().to_path_buf();
+        let mut position: usize = 0;
+        let mut first_err: Option<E> = None;
+        let opened = frames::open(&path, STRICT_TAIL_RULE, |body| {
+            let (payload, decoded) =
+                StoredRecord::decode_borrowed_signed_payload::<LocalOperationRecord>(body).ok()?;
+            if first_err.is_none() {
+                if let Err(err) = visit(position, payload, decoded.record) {
+                    first_err = Some(err);
+                }
+            }
+            position = position.saturating_add(1);
+            Some(())
+        })?;
+        Ok((
+            Self {
+                path,
+                file: Some(opened.file),
+                writable: true,
+                frames: opened.frames,
+                end: opened.end,
+                append_state: AppendState::default(),
+            },
+            opened.report,
+            first_err,
         ))
     }
 
@@ -150,51 +249,73 @@ impl OpLogFile {
     /// Local_Operation_Record in log order.
     ///
     /// The records are decoded once while the frames are scanned and checked,
-    /// so a replaying caller does not decode them a second time or clone the
-    /// stored payloads and signatures to inspect them. The returned operation
-    /// at each position is the payload of the stored record at the same
-    /// position. The recovery and corruption behavior is exactly [`open`]'s.
+    /// without retaining `StoredRecord` payloads or signature bytes in memory.
+    /// The recovery and corruption behavior is exactly [`open`]'s.
     pub fn open_with_operations(
         path: impl AsRef<Path>,
     ) -> Result<(Self, OpenReport, Vec<LocalOperationRecord>), KernelError> {
-        let opened = frames::open(path.as_ref(), STRICT_TAIL_RULE, decode_operation_parts)?;
-        let frames::Opened {
-            file,
-            frames,
-            end,
-            bodies,
-            report,
-        } = opened;
-        let (records, operations) = split_operation_parts(bodies);
-        Ok((
-            Self {
-                file: Some(file),
-                frames,
-                end,
-                append_state: AppendState::default(),
-                records,
-            },
-            report,
-            operations,
-        ))
+        let mut operations = Vec::new();
+        let (log, report, _) = Self::open_and_stream(path, |_, _, op| {
+            operations.push(op);
+            Ok::<(), std::convert::Infallible>(())
+        })?;
+        Ok((log, report, operations))
     }
 
     /// Reads the existing Operation_Log at `path` without changing it: the
-    /// same records [`open`](Self::open) would return, with the same
+    /// same frames [`open`](Self::open) would accept, with the same
     /// [`KernelError::Corrupt`] cases. An accepted tail is left in the file
     /// and reported. [`KernelError::Io`] if the file is missing or can't be
     /// read; it is never created. The result refuses [`append`](Self::append).
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<(Self, ReadReport), KernelError> {
-        let read = frames::read(path.as_ref(), STRICT_TAIL_RULE, decode_operation)?;
+        let path = path.as_ref().to_path_buf();
+        let read = frames::read(&path, STRICT_TAIL_RULE, validate_operation)?;
         Ok((
             Self {
-                file: None,
-                frames: Vec::new(),
+                path,
+                file: Some(read.file),
+                writable: false,
+                frames: read.frames,
                 end: read.report.unrecovered_tail_offset,
                 append_state: AppendState::default(),
-                records: read.bodies,
             },
             read.report,
+        ))
+    }
+
+    /// [`open_read_only`](Self::open_read_only), streaming each accepted
+    /// frame's canonical payload slice and decoded [`LocalOperationRecord`] to
+    /// `visit` in a single pass. The file is never created, written, copied,
+    /// or truncated.
+    pub fn open_read_only_and_stream<E>(
+        path: impl AsRef<Path>,
+        mut visit: impl FnMut(usize, &[u8], LocalOperationRecord) -> Result<(), E>,
+    ) -> Result<(Self, ReadReport, Option<E>), KernelError> {
+        let path = path.as_ref().to_path_buf();
+        let mut position: usize = 0;
+        let mut first_err: Option<E> = None;
+        let read = frames::read(&path, STRICT_TAIL_RULE, |body| {
+            let (payload, decoded) =
+                StoredRecord::decode_borrowed_signed_payload::<LocalOperationRecord>(body).ok()?;
+            if first_err.is_none() {
+                if let Err(err) = visit(position, payload, decoded.record) {
+                    first_err = Some(err);
+                }
+            }
+            position = position.saturating_add(1);
+            Some(())
+        })?;
+        Ok((
+            Self {
+                path,
+                file: Some(read.file),
+                writable: false,
+                frames: read.frames,
+                end: read.report.unrecovered_tail_offset,
+                append_state: AppendState::default(),
+            },
+            read.report,
+            first_err,
         ))
     }
 
@@ -202,54 +323,51 @@ impl OpLogFile {
     /// frame's decoded Local_Operation_Record in log order.
     ///
     /// The records are decoded once while the frames are scanned and checked,
-    /// so a replaying caller does not decode them a second time or clone the
-    /// stored payloads and signatures to inspect them. The returned operation
-    /// at each position is the payload of the stored record at the same
-    /// position. The file is never created, written, copied or truncated.
+    /// without retaining `StoredRecord` payloads or signature bytes in memory.
+    /// The file is never created, written, copied or truncated.
     pub fn open_read_only_with_operations(
         path: impl AsRef<Path>,
     ) -> Result<(Self, ReadReport, Vec<LocalOperationRecord>), KernelError> {
-        let read = frames::read(path.as_ref(), STRICT_TAIL_RULE, decode_operation_parts)?;
-        let frames::ReadOnly { bodies, report } = read;
-        let (records, operations) = split_operation_parts(bodies);
-        Ok((
-            Self {
-                file: None,
-                frames: Vec::new(),
-                end: report.unrecovered_tail_offset,
-                append_state: AppendState::default(),
-                records,
-            },
-            report,
-            operations,
-        ))
+        let mut operations = Vec::new();
+        let (log, report, _) = Self::open_read_only_and_stream(path, |_, _, op| {
+            operations.push(op);
+            Ok::<(), std::convert::Infallible>(())
+        })?;
+        Ok((log, report, operations))
     }
 
     /// Reads the existing Operation_Log at `path` without changing it, for an
     /// audit that needs the good prefix even where [`open_read_only`](Self::open_read_only)
-    /// finds corruption. The ordinary read-only replay is used when it succeeds;
-    /// when it fails with [`KernelError::Corrupt`], the result is the decoded
-    /// prefix before that boundary, with the boundary in [`OpLogPrefix::corruption`].
-    /// The file is never created, written, copied or truncated; an accepted tail
-    /// is left for a writer holding the exclusive repository lock to recover.
+    /// finds corruption. The file is never created, written, copied or
+    /// truncated; an accepted tail is left for a writer holding the exclusive
+    /// repository lock to recover.
     pub fn scan_read_only_prefix(path: impl AsRef<Path>) -> Result<OpLogPrefix, KernelError> {
-        let path = path.as_ref();
-        match Self::open_read_only(path) {
-            Ok((log, report)) => Ok(OpLogPrefix {
-                records: log.records,
-                report,
-                corruption: None,
-            }),
-            Err(KernelError::Corrupt { .. }) => {
-                let read = frames::read_prefix(path, STRICT_TAIL_RULE, decode_operation)?;
-                Ok(OpLogPrefix {
-                    records: read.bodies,
-                    report: read.report,
-                    corruption: read.corruption,
-                })
-            }
-            Err(e) => Err(e),
-        }
+        let read = frames::read_prefix(path.as_ref(), STRICT_TAIL_RULE, decode_operation)?;
+        Ok(OpLogPrefix {
+            records: read.bodies,
+            report: read.report,
+            corruption: read.corruption,
+        })
+    }
+
+    /// Single-pass read-only prefix scan returning each good frame as both a
+    /// [`SignedRecord<LocalOperationRecord>`] and its already-decoded
+    /// [`Payload<LocalOperationRecord>`] without cloning or re-decoding.
+    ///
+    /// The file is never created, written, copied, or truncated.
+    pub fn scan_read_only_prefix_decoded(
+        path: impl AsRef<Path>,
+    ) -> Result<DecodedOpLogPrefix, KernelError> {
+        let read = frames::read_prefix(
+            path.as_ref(),
+            STRICT_TAIL_RULE,
+            decode_signed_operation_entry,
+        )?;
+        Ok(DecodedOpLogPrefix {
+            entries: read.bodies,
+            report: read.report,
+            corruption: read.corruption,
+        })
     }
 
     /// Appends `record` and flushes it to stable storage before returning.
@@ -282,6 +400,11 @@ impl OpLogFile {
     /// [`KernelError::AppendRollbackUncertain`] and refuses further appends
     /// with [`KernelError::AppendStateUncertain`] until reopened.
     pub fn append_batch(&mut self, records: &[StoredRecord]) -> Result<(), KernelError> {
+        if !self.writable {
+            return Err(KernelError::InvalidParams(
+                "operation log is open read-only",
+            ));
+        }
         let mut file = self.file.take().ok_or(KernelError::InvalidParams(
             "operation log is open read-only",
         ))?;
@@ -304,7 +427,7 @@ impl OpLogFile {
                     "operation record is longer than 64 KiB",
                 ));
             }
-            if decode_operation(&body).is_none() {
+            if validate_operation(&body).is_none() {
                 return Err(KernelError::InvalidParams(
                     "not a stored local operation record",
                 ));
@@ -318,12 +441,79 @@ impl OpLogFile {
             &mut self.append_state,
             &bodies,
         )?;
-        self.records.extend_from_slice(records);
         Ok(())
     }
 
-    /// Every record, in the order appended.
-    pub fn records(&self) -> &[StoredRecord] {
-        &self.records
+    /// The number of acknowledged frames in this log.
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Whether this log contains no frames.
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    fn read_frame_body<'a>(
+        &self,
+        position: usize,
+        buf: &'a mut Vec<u8>,
+    ) -> Result<&'a [u8], KernelError> {
+        let frame = self.frames.get(position).ok_or_else(index_out_of_range)?;
+        let index = u64::try_from(position).unwrap_or(u64::MAX);
+        #[cfg(unix)]
+        {
+            let file = self.file.as_ref().ok_or(KernelError::InvalidParams(
+                "operation log file handle is unavailable",
+            ))?;
+            frames::read_frame_at_into(file, buf, frame.offset, index, frame.len)
+        }
+        #[cfg(not(unix))]
+        {
+            let mut file = regular_file::open(&self.path, false)?;
+            file.seek(SeekFrom::Start(frame.offset))?;
+            frames::read_frame_into(&mut file, buf, index, frame.len)
+        }
+    }
+
+    /// Reads and decodes the single [`StoredRecord`] at `position` on demand.
+    ///
+    /// Returns [`KernelError::InvalidParams`] if `position >= self.len()`, or
+    /// [`KernelError::Corrupt`] if the frame fails its CRC32C or decoding.
+    pub fn get(&self, position: usize) -> Result<StoredRecord, KernelError> {
+        let index = u64::try_from(position).unwrap_or(u64::MAX);
+        let mut buf = Vec::new();
+        let body = self.read_frame_body(position, &mut buf)?;
+        decode_operation(body).ok_or(KernelError::Corrupt { index })
+    }
+
+    /// Reads and decodes the single [`LocalOperationRecord`] at `position` on
+    /// demand without allocating a buffer for the record's signature bytes.
+    ///
+    /// Returns [`KernelError::InvalidParams`] if `position >= self.len()`, or
+    /// [`KernelError::Corrupt`] if the frame fails its CRC32C or decoding.
+    pub fn get_operation(&self, position: usize) -> Result<LocalOperationRecord, KernelError> {
+        let index = u64::try_from(position).unwrap_or(u64::MAX);
+        let mut buf = Vec::new();
+        let body = self.read_frame_body(position, &mut buf)?;
+        StoredRecord::decode_borrowed_signed_payload::<LocalOperationRecord>(body)
+            .map(|(_, payload)| payload.record)
+            .map_err(|_| KernelError::Corrupt { index })
+    }
+
+    /// Reads every acknowledged [`StoredRecord`] sequentially from disk in log
+    /// order.
+    pub fn read_all(&self) -> Result<Vec<StoredRecord>, KernelError> {
+        let file = regular_file::open(&self.path, false)?;
+        let mut reader = BufReader::with_capacity(frames::SCAN_READ_BUF_CAPACITY, file);
+        let mut scratch = Vec::new();
+        let mut records = Vec::with_capacity(self.frames.len());
+        for (i, frame) in self.frames.iter().enumerate() {
+            let index = u64::try_from(i).unwrap_or(u64::MAX);
+            let body = frames::read_frame_into(&mut reader, &mut scratch, index, frame.len)?;
+            let stored = decode_operation(body).ok_or(KernelError::Corrupt { index })?;
+            records.push(stored);
+        }
+        Ok(records)
     }
 }

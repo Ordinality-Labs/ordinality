@@ -287,6 +287,33 @@ pub enum InspectedObject {
     AgentChangeWarrant(Box<Payload<AgentChangeWarrant>>),
 }
 
+/// Expected target kind for a child reference emitted by [`InspectedObject::child_refs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildExpect {
+    /// Target must be a [`Change`].
+    Change,
+    /// Target must be a [`Tree`].
+    Tree,
+    /// Target must be a [`Chunk`] with the declared payload length.
+    Chunk {
+        /// Declared payload length in bytes from the [`FileManifest`] entry.
+        len: u64,
+    },
+    /// Target must be a [`GitCommitRecord`].
+    GitCommit,
+    /// Target may be any object kind (including an unknown future kind).
+    Any,
+}
+
+/// A directed reference from an [`InspectedObject`] to a child [`ObjectId`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildRef {
+    /// The referenced child object's ID.
+    pub id: ObjectId,
+    /// Expected kind (and chunk length, when applicable) of the target object.
+    pub expect: ChildExpect,
+}
+
 impl InspectedObject {
     /// Returns the [`ObjectKind`] of this inspected object.
     pub fn kind(&self) -> ObjectKind {
@@ -302,6 +329,123 @@ impl InspectedObject {
             Self::GitSync(_) => ObjectKind::GitSync,
             Self::GitLink(_) => ObjectKind::GitLink,
             Self::AgentChangeWarrant(_) => ObjectKind::AgentChangeWarrant,
+        }
+    }
+
+    /// Extracts every outgoing child object reference from this inspected object
+    /// along with its expected target kind.
+    ///
+    /// Shared by `ord verify` and `ord gc` so their reachability graphs stay
+    /// identical across every object kind.
+    pub fn child_refs(&self) -> Vec<ChildRef> {
+        match self {
+            Self::View(view) => {
+                let cap = 1usize
+                    .saturating_add(view.branches().len())
+                    .saturating_add(view.tags().len());
+                let mut out = Vec::with_capacity(cap);
+                out.push(ChildRef {
+                    id: view.working_copy.clone(),
+                    expect: ChildExpect::Change,
+                });
+                for (_, target) in view.branches() {
+                    out.push(ChildRef {
+                        id: target.clone(),
+                        expect: ChildExpect::Change,
+                    });
+                }
+                for (_, target) in view.tags() {
+                    out.push(ChildRef {
+                        id: target.clone(),
+                        expect: ChildExpect::Change,
+                    });
+                }
+                out
+            }
+            Self::Change(change) => {
+                let cap = change
+                    .parents
+                    .len()
+                    .saturating_add(change.predecessors.len())
+                    .saturating_add(1);
+                let mut out = Vec::with_capacity(cap);
+                for parent in &change.parents {
+                    out.push(ChildRef {
+                        id: parent.clone(),
+                        expect: ChildExpect::Change,
+                    });
+                }
+                for pred in &change.predecessors {
+                    out.push(ChildRef {
+                        id: pred.clone(),
+                        expect: ChildExpect::Change,
+                    });
+                }
+                out.push(ChildRef {
+                    id: change.tree.clone(),
+                    expect: ChildExpect::Tree,
+                });
+                out
+            }
+            Self::Tree(tree) => tree
+                .entries()
+                .iter()
+                .map(|entry| ChildRef {
+                    id: entry.target.clone(),
+                    expect: ChildExpect::Any,
+                })
+                .collect(),
+            Self::Conflict(conflict) => [&conflict.base, &conflict.current, &conflict.other]
+                .into_iter()
+                .filter_map(|side| side.target.clone())
+                .map(|id| ChildRef {
+                    id,
+                    expect: ChildExpect::Any,
+                })
+                .collect(),
+            Self::MultiConflict(conflict) => conflict
+                .bases
+                .iter()
+                .chain(conflict.adds.iter())
+                .filter_map(|side| side.target.clone())
+                .map(|id| ChildRef {
+                    id,
+                    expect: ChildExpect::Any,
+                })
+                .collect(),
+            Self::FileManifest(manifest) => manifest
+                .chunks
+                .iter()
+                .map(|(id, len)| ChildRef {
+                    id: id.clone(),
+                    expect: ChildExpect::Chunk { len: *len },
+                })
+                .collect(),
+            Self::GitSync(sync) => {
+                let mut out =
+                    Vec::with_capacity(sync.commits.len().saturating_add(sync.revisions.len()));
+                for commit in &sync.commits {
+                    out.push(ChildRef {
+                        id: commit.clone(),
+                        expect: ChildExpect::GitCommit,
+                    });
+                }
+                for rev in &sync.revisions {
+                    out.push(ChildRef {
+                        id: rev.clone(),
+                        expect: ChildExpect::Change,
+                    });
+                }
+                out
+            }
+            Self::GitCommit(commit) => vec![ChildRef {
+                id: commit.revision.clone(),
+                expect: ChildExpect::Change,
+            }],
+            Self::Blob { .. }
+            | Self::Chunk { .. }
+            | Self::GitLink(_)
+            | Self::AgentChangeWarrant(_) => Vec::new(),
         }
     }
 }

@@ -267,3 +267,49 @@ fn debug_shows_no_private_material() {
     );
     assert_eq!(shown, format!("MlDsa87CtxKey {{ key_id: {key_id:?} }}"));
 }
+
+#[test]
+fn thread_local_sign_ctx_reuses_cleanly_across_contexts_keys_and_errors() {
+    let key_a = MlDsa87CtxKey::generate().unwrap();
+    let key_b = MlDsa87CtxKey::generate().unwrap();
+    let mut buf = vec![0u8; SIGNATURE_LEN];
+
+    // Non-empty context, then empty context, then overlong context error,
+    // then wrong-length buffer error, then a different key with a max-length context.
+    key_a.sign_into(b"msg-1", LABEL, &mut buf).unwrap();
+    verify(key_a.public_key(), b"msg-1", &buf, LABEL).unwrap();
+    assert_eq!(
+        verify(key_a.public_key(), b"msg-1", &buf, b""),
+        Err(SigError::MlDsaFailed)
+    );
+
+    key_a.sign_into(b"msg-2", b"", &mut buf).unwrap();
+    verify(key_a.public_key(), b"msg-2", &buf, b"").unwrap();
+    assert_eq!(
+        verify(key_a.public_key(), b"msg-2", &buf, LABEL),
+        Err(SigError::MlDsaFailed)
+    );
+
+    assert!(matches!(
+        key_a.sign_into(b"msg-err", &[0u8; MAX_CONTEXT_LEN + 1], &mut buf),
+        Err(pqvcs_kernel::KernelError::InvalidParams(_))
+    ));
+    assert!(matches!(
+        key_a.sign_into(b"msg-err", LABEL, &mut buf[..SIGNATURE_LEN - 1]),
+        Err(pqvcs_kernel::KernelError::InvalidParams(_))
+    ));
+
+    let max_ctx = [0xCD; MAX_CONTEXT_LEN];
+    key_b.sign_into(b"msg-3", &max_ctx, &mut buf).unwrap();
+    verify(key_b.public_key(), b"msg-3", &buf, &max_ctx).unwrap();
+    assert_eq!(
+        verify(key_a.public_key(), b"msg-3", &buf, &max_ctx),
+        Err(SigError::MlDsaFailed)
+    );
+
+    // Re-entrancy fallback when SIGN_MD_CTX is already mutably borrowed.
+    pqvcs_kernel::crypto::mldsa_ctx::with_sign_md_ctx_borrowed_for_test(|| {
+        key_a.sign_into(b"msg-reentrant", LABEL, &mut buf).unwrap();
+    });
+    verify(key_a.public_key(), b"msg-reentrant", &buf, LABEL).unwrap();
+}

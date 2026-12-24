@@ -66,6 +66,13 @@ impl Signature {
         self.alg
     }
 
+    /// The allocated capacity of the signature byte buffer (debug/test inspection only).
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn bytes_capacity(&self) -> usize {
+        self.bytes.capacity()
+    }
+
     /// The signature bytes.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
@@ -115,9 +122,12 @@ impl KeyPair {
                 "composite key has no ECDSA half",
             ))?;
             let m = composite_message(payload);
+            let mut sig =
+                Vec::with_capacity(MLDSA87_SIGNATURE_LEN.saturating_add(MAX_ECDSA_P384_DER_LEN));
+            sig.resize(MLDSA87_SIGNATURE_LEN, 0);
             // A backend without context support refuses the RFC label, so an
             // interim signature is never produced under the RFC ID (Requirement 6.6).
-            let mut sig = backend.sign(mldsa_sk, &m, mldsa_context(alg))?;
+            backend.sign_into(mldsa_sk, &m, mldsa_context(alg), &mut sig)?;
             let ecdsa = ecdsa_sk
                 .key()
                 .sign(&SystemRandom::new(), &m)

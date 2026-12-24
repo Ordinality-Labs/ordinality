@@ -131,3 +131,24 @@ fn malformed_inputs_are_rejected() {
             .is_err());
     }
 }
+
+#[test]
+fn sign_into_writes_verifiable_signature_and_checks_buffer_length() {
+    for b in backends() {
+        let sk = b.generate().unwrap();
+        let mut buf = vec![0u8; MLDSA87_SIGNATURE_LEN];
+        b.sign_into(&sk, b"msg", b"", &mut buf).unwrap();
+        b.verify(sk.public_key(), b"msg", &buf, b"").unwrap();
+
+        let mut short = vec![0u8; MLDSA87_SIGNATURE_LEN - 1];
+        assert!(matches!(
+            b.sign_into(&sk, b"msg", b"", &mut short),
+            Err(KernelError::InvalidParams(_))
+        ));
+        let mut long = vec![0u8; MLDSA87_SIGNATURE_LEN + 1];
+        assert!(matches!(
+            b.sign_into(&sk, b"msg", b"", &mut long),
+            Err(KernelError::InvalidParams(_))
+        ));
+    }
+}

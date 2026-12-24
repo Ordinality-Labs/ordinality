@@ -265,3 +265,35 @@ fn parked_numbering_skips_case_colliding_prefix_refs_when_ignorecase_is_true() {
     assert_eq!(allocated.branch, b"parked:foo:2");
     assert_eq!(allocated.git_ref, b"refs/ord/parked/foo/2");
 }
+
+#[test]
+fn parked_ref_for_branch_encodes_slashes_and_percents_and_rejects_malformed() {
+    assert_eq!(
+        parked_ref_for_branch(b"parked:main:1"),
+        Some(b"refs/ord/parked/main/1".to_vec())
+    );
+    assert_eq!(
+        parked_ref_for_branch(b"parked:feature/sub:2"),
+        Some(b"refs/ord/parked/feature%2Fsub/2".to_vec())
+    );
+    assert_eq!(
+        parked_ref_for_branch(b"parked:100%done:3"),
+        Some(b"refs/ord/parked/100%25done/3".to_vec())
+    );
+    assert_eq!(
+        parked_ref_for_branch(b"parked:team/100%2Ffix:4"),
+        Some(b"refs/ord/parked/team%2F100%252Ffix/4".to_vec())
+    );
+
+    for malformed in [
+        b"main".as_slice(),
+        b"parked:",
+        b"parked::1",
+        b"parked:main",
+        b"parked:main:",
+        b"parked:main:abc",
+        b"parked:feature/x:1a",
+    ] {
+        assert_eq!(parked_ref_for_branch(malformed), None, "{malformed:?}");
+    }
+}

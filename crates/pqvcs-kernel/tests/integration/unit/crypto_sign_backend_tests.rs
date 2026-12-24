@@ -228,3 +228,14 @@ fn a_backend_without_context_support_never_signs_under_the_rfc_id() {
         KeyPair::from_parts(SigAlgorithm::CompositeMlDsa87EcdsaP384, mldsa, Some(ecdsa)).unwrap();
     assert!(matches!(k.sign(b"p"), Err(KernelError::ContextUnavailable)));
 }
+
+#[test]
+fn composite_signature_preallocates_without_reallocation() {
+    let k = KeyPair::generate(Profile::Default).unwrap();
+    let sig = k.sign(b"payload").unwrap();
+    assert_eq!(
+        sig.bytes_capacity(),
+        MLDSA87_SIGNATURE_LEN + MAX_ECDSA_P384_DER_LEN
+    );
+    verify_signature(k.public(), b"payload", &sig).unwrap();
+}

@@ -15,6 +15,7 @@
 
 #![allow(unsafe_code)]
 
+use std::cell::RefCell;
 use std::fmt;
 use std::ptr::{self, NonNull};
 use std::sync::Once;
@@ -61,8 +62,9 @@ impl Drop for Pkey {
 }
 
 // SAFETY: an EVP_PKEY is immutable after construction here; every sign or
-// verify call creates its own EVP_MD_CTX, so concurrent use from several
-// threads is safe. aws-lc-rs relies on the same property for PqdsaKeyPair.
+// verify call uses its own thread-local or caller-owned EVP_MD_CTX, so
+// concurrent use from several threads is safe. aws-lc-rs relies on the same
+// property for PqdsaKeyPair.
 unsafe impl Send for Pkey {}
 // SAFETY: see the Send impl above.
 unsafe impl Sync for Pkey {}
@@ -100,6 +102,14 @@ impl Drop for MdCtx {
         // SAFETY: we own this EVP_MD_CTX.
         unsafe { sys::EVP_MD_CTX_free(self.0.as_ptr()) }
     }
+}
+
+thread_local! {
+    /// Per-thread reusable `EVP_MD_CTX` for ML-DSA-87 signing.
+    ///
+    /// Reset before and after every sign call so no `EVP_PKEY` reference or
+    /// context string lingers between calls.
+    static SIGN_MD_CTX: RefCell<Option<MdCtx>> = const { RefCell::new(None) };
 }
 
 /// Reusable per-worker verification context wrapping an owned `EVP_MD_CTX`.
@@ -318,17 +328,74 @@ impl MlDsa87CtxKey {
     /// Signs `msg` with ML-DSA-87 (pure, FIPS 204 Algorithm 2) under context `ctx`.
     #[doc(hidden)]
     pub fn sign(&self, msg: &[u8], ctx: &[u8]) -> Result<Vec<u8>, KernelError> {
+        let mut sig = vec![0u8; SIGNATURE_LEN];
+        self.sign_into(msg, ctx, &mut sig)?;
+        Ok(sig)
+    }
+
+    /// Signs `msg` with ML-DSA-87 (pure, FIPS 204 Algorithm 2) under context
+    /// `ctx`, writing the 4,627-byte signature directly into `out`.
+    #[doc(hidden)]
+    pub fn sign_into(&self, msg: &[u8], ctx: &[u8], out: &mut [u8]) -> Result<(), KernelError> {
         if ctx.len() > MAX_CONTEXT_LEN {
             return Err(KernelError::InvalidParams(
                 "ML-DSA context longer than 255 bytes",
             ));
         }
-        let md = MdCtx::new().ok_or(KernelError::InvalidParams("ML-DSA signing context"))?;
+        if out.len() != SIGNATURE_LEN {
+            return Err(KernelError::InvalidParams(
+                "ML-DSA-87 signature buffer has the wrong length",
+            ));
+        }
+        let cached = SIGN_MD_CTX.try_with(|cell| {
+            let Ok(mut slot) = cell.try_borrow_mut() else {
+                return None;
+            };
+            let mut md = match slot.take() {
+                Some(md) => md,
+                None => {
+                    let Some(md) = MdCtx::new() else {
+                        clear_errors();
+                        return Some(Err(KernelError::InvalidParams("ML-DSA signing context")));
+                    };
+                    md
+                }
+            };
+            if !md.reset() {
+                clear_errors();
+                return Some(Err(KernelError::InvalidParams("ML-DSA signing context")));
+            }
+            let res = self.sign_with_md(&mut md, msg, ctx, out);
+            if !md.reset() {
+                clear_errors();
+                return Some(Err(KernelError::InvalidParams("ML-DSA signing context")));
+            }
+            *slot = Some(md);
+            Some(res)
+        });
+        match cached {
+            Ok(Some(res)) => res,
+            Ok(None) | Err(_) => {
+                let mut md = MdCtx::new().ok_or_else(|| {
+                    clear_errors();
+                    KernelError::InvalidParams("ML-DSA signing context")
+                })?;
+                self.sign_with_md(&mut md, msg, ctx, out)
+            }
+        }
+    }
+
+    fn sign_with_md(
+        &self,
+        md: &mut MdCtx,
+        msg: &[u8],
+        ctx: &[u8],
+        out: &mut [u8],
+    ) -> Result<(), KernelError> {
         let mut pctx: *mut sys::EVP_PKEY_CTX = ptr::null_mut();
-        let mut sig = vec![0u8; SIGNATURE_LEN];
-        let mut len = sig.len();
+        let mut len = out.len();
         // SAFETY: `md` and `self.pkey` are live. A NULL digest selects pure
-        // ML-DSA. `pctx` is owned by `md`. `sig` is writable for `len` bytes.
+        // ML-DSA. `pctx` is owned by `md`. `out` is writable for `len` bytes.
         let ok = unsafe {
             sys::EVP_DigestSignInit(
                 md.0.as_ptr(),
@@ -341,7 +408,7 @@ impl MlDsa87CtxKey {
                 && set_context(pctx, ctx)
                 && sys::EVP_DigestSign(
                     md.0.as_ptr(),
-                    sig.as_mut_ptr(),
+                    out.as_mut_ptr(),
                     &mut len,
                     msg.as_ptr(),
                     msg.len(),
@@ -351,7 +418,7 @@ impl MlDsa87CtxKey {
             clear_errors();
             return Err(KernelError::InvalidParams("ML-DSA-87 signing failed"));
         }
-        Ok(sig)
+        Ok(())
     }
 }
 
@@ -367,4 +434,14 @@ pub fn verify(public_key: &[u8], msg: &[u8], sig: &[u8], ctx: &[u8]) -> Result<(
     let pkey = MlDsa87PublicKey::from_raw(public_key)?;
     let mut verify_ctx = MlDsa87VerifyCtx::new()?;
     pkey.verify_with_ctx(&mut verify_ctx, msg, sig, ctx)
+}
+
+/// Borrows the thread-local signing `EVP_MD_CTX` for testing the re-entrancy fallback.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn with_sign_md_ctx_borrowed_for_test<R>(f: impl FnOnce() -> R) -> R {
+    SIGN_MD_CTX.with(|cell| {
+        let _borrow = cell.borrow_mut();
+        f()
+    })
 }

@@ -19,7 +19,7 @@ use pqvcs_cli_git::git::import::tree_cache::{take_parsed_git_tree_misses, Parsed
 use pqvcs_cli_git::git::import::walk::foreign_warning;
 use pqvcs_cli_git::git::objects::{CatFile, GitTreeEntry};
 use pqvcs_cli_git::git::refs::{self, GitState};
-use pqvcs_cli_git::git::{MAX_GIT_CONFIG_BYTES, MAX_SHALLOW_FILE_BYTES};
+use pqvcs_cli_git::git::{GitUnavailablePolicy, MAX_GIT_CONFIG_BYTES, MAX_SHALLOW_FILE_BYTES};
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::git::{
     git_object_id, parse_commit_body, GitId, GitObjectType, ObjectFormat, Origin,
@@ -498,6 +498,7 @@ fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Opt
     }
 }
 
+mod lazy_tests;
 mod part_1;
 mod part_2;
 mod part_3;
