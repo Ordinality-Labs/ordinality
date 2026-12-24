@@ -13,6 +13,7 @@ mod cli_rehearse;
 mod cli_rehearse_pairs;
 mod cli_rehearse_plan;
 mod cli_resolve;
+mod cli_resolve_parity;
 #[cfg(unix)]
 mod cli_resolve_symlink;
 mod cli_submodule;

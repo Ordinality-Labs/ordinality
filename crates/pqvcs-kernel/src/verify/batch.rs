@@ -7,9 +7,58 @@ use crate::crypto::sign::{verify_signatures_parallel, ParsedVerifyKey, SigTask};
 use crate::crypto::{KeyId, PublicKey, Signature};
 use crate::error::{DelegationError, KernelError, SigError};
 use crate::identity::MAX_DELEGATION_MS;
-use crate::record::{DelegationRecord, LocalOperationRecord, SignedRecord};
+use crate::record::{DelegationRecord, LocalOperationRecord, SignedHeader, SignedRecord};
 
 use super::{check_header_binding, previous_operation_hash, verify_batch_size, Verifier};
+
+/// A borrowed signed local operation paired with its already-decoded header
+/// and record, allowing [`Verifier::verify_local_ops_batches_decoded`] and
+/// [`Verifier::verify_local_ops_decoded`] to verify signer chains without
+/// cloning [`SignedRecord`]s or decoding payloads a second time.
+#[derive(Debug, Clone, Copy)]
+pub struct BorrowedLocalOp<'a> {
+    /// The signed operation bytes and signature.
+    pub signed: &'a SignedRecord<LocalOperationRecord>,
+    /// The already-decoded signed header of [`signed`](Self::signed).
+    pub header: &'a SignedHeader,
+    /// The already-decoded local operation record of [`signed`](Self::signed).
+    pub record: &'a LocalOperationRecord,
+}
+
+struct PendingLocalOp<'a> {
+    batch_idx: usize,
+    position: u64,
+    key: Arc<ParsedVerifyKey>,
+    payload: &'a [u8],
+    signature: &'a Signature,
+}
+
+fn flush_pending_local_ops(
+    pending: &mut Vec<PendingLocalOp<'_>>,
+    results: &mut [Result<(), (u64, KernelError)>],
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let sig_tasks: Vec<SigTask<'_>> = pending
+        .iter()
+        .map(|item| SigTask {
+            key: &item.key,
+            payload: item.payload,
+            signature: item.signature,
+        })
+        .collect();
+    let sig_results = verify_signatures_parallel(&sig_tasks);
+    for (item, sig_res) in pending.drain(..).zip(sig_results) {
+        if let Err(sig_err) = sig_res {
+            if let Some(slot) = results.get_mut(item.batch_idx) {
+                if slot.is_ok() {
+                    *slot = Err((item.position, sig_err.into()));
+                }
+            }
+        }
+    }
+}
 
 impl Verifier {
     /// Checks a batch of signed delegations (Requirements 11.6, 11.8) in
@@ -122,6 +171,30 @@ impl Verifier {
             .collect()
     }
 
+    fn check_local_op_phase1(
+        &self,
+        signed: &SignedRecord<LocalOperationRecord>,
+        header: &SignedHeader,
+        record: &LocalOperationRecord,
+        previous: Option<&SignedRecord<LocalOperationRecord>>,
+        position: u64,
+        parsed_key: &ParsedVerifyKey,
+    ) -> Result<(), KernelError> {
+        if record.previous != previous_operation_hash(previous, self.alg) {
+            return Err(KernelError::BrokenChain { position });
+        }
+        if record.signer != parsed_key.key_id() {
+            return Err(SigError::KeyIdMismatch.into());
+        }
+        if header.profile != self.profile {
+            return Err(KernelError::ProfileMismatch {
+                expected: self.profile,
+                found: header.profile.id().to_vec(),
+            });
+        }
+        check_header_binding(header, parsed_key, &signed.signature)
+    }
+
     /// Checks multiple signers' local operation chains in parallel, pooling
     /// signature verifications across signers in bounded chunks and caching
     /// each distinct signer's parsed verification key.
@@ -136,41 +209,6 @@ impl Verifier {
         if batches.is_empty() {
             return Vec::new();
         }
-        struct PendingLocalOp<'a> {
-            batch_idx: usize,
-            position: u64,
-            key: Arc<ParsedVerifyKey>,
-            payload: &'a [u8],
-            signature: &'a Signature,
-        }
-
-        fn flush_pending(
-            pending: &mut Vec<PendingLocalOp<'_>>,
-            results: &mut [Result<(), (u64, KernelError)>],
-        ) {
-            if pending.is_empty() {
-                return;
-            }
-            let sig_tasks: Vec<SigTask<'_>> = pending
-                .iter()
-                .map(|item| SigTask {
-                    key: &item.key,
-                    payload: item.payload,
-                    signature: item.signature,
-                })
-                .collect();
-            let sig_results = verify_signatures_parallel(&sig_tasks);
-            for (item, sig_res) in pending.drain(..).zip(sig_results) {
-                if let Err(sig_err) = sig_res {
-                    if let Some(slot) = results.get_mut(item.batch_idx) {
-                        if slot.is_ok() {
-                            *slot = Err((item.position, sig_err.into()));
-                        }
-                    }
-                }
-            }
-        }
-
         let batch_size = verify_batch_size();
         let mut results: Vec<Result<(), (u64, KernelError)>> = Vec::with_capacity(batches.len());
         results.resize_with(batches.len(), || Ok(()));
@@ -187,7 +225,6 @@ impl Verifier {
                     .entry(signer_key.key_id())
                     .or_insert_with(|| Arc::new(ParsedVerifyKey::from_public_key(signer_key))),
             );
-            let key_id = parsed_key.key_id();
             let mut previous: Option<&SignedRecord<LocalOperationRecord>> = None;
             let mut position: u64 = 0;
 
@@ -199,27 +236,15 @@ impl Verifier {
                         break;
                     }
                 };
-                if decoded.record.previous != previous_operation_hash(previous, self.alg) {
-                    phase1_errs.push((batch_idx, position, KernelError::BrokenChain { position }));
-                    break;
-                }
-                if decoded.record.signer != key_id {
-                    phase1_errs.push((batch_idx, position, SigError::KeyIdMismatch.into()));
-                    break;
-                }
-                if decoded.header.profile != self.profile {
-                    phase1_errs.push((
-                        batch_idx,
-                        position,
-                        KernelError::ProfileMismatch {
-                            expected: self.profile,
-                            found: decoded.header.profile.id().to_vec(),
-                        },
-                    ));
-                    break;
-                }
-                if let Err(e) = check_header_binding(&decoded.header, &parsed_key, &op.signature) {
-                    phase1_errs.push((batch_idx, position, e));
+                if let Err(err) = self.check_local_op_phase1(
+                    op,
+                    &decoded.header,
+                    &decoded.record,
+                    previous,
+                    position,
+                    &parsed_key,
+                ) {
+                    phase1_errs.push((batch_idx, position, err));
                     break;
                 }
                 pending.push(PendingLocalOp {
@@ -233,7 +258,7 @@ impl Verifier {
                 position = position.saturating_add(1);
 
                 if pending.len() >= batch_size {
-                    flush_pending(&mut pending, &mut results);
+                    flush_pending_local_ops(&mut pending, &mut results);
                     if results.get(batch_idx).is_some_and(Result::is_err) {
                         break;
                     }
@@ -241,7 +266,83 @@ impl Verifier {
             }
         }
 
-        flush_pending(&mut pending, &mut results);
+        flush_pending_local_ops(&mut pending, &mut results);
+
+        for (batch_idx, position, err) in phase1_errs {
+            if let Some(slot) = results.get_mut(batch_idx) {
+                if slot.is_ok() {
+                    *slot = Err((position, err));
+                }
+            }
+        }
+
+        results
+    }
+
+    /// [`verify_local_ops_batches`](Self::verify_local_ops_batches) over
+    /// borrowed records with already-decoded headers and payloads, avoiding
+    /// cloning [`SignedRecord`] vectors and avoiding redundant payload decoding.
+    ///
+    /// Preserves exact [`verify_local_ops`](Self::verify_local_ops) error
+    /// precedence and input batch ordering.
+    pub fn verify_local_ops_batches_decoded(
+        &self,
+        batches: &[(&[BorrowedLocalOp<'_>], &PublicKey)],
+    ) -> Vec<Result<(), (u64, KernelError)>> {
+        if batches.is_empty() {
+            return Vec::new();
+        }
+        let batch_size = verify_batch_size();
+        let mut results: Vec<Result<(), (u64, KernelError)>> = Vec::with_capacity(batches.len());
+        results.resize_with(batches.len(), || Ok(()));
+        let mut key_cache: HashMap<KeyId, Arc<ParsedVerifyKey>> = HashMap::new();
+        let mut pending: Vec<PendingLocalOp<'_>> = Vec::with_capacity(batch_size);
+        let mut phase1_errs: Vec<(usize, u64, KernelError)> = Vec::new();
+
+        for (batch_idx, &(ops, signer_key)) in batches.iter().enumerate() {
+            if ops.is_empty() {
+                continue;
+            }
+            let parsed_key = Arc::clone(
+                key_cache
+                    .entry(signer_key.key_id())
+                    .or_insert_with(|| Arc::new(ParsedVerifyKey::from_public_key(signer_key))),
+            );
+            let mut previous: Option<&SignedRecord<LocalOperationRecord>> = None;
+            let mut position: u64 = 0;
+
+            for op in ops {
+                if let Err(err) = self.check_local_op_phase1(
+                    op.signed,
+                    op.header,
+                    op.record,
+                    previous,
+                    position,
+                    &parsed_key,
+                ) {
+                    phase1_errs.push((batch_idx, position, err));
+                    break;
+                }
+                pending.push(PendingLocalOp {
+                    batch_idx,
+                    position,
+                    key: Arc::clone(&parsed_key),
+                    payload: &op.signed.payload,
+                    signature: &op.signed.signature,
+                });
+                previous = Some(op.signed);
+                position = position.saturating_add(1);
+
+                if pending.len() >= batch_size {
+                    flush_pending_local_ops(&mut pending, &mut results);
+                    if results.get(batch_idx).is_some_and(Result::is_err) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        flush_pending_local_ops(&mut pending, &mut results);
 
         for (batch_idx, position, err) in phase1_errs {
             if let Some(slot) = results.get_mut(batch_idx) {
