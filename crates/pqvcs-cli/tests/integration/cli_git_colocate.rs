@@ -5,6 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use pqvcs_cli::ops::OpIndex;
+use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::record::op_type;
 
 use crate::common::fixture::Hist;
@@ -462,7 +463,7 @@ mod tests {
     #[test]
     fn verify_works_offline_on_a_colocated_repo_without_running_the_bridge() {
         let ord = colocated_repo("colocate-offline-verify");
-        fs::rename(ord.work().join(".git"), ord.dir().join("offline-git")).unwrap();
+        rename_with_retry(&ord.work().join(".git"), &ord.dir().join("offline-git")).unwrap();
         let probe = GitProbe::new(&ord);
         let oplog = ord.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
@@ -799,7 +800,7 @@ mod tests {
 
         // 2. Replacing .git with a gitfile fails closed.
         let backup = ord.dir().join("git-backup");
-        fs::rename(ord.work().join(".git"), &backup).unwrap();
+        rename_with_retry(&ord.work().join(".git"), &backup).unwrap();
         fs::write(
             ord.work().join(".git"),
             format!("gitdir: {}\n", backup.display()),
@@ -954,6 +955,7 @@ mod tests {
             include: Vec::new(),
             allow_empty: false,
             no_verify: false,
+            verbose: false,
             json: false,
             paths: Vec::new(),
         };

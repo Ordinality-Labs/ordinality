@@ -1,11 +1,11 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_kernel::git::ObjectFormat;
 
-use super::{refresh_zeroed_entries, TargetedRefresh};
+use super::{refresh_zeroed_entries, stat_fields_from_mtime, TargetedRefresh};
 use crate::git::attributes::take_disk_attribute_reads;
 use crate::git::binary::Git;
 use crate::git::config::{AutoCrlf, Eol, GitConfig, RefStorage};
@@ -157,7 +157,7 @@ fn empty_zeroed_returns_unchanged_without_reading_attributes() {
     cfg.attributes_file = Some(PathBuf::from("~/would-trigger-fallback"));
 
     let _ = take_disk_attribute_reads();
-    let outcome = refresh_zeroed_entries(&git, &cfg, &mut buf);
+    let outcome = refresh_zeroed_entries(&git, &cfg, &mut buf, SystemTime::now());
     assert_eq!(outcome, TargetedRefresh::Unchanged);
     assert_eq!(
         take_disk_attribute_reads(),
@@ -182,7 +182,7 @@ fn autocrlf_true_and_input_refresh_crlf_working_tree_in_process() {
         let mut buf = prepare_zeroed_index(&scratch, &first, &second);
         let cfg = make_cfg(cfg_val);
 
-        let outcome = refresh_zeroed_entries(&git, &cfg, &mut buf);
+        let outcome = refresh_zeroed_entries(&git, &cfg, &mut buf, SystemTime::now());
         assert_eq!(outcome, TargetedRefresh::Updated, "autocrlf={git_val}");
         let status = write_index_and_status(&scratch, &buf);
         assert!(
@@ -195,7 +195,8 @@ fn autocrlf_true_and_input_refresh_crlf_working_tree_in_process() {
     let head = head_hex(&scratch);
     let mut buf = prepare_zeroed_index(&scratch, &first, &head);
     fs::write(scratch.work.join("a.txt"), b"dirty\r\n").unwrap();
-    let outcome = refresh_zeroed_entries(&git, &make_cfg(AutoCrlf::True), &mut buf);
+    let outcome =
+        refresh_zeroed_entries(&git, &make_cfg(AutoCrlf::True), &mut buf, SystemTime::now());
     assert_eq!(outcome, TargetedRefresh::Unchanged);
     let status = write_index_and_status(&scratch, &buf);
     assert!(
@@ -254,7 +255,7 @@ fn gitattributes_text_binary_nested_info_and_global_refresh_in_process() {
     let mut cfg = make_cfg(AutoCrlf::False);
     cfg.attributes_file = Some(global_path);
 
-    let outcome = refresh_zeroed_entries(&git, &cfg, &mut buf);
+    let outcome = refresh_zeroed_entries(&git, &cfg, &mut buf, SystemTime::now());
     assert_eq!(outcome, TargetedRefresh::Updated);
     let status = write_index_and_status(&scratch, &buf);
     assert!(status.is_empty(), "expected clean status, got: {status}");
@@ -275,7 +276,8 @@ fn legacy_crlf_blob_auto_vs_explicit_text() {
     // Case 1: core.autocrlf=true (Treatment::Auto) accepts legacy CRLF blob.
     git_ok(&scratch, &["config", "--local", "core.autocrlf", "true"]);
     let mut buf = prepare_zeroed_index(&scratch, &first, &second);
-    let outcome = refresh_zeroed_entries(&git, &make_cfg(AutoCrlf::True), &mut buf);
+    let outcome =
+        refresh_zeroed_entries(&git, &make_cfg(AutoCrlf::True), &mut buf, SystemTime::now());
     assert_eq!(outcome, TargetedRefresh::Updated);
     let status = write_index_and_status(&scratch, &buf);
     assert!(
@@ -287,7 +289,12 @@ fn legacy_crlf_blob_auto_vs_explicit_text() {
     git_ok(&scratch, &["config", "--local", "core.autocrlf", "false"]);
     fs::write(scratch.work.join(".gitattributes"), b"*.txt text=auto\n").unwrap();
     let mut buf = prepare_zeroed_index(&scratch, &first, &second);
-    let outcome = refresh_zeroed_entries(&git, &make_cfg(AutoCrlf::False), &mut buf);
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &make_cfg(AutoCrlf::False),
+        &mut buf,
+        SystemTime::now(),
+    );
     assert_eq!(outcome, TargetedRefresh::Updated);
     let status = write_index_and_status(&scratch, &buf);
     assert!(
@@ -298,7 +305,12 @@ fn legacy_crlf_blob_auto_vs_explicit_text() {
     // Case 3: explicit `*.txt text` must NOT mark legacy CRLF blob stat-clean.
     fs::write(scratch.work.join(".gitattributes"), b"*.txt text\n").unwrap();
     let mut buf = prepare_zeroed_index(&scratch, &first, &second);
-    let outcome = refresh_zeroed_entries(&git, &make_cfg(AutoCrlf::False), &mut buf);
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &make_cfg(AutoCrlf::False),
+        &mut buf,
+        SystemTime::now(),
+    );
     assert_eq!(outcome, TargetedRefresh::Unchanged);
     let status = write_index_and_status(&scratch, &buf);
     assert!(
@@ -325,7 +337,12 @@ fn fallback_guardrails_delegated_expansion_oversized_and_missing_tracked_attrs()
     ] {
         fs::write(scratch.work.join(".gitattributes"), rule).unwrap();
         let mut buf = prepare_zeroed_index(&scratch, &first, &second);
-        let outcome = refresh_zeroed_entries(&git, &make_cfg(AutoCrlf::False), &mut buf);
+        let outcome = refresh_zeroed_entries(
+            &git,
+            &make_cfg(AutoCrlf::False),
+            &mut buf,
+            SystemTime::now(),
+        );
         assert_eq!(
             outcome,
             TargetedRefresh::FallbackToGit,
@@ -340,7 +357,7 @@ fn fallback_guardrails_delegated_expansion_oversized_and_missing_tracked_attrs()
         let mut cfg = make_cfg(AutoCrlf::False);
         cfg.attributes_file = Some(PathBuf::from(path));
         let mut buf = prepare_zeroed_index(&scratch, &first, &second);
-        let outcome = refresh_zeroed_entries(&git, &cfg, &mut buf);
+        let outcome = refresh_zeroed_entries(&git, &cfg, &mut buf, SystemTime::now());
         assert_eq!(
             outcome,
             TargetedRefresh::FallbackToGit,
@@ -355,7 +372,12 @@ fn fallback_guardrails_delegated_expansion_oversized_and_missing_tracked_attrs()
         .set_len(MAX_ATTRIBUTES_FILE_BYTES + 1)
         .unwrap();
     let mut buf = prepare_zeroed_index(&scratch, &first, &second);
-    let outcome = refresh_zeroed_entries(&git, &make_cfg(AutoCrlf::False), &mut buf);
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &make_cfg(AutoCrlf::False),
+        &mut buf,
+        SystemTime::now(),
+    );
     assert_eq!(outcome, TargetedRefresh::FallbackToGit);
     fs::remove_file(&oversized).unwrap();
 
@@ -370,7 +392,12 @@ fn fallback_guardrails_delegated_expansion_oversized_and_missing_tracked_attrs()
     fs::remove_file(scratch.work.join("sub/.gitattributes")).unwrap();
     // Zeroed entry under `sub/` sees missing tracked `sub/.gitattributes` -> fallback.
     let mut buf = prepare_zeroed_index(&scratch, &with_sub_attr, &with_child);
-    let outcome = refresh_zeroed_entries(&git, &make_cfg(AutoCrlf::False), &mut buf);
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &make_cfg(AutoCrlf::False),
+        &mut buf,
+        SystemTime::now(),
+    );
     assert_eq!(
         outcome,
         TargetedRefresh::FallbackToGit,
@@ -384,7 +411,12 @@ fn fallback_guardrails_delegated_expansion_oversized_and_missing_tracked_attrs()
     fs::remove_file(scratch.work.join("sub/.gitattributes")).unwrap();
     git_ok(&scratch, &["read-tree", "--reset", &with_sibling]);
     let mut buf = fs::read(scratch.git_dir().join("index")).unwrap();
-    let outcome = refresh_zeroed_entries(&git, &make_cfg(AutoCrlf::False), &mut buf);
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &make_cfg(AutoCrlf::False),
+        &mut buf,
+        SystemTime::now(),
+    );
     assert_eq!(
         outcome,
         TargetedRefresh::Updated,
@@ -397,8 +429,179 @@ fn fallback_guardrails_delegated_expansion_oversized_and_missing_tracked_attrs()
     git_ok(&scratch, &["update-index", "--split-index"]);
     let mut buf = fs::read(scratch.git_dir().join("index")).unwrap();
     assert_eq!(
-        refresh_zeroed_entries(&git, &make_cfg(AutoCrlf::False), &mut buf),
+        refresh_zeroed_entries(
+            &git,
+            &make_cfg(AutoCrlf::False),
+            &mut buf,
+            SystemTime::now()
+        ),
         TargetedRefresh::FallbackToGit,
         "split-index must still fall back"
     );
+}
+
+fn set_mtime(path: &std::path::Path, time: SystemTime) {
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+}
+
+fn ls_files_debug(scratch: &Scratch) -> String {
+    let out = git_ok(scratch, &["ls-files", "--debug"]);
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn racy_entries_smudge_size_and_detect_same_second_same_size_edits() {
+    let Some((scratch, git)) = init_scratch("racy-smudge") else {
+        return;
+    };
+    commit_bytes(&scratch, "a.txt", b"initial\n");
+    let first = head_hex(&scratch);
+    commit_bytes(&scratch, "a.txt", b"hello");
+    let second = head_hex(&scratch);
+
+    let file = scratch.work.join("a.txt");
+    let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_100);
+    set_mtime(&file, t0);
+
+    // Same-second index write timestamp must smudge file_size to 0.
+    let mut buf = prepare_zeroed_index(&scratch, &first, &second);
+    let outcome = refresh_zeroed_entries(&git, &make_cfg(AutoCrlf::False), &mut buf, t0);
+    assert_eq!(outcome, TargetedRefresh::Updated);
+    fs::write(scratch.git_dir().join("index"), &buf).unwrap();
+    let debug = ls_files_debug(&scratch);
+    assert!(
+        debug.contains("size: 0\t"),
+        "racy entry must be smudged to size 0: {debug}"
+    );
+
+    // A same-tick same-size edit must be detected by both git status and git diff.
+    fs::write(&file, b"world").unwrap();
+    set_mtime(&file, t0);
+    let status = String::from_utf8(
+        git_ok(&scratch, &["status", "--porcelain", "--untracked-files=no"]).stdout,
+    )
+    .unwrap();
+    assert!(
+        status.contains(" M a.txt"),
+        "git status must detect same-second same-size edit: {status}"
+    );
+    let diff = String::from_utf8(git_ok(&scratch, &["diff"]).stdout).unwrap();
+    assert!(
+        diff.contains("-hello") && diff.contains("+world"),
+        "git diff must report same-second same-size edit: {diff}"
+    );
+
+    // Future file mtime relative to index write timestamp must also smudge.
+    fs::write(&file, b"hello").unwrap();
+    set_mtime(&file, t0);
+    let mut buf = prepare_zeroed_index(&scratch, &first, &second);
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &make_cfg(AutoCrlf::False),
+        &mut buf,
+        t0 - Duration::from_secs(5),
+    );
+    assert_eq!(outcome, TargetedRefresh::Updated);
+    fs::write(scratch.git_dir().join("index"), &buf).unwrap();
+    let debug = ls_files_debug(&scratch);
+    assert!(
+        debug.contains("size: 0\t"),
+        "future-mtime entry must be smudged to size 0: {debug}"
+    );
+    assert!(write_index_and_status(&scratch, &buf).is_empty());
+
+    // Strictly older file mtime must keep its full file_size.
+    let mut buf = prepare_zeroed_index(&scratch, &first, &second);
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &make_cfg(AutoCrlf::False),
+        &mut buf,
+        t0 + Duration::from_secs(5),
+    );
+    assert_eq!(outcome, TargetedRefresh::Updated);
+    fs::write(scratch.git_dir().join("index"), &buf).unwrap();
+    let debug = ls_files_debug(&scratch);
+    assert!(
+        debug.contains("size: 5\t"),
+        "non-racy entry must retain real file size: {debug}"
+    );
+    assert!(write_index_and_status(&scratch, &buf).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn racy_symlink_entry_is_smudged() {
+    use std::os::unix::fs::symlink;
+
+    let Some((scratch, git)) = init_scratch("racy-symlink") else {
+        return;
+    };
+    commit_bytes(&scratch, "a.txt", b"base\n");
+    let first = head_hex(&scratch);
+
+    let link = scratch.work.join("link");
+    symlink("target", &link).unwrap();
+    git_ok(&scratch, &["add", "--", "link"]);
+    git_ok(&scratch, &["commit", "-q", "-m", "symlink"]);
+    let second = head_hex(&scratch);
+    let link_mtime = fs::symlink_metadata(&link).unwrap().modified().unwrap();
+
+    // Same-second index write time smudges the symlink's size to 0.
+    let mut buf = prepare_zeroed_index(&scratch, &first, &second);
+    let outcome = refresh_zeroed_entries(&git, &make_cfg(AutoCrlf::False), &mut buf, link_mtime);
+    assert_eq!(outcome, TargetedRefresh::Updated);
+    fs::write(scratch.git_dir().join("index"), &buf).unwrap();
+    let debug = ls_files_debug(&scratch);
+    let link_section = debug.split("link\n").nth(1).unwrap();
+    assert!(
+        link_section.contains("size: 0\t"),
+        "racy symlink must be smudged to size 0: {link_section}"
+    );
+    assert!(write_index_and_status(&scratch, &buf).is_empty());
+
+    // Strictly later index write time preserves the symlink target length.
+    let mut buf = prepare_zeroed_index(&scratch, &first, &second);
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &make_cfg(AutoCrlf::False),
+        &mut buf,
+        link_mtime + Duration::from_secs(5),
+    );
+    assert_eq!(outcome, TargetedRefresh::Updated);
+    fs::write(scratch.git_dir().join("index"), &buf).unwrap();
+    let debug = ls_files_debug(&scratch);
+    let link_section = debug.split("link\n").nth(1).unwrap();
+    assert!(
+        link_section.contains("size: 6\t"),
+        "non-racy symlink must retain target length: {link_section}"
+    );
+    assert!(write_index_and_status(&scratch, &buf).is_empty());
+}
+
+#[test]
+fn non_unix_stat_fields_match_mingw_lstat_ctime_and_smudge_racy() {
+    let mtime = UNIX_EPOCH + Duration::new(1_700_000_123, 456_789_000);
+    let mut stat = stat_fields_from_mtime(mtime, 42).unwrap();
+    assert_eq!(stat.ctime_sec, 1_700_000_123);
+    assert_eq!(stat.ctime_nsec, 456_789_000);
+    assert_eq!(stat.mtime_sec, 1_700_000_123);
+    assert_eq!(stat.mtime_nsec, 456_789_000);
+    assert_eq!(stat.dev, 0);
+    assert_eq!(stat.ino, 0);
+    assert_eq!(stat.uid, 0);
+    assert_eq!(stat.gid, 0);
+    assert_eq!(stat.file_size, 42);
+
+    stat.smudge_if_racy(1_700_000_124);
+    assert_eq!(stat.file_size, 42);
+    stat.smudge_if_racy(1_700_000_123);
+    assert_eq!(stat.file_size, 0);
+
+    let pre_epoch = UNIX_EPOCH - Duration::from_secs(1);
+    assert!(stat_fields_from_mtime(pre_epoch, 42).is_none());
 }

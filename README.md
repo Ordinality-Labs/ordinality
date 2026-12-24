@@ -303,7 +303,7 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ## Command reference
 
-The `ord` CLI ships 40 local commands covering everyday version control,
+The `ord` CLI ships 42 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, offline hosted controls,
 and Git colocation.
 
@@ -315,6 +315,8 @@ and Git colocation.
 | `ord status` | Show what changed in the working copy. |
 | `ord diff` | Show line-level changes in the working copy or between revisions. |
 | `ord save` | Describe the current change and start a new one. |
+| `ord branch` | List, create/move, or delete named branches synced with colocated Git `refs/heads/*` (`list`, `set`, `delete`). |
+| `ord switch` | Switch the working copy and local `.ord/head` to a branch or detached revision (syncing colocated Git `HEAD`). |
 | `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
 | `ord restore` | Take files back from another revision. |
 | `ord shelve` | Park and reapply uncommitted working-copy edits as named local shelves (`push`, `list`, `show`, `apply`, `pop`, `drop`). |

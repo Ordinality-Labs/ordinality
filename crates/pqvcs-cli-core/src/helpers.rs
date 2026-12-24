@@ -87,7 +87,7 @@ thread_local! {
 
 /// RAII guard restoring the previous thread-local standard error color setting.
 #[derive(Debug)]
-pub struct StderrColorGuard {
+struct StderrColorGuard {
     previous: bool,
 }
 
@@ -99,7 +99,7 @@ impl Drop for StderrColorGuard {
 
 /// Enables or disables styled standard error output on the current thread until
 /// the returned guard is dropped.
-pub fn set_stderr_color_guard(enabled: bool) -> StderrColorGuard {
+pub fn set_stderr_color_guard(enabled: bool) -> impl Drop {
     let previous = STDERR_COLOR.with(|flag| flag.replace(enabled));
     StderrColorGuard { previous }
 }
