@@ -415,8 +415,8 @@ def assert_zero_mutations(before: dict[str, Any], after: dict[str, Any]) -> dict
 
 
 DEFAULT_ORD_NEXT_ACTION = (
-    "build ord with `cargo build --locked --release -p pqvcs-cli -p pqvcs-sign` "
-    "or pass --ord /path/to/ord"
+    "install ord on PATH, pass --ord /path/to/ord, or build ord with "
+    "`cargo build --locked --release -p pqvcs-cli -p pqvcs-sign`"
 )
 
 
@@ -448,6 +448,15 @@ def select_ord_bin(
     release_bin, debug_bin = default_ord_candidates(is_windows=is_windows, base_dir=base_dir)
     if release_bin.is_file():
         return str(release_bin)
+    if debug_bin.is_file():
+        return str(debug_bin)
+    path_env = environ.get("PATH")
+    if path_env:
+        windows = (os.name == "nt") if is_windows is None else is_windows
+        binary = "ord.exe" if windows else "ord"
+        found = shutil.which(binary, path=path_env)
+        if found:
+            return found
     return str(debug_bin)
 
 
@@ -1257,7 +1266,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--ord",
         default=None,
-        help="ord binary for implementation mode (defaults to ORD_BIN, then target/release/ord, then target/debug/ord)",
+        help="ord binary for implementation mode (defaults to ORD_BIN, then target/release/ord, then target/debug/ord, then PATH)",
     )
     parser.add_argument("--mode", choices=("implementation", "self-test"), default="implementation")
     parser.add_argument(
