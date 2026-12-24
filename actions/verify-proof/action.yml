@@ -36,7 +36,7 @@ inputs:
     required: false
     default: "false"
   cache:
-    description: "true caches the pinned Rust toolchain, Cargo registry, and `pqvcs-cli` build outputs via SHA-pinned `actions/cache`."
+    description: "true caches the compiled `ord` release binary (and, if not already installed, the pinned Rust toolchain) via SHA-pinned `actions/cache`."
     required: false
     default: "true"
 
@@ -80,14 +80,26 @@ runs:
           host="x86_64-unknown-linux-gnu"
         fi
         toolchain_dir=""
+        toolchain_installed="false"
         if [[ -n "$channel" ]]; then
           toolchain_dir="${rustup_home}/toolchains/${channel}-${host}"
+          if [[ -x "${toolchain_dir}/bin/rustc" && -x "${toolchain_dir}/bin/cargo" ]]; then
+            toolchain_installed="true"
+          fi
         fi
         toolchain_hash="$(sha256sum "$action_repo/rust-toolchain.toml" | awk '{print $1}')"
         cargo_lock_hash="$(sha256sum "$action_repo/Cargo.lock" | awk '{print $1}')"
         source_hash="$(
           cd "$action_repo"
-          LC_ALL=C find Cargo.toml crates -type f \( -name 'Cargo.toml' -o -name '*.rs' -o -name 'build.rs' \) \
+          LC_ALL=C find Cargo.toml \
+            crates/pqvcs-cli \
+            crates/pqvcs-cli-core \
+            crates/pqvcs-cli-wc \
+            crates/pqvcs-cli-git \
+            crates/pqvcs-kernel \
+            crates/pqvcs-keystore \
+            crates/pqvcs-wire \
+            -type f \( -name 'Cargo.toml' -o -name '*.rs' -o -name 'build.rs' \) \
             | LC_ALL=C sort \
             | xargs sha256sum \
             | sha256sum \
@@ -95,32 +107,31 @@ runs:
         )"
         {
           echo "toolchain-dir=$toolchain_dir"
+          echo "toolchain-installed=$toolchain_installed"
           echo "toolchain-hash=$toolchain_hash"
           echo "cargo-lock-hash=$cargo_lock_hash"
           echo "source-hash=$source_hash"
         } >> "$GITHUB_OUTPUT"
-
-    - name: Restore pinned Rust toolchain cache
-      id: toolchain_cache
-      if: inputs.cache == 'true' && steps.cache_keys.outputs.toolchain-dir != ''
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ steps.cache_keys.outputs.toolchain-dir }}
-        key: ord-verify-proof-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.toolchain-hash }}
 
     - name: Restore pqvcs-cli build cache
       id: build_cache
       if: inputs.cache == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-          ${{ runner.temp }}/ord-verify-proof-target
+        path: ${{ runner.temp }}/ord-verify-proof-target/release/ord
         key: ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
-        restore-keys: |
-          ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-
+
+    - name: Restore pinned Rust toolchain cache
+      id: toolchain_cache
+      if: >-
+        inputs.cache == 'true' &&
+        steps.build_cache.outputs.cache-hit != 'true' &&
+        steps.cache_keys.outputs.toolchain-dir != '' &&
+        steps.cache_keys.outputs.toolchain-installed != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.cache_keys.outputs.toolchain-dir }}
+        key: ord-verify-proof-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.toolchain-hash }}
 
     - name: Build ord (pqvcs-cli)
       id: build
@@ -128,6 +139,7 @@ runs:
       env:
         BUILD_CACHE_HIT: ${{ steps.build_cache.outputs.cache-hit }}
         TOOLCHAIN_CACHE_HIT: ${{ steps.toolchain_cache.outputs.cache-hit }}
+        TOOLCHAIN_INSTALLED: ${{ steps.cache_keys.outputs.toolchain-installed }}
       run: |
         set -euo pipefail
         target="$RUNNER_TEMP/ord-verify-proof-target"
@@ -139,7 +151,7 @@ runs:
         fi
         # rust-toolchain.toml in the action's checkout picks the pinned compiler.
         cd "$GITHUB_ACTION_PATH/../.."
-        if [[ "$TOOLCHAIN_CACHE_HIT" != "true" ]] || ! rustup show active-toolchain >/dev/null 2>&1; then
+        if [[ "$TOOLCHAIN_INSTALLED" != "true" && "$TOOLCHAIN_CACHE_HIT" != "true" ]] || ! rustup show active-toolchain >/dev/null 2>&1; then
           rustup toolchain install
         fi
         cargo build --release --locked -p pqvcs-cli --bin ord --target-dir "$target"
@@ -148,8 +160,11 @@ runs:
     - name: Save pinned Rust toolchain cache
       if: >-
         inputs.cache == 'true' &&
+        steps.build_cache.outputs.cache-hit != 'true' &&
         steps.cache_keys.outputs.toolchain-dir != '' &&
-        steps.toolchain_cache.outputs.cache-hit != 'true'
+        steps.cache_keys.outputs.toolchain-installed != 'true' &&
+        steps.toolchain_cache.outputs.cache-hit != 'true' &&
+        (github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
@@ -157,15 +172,14 @@ runs:
         key: ${{ steps.toolchain_cache.outputs.cache-primary-key }}
 
     - name: Save pqvcs-cli build cache
-      if: inputs.cache == 'true' && steps.build_cache.outputs.cache-hit != 'true'
+      if: >-
+        inputs.cache == 'true' &&
+        steps.build_cache.outputs.cache-hit != 'true' &&
+        (github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-          ${{ runner.temp }}/ord-verify-proof-target
+        path: ${{ runner.temp }}/ord-verify-proof-target/release/ord
         key: ${{ steps.build_cache.outputs.cache-primary-key }}
 
     - name: Verify proof bundles offline
