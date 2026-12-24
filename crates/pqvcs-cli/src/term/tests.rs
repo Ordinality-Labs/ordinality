@@ -9,60 +9,179 @@ fn color_precedence_respects_json_flags_and_env() {
     env.remove("CLICOLOR_FORCE");
 
     // Auto follows TTY when no env vars are set.
-    assert!(Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, true).color);
-    assert!(!Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, false).color);
+    assert!(
+        Presentation::resolve_with_tty(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            Verbosity::Normal,
+            true
+        )
+        .color
+    );
+    assert!(
+        !Presentation::resolve_with_tty(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            Verbosity::Normal,
+            false
+        )
+        .color
+    );
 
     // CLICOLOR_FORCE enables color on non-TTY when NO_COLOR/TERM=dumb are unset.
     env.set("CLICOLOR_FORCE", "1");
-    assert!(Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, false).color);
-    assert!(!Presentation::resolve_with_tty(ColorChoice::Never, false, None, false, true).color);
+    assert!(
+        Presentation::resolve_with_tty(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            Verbosity::Normal,
+            false
+        )
+        .color
+    );
+    assert!(
+        !Presentation::resolve_with_tty(
+            ColorChoice::Never,
+            false,
+            None,
+            false,
+            Verbosity::Normal,
+            true
+        )
+        .color
+    );
 
     // NO_COLOR overrides CLICOLOR_FORCE and TTY, but explicit --color=always overrides NO_COLOR.
     env.set("NO_COLOR", "1");
-    assert!(!Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, true).color);
-    assert!(Presentation::resolve_with_tty(ColorChoice::Always, false, None, false, false).color);
+    assert!(
+        !Presentation::resolve_with_tty(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            Verbosity::Normal,
+            true
+        )
+        .color
+    );
+    assert!(
+        Presentation::resolve_with_tty(
+            ColorChoice::Always,
+            false,
+            None,
+            false,
+            Verbosity::Normal,
+            false
+        )
+        .color
+    );
 
     // TERM=dumb disables auto color even with CLICOLOR_FORCE.
     env.remove("NO_COLOR");
     env.set("TERM", "dumb");
-    assert!(!Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, true).color);
+    assert!(
+        !Presentation::resolve_with_tty(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            Verbosity::Normal,
+            true
+        )
+        .color
+    );
 
     // Empty NO_COLOR does not disable color.
     env.remove("TERM");
     env.set("NO_COLOR", "");
-    assert!(Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, true).color);
+    assert!(
+        Presentation::resolve_with_tty(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            Verbosity::Normal,
+            true
+        )
+        .color
+    );
 
-    // --json forces color off, pager off, and UTC time regardless of flags/env/TTY.
+    // --json forces color off, pager off, and UTC time regardless of flags/env/TTY,
+    // while preserving the requested verbosity.
     let json_pres = Presentation::resolve_with_tty(
         ColorChoice::Always,
         false,
         Some(TimeChoice::Relative),
         true,
+        Verbosity::Normal,
         true,
     );
     assert_eq!(json_pres, Presentation::plain());
+
+    let json_verbose = Presentation::resolve_with_tty(
+        ColorChoice::Always,
+        false,
+        Some(TimeChoice::Relative),
+        true,
+        Verbosity::Verbose,
+        true,
+    );
+    assert!(!json_verbose.color);
+    assert!(!json_verbose.pager);
+    assert_eq!(json_verbose.time, TimeFormat::Utc);
+    assert_eq!(json_verbose.verbosity, Verbosity::Verbose);
 }
 
 #[test]
 fn time_and_pager_resolution_adapt_to_tty_and_flags() {
-    let tty = Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, true);
+    let tty = Presentation::resolve_with_tty(
+        ColorChoice::Auto,
+        false,
+        None,
+        false,
+        Verbosity::Normal,
+        true,
+    );
     assert!(tty.pager);
     assert_eq!(tty.time, TimeFormat::Relative);
+    assert_eq!(tty.verbosity, Verbosity::Normal);
 
-    let tty_no_pager =
-        Presentation::resolve_with_tty(ColorChoice::Auto, true, Some(TimeChoice::Utc), false, true);
+    let tty_no_pager = Presentation::resolve_with_tty(
+        ColorChoice::Auto,
+        true,
+        Some(TimeChoice::Utc),
+        false,
+        Verbosity::Quiet,
+        true,
+    );
     assert!(!tty_no_pager.pager);
     assert_eq!(tty_no_pager.time, TimeFormat::Utc);
+    assert!(tty_no_pager.is_quiet());
 
-    let piped = Presentation::resolve_with_tty(ColorChoice::Auto, false, None, false, false);
+    let piped = Presentation::resolve_with_tty(
+        ColorChoice::Auto,
+        false,
+        None,
+        false,
+        Verbosity::Verbose,
+        false,
+    );
     assert!(!piped.pager);
     assert_eq!(piped.time, TimeFormat::Utc);
+    assert!(piped.is_verbose());
 
     let piped_rel = Presentation::resolve_with_tty(
         ColorChoice::Auto,
         false,
         Some(TimeChoice::Relative),
         false,
+        Verbosity::Normal,
         false,
     );
     assert!(!piped_rel.pager);
@@ -170,31 +289,52 @@ fn vt_enablement_fallback_disables_auto_color_on_failed_console_only() {
 
     // Auto + interactive + VT enabled => color on.
     let calls = Cell::new(0usize);
-    let enabled =
-        Presentation::resolve_with_tty_and_vt(ColorChoice::Auto, false, None, false, true, || {
+    let enabled = Presentation::resolve_with_tty_and_vt(
+        ColorChoice::Auto,
+        false,
+        None,
+        false,
+        Verbosity::Normal,
+        true,
+        || {
             calls.set(calls.get() + 1);
             VtEnableResult::Enabled
-        });
+        },
+    );
     assert!(enabled.color);
     assert_eq!(calls.get(), 1);
 
     // Auto + interactive + non-console PTY (e.g. MinTTY/MSYS2) => color stays on.
     calls.set(0);
-    let pty =
-        Presentation::resolve_with_tty_and_vt(ColorChoice::Auto, false, None, false, true, || {
+    let pty = Presentation::resolve_with_tty_and_vt(
+        ColorChoice::Auto,
+        false,
+        None,
+        false,
+        Verbosity::Normal,
+        true,
+        || {
             calls.set(calls.get() + 1);
             VtEnableResult::NotConsole
-        });
+        },
+    );
     assert!(pty.color);
     assert_eq!(calls.get(), 1);
 
     // Auto + interactive + legacy console SetConsoleMode failure => plain text (zero 0x1b).
     calls.set(0);
-    let failed =
-        Presentation::resolve_with_tty_and_vt(ColorChoice::Auto, false, None, false, true, || {
+    let failed = Presentation::resolve_with_tty_and_vt(
+        ColorChoice::Auto,
+        false,
+        None,
+        false,
+        Verbosity::Normal,
+        true,
+        || {
             calls.set(calls.get() + 1);
             VtEnableResult::Failed
-        });
+        },
+    );
     assert!(!failed.color);
     assert_eq!(calls.get(), 1);
     let rendered = failed.style().ok("clean");
@@ -208,6 +348,7 @@ fn vt_enablement_fallback_disables_auto_color_on_failed_console_only() {
         false,
         None,
         false,
+        Verbosity::Normal,
         true,
         || {
             calls.set(calls.get() + 1);
@@ -220,57 +361,99 @@ fn vt_enablement_fallback_disables_auto_color_on_failed_console_only() {
     // CLICOLOR_FORCE keeps color on even if VT enablement fails.
     env.set("CLICOLOR_FORCE", "1");
     calls.set(0);
-    let forced_env =
-        Presentation::resolve_with_tty_and_vt(ColorChoice::Auto, false, None, false, true, || {
+    let forced_env = Presentation::resolve_with_tty_and_vt(
+        ColorChoice::Auto,
+        false,
+        None,
+        false,
+        Verbosity::Normal,
+        true,
+        || {
             calls.set(calls.get() + 1);
             VtEnableResult::Failed
-        });
+        },
+    );
     assert!(forced_env.color);
     assert_eq!(calls.get(), 1);
     env.remove("CLICOLOR_FORCE");
 
     // Non-TTY, --color=never, NO_COLOR, TERM=dumb, and --json never probe VT mode.
     calls.set(0);
-    let non_tty =
-        Presentation::resolve_with_tty_and_vt(ColorChoice::Auto, false, None, false, false, || {
+    let non_tty = Presentation::resolve_with_tty_and_vt(
+        ColorChoice::Auto,
+        false,
+        None,
+        false,
+        Verbosity::Normal,
+        false,
+        || {
             calls.set(calls.get() + 1);
             VtEnableResult::Failed
-        });
+        },
+    );
     assert!(!non_tty.color);
     assert_eq!(calls.get(), 0);
 
-    let never =
-        Presentation::resolve_with_tty_and_vt(ColorChoice::Never, false, None, false, true, || {
+    let never = Presentation::resolve_with_tty_and_vt(
+        ColorChoice::Never,
+        false,
+        None,
+        false,
+        Verbosity::Normal,
+        true,
+        || {
             calls.set(calls.get() + 1);
             VtEnableResult::Failed
-        });
+        },
+    );
     assert!(!never.color);
     assert_eq!(calls.get(), 0);
 
-    let json_mode =
-        Presentation::resolve_with_tty_and_vt(ColorChoice::Always, false, None, true, true, || {
+    let json_mode = Presentation::resolve_with_tty_and_vt(
+        ColorChoice::Always,
+        false,
+        None,
+        true,
+        Verbosity::Normal,
+        true,
+        || {
             calls.set(calls.get() + 1);
             VtEnableResult::Failed
-        });
+        },
+    );
     assert_eq!(json_mode, Presentation::plain());
     assert_eq!(calls.get(), 0);
 
     env.set("NO_COLOR", "1");
-    let no_color =
-        Presentation::resolve_with_tty_and_vt(ColorChoice::Auto, false, None, false, true, || {
+    let no_color = Presentation::resolve_with_tty_and_vt(
+        ColorChoice::Auto,
+        false,
+        None,
+        false,
+        Verbosity::Normal,
+        true,
+        || {
             calls.set(calls.get() + 1);
             VtEnableResult::Failed
-        });
+        },
+    );
     assert!(!no_color.color);
     assert_eq!(calls.get(), 0);
     env.remove("NO_COLOR");
 
     env.set("TERM", "dumb");
-    let dumb =
-        Presentation::resolve_with_tty_and_vt(ColorChoice::Auto, false, None, false, true, || {
+    let dumb = Presentation::resolve_with_tty_and_vt(
+        ColorChoice::Auto,
+        false,
+        None,
+        false,
+        Verbosity::Normal,
+        true,
+        || {
             calls.set(calls.get() + 1);
             VtEnableResult::Failed
-        });
+        },
+    );
     assert!(!dumb.color);
     assert_eq!(calls.get(), 0);
 }
@@ -451,6 +634,7 @@ fn resolve_skips_tty_probe_when_json_or_settings_are_fixed() {
             no_pager,
             time,
             is_json,
+            Verbosity::Normal,
             || {
                 calls.set(calls.get() + 1);
                 tty_val

@@ -229,7 +229,7 @@ a00706052b81040022                                                              
 A verifier is given the Signature_File bytes, the artifact, a non-empty set of pinned Key_IDs, and optionally a profile, a digest pin and expected source repository, source revision, release tag and CI run claims. The expected name is the artifact's file name without directories, unless the user gives another. The verifier MUST check, in this order, and stop at the first failure:
 
 1. At least one Key_ID is pinned. (*no pins*)
-2. The file is at most 65,536 bytes and decodes as a Signature_File, statement and header checks included. (*malformed signature file*)
+2. The file is at most 65,536 bytes (*signature too large*) and decodes as a Signature_File, statement and header checks included (*malformed signature file*).
 3. The signer key's Key_ID (statement field 1) is pinned. A verifier MUST NOT trust the key inside the file until this check ties it to a pin. (*key not pinned*)
 4. The configured profile, or the signer key's profile when none is configured, equals H2. (*profile mismatch*)
 5. If the algorithm is `id-MLDSA87-ECDSA-P384-SHA512` and the verifier can't use ML-DSA context strings, it stops here. (*unsupported in this build*, never *bad signature*)
