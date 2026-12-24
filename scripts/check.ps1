@@ -182,6 +182,18 @@ $localPreClippyTmpDir = $null
 $localBgTmpDir = $null
 $script:lastStepExitCode = 0
 
+function Resolve-OrdTestWorkers {
+    param(
+        [string]$DefaultWorkers,
+        [string]$CurrentValue
+    )
+    $parsed = 0
+    if (-not [string]::IsNullOrWhiteSpace($CurrentValue) -and [int]::TryParse($CurrentValue.Trim(), [ref]$parsed) -and $parsed -gt 0) {
+        return $CurrentValue.Trim()
+    }
+    return $DefaultWorkers
+}
+
 function Read-CargoConfigRustcWrapper([string]$ConfigPath) {
     try {
         $lines = [IO.File]::ReadAllLines($ConfigPath)
@@ -2363,26 +2375,108 @@ try {
                 "--exclude", "pqvcs-server-proofs",
                 "--exclude", "pqvcs-server-qualification"
             )
-            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
-            if ($TestListJson -ne "") {
-                $testListParent = Split-Path -Parent $TestListJson
-                if ($testListParent -and -not (Test-Path -LiteralPath $testListParent)) {
-                    New-Item -ItemType Directory -Force -Path $testListParent | Out-Null
+            $firewallGraphTmpDir = $null
+            $firewallGraphPrefix = $null
+            $firewallGraphPs = $null
+            $firewallGraphHandle = $null
+            $firewallGraphState = $null
+            try {
+                if ($FirewallGraphJson -ne "") {
+                    $pythonCommand = Resolve-PythonCommand "precomputed firewall graph generation"
+                    $pythonSource = (Get-Command $pythonCommand -ErrorAction Stop).Source
+                    $genArgs = @("scripts/generate-firewall-graph.py", "--output", $FirewallGraphJson)
+                    foreach ($wrapperArg in $cargoWrapperArgs) {
+                        $genArgs += "--cargo-arg=$wrapperArg"
+                    }
+                    $firewallGraphTmpBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+                    $firewallGraphTmpDir = Join-Path $firewallGraphTmpBase ("ord-ci-build-fg-{0}" -f [guid]::NewGuid())
+                    New-Item -ItemType Directory -Force -Path $firewallGraphTmpDir | Out-Null
+                    $firewallGraphPrefix = Join-Path $firewallGraphTmpDir "firewall_graph"
+                    $firewallGraphState = [hashtable]::Synchronized(@{ Process = $null })
+                    $firewallGraphPs = [powershell]::Create()
+                    $null = $firewallGraphPs.AddScript({
+                        param([string]$workRoot, [string]$prefix, [string]$exePath, [string[]]$cmdArgs, [hashtable]$state, [bool]$onWindows)
+                        $logPath = "$prefix.log"
+                        $rcPath = "$prefix.rc"
+                        $rc = 1
+                        $proc = $null
+                        try {
+                            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+                            $psi.WorkingDirectory = $workRoot
+                            $psi.UseShellExecute = $false
+                            $psi.RedirectStandardOutput = $true
+                            $psi.RedirectStandardError = $true
+                            if ($onWindows -and $exePath -match '\.(cmd|bat)$') {
+                                $psi.FileName = if ($env:ComSpec) { $env:ComSpec } else { "cmd.exe" }
+                                $null = $psi.ArgumentList.Add("/c")
+                                $null = $psi.ArgumentList.Add($exePath)
+                            } else {
+                                $psi.FileName = $exePath
+                            }
+                            foreach ($arg in $cmdArgs) {
+                                $null = $psi.ArgumentList.Add($arg)
+                            }
+                            $proc = [System.Diagnostics.Process]::Start($psi)
+                            $state.Process = $proc
+                            $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+                            $stderrTask = $proc.StandardError.ReadToEndAsync()
+                            $proc.WaitForExit()
+                            $combined = $stdoutTask.GetAwaiter().GetResult() + $stderrTask.GetAwaiter().GetResult()
+                            [IO.File]::WriteAllText($logPath, $combined, [Text.UTF8Encoding]::new($false))
+                            $rc = [int]$proc.ExitCode
+                        } catch {
+                            $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
+                            $rc = 1
+                        } finally {
+                            if ($null -ne $proc) {
+                                try { $proc.Dispose() } catch {}
+                            }
+                            $state.Process = $null
+                            [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
+                        }
+                    }).AddArgument((Get-Location).Path).AddArgument($firewallGraphPrefix).AddArgument($pythonSource).AddArgument([string[]]$genArgs).AddArgument($firewallGraphState).AddArgument([bool]$IsWindows)
+                    $firewallGraphHandle = $firewallGraphPs.BeginInvoke()
                 }
-                Step "cargo nextest list (precomputed windows shard list)" {
-                    $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs --message-format json | Out-String)
-                    if ($LASTEXITCODE -eq 0) {
-                        [IO.File]::WriteAllText($TestListJson, $listOut, (New-Object Text.UTF8Encoding $false))
+                Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
+                if ($TestListJson -ne "") {
+                    $testListParent = Split-Path -Parent $TestListJson
+                    if ($testListParent -and -not (Test-Path -LiteralPath $testListParent)) {
+                        New-Item -ItemType Directory -Force -Path $testListParent | Out-Null
+                    }
+                    Step "cargo nextest list (precomputed windows shard list)" {
+                        $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs --message-format json | Out-String)
+                        if ($LASTEXITCODE -eq 0) {
+                            [IO.File]::WriteAllText($TestListJson, $listOut, (New-Object Text.UTF8Encoding $false))
+                        }
                     }
                 }
-            }
-            if ($FirewallGraphJson -ne "") {
-                $pythonCommand = Resolve-PythonCommand "precomputed firewall graph generation"
-                $genArgs = @("scripts/generate-firewall-graph.py", "--output", $FirewallGraphJson)
-                foreach ($wrapperArg in $cargoWrapperArgs) {
-                    $genArgs += @("--cargo-arg", $wrapperArg)
+                if ($null -ne $firewallGraphPs) {
+                    try {
+                        $null = $firewallGraphPs.EndInvoke($firewallGraphHandle)
+                    } catch {
+                        # Failure details are captured in .log/.rc by the background runspace.
+                    }
+                    $firewallGraphExit = Write-BgStepResult "generate precomputed firewall graph" $firewallGraphPrefix
+                    if ($firewallGraphExit -ne 0) {
+                        exit $firewallGraphExit
+                    }
                 }
-                Step "generate precomputed firewall graph" { & $pythonCommand @genArgs }
+            } finally {
+                if ($null -ne $firewallGraphState -and $null -ne $firewallGraphState.Process) {
+                    try {
+                        if (-not $firewallGraphState.Process.HasExited) {
+                            $firewallGraphState.Process.Kill($true)
+                        }
+                    } catch {}
+                    try { $firewallGraphState.Process.Dispose() } catch {}
+                }
+                if ($null -ne $firewallGraphPs) {
+                    try { $firewallGraphPs.Stop() } catch {}
+                    try { $firewallGraphPs.Dispose() } catch {}
+                }
+                if ($firewallGraphTmpDir) {
+                    Remove-Item -LiteralPath $firewallGraphTmpDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
             }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
                 Record-CargoJsonUnits "record active Cargo units (workspace)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json --workspace @e5ExcludeArgs @featureArgs }
@@ -2418,6 +2512,7 @@ try {
         if (Test-StepEnabled "FaultTests") {
             $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
             $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
+            $faultTestWorkers = Resolve-OrdTestWorkers -DefaultWorkers "2" -CurrentValue $originalOrdTestWorkers
             $faultPartitionArgs = @()
             if ($CiShard -ne 0) {
                 $faultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
@@ -2428,7 +2523,7 @@ try {
                 }
                 $workspaceRoot = (Get-Location).Path
                 try {
-                    $env:ORD_TEST_WORKERS = "1"
+                    $env:ORD_TEST_WORKERS = $faultTestWorkers
                     Step-TestRun "cargo nextest run (archive, checkout, bridge and export fault injection)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot --profile ci-fault @faultPartitionArgs -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
                 } finally {
                     if ($hadOrdTestWorkers) {
@@ -2439,7 +2534,7 @@ try {
                 }
             } else {
                 try {
-                    $env:ORD_TEST_WORKERS = "1"
+                    $env:ORD_TEST_WORKERS = $faultTestWorkers
                     Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs @faultPartitionArgs -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
                 } finally {
                     if ($hadOrdTestWorkers) {
@@ -2456,6 +2551,7 @@ try {
     } elseif ($CiShard -ne 0) {
         $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
         $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
+        $shardTestWorkers = Resolve-OrdTestWorkers -DefaultWorkers "1" -CurrentValue $originalOrdTestWorkers
         $workspaceRoot = (Get-Location).Path
         $extractBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
         if ($ArchiveFile -ne "") {
@@ -2507,7 +2603,7 @@ try {
                     $shardConfigPath = Join-Path $shardWorkDir "nextest-shard.toml"
                     New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
                     try {
-                        $env:ORD_TEST_WORKERS = "1"
+                        $env:ORD_TEST_WORKERS = $shardTestWorkers
                         if ($usedPrecomputedTestList) {
                             Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
                         } else {
@@ -2522,7 +2618,7 @@ try {
                     }
                 } else {
                     try {
-                        $env:ORD_TEST_WORKERS = "1"
+                        $env:ORD_TEST_WORKERS = $shardTestWorkers
                         Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestShardPartitionArgs }
                     } finally {
                         if ($hadOrdTestWorkers) {
@@ -2588,10 +2684,10 @@ try {
                     Write-Host "==> shard $CiShard/$CiShardCount bin-packed: $($partition.AssignedTests.Count) tests (est. ${estLoadSecs}s; spread est. ${estSpreadSecs}s across $CiShardCount shards)" -ForegroundColor Cyan
                     $shardConfigPath = Join-Path $shardConfigDir "nextest-shard.toml"
                     New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
-                    $env:ORD_TEST_WORKERS = "1"
+                    $env:ORD_TEST_WORKERS = $shardTestWorkers
                     Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --config-file $shardConfigPath --profile ci-windows-shard-combined @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
                 } else {
-                    $env:ORD_TEST_WORKERS = "1"
+                    $env:ORD_TEST_WORKERS = $shardTestWorkers
                     Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestShardPartitionArgs --workspace @e5ExcludeArgs @featureArgs }
                 }
             } finally {
