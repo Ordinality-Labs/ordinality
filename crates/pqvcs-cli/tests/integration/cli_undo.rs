@@ -302,7 +302,7 @@ fn undo_op_refuses_a_prefix_matching_two_operations() {
 
     let log_path = ord.work().join(".ord/oplog");
     let (mut log, _) = OpLogFile::open(&log_path).unwrap();
-    let duplicate = log.records().last().unwrap().clone();
+    let duplicate = log.get(log.len() - 1).unwrap();
     log.append(&duplicate).unwrap();
     drop(log);
 

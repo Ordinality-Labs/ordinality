@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 61413,
-      "sha384": "sha384:ec2a89ac59fb5163b8680ab18f48c56121bed3fdecb141f1d9dfe93b4b65055d2e47a8b0f34378c87269fdc10e92a482",
+      "bytes": 61371,
+      "sha384": "sha384:7402318047d39d5b9e1cd0fd122fb19480e25e8c87beb64d3bf60cb08d6e90859f91ec6eb04c4c1bc2333e10f6140317",
       "notes": "M2 local daily-driver formats"
     },
     {
@@ -471,8 +471,8 @@
       "path": "docs/m3/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 51468,
-      "sha384": "sha384:fe273cb329e5c63371333e9334be9b1db7bf5e76334f43a4bfb7b231e6b59d22790e454f2b9cd4a455e395f0a7f736d6",
+      "bytes": 53853,
+      "sha384": "sha384:ddf7cf056aa4a5ba17021e1a49fc96cba39e31e4bb81e8f1c06817986ab415dbc42f05f2fb5b1ecb8d0ebb7f515ab397",
       "notes": "M3 Git bridge formats"
     },
     {
@@ -1076,8 +1076,8 @@
       "path": "docs/m6/local_baseline.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 31791,
-      "sha384": "sha384:3ec65102ffb2117668ee7f928ab690ed0972d9c19ad70ed911a065f183237622038c53a042b030336a0bcdaa3499fb5c",
+      "bytes": 31807,
+      "sha384": "sha384:11d709ef5f85a1460b6b2fbf3921f7c61115d28345d131449ea31dbb3492496cadf5e9450a12f38b6d2f309cd7708778",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {

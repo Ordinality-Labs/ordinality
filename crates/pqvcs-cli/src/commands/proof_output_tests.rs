@@ -1,0 +1,415 @@
+use super::*;
+use pqvcs_wire::change_proof::RefusalCode;
+
+#[test]
+fn create_refusal_formats_human_and_json_modes() {
+    let mut refusal = PccRefusal::new(RefusalCode::AcwScope, "warrant.paths");
+    refusal.path = Some(b"demo/out-of-scope.txt".to_vec());
+    let scope = vec![b"demo/allowed.txt".to_vec()];
+
+    let json = format_create_refusal(&refusal, &scope, true);
+    assert!(json.starts_with('{'));
+    assert!(json.contains("\"schema\":\"pqvcs/proof-refusal/v1\""));
+    assert!(json.contains("\"code\":\"ERR_ACW_SCOPE\""));
+
+    let human = format_create_refusal(&refusal, &scope, false);
+    assert!(!human.trim_start().starts_with('{'), "{human}");
+    assert!(human.contains("ERR_ACW_SCOPE"), "{human}");
+    assert!(human.contains("warrant.paths"), "{human}");
+    assert!(human.contains("demo/out-of-scope.txt"), "{human}");
+    assert!(human.contains("demo/allowed.txt"), "{human}");
+    assert!(human.contains("next action:"), "{human}");
+}
+
+#[test]
+fn verify_refusal_and_incomplete_format_human_and_json_modes() {
+    let refusal = PccRefusal::new(RefusalCode::PccCapsuleMismatch, "envelope.bytes");
+    let json = format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, true);
+    assert!(json.contains("pqvcs/proof-refusal/v1"));
+    assert!(json.contains("pqvcs/change-proof/v1"));
+    assert!(json.contains("\"cause\":null"), "{json}");
+    let json_v2 = format_verify_refusal(&refusal, None, None, None, ProofVersion::V2, true);
+    assert!(json_v2.contains("pqvcs/change-proof/v2"));
+    assert!(json_v2.contains("pqvcs/change-proof/envelope-digest/v2"));
+    let human = format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, false);
+    assert!(!human.trim_start().starts_with('{'), "{human}");
+    assert!(human.contains("ERR_PCC_CAPSULE_MISMATCH"), "{human}");
+    assert!(human.contains("envelope.bytes"), "{human}");
+    assert!(human.contains("next action:"), "{human}");
+
+    let mut scope_refusal = PccRefusal::at_path(
+        RefusalCode::AcwScope,
+        "warrant.paths",
+        b"demo/out-of-scope.txt",
+    );
+    scope_refusal.offset = None;
+    let scope = vec![b"demo/z.txt".to_vec(), b"demo/a.txt".to_vec()];
+    let scope_json = format_verify_refusal(
+        &scope_refusal,
+        Some(&scope),
+        None,
+        None,
+        ProofVersion::V1,
+        true,
+    );
+    assert!(
+        scope_json.contains("\"code\":\"ERR_ACW_SCOPE\""),
+        "{scope_json}"
+    );
+    assert!(
+        scope_json.contains("\"rule\":\"canonical-path-coverage\""),
+        "{scope_json}"
+    );
+    assert!(
+        scope_json.contains("\"expected_scope\":[\"demo/a.txt\",\"demo/z.txt\"]"),
+        "{scope_json}"
+    );
+    assert!(scope_json.contains("\"cause\":null"), "{scope_json}");
+    assert!(
+        scope_json.contains("\"next_action\":\"narrow-change-or-reissue\""),
+        "{scope_json}"
+    );
+
+    let mut missing = BTreeSet::new();
+    missing.insert(MissingDependency::Object {
+        field: "proposal.outputObjectIds",
+        object_id: vec![0xab; 48],
+    });
+    let incomplete = IncompleteProof { missing };
+    let inc_json = format_verify_incomplete(&incomplete, None, ProofVersion::V1, true);
+    assert!(inc_json.contains("pqvcs/proof-incomplete/v1"));
+    assert!(
+        inc_json.contains("\"code\":\"ERR_PCC_MISSING_OBJECT\""),
+        "{inc_json}"
+    );
+    assert!(
+        inc_json.contains("\"field\":\"proposal.outputObjectIds\""),
+        "{inc_json}"
+    );
+    assert!(
+        inc_json.contains("\"next_action\":\"supply-evidence-object\""),
+        "{inc_json}"
+    );
+    assert!(inc_json.contains("\"cause\":null"), "{inc_json}");
+    let inc_human = format_verify_incomplete(&incomplete, None, ProofVersion::V1, false);
+    assert!(!inc_human.trim_start().starts_with('{'), "{inc_human}");
+    assert!(inc_human.contains("proof incomplete"), "{inc_human}");
+    assert!(
+        inc_human.contains("proposal.outputObjectIds"),
+        "{inc_human}"
+    );
+    assert!(inc_human.contains("next action:"), "{inc_human}");
+
+    let witness_incomplete = IncompleteProof {
+        missing: BTreeSet::from([MissingDependency::WitnessEvidence]),
+    };
+    let witness_json = format_verify_incomplete(&witness_incomplete, None, ProofVersion::V2, true);
+    assert!(
+        witness_json.contains("\"code\":\"ERR_PCC_WITNESS_REQUIRED\""),
+        "{witness_json}"
+    );
+    assert!(
+        witness_json.contains("\"field\":\"publication.witness\""),
+        "{witness_json}"
+    );
+    assert!(
+        witness_json.contains("\"next_action\":\"supply-required-witness\""),
+        "{witness_json}"
+    );
+    assert!(
+        witness_json.contains(
+            "\"missing_dependencies\":[{\"category\":\"witness-evidence\",\"field\":\"publication.witness\"}]"
+        ),
+        "{witness_json}"
+    );
+
+    let capsule_incomplete = IncompleteProof {
+        missing: BTreeSet::from([MissingDependency::CapsuleSection(11)]),
+    };
+    let capsule_json = format_verify_incomplete(&capsule_incomplete, None, ProofVersion::V1, true);
+    assert!(
+        capsule_json.contains("\"code\":\"ERR_PCC_CAPSULE_INCOMPLETE\""),
+        "{capsule_json}"
+    );
+    assert!(
+        capsule_json.contains("\"field\":\"capsule.sections\""),
+        "{capsule_json}"
+    );
+    assert!(
+        capsule_json.contains("\"next_action\":\"supply-complete-capsule\""),
+        "{capsule_json}"
+    );
+    assert!(
+        capsule_json.contains(
+            "\"missing_dependencies\":[{\"category\":\"capsule-section\",\"section\":11}]"
+        ),
+        "{capsule_json}"
+    );
+}
+
+#[test]
+fn verify_accepted_reflects_witness_quorum_state() {
+    let digests = ProofDigests {
+        change_proof_envelope: [0x11; 48],
+        proposal: [0x22; 48],
+        policy: [0x33; 48],
+        warrant: [0x44; 48],
+        authorization: [0x55; 48],
+        integration: [0x66; 48],
+        durability: [0x77; 48],
+        publication: [0x88; 48],
+        capsule: [0x99; 48],
+    };
+    let not_req = format_verify_accepted(
+        &digests,
+        WitnessQuorumState::NotRequired,
+        None,
+        ProofVersion::V1,
+        true,
+    );
+    assert!(
+        not_req.contains("\"witness_quorum\":\"not_required\""),
+        "{not_req}"
+    );
+    let verified = format_verify_accepted(
+        &digests,
+        WitnessQuorumState::Verified,
+        Some(150),
+        ProofVersion::V2,
+        true,
+    );
+    assert!(
+        verified.contains("\"witness_quorum\":\"verified\""),
+        "{verified}"
+    );
+}
+
+#[test]
+fn acw_required_refusal_prints_runnable_warrant_command_in_human_mode() {
+    use clap::Parser;
+
+    #[derive(Debug, Parser)]
+    struct WarrantHarness {
+        #[command(flatten)]
+        args: super::super::proof_create::ProofWarrantArgs,
+    }
+
+    let refusal = PccRefusal::new(RefusalCode::AcwRequired, "warrant");
+
+    let create_json = format_create_refusal(&refusal, &[], true);
+    assert!(
+        create_json.contains("\"next_action\":\"issue-warrant\""),
+        "{create_json}"
+    );
+
+    let create_human = format_create_refusal(&refusal, &[], false);
+    assert!(
+        create_human.contains("next action: ord proof warrant --run <run_id> --output <path>"),
+        "{create_human}"
+    );
+
+    let verify_json = format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, true);
+    assert!(
+        verify_json.contains("\"next_action\":\"issue-warrant\""),
+        "{verify_json}"
+    );
+
+    let verify_human = format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, false);
+    assert!(
+        verify_human.contains("next action: ord proof warrant --run <run_id> --output <path>"),
+        "{verify_human}"
+    );
+
+    let parsed =
+        WarrantHarness::try_parse_from(["warrant", "--run", "01234567", "--output", "warrant.acw"])
+            .expect("printed ord proof warrant command should parse with clap");
+    assert_eq!(parsed.args.run.as_deref(), Some("01234567"));
+    assert!(!parsed.args.latest);
+}
+
+#[test]
+fn verify_incomplete_reports_specific_codes_and_next_actions() {
+    let mut missing_auth = BTreeSet::new();
+    missing_auth.insert(MissingDependency::AuthorizationEvidence);
+    let auth_json = format_verify_incomplete(
+        &IncompleteProof {
+            missing: missing_auth.clone(),
+        },
+        Some(150),
+        ProofVersion::V1,
+        true,
+    );
+    assert!(
+        auth_json.contains("\"code\":\"ERR_PCC_AUTHORIZATION_INCOMPLETE\""),
+        "{auth_json}"
+    );
+    assert!(
+        auth_json.contains("\"field\":\"authorization.trustAnchors\""),
+        "{auth_json}"
+    );
+    assert!(
+        auth_json.contains("\"next_action\":\"supply-authorization-evidence\""),
+        "{auth_json}"
+    );
+    let auth_human = format_verify_incomplete(
+        &IncompleteProof {
+            missing: missing_auth,
+        },
+        Some(150),
+        ProofVersion::V1,
+        false,
+    );
+    assert!(auth_human.contains("--trust-anchors"), "{auth_human}");
+
+    let mut missing_time = BTreeSet::new();
+    missing_time.insert(MissingDependency::WarrantEvidence);
+    let time_json = format_verify_incomplete(
+        &IncompleteProof {
+            missing: missing_time.clone(),
+        },
+        None,
+        ProofVersion::V1,
+        true,
+    );
+    assert!(
+        time_json.contains("\"code\":\"ERR_PCC_AUTHORIZATION_INCOMPLETE\""),
+        "{time_json}"
+    );
+    assert!(
+        time_json.contains("\"field\":\"warrant.evaluationTime\""),
+        "{time_json}"
+    );
+    let time_human = format_verify_incomplete(
+        &IncompleteProof {
+            missing: missing_time,
+        },
+        None,
+        ProofVersion::V1,
+        false,
+    );
+    assert!(time_human.contains("--evaluation-time"), "{time_human}");
+}
+
+#[test]
+fn styled_proof_formatters_emit_ansi_in_color_mode_and_none_in_plain_or_json() {
+    let digests = ProofDigests {
+        change_proof_envelope: [0x11; 48],
+        proposal: [0x22; 48],
+        policy: [0x33; 48],
+        warrant: [0x44; 48],
+        authorization: [0x55; 48],
+        integration: [0x66; 48],
+        durability: [0x77; 48],
+        publication: [0x88; 48],
+        capsule: [0x99; 48],
+    };
+    let accepted_plain = format_verify_accepted_styled(
+        &digests,
+        WitnessQuorumState::NotRequired,
+        None,
+        ProofVersion::V1,
+        false,
+        Style::plain(),
+    );
+    assert_eq!(accepted_plain, "proof accepted\n");
+    assert!(!accepted_plain.contains('\x1b'));
+    let accepted_colored = format_verify_accepted_styled(
+        &digests,
+        WitnessQuorumState::NotRequired,
+        None,
+        ProofVersion::V1,
+        false,
+        Style::colored(),
+    );
+    assert_eq!(accepted_colored, "\x1b[1;32mproof accepted\x1b[0m\n");
+    let accepted_json = format_verify_accepted_styled(
+        &digests,
+        WitnessQuorumState::NotRequired,
+        None,
+        ProofVersion::V1,
+        true,
+        Style::colored(),
+    );
+    assert!(!accepted_json.contains('\x1b'));
+
+    let mut refusal = PccRefusal::new(RefusalCode::AcwScope, "warrant.paths");
+    refusal.path = Some(b"src/\x1b[31mevil.rs".to_vec());
+    let scope = vec![b"src/allowed.rs".to_vec()];
+    let create_plain = format_create_refusal_styled(&refusal, &scope, false, Style::plain());
+    assert_eq!(create_plain, format_create_refusal(&refusal, &scope, false));
+    assert!(!create_plain.contains('\x1b'));
+    let create_colored = format_create_refusal_styled(&refusal, &scope, false, Style::colored());
+    assert!(create_colored.contains("\x1b[1;31mproof refused:\x1b[0m"));
+    assert!(create_colored.contains("\x1b[1;31mERR_ACW_SCOPE\x1b[0m"));
+    assert!(create_colored.contains("\x1b[35msrc/allowed.rs\x1b[0m"));
+    assert!(!create_colored.contains("\x1b[31mevil.rs"));
+    assert!(
+        !format_create_refusal_styled(&refusal, &scope, true, Style::colored()).contains('\x1b')
+    );
+
+    let verify_refusal_plain = format_verify_refusal_styled(
+        &refusal,
+        Some(&scope),
+        None,
+        None,
+        ProofVersion::V1,
+        false,
+        Style::plain(),
+    );
+    assert_eq!(
+        verify_refusal_plain,
+        format_verify_refusal(&refusal, Some(&scope), None, None, ProofVersion::V1, false)
+    );
+    assert!(!verify_refusal_plain.contains('\x1b'));
+    let verify_refusal_colored = format_verify_refusal_styled(
+        &refusal,
+        Some(&scope),
+        None,
+        None,
+        ProofVersion::V1,
+        false,
+        Style::colored(),
+    );
+    assert!(verify_refusal_colored.contains("\x1b[1;31mproof refused:\x1b[0m"));
+    assert!(!format_verify_refusal_styled(
+        &refusal,
+        Some(&scope),
+        None,
+        None,
+        ProofVersion::V1,
+        true,
+        Style::colored(),
+    )
+    .contains('\x1b'));
+
+    let incomplete = IncompleteProof {
+        missing: BTreeSet::from([MissingDependency::Object {
+            field: "proposal.outputObjectIds",
+            object_id: vec![0xab; 48],
+        }]),
+    };
+    let inc_plain =
+        format_verify_incomplete_styled(&incomplete, None, ProofVersion::V1, false, Style::plain());
+    assert_eq!(
+        inc_plain,
+        format_verify_incomplete(&incomplete, None, ProofVersion::V1, false)
+    );
+    assert!(!inc_plain.contains('\x1b'));
+    let inc_colored = format_verify_incomplete_styled(
+        &incomplete,
+        None,
+        ProofVersion::V1,
+        false,
+        Style::colored(),
+    );
+    assert!(inc_colored.contains("\x1b[1;33mproof incomplete:\x1b[0m"));
+    assert!(inc_colored.contains("\x1b[1;33mmissing object:\x1b[0m"));
+    assert!(!format_verify_incomplete_styled(
+        &incomplete,
+        None,
+        ProofVersion::V1,
+        true,
+        Style::colored(),
+    )
+    .contains('\x1b'));
+}

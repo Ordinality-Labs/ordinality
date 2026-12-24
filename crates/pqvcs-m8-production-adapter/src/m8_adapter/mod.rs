@@ -1,4 +1,5 @@
 pub(crate) mod backup;
+pub(crate) mod case_execution;
 pub(crate) mod common;
 pub(crate) mod exit;
 pub(crate) mod incident;

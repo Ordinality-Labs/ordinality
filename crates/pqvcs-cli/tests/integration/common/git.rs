@@ -117,7 +117,10 @@ pub fn isolate_git_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
 pub fn try_git_sync_in_process(ord: &OrdHarness) -> Result<(), pqvcs_cli::CliError> {
     let _env = isolate_git_env(ord);
     let ctx = super::run_context(ord);
-    pqvcs_cli::commands::git::git(&pqvcs_cli::commands::git::GitCommand::Sync, &ctx)
+    pqvcs_cli::commands::git::git(
+        &pqvcs_cli::commands::git::GitCommand::Sync(pqvcs_cli::commands::git::SyncArgs::default()),
+        &ctx,
+    )
 }
 
 /// Runs `ord git sync` in-process with isolated Git environment overrides and
@@ -351,7 +354,7 @@ pub fn git_sync_ids(index: &OpIndex) -> Vec<ObjectId> {
     index
         .ops()
         .iter()
-        .zip(index.records())
+        .zip(index.read_all_records().unwrap())
         .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
         .map(|(_, stored)| {
             stored
@@ -616,7 +619,7 @@ pub fn sync_records<'a>(
     index
         .ops()
         .iter()
-        .zip(index.records())
+        .zip(index.read_all_records().unwrap())
         .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
         .map(move |(_, stored)| {
             let op = stored
