@@ -735,12 +735,10 @@ fn recorded_rescue_base(
 
 fn working_copy_matches_first_parent(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> {
     let view = current_view(repo, idx)?;
-    let working: Change = load(repo, &view.working_copy)?;
-    let Some(parent_id) = working.parents.first() else {
-        return Ok(false);
-    };
-    let parent: Change = load(repo, parent_id)?;
-    Ok(parent.tree == working.tree)
+    let working: Change = load(repo, repo.workspace_working_copy(&view)?)?;
+    working.parents.first().map_or(Ok(false), |parent_id| {
+        Ok(load::<Change>(repo, parent_id)?.tree == working.tree)
+    })
 }
 
 mod rescue;

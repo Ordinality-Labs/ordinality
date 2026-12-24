@@ -1295,21 +1295,22 @@ fn rewrite_and_replay_in(
         created.push(new_id);
     }
 
-    let next_wc = rewritten
-        .get(&view.working_copy)
-        .cloned()
-        .unwrap_or_else(|| view.working_copy.clone());
-    let next_branches: Vec<(Vec<u8>, ObjectId)> = view
-        .branches()
-        .iter()
-        .map(|(name, tip)| {
-            let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
+    let remap = |id: &ObjectId| rewritten.get(id).cloned().unwrap_or_else(|| id.clone());
+    let remap_entries = |entries: &[(Vec<u8>, ObjectId)]| {
+        entries
+            .iter()
+            .map(|(n, id)| (n.clone(), remap(id)))
+            .collect()
+    };
+    let next_view = View::new_with_workspaces(
+        remap(&view.working_copy),
+        remap_entries(view.branches()),
+        view.tags().to_vec(),
+        remap_entries(view.workspaces()),
+    )?;
     store.put(&next_view.encode()?)?;
-    let new_wc_tree = super::integrate::load_change(store, &next_wc)?.tree;
+    let new_wc_tree =
+        super::integrate::load_change(store, repo.workspace_working_copy(&next_view)?)?.tree;
 
     Ok(RewritePlan {
         resolved_id,
