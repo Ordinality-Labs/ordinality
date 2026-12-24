@@ -839,107 +839,6 @@ impl<'a> Scan<'a> {
         self.new.insert(path, entry);
     }
 
-    fn apply_file_outcome(&mut self, outcome: FileOutcome<'a>, id: ObjectId) {
-        let FileOutcome {
-            path,
-            size,
-            mtime,
-            fingerprint: fp,
-            kind,
-            git_link_target,
-            old_state: state,
-        } = outcome;
-        // On Windows, or when Git checks symlinks out as plain files, a file
-        // holding exactly the symlink target is still that symlink
-        // (Requirement 11.1).
-        if git_link_target.as_ref() == Some(&id) {
-            let entry = Entry {
-                kind: EntryKind::Symlink,
-                target: id,
-            };
-            // Unlike a symlink Checkout itself had to write as a file, this
-            // is only Git's placeholder while the platform rule applies. A
-            // normal record makes a later ordinary file read as a file again
-            // when `core.symlinks` is enabled.
-            self.record(
-                path,
-                PathState::Normal(entry.clone()),
-                entry,
-                size,
-                mtime,
-                None,
-            );
-            return;
-        }
-        match state {
-            // Unchanged since Checkout couldn't replace it: keep what it wanted
-            // (Requirement 8.12).
-            Some(PathState::Pending {
-                wanted,
-                disk,
-                reason,
-            }) if *disk == id => {
-                let carried = PathState::Pending {
-                    wanted: wanted.clone(),
-                    disk: disk.clone(),
-                    reason: reason.clone(),
-                };
-                self.record_state_only(
-                    &path,
-                    WcRecord {
-                        state: carried,
-                        size,
-                        mtime_ns: mtime,
-                        fingerprint: fp,
-                    },
-                );
-                if let Some(w) = wanted {
-                    self.new.insert(path, w.clone());
-                }
-            }
-            // Untouched since Checkout wrote it (Requirement 8.10).
-            Some(PathState::ConflictWritten { conflict, written })
-                if written.as_ref() == Some(&id) =>
-            {
-                let entry = Entry {
-                    kind: EntryKind::Conflict,
-                    target: conflict.clone(),
-                };
-                let carried = PathState::ConflictWritten {
-                    conflict: conflict.clone(),
-                    written: written.clone(),
-                };
-                self.record(path, carried, entry, size, mtime, fp);
-            }
-            // A link written as a plain file reads back as the link (Requirement 10.5).
-            Some(PathState::SymlinkAsFile { .. }) => {
-                let entry = Entry {
-                    kind: EntryKind::Symlink,
-                    target: id.clone(),
-                };
-                self.record(
-                    path,
-                    PathState::SymlinkAsFile { target: id },
-                    entry,
-                    size,
-                    mtime,
-                    fp,
-                );
-            }
-            _ => {
-                let entry = Entry { kind, target: id };
-                self.record(
-                    path,
-                    PathState::Normal(entry.clone()),
-                    entry,
-                    size,
-                    mtime,
-                    fp,
-                );
-            }
-        }
-    }
-
     fn file(
         &mut self,
         abs: &Path,
@@ -995,7 +894,7 @@ impl<'a> Scan<'a> {
                         old_state: state,
                     },
                     id.clone(),
-                );
+                )?;
                 return Ok(());
             }
         }
@@ -1073,7 +972,7 @@ impl<'a> Scan<'a> {
                             old_state: state,
                         },
                         id,
-                    );
+                    )?;
                     return Ok(());
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -1102,7 +1001,7 @@ impl<'a> Scan<'a> {
                 old_state: state,
             },
             id,
-        );
+        )?;
         Ok(())
     }
 
@@ -1151,33 +1050,14 @@ impl<'a> Scan<'a> {
             // deletion. A record already there is kept, but its entry follows
             // the current Tree: the record may have been written for an older
             // submodule commit before a restore that Checkout did not touch.
-            if let Some(rec) = old_state
+            let reason = old_state
                 .records
                 .get(path)
-                .filter(|r| matches!(r.state, PathState::Unmaterialized { .. }))
-            {
-                let kept = self.new.get(path) == Some(e);
-                let displaced = self.put_entry(path.clone(), e.clone());
-                if !kept && (displaced || self.seen.contains(path)) {
-                    self.warn(Warning::UnmaterializedKept { path: path.clone() });
-                }
-                if let PathState::Unmaterialized { reason: why, .. } = &rec.state {
-                    self.record_state_only(
-                        path,
-                        WcRecord {
-                            state: PathState::Unmaterialized {
-                                entry: e.clone(),
-                                reason: why.clone(),
-                            },
-                            size: 0,
-                            mtime_ns: 0,
-                            fingerprint: None,
-                        },
-                    );
-                }
-                continue;
-            }
-            // Already put back as part of a nested repository's kept entries.
+                .and_then(|r| match &r.state {
+                    PathState::Unmaterialized { reason: why, .. } => Some(why.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| reason::UNSUPPORTED_KIND.to_vec());
             let kept = self.new.get(path) == Some(e);
             let displaced = self.put_entry(path.clone(), e.clone());
             if !kept && (displaced || self.seen.contains(path)) {
@@ -1188,7 +1068,7 @@ impl<'a> Scan<'a> {
                 WcRecord {
                     state: PathState::Unmaterialized {
                         entry: e.clone(),
-                        reason: reason::UNSUPPORTED_KIND.to_vec(),
+                        reason,
                     },
                     size: 0,
                     mtime_ns: 0,
