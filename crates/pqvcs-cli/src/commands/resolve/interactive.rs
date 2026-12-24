@@ -523,6 +523,7 @@ pub(super) fn show_conflicts(
     rev_expr: Option<&str>,
     all: bool,
     raw_paths: &[PathBuf],
+    as_json: bool,
 ) -> Result<(), CliError> {
     if all && !raw_paths.is_empty() {
         return Err(CliError::Resolve(
@@ -541,6 +542,18 @@ pub(super) fn show_conflicts(
     let case_insensitive = repo.config().case_insensitive;
     let target_paths = if all {
         if conflicts.is_empty() {
+            if as_json {
+                let out = json::success_stream("resolve", 192, |w| {
+                    w.object(|obj| {
+                        obj.field_str("schema", RESOLVE_JSON_SCHEMA);
+                        obj.field_str("mode", "show");
+                        obj.field_str("revision", &target.rev_id.render());
+                        obj.field_bool("is_working_copy", target.is_wc);
+                        obj.field_array("conflicts", |_| {});
+                    });
+                });
+                return write_stdout(&out);
+            }
             return write_stdout("no conflicts\n");
         }
         conflicts.keys().cloned().collect::<Vec<_>>()
@@ -556,6 +569,55 @@ pub(super) fn show_conflicts(
         }
         out
     };
+
+    if as_json {
+        let wc_state = if target.is_wc {
+            Some(WcState::load(&repo)?)
+        } else {
+            None
+        };
+        let mut items = Vec::with_capacity(target_paths.len());
+        for path in &target_paths {
+            let entry = conflicts
+                .get(path)
+                .ok_or_else(|| not_conflicted_error(path, &conflicts))?;
+            let conflict = load_conflict(&repo, &entry.target)?;
+            let summary = conflict::summarize_multi(repo.store(), &conflict)?;
+            let modified = match &wc_state {
+                Some(state) => is_conflict_modified_on_disk(&repo, state, path, &conflict)?,
+                None => false,
+            };
+            let preview =
+                conflict::render_preview_multi(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)?;
+            items.push((path.clone(), summary, modified, preview));
+        }
+        let out = json::success_stream(
+            "resolve",
+            256usize.saturating_add(items.len().saturating_mul(512)),
+            |w| {
+                w.object(|obj| {
+                    obj.field_str("schema", RESOLVE_JSON_SCHEMA);
+                    obj.field_str("mode", "show");
+                    obj.field_str("revision", &target.rev_id.render());
+                    obj.field_bool("is_working_copy", target.is_wc);
+                    obj.field_array("conflicts", |arr| {
+                        for (path, summary, modified, preview) in &items {
+                            arr.object(|item| {
+                                write_conflict_summary_fields(
+                                    item,
+                                    path,
+                                    summary,
+                                    *modified,
+                                    Some(preview),
+                                );
+                            });
+                        }
+                    });
+                });
+            },
+        );
+        return write_stdout(&out);
+    }
 
     let style = ctx.presentation().style();
     let mut out = String::new();

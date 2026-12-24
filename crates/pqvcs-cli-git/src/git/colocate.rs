@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
+use super::atomic_write::{atomic_write_with_retry, WriteDurability};
 use super::binary::Git;
 use super::config::{self, FoundGitConfig, GitConfig};
 use super::MAX_BRIDGE_CONFIG_BYTES;
-use pqvcs_cli_core::repo::{flush_dir, Repo};
+use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
 
 /// The bridge format version in `.ord/git/config`.
@@ -709,24 +710,11 @@ fn open_exclude_file(dot_git: &Path, exclude_path: &Path) -> Result<File, CliErr
 
 /// Writes `.ord/git/config` through a flushed temporary file and a rename.
 fn write_config(bridge_dir: &Path, bridge: &BridgeConfig) -> Result<(), CliError> {
-    let temporary = bridge_dir.join("config.tmp");
-    let path = bridge_dir.join("config");
-    let mut file =
-        File::create(&temporary).map_err(|source| CliError::io(temporary.as_path(), source))?;
-    if let Err(source) = file
-        .write_all(render_config(bridge).as_bytes())
-        .and_then(|()| file.sync_all())
-    {
-        drop(file);
-        let _ = fs::remove_file(&temporary);
-        return Err(CliError::io(temporary.as_path(), source));
-    }
-    drop(file);
-    if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&temporary, &path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(CliError::io(path.as_path(), source));
-    }
-    flush_dir(bridge_dir)
+    atomic_write_with_retry(
+        &bridge_dir.join("config"),
+        render_config(bridge).as_bytes(),
+        WriteDurability::FULL,
+    )
 }
 
 fn render_config(bridge: &BridgeConfig) -> String {

@@ -366,6 +366,17 @@ fn run(cli: &Cli) -> Result<(), CliError> {
 
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
+        Command::Init(args) if args.json => Some("init"),
+        Command::Save(args) if args.json => Some("save"),
+        Command::Rebase(args) if args.json => Some("rebase"),
+        Command::Merge(args) if args.json => Some("merge"),
+        Command::Duplicate(args) if args.json => Some("duplicate"),
+        Command::Restore(args) if args.json => Some("restore"),
+        Command::Resolve(args) if args.json => Some("resolve"),
+        Command::Undo(args) if args.json => Some("undo"),
+        Command::Redo(args) if args.json => Some("redo"),
+        Command::Log(args) if args.json => Some("log"),
+        Command::Who(args) if args.json => Some("who"),
         Command::Apply(args) if args.json => Some("apply"),
         Command::Bugreport(args) if args.json => Some("bugreport"),
         Command::Status(args) if args.json => Some("status"),
@@ -402,7 +413,14 @@ fn json_command(command: &Command) -> Option<&'static str> {
             HostedCommand::PolicyImport(args) if args.json => Some("hosted policy-import"),
             _ => None,
         },
-        Command::Git(GitCommand::Mapping(args)) if args.json => Some("git mapping"),
+        Command::Git(command) => match command {
+            GitCommand::Colocate(args) if args.json => Some("git colocate"),
+            GitCommand::Sync(args) if args.json => Some("git sync"),
+            GitCommand::Fetch(args) if args.json => Some("git fetch"),
+            GitCommand::Push(args) if args.json => Some("git push"),
+            GitCommand::Mapping(args) if args.json => Some("git mapping"),
+            _ => None,
+        },
         Command::File(command) => match command {
             FileCommand::Annotate(args) if args.json => Some("file annotate"),
             FileCommand::List(args) if args.json => Some("file list"),
