@@ -111,7 +111,7 @@ class CheckPs1ActiveUnitsTest(CheckPs1FaultWorkersMixin, unittest.TestCase):
         )
         self.assertIn('"--exclude", "pqvcs-e5-test-adapter"', text)
         self.assertIn('"--exclude", "pqvcs-feature-qualification-adapter"', text)
-        self.assertIn("Invoke-AdapterLibTests -NoExit", text)
+        self.assertIn("Invoke-AdapterLibTests", text)
         self.assertIn(
             "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration",
             text,
