@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   workflow_dispatch:
     inputs:
       runner:
@@ -181,14 +181,7 @@ jobs:
         with:
           tool: mold@3.0.0
       - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by linux_static on main.
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
+        uses: ./actions/cargo-registry-cache
       - name: Configure mold
         if: runner.environment == 'github-hosted'
         run: |
@@ -318,14 +311,9 @@ jobs:
         with:
           tool: mold@3.0.0
       - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./actions/cargo-registry-cache
         with:
-          # Cache only ~/.cargo/registry, ~/.cargo/git, and ~/.cargo/bin; linux_static populates on main.
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Configure mold
         if: runner.environment == 'github-hosted'
         run: |
@@ -443,14 +431,7 @@ jobs:
         with:
           tool: mold@3.0.0
       - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by linux_static on main.
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
+        uses: ./actions/cargo-registry-cache
       - name: Configure mold
         if: runner.environment == 'github-hosted'
         run: |
@@ -1071,14 +1052,7 @@ jobs:
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by windows_static on main.
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
+        uses: ./actions/cargo-registry-cache
       - name: Configure lld-link
         shell: pwsh
         run: |
@@ -1219,14 +1193,9 @@ jobs:
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./actions/cargo-registry-cache
         with:
-          # Cache only ~/.cargo/registry, ~/.cargo/git, and ~/.cargo/bin; windows_static populates on main.
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Configure lld-link
         shell: pwsh
         run: |
@@ -1361,14 +1330,7 @@ jobs:
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by windows_static on main.
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
+        uses: ./actions/cargo-registry-cache
       - name: Configure lld-link
         shell: pwsh
         run: |
@@ -1666,13 +1628,9 @@ jobs:
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./actions/cargo-registry-cache
         with:
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -1797,7 +1755,7 @@ jobs:
 
   prune_target_caches:
     name: prune target caches
-    needs: [linux_build, linux_static, linux_secondary, linux_verify_proof_action, windows_build, windows_static, windows_secondary, macos]
+    needs: [linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, windows_build, windows_static, windows_secondary, macos]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
