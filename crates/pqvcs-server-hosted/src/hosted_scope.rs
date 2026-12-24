@@ -33,6 +33,7 @@ use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedPolicyPin, HostedScope, RetentionTerms,
     TransferKind,
 };
+use pqvcs_wire::sha384;
 
 /// Maximum bytes in one client-selected idempotency request identifier.
 pub const MAX_HOSTED_REQUEST_ID_BYTES: usize = 128;
@@ -49,13 +50,6 @@ pub const MAX_EXPORT_LABELS: usize = 1024;
 
 const MUTATION_TAG: &[u8] = b"pqvcs/hosted-scope/mutation/v1\0";
 const EXPORT_TAG: &[u8] = b"pqvcs/hosted-scope/export/v1\0";
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn sha384_parts(parts: &[&[u8]]) -> [u8; 48] {
     let mut ctx = digest::Context::new(&digest::SHA384);

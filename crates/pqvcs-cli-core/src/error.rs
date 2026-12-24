@@ -125,6 +125,9 @@ pub enum CliError {
     /// A revset expression could not be parsed.
     #[error("invalid revset: {0}")]
     InvalidRevset(String),
+    /// A CLI log template (`-T` / `--template`) could not be parsed.
+    #[error("invalid log template: {0}")]
+    InvalidTemplate(String),
     /// A revision prefix names more than one Revision.
     #[error("ambiguous revision {prefix}: {}", .candidates.join(", "))]
     AmbiguousRevision {
@@ -190,6 +193,12 @@ pub enum CliError {
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord branch` failed.
+    #[error("{0}")]
+    Branch(String),
+    /// `ord switch` failed.
+    #[error("{0}")]
+    Switch(String),
     /// `ord shelve` failed.
     #[error("{0}")]
     Shelve(String),
@@ -383,6 +392,7 @@ impl CliError {
             Self::UnknownRevision(_) => "unknown_revision",
             Self::InvalidPattern(_) => "invalid_pattern",
             Self::InvalidRevset(_) => "invalid_revset",
+            Self::InvalidTemplate(_) => "invalid_template",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",
             Self::PathNotChangedByRun { .. } => "path_not_changed_by_run",
@@ -396,6 +406,8 @@ impl CliError {
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
+            Self::Branch(_) => "branch_error",
+            Self::Switch(_) => "switch_error",
             Self::Shelve(_) => "shelve_error",
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",
