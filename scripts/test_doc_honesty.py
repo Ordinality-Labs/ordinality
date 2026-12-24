@@ -64,6 +64,153 @@ FIPS_NEGATION_RE = re.compile(
 
 BLOCK_START_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+\.\s+|#|\|)")
 
+CI_WORKFLOW_PATH = Path(".github/workflows/check.yml")
+
+WORKFLOW_DISPATCH_EQ_RE = re.compile(
+    r"\bgithub\.event_name\s*==\s*['\"]workflow_dispatch['\"]",
+)
+
+MACOS_RE = re.compile(
+    r"\b(?:macOS|Apple\s+Silicon|aarch64-apple-darwin|x86_64-apple-darwin|macos-\d+)\b",
+    re.IGNORECASE,
+)
+
+CI_VALIDATION_RE = re.compile(
+    r"(?:"
+    r"\bCI\b"
+    r"|\bGitHub\s+Actions?\b"
+    r"|\bmacos-\d+\b"
+    r"|\btested\s+runners?\b"
+    r")",
+    re.IGNORECASE,
+)
+
+MACOS_UNSUPPORTED_OR_MANUAL_RE = re.compile(
+    r"(?:"
+    r"\bnot\s+(?:a\s+)?(?:yet\s+)?supported\b"
+    r"|\bunsupported\b"
+    r"|\buntested\b"
+    r"|\bnot\s+(?:yet\s+)?(?:tested|validated|built|run)\b"
+    r"|\bnot\s+supported\s+or\s+tested\b"
+    r"|\bdoes\s+not\s+(?:run|test|validate|build|support)\b"
+    r"|\bskip(?:s|ped)?\b"
+    r"|\bworkflow_dispatch\b"
+    r"|\bmanual(?:-only|\s+dispatch)?\b"
+    r")",
+    re.IGNORECASE,
+)
+
+CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+")
+
+
+def _strip_yaml_inline_comment(value: str) -> str:
+    """Strip a trailing YAML comment outside single or double quotes."""
+    in_single = False
+    in_double = False
+    for idx, ch in enumerate(value):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or value[idx - 1].isspace():
+                return value[:idx].rstrip()
+    return value.rstrip()
+
+
+def extract_workflow_job_if(workflow_text: str, job_name: str) -> str | None:
+    """Return the `if:` expression for `jobs.<job_name>` in a GitHub Actions workflow."""
+    in_jobs = False
+    job_indent: int | None = None
+    in_target_job = False
+    job_header_re = re.compile(rf"^(\s+){re.escape(job_name)}:\s*(?:#.*)?$")
+    if_key_re = re.compile(r"^(\s+)if:\s*(.*)$")
+
+    lines = workflow_text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+
+        indent = len(line) - len(line.lstrip(" "))
+        if not in_jobs:
+            if indent == 0 and re.match(r"^jobs:\s*(?:#.*)?$", line):
+                in_jobs = True
+            i += 1
+            continue
+
+        if indent == 0:
+            break
+
+        if not in_target_job:
+            match = job_header_re.match(line)
+            if match:
+                job_indent = len(match.group(1))
+                in_target_job = True
+            i += 1
+            continue
+
+        assert job_indent is not None
+        if indent <= job_indent:
+            break
+
+        if_match = if_key_re.match(line)
+        if if_match and len(if_match.group(1)) > job_indent:
+            raw_value = _strip_yaml_inline_comment(if_match.group(2)).strip()
+            if raw_value in ("|", ">", "|-", ">-", "|+", ">+"):
+                block_lines: list[str] = []
+                block_indent = len(if_match.group(1))
+                i += 1
+                while i < len(lines):
+                    sub = lines[i]
+                    sub_stripped = sub.strip()
+                    if not sub_stripped:
+                        i += 1
+                        continue
+                    sub_indent = len(sub) - len(sub.lstrip(" "))
+                    if sub_indent <= block_indent:
+                        break
+                    block_lines.append(sub_stripped)
+                    i += 1
+                raw_value = " ".join(block_lines)
+            if (
+                len(raw_value) >= 2
+                and raw_value[0] == raw_value[-1]
+                and raw_value[0] in ("'", '"')
+            ):
+                raw_value = raw_value[1:-1].strip()
+            if raw_value.startswith("${{") and raw_value.endswith("}}"):
+                raw_value = raw_value[3:-2].strip()
+            return raw_value
+        i += 1
+
+    return None
+
+
+def is_workflow_job_manual_only(workflow_text: str, job_name: str = "macos") -> bool:
+    """Return True if `jobs.<job_name>` is gated exclusively on `workflow_dispatch`."""
+    cond = extract_workflow_job_if(workflow_text, job_name)
+    if not cond:
+        return False
+    branches = [branch.strip() for branch in cond.split("||") if branch.strip()]
+    return bool(branches) and all(
+        WORKFLOW_DISPATCH_EQ_RE.search(branch) for branch in branches
+    )
+
+
+def is_macos_ci_manual_only(repo_root: Path) -> bool:
+    """Return True when `.github/workflows/check.yml` gates `macos` to `workflow_dispatch`."""
+    workflow_path = repo_root / CI_WORKFLOW_PATH
+    if not workflow_path.is_file():
+        return False
+    return is_workflow_job_manual_only(
+        workflow_path.read_text(encoding="utf-8"),
+        job_name="macos",
+    )
+
 
 def iter_public_markdown_files(repo_root: Path) -> list[Path]:
     """Return sorted public markdown paths relative to repo_root."""
@@ -122,7 +269,12 @@ def _first_matching_line(
     return block[0][0]
 
 
-def scan_markdown_text(rel_path: str, text: str) -> list[str]:
+def scan_markdown_text(
+    rel_path: str,
+    text: str,
+    *,
+    macos_ci_manual_only: bool = False,
+) -> list[str]:
     """Scan a single markdown document and return human-readable violations."""
     violations: list[str] = []
 
@@ -166,15 +318,37 @@ def scan_markdown_text(rel_path: str, text: str) -> list[str]:
                     f"{rel_path}:{lineno}: unqualified FIPS build/module reference without stating that no FIPS-validated build is shipped"
                 )
 
+        # 3. Check macOS CI validation claims when the macOS CI job is manual-only.
+        if macos_ci_manual_only and MACOS_RE.search(joined):
+            for clause in CLAUSE_SPLIT_RE.split(joined):
+                if (
+                    MACOS_RE.search(clause)
+                    and CI_VALIDATION_RE.search(clause)
+                    and not MACOS_UNSUPPORTED_OR_MANUAL_RE.search(clause)
+                ):
+                    lineno = _first_matching_line(block, MACOS_RE)
+                    violations.append(
+                        f"{rel_path}:{lineno}: claims CI validates or tests macOS while "
+                        f"{CI_WORKFLOW_PATH.as_posix()} restricts the macos job to workflow_dispatch"
+                    )
+                    break
+
     return violations
 
 
 def scan_repository(repo_root: Path) -> list[str]:
     """Scan all public markdown files under repo_root."""
+    macos_manual_only = is_macos_ci_manual_only(repo_root)
     violations: list[str] = []
     for rel in iter_public_markdown_files(repo_root):
         content = (repo_root / rel).read_text(encoding="utf-8")
-        violations.extend(scan_markdown_text(rel.as_posix(), content))
+        violations.extend(
+            scan_markdown_text(
+                rel.as_posix(),
+                content,
+                macos_ci_manual_only=macos_manual_only,
+            )
+        )
     return violations
 
 
@@ -221,6 +395,23 @@ class DocHonestyRepositoryTests(unittest.TestCase):
             self.assertRegex(combined, re.compile(r"\bstrict\b", re.IGNORECASE), rel)
             self.assertRegex(combined, CNSA_NEGATION_RE, rel)
             self.assertRegex(combined, FIPS_NEGATION_RE, rel)
+
+    def test_macos_workflow_trigger_matches_public_disclaimers(self) -> None:
+        workflow_path = REPO / CI_WORKFLOW_PATH
+        self.assertTrue(workflow_path.is_file(), f"Missing {CI_WORKFLOW_PATH}")
+        workflow_text = workflow_path.read_text(encoding="utf-8")
+        self.assertIsNotNone(extract_workflow_job_if(workflow_text, "macos"))
+        if is_workflow_job_manual_only(workflow_text, "macos"):
+            for rel in ("README.md", "docs/onramp/README.md"):
+                text = (REPO / rel).read_text(encoding="utf-8")
+                self.assertRegex(
+                    text,
+                    re.compile(
+                        r"macOS\s+is\s+not\s+a\s+supported(?:\s+native)?\s+platform",
+                        re.IGNORECASE,
+                    ),
+                    f"{rel} must state that macOS is not a supported platform while macos CI is manual-only",
+                )
 
 
 class DocHonestySyntheticTests(unittest.TestCase):
@@ -295,6 +486,119 @@ class DocHonestySyntheticTests(unittest.TestCase):
                     for v in violations
                 )
             )
+
+    def test_parses_macos_workflow_manual_only_trigger(self) -> None:
+        manual_workflow = (
+            "name: check\n"
+            "jobs:\n"
+            "  macos:\n"
+            "    name: check (macos apple silicon)\n"
+            "    needs: [scope]\n"
+            "    if: github.event_name == 'workflow_dispatch' && needs.scope.outputs.skip != 'true'\n"
+            "    runs-on: macos-15\n"
+        )
+        self.assertTrue(is_workflow_job_manual_only(manual_workflow, "macos"))
+
+        auto_workflow = (
+            "name: check\n"
+            "jobs:\n"
+            "  macos:\n"
+            "    name: check (macos apple silicon)\n"
+            "    if: needs.scope.outputs.skip != 'true'\n"
+            "    runs-on: macos-15\n"
+        )
+        self.assertFalse(is_workflow_job_manual_only(auto_workflow, "macos"))
+
+        mixed_workflow = (
+            "name: check\n"
+            "jobs:\n"
+            "  macos:\n"
+            "    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'\n"
+            "    runs-on: macos-15\n"
+        )
+        self.assertFalse(is_workflow_job_manual_only(mixed_workflow, "macos"))
+
+    def test_rejects_false_macos_ci_claim_when_workflow_is_manual_only(self) -> None:
+        readme_sample = (
+            "- Native source builds are validated in CI on Linux (`x86_64`), Windows\n"
+            "  (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`).\n"
+        )
+        onramp_sample = (
+            "- **Supported platforms and tested runners.** CI tests `pqvcs-sign` on Linux, "
+            "Apple Silicon macOS (`macos-15`), and Windows, and tests the GitHub Action on Linux runners only.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / "docs/onramp").mkdir(parents=True)
+            (root / ".github/workflows/check.yml").write_text(
+                "name: check\n"
+                "jobs:\n"
+                "  macos:\n"
+                "    if: github.event_name == 'workflow_dispatch' && needs.scope.outputs.skip != 'true'\n"
+                "    runs-on: macos-15\n",
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(readme_sample, encoding="utf-8")
+            (root / "docs/onramp/README.md").write_text(onramp_sample, encoding="utf-8")
+
+            violations = scan_repository(root)
+            self.assertEqual(len(violations), 2)
+            self.assertTrue(any(v.startswith("README.md:2:") for v in violations))
+            self.assertTrue(
+                any(v.startswith("docs/onramp/README.md:1:") for v in violations)
+            )
+            self.assertTrue(all("workflow_dispatch" in v for v in violations))
+
+    def test_allows_unsupported_macos_disclaimer_when_workflow_is_manual_only(self) -> None:
+        readme_sample = (
+            "- Native source builds are validated in CI on Linux (`x86_64`) and Windows\n"
+            "  (`x86_64`) only. macOS is not a supported native platform in this preview;\n"
+            "  macOS evaluators should run the Linux CLI inside the evaluation container.\n"
+        )
+        onramp_sample = (
+            "- **Supported platforms and tested runners.** CI tests `pqvcs-sign` on Linux "
+            "and Windows runners, and tests the GitHub Action on Linux runners only. "
+            "macOS is not a supported platform in this preview.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / "docs/onramp").mkdir(parents=True)
+            (root / ".github/workflows/check.yml").write_text(
+                "name: check\n"
+                "jobs:\n"
+                "  macos:\n"
+                "    if: github.event_name == 'workflow_dispatch' && needs.scope.outputs.skip != 'true'\n"
+                "    runs-on: macos-15\n",
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(readme_sample, encoding="utf-8")
+            (root / "docs/onramp/README.md").write_text(onramp_sample, encoding="utf-8")
+
+            violations = scan_repository(root)
+            self.assertEqual(violations, [])
+
+    def test_allows_macos_ci_claim_when_workflow_runs_automatically(self) -> None:
+        readme_sample = (
+            "- Native source builds are validated in CI on Linux (`x86_64`), Windows\n"
+            "  (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`).\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / ".github/workflows/check.yml").write_text(
+                "name: check\n"
+                "jobs:\n"
+                "  macos:\n"
+                "    if: needs.scope.outputs.skip != 'true'\n"
+                "    runs-on: macos-15\n",
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(readme_sample, encoding="utf-8")
+
+            violations = scan_repository(root)
+            self.assertEqual(violations, [])
 
 
 if __name__ == "__main__":
