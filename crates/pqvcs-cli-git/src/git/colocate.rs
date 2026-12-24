@@ -110,19 +110,20 @@ pub fn read_config(repo: &Repo) -> Result<Option<BridgeConfig>, CliError> {
     }
 }
 
-/// Validated Git binary and configuration discovered during [`preflight_init`],
-/// reused by [`colocate_with_preflight`] so `ord init --git` runs discovery and
-/// `git config --list` once.
+/// Validated Git binary and optional configuration discovered during
+/// [`preflight_init`], reused by [`colocate_with_preflight`] so `ord init --git`
+/// runs discovery and `git config --list` once.
 #[derive(Debug)]
 pub struct PreflightGit {
     git: Git,
-    probed: config::ProbedConfig,
+    probed: Option<config::ProbedConfig>,
 }
 
 /// Runs the deterministic Git layout and history refusals of [`colocate`]
 /// that need no Repository, so `ord init` can refuse before it publishes
 /// `.ord` and `ord init --no-git` works right after a refusal. An unusable
-/// Git binary or a missing `.git` passes: init handles those later.
+/// Git binary passes as `Ok(None)`; a missing `.git` returns the discovered
+/// `Git` handle so `colocate_after_init` skips a second discovery pass.
 pub fn preflight_init(root: &Path) -> Result<Option<PreflightGit>, CliError> {
     let Ok(git) = Git::find(root) else {
         return Ok(None);
@@ -145,7 +146,9 @@ pub fn preflight_init(root: &Path) -> Result<Option<PreflightGit>, CliError> {
                 ".git is not a directory; run `ord init --no-git` to skip colocation",
             ))
         }
-        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            return Ok(Some(PreflightGit { git, probed: None }));
+        }
         Err(source) => return Err(io_err(&dot_git, source)),
     }
     // Reading the configuration runs Git's ownership check before the
@@ -154,7 +157,10 @@ pub fn preflight_init(root: &Path) -> Result<Option<PreflightGit>, CliError> {
     if let Some(layout) = UnsupportedLayout::of(probed.config()) {
         return Err(CliError::NotColocatable(layout.reason(true)));
     }
-    Ok(Some(PreflightGit { git, probed }))
+    Ok(Some(PreflightGit {
+        git,
+        probed: Some(probed),
+    }))
 }
 
 /// A Git configuration colocation refuses (Requirement 4.5), checked before
@@ -199,9 +205,11 @@ pub fn colocate(repo: &Repo) -> Result<BridgeConfig, CliError> {
     colocate_with_preflight(repo, None).map(|(bridge, _, _)| bridge)
 }
 
-fn ensure_dot_git_for_colocate(git: &Git, root: &Path, dot_git: &Path) -> Result<(), CliError> {
+/// Ensures `<root>/.git` exists as a local directory, running `git init -b main`
+/// if it is missing. Returns `Ok(true)` when this call created `.git`.
+fn ensure_dot_git_for_colocate(git: &Git, root: &Path, dot_git: &Path) -> Result<bool, CliError> {
     match fs::symlink_metadata(dot_git) {
-        Ok(meta) if is_real_dir_metadata(&meta) => Ok(()),
+        Ok(meta) if is_real_dir_metadata(&meta) => Ok(false),
         Ok(meta) if meta.file_type().is_symlink() => Err(CliError::NotColocatable(
             ".git is a symlink; expected a local .git directory",
         )),
@@ -210,7 +218,8 @@ fn ensure_dot_git_for_colocate(git: &Git, root: &Path, dot_git: &Path) -> Result
         )),
         Ok(_) => Err(CliError::NotColocatable(".git is not a directory")),
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            git.init(&[OsStr::new("-b"), OsStr::new("main")], root)
+            git.init(&[OsStr::new("-b"), OsStr::new("main")], root)?;
+            Ok(true)
         }
         Err(source) => Err(io_err(dot_git, source)),
     }
@@ -228,33 +237,55 @@ pub fn colocate_with_preflight(
         return Ok((existing, None, None));
     }
     let dot_git = repo.root().join(".git");
-    let (git, git_config) = if let Some(PreflightGit { git, probed }) = preflight {
-        ensure_dot_git_for_colocate(&git, repo.root(), &dot_git)?;
-        if let Some(layout) = UnsupportedLayout::of(probed.config()) {
-            return Err(CliError::NotColocatable(layout.reason(false)));
-        }
-        config::write_probed_cache(repo, &probed)?;
-        (git, probed.into_config())
-    } else {
-        let (git, git_config) = match fs::symlink_metadata(&dot_git) {
-            Ok(meta) if is_real_dir_metadata(&meta) => match config::find_and_read(repo)? {
-                FoundGitConfig::Ready(git, git_config) => (git, *git_config),
-                FoundGitConfig::Unavailable(unavailable) => {
-                    return Err(CliError::NotColocatable(unavailable.0));
-                }
-            },
-            _ => {
-                let git = Git::find(repo.root())
-                    .map_err(|unavailable| CliError::NotColocatable(unavailable.0))?;
-                ensure_dot_git_for_colocate(&git, repo.root(), &dot_git)?;
-                let git_config = config::read(&git, repo)?;
-                (git, git_config)
+    let (git, git_config) = match preflight {
+        Some(PreflightGit {
+            git,
+            probed: Some(probed),
+        }) => {
+            ensure_dot_git_for_colocate(&git, repo.root(), &dot_git)?;
+            if let Some(layout) = UnsupportedLayout::of(probed.config()) {
+                return Err(CliError::NotColocatable(layout.reason(false)));
             }
-        };
-        if let Some(layout) = UnsupportedLayout::of(&git_config) {
-            return Err(CliError::NotColocatable(layout.reason(false)));
+            config::write_probed_cache(repo, &probed)?;
+            (git, probed.into_config())
         }
-        (git, git_config)
+        Some(PreflightGit { git, probed: None }) => {
+            let created_dot_git = ensure_dot_git_for_colocate(&git, repo.root(), &dot_git)?;
+            let git_config = if created_dot_git {
+                config::read_after_init(&git, repo)?
+            } else {
+                config::read(&git, repo)?
+            };
+            if let Some(layout) = UnsupportedLayout::of(&git_config) {
+                return Err(CliError::NotColocatable(layout.reason(false)));
+            }
+            (git, git_config)
+        }
+        None => {
+            let (git, git_config) = match fs::symlink_metadata(&dot_git) {
+                Ok(meta) if is_real_dir_metadata(&meta) => match config::find_and_read(repo)? {
+                    FoundGitConfig::Ready(git, git_config) => (git, *git_config),
+                    FoundGitConfig::Unavailable(unavailable) => {
+                        return Err(CliError::NotColocatable(unavailable.0));
+                    }
+                },
+                _ => {
+                    let git = Git::find(repo.root())
+                        .map_err(|unavailable| CliError::NotColocatable(unavailable.0))?;
+                    let created_dot_git = ensure_dot_git_for_colocate(&git, repo.root(), &dot_git)?;
+                    let git_config = if created_dot_git {
+                        config::read_after_init(&git, repo)?
+                    } else {
+                        config::read(&git, repo)?
+                    };
+                    (git, git_config)
+                }
+            };
+            if let Some(layout) = UnsupportedLayout::of(&git_config) {
+                return Err(CliError::NotColocatable(layout.reason(false)));
+            }
+            (git, git_config)
+        }
     };
     let bridge_dir = repo.dir().join("git");
     let no_hooks = bridge_dir.join("no-hooks");

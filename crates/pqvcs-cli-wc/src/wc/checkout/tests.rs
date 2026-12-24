@@ -426,9 +426,20 @@ fn canonical_wc_state(f: &Fixture) -> Vec<u8> {
     s.written_ms = 0;
     for r in s.records.values_mut() {
         r.mtime_ns = 0;
-        if let Some(fp) = &mut r.fingerprint {
-            fp.ino = 0;
-            fp.ctime_ns = 0;
+        match &mut r.fingerprint {
+            Some(WcFingerprint::Unix { ino, ctime_ns, .. }) => {
+                *ino = 0;
+                *ctime_ns = 0;
+            }
+            Some(WcFingerprint::Windows {
+                file_index,
+                creation_time_ns,
+                ..
+            }) => {
+                *file_index = 0;
+                *creation_time_ns = 0;
+            }
+            None => {}
         }
     }
     s.encode().unwrap()
@@ -1303,14 +1314,14 @@ fn retry_rescues_edits_saved_while_file_was_held_open() {
         .unwrap();
     let held = RefCell::new(Some(handle));
     fault::set(move |p| {
-        if matches!(p, Point::RetryWait(path) if path == b"a.txt") {
-            if let Some(mut file) = held.borrow_mut().take() {
-                file.seek(SeekFrom::Start(0)).unwrap();
-                file.set_len(0).unwrap();
-                file.write_all(b"draft 2").unwrap();
-                file.sync_all().unwrap();
-                // Handle drops here, releasing the lock before the next retry attempt.
-            }
+        if matches!(p, Point::RetryWait(path) if path == b"a.txt")
+            && let Some(mut file) = held.borrow_mut().take()
+        {
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.set_len(0).unwrap();
+            file.write_all(b"draft 2").unwrap();
+            file.sync_all().unwrap();
+            // Handle drops here, releasing the lock before the next retry attempt.
         }
         false
     });
@@ -1349,13 +1360,13 @@ fn retry_remove_rescues_edits_saved_while_file_was_held_open() {
         .unwrap();
     let held = RefCell::new(Some(handle));
     fault::set(move |p| {
-        if matches!(p, Point::RetryWait(path) if path == b"a.txt") {
-            if let Some(mut file) = held.borrow_mut().take() {
-                file.seek(SeekFrom::Start(0)).unwrap();
-                file.set_len(0).unwrap();
-                file.write_all(b"draft 2").unwrap();
-                file.sync_all().unwrap();
-            }
+        if matches!(p, Point::RetryWait(path) if path == b"a.txt")
+            && let Some(mut file) = held.borrow_mut().take()
+        {
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.set_len(0).unwrap();
+            file.write_all(b"draft 2").unwrap();
+            file.sync_all().unwrap();
         }
         false
     });
@@ -3204,3 +3215,5 @@ fn settled_prepass_skips_step3_read_and_falls_back_on_racy_or_modified_or_missin
         "record without fingerprint must read in Step 3 (and reuse in Step 4): {c6:?}"
     );
 }
+
+mod windows_fast_path_tests;

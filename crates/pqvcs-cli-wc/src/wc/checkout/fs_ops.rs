@@ -3,7 +3,7 @@
 #[cfg(unix)]
 use std::ffi::OsStr;
 use std::fs::{self, File};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::io::Read;
 use std::io::{self, Write};
 #[cfg(unix)]
@@ -11,8 +11,10 @@ use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::chunk::read_file_to_writer;
+#[cfg(any(unix, windows))]
+use pqvcs_kernel::chunk::store_file;
 #[cfg(unix)]
-use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+use pqvcs_kernel::chunk::ChunkerParams;
 #[cfg(unix)]
 use rustix::fs::{
     fstat, openat, readlinkat, statat, unlinkat, AtFlags, FileType, Mode as FsMode, OFlags,
@@ -24,8 +26,6 @@ use rustix::io::Errno;
 use super::*;
 #[cfg(not(target_os = "linux"))]
 use crate::wc::file_kind;
-#[cfg(unix)]
-use crate::wc::state::FAST_PATH_MARGIN_NS;
 
 impl<'a> Ctx<'a> {
     /// Path-based fallback for `inspect` on non-Unix platforms (and non-Linux
@@ -36,7 +36,10 @@ impl<'a> Ctx<'a> {
         store: &dyn ObjectStore,
         path: &[u8],
         with_content: bool,
+        allow_settled: bool,
     ) -> Result<Disk, CliError> {
+        #[cfg(not(windows))]
+        let _ = allow_settled;
         let root = self.repo.root();
         #[cfg(not(unix))]
         let mut exact_chain = true;
@@ -75,6 +78,22 @@ impl<'a> Ctx<'a> {
         let Some(abs) = abs_path(root, path) else {
             return Ok(Disk::Absent);
         };
+        #[cfg(windows)]
+        if with_content && allow_settled {
+            if self.is_alias(path)? {
+                return Ok(Disk::Alias);
+            }
+            if let Some(disk) = Self::try_settled_prepass_windows(
+                self.repo,
+                &self.old,
+                self.observed_ns,
+                &mut self.prepass_files,
+                &abs,
+                path,
+            )? {
+                return Ok(disk);
+            }
+        }
         let m = match fs::symlink_metadata(&abs) {
             Ok(m) => m,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Disk::Absent),
@@ -99,6 +118,58 @@ impl<'a> Ctx<'a> {
         } else if ft.is_dir() {
             Disk::Dir(stat)
         } else if ft.is_file() {
+            #[cfg(windows)]
+            if with_content
+                && let Ok(Some((mut file, info))) =
+                    pqvcs_cli_core::windows_file_info::open_regular_file_read_nofollow(&abs)
+            {
+                let stat = Stat {
+                    kind: 1,
+                    len: info.size,
+                    mtime: info.mtime_ns,
+                    readonly: info.is_readonly(),
+                };
+                let fp = FileFingerprint::from_windows_info(&info);
+                let cap = usize::try_from(info.size)
+                    .unwrap_or(0)
+                    .min(MAX_PREALLOC_FILE_BYTES);
+                let mut buf = Vec::with_capacity(cap);
+                note_file_read();
+                let content = match file.read_to_end(&mut buf) {
+                    Ok(_) => Some(store_file(
+                        store,
+                        self.repo.config().hash,
+                        &buf,
+                        &self.params,
+                    )?),
+                    Err(_) => {
+                        Self::recorded_content_in(&self.old, path, stat.len, stat.mtime, false)
+                    }
+                };
+                let disk = Disk::File {
+                    stat,
+                    content,
+                    exec: false,
+                };
+                if matches!(
+                    disk,
+                    Disk::File {
+                        content: Some(_),
+                        ..
+                    }
+                ) {
+                    let observed_ns = self.observed_ns;
+                    self.prepass_files.insert(
+                        path.to_vec(),
+                        PrepassFile {
+                            fingerprint: fp,
+                            observed_ns,
+                            disk: disk.clone(),
+                        },
+                    );
+                }
+                return Ok(disk);
+            }
             Disk::File {
                 stat,
                 content: if with_content {
@@ -182,90 +253,6 @@ impl<'a> Ctx<'a> {
         self.inspect_with_store_inner(store, path, with_content, true)
     }
 
-    /// Attempts to satisfy Step 3 regular-file inspection via a single
-    /// `statat(SYMLINK_NOFOLLOW)` when `.ord/wc-state` recorded a settled
-    /// strong Unix fingerprint `(dev, ino, size, mtime_ns, ctime_ns, mode)` and
-    /// the recorded content object exists in the store.
-    #[cfg(unix)]
-    fn try_settled_prepass(
-        repo: &Repo,
-        old: &WcState,
-        observed_ns: u64,
-        prepass_files: &mut HashMap<Vec<u8>, PrepassFile>,
-        parent_fd: BorrowedFd<'_>,
-        name_os: &OsStr,
-        path: &[u8],
-    ) -> Result<Option<Disk>, CliError> {
-        let Some(rec) = old.records.get(path) else {
-            return Ok(None);
-        };
-        if matches!(
-            rec.state,
-            PathState::Normal(Entry {
-                kind: EntryKind::Symlink,
-                ..
-            })
-        ) {
-            return Ok(None);
-        }
-        let Some(rec_fp) = rec.fingerprint else {
-            return Ok(None);
-        };
-        let Some(recorded_id) = rec.state.disk_content() else {
-            return Ok(None);
-        };
-        if rec.mtime_ns == 0 || rec_fp.ctime_ns == 0 {
-            return Ok(None);
-        }
-        let old_written_ns = old.written_ms.checked_mul(1_000_000);
-        let threshold = rec_fp.ctime_ns.checked_add(FAST_PATH_MARGIN_NS);
-        let settled = matches!(
-            (threshold, old_written_ns),
-            (Some(t), Some(w)) if t < w && t < observed_ns
-        );
-        if !settled {
-            return Ok(None);
-        }
-        let Ok(st) = statat(parent_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) else {
-            return Ok(None);
-        };
-        #[allow(clippy::unnecessary_cast)]
-        if FileType::from_raw_mode(st.st_mode as _) != FileType::RegularFile {
-            return Ok(None);
-        }
-        let fp = FileFingerprint::from_stat(&st);
-        if fp.dev != rec_fp.dev
-            || fp.ino != rec_fp.ino
-            || fp.size != rec.size
-            || fp.mtime_ns != rec.mtime_ns
-            || fp.ctime_ns != rec_fp.ctime_ns
-            || fp.mode != rec_fp.mode
-        {
-            return Ok(None);
-        }
-        let recorded_id = recorded_id.clone();
-        if !repo.store().contains(&recorded_id)? {
-            return Ok(None);
-        }
-        let stat = stat_of_unix(&st);
-        let exec = stat_exec_bit(&st);
-        let disk = Disk::File {
-            stat,
-            content: Some(recorded_id),
-            exec,
-        };
-        prepass_files.insert(
-            path.to_vec(),
-            PrepassFile {
-                fingerprint: fp,
-                observed_ns,
-                disk: disk.clone(),
-            },
-        );
-        note_settled_prepass_hit();
-        Ok(Some(disk))
-    }
-
     fn inspect_with_store_inner(
         &mut self,
         store: &dyn ObjectStore,
@@ -275,8 +262,7 @@ impl<'a> Ctx<'a> {
     ) -> Result<Disk, CliError> {
         #[cfg(not(unix))]
         {
-            let _ = allow_settled;
-            self.inspect_via_path_with_store(store, path, with_content)
+            self.inspect_via_path_with_store(store, path, with_content, allow_settled)
         }
         #[cfg(unix)]
         {
@@ -293,7 +279,7 @@ impl<'a> Ctx<'a> {
                 DirLookup::Blocked(a) => return Ok(Disk::Blocked(a)),
                 #[cfg(not(target_os = "linux"))]
                 DirLookup::SearchOnly => {
-                    return self.inspect_via_path_with_store(store, path, with_content)
+                    return self.inspect_via_path_with_store(store, path, with_content, false)
                 }
             };
 
@@ -457,64 +443,14 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Attempts to reuse the Step 3 regular-file inspection result via
-    /// `statat(SYMLINK_NOFOLLOW)` against the cached parent FD. Succeeds only
-    /// when every fingerprint field matches `(dev, ino, size, mtime_ns,
-    /// ctime_ns, mode)`, `ctime` is strictly older than the racy-clean
-    /// threshold, and the stored content is already known.
-    #[cfg(unix)]
-    pub(super) fn try_reuse_prepass(&mut self, path: &[u8]) -> Result<Option<Disk>, CliError> {
-        let Some(cached) = self.prepass_files.get(path).cloned() else {
-            return Ok(None);
-        };
-        let Some(id) = cached.disk.content() else {
-            return Ok(None);
-        };
-        if !self.is_stored(path, id) {
-            return Ok(None);
-        }
-        let fp = cached.fingerprint;
-        if fp.ctime_ns == 0 || fp.mtime_ns == 0 {
-            return Ok(None);
-        }
-        if !fp
-            .ctime_ns
-            .checked_add(FAST_PATH_MARGIN_NS)
-            .is_some_and(|threshold| threshold < cached.observed_ns)
-        {
-            return Ok(None);
-        }
-        let (parent, name) = split_last(path);
-        let Some(name_os) = os_name(name) else {
-            return Ok(None);
-        };
-        let root = self.repo.root();
-        let parent_fd = match self.dir_cache.resolve(root, parent)? {
-            DirLookup::Dir(fd) => fd,
-            _ => return Ok(None),
-        };
-        let Ok(st) = statat(parent_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) else {
-            return Ok(None);
-        };
-        #[allow(clippy::unnecessary_cast)]
-        if FileType::from_raw_mode(st.st_mode as _) != FileType::RegularFile {
-            return Ok(None);
-        }
-        if FileFingerprint::from_stat(&st) != fp {
-            return Ok(None);
-        }
-        note_recheck_hit();
-        Ok(Some(cached.disk))
-    }
-
     /// Just before `path` is replaced or removed: verifies the disk entry
     /// again, and rescues in its own Operation anything that changed since the
-    /// pre-pass and isn't stored (Requirement 9.4). On Unix, non-racy regular
-    /// files whose `statat` fingerprint `(dev, ino, size, mtime_ns, ctime_ns,
-    /// mode)` matches Step 3 reuse the Step 3 read; all other cases force a
-    /// full read and hash. `None` when what is there now can't be stored, so
-    /// it must not be touched. `retrying` is true after a backoff wait
-    /// following a busy error, where the fault point already fired.
+    /// pre-pass and isn't stored (Requirement 9.4). On Unix and Windows,
+    /// non-racy regular files whose fingerprint matches Step 3 reuse the Step
+    /// 3 read; all other cases force a full read and hash. `None` when what is
+    /// there now can't be stored, so it must not be touched. `retrying` is
+    /// true after a backoff wait following a busy error, where the fault point
+    /// already fired.
     pub(super) fn recheck_attempt(
         &mut self,
         path: &[u8],
@@ -522,7 +458,7 @@ impl<'a> Ctx<'a> {
     ) -> Result<Option<Disk>, CliError> {
         if !retrying {
             fault::hit(Point::BeforeReplace(path.to_vec()))?;
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if let Some(disk) = self.try_reuse_prepass(path)? {
                 return Ok(Some(disk));
             }
@@ -629,7 +565,7 @@ impl<'a> Ctx<'a> {
         }
         if self.rmdir_entry(dir, &abs).is_ok() {
             self.invalidate_dir_cache(dir);
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             self.prepass_files.remove(dir);
             Ok(true)
         } else {
@@ -672,8 +608,10 @@ impl<'a> Ctx<'a> {
             }
             match self.unlink_entry(path, &abs, dir_link) {
                 Ok(()) => {
-                    self.invalidate_dir_cache(path);
-                    #[cfg(unix)]
+                    if dir_link {
+                        self.invalidate_dir_cache(path);
+                    }
+                    #[cfg(any(unix, windows))]
                     self.prepass_files.remove(path);
                     self.note_dirty_parent(&abs);
                     self.next.records.remove(path);
@@ -682,8 +620,10 @@ impl<'a> Ctx<'a> {
                     return Ok(());
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    self.invalidate_dir_cache(path);
-                    #[cfg(unix)]
+                    if dir_link {
+                        self.invalidate_dir_cache(path);
+                    }
+                    #[cfg(any(unix, windows))]
                     self.prepass_files.remove(path);
                     self.next.records.remove(path);
                     self.note_listing(path, false);
@@ -732,8 +672,10 @@ impl<'a> Ctx<'a> {
             self.persist_dirty_parent(path)?;
             match self.unlink_entry(path, &abs, dir_link) {
                 Ok(()) => {
-                    self.invalidate_dir_cache(path);
-                    #[cfg(unix)]
+                    if dir_link {
+                        self.invalidate_dir_cache(path);
+                    }
+                    #[cfg(any(unix, windows))]
                     self.prepass_files.remove(path);
                     self.note_dirty_parent(&abs);
                     self.next.records.remove(path);
@@ -742,8 +684,10 @@ impl<'a> Ctx<'a> {
                     return Ok(true);
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    self.invalidate_dir_cache(path);
-                    #[cfg(unix)]
+                    if dir_link {
+                        self.invalidate_dir_cache(path);
+                    }
+                    #[cfg(any(unix, windows))]
                     self.prepass_files.remove(path);
                     self.note_listing(path, false);
                     return Ok(true);

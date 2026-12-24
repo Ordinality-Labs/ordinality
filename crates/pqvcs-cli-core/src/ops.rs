@@ -15,7 +15,7 @@
 //! Op_IDs and head hashes are hashes of signed payloads only, never of
 //! signature bytes (Requirement 5.7; E1).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyId;
@@ -31,6 +31,13 @@ use pqvcs_kernel::KernelError;
 use crate::error::CliError;
 use crate::keys::{ensure_signer_file, Signer};
 use crate::repo::{LockMode, Repo};
+use crate::wc::tree::TreeCache;
+
+mod scope;
+pub use scope::{
+    collect_operation_changed_paths, delegation_scope_patterns, enforce_agent_scope,
+    uncovered_paths,
+};
 
 /// One Operation as the index keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -562,6 +569,15 @@ pub fn record_batch(
 
     // Step 1: validate every operation and ensure all referenced objects exist.
     let mut previous_view = idx.current_view().cloned();
+    let mut previous_view_obj = if is_agent {
+        match previous_view.as_ref() {
+            Some(id) => Some(View::decode(&store.get(id)?).map_err(KernelError::from)?),
+            None => None,
+        }
+    } else {
+        None
+    };
+    let mut tree_cache = is_agent.then(|| TreeCache::new(store));
     let mut validated = Vec::with_capacity(ops.len());
     let mut unstored_views: Vec<Vec<u8>> = Vec::new();
     for spec in ops {
@@ -637,6 +653,31 @@ pub fn record_batch(
             }
         }
 
+        if let (Some((not_before, expiry)), Some(cache)) = (agent_window, tree_cache.as_mut()) {
+            let now = SystemClock.now();
+            if now < not_before || now >= expiry {
+                return Err(CliError::AgentWindow);
+            }
+            let created_changes = match &git_sync {
+                Some((_, sync)) => sync.revisions.as_slice(),
+                None => spec.created,
+            };
+            let mut changed_paths = BTreeSet::new();
+            collect_operation_changed_paths(
+                store,
+                cache,
+                previous_view_obj.as_ref(),
+                spec.view,
+                created_changes,
+                &mut changed_paths,
+            )?;
+            let paths: Vec<Vec<u8>> = changed_paths.into_iter().collect();
+            enforce_agent_scope(repo, signer, &paths, now)?;
+        }
+
+        if is_agent {
+            previous_view_obj = Some(spec.view.clone());
+        }
         previous_view = Some(view_id);
         validated.push(ValidatedOp {
             op_type: spec.op_type,
@@ -655,8 +696,13 @@ pub fn record_batch(
     }
 
     // Store any views that were not already flushed by the caller's batch.
-    for encoded_view in &unstored_views {
-        store.put(encoded_view)?;
+    if !unstored_views.is_empty() {
+        repo.with_store_batch(|batch| {
+            for encoded_view in &unstored_views {
+                batch.put(encoded_view)?;
+            }
+            Ok::<_, CliError>(())
+        })?;
     }
 
     // Step 2: signer file, sign chained records, and append durably in one batch.

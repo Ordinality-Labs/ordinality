@@ -12,6 +12,7 @@ impl<'a> Ctx<'a> {
     /// Invalidates cached ancestor directory entries at and below `rel`,
     /// evicting folded aliases on non-Unix name-folding volumes.
     pub(super) fn invalidate_dir_cache(&mut self, rel: &[u8]) {
+        note_dir_cache_invalidation();
         #[cfg(unix)]
         self.dir_cache.invalidate(rel);
         #[cfg(not(unix))]

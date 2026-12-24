@@ -1,5 +1,7 @@
-use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
+use pqvcs_kernel::crypto::SecretKey;
 use pqvcs_server_governance::local_agent_environment::*;
+
+use crate::common::test_keys::TEST_ONLY_STRICT_AGENT_ENV_KEY;
 
 const RUN: [u8; 16] = [0x42; 16];
 const ENV_PATH: &str = "PATH";
@@ -26,12 +28,7 @@ fn hex_lower(bytes: &[u8]) -> Vec<u8> {
 }
 
 fn key_text() -> Vec<u8> {
-    static KEY: std::sync::LazyLock<pqvcs_kernel::crypto::SecretText> =
-        std::sync::LazyLock::new(|| {
-            let (_, secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
-            secret.to_text().unwrap()
-        });
-    KEY.as_str().as_bytes().to_vec()
+    TEST_ONLY_STRICT_AGENT_ENV_KEY.as_bytes().to_vec()
 }
 
 fn material() -> AgentRunMaterial {
