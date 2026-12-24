@@ -8,8 +8,11 @@ CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 LINUX_GATE_BASE_ENV = {
     "SCOPE_CONFORMANCE_STATIC": "false",
     "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+    "SCOPE_DOCS_STATIC": "false",
+    "LINUX_DOCS_STATIC_RESULT": "skipped",
     "SCOPE_PULUMI": "false",
     "LINUX_PULUMI_RESULT": "skipped",
+    "LINUX_E5_RESULT": "skipped",
 }
 
 
@@ -147,12 +150,13 @@ class PulumiCiScopeMixin:
                 SCOPE_FAULT="true",
                 SCOPE_NO_DEFAULT="true",
                 SCOPE_E5="true",
-                LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection","E5"]',
+                LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection"]',
                 LINUX_AUTOMATION_RESULT="success",
                 LINUX_BUILD_RESULT="success",
                 LINUX_STATIC_RESULT="success",
                 LINUX_SECONDARY_RESULT="success",
                 LINUX_SHARD_RESULT="success",
+                LINUX_E5_RESULT="success",
             )
             env.update(overrides)
             return env
