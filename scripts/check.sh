@@ -6,6 +6,7 @@
 #   scripts/check.sh --worker <nextest args...>
 #   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [--firewall-graph-json <path>] [features]
 #   scripts/check.sh --ci-static [features]
+#   scripts/check.sh --ci-doctests [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|E5> [--evidence-dir <dir>] [features]
 #   scripts/check.sh --ci-shard <1-4> [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
@@ -13,6 +14,7 @@
 #   --worker         local static checks plus targeted tests, not full CI
 #   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, optional precomputed firewall graph at --firewall-graph-json, and the qualification adapter
 #   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
+#   --ci-doctests    run workspace doctests (cargo test --doc) for doctest-enabled crates
 #   --ci-lane        run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, or E5)
 #   --ci-shard       run a Linux CI shard (1-4) of DefaultWorkspace (plus ProductionRefusals and optional EvidenceGate on shard 1)
 #   --archive-file   path to the nextest .tar.zst archive for --ci-build or --ci-shard
@@ -35,6 +37,7 @@ compile_only=
 worker_tests=()
 ci_build=
 ci_static=
+ci_doctests=
 ci_lane=
 ci_shard=
 archive_file=
@@ -68,6 +71,10 @@ else
                 ;;
             --ci-static)
                 ci_static=1
+                shift
+                ;;
+            --ci-doctests)
+                ci_doctests=1
                 shift
                 ;;
             --ci-lane)
@@ -177,14 +184,15 @@ fi
 ci_mode_count=0
 [[ -n "$ci_build" ]] && ci_mode_count=$((ci_mode_count + 1))
 [[ -n "$ci_static" ]] && ci_mode_count=$((ci_mode_count + 1))
+[[ -n "$ci_doctests" ]] && ci_mode_count=$((ci_mode_count + 1))
 [[ -n "$ci_lane" ]] && ci_mode_count=$((ci_mode_count + 1))
 [[ -n "$ci_shard" ]] && ci_mode_count=$((ci_mode_count + 1))
 if [[ "$ci_mode_count" -gt 1 ]]; then
-    echo "--ci-build, --ci-static, --ci-lane, and --ci-shard cannot be combined." >&2
+    echo "--ci-build, --ci-static, --ci-doctests, --ci-lane, and --ci-shard cannot be combined." >&2
     exit 2
 fi
 if [[ -n "$compile_only" && "$ci_mode_count" -gt 0 ]]; then
-    echo "--compile-only cannot be combined with --ci-build, --ci-static, --ci-lane, or --ci-shard." >&2
+    echo "--compile-only cannot be combined with --ci-build, --ci-static, --ci-doctests, --ci-lane, or --ci-shard." >&2
     exit 2
 fi
 if [[ -n "$ci_lane" ]]; then
@@ -845,6 +853,12 @@ if [[ -n "$ci_static" ]]; then
     exit 0
 fi
 
+if [[ -n "$ci_doctests" ]]; then
+    step "cargo test --doc" run_doctests
+    printf '\033[32mLinux CI doctests passed.\033[0m\n'
+    exit 0
+fi
+
 if [[ -n "$ci_lane" ]]; then
     if ! command -v cargo-nextest >/dev/null 2>&1; then
         echo "cargo-nextest is required for --ci-lane." >&2
@@ -859,7 +873,6 @@ if [[ -n "$ci_lane" ]]; then
             e5_adapter_args+=(--e5-only)
         fi
         step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter -- ${e5_adapter_args[@]+"${e5_adapter_args[@]}"} ${feature_args[@]+"${feature_args[@]}"}
-        step "cargo test --doc" run_doctests
         run_binary_conformance_suites
     else
         target_evidence_dir="${evidence_dir:-${PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR:-}}"

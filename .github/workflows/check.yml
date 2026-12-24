@@ -42,6 +42,7 @@ jobs:
       fault: ${{ steps.scope.outputs.fault }}
       no_default: ${{ steps.scope.outputs.no_default }}
       e5: ${{ steps.scope.outputs.e5 }}
+      doctest: ${{ steps.scope.outputs.doctest }}
       linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}
       windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}
     steps:
@@ -361,6 +362,9 @@ jobs:
           tool: cargo-deny@0.22.3
       - name: Run Linux static checks
         run: scripts/check.sh --ci-static
+      - name: Run Linux doctests
+        if: needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.doctest == 'true'
+        run: scripts/check.sh --ci-doctests
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         env:
@@ -792,6 +796,7 @@ jobs:
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
           SCOPE_E5: ${{ needs.scope.outputs.e5 }}
+          SCOPE_DOCTEST: ${{ needs.scope.outputs.doctest }}
           LINUX_SECONDARY_LANES: ${{ needs.scope.outputs.linux_secondary_lanes }}
           LINUX_AUTOMATION_RESULT: ${{ needs.linux_automation.result }}
           LINUX_CONFORMANCE_STATIC_RESULT: ${{ needs.linux_conformance_static.result }}
@@ -803,7 +808,7 @@ jobs:
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, actions=$SCOPE_ACTIONS, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, actions=$SCOPE_ACTIONS, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
@@ -919,7 +924,8 @@ jobs:
           for flag_pair in \
             "fault:$SCOPE_FAULT" \
             "no_default:$SCOPE_NO_DEFAULT" \
-            "e5:$SCOPE_E5"; do
+            "e5:$SCOPE_E5" \
+            "doctest:$SCOPE_DOCTEST"; do
             flag_name="${flag_pair%%:*}"
             flag_val="${flag_pair#*:}"
             if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
@@ -1261,6 +1267,10 @@ jobs:
       - name: Run Windows static checks
         shell: pwsh
         run: ./scripts/check.ps1 -CiStatic -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+      - name: Run Windows doctests
+        if: needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.doctest == 'true'
+        shell: pwsh
+        run: ./scripts/check.ps1 -CiDoctests -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
@@ -1515,13 +1525,14 @@ jobs:
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
           SCOPE_E5: ${{ needs.scope.outputs.e5 }}
+          SCOPE_DOCTEST: ${{ needs.scope.outputs.doctest }}
           WINDOWS_SECONDARY_LANES: ${{ needs.scope.outputs.windows_secondary_lanes }}
           WINDOWS_BUILD_RESULT: ${{ needs.windows_build.result }}
           WINDOWS_STATIC_RESULT: ${{ needs.windows_static.result }}
           WINDOWS_SECONDARY_RESULT: ${{ needs.windows_secondary.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$WINDOWS_SECONDARY_LANES)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
           echo "windows_secondary result: $WINDOWS_SECONDARY_RESULT"
@@ -1566,7 +1577,8 @@ jobs:
           for flag_pair in \
             "fault:$SCOPE_FAULT" \
             "no_default:$SCOPE_NO_DEFAULT" \
-            "e5:$SCOPE_E5"; do
+            "e5:$SCOPE_E5" \
+            "doctest:$SCOPE_DOCTEST"; do
             flag_name="${flag_pair%%:*}"
             flag_val="${flag_pair#*:}"
             if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then

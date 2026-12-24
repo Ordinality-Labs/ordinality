@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-CiDoctests] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -17,6 +17,8 @@
 #   -CiStatic     run the Windows CI static checks (fmt, build firewall, all
 #                 three Clippy passes, standalone format conformance,
 #                 hosted-client unit tests, and cargo-deny).
+#   -CiDoctests   run workspace doctests (cargo test --doc) for doctest-enabled
+#                 crates.
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
 #                 NoDefaultTests, or E5). FaultTests may also be combined with
 #                 -CiBuild and -ArchiveFile to build a shared fault archive, or
@@ -42,6 +44,7 @@ param(
     [switch]$Worker,
     [switch]$CiBuild,
     [switch]$CiStatic,
+    [switch]$CiDoctests,
     [ValidateSet("", "FaultTests", "NoDefaultTests", "E5")]
     [string]$CiLane = "",
     [ValidateRange(0, [int]::MaxValue)]
@@ -63,18 +66,19 @@ if ($CiBuild -and $CiShard -ne 0) {
 $ciModeCount = 0
 if ($CiBuild) { $ciModeCount++ }
 if ($CiStatic) { $ciModeCount++ }
+if ($CiDoctests) { $ciModeCount++ }
 if ($CiLane -ne "" -and -not $isFaultBuild) { $ciModeCount++ }
 if ($CiShard -ne 0 -and -not $isShardedFaultLane) { $ciModeCount++ }
 if ($ciModeCount -gt 1) {
-    throw "-CiBuild, -CiStatic, -CiLane, and -CiShard cannot be combined (except -CiLane FaultTests with -CiBuild or -CiShard)."
+    throw "-CiBuild, -CiStatic, -CiDoctests, -CiLane, and -CiShard cannot be combined (except -CiLane FaultTests with -CiBuild or -CiShard)."
 }
 if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
     throw "-CiShard ($CiShard) cannot exceed -CiShardCount ($CiShardCount)."
 }
-if ($Quick -and ($CiBuild -or $CiStatic -or $CiLane -ne "")) {
-    throw "-Quick cannot be used with -CiBuild, -CiStatic, or -CiLane."
+if ($Quick -and ($CiBuild -or $CiStatic -or $CiDoctests -or $CiLane -ne "")) {
+    throw "-Quick cannot be used with -CiBuild, -CiStatic, -CiDoctests, or -CiLane."
 }
-if ($Worker -and ($Quick -or $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0)) {
+if ($Worker -and ($Quick -or $CiBuild -or $CiStatic -or $CiDoctests -or $CiLane -ne "" -or $CiShard -ne 0)) {
     throw "-Worker cannot be combined with other mode flags."
 }
 if ($Worker -and ($WorkerArgs.Count -eq 0 -or -not (Get-Command cargo-nextest -ErrorAction SilentlyContinue))) {
@@ -469,8 +473,8 @@ try {
     }
 
     # Single-owner Windows CI step assignments:
-    # - windows_static (-CiStatic) runs static checks.
-    # - windows_secondary (-CiLane <lane>) runs NoDefaultTests, FaultTests, and E5 (including doctests).
+    # - windows_static (-CiStatic) runs static checks (and -CiDoctests runs workspace doctests when scoped).
+    # - windows_secondary (-CiLane <lane>) runs NoDefaultTests, FaultTests, and E5.
     # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
         Format = "static"
@@ -493,7 +497,7 @@ try {
         ArtifactSchemas = "static"
         CheckFmtTests = "static"
         DocHonesty = "static"
-        DocTests = "lane:E5"
+        DocTests = "doctests"
         HostedClientTests = "static"
         CargoDeny = "static"
         FaultTests = "lane:FaultTests"
@@ -501,7 +505,7 @@ try {
         E5 = "lane:E5"
         EvidenceGate = 1
     }
-    $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
+    $isCiMode = $CiBuild -or $CiStatic -or $CiDoctests -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if ($Worker) {
             return ($name -in @("Format", "NoPathAttrs", "FileSizeRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
@@ -518,6 +522,7 @@ try {
         $owner = $ciStepOwner[$name]
         if ($CiBuild) { return $false }
         if ($CiStatic) { return ($owner -eq "static") }
+        if ($CiDoctests) { return ($owner -eq "doctests") }
         if ($CiLane -ne "") { return ($owner -eq "lane:$CiLane") }
         if ($CiShard -ne 0) { return ($owner -eq $CiShard) }
         return $false
@@ -718,7 +723,7 @@ try {
     }
 
     function Invoke-M7OfflinePreflightProbe {
-        if ($env:CI -and -not $CiBuild -and -not $CiStatic -and $CiLane -eq "" -and -not $hadM7OfflineProbeReceipt) {
+        if ($env:CI -and -not $CiBuild -and -not $CiStatic -and -not $CiDoctests -and $CiLane -eq "" -and -not $hadM7OfflineProbeReceipt) {
             if ($env:ORD_M6_OFFLINE_RUNNER -eq $offlineRunnerPrefix -or $env:ORD_M5_OFFLINE_RUNNER -eq $offlineRunnerPrefix) {
                 $probeReceiptBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
                 $offlineProbeReceiptPath = Join-Path $probeReceiptBase ("ord-m7-probe-receipt-{0}.json" -f [Guid]::NewGuid().ToString("N"))
@@ -1990,12 +1995,16 @@ if not fail_closed:
             }
         }
     } elseif ($CiStatic) {
-        # Static checks have already run above; doctests run in the E5 lane.
+        # Static checks have already run above; doctests run via -CiDoctests when scoped.
         if (Test-StepEnabled "HostedClientTests") {
             Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-hosted-client --lib }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
                 Record-CargoJsonUnits "record active Cargo units (hosted-client)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-hosted-client --lib }
             }
+        }
+    } elseif ($CiDoctests) {
+        if (Test-StepEnabled "DocTests") {
+            Step "cargo test --doc" { Invoke-DocTests }
         }
     } elseif ($CiLane -ne "") {
         if (Test-StepEnabled "E5") {
@@ -2006,9 +2015,6 @@ if not fail_closed:
                 Record-CargoJsonUnits "record active Cargo units (E5 adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }
                 Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted -p pqvcs-server-identity -p pqvcs-server-ops -p pqvcs-server-proofs -p pqvcs-server-qualification @featureArgs }
             }
-        }
-        if (Test-StepEnabled "DocTests") {
-            Step "cargo test --doc" { Invoke-DocTests }
         }
         if (Test-StepEnabled "ConformanceBinary") {
             Invoke-BinaryConformanceSuites
@@ -2254,6 +2260,8 @@ if not fail_closed:
         Write-Host "Windows CI build checks passed." -ForegroundColor Green
     } elseif ($CiStatic) {
         Write-Host "Windows CI static checks passed." -ForegroundColor Green
+    } elseif ($CiDoctests) {
+        Write-Host "Windows CI doctests passed." -ForegroundColor Green
     } elseif ($CiLane -ne "") {
         Write-Host "Windows CI lane $CiLane$nextestShardSuffix checks passed." -ForegroundColor Green
     } elseif ($CiShard -eq 0) {

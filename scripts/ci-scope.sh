@@ -22,7 +22,7 @@
 #                                       linux_rust=true, windows_rust=true, and
 #                                       macos_rust=true
 #                                       so policy checks run, and fault, no_default,
-#                                       e5, linux_secondary_lanes, and
+#                                       e5, doctest, linux_secondary_lanes, and
 #                                       windows_secondary_lanes are also emitted)
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
 #                                       Reads newline-delimited paths from stdin and prints
@@ -487,7 +487,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         affected_crates=""
     else
         classify_paths "$changed"
-        if [[ "${EVENT_NAME:-}" == "pull_request" && "$can_diff" == true ]]; then
+        if [[ ( "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ) && "$can_diff" == true ]]; then
             can_scope_secondary=true
         fi
     fi
@@ -509,10 +509,12 @@ if [[ "$mode" == "check" ]]; then
         fault=false
         no_default=false
         e5=false
+        doctest=false
     else
         fault=true
         no_default=true
         e5=true
+        doctest=true
         if [[ "$can_scope_secondary" == true ]]; then
             script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
             graph_helper="${script_dir}/ci-scope-graph.py"
@@ -527,20 +529,24 @@ if [[ "$mode" == "check" ]]; then
                     parsed_fault=""
                     parsed_no_default=""
                     parsed_e5=""
+                    parsed_doctest=""
                     while IFS='=' read -r k v; do
                         v="${v%$'\r'}"
                         case "$k" in
                             fault) parsed_fault="$v" ;;
                             no_default) parsed_no_default="$v" ;;
                             e5) parsed_e5="$v" ;;
+                            doctest) parsed_doctest="$v" ;;
                         esac
                     done <<< "$graph_out"
                     if [[ ( "$parsed_fault" == "true" || "$parsed_fault" == "false" ) &&
                           ( "$parsed_no_default" == "true" || "$parsed_no_default" == "false" ) &&
-                          ( "$parsed_e5" == "true" || "$parsed_e5" == "false" ) ]]; then
+                          ( "$parsed_e5" == "true" || "$parsed_e5" == "false" ) &&
+                          ( "$parsed_doctest" == "true" || "$parsed_doctest" == "false" ) ]]; then
                         fault="$parsed_fault"
                         no_default="$parsed_no_default"
                         e5="$parsed_e5"
+                        doctest="$parsed_doctest"
                     fi
                 fi
             fi
@@ -559,7 +565,7 @@ if [[ "$mode" == "check" ]]; then
     [[ "$e5" == "true" ]] && windows_lanes+=("E5")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static actions=$actions cache_pruning=$cache_pruning sign_action=$sign_action tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static actions=$actions cache_pruning=$cache_pruning sign_action=$sign_action tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
     echo "linux_rust=$gha_linux_rust" >> "$GITHUB_OUTPUT"
     echo "windows_rust=$gha_windows_rust" >> "$GITHUB_OUTPUT"
@@ -574,6 +580,7 @@ if [[ "$mode" == "check" ]]; then
     echo "fault=$fault" >> "$GITHUB_OUTPUT"
     echo "no_default=$no_default" >> "$GITHUB_OUTPUT"
     echo "e5=$e5" >> "$GITHUB_OUTPUT"
+    echo "doctest=$doctest" >> "$GITHUB_OUTPUT"
     echo "linux_secondary_lanes=$linux_secondary_lanes" >> "$GITHUB_OUTPUT"
     echo "windows_secondary_lanes=$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
 else

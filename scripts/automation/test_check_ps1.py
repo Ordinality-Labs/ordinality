@@ -126,6 +126,14 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         )
         self.assertIn("$env:ORD_M8_REPLAY_BIN = $ordCandidate", text)
 
+    def test_check_ps1_decouples_doctests_from_e5_via_ci_doctests(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertIn("[switch]$CiDoctests", text)
+        self.assertIn('DocTests = "doctests"', text)
+        self.assertNotIn('DocTests = "lane:E5"', text)
+        self.assertIn('if ($CiDoctests) { return ($owner -eq "doctests") }', text)
+        self.assertIn('} elseif ($CiDoctests) {', text)
+
     @unittest.skipUnless(
         shutil.which("pwsh"),
         "pwsh is required to execute scripts/check.ps1",

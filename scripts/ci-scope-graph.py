@@ -5,6 +5,7 @@ Reads newline-delimited changed repo-relative paths from stdin and emits:
   fault=<true|false>
   no_default=<true|false>
   e5=<true|false>
+  doctest=<true|false>
 
 Exits non-zero on any manifest or workspace graph error so scripts/ci-scope.sh
 fails closed (enabling all secondary lanes).
@@ -327,11 +328,12 @@ def load_workspace_closures(
                     stack.append(dep)
         return roots, frozenset(seen - roots)
 
-    e5_roots = E5_STATIC_ROOTS | frozenset(doctest_crates)
+    doctest_roots = frozenset(doctest_crates)
     closures = {
         "fault": compute_closure(FAULT_ROOTS),
         "no_default": compute_closure(NO_DEFAULT_ROOTS),
-        "e5": compute_closure(e5_roots),
+        "e5": compute_closure(E5_STATIC_ROOTS),
+        "doctest": compute_closure(doctest_roots),
     }
     return member_dir_to_pkg, closures
 
@@ -348,13 +350,13 @@ def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, boo
             cleaned.append(norm)
 
     if not cleaned:
-        return {"fault": True, "no_default": True, "e5": True}
+        return {"fault": True, "no_default": True, "e5": True, "doctest": True}
 
-    lanes = {"fault": False, "no_default": False, "e5": False}
+    lanes = {"fault": False, "no_default": False, "e5": False, "doctest": False}
 
     for path in cleaned:
         if _matches_any(path, FAIL_CLOSED_PATTERNS):
-            return {"fault": True, "no_default": True, "e5": True}
+            return {"fault": True, "no_default": True, "e5": True, "doctest": True}
 
         if _matches_any(path, E5_BINARY_REPLAY_PATTERNS):
             lanes["e5"] = True
@@ -368,7 +370,7 @@ def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, boo
             member_dir = f"crates/{parts[1]}"
             pkg = member_dir_to_pkg.get(member_dir)
             if pkg is None:
-                return {"fault": True, "no_default": True, "e5": True}
+                return {"fault": True, "no_default": True, "e5": True, "doctest": True}
             rel_path = "/".join(parts[2:])
             is_dep_non_lib = rel_path.startswith(NON_LIB_DEP_PREFIXES)
             for lane_name, (roots, non_root_deps) in closures.items():
@@ -380,7 +382,7 @@ def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, boo
 
         # Any unknown or global path outside crates/<member>/** and the non-Rust
         # allowlist fails closed.
-        return {"fault": True, "no_default": True, "e5": True}
+        return {"fault": True, "no_default": True, "e5": True, "doctest": True}
 
     return lanes
 
@@ -398,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
 
     raw_paths = sys.stdin.read().splitlines()
     lanes = classify_secondary_lanes(Path(args.repo_root), raw_paths)
-    for key in ("fault", "no_default", "e5"):
+    for key in ("fault", "no_default", "e5", "doctest"):
         print(f"{key}={'true' if lanes[key] else 'false'}")
     return 0
 
