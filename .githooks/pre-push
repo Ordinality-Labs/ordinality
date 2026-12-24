@@ -339,7 +339,7 @@ run_naming_guard() {
         || [ -z "$privacy_ranges" ] \
         || [ "${ORD_FULL_PREPUSH:-0}" = "1" ] \
         || [ "$naming_full" = "true" ]; then
-        step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py
+        step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py --strict-baseline
         return
     fi
     set --
