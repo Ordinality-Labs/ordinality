@@ -60,6 +60,17 @@ pub enum LockMode {
     Read,
 }
 
+/// Outcome of a non-blocking shared lock probe on `.ord/lock`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockProbeStatus {
+    /// Shared lock was acquired without blocking; no active writer holds `.ord/lock`.
+    Available,
+    /// Another process currently holds an exclusive write lock on `.ord/lock`.
+    WriterActive,
+    /// The `.ord/lock` file is missing.
+    Missing,
+}
+
 /// Supported built-in merge tool preset names.
 pub const MERGETOOL_PRESET_NAMES: &[&str] =
     &["vimdiff", "meld", "kdiff3", "code", "smerge", "opendiff"];
@@ -338,7 +349,9 @@ pub struct Repo {
     store: FsStore,
     mode: LockMode,
     /// Holds the lock until the `Repo` is dropped, or the process dies.
-    _lock: File,
+    /// `None` only when opened via [`Repo::open_read_only_nonblocking`] while
+    /// another writer held `.ord/lock` or `.ord/lock` was missing.
+    _lock: Option<File>,
 }
 
 impl Repo {
@@ -458,6 +471,85 @@ impl Repo {
             }
         }
         Ok(None)
+    }
+
+    /// Opens the repository nearest to `cwd` in strictly read-only mode without
+    /// blocking on `.ord/lock`.
+    ///
+    /// Probes `.ord/lock` once with a non-blocking shared lock (`try_lock_shared`).
+    /// If another process holds an exclusive write lock (`WouldBlock`) or `.ord/lock`
+    /// is missing, returns the read-only `Repo` along with the corresponding
+    /// [`LockProbeStatus`] so diagnostic commands like `ord doctor` never hang
+    /// behind an active writer.
+    pub fn open_read_only_nonblocking(cwd: &Path) -> Result<(Self, LockProbeStatus), CliError> {
+        #[cfg(unix)]
+        let uid = rustix::process::geteuid().as_raw();
+        #[cfg(unix)]
+        let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
+        #[cfg(windows)]
+        let mut checker = WindowsOwnerChecker::current_process();
+        #[cfg(windows)]
+        let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
+        #[cfg(not(any(unix, windows)))]
+        let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
+        Self::open_read_only_nonblocking_checked(cwd, check_owner)
+    }
+
+    fn open_read_only_nonblocking_checked(
+        cwd: &Path,
+        mut check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+    ) -> Result<(Self, LockProbeStatus), CliError> {
+        let cwd = normalize_cwd(cwd)?;
+        for root in cwd.ancestors() {
+            let dir = root.join(REPO_DIR);
+            let Some(dir_subject) = probe_repo_dir(&dir) else {
+                continue;
+            };
+            let config_path = dir.join("config");
+            let (config_file, config_meta) =
+                match open_file_nofollow(&config_path, FileAccess::Read) {
+                    Ok(opened) => opened,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
+                            continue;
+                        }
+                        check_owner(&dir, &dir_subject)?;
+                        return Err(io_err(&config_path, e));
+                    }
+                    Err(e) => {
+                        check_owner(&dir, &dir_subject)?;
+                        return Err(io_err(&config_path, e));
+                    }
+                };
+            check_owner(&dir, &dir_subject)?;
+            check_file_owner(&config_path, &config_file, &config_meta, &mut check_owner)?;
+            check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
+
+            let config = read_config_from_file(&config_path, config_file)?;
+            let lock_path = dir.join("lock");
+            let (lock, probe_status) = match open_file_nofollow(&lock_path, FileAccess::Read) {
+                Ok((lock_file, lock_meta)) => {
+                    check_file_owner(&lock_path, &lock_file, &lock_meta, &mut check_owner)?;
+                    match lock_file.try_lock_shared() {
+                        Ok(()) => (Some(lock_file), LockProbeStatus::Available),
+                        Err(TryLockError::WouldBlock) => (None, LockProbeStatus::WriterActive),
+                        Err(TryLockError::Error(e)) => return Err(io_err(&lock_path, e)),
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (None, LockProbeStatus::Missing),
+                Err(e) => return Err(io_err(&lock_path, e)),
+            };
+            let repo = Self {
+                root: root.to_path_buf(),
+                dir: dir.clone(),
+                store: FsStore::new(&dir, config.hash),
+                config,
+                mode: LockMode::Read,
+                _lock: lock,
+            };
+            return Ok((repo, probe_status));
+        }
+        Err(CliError::NoRepository)
     }
 
     /// Opens the repository nearest to `cwd`, walking up through its parents,
@@ -586,7 +678,7 @@ impl Repo {
             store: FsStore::new(dir, config.hash),
             config,
             mode,
-            _lock: lock,
+            _lock: Some(lock),
         })
     }
 

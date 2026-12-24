@@ -81,7 +81,7 @@ fn ref_paths_collide(left: &[u8], right: &[u8]) -> bool {
 /// `refs/ord/parked/<encoded-branch>/<n>` maps to `parked:<branch>:<n>`. The
 /// number is kept as its decimal bytes: Git ref names are byte strings and the
 /// spec puts no u64 bound on `<n>`.
-pub(crate) fn branch_for_ref(name: &[u8]) -> Option<Vec<u8>> {
+pub fn branch_for_ref(name: &[u8]) -> Option<Vec<u8>> {
     if let Some(branch) = name.strip_prefix(b"refs/heads/") {
         return (!branch.is_empty()).then(|| branch.to_vec());
     }
