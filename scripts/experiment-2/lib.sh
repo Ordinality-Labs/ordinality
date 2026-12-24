@@ -1134,13 +1134,88 @@ e2e_compare_files() {
     fi
 }
 
+e2e_capture_objects_fingerprint() {
+    local repo="$1" out="$2"
+    (
+        set -o pipefail
+        [ -d "$repo/.git/objects" ] || exit 1
+        cd "$repo/.git/objects" || exit 1
+        find . -mindepth 1 -print0 2>/dev/null \
+            | LC_ALL=C sort -z \
+            | {
+                local path reg_paths=()
+                while IFS= read -r -d '' path; do
+                    if [ -L "$path" ]; then
+                        printf 'L %s -> %s\n' "${path#./}" "$(readlink -- "$path")" || exit 1
+                    elif [ -f "$path" ]; then
+                        reg_paths+=("$path")
+                    elif [ -d "$path" ]; then
+                        printf 'D %s\n' "${path#./}"
+                    else
+                        printf 'O %s\n' "${path#./}"
+                    fi
+                done
+                if [ "${#reg_paths[@]}" -gt 0 ]; then
+                    local chunk_size=500 offset=0 chunk_end chunk_len chunk=()
+                    while [ "$offset" -lt "${#reg_paths[@]}" ]; do
+                        chunk_end=$((offset + chunk_size))
+                        [ "$chunk_end" -le "${#reg_paths[@]}" ] || chunk_end="${#reg_paths[@]}"
+                        chunk_len=$((chunk_end - offset))
+                        chunk=("${reg_paths[@]:offset:chunk_len}")
+                        sha256sum -- "${chunk[@]}" || exit 1
+                        offset="$chunk_end"
+                    done
+                fi
+            }
+    ) >"$out" 2>"$out.err"
+}
+
+e2e_capture_base_fingerprints() {
+    unset E2E_BASE_COLOCATED_STATE E2E_BASE_PLAIN_STATE E2E_BASE_COLOCATED_OBJECTS E2E_BASE_PLAIN_OBJECTS
+    local c_state="$E2E_WORK/base-colocated.state"
+    local p_state="$E2E_WORK/base-plain.state"
+    local c_objs="$E2E_WORK/base-colocated.objects"
+    local p_objs="$E2E_WORK/base-plain.objects"
+    e2e_capture_state "$E2E_BASE_COLOCATED" "$c_state" || return 1
+    e2e_capture_state "$E2E_BASE_PLAIN" "$p_state" || return 1
+    e2e_capture_objects_fingerprint "$E2E_BASE_COLOCATED" "$c_objs" || return 1
+    e2e_capture_objects_fingerprint "$E2E_BASE_PLAIN" "$p_objs" || return 1
+    E2E_BASE_COLOCATED_STATE="$c_state"
+    E2E_BASE_PLAIN_STATE="$p_state"
+    E2E_BASE_COLOCATED_OBJECTS="$c_objs"
+    E2E_BASE_PLAIN_OBJECTS="$p_objs"
+    export E2E_BASE_COLOCATED_STATE E2E_BASE_PLAIN_STATE E2E_BASE_COLOCATED_OBJECTS E2E_BASE_PLAIN_OBJECTS
+}
+
+e2e_can_skip_fsck() {
+    local row="$1" colocated="$2" plain="$3" category="$4" setup="$5"
+    case "$category" in
+        inspect|helper|service) ;;
+        *) return 1 ;;
+    esac
+    [ "$setup" = "-" ] || return 1
+    [ -n "${E2E_BASE_COLOCATED_STATE:-}" ] && [ -s "$E2E_BASE_COLOCATED_STATE" ] || return 1
+    [ -n "${E2E_BASE_PLAIN_STATE:-}" ] && [ -s "$E2E_BASE_PLAIN_STATE" ] || return 1
+    [ -n "${E2E_BASE_COLOCATED_OBJECTS:-}" ] && [ -s "$E2E_BASE_COLOCATED_OBJECTS" ] || return 1
+    [ -n "${E2E_BASE_PLAIN_OBJECTS:-}" ] && [ -s "$E2E_BASE_PLAIN_OBJECTS" ] || return 1
+    [ -f "$row/state-colocated" ] && cmp -s "$row/state-colocated" "$E2E_BASE_COLOCATED_STATE" || return 1
+    [ -f "$row/state-plain" ] && cmp -s "$row/state-plain" "$E2E_BASE_PLAIN_STATE" || return 1
+    e2e_capture_objects_fingerprint "$colocated" "$row/objects-colocated" || return 1
+    cmp -s "$row/objects-colocated" "$E2E_BASE_COLOCATED_OBJECTS" || return 1
+    e2e_capture_objects_fingerprint "$plain" "$row/objects-plain" || return 1
+    cmp -s "$row/objects-plain" "$E2E_BASE_PLAIN_OBJECTS" || return 1
+    return 0
+}
+
 e2e_run_postchecks() {
-    local row="$1" colocated="$2" plain="$3" category="$4" guide="$5"
+    local row="$1" colocated="$2" plain="$3" category="$4" guide="$5" setup="${6:-}"
     local code detail
-    code="$(e2e_run_capture "$colocated" "$row/fsck-colocated.out" "$row/fsck-colocated.err" git fsck --strict)"
-    [ "$code" = 0 ] || e2e_problem "git fsck --strict failed in the colocated repository: $(e2e_first_line "$row/fsck-colocated.err")"
-    code="$(e2e_run_capture "$plain" "$row/fsck-plain.out" "$row/fsck-plain.err" git fsck --strict)"
-    [ "$code" = 0 ] || e2e_problem "git fsck --strict failed in the plain repository: $(e2e_first_line "$row/fsck-plain.err")"
+    if ! e2e_can_skip_fsck "$row" "$colocated" "$plain" "$category" "$setup"; then
+        code="$(e2e_run_capture "$colocated" "$row/fsck-colocated.out" "$row/fsck-colocated.err" git fsck --strict)"
+        [ "$code" = 0 ] || e2e_problem "git fsck --strict failed in the colocated repository: $(e2e_first_line "$row/fsck-colocated.err")"
+        code="$(e2e_run_capture "$plain" "$row/fsck-plain.out" "$row/fsck-plain.err" git fsck --strict)"
+        [ "$code" = 0 ] || e2e_problem "git fsck --strict failed in the plain repository: $(e2e_first_line "$row/fsck-plain.err")"
+    fi
 
     case "$category" in
         inspect|helper|service) return 0 ;;
@@ -1239,7 +1314,7 @@ e2e_run_command_row() {
             e2e_problem "could not capture post-scenario refs, index and files"
         fi
 
-        e2e_run_postchecks "$row" "$colocated" "$plain" "$category" "$guide"
+        e2e_run_postchecks "$row" "$colocated" "$plain" "$category" "$guide" "$setup"
 
         if e2e_capture_config_hooks "$colocated" "$row/config-hooks-colocated" && e2e_capture_config_hooks "$plain" "$row/config-hooks-plain"; then
             e2e_normalize_file "$row/config-hooks-colocated" "$row/config-hooks-colocated.norm" "$colocated" "$remote_colocated" "$E2E_WORK"
@@ -1599,23 +1674,31 @@ e2e_retained_blobs() {
         cd "$repo" || exit 1
         {
             git rev-list --objects --all | cut -d ' ' -f1 || exit 1
-            # rev-list does not list submodule links, so read them from each tree.
-            git rev-list --all | while IFS= read -r commit; do
-                git ls-tree -r "$commit" | awk '$2 == "commit" { print $3 }' || exit 1
-            done || exit 1
+            # rev-list does not list submodule links, so read 160000 gitlinks in one batched log pass.
+            git log --all --raw --no-abbrev --no-renames -m --root --format='' \
+                | awk '$1 ~ /^:/ && $2 == "160000" { print $4 }' || exit 1
             awk '{ print $2 }' "$row/file-states-after-sync" || exit 1
             if [ -f "$row/commits-union" ]; then
-                while IFS= read -r commit; do
-                    [ -n "$commit" ] || continue
-                    grep -Fqx "$commit" "$reachable" 2>/dev/null && continue
-                    grep -Fqx "$commit" "$missing" 2>/dev/null && continue
-                    if grep -Fqx "$commit" "$recovered" 2>/dev/null; then
+                local reachable_in=/dev/null missing_in=/dev/null recovered_in=/dev/null
+                local tag commit
+                [ -f "$reachable" ] && reachable_in="$reachable"
+                [ -f "$missing" ] && missing_in="$missing"
+                [ -f "$recovered" ] && recovered_in="$recovered"
+                awk '
+                    src == "skip" { skip[$0] = 1; next }
+                    src == "rec" { rec[$0] = 1; next }
+                    $0 == "" || ($0 in skip) { next }
+                    ($0 in rec) { print "R " $0; next }
+                    { print "L " $0 }
+                ' src=skip "$reachable_in" src=skip "$missing_in" src=rec "$recovered_in" src=union "$row/commits-union" \
+                | while IFS=' ' read -r tag commit; do
+                    if [ "$tag" = R ]; then
                         git -C "$row/recovery-copy" ls-tree -r --full-tree "$commit" | awk '{ print $3 }' || exit 1
                     else
                         git cat-file -e "$commit^{commit}" 2>/dev/null || continue
                         git ls-tree -r --full-tree "$commit" | awk '{ print $3 }' || exit 1
                     fi
-                done < "$row/commits-union"
+                done || exit 1
             fi
         } | LC_ALL=C sort -u
     ) > "$out"
@@ -1654,6 +1737,17 @@ e2e_rescue_retained_blobs() {
     e2e_note "scratch restore of rescue Revision $revision retained $(wc -l < "$out" | tr -d ' ') file state blob(s)"
 }
 
+e2e_filter_unretained_file_states() {
+    local retained="$1" states="$2" out="$3"
+    local retained_in=/dev/null
+    [ -f "$retained" ] && retained_in="$retained"
+    awk '
+        src == "retained" { seen[$0] = 1; next }
+        $2 == "" { next }
+        !($2 in seen) { print }
+    ' src=retained "$retained_in" src=states "$states" > "$out"
+}
+
 e2e_check_file_state_retention() {
     local repo="$1" row="$2"
     local lost="$row/lost-file-states" kind blob path
@@ -1667,21 +1761,12 @@ e2e_check_file_state_retention() {
         return
     fi
     cat "$row/file-states-before" "$row/file-states-after-steps" 2>/dev/null | LC_ALL=C sort -u > "$row/file-states-union"
-    while read -r kind blob path; do
-        [ -n "$blob" ] || continue
-        grep -Fqx "$blob" "$row/retained-blobs" && continue
-        printf '%s %s %s\n' "$kind" "$blob" "$path" >> "$lost"
-    done < "$row/file-states-union"
+    e2e_filter_unretained_file_states "$row/retained-blobs" "$row/file-states-union" "$lost"
     if [ -s "$lost" ]; then
         e2e_rescue_retained_blobs "$repo" "$row" "$row/rescue-retained-blobs"
         if [ -s "$row/rescue-retained-blobs" ]; then
             cp "$lost" "$row/lost-file-states-before-rescue"
-            : > "$lost"
-            while read -r kind blob path; do
-                [ -n "$blob" ] || continue
-                grep -Fqx "$blob" "$row/rescue-retained-blobs" && continue
-                printf '%s %s %s\n' "$kind" "$blob" "$path" >> "$lost"
-            done < "$row/lost-file-states-before-rescue"
+            e2e_filter_unretained_file_states "$row/rescue-retained-blobs" "$row/lost-file-states-before-rescue" "$lost"
         fi
     fi
     if [ -s "$lost" ]; then
@@ -2108,6 +2193,7 @@ e2e_run_all() {
     E2E_BASE_REMOTE="$E2E_WORK/base-remote.git"
     cp -a "$E2E_BASE_COLOCATED" "$E2E_BASE_PLAIN"
     e2e_strip_ord_from_plain "$E2E_BASE_PLAIN"
+    e2e_capture_base_fingerprints || true
     git clone -q --bare "$E2E_BASE_COLOCATED" "$E2E_BASE_REMOTE"
     e2e_log "running the command matrix (jobs=$E2E_JOBS)"
     e2e_run_command_matrix
