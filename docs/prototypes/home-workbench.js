@@ -734,7 +734,7 @@
     if (cleaned === 'ord proof verify' || cleaned.indexOf('ord proof verify') === 0) {
       setActiveVerbButton('ord proof verify');
       const proofMsg =
-        'Proof OK (offline): Ed25519 signature + BLAKE3 tree digest ' +
+        'Proof OK (offline): ML-DSA-87 + ECDSA P-384 composite signature + SHA-384 tree digest ' +
         rev.proofDigest +
         ' verified for ' +
         rev.id +
