@@ -393,8 +393,12 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
                     "SCOPE_SKIP": "false",
                     "SCOPE_LINUX_RUST": "true",
                     "SCOPE_CONFORMANCE_STATIC": "false",
+                    "SCOPE_DOCS_STATIC": "false",
                     "SCOPE_ACTIONS": "false",
                     "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_VERIFY_PROOF_ACTION": "false",
+                    "SCOPE_SENTRY_SIDECAR": "false",
+                    "SCOPE_PULUMI": "false",
                     "SCOPE_FAULT": "false",
                     "SCOPE_NO_DEFAULT": "false",
                     "SCOPE_E5": "false",
@@ -402,12 +406,17 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
                     "LINUX_SECONDARY_LANES": "[]",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+                    "LINUX_DOCS_STATIC_RESULT": "skipped",
+                    "LINUX_PULUMI_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_REFUSALS_RESULT": "success",
+                    "LINUX_E5_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                    "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
                     "GITHUB_OUTPUT": str(gh_out),
                 }
             )
@@ -441,6 +450,7 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
                     "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_SENTRY_SIDECAR": "false",
                     "SCOPE_FAULT": "false",
                     "SCOPE_NO_DEFAULT": "false",
                     "SCOPE_E5": "false",
@@ -450,6 +460,7 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
+                    "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
                 }
             )
             win_proc = subprocess.run(

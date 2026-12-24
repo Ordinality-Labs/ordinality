@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use super::*;
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord};
@@ -39,8 +41,14 @@ fn operation(
         };
         SignedRecord::sign(&valid, &key, Profile::Default).unwrap()
     };
+    let header = SignedHeader::for_key(key.public());
     let id = op_id(&signed, HashAlgorithm::Sha384);
-    Op { signed, rec, id }
+    Op {
+        signed,
+        header,
+        rec,
+        id,
+    }
 }
 
 fn ids(range: std::ops::RangeInclusive<u8>) -> Vec<ObjectId> {
@@ -520,4 +528,118 @@ fn deeply_nested_tree_and_unknown_kinds_walk_without_panicking() {
     walk.walk(&current, Expect::Tree, 0).unwrap().unwrap();
     assert_eq!(walk.not_decoded, 2);
     assert_eq!(walk.seen.len(), 401 + 10);
+}
+
+#[test]
+fn verify_repo_reports_corrupt_frame_bad_signature_and_broken_chain_positions() {
+    use crate::keys::Signer;
+    use crate::ops::{record, OpIndex};
+    use pqvcs_kernel::history::{Change, ChangeId, Tree};
+
+    let (_dir, repo) = init_test_repo("verify-error-positions");
+    let signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+
+    let make_rev = |desc: &[u8]| {
+        let tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![],
+            predecessors: vec![],
+            tree,
+            description: desc.to_vec(),
+            time: 0,
+        };
+        repo.store().put(&change.encode().unwrap()).unwrap()
+    };
+
+    let r0 = make_rev(b"init");
+    let v0 = View::new(r0.clone(), vec![]).unwrap();
+    record(&repo, &mut idx, &signer, op_type::INIT, &v0, &[r0], None).unwrap();
+
+    let r1 = make_rev(b"s1");
+    let v1 = View::new(r1.clone(), vec![]).unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::SNAPSHOT,
+        &v1,
+        &[r1],
+        None,
+    )
+    .unwrap();
+
+    let r2 = make_rev(b"s2");
+    let v2 = View::new(r2.clone(), vec![]).unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::SNAPSHOT,
+        &v2,
+        &[r2],
+        None,
+    )
+    .unwrap();
+
+    let original_records = idx.read_all_records().unwrap();
+    drop(idx);
+
+    // Baseline clean repo verifies cleanly.
+    let summary = verify_repo(&repo).unwrap();
+    assert_eq!(summary.operations, 3);
+
+    let oplog_path = repo.dir().join("oplog");
+    let clean_bytes = fs::read(&oplog_path).unwrap();
+
+    // Helper to rewrite oplog from a Vec<StoredRecord>.
+    let rewrite = |recs: &[StoredRecord]| {
+        fs::remove_file(&oplog_path).unwrap();
+        let (mut log, _) = OpLogFile::open(&oplog_path).unwrap();
+        log.append_batch(recs).unwrap();
+    };
+
+    // 1. Bad signature at position 2 -> Verify { position: 2 }.
+    let mut bad_sig = original_records.clone();
+    let mut sig_bytes = bad_sig[2].signature.bytes().to_vec();
+    sig_bytes[0] ^= 0xFF;
+    bad_sig[2].signature =
+        pqvcs_kernel::crypto::Signature::new(bad_sig[2].signature.alg(), sig_bytes);
+    rewrite(&bad_sig);
+    let err = verify_repo(&repo).unwrap_err();
+    assert!(
+        matches!(err, CliError::Verify { position: 2, .. }),
+        "expected Verify failure at position 2 for bad signature, got {err:?}"
+    );
+
+    // 2. Broken chain (tampered previous hash, validly re-signed) at position 2 -> Verify { position: 2 }.
+    let mut broken_chain = original_records.clone();
+    let mut rec2 = broken_chain[2]
+        .decode_signed_payload::<LocalOperationRecord>()
+        .unwrap()
+        .record;
+    rec2.previous[0] ^= 0x01;
+    let resigned = SignedRecord::sign(&rec2, signer.key(), Profile::Default).unwrap();
+    broken_chain[2] = StoredRecord::from_signed(&resigned);
+    rewrite(&broken_chain);
+    let err = verify_repo(&repo).unwrap_err();
+    assert!(
+        matches!(err, CliError::Verify { position: 2, .. }),
+        "expected Verify failure at position 2 for broken chain, got {err:?}"
+    );
+
+    // 3. Corrupt frame at position 1 (middle frame bitflip) -> Verify { position: 1 }.
+    fs::write(&oplog_path, &clean_bytes).unwrap();
+    let frame0_len =
+        usize::try_from(u32::from_be_bytes(clean_bytes[0..4].try_into().unwrap())).unwrap();
+    let frame1_start = 4 + frame0_len + 4;
+    let mut corrupt_bytes = clean_bytes;
+    corrupt_bytes[frame1_start + 10] ^= 0x10;
+    fs::write(&oplog_path, &corrupt_bytes).unwrap();
+    let err = verify_repo(&repo).unwrap_err();
+    assert!(
+        matches!(err, CliError::Verify { position: 1, .. }),
+        "expected Verify failure at position 1 for corrupt frame, got {err:?}"
+    );
 }

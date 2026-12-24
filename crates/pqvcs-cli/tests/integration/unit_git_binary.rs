@@ -43,7 +43,7 @@ fn init_git(root: &Path) {
 
 #[test]
 fn git_older_than_2_34_is_unavailable() {
-    let dir = TestDir::new("old-git");
+    let dir = TestDir::new_executable("old-git");
     let fake = fake_git(
         dir.path(),
         "git",
@@ -60,7 +60,7 @@ fn git_older_than_2_34_is_unavailable() {
 
 #[test]
 fn redirecting_git_environment_does_not_reach_child() {
-    let dir = TestDir::new("git-env");
+    let dir = TestDir::new_executable("git-env");
     let fake = env_probe_git(dir.path());
     let root = dir.path().join("repo");
     fs::create_dir(&root).unwrap();
@@ -140,8 +140,8 @@ fn git_bridge_reads_scoped_home_config_after_scrubbing_global_override() {
 }
 
 #[test]
-fn sor_agent_key_does_not_reach_child() {
-    let dir = TestDir::new("agent-key-env");
+fn ord_agent_key_does_not_reach_child() {
+    let dir = TestDir::new_executable("agent-key-env");
     let fake = env_probe_git(dir.path());
     let root = dir.path().join("repo");
     fs::create_dir(&root).unwrap();
@@ -175,14 +175,14 @@ fn bridge_uses_the_null_device_for_hooks() {
 
 #[test]
 fn reference_transaction_hook_does_not_run_for_update_ref() {
-    let dir = TestDir::new("hooks-off");
+    let dir = TestDir::new_executable("hooks-off");
     let root = dir.path().join("repo");
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());
     env.remove("ORD_GIT");
     init_git(&root);
     for args in [
-        &["config", "user.name", "Sor Test Committer"][..],
+        &["config", "user.name", "Ord Test Committer"][..],
         &["config", "user.email", "committer@ord.invalid"][..],
         &["commit", "--allow-empty", "-m", "initial"][..],
     ] {
