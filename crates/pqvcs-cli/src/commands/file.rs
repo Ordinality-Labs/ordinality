@@ -42,7 +42,7 @@ use super::log::{
 };
 use super::tree_path;
 use super::RunContext;
-use crate::display::escape;
+use crate::display::{display_width, escape, pad_right_display_width};
 use crate::error::CliError;
 use crate::json;
 use crate::repo::{LockMode, Repo};
@@ -304,7 +304,7 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
         .unwrap_or(0);
     let max_signer_width = rows
         .iter()
-        .filter_map(|(_, origin_id, _)| rev_meta.get(origin_id).map(|m| m.signer.len()))
+        .filter_map(|(_, origin_id, _)| rev_meta.get(origin_id).map(|m| display_width(&m.signer)))
         .max()
         .unwrap_or(0);
     let line_no_width = rows.last().map_or(1, |(n, _, _)| n.to_string().len());
@@ -334,7 +334,7 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
             .map_or(meta.timestamp.as_str(), String::as_str);
         let time_padded = format!("{time_plain:<max_time_width$}");
         let time_styled = style.timestamp(&time_padded);
-        let signer_padded = format!("{:<max_signer_width$}", meta.signer);
+        let signer_padded = pad_right_display_width(&meta.signer, max_signer_width);
         let signer_styled = style.signer(&signer_padded);
         let line_no_padded = format!("{line_no:>line_no_width$}");
         let line_no_styled = style.line_number(&line_no_padded);

@@ -1264,6 +1264,14 @@ license = "(MIT OR Apache-2.0) AND Unicode-3.0"
 features = ["default", "emoji", "general-category"]
 
 [[package]]
+name = "unicode-width"
+version = "0.2.3"
+kind = "registry"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+license = "MIT OR Apache-2.0"
+features = ["cjk", "default"]
+
+[[package]]
 name = "vcpkg"
 version = "0.2.15"
 kind = "registry"

@@ -8,6 +8,7 @@
 
 use std::fmt::Write as _;
 
+use crate::display::escape_preserving_tabs;
 use crate::wc::merge::split_lines;
 use crate::wc::myers::collect_matches;
 
@@ -179,12 +180,11 @@ pub(crate) fn diff_text_lines(before: &[u8], after: &[u8], context: usize) -> Te
 
 fn push_diff_line(out: &mut String, prefix: char, line: &[u8]) {
     out.push(prefix);
-    let text = String::from_utf8_lossy(line);
-    if let Some(stripped) = text.strip_suffix('\n') {
-        out.push_str(stripped);
+    if let Some(stripped) = line.strip_suffix(b"\n") {
+        out.push_str(&escape_preserving_tabs(stripped));
         out.push('\n');
     } else {
-        out.push_str(&text);
+        out.push_str(&escape_preserving_tabs(line));
         out.push('\n');
         out.push_str("\\ No newline at end of file\n");
     }
@@ -312,5 +312,90 @@ mod tests {
             match_lines(&big_old_refs, &big_new_refs),
             vec![(0, 0), (4_201, 4_201)]
         );
+    }
+
+    #[test]
+    fn diff_text_lines_escapes_ansi_bidi_crlf_and_invalid_utf8_while_preserving_tabs_and_utf8() {
+        let before = "\told\x1b[31m\nkeep café 日本語\n".as_bytes();
+        let after = "new\t\u{202e}spoof\\path\r\nkeep café 日本語\n"
+            .as_bytes()
+            .iter()
+            .copied()
+            .chain(*b"raw\xff\xfe")
+            .collect::<Vec<u8>>();
+
+        let diff = diff_text_lines(before, &after, DEFAULT_CONTEXT_LINES);
+        assert_eq!(diff.deletions, 1);
+        assert_eq!(diff.insertions, 2);
+        assert!(!diff.hunks.contains('\x1b'));
+        assert!(!diff.hunks.contains('\u{202e}'));
+        assert!(!diff.hunks.contains('\r'));
+        assert_eq!(
+            diff.hunks,
+            concat!(
+                "@@ -1,2 +1,3 @@\n",
+                "-\told\\x1b[31m\n",
+                "+new\t\\xe2\\x80\\xaespoof\\\\path\\x0d\n",
+                " keep café 日本語\n",
+                "+raw\\xff\\xfe\n",
+                "\\ No newline at end of file\n",
+            )
+        );
+    }
+
+    #[test]
+    fn render_patches_styled_does_not_double_escape_hunk_lines() {
+        use crate::commands::diff::{
+            render_patches, render_patches_styled, DiffChangeKind, FileDiff,
+        };
+        use crate::term::Style;
+        use pqvcs_kernel::history::EntryKind;
+
+        let before = b"\tctx\\dir\n\x1b[31mold\r\n";
+        let after = "\tctx\\dir\n\t\u{202e}new\\val\r\n".as_bytes();
+        let text_diff = diff_text_lines(before, after, DEFAULT_CONTEXT_LINES);
+        let patch = format!(
+            "diff --ord a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n{}",
+            text_diff.hunks
+        );
+        let diffs = vec![FileDiff {
+            path: b"f.txt".to_vec(),
+            change: DiffChangeKind::Modified,
+            before_kind: Some(EntryKind::File),
+            after_kind: Some(EntryKind::File),
+            binary: false,
+            insertions: Some(text_diff.insertions),
+            deletions: Some(text_diff.deletions),
+            patch: Some(patch),
+        }];
+
+        let mut plain_raw = String::new();
+        render_patches(&mut plain_raw, &diffs);
+
+        let mut plain_styled = String::new();
+        render_patches_styled(&mut plain_styled, &diffs, Style::plain());
+        assert_eq!(plain_styled, plain_raw);
+        assert!(plain_styled.contains(" \tctx\\\\dir\n"), "{plain_styled}");
+        assert!(
+            plain_styled.contains("-\\x1b[31mold\\x0d\n"),
+            "{plain_styled}"
+        );
+        assert!(
+            plain_styled.contains("+\t\\xe2\\x80\\xaenew\\\\val\\x0d\n"),
+            "{plain_styled}"
+        );
+        assert!(!plain_styled.contains("\\\\\\\\"));
+        assert!(!plain_styled.contains("\\\\x1b"));
+
+        let mut colored = String::new();
+        render_patches_styled(&mut colored, &diffs, Style::colored());
+        assert!(colored.contains("\x1b["), "{colored}");
+        assert!(colored.contains(" \tctx\\\\dir\n"), "{colored}");
+        assert!(colored.contains("-\\x1b[31mold\\x0d"), "{colored}");
+        assert!(
+            colored.contains("+\t\\xe2\\x80\\xaenew\\\\val\\x0d"),
+            "{colored}"
+        );
+        assert!(!colored.contains("\\\\\\\\"));
     }
 }
