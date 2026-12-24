@@ -490,20 +490,28 @@ fn import_git_before_end_snapshot(
 /// valid view so the run is not left dead, and the [`CliError::AgentScopeViolation`]
 /// error (with its `ord restore <path>` hint) is returned.
 fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
-    import_git_before_end_snapshot(repo, idx, agent)?;
-    let scan = wc::scan::scan_revision(repo, idx, &[])?;
-    let scope_check = if let Some((ref new_view, _)) = scan.changed {
-        enforce_view_diff_scope(repo, idx, agent, new_view)
-    } else {
-        Ok(())
-    };
-    let scope_violation = match scope_check {
+    let scope_violation = match import_git_before_end_snapshot(repo, idx, agent) {
         Ok(()) => {
-            let report = wc::scan::record_scan(repo, idx, agent, scan)?;
-            for warning in &report.warnings {
-                eprintln!("ord: warning: {warning}");
+            let scan = wc::scan::scan_revision(repo, idx, &[])?;
+            let scope_check = if let Some((ref new_view, _)) = scan.changed {
+                enforce_view_diff_scope(repo, idx, agent, new_view)
+            } else {
+                Ok(())
+            };
+            match scope_check {
+                Ok(()) => match wc::scan::record_scan(repo, idx, agent, scan) {
+                    Ok(report) => {
+                        for warning in &report.warnings {
+                            eprintln!("ord: warning: {warning}");
+                        }
+                        None
+                    }
+                    Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
+                    Err(error) => return Err(error),
+                },
+                Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
+                Err(error) => return Err(error),
             }
-            None
         }
         Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
         Err(error) => return Err(error),
