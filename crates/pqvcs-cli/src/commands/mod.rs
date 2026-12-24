@@ -4,7 +4,7 @@
 pub mod agent;
 pub mod apply;
 pub(crate) mod bugreport;
-pub mod config;
+pub(crate) mod config;
 pub mod diff;
 pub(crate) mod difftool;
 pub(crate) mod dry_run;
