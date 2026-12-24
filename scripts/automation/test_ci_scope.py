@@ -169,7 +169,7 @@ class CiScopeTest(CiScopeWorkerPlanMixin, unittest.TestCase):
         git(cls._template_repo, "init")
         (cls._template_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         with (cls._template_repo / ".git" / "config").open("a", encoding="utf-8") as cfg:
-            cfg.write("\n[user]\n\tname = Scope Test\n\temail = scope-test@example.invalid\n[commit]\n\tgpgsign = false\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n")
+            cfg.write("\n[user]\n\tname = Scope Test\n\temail = scope-test@example.invalid\n[commit]\n\tgpgsign = false\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n")
         (cls._template_repo / "README.md").write_text("init\n", encoding="utf-8")
         git(cls._template_repo, "add", "README.md")
         git(cls._template_repo, "commit", "-m", "initial")
@@ -178,7 +178,7 @@ class CiScopeTest(CiScopeWorkerPlanMixin, unittest.TestCase):
         # Read-only workspace git fixture with representative PR commits initialized once per class.
         ws_repo = Path(cls._template_tmp.name) / "workspace_repo"
         cls._workspace_template_repo = ws_repo
-        shutil.copytree(cls._template_repo, ws_repo)
+        shutil.copytree(cls._template_repo, ws_repo, ignore=shutil.ignore_patterns("*.lock"))
         root_cargo = ROOT.joinpath("Cargo.toml").read_text(encoding="utf-8")
         (ws_repo / "Cargo.toml").write_text(root_cargo, encoding="utf-8")
         for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
@@ -1594,6 +1594,7 @@ class CiScopeTest(CiScopeWorkerPlanMixin, unittest.TestCase):
                 [".github/workflows/check.yml"],
                 [
                     "test_ci_scope",
+                    "test_docs_static_scope",
                     "test_required_checks",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
@@ -1619,7 +1620,7 @@ class CiScopeTest(CiScopeWorkerPlanMixin, unittest.TestCase):
             ),
             ([".github/workflows/nightly.yml"], ["test_workflow_cache_keys"]),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
-            (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks", "test_naming_guard"]),
+            (["scripts/ci-scope.sh"], ["test_ci_scope", "test_docs_static_scope", "test_githooks", "test_naming_guard"]),
             ([".githooks/pre-commit"], ["test_githooks", "test_githooks_zero_diff"]),
             (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_githooks"]),
             (
@@ -3292,14 +3293,9 @@ elif "files" in payload:
         ]
 
         self.run_gate_script_cases(
-            gate_script,
-            cases,
-            base_env={
-                "SCOPE_CONFORMANCE_STATIC": "false",
-                "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
-            },
-            use_github_output=True,
-            subtest_key="case",
+            gate_script, cases,
+            base_env={"SCOPE_CONFORMANCE_STATIC": "false", "LINUX_CONFORMANCE_STATIC_RESULT": "skipped", "SCOPE_DOCS_STATIC": "false", "LINUX_DOCS_STATIC_RESULT": "skipped"},
+            use_github_output=True, subtest_key="case",
         )
 
     def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
@@ -4192,14 +4188,9 @@ elif "files" in payload:
         )
 
         self.run_gate_script_cases(
-            linux_gate_script,
-            list(linux_cases),
-            base_env={
-                "SCOPE_CONFORMANCE_STATIC": "false",
-                "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
-            },
-            use_github_output=True,
-            subtest_key="linux_gate_case",
+            linux_gate_script, list(linux_cases),
+            base_env={"SCOPE_CONFORMANCE_STATIC": "false", "LINUX_CONFORMANCE_STATIC_RESULT": "skipped", "SCOPE_DOCS_STATIC": "false", "LINUX_DOCS_STATIC_RESULT": "skipped"},
+            use_github_output=True, subtest_key="linux_gate_case",
         )
 
         # Exercise check (windows) gate script with per-lane combinations.
@@ -4811,7 +4802,7 @@ elif "files" in payload:
         macos_body = macos_match.group(1)
         self.assertIn("runs-on: macos-15", macos_body)
         self.assertIn(
-            "if: github.event_name == 'workflow_dispatch' && needs.scope.outputs.skip != 'true'",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'",
             macos_body,
         )
         self.assertNotIn("mold", macos_body)
@@ -4869,13 +4860,15 @@ elif "files" in payload:
                 self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
                 assert job_match is not None
                 job_body = job_match.group(1)
-
-                self.assertIn(
-                    "      - name: Setup pinned Rust toolchain\n"
-                    "        if: matrix.shard == 1\n"
-                    "        uses: ./actions/setup-rust-toolchain",
-                    job_body,
-                )
+                if job_name == "linux_shard":
+                    self.assertIn(
+                        "      - name: Setup pinned Rust toolchain\n"
+                        "        if: matrix.shard == 1\n"
+                        "        uses: ./actions/setup-rust-toolchain",
+                        job_body,
+                    )
+                else:
+                    self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
                 self.assertNotIn("Swatinem/rust-cache", job_body)
                 self.assertIn(
                     'if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest ',

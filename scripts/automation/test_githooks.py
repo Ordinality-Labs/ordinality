@@ -2025,7 +2025,7 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
         write_executable(
             self.repo / "scripts" / "ci-scope.sh",
             "#!/usr/bin/env bash\n"
-            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\nbinary_replay=false\\n'\n",
+            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\ndocs_static=false\\nbinary_replay=false\\n'\n",
         )
         check_log = self.tmp_root / "push_fail_open.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
@@ -2428,7 +2428,7 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
             "origin",
         )
         self.assertEqual(rebase_res.returncode, 0, rebase_res.stdout + rebase_res.stderr)
-        self.assertIn("skipping remaining checks", rebase_res.stdout)
+        self.assertIn("no Rust files changed; skipping full check suite", rebase_res.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", rebase_res.stdout)
         self.assertNotIn("automation unit tests", rebase_res.stdout)
         self.assertFalse(check_log.exists())
@@ -2451,7 +2451,7 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
             "origin",
         )
         self.assertEqual(merge_res.returncode, 0, merge_res.stdout + merge_res.stderr)
-        self.assertIn("skipping remaining checks", merge_res.stdout)
+        self.assertIn("no Rust files changed; skipping full check suite", merge_res.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", merge_res.stdout)
         self.assertNotIn("automation unit tests", merge_res.stdout)
         self.assertFalse(check_log.exists())
@@ -2472,7 +2472,7 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
             "origin",
         )
         self.assertEqual(real_merge_res.returncode, 0, real_merge_res.stdout + real_merge_res.stderr)
-        self.assertIn("skipping remaining checks", real_merge_res.stdout)
+        self.assertIn("no Rust files changed; skipping full check suite", real_merge_res.stdout)
 
         write_text(self.repo / "docs" / "sync-probe.md", f"leaked path: {BAD_LINUX_HOME}\n")
         git(self.repo, "add", "docs/sync-probe.md")
@@ -2704,7 +2704,7 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
             "origin",
         )
         self.assertEqual(non_sync_res.returncode, 0, non_sync_res.stdout + non_sync_res.stderr)
-        self.assertIn("skipping remaining checks", non_sync_res.stdout)
+        self.assertIn("no Rust files changed; skipping full check suite", non_sync_res.stdout)
         self.assertFalse(check_log.exists())
         self.assertEqual(
             privacy_args_log.read_text(encoding="utf-8").splitlines(),
