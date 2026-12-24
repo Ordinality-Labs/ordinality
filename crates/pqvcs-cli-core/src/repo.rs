@@ -102,38 +102,31 @@ pub struct Config {
     /// Whether colocated repositories also execute their Git `pre-commit` hook
     /// before `ord save` (opt-in, default `false`).
     pub git_pre_commit_hook: bool,
-    /// Whether colocated repositories bridge Git `pre-commit`,
-    /// `prepare-commit-msg`, `commit-msg`, and `pre-push` hooks (opt-in,
-    /// default `false`).
+    /// Opt-in bridge for colocated Git `pre-commit`, `prepare-commit-msg`,
+    /// `commit-msg`, and `pre-push` hooks (default `false`).
     pub git_hooks: bool,
-    /// Whether colocated repositories execute Git `pre-push` hooks during
-    /// `ord git push` (opt-in, default `false`; also enabled when `git_hooks`
-    /// is `true`).
+    /// Opt-in Git `pre-push` hook during `ord git push` (default `false`).
     pub git_pre_push_hook: bool,
 }
 
 impl Config {
-    /// Returns `true` when colocated Git `pre-commit` hook bridging is enabled.
+    /// Whether colocated Git `pre-commit` hook bridging is enabled.
     pub fn git_pre_commit_enabled(&self) -> bool {
         self.git_hooks || self.git_pre_commit_hook
     }
-
-    /// Returns `true` when colocated Git `prepare-commit-msg` hook bridging is enabled.
+    /// Whether colocated Git `prepare-commit-msg` hook bridging is enabled.
     pub fn git_prepare_commit_msg_enabled(&self) -> bool {
         self.git_hooks
     }
-
-    /// Returns `true` when colocated Git `commit-msg` hook bridging is enabled.
+    /// Whether colocated Git `commit-msg` hook bridging is enabled.
     pub fn git_commit_msg_enabled(&self) -> bool {
         self.git_hooks
     }
-
-    /// Returns `true` when colocated Git `pre-push` hook bridging is enabled.
+    /// Whether colocated Git `pre-push` hook bridging is enabled.
     pub fn git_pre_push_enabled(&self) -> bool {
         self.git_hooks || self.git_pre_push_hook
     }
-
-    /// Returns `true` when any colocated Git save-time hook is enabled.
+    /// Whether any colocated Git save-time hook is enabled.
     pub fn has_any_git_save_hook_enabled(&self) -> bool {
         self.git_hooks || self.git_pre_commit_hook
     }
@@ -165,18 +158,18 @@ impl Config {
             rendered.push_str(command);
             rendered.push('\n');
         }
-        if self.allow_tracked_pre_save_hook {
-            rendered.push_str("allow_tracked_pre_save_hook = true\n");
-        }
-        if self.git_pre_commit_hook {
-            rendered.push_str("git_pre_commit_hook = true\n");
-        }
-        if self.git_hooks {
-            rendered.push_str("git_hooks = true\n");
-        }
-        if self.git_pre_push_hook {
-            rendered.push_str("git_pre_push_hook = true\n");
-        }
+        let mut push_flag = |on, text| {
+            if on {
+                rendered.push_str(text);
+            }
+        };
+        push_flag(
+            self.allow_tracked_pre_save_hook,
+            "allow_tracked_pre_save_hook = true\n",
+        );
+        push_flag(self.git_pre_commit_hook, "git_pre_commit_hook = true\n");
+        push_flag(self.git_hooks, "git_hooks = true\n");
+        push_flag(self.git_pre_push_hook, "git_pre_push_hook = true\n");
         rendered
     }
 
@@ -219,6 +212,11 @@ impl Config {
                 return Err(bad(line, ""));
             };
             let invalid = || bad(key, value);
+            let set_bool = |slot: &mut Option<bool>| -> Result<bool, CliError> {
+                Ok(slot
+                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
+                    .is_some())
+            };
             let repeated = match key {
                 "format" => format
                     .replace((value == "1").then_some(FORMAT).ok_or_else(invalid)?)
@@ -236,9 +234,7 @@ impl Config {
                         _ => return Err(invalid()),
                     })
                     .is_some(),
-                "case_insensitive" => case_insensitive
-                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
-                    .is_some(),
+                "case_insensitive" => set_bool(&mut case_insensitive)?,
                 "normalization" => normalization
                     .replace(match value {
                         "none" => Normalization::None,
@@ -250,9 +246,7 @@ impl Config {
                 "max_new_file_size" => max_new_file_size
                     .replace(parse_size(value).ok_or_else(invalid)?)
                     .is_some(),
-                "git_provenance_trailers" => git_provenance_trailers
-                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
-                    .is_some(),
+                "git_provenance_trailers" => set_bool(&mut git_provenance_trailers)?,
                 "mergetool" => mergetool
                     .replace(
                         is_valid_tool_selector(value)
@@ -263,18 +257,10 @@ impl Config {
                 "pre_save_hook" => pre_save_hook
                     .replace(parse_hook_command(value).ok_or_else(invalid)?)
                     .is_some(),
-                "allow_tracked_pre_save_hook" => allow_tracked_pre_save_hook
-                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
-                    .is_some(),
-                "git_pre_commit_hook" => git_pre_commit_hook
-                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
-                    .is_some(),
-                "git_hooks" => git_hooks
-                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
-                    .is_some(),
-                "git_pre_push_hook" => git_pre_push_hook
-                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
-                    .is_some(),
+                "allow_tracked_pre_save_hook" => set_bool(&mut allow_tracked_pre_save_hook)?,
+                "git_pre_commit_hook" => set_bool(&mut git_pre_commit_hook)?,
+                "git_hooks" => set_bool(&mut git_hooks)?,
+                "git_pre_push_hook" => set_bool(&mut git_pre_push_hook)?,
                 _ => return Err(invalid()),
             };
             if repeated {

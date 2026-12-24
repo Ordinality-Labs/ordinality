@@ -83,6 +83,10 @@ pub struct GitConfig {
     pub filters: BTreeMap<Vec<u8>, Vec<u8>>,
     /// Configured `lfs.storage` directory, if set.
     pub lfs_storage: Option<PathBuf>,
+    /// Configured `core.hooksPath` from Git config files (excluding internal
+    /// `-c` overrides). `None` means unset; `Some(empty)` means explicitly
+    /// disabled.
+    pub hooks_path: Option<PathBuf>,
 }
 
 /// Result of finding Git and reading its effective configuration in one
@@ -426,6 +430,7 @@ fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
         bare: false,
         filters: BTreeMap::new(),
         lfs_storage: None,
+        hooks_path: None,
     };
     for entry in entries {
         if is_filter_command_key(&entry.key) {
@@ -474,6 +479,12 @@ fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
             config.bare = parse_entry_bool(entry)?;
         } else if key == b"lfs.storage" {
             config.lfs_storage = optional_config_path(entry)?;
+        } else if key == b"core.hookspath" && entry.origin != b"command line:" {
+            config.hooks_path = if entry.value.is_empty() {
+                Some(PathBuf::new())
+            } else {
+                Some(expand_tilde_path(&entry.value)?)
+            };
         }
     }
     Ok(config)
@@ -856,6 +867,11 @@ fn render_cache(cache: &Cache) -> String {
         "lfs_storage",
         &render_option_path(&cache.config.lfs_storage),
     );
+    line(
+        &mut out,
+        "hooks_path",
+        &render_option_path(&cache.config.hooks_path),
+    );
     for (key, command) in &cache.config.filters {
         line(
             &mut out,
@@ -965,6 +981,7 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut worktree = None;
     let mut bare = None;
     let mut lfs_storage = None;
+    let mut hooks_path = None;
     let mut home = None;
     let mut xdg_config_home = None;
     let mut git_config_nosystem = None;
@@ -994,6 +1011,7 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             "worktree" => set_once(&mut worktree, parse_option_bytes(value)?)?,
             "bare" => set_once(&mut bare, parse_cache_bool(value)?)?,
             "lfs_storage" => set_once(&mut lfs_storage, parse_option_path(value)?)?,
+            "hooks_path" => set_once(&mut hooks_path, parse_option_path(value)?)?,
             "home" => set_once(&mut home, parse_option_bytes(value)?)?,
             "xdg_config_home" => set_once(&mut xdg_config_home, parse_option_bytes(value)?)?,
             "git_config_nosystem" => {
@@ -1038,6 +1056,7 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             bare: bare?,
             filters,
             lfs_storage: lfs_storage?,
+            hooks_path: hooks_path?,
         },
     })
 }

@@ -202,6 +202,27 @@ pub fn detect_git_hooks(repo_root: &Path) -> Vec<&'static str> {
         Ok(GitHooksPath::Disabled) | Err(_) => return Vec::new(),
         Ok(GitHooksPath::Custom(path)) => path,
     };
+    detect_git_hooks_in_dir(&hooks_dir)
+}
+
+/// Best-effort detection of executable regular Git hooks using an already
+/// resolved Git directory and optional `core.hooksPath` value (avoiding extra
+/// Git subprocesses during `ord init` and `ord git colocate`).
+pub fn detect_git_hooks_in(
+    repo_root: &Path,
+    git_dir: &Path,
+    configured_hooks_path: Option<&Path>,
+) -> Vec<&'static str> {
+    let hooks_dir = match configured_hooks_path {
+        None => git_dir.join("hooks"),
+        Some(path) if path.as_os_str().is_empty() => return Vec::new(),
+        Some(path) if path.is_absolute() => path.to_path_buf(),
+        Some(path) => repo_root.join(path),
+    };
+    detect_git_hooks_in_dir(&hooks_dir)
+}
+
+fn detect_git_hooks_in_dir(hooks_dir: &Path) -> Vec<&'static str> {
     let mut found = Vec::new();
     for &hook_name in BRIDGED_GIT_HOOKS {
         let candidate = hooks_dir.join(hook_name);

@@ -228,7 +228,12 @@ fn finish_snapshot(
          next: ord status, ord save -m \"<message>\", ord verify\n"
     );
     if colocate && crate::git::colocate::is_colocated(&repo) {
-        text.push_str(&super::git::format_colocation_interop_notices(&repo, &idx)?);
+        text.push_str(&super::git::format_colocation_interop_notices(
+            &repo,
+            &idx,
+            bridge.git().map(|g| g.git_dir()),
+            bridge.config(),
+        )?);
     }
     write_stdout(&text)?;
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))

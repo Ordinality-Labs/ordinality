@@ -217,8 +217,11 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
     crate::git::colocate::colocate(&repo)?;
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     super::save::print_snapshot_warnings(&report);
+    let git_dir = bridge.git().map(|g| g.git_dir().to_path_buf());
+    let git_config = bridge.config().cloned();
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
-    let notices = format_colocation_interop_notices(&repo, &idx)?;
+    let notices =
+        format_colocation_interop_notices(&repo, &idx, git_dir.as_deref(), git_config.as_ref())?;
     let mut out = String::from(
         "colocated with Git; use Git normally, or run 'ord git sync' for an explicit sync\n",
     );
@@ -486,10 +489,19 @@ fn run_delegated_git_subcommand(
 pub(crate) fn format_colocation_interop_notices(
     repo: &Repo,
     idx: &OpIndex,
+    git_dir: Option<&std::path::Path>,
+    git_config: Option<&crate::git::config::GitConfig>,
 ) -> Result<String, CliError> {
     let mut out = String::new();
     if !repo.config().git_hooks {
-        let detected_hooks = crate::hooks::detect_git_hooks(repo.root());
+        let detected_hooks = match (git_dir, git_config) {
+            (Some(git_dir), Some(config)) => crate::hooks::detect_git_hooks_in(
+                repo.root(),
+                git_dir,
+                config.hooks_path.as_deref(),
+            ),
+            _ => crate::hooks::detect_git_hooks(repo.root()),
+        };
         if !detected_hooks.is_empty() {
             let _ = writeln!(
                 out,

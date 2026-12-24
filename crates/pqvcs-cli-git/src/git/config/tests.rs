@@ -113,6 +113,7 @@ fn sample_cache() -> Cache {
             bare: false,
             filters: BTreeMap::new(),
             lfs_storage: None,
+            hooks_path: None,
         },
     }
 }

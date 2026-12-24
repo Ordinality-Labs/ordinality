@@ -167,6 +167,7 @@ fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
         bare: false,
         filters: std::collections::BTreeMap::new(),
         lfs_storage: None,
+        hooks_path: None,
     }
 }
 

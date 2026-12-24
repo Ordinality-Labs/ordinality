@@ -138,6 +138,7 @@ fn test_config(sparse_checkout: bool) -> GitConfig {
         bare: false,
         filters: std::collections::BTreeMap::new(),
         lfs_storage: None,
+        hooks_path: None,
     }
 }
 
