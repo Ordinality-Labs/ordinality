@@ -99,23 +99,34 @@ runs:
             crates/pqvcs-kernel \
             crates/pqvcs-keystore \
             crates/pqvcs-wire \
+            crates/pqvcs-server-error \
             -type f \( -name 'Cargo.toml' -o -name '*.rs' -o -name 'build.rs' \) \
             | LC_ALL=C sort \
             | xargs sha256sum \
             | sha256sum \
             | awk '{print $1}'
         )"
+        target="$RUNNER_TEMP/ord-verify-proof-target"
+        bin="$target/release/ord"
+        stamp_file="$target/release/ord.cache-stamp"
+        build_stamp="${toolchain_hash}:${cargo_lock_hash}:${source_hash}"
+        local_bin_hit="false"
+        if [[ -x "$bin" && -f "$stamp_file" && "$(cat "$stamp_file")" == "$build_stamp" ]]; then
+          local_bin_hit="true"
+        fi
         {
           echo "toolchain-dir=$toolchain_dir"
           echo "toolchain-installed=$toolchain_installed"
           echo "toolchain-hash=$toolchain_hash"
           echo "cargo-lock-hash=$cargo_lock_hash"
           echo "source-hash=$source_hash"
+          echo "build-stamp=$build_stamp"
+          echo "local-bin-hit=$local_bin_hit"
         } >> "$GITHUB_OUTPUT"
 
     - name: Restore pqvcs-cli build cache
       id: build_cache
-      if: inputs.cache == 'true'
+      if: inputs.cache == 'true' && steps.cache_keys.outputs.local-bin-hit != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/ord-verify-proof-target/release/ord
@@ -125,6 +136,7 @@ runs:
       id: toolchain_cache
       if: >-
         inputs.cache == 'true' &&
+        steps.cache_keys.outputs.local-bin-hit != 'true' &&
         steps.build_cache.outputs.cache-hit != 'true' &&
         steps.cache_keys.outputs.toolchain-dir != '' &&
         steps.cache_keys.outputs.toolchain-installed != 'true'
@@ -137,6 +149,8 @@ runs:
       id: build
       shell: bash
       env:
+        LOCAL_BIN_HIT: ${{ steps.cache_keys.outputs.local-bin-hit }}
+        BUILD_STAMP: ${{ steps.cache_keys.outputs.build-stamp }}
         BUILD_CACHE_HIT: ${{ steps.build_cache.outputs.cache-hit }}
         TOOLCHAIN_CACHE_HIT: ${{ steps.toolchain_cache.outputs.cache-hit }}
         TOOLCHAIN_INSTALLED: ${{ steps.cache_keys.outputs.toolchain-installed }}
@@ -144,7 +158,16 @@ runs:
         set -euo pipefail
         target="$RUNNER_TEMP/ord-verify-proof-target"
         bin="$target/release/ord"
+        stamp_file="$target/release/ord.cache-stamp"
+        if [[ "$LOCAL_BIN_HIT" == "true" && -x "$bin" ]]; then
+          echo "Reusing local ord binary from $bin"
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
         if [[ "$BUILD_CACHE_HIT" == "true" && -x "$bin" ]]; then
+          if [[ -n "$BUILD_STAMP" ]]; then
+            printf '%s\n' "$BUILD_STAMP" > "$stamp_file"
+          fi
           echo "Restored cached ord binary from $bin"
           echo "bin=$bin" >> "$GITHUB_OUTPUT"
           exit 0
@@ -154,12 +177,17 @@ runs:
         if [[ "$TOOLCHAIN_INSTALLED" != "true" && "$TOOLCHAIN_CACHE_HIT" != "true" ]] || ! rustup show active-toolchain >/dev/null 2>&1; then
           rustup toolchain install
         fi
+        rm -f "$stamp_file"
         cargo build --release --locked -p pqvcs-cli --bin ord --target-dir "$target"
+        if [[ -n "$BUILD_STAMP" ]]; then
+          printf '%s\n' "$BUILD_STAMP" > "$stamp_file"
+        fi
         echo "bin=$bin" >> "$GITHUB_OUTPUT"
 
     - name: Save pinned Rust toolchain cache
       if: >-
         inputs.cache == 'true' &&
+        steps.cache_keys.outputs.local-bin-hit != 'true' &&
         steps.build_cache.outputs.cache-hit != 'true' &&
         steps.cache_keys.outputs.toolchain-dir != '' &&
         steps.cache_keys.outputs.toolchain-installed != 'true' &&
@@ -174,6 +202,7 @@ runs:
     - name: Save pqvcs-cli build cache
       if: >-
         inputs.cache == 'true' &&
+        steps.cache_keys.outputs.local-bin-hit != 'true' &&
         steps.build_cache.outputs.cache-hit != 'true' &&
         (github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

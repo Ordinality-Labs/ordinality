@@ -405,6 +405,51 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIn("save-if: false", joined)
         self.assertIn(EXPECTED_ACTIONS_CACHE_SHA, joined)
 
+    def test_verify_proof_action_hashes_pqvcs_cli_closure_and_checks_local_stamp(self) -> None:
+        by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
+        action_path = by_rel["actions/verify-proof/action.yml"]
+        text = action_path.read_text(encoding="utf-8")
+        for crate_dir in (
+            "crates/pqvcs-cli",
+            "crates/pqvcs-cli-core",
+            "crates/pqvcs-cli-wc",
+            "crates/pqvcs-cli-git",
+            "crates/pqvcs-kernel",
+            "crates/pqvcs-keystore",
+            "crates/pqvcs-wire",
+            "crates/pqvcs-server-error",
+        ):
+            self.assertIn(crate_dir, text)
+        self.assertIn("local-bin-hit=", text)
+        self.assertIn("steps.cache_keys.outputs.local-bin-hit != 'true'", text)
+        self.assertIn("ord.cache-stamp", text)
+
+    def test_action_smoke_jobs_configure_caches_mold_and_opt_in_sign_cache(self) -> None:
+        by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
+        check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        for job_name in ("linux_sign_action", "linux_verify_proof_action"):
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                check_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            body = match.group(1)
+            self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", body)
+            self.assertIn("Swatinem/rust-cache@", body)
+            self.assertIn("save-if: false", body)
+            self.assertIn("key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0", body)
+            self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold", body)
+            if job_name == "linux_sign_action":
+                self.assertIn('cache: "true"', body)
+
+        sign_action_text = by_rel["actions/sign/action.yml"].read_text(encoding="utf-8")
+        cache_block = re.search(r"  cache:\n(?:    .*\n)+", sign_action_text)
+        self.assertIsNotNone(cache_block)
+        assert cache_block is not None
+        self.assertIn('default: "false"', cache_block.group(0))
+
 
 if __name__ == "__main__":
     unittest.main()
