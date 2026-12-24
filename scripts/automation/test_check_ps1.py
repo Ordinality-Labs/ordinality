@@ -579,6 +579,7 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
         *,
         archive_path: Path | None = None,
         weights_file: Path | None = None,
+        firewall_graph: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
         env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
@@ -587,6 +588,7 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
         env["STUB_CAPTURE_CONFIG"] = str(capture_config)
         env["RUSTC_WRAPPER"] = ""
         env.pop("CI", None)
+        env.pop("PQVCS_FIREWALL_PRECOMPUTED_GRAPH", None)
         if weights_file is not None:
             env["ORD_WINDOWS_SHARD_WEIGHTS_FILE"] = str(weights_file)
         else:
@@ -595,6 +597,8 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
         ps1_args = ["-CiShard", str(shard), "-CiShardCount", "8"]
         if archive_path is not None:
             ps1_args.extend(["-ArchiveFile", str(archive_path)])
+        if firewall_graph is not None:
+            ps1_args.extend(["-FirewallGraphJson", str(firewall_graph)])
         return subprocess.run(
             ["pwsh", "-NoProfile", "-File", str(CHECK_PS1), *ps1_args],
             cwd=ROOT,
@@ -610,18 +614,23 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
         self.assertIn("function Get-ShardPreflightRequirements", text)
         self.assertIn("function New-CombinedShardNextestConfig", text)
 
-    def test_check_ps1_pins_toolchain_tests_and_uses_direct_cargo_nextest_for_archives(self) -> None:
+    def test_check_ps1_unpins_toolchain_tests_fails_closed_without_firewall_graph_and_uses_direct_cargo_nextest(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         self.assertIn('$isPrebuiltArchiveRun = ($ArchiveFile -ne "" -and -not $CiBuild)', text)
         self.assertIn("if (-not $originalLinker -and -not $isPrebuiltArchiveRun)", text)
-        self.assertIn(
-            "$isToolchainPinned = ($isBuildFirewall -or ($isServerSim -and ($testName -match '(^|::)(m6_export|m6_journey|m6_pilot)(::|_|$)')))",
-            text,
-        )
-        self.assertIn(
+        self.assertNotIn("$isToolchainPinned", text)
+        self.assertNotIn(
             "if ($CiShard -ne 1 -and ($preflight.NeedsOfflineMetadata -or $preflight.NeedsM7OfflineProbe))",
             text,
         )
+        self.assertIn("if ($preflight.NeedsOfflineMetadata)", text)
+        self.assertIn("if ($hasPrecomputedFirewallGraph)", text)
+        self.assertIn(
+            "without a precomputed firewall graph (-FirewallGraphJson / PQVCS_FIREWALL_PRECOMPUTED_GRAPH)",
+            text,
+        )
+        self.assertIn("if ($preflight.NeedsM7OfflineProbe)", text)
+        self.assertIn("Invoke-M7OfflinePreflightProbe", text)
         self.assertIn(
             "cargo-nextest nextest list --archive-file $ArchiveFile",
             text,
@@ -646,9 +655,10 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
 
         archive_path = self.tmp_root / "windows-archive.tar.zst"
         archive_path.write_bytes(b"stub-archive")
+        firewall_graph = self.tmp_root / "windows-firewall-graph.json"
+        firewall_graph.write_text("{}", encoding="utf-8")
 
         archive_assignments: dict[int, set[tuple[str, str]]] = {}
-        firewall_metadata_shards: set[int] = set()
         for shard in range(1, 9):
             shard_log = self.tmp_root / f"archive-shard-{shard}.jsonl"
             cfg_out = capture_dir / f"archive-shard-{shard}.toml"
@@ -658,6 +668,7 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
                 cfg_out,
                 shard,
                 archive_path=archive_path,
+                firewall_graph=firewall_graph,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertTrue(cfg_out.is_file(), f"missing generated config for shard {shard}")
@@ -687,14 +698,11 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
             self.assertEqual(len(run_calls), 1, invocations)
 
             cargo_calls = [rec["args"] for rec in invocations if rec["tool"] == "cargo"]
-            if shard != 1:
-                self.assertEqual(
-                    cargo_calls,
-                    [],
-                    f"archive shard {shard} must not invoke cargo: {cargo_calls}",
-                )
-            if any(cmd and cmd[0] == "metadata" for cmd in cargo_calls):
-                firewall_metadata_shards.add(shard)
+            self.assertEqual(
+                cargo_calls,
+                [],
+                f"archive shard {shard} must not invoke cargo: {cargo_calls}",
+            )
 
             archive_assignments[shard] = _parse_combined_default_filter(
                 cfg_out.read_text(encoding="utf-8")
@@ -721,26 +729,29 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
                 ),
                 assigned,
             )
+            # Every shard (including Shard 1) receives unpinned tests under LPT.
+            self.assertGreater(len(assigned), 2, f"shard {shard} should receive unpinned tests: {assigned}")
         self.assertEqual(union_archive, expected)
 
-        # Preflight gating: pqvcs-build-firewall and m6_{export,journey,pilot} are pinned to shard 1.
-        expected_fw_shards = {
+        # Missing precomputed firewall graph must fail closed on whichever shard receives pqvcs-build-firewall.
+        fw_shards = [
             s
             for s, tests in archive_assignments.items()
             if any(b == "pqvcs-build-firewall" for b, _ in tests)
-        }
-        self.assertEqual(expected_fw_shards, {1})
-        self.assertEqual(firewall_metadata_shards, {1})
-        expected_sim_offline_shards = {
-            s
-            for s, tests in archive_assignments.items()
-            if any(
-                b == "pqvcs-server-sim::integration"
-                and name.startswith(("m6_export::", "m6_journey::", "m6_pilot::"))
-                for b, name in tests
-            )
-        }
-        self.assertEqual(expected_sim_offline_shards, {1})
+        ]
+        self.assertTrue(fw_shards, "expected at least one shard to receive pqvcs-build-firewall tests")
+        fail_log = self.tmp_root / "missing-fw-graph.jsonl"
+        fail_cfg = capture_dir / "missing-fw-graph.toml"
+        fail_proc = self._run_shard(
+            bin_dir,
+            fail_log,
+            fail_cfg,
+            fw_shards[0],
+            archive_path=archive_path,
+            firewall_graph=None,
+        )
+        self.assertNotEqual(fail_proc.returncode, 0, "expected fail-closed exit when firewall graph is missing")
+        self.assertIn("precomputed firewall graph", fail_proc.stdout + fail_proc.stderr)
 
         # Non-archive mode must produce the exact same partition and also avoid --partition.
         non_archive_assignments: dict[int, set[tuple[str, str]]] = {}
@@ -786,6 +797,8 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
         bin_dir, _log_path, capture_dir = self._install_shard_stubs(payload)
         archive_path = self.tmp_root / "fallback-archive.tar.zst"
         archive_path.write_bytes(b"stub-archive")
+        firewall_graph = self.tmp_root / "fallback-firewall-graph.json"
+        firewall_graph.write_text("{}", encoding="utf-8")
         missing_weights = self.tmp_root / "does-not-exist.json"
 
         first_run: dict[int, set[tuple[str, str]]] = {}
@@ -799,6 +812,7 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
                 shard,
                 archive_path=archive_path,
                 weights_file=missing_weights,
+                firewall_graph=firewall_graph,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             first_run[shard] = _parse_combined_default_filter(
@@ -822,6 +836,7 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
                 shard,
                 archive_path=archive_path,
                 weights_file=missing_weights,
+                firewall_graph=firewall_graph,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(

@@ -1067,8 +1067,6 @@ try {
                     $packageName = if ($suite.'package-name') { [string]$suite.'package-name' } else { "" }
                     $binaryId = if ($suite.'binary-id') { [string]$suite.'binary-id' } else { [string]$suiteProp.Name }
                     $isCliPackage = ($packageName -eq "pqvcs-cli" -or ([string]::IsNullOrEmpty($packageName) -and ($binaryId -eq "pqvcs-cli" -or $binaryId.StartsWith("pqvcs-cli::"))))
-                    $isBuildFirewall = ($packageName -eq "pqvcs-build-firewall" -or $binaryId -eq "pqvcs-build-firewall" -or $binaryId.StartsWith("pqvcs-build-firewall::"))
-                    $isServerSim = ($packageName -eq "pqvcs-server-sim" -or $binaryId -eq "pqvcs-server-sim" -or $binaryId.StartsWith("pqvcs-server-sim::"))
 
                     foreach ($tcProp in $suite.testcases.PSObject.Properties) {
                         $tc = $tcProp.Value
@@ -1077,7 +1075,6 @@ try {
                         }
                         $testName = [string]$tcProp.Name
                         $weightMs = Get-WindowsShardTestWeightMs -binaryId $binaryId -packageName $packageName -testName $testName -weights $weights
-                        $isToolchainPinned = ($isBuildFirewall -or ($isServerSim -and ($testName -match '(^|::)(m6_export|m6_journey|m6_pilot)(::|_|$)')))
 
                         if ($shardCount -eq 8 -and $isCliPackage -and ($testName -cmatch '^(backend_)?prop_.*::.*_shard_([0-7])$')) {
                             $pinnedShard = [int]$Matches[2] + 1
@@ -1090,16 +1087,6 @@ try {
                             }
                             $shardBuckets[$pinnedShard].Add($entry)
                             $shardLoads[$pinnedShard] += $weightMs
-                        } elseif ($isToolchainPinned) {
-                            $entry = [PSCustomObject]@{
-                                BinaryId = $binaryId
-                                PackageName = $packageName
-                                TestName = $testName
-                                WeightMs = $weightMs
-                                Pinned = $true
-                            }
-                            $shardBuckets[1].Add($entry)
-                            $shardLoads[1] += $weightMs
                         } else {
                             $hashInput = [System.Text.Encoding]::UTF8.GetBytes("${binaryId}::${testName}")
                             $hashBytes = $sha256.ComputeHash($hashInput)
@@ -2087,13 +2074,12 @@ if not fail_closed:
                     $estSpreadSecs = [Math]::Round($partition.EstimatedSpreadMs / 1000.0, 2)
                     Write-Host "==> shard $CiShard/$CiShardCount bin-packed: $($partition.AssignedTests.Count) tests (est. ${estLoadSecs}s; spread est. ${estSpreadSecs}s across $CiShardCount shards)" -ForegroundColor Cyan
                     $preflight = Get-ShardPreflightRequirements -AssignedTests $partition.AssignedTests
-                    if ($CiShard -ne 1 -and ($preflight.NeedsOfflineMetadata -or $preflight.NeedsM7OfflineProbe)) {
-                        throw "Shard $CiShard/$CiShardCount unexpectedly received toolchain- or offline-probe-dependent tests (NeedsOfflineMetadata=$($preflight.NeedsOfflineMetadata), NeedsM7OfflineProbe=$($preflight.NeedsM7OfflineProbe)); those tests must be pinned to shard 1."
-                    }
-                    if ($hasPrecomputedFirewallGraph) {
-                        Write-Host "==> using precomputed firewall graph; skipping offline cargo metadata check" -ForegroundColor Cyan
-                    } elseif ($preflight.NeedsOfflineMetadata) {
-                        Ensure-OfflineCargoMetadata
+                    if ($preflight.NeedsOfflineMetadata) {
+                        if ($hasPrecomputedFirewallGraph) {
+                            Write-Host "==> using precomputed firewall graph; skipping offline cargo metadata check" -ForegroundColor Cyan
+                        } else {
+                            throw "Shard $CiShard/$CiShardCount received pqvcs-build-firewall tests (NeedsOfflineMetadata=True) without a precomputed firewall graph (-FirewallGraphJson / PQVCS_FIREWALL_PRECOMPUTED_GRAPH); prebuilt archive shards run without a Rust toolchain."
+                        }
                     } else {
                         Write-Host "==> shard $CiShard/$CiShardCount has no pqvcs-build-firewall tests; skipping offline cargo metadata check" -ForegroundColor Cyan
                     }

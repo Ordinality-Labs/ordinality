@@ -9,7 +9,7 @@ use std::process::Command;
 
 use pqvcs_build_firewall::{
     check_workspace_offline, check_workspace_with_metadata_path, regular_file, FirewallError,
-    QualificationRefusal,
+    PrecomputedGraph, QualificationRefusal, PRECOMPUTED_GRAPH_ENV,
 };
 
 fn workspace_root() -> PathBuf {
@@ -36,7 +36,15 @@ fn firewall_bin() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pqvcs-build-firewall")))
 }
 
-fn generate_workspace_metadata_json(root: &Path) -> String {
+fn generate_workspace_metadata_json_with_bundle(
+    root: &Path,
+    precomputed_graph: Option<&Path>,
+) -> String {
+    if let Some(bundle_path) = precomputed_graph {
+        let bundle = PrecomputedGraph::load_for_workspace(bundle_path, root)
+            .expect("load precomputed firewall graph for workspace");
+        return bundle.metadata_json().to_owned();
+    }
     let offline = Command::new("cargo")
         .args([
             "metadata",
@@ -70,6 +78,42 @@ fn generate_workspace_metadata_json(root: &Path) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).expect("cargo metadata stdout UTF-8")
+}
+
+fn generate_workspace_metadata_json(root: &Path) -> String {
+    let precomputed_graph = std::env::var_os(PRECOMPUTED_GRAPH_ENV).map(PathBuf::from);
+    generate_workspace_metadata_json_with_bundle(root, precomputed_graph.as_deref())
+}
+
+#[test]
+fn generate_workspace_metadata_json_uses_precomputed_graph_without_cargo() {
+    let dir = tempdir("precomputed-bundle");
+    let fake_root = dir.join("fake-workspace");
+    fs::create_dir_all(&fake_root).unwrap();
+    // Write only Cargo.lock (no Cargo.toml) so any accidental `cargo metadata`
+    // invocation would fail immediately.
+    let lock_bytes = b"version = 4\n";
+    let lock_sha256 = "083791b01c1a67ae66aca99070c9ee48082d04307473d494376e6de7cf9a654a";
+    fs::write(fake_root.join("Cargo.lock"), lock_bytes).unwrap();
+
+    let expected_metadata = r#"{"packages":[],"workspace_members":[],"resolve":{"nodes":[]}}"#;
+    let bundle_path = dir.join("precomputed-graph.json");
+    let bundle_json = format!(
+        r#"{{
+  "schema_version": "1",
+  "cargo_lock_sha256": "{lock_sha256}",
+  "workspace_root": "/fake/build/root",
+  "metadata_json": "{escaped_metadata}",
+  "tree_features": {{}}
+}}"#,
+        escaped_metadata = expected_metadata.replace('"', r#"\""#),
+    );
+    fs::write(&bundle_path, bundle_json).unwrap();
+
+    let loaded = generate_workspace_metadata_json_with_bundle(&fake_root, Some(&bundle_path));
+    assert_eq!(loaded, expected_metadata);
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

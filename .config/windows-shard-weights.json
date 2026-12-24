@@ -38,13 +38,13 @@
     "pqvcs-server-sim::at15_floor_custody": 15.0,
     "pqvcs-server-sim::atc12_at09_real_os_fault_runner": 18.0,
     "pqvcs-server-sim::atc12_at09_windows_history_matrix": 18.0,
-    "pqvcs-server-sim::m6_export": 25.0,
-    "pqvcs-server-sim::m6_journey": 25.0,
-    "pqvcs-server-sim::m6_pilot": 25.0
+    "pqvcs-server-sim::m6_export": 3.0,
+    "pqvcs-server-sim::m6_journey": 8.0,
+    "pqvcs-server-sim::m6_pilot": 8.0
   },
   "schema_version": 1,
   "shard_overhead_secs": {
-    "1": 15.0
+    "1": 0.0
   },
   "test_weights_secs": {
     "pqvcs-cli::cli_prop_git_integration::prop_git_export::exported_history_is_what_git_expects_shard_0": 65.0,
