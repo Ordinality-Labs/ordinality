@@ -62,8 +62,9 @@ pub struct SaveArgs {
     /// Skip pre-save hooks (allowed for human device signers only; refused in `ord agent` runs).
     #[arg(long)]
     pub no_verify: bool,
-    /// Show the unified diff in the interactive save editor buffer.
-    #[arg(short = 'v', long = "verbose")]
+    /// Show the unified diff in the interactive save editor buffer
+    /// (populated from the global `-v`/`--verbose` flag on the CLI or set directly in tests).
+    #[arg(skip)]
     pub verbose: bool,
     /// Emit machine-readable JSON under the ordinality.cli.v1 envelope.
     #[arg(long)]
@@ -175,7 +176,7 @@ fn save_with_terminal(
                 (None, SyncPointBranch::Detached) => TargetBranchDisplay::Detached,
                 (None, _) => TargetBranchDisplay::None,
             };
-            let verbose_diff = if args.verbose {
+            let verbose_diff = if args.verbose || ctx.presentation().verbosity.is_verbose() {
                 Some(build_verbose_diff(
                     &overlay,
                     Some(&base_tree),

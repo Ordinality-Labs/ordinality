@@ -921,8 +921,7 @@ mod tests {
         let ord = OrdHarness::new("colocate-git-core-editor");
         ok(ord_command(&ord, &["init"]));
 
-        // Remove any config-cache written by `ord init` so we can verify
-        // read-only editor lookup does not recreate it on abort.
+        // Remove any config-cache written by `ord init` to verify read-only editor lookup.
         let cache_path = ord.work().join(".ord/git/config-cache");
         let _ = fs::remove_file(&cache_path);
         assert!(!cache_path.exists());
