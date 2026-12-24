@@ -16,6 +16,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
+use pqvcs_cli::commands::undo::UndoArgs;
 use pqvcs_cli::git::mapping;
 use pqvcs_cli::repo::Repo;
 use pqvcs_kernel::chunk::read_file;
@@ -24,7 +25,9 @@ use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 
 use crate::common::fixture::{copy_dir_linking_objects, disk_files as read_disk_files, DiskSkip};
-use crate::common::git::{git_ok, ord_ok};
+use crate::common::git::{
+    git_ok, init_default_in_process, save_message_in_process, undo_in_process,
+};
 use crate::common::{inspect_read_only_clean, join, load, write_work, OrdHarness, Rng};
 use crate::git_common::{git, init_git};
 use crate::reference::undo_model::{FileState, OpKind, UndoModel};
@@ -165,8 +168,8 @@ fn setup_model() -> UndoModel {
 fn build_template() -> OrdHarness {
     let ord = OrdHarness::new("git-undo-template");
     init_git(&ord, "false");
-    ord_ok(&ord, &["init"]);
-    ord_ok(&ord, &["save", "--allow-empty", "-m", "empty save point"]);
+    init_default_in_process(&ord);
+    save_message_in_process(&ord, "empty save point", true);
     assert_eq!(
         git_ok(&ord, &["symbolic-ref", "HEAD"]),
         b"refs/heads/main\n"
@@ -535,7 +538,7 @@ fn do_save(ord: &OrdHarness, state: &mut CaseState, step: StepContext, dirty: bo
     }
     state.model.save();
     let message = step.message();
-    ord_ok(ord, &["save", "--allow-empty", "-m", &message]);
+    save_message_in_process(ord, &message, true);
     let context = step.context("save");
     assert!(
         !check_command_ops(
@@ -564,7 +567,18 @@ fn do_undo(ord: &OrdHarness, state: &mut CaseState, step: StepContext) -> bool {
     );
     let objects = object_inventory(&ord.work());
     let old_head = git_head(ord);
-    ord_ok(ord, &["undo"]);
+    undo_in_process(
+        ord,
+        &UndoArgs {
+            op: None,
+            run: None,
+            yes: false,
+            force: false,
+            dry_run: false,
+            paths: Vec::new(),
+            exclude: Vec::new(),
+        },
+    );
     let context = step.context("undo");
     let import_undone = check_command_ops(
         ord,

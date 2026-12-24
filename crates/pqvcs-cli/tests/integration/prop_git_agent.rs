@@ -8,11 +8,16 @@
 //! Operations and the undo-by-run result against M2's reference model.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::sync::LazyLock;
 
+use pqvcs_cli::commands::agent::AgentArgs;
+use pqvcs_cli::commands::status::StatusArgs;
+use pqvcs_cli::commands::undo::UndoArgs;
+use pqvcs_cli::commands::RunContext;
 use pqvcs_cli::ops::IndexedOp;
 use pqvcs_cli::repo::Repo;
 use pqvcs_kernel::encoding::Canonical;
@@ -24,9 +29,12 @@ use crate::common::fixture::{
     copy_dir_linking_objects, disk_files as read_disk_files, tree_in_view as read_tree_in_view,
     DiskSkip,
 };
-use crate::common::git::git_ok;
-use crate::common::{binary, checked, inspect_read_only_clean, load, run_ok, OrdHarness, Rng};
-use crate::git_common::{git_executable, init_git, isolate_git};
+use crate::common::git::{
+    git_ok, init_default_in_process, run_agent_in_process, save_message_in_process,
+    undo_run_in_process,
+};
+use crate::common::{checked, inspect_read_only_clean, load, OrdHarness, Rng};
+use crate::git_common::{git_executable, init_git};
 use crate::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
 };
@@ -362,30 +370,18 @@ fn child_helper() {
                 run_child_git(&work, &args);
             }
             "S" => {
-                let output = Command::new(binary())
-                    .current_dir(&work)
-                    .args(["status"])
-                    .output()
-                    .unwrap();
-                checked(output, "ord", &["status"]);
+                let ctx = RunContext::resolve_from(&work, &[], None).unwrap();
+                let mut sink = std::io::sink();
+                pqvcs_cli::commands::status::status_to_writer(
+                    &StatusArgs::default(),
+                    &ctx,
+                    &mut sink,
+                )
+                .unwrap_or_else(|error| panic!("in-process child ord status failed: {error}"));
             }
             other => panic!("unknown plan step {other} at line {}", line_number + 1),
         }
     }
-}
-
-fn ord_command(
-    ord: &OrdHarness,
-    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
-) -> Command {
-    let mut command = ord.command(args);
-    isolate_git(&mut command, ord);
-    command.env_remove("ORD_GIT");
-    command
-}
-
-fn run_ord_ok(ord: &OrdHarness, args: &[&str], context: &str) {
-    run_ok(ord_command(ord, args).output().unwrap(), context);
 }
 
 fn write_work(ord: &OrdHarness, path: &str, bytes: &[u8]) {
@@ -401,11 +397,11 @@ fn build_template() -> Template {
     let ord = OrdHarness::new("prop-git-agent-template");
     init_git(&ord, "false");
     git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    run_ord_ok(&ord, &["init"], "ord init");
+    init_default_in_process(&ord);
     for (path, bytes) in base_files() {
         write_work(&ord, std::str::from_utf8(&path).unwrap(), &bytes);
     }
-    run_ord_ok(&ord, &["save", "-m", "property 14 base"], "ord save base");
+    save_message_in_process(&ord, "property 14 base", false);
     let head = git_ok(&ord, &["rev-parse", "--verify", "HEAD"]);
     let base_head = String::from_utf8(head).unwrap().trim().to_owned();
     assert_eq!(base_head.len(), 40);
@@ -417,24 +413,36 @@ fn template() -> &'static Template {
     &TEMPLATE
 }
 
-fn agent_command(ord: &OrdHarness, plan: &Path) -> Command {
+fn run_agent_case(ord: &OrdHarness, plan: &Path) {
     let helper = std::env::current_exe().unwrap();
-    let mut args: Vec<std::ffi::OsString> = ["agent", "--name", "prop14", "--hours", "1", "--"]
-        .into_iter()
-        .map(std::ffi::OsString::from)
-        .collect();
-    args.push(helper.into_os_string());
+    let mut command: Vec<OsString> = vec![helper.into_os_string()];
     for arg in [
         "prop_git_agent::child_helper",
         "--exact",
         "--ignored",
         "--nocapture",
     ] {
-        args.push(std::ffi::OsString::from(arg));
+        command.push(OsString::from(arg));
     }
-    let mut command = ord_command(ord, args);
-    command.env("ORD_PROP14_PLAN", plan);
-    command
+    let args = AgentArgs {
+        subcommand: None,
+        profile: None,
+        name: Some("prop14".to_owned()),
+        hours: Some(1),
+        scope: Vec::new(),
+        deny_path: Vec::new(),
+        message: None,
+        no_default_deny: false,
+        command,
+    };
+    let status = run_agent_in_process(ord, &args, |env| {
+        env.set("ORD_PROP14_PLAN", plan);
+    })
+    .unwrap_or_else(|error| panic!("ord agent with Git commits failed: {error}"));
+    assert_eq!(
+        status, 0,
+        "ord agent with Git commits exited with status {status}"
+    );
 }
 
 fn disk_files(root: &Path) -> FileState {
@@ -590,8 +598,7 @@ fn run_case(case: u64, template: &Template) {
     let plan = ord.dir().join("prop14-plan");
     write_plan(&plan, &steps);
 
-    let out = agent_command(&ord, &plan).output().unwrap();
-    run_ok(out, "ord agent with Git commits");
+    run_agent_case(&ord, &plan);
     assert_eq!(
         disk_files(&ord.work()),
         scenario.after,
@@ -630,10 +637,17 @@ fn run_case(case: u64, template: &Template) {
         .find(|op| op.op_type == op_type::RUN_START)
         .unwrap();
     let run_hex = only_run_hex(&ord);
-    run_ord_ok(
+    undo_run_in_process(
         &ord,
-        &["undo", "--run", &run_hex, "--yes"],
-        "ord undo --run",
+        &UndoArgs {
+            op: None,
+            run: Some(run_hex),
+            yes: true,
+            force: false,
+            dry_run: false,
+            paths: Vec::new(),
+            exclude: Vec::new(),
+        },
     );
     assert_eq!(
         disk_files(&ord.work()),

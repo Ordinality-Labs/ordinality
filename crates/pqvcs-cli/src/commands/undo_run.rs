@@ -20,7 +20,6 @@ use pqvcs_kernel::history::{
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
 use super::save::id_prefix;
@@ -34,7 +33,6 @@ use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{corrupt, load_change_from_store, load_view};
-use crate::keys::LazySigner;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
@@ -110,6 +108,7 @@ struct Target {
 
 /// Reverts one agent run's file changes, keeping later work.
 pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
     if args.dry_run {
         return undo_run_dry_run(args, ctx);
     }
@@ -119,8 +118,8 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;
     let case_insensitive = repo.config().case_insensitive;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
 
     // Requirement 8.1 comes first even though the undo-by-run design lists
     // run lookup first: recovery, dead-run closure and the automatic Snapshot

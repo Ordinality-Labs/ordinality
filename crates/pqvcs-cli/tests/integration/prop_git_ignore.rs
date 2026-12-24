@@ -15,14 +15,14 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Output;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use pqvcs_cli::commands::status::StatusArgs;
 use proptest::prelude::*;
 
-use crate::common::git::git_stdin;
+use crate::common::git::{git_stdin, init_default_in_process, status_output_in_process};
 use crate::common::{self, assert_checked_action, OrdHarness};
-use crate::git_common::{append_git_config, git, init_git, isolate_git, RepoTemplate};
+use crate::git_common::{append_git_config, git, init_git, RepoTemplate};
 
 const CASES: u32 = 100;
 
@@ -329,14 +329,6 @@ fn holds_kept(path: &str, kept: &[String]) -> bool {
     })
 }
 
-/// Runs `ord` in the scratch repository's work tree, with Git's configuration
-/// isolated exactly as the Git commands below see it.
-fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
-    let mut command = ord.command(args);
-    isolate_git(&mut command, ord);
-    command.output().expect("run ord in the scratch repository")
-}
-
 /// Git's answer for every path at once: with `--stdin -z` it reads and writes
 /// NUL-separated paths, and exits 1 when none of them is ignored.
 fn git_check_ignore(ord: &OrdHarness, paths: &[String]) -> BTreeSet<String> {
@@ -469,9 +461,7 @@ fn run_case(
     }
 
     let from_git = git_check_ignore(&ord, &case.paths);
-    let status = run_ord(&ord, &["status"]);
-    assert_checked_action(&status, "ord status");
-    let stdout = String::from_utf8_lossy(&status.stdout).into_owned();
+    let stdout = status_output_in_process(&ord, &StatusArgs::default());
     let from_cli = recorded_paths(&stdout);
 
     for path in &case.paths {
@@ -539,8 +529,7 @@ fn ignore_rules_match_git_shard(shard: usize) {
         // disk; every generated name is lower case, so this changes no name.
         append_git_config(ord, "\n[core]\n\tignorecase = false\n");
 
-        let init = run_ord(ord, &["init"]);
-        assert_checked_action(&init, "ord init");
+        init_default_in_process(ord);
 
         let mark = ord.work().join(".ord").join("git");
         fs::create_dir_all(&mark).expect("create .ord/git");

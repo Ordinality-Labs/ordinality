@@ -1,11 +1,14 @@
 //! Git executable discovery and plumbing commands.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::rc::Rc;
 use std::sync::Mutex;
 
 use pqvcs_cli_core::CliError;
@@ -155,10 +158,43 @@ struct ExecutableEnvKey {
     msystem: Option<OsString>,
 }
 
+thread_local! {
+    static EXECUTABLE_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Restores the calling thread's explicit Git executable override when dropped.
+#[derive(Debug)]
+pub struct GitExecutableGuard {
+    previous: Option<PathBuf>,
+    _not_send: PhantomData<Rc<()>>,
+}
+
+impl Drop for GitExecutableGuard {
+    fn drop(&mut self) {
+        EXECUTABLE_OVERRIDE.with(|cell| *cell.borrow_mut() = self.previous.take());
+    }
+}
+
+/// Temporarily overrides the Git executable for the calling thread without
+/// mutating process-global environment variables.
+pub fn override_executable(exe: PathBuf) -> GitExecutableGuard {
+    let previous = EXECUTABLE_OVERRIDE.with(|cell| cell.borrow_mut().replace(exe));
+    GitExecutableGuard {
+        previous,
+        _not_send: PhantomData,
+    }
+}
+
+fn current_executable_override() -> Option<PathBuf> {
+    EXECUTABLE_OVERRIDE.with(|cell| cell.borrow().clone())
+}
+
 impl ExecutableEnvKey {
     fn current() -> Self {
         Self {
-            ord_git: pqvcs_cli_core::env::var_os("ORD_GIT"),
+            ord_git: current_executable_override()
+                .map(PathBuf::into_os_string)
+                .or_else(|| pqvcs_cli_core::env::var_os("ORD_GIT")),
             path: pqvcs_cli_core::env::var_os("PATH"),
             pathext: pqvcs_cli_core::env::var_os("PATHEXT"),
             msystem: pqvcs_cli_core::env::var_os("MSYSTEM"),
@@ -732,8 +768,11 @@ fn git_error(command: &str, status: Option<i32>, stderr: impl Into<String>) -> C
     }
 }
 
-/// Selects `ORD_GIT` when set, otherwise the first executable `git` on PATH.
+/// Selects an explicit thread-local override, else `ORD_GIT`, else `git` on PATH.
 fn select_executable() -> Option<PathBuf> {
+    if let Some(path) = current_executable_override() {
+        return pqvcs_cli_core::executable::is_executable(&path).then_some(path);
+    }
     if let Some(custom) = pqvcs_cli_core::env::var_os("ORD_GIT") {
         let path = PathBuf::from(custom);
         return pqvcs_cli_core::executable::is_executable(&path).then_some(path);

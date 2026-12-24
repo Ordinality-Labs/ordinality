@@ -418,3 +418,35 @@ fn run_interactive_scrubs_env_applies_hooks_override_and_respects_tty() {
         "expected GIT_TERMINAL_PROMPT=0 when stdin is not a TTY:\n{pipe_out}"
     );
 }
+
+#[test]
+fn override_executable_is_thread_local_and_restores_on_drop() {
+    let dir = TestDir::new("override-executable");
+    let root = dir.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    let custom = fake_git(
+        dir.path(),
+        "scoped-git",
+        "#!/bin/sh\necho 'git version 2.41.0'\n",
+        "@echo off\r\necho git version 2.41.0\r\n",
+    );
+
+    let mut env = EnvGuard::new();
+    env.remove("ORD_GIT");
+    let baseline = selected_executable();
+
+    let guard = override_executable(custom.clone());
+    assert_eq!(selected_executable(), Some(custom.clone()));
+    let found = Git::find(&root).unwrap();
+    assert_eq!(found.exe(), custom.as_path());
+    assert_eq!(found.version(), (2, 41, 0));
+
+    // Other threads do not see this thread's override.
+    let other_thread = std::thread::spawn(current_executable_override)
+        .join()
+        .unwrap();
+    assert_eq!(other_thread, None);
+
+    drop(guard);
+    assert_eq!(selected_executable(), baseline);
+}

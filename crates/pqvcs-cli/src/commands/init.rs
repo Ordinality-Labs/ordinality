@@ -53,6 +53,7 @@ pub struct InitArgs {
 /// Creates a repository in the target directory (defaulting to the current
 /// directory), records its init Operation and takes the first Snapshot.
 pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
     let hash = if args.sha512 {
         HashAlgorithm::Sha512
     } else {
@@ -72,7 +73,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     if exists(&target)? {
         return Err(CliError::RepositoryExists(target));
     }
-    let key_store = KeyStore::device_default()?;
+    let key_store = ctx.key_store()?;
     ensure_key_store_outside_repo(&root, &key_store)?;
     let preflight = if !args.no_git {
         crate::git::colocate::preflight_init(&root)?

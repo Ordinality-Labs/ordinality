@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
 
+use pqvcs_cli::commands::status::StatusArgs;
 use pqvcs_cli::git::attributes::Attributes;
 use pqvcs_cli::git::config::{AutoCrlf, Eol, GitConfig, RefStorage};
 use pqvcs_cli::git::mapping;
@@ -34,7 +35,9 @@ use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload, SignedHeader,
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture;
-use crate::common::git::git_ok;
+use crate::common::git::{
+    git_ok, init_default_in_process, status_in_process, try_status_with_git_shim_in_process,
+};
 use crate::common::{checked_args, OrdHarness, Rng};
 use crate::git_common::{git_executable, init_git, isolate_git, test_git_shim};
 
@@ -244,15 +247,25 @@ fn ord_output(ord: &OrdHarness, args: &[&str]) -> Output {
     command.output().unwrap()
 }
 
-fn checked_ord(ord: &OrdHarness, args: &[&str]) {
-    let output = ord_output(ord, args);
-    assert!(
-        output.status.success(),
-        "ord {args:?} failed: {:?}\nstdout: {}\nstderr: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+fn status_in_process_no_panic(
+    seed: u64,
+    target: &'static str,
+    input: &[u8],
+    ord: &OrdHarness,
+    helper: Option<&Path>,
+    config_payload: Option<&Path>,
+    cat_file_payload: Option<&Path>,
+) {
+    let _ = no_panic(seed, target, input, || {
+        try_status_with_git_shim_in_process(ord, &StatusArgs::default(), helper, |env| {
+            if let Some(path) = config_payload {
+                env.set("FAKE_GIT_CONFIG_OUTPUT", path);
+            }
+            if let Some(path) = cat_file_payload {
+                env.set("FAKE_GIT_CAT_FILE_OUTPUT", path);
+            }
+        })
+    });
 }
 
 fn check_process(seed: u64, target: &'static str, input: &[u8], output: &Output) {
@@ -328,7 +341,7 @@ impl Template {
     fn build() -> Self {
         let ord = OrdHarness::new("git-no-panic-template");
         init_git(&ord, "false");
-        checked_ord(&ord, &["init"]);
+        init_default_in_process(&ord);
         fs::write(ord.work().join("probe.txt"), b"template\n").unwrap();
         git_ok(&ord, &["add", "probe.txt"]);
         git_ok(&ord, &["commit", "-m", "template"]);
@@ -336,7 +349,7 @@ impl Template {
             .unwrap()
             .trim()
             .to_owned();
-        checked_ord(&ord, &["status"]);
+        status_in_process(&ord, &StatusArgs::default());
         assert!(
             !sync_objects(&ord.work()).is_empty(),
             "template did not record a Git import or export"
@@ -408,8 +421,15 @@ fn target_config_output(seed: u64, template: &Template, helper: &Path) {
     // Keep even a completely valid configuration reading from continuing into
     // a long fake-Git export: the config parser runs before ref discovery.
     fs::write(ord.work().join(".git/HEAD"), b"not a valid HEAD\n").unwrap();
-    let output = fake_ord_output(&ord, helper, &payload, None);
-    check_process(seed, "git config -z output", &input, &output);
+    status_in_process_no_panic(
+        seed,
+        "git config -z output",
+        &input,
+        &ord,
+        Some(helper),
+        Some(&payload),
+        None,
+    );
 }
 
 fn target_cat_file_output(seed: u64, template: &Template, helper: &Path) {
@@ -428,16 +448,22 @@ fn target_cat_file_output(seed: u64, template: &Template, helper: &Path) {
     fs::write(&config_payload, valid_config_output()).unwrap();
     let cat_payload = ord.dir().join("cat-file-output");
     fs::write(&cat_payload, &input).unwrap();
-    let output = fake_ord_output(&ord, helper, &config_payload, Some(&cat_payload));
-    check_process(seed, "cat-file batch output", &input, &output);
+    status_in_process_no_panic(
+        seed,
+        "cat-file batch output",
+        &input,
+        &ord,
+        Some(helper),
+        Some(&config_payload),
+        Some(&cat_payload),
+    );
 }
 
 fn target_head(seed: u64, template: &Template) {
     let ord = instantiate(template, seed);
     let input = input_for(seed, b"ref: refs/heads/main\n");
     fs::write(ord.work().join(".git/HEAD"), &input).unwrap();
-    let output = ord_output(&ord, &["status"]);
-    check_process(seed, ".git/HEAD", &input, &output);
+    status_in_process_no_panic(seed, ".git/HEAD", &input, &ord, None, None, None);
 }
 
 fn target_packed_refs(seed: u64, template: &Template) {
@@ -449,8 +475,7 @@ fn target_packed_refs(seed: u64, template: &Template) {
     .into_bytes();
     let input = input_for(seed, &valid);
     fs::write(ord.work().join(".git/packed-refs"), &input).unwrap();
-    let output = ord_output(&ord, &["status"]);
-    check_process(seed, ".git/packed-refs", &input, &output);
+    status_in_process_no_panic(seed, ".git/packed-refs", &input, &ord, None, None, None);
 }
 
 fn target_loose_ref(seed: u64, template: &Template) {
@@ -458,8 +483,7 @@ fn target_loose_ref(seed: u64, template: &Template) {
     let valid = format!("{}\n", template.commit_hex).into_bytes();
     let input = input_for(seed, &valid);
     write_file(&ord.work().join(".git/refs/heads/main"), &input);
-    let output = ord_output(&ord, &["status"]);
-    check_process(seed, "loose ref", &input, &output);
+    status_in_process_no_panic(seed, "loose ref", &input, &ord, None, None, None);
 }
 
 fn test_git_config() -> GitConfig {
@@ -513,8 +537,15 @@ fn target_export_pending(seed: u64, template: &Template) {
     let ord = instantiate(template, seed);
     let input = input_for(seed, &valid_export_marker());
     write_file(&ord.work().join(".ord/git/export-pending"), &input);
-    let output = ord_output(&ord, &["status"]);
-    check_process(seed, ".ord/git/export-pending", &input, &output);
+    status_in_process_no_panic(
+        seed,
+        ".ord/git/export-pending",
+        &input,
+        &ord,
+        None,
+        None,
+        None,
+    );
 }
 
 fn git_write_object(ord: &OrdHarness, kind: &str, body: &[u8]) -> String {
@@ -581,8 +612,15 @@ fn target_loose_object_import(seed: u64, template: &Template) {
             write_loose_ref(&ord, &commit_hex);
         }
     }
-    let output = ord_output(&ord, &["status"]);
-    check_process(seed, "loose Git object import", &input, &output);
+    status_in_process_no_panic(
+        seed,
+        "loose Git object import",
+        &input,
+        &ord,
+        None,
+        None,
+        None,
+    );
 }
 
 fn put_raw_object(repo: &Repo, bytes: &[u8]) -> ObjectId {
@@ -770,6 +808,29 @@ fn arbitrary_git_data_does_not_panic_the_bridge_shard_6() {
 #[test]
 fn arbitrary_git_data_does_not_panic_the_bridge_shard_7() {
     run_git_no_panic_shard(7);
+}
+
+/// Dedicated subprocess smoke test verifying that the real `ord` binary exits
+/// cleanly with status 0 or 1 (never panic exit 101 or signal) on malformed
+/// Git metadata and fake-Git output.
+#[test]
+fn subprocess_smoke_exit_codes_on_malformed_git_data() {
+    let template = Template::build();
+    let helper = fake_git();
+
+    let ord_head = instantiate(&template, 9001);
+    let bad_head = b"not a valid HEAD\n";
+    fs::write(ord_head.work().join(".git/HEAD"), bad_head).unwrap();
+    let head_out = ord_output(&ord_head, &["status"]);
+    check_process(9001, ".git/HEAD subprocess smoke", bad_head, &head_out);
+
+    let ord_cfg = instantiate(&template, 9002);
+    let bad_cfg = b"core.autocrlf\n\xff\x00broken";
+    let payload = ord_cfg.dir().join("config-output");
+    fs::write(&payload, bad_cfg).unwrap();
+    fs::write(ord_cfg.work().join(".git/HEAD"), bad_head).unwrap();
+    let cfg_out = fake_ord_output(&ord_cfg, &helper, &payload, None);
+    check_process(9002, "git config -z subprocess smoke", bad_cfg, &cfg_out);
 }
 
 /// 100 cases, or fewer under `PROPTEST_CASES` (see `common::cases`).

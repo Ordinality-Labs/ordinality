@@ -26,7 +26,6 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_view, strip_repo_prefix};
-use crate::keys::LazySigner;
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
@@ -56,7 +55,7 @@ pub struct SaveArgs {
 
 /// Describes the working-copy change and starts a new one.
 pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let key_store = KeyStore::device_default()?;
+    let key_store = ctx.key_store()?;
     save_with_terminal(args, ctx, &key_store, io::stdin().is_terminal())
 }
 
@@ -78,10 +77,14 @@ fn save_with_terminal(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
     let (message, repo) = if args.message.is_none() && is_terminal {
         let (editor_spec, template, repo_root, config, colocated, signer_kind) = {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-            let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
+            let signer_kind = if ctx
+                .lazy_signer(&repo, key_store, SystemClock.now())?
+                .is_agent()
+            {
                 crate::hooks::SignerKind::Agent
             } else {
                 crate::hooks::SignerKind::Device
@@ -144,7 +147,10 @@ fn save_with_terminal(
         (Some(prompted), repo)
     } else {
         let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-        let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
+        let signer_kind = if ctx
+            .lazy_signer(&repo, key_store, SystemClock.now())?
+            .is_agent()
+        {
             crate::hooks::SignerKind::Agent
         } else {
             crate::hooks::SignerKind::Device
@@ -169,7 +175,7 @@ fn save_with_terminal(
     };
 
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
+    let signer = ctx.lazy_signer(&repo, key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
     let batch = repo.store().batch();

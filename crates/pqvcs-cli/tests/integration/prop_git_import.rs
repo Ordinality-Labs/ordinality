@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 
+use pqvcs_cli::commands::save::SaveArgs;
 use pqvcs_cli::git::objects::parse_tree;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
@@ -21,7 +22,7 @@ use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree,
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use proptest::prelude::*;
 
-use crate::common::git::{git_ok, git_stdin, ok, GitProbe};
+use crate::common::git::{git_ok, git_stdin, init_default_in_process, GitProbe};
 use crate::common::{self, checked, load, OrdHarness, Rng};
 use crate::git_common::{cat_file_batch_all, init_git, RepoTemplate};
 
@@ -1140,24 +1141,24 @@ fn validate_import(
     Ok(())
 }
 
-fn run_ord(probe: &GitProbe, ord: &OrdHarness, args: &[&str]) {
-    ok(probe.command(ord, args));
-}
-
 fn run_case(seed: u64, template: &RepoTemplate, base: &str) -> Result<(), TestCaseError> {
     let ord = template.instantiate("git-import-prop");
     let probe = GitProbe::new(&ord);
 
     let setup_tip = match seed % 10 {
         0..=3 => {
-            run_ord(&probe, &ord, &["status"]);
+            probe.status_in_process(&ord);
             base.to_owned()
         }
         4..=7 => {
-            run_ord(
-                &probe,
+            probe.save_in_process(
                 &ord,
-                &["save", "--allow-empty", "-m", "setup export"],
+                &SaveArgs {
+                    message: Some("setup export".to_owned()),
+                    include: Vec::new(),
+                    allow_empty: true,
+                    no_verify: false,
+                },
             );
             head_hex(&ord)
         }
@@ -1172,7 +1173,7 @@ fn run_case(seed: u64, template: &RepoTemplate, base: &str) -> Result<(), TestCa
     };
     let before = before_state(&ord);
 
-    run_ord(&probe, &ord, &["status"]);
+    probe.status_in_process(&ord);
     let freeze_after = freeze(&ord);
     prop_assert_eq!(
         &freeze_after,
@@ -1184,7 +1185,7 @@ fn run_case(seed: u64, template: &RepoTemplate, base: &str) -> Result<(), TestCa
 
     probe.clear();
     let before_ops = evidence.ops;
-    run_ord(&probe, &ord, &["status"]);
+    probe.status_in_process(&ord);
     prop_assert_eq!(probe.starts(), "", "a no-change command started Git");
     let after_ops = with_index(&ord, |_, idx| idx.ops().len());
     prop_assert_eq!(
@@ -1230,7 +1231,7 @@ fn import_then_export_changes_nothing_in_git_shard(shard: usize) {
     let mut base = None;
     let template = RepoTemplate::new("git-import-template", |ord| {
         init_git(ord, "false");
-        ok(crate::common::git::ord_command(ord, &["init"]));
+        init_default_in_process(ord);
         write_worktree(ord, "base.txt", BASE_CONTENT);
         git_ok(ord, &["add", "--", "base.txt"]);
         git_ok(ord, &["commit", "-q", "-m", "base"]);

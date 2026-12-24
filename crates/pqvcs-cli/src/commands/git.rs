@@ -19,7 +19,6 @@ use crate::git::binary::Git;
 use crate::git::import::ImportSummary;
 use crate::git::sync::{ExportSummary, RefChangeKind};
 use crate::json::{self, Json};
-use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::CliError;
@@ -88,6 +87,7 @@ pub struct MappingArgs {
 
 /// Runs a Git bridge command.
 pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
     match command {
         GitCommand::Colocate => colocate(ctx),
         GitCommand::Sync => sync(ctx),
@@ -101,7 +101,7 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
 fn open_write(ctx: &RunContext) -> Result<(Repo, OpIndex, KeyStore), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
+    let key_store = ctx.key_store()?;
     Ok((repo, idx, key_store))
 }
 
@@ -144,7 +144,7 @@ fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 fn colocate(ctx: &RunContext) -> Result<(), CliError> {
     let (repo, mut idx, key_store) = open_write(ctx)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     if crate::git::colocate::read_config(&repo)?.is_some() {
         return super::save::write_stdout("already colocated with Git; nothing to do\n");
     }
@@ -159,7 +159,7 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
 
 fn sync(ctx: &RunContext) -> Result<(), CliError> {
     let (repo, mut idx, key_store) = open_write(ctx)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
@@ -200,7 +200,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
         validate_git_arg(refspec, "refspec must be non-empty and not start with '-'")?;
     }
     let (repo, mut idx, key_store) = open_write(ctx)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
@@ -229,7 +229,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let mut post_bridge = super::BridgeContext::default();
     let imported = crate::git::sync::import_before_snapshot_with_context(
         &repo,
@@ -252,7 +252,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         validate_git_arg(refspec, "refspec must be non-empty and not start with '-'")?;
     }
     let (repo, mut idx, key_store) = open_write(ctx)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
@@ -315,7 +315,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let mut post_bridge = super::BridgeContext::default();
     let _post_import = crate::git::sync::import_before_snapshot_with_context(
         &repo,

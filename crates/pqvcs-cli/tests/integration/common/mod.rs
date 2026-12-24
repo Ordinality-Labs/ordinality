@@ -854,3 +854,51 @@ where
         },
     )
 }
+
+/// Installs thread-local environment isolation for non-Git in-process `ord`
+/// commands so host user config and global ignore files cannot leak into tests.
+#[allow(dead_code)]
+pub fn isolate_ord_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
+    let mut env = pqvcs_cli::test_env::EnvGuard::new();
+    env.set("HOME", ord.dir());
+    env.set("USERPROFILE", ord.dir());
+    env.set("XDG_CONFIG_HOME", ord.dir().join(".config"));
+    env.set("ORD_CONFIG_HOME", ord.dir().join("config-home"));
+    env.set("GIT_CONFIG_NOSYSTEM", "1");
+    env.set("GIT_ATTR_NOSYSTEM", "1");
+    env
+}
+
+/// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` pointing
+/// at `ord.work()` and `ord.key_dir()` with device-only signing.
+#[allow(dead_code)]
+pub fn run_context(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
+    pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
+        .unwrap()
+        .with_key_store_dir(ord.key_dir())
+        .without_agent_credentials()
+}
+
+/// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` whose
+/// `child_dir()` is `Some(ord.work())`, matching `ord -C <work>` for `ord agent`.
+#[allow(dead_code)]
+pub fn run_context_with_child_dir(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
+    pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[PathBuf::from(".")], None)
+        .unwrap()
+        .with_key_store_dir(ord.key_dir())
+        .without_agent_credentials()
+}
+
+/// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` with
+/// explicit agent credentials (`run` hex and `Secret_Key_Text`).
+#[allow(dead_code)]
+pub fn run_context_with_agent(
+    ord: &OrdHarness,
+    run: &str,
+    key: &str,
+) -> pqvcs_cli::commands::RunContext {
+    pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
+        .unwrap()
+        .with_key_store_dir(ord.key_dir())
+        .with_agent_credentials(pqvcs_cli::keys::AgentCredentials::from_str_pair(run, key))
+}

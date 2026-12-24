@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
+use std::io::Write;
+use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_kernel::chunk::{open_file, read_file};
@@ -13,7 +15,6 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::integrate::load_change;
 use super::log::{prefix, print};
@@ -27,7 +28,6 @@ use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
 use crate::git::{colocate, index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
 use crate::helpers::{load_view, write_warning};
-use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
@@ -47,6 +47,31 @@ pub struct StatusArgs {
 
 /// Snapshots the working copy and shows what changed.
 pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
+    status_with_output(args, ctx, print)
+}
+
+/// Snapshots the working copy and writes the rendered status output to `out`
+/// instead of global standard output.
+pub fn status_to_writer(
+    args: &StatusArgs,
+    ctx: &RunContext,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
+    status_with_output(args, ctx, |text| {
+        out.write_all(text.as_bytes())
+            .map_err(|source| CliError::Io {
+                path: PathBuf::from("<status output>"),
+                source,
+            })
+    })
+}
+
+fn status_with_output(
+    args: &StatusArgs,
+    ctx: &RunContext,
+    mut emit: impl FnMut(&str) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (mut idx, open_report) = OpIndex::open(&repo)?;
     let mut warnings = Vec::new();
@@ -61,8 +86,8 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
             write_warning(&warning);
         }
     }
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let ops_before = idx.ops().len();
     let snapshot = super::prepare(&repo, &mut idx, &signer, &key_store, &[]);
     let snapshot_op = if idx.ops().len() == ops_before {
@@ -102,7 +127,7 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
         } else {
             status_render::render_status_text(&status_report, ctx.presentation().style())
         };
-        print(&text)?;
+        emit(&text)?;
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
     })();
     if let Err(source) = result {

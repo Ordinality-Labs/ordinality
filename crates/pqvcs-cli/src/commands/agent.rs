@@ -203,7 +203,7 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
             AgentCommand::Close(close_args) => agent_close(close_args, ctx),
         };
     }
-    let status = run_agent(args, ctx)?;
+    let status = run_agent(args, ctx, true)?;
     if status == 0 {
         Ok(())
     } else {
@@ -214,13 +214,22 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 }
 
+/// Runs `ord agent` in-process, spawning the real child command and returning
+/// its exit status without installing process-global signal handlers or calling
+/// [`std::process::exit`].
+pub fn run_agent_in_process(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
+    run_agent(args, ctx, false)
+}
+
 /// The implementation, returning the child's exit status.
-fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
+fn run_agent(
+    args: &AgentArgs,
+    ctx: &RunContext,
+    install_signal_guard: bool,
+) -> Result<i32, CliError> {
+    let _git_guard = ctx.scope_git_executable();
     check_args(args)?;
-    if [AGENT_RUN_VAR, AGENT_KEY_VAR]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
-    {
+    if ctx.in_agent_run() {
         return Err(CliError::BadAgentArgs(
             "ord agent cannot start inside an agent run",
         ));
@@ -243,7 +252,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     let resolved = crate::executable::resolve_executable_or_error(program, ctx.child_dir())
         .map_err(|e| io_err(Path::new(program), e))?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
+    let key_store = ctx.key_store()?;
     let mut stderr = io::stderr();
     let device = device_signer(&repo, &key_store, &mut stderr)?;
     let Signer::Device(device_key) = &device else {
@@ -347,12 +356,16 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     };
     drop(idx);
     drop(repo);
-    let signal_guard = match crate::signal::SignalGuard::install(child.id()) {
-        Ok(guard) => Some(guard),
-        Err(err) => {
-            eprintln!("ord: warning: could not install signal handler: {err}");
-            None
+    let signal_guard = if install_signal_guard {
+        match crate::signal::SignalGuard::install(child.id()) {
+            Ok(guard) => Some(guard),
+            Err(err) => {
+                eprintln!("ord: warning: could not install signal handler: {err}");
+                None
+            }
         }
+    } else {
+        None
     };
     let status = child.wait().map_err(|e| io_err(Path::new(program), e))?;
     if let Some(guard) = &signal_guard {
