@@ -2216,35 +2216,15 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
     ])));
     assert_eq!(revset_file.len(), 2, "{revset_file:?}");
 
-    let revset_file_bs = lines(&ok(ord.run([
-        "log",
-        "--no-graph",
-        "-r",
-        r#"diff_contains("TODO", "src\\lib.rs")"#,
-    ])));
-    assert_eq!(revset_file_bs, revset_file);
-
-    let files_slash = lines(&ok(ord.run([
-        "log",
-        "--no-graph",
-        "-r",
-        r#"files("src/lib.rs")"#,
-    ])));
-    let files_quoted_bs = lines(&ok(ord.run([
-        "log",
-        "--no-graph",
-        "-r",
-        r#"files("src\\lib.rs")"#,
-    ])));
-    let files_unquoted_bs = lines(&ok(ord.run([
-        "log",
-        "--no-graph",
-        "-r",
-        r"files(src\lib.rs)",
-    ])));
+    let log_r = |rev: &str| lines(&ok(ord.run(["log", "--no-graph", "-r", rev])));
+    assert_eq!(
+        log_r(r#"diff_contains("TODO", "src\\lib.rs")"#),
+        revset_file
+    );
+    let files_slash = log_r(r#"files("src/lib.rs")"#);
     assert!(!files_slash.is_empty());
-    assert_eq!(files_quoted_bs, files_slash);
-    assert_eq!(files_unquoted_bs, files_slash);
+    assert_eq!(log_r(r#"files("src\\lib.rs")"#), files_slash);
+    assert_eq!(log_r(r"files(src\lib.rs)"), files_slash);
 
     for bad in [
         r#"files("\\abs")"#,
@@ -2254,7 +2234,7 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
         let out = ord.run(["log", "--no-graph", "-r", bad]);
         assert!(
             !out.status.success(),
-            "expected {bad} to fail, got success: {}",
+            "expected {bad} to fail: {}",
             String::from_utf8_lossy(&out.stdout)
         );
     }
