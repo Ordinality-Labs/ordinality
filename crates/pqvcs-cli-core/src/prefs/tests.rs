@@ -351,3 +351,26 @@ fn agent_guardrail_validation_rejects_invalid_keys_and_values() {
     let long_name = format!("agent.default_name = {}\n", "a".repeat(65));
     assert!(Preferences::parse(long_name.as_bytes()).is_err());
 }
+
+#[test]
+fn builtin_commands_block_alias_shadowing_and_expansion_for_key_redo_provenance_gc() {
+    let mut aliases = BTreeMap::new();
+    for name in ["key", "redo", "provenance", "gc"] {
+        assert!(
+            is_builtin_command(name),
+            "expected {name:?} to be recognized as a built-in command"
+        );
+        let err = validate_command_alias_name(name)
+            .expect_err(&format!("expected alias.{name} to be rejected"));
+        assert!(
+            err.to_string().contains("cannot shadow a built-in command"),
+            "unexpected error for alias.{name}: {err}"
+        );
+        aliases.insert(name.to_owned(), "status".to_owned());
+        assert_eq!(
+            expand_command_alias(name, &aliases).unwrap(),
+            None,
+            "expected expand_command_alias({name:?}) to return Ok(None)"
+        );
+    }
+}
