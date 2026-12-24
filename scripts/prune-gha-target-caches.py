@@ -6,8 +6,9 @@ the target git ref (default: `refs/heads/main`) across five cache families:
   - `rust-target-<lane>-<os>-<arch>-*`
   - `v0-rust-<prefix>-<os>[-<arch>]-*` (`cargo-registry`, `shard`, `codeql`, `bench`)
   - `codeql-rust-target-<os>-<arch>-*`
-  - `ord-verify-proof-build-<os>-<arch>-*`
-  - `ord-verify-proof-toolchain-<os>-<arch>-*`
+  - `action-build`: `ord-verify-proof-build-<os>-<arch>-*`, `pqvcs-sign-build-<os>-<arch>-*`,
+    and `pqvcs-build-firewall-<os>-<arch>-*`
+  - `cargo-deny-advisory-db-<os>-<arch>-*`
 
 Keeps the newest `--keep` entry/entries per lane or prefix (default: 1),
 deletes all older superseded entries, and expires retained managed entries on
@@ -17,7 +18,8 @@ the target ref whose `last_accessed_at` (falling back to `created_at`) exceeds
 request is closed or exceeds the configurable inactivity threshold
 (`--pr-max-age-days`, default: 3).
 
-Pinned tool and toolchain caches (`rust-toolchain-*`, `mold-*`, `cargo-deny-*`,
+Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
+`rust-toolchain-*`, `mold-*`, `cargo-deny-<os>-<arch>-<version>`,
 `gitleaks-cache-*`, `cargo-nextest-*`) on `refs/heads/main` are never modified.
 
 Usage:
@@ -45,16 +47,18 @@ V0_RUST_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 CODEQL_TARGET_KEY_RE = re.compile(r"^(codeql-rust-target-[^-]+-[^-]+)-")
-ORD_VERIFY_PROOF_BUILD_KEY_RE = re.compile(r"^(ord-verify-proof-build-[^-]+-[^-]+)-")
-ORD_VERIFY_PROOF_TOOLCHAIN_KEY_RE = re.compile(r"^(ord-verify-proof-toolchain-[^-]+-[^-]+)-")
+ACTION_BUILD_KEY_RE = re.compile(
+    r"^((?:ord-verify-proof-build|pqvcs-sign-build|pqvcs-build-firewall)-[^-]+-[^-]+)-"
+)
+ADVISORY_DB_KEY_RE = re.compile(r"^(cargo-deny-advisory-db-[^-]+-[^-]+)-")
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
 
 FAMILY_ORDER = (
     "rust-target",
     "v0-rust",
     "codeql-rust-target",
-    "ord-verify-proof-build",
-    "ord-verify-proof-toolchain",
+    "action-build",
+    "cargo-deny-advisory-db",
     "stale-pr",
 )
 
@@ -91,8 +95,8 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     """Classify a managed cache key into `(family, group_key)` or `None`.
 
     Returns `None` for unmanaged keys such as pinned tool/toolchain caches
-    (`rust-toolchain-*`, `mold-*`, `cargo-deny-*`, `gitleaks-cache-*`,
-    `cargo-nextest-*`).
+    (`ord-verify-proof-toolchain-*`, `rust-toolchain-*`, `mold-*`,
+    `cargo-deny-*`, `gitleaks-cache-*`, `cargo-nextest-*`).
     """
     if cache_key.startswith("rust-target-"):
         match = LANE_KEY_RE.match(cache_key)
@@ -103,12 +107,12 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("codeql-rust-target-"):
         match = CODEQL_TARGET_KEY_RE.match(cache_key)
         return ("codeql-rust-target", match.group(1)) if match else None
-    if cache_key.startswith("ord-verify-proof-build-"):
-        match = ORD_VERIFY_PROOF_BUILD_KEY_RE.match(cache_key)
-        return ("ord-verify-proof-build", match.group(1)) if match else None
-    if cache_key.startswith("ord-verify-proof-toolchain-"):
-        match = ORD_VERIFY_PROOF_TOOLCHAIN_KEY_RE.match(cache_key)
-        return ("ord-verify-proof-toolchain", match.group(1)) if match else None
+    if cache_key.startswith(("ord-verify-proof-build-", "pqvcs-sign-build-", "pqvcs-build-firewall-")):
+        match = ACTION_BUILD_KEY_RE.match(cache_key)
+        return ("action-build", match.group(1)) if match else None
+    if cache_key.startswith("cargo-deny-advisory-db-"):
+        match = ADVISORY_DB_KEY_RE.match(cache_key)
+        return ("cargo-deny-advisory-db", match.group(1)) if match else None
     return None
 
 
@@ -388,8 +392,8 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Delete superseded or stale rust-target-*, v0-rust-*, codeql-rust-target-*, "
-            "ord-verify-proof-build-*, and ord-verify-proof-toolchain-* "
-            "GitHub Actions caches on main, plus all caches on stale PR refs."
+            "ord-verify-proof-build-*, pqvcs-sign-build-*, pqvcs-build-firewall-*, and "
+            "cargo-deny-advisory-db-* GitHub Actions caches on main, plus all caches on stale PR refs."
         )
     )
     parser.add_argument(
