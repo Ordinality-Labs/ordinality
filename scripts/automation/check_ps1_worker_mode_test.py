@@ -19,7 +19,7 @@ class CheckPs1WorkerModeMixin:
         self.assertIn("ORD_WORKER_NEEDS_DEPS", text)
         self.assertIn("scripts/ci-scope-graph.py --repo-root .", text)
         self.assertIn("scripts/check_fmt.py", text)
-        self.assertIn("scripts/check-legacy-names.py", text)
+        self.assertIn("scripts/naming-guard.py", text)
         self.assertIn("scripts/check-no-path-attrs.py", text)
         self.assertIn("scripts/check-cli-mldsa-cfg.py", text)
         self.assertIn("scripts/check-file-size-ratchet.py", text)

@@ -175,6 +175,7 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
             &header,
             &plan.current.tree,
             &plan.target_tree,
+            ctx.presentation().style(),
         )?;
         write_stdout(&out)
     })
@@ -382,7 +383,7 @@ impl RestoreResolver {
             return Ok(false);
         };
         let ancestor_prefix = resolved.get(..last_slash).unwrap_or_default();
-        let budget = TreeBudget::default();
+        let mut budget = TreeBudget::default();
         let mut cur_tree_id = current_root.clone();
         let mut parts = ancestor_prefix.split(|&b| b == b'/').enumerate().peekable();
         while let Some((depth, comp)) = parts.next() {
@@ -403,7 +404,7 @@ impl RestoreResolver {
                     continue;
                 };
                 if entry.name.as_slice() != comp {
-                    if cache.entry_has_content(entry, depth, EmptyDirs::Omit, &budget)? {
+                    if cache.entry_has_content(entry, depth, EmptyDirs::Omit, &mut budget)? {
                         return Ok(true);
                     }
                 } else if has_more && entry.kind == EntryKind::Directory {
@@ -437,7 +438,7 @@ impl RestoreResolver {
         path: &[u8],
         folding: NameFolding,
     ) -> Result<Vec<Component>, CliError> {
-        let budget = TreeBudget::default();
+        let mut budget = TreeBudget::default();
         let mut current_dirs: Vec<ObjectId> = vec![current_root.clone()];
         let mut source_dirs: Vec<ObjectId> = vec![source_root.clone()];
         let mut out: Vec<Component> = Vec::new();
@@ -455,7 +456,7 @@ impl RestoreResolver {
                 comp,
                 &key,
                 folding,
-                &budget,
+                &mut budget,
             )? || self.frontier_has_sibling_case_variant(
                 cache,
                 &source_dirs,
@@ -463,7 +464,7 @@ impl RestoreResolver {
                 comp,
                 &key,
                 folding,
-                &budget,
+                &mut budget,
             )?;
             let matcher = if pinned {
                 Component::Exact(comp.to_vec())
@@ -493,7 +494,7 @@ impl RestoreResolver {
         comp: &[u8],
         key: &[u8],
         folding: NameFolding,
-        budget: &TreeBudget,
+        budget: &mut TreeBudget,
     ) -> Result<bool, CliError> {
         for dir_id in dirs {
             #[cfg(test)]
@@ -615,7 +616,12 @@ impl RestoreResolver {
                 if let Some(entry) = tree.get(exact) {
                     let path = join(prefix, &entry.name);
                     if rest.is_empty() {
-                        if cache.entry_has_content(entry, depth, EmptyDirs::Omit, &ctx.budget)? {
+                        if cache.entry_has_content(
+                            entry,
+                            depth,
+                            EmptyDirs::Omit,
+                            &mut ctx.budget,
+                        )? {
                             ctx.out.insert(path);
                         }
                     } else if entry.kind == EntryKind::Directory
@@ -643,7 +649,12 @@ impl RestoreResolver {
                     };
                     let path = join(prefix, &entry.name);
                     if rest.is_empty() {
-                        if cache.entry_has_content(entry, depth, EmptyDirs::Omit, &ctx.budget)? {
+                        if cache.entry_has_content(
+                            entry,
+                            depth,
+                            EmptyDirs::Omit,
+                            &mut ctx.budget,
+                        )? {
                             ctx.out.insert(path);
                         }
                     } else if entry.kind == EntryKind::Directory
@@ -706,7 +717,7 @@ pub(crate) fn apply_restore_paths(
     if resolved_paths.iter().any(|p| p.is_empty()) {
         return Ok(source_root.clone());
     }
-    let budget = TreeBudget::default();
+    let mut budget = TreeBudget::default();
     let mut patches = Vec::with_capacity(resolved_paths.len());
     for path in resolved_paths {
         let patch = match cache.entry_at(source_root, path)? {
@@ -715,7 +726,7 @@ pub(crate) fn apply_restore_paths(
                 if entry.kind == EntryKind::Directory {
                     if let Some(sub) = cache.try_load(&entry.target)? {
                         let depth = path.split(|&b| b == b'/').count();
-                        if cache.subtree_has_leaf(&sub, depth, EmptyDirs::Omit, &budget)? {
+                        if cache.subtree_has_leaf(&sub, depth, EmptyDirs::Omit, &mut budget)? {
                             TreePatch::Set(entry)
                         } else {
                             TreePatch::Remove
