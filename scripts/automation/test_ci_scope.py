@@ -752,6 +752,7 @@ class CiScopeTest(unittest.TestCase):
         for path, expected_check_rust, expected_static_scripts, expected_cache_pruning in (
             ("scripts/prune-gha-target-caches.py", "false", "false", "true"),
             ("scripts/prune-target-cache.py", "false", "true", "true"),
+            ("scripts/prune_target_cache_units.py", "false", "true", "true"),
         ):
             with self.subTest(cache_or_mtime_script=path):
                 out_check = self.run_classify_stdin(
@@ -1613,12 +1614,16 @@ class CiScopeTest(unittest.TestCase):
             ),
             (
                 [".github/workflows/bencher.yml"],
-                ["test_workflow_cache_keys", "test_workflow_concurrency"],
+                [
+                    "test_required_checks",
+                    "test_workflow_cache_keys",
+                    "test_workflow_concurrency",
+                ],
             ),
             ([".github/workflows/nightly.yml"], ["test_workflow_cache_keys"]),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
             (["scripts/ci-scope.sh"], ["test_ci_scope", "test_docs_static_scope", "test_githooks", "test_naming_guard"]),
-            ([".githooks/pre-commit"], ["test_githooks"]),
+            ([".githooks/pre-commit"], ["test_githooks", "test_githooks_zero_diff"]),
             (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_githooks"]),
             (
                 ["scripts/check.sh"],
@@ -1646,6 +1651,7 @@ class CiScopeTest(unittest.TestCase):
             ),
             (["scripts/privacy-guard.py"], ["test_githooks", "test_privacy_guard"]),
             (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_prune_target_cache"]),
+            (["scripts/prune_target_cache_units.py"], ["test_check_ps1", "test_prune_target_cache"]),
             (["scripts/prune-gha-target-caches.py"], ["test_prune_gha_target_caches"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary"]),
             (["scripts/automation/pr_brief.py"], ["test_preflight"]),
@@ -3450,6 +3456,7 @@ elif "files" in payload:
             "scripts/check.ps1",
             "scripts/check.sh",
             "scripts/prune-target-cache.py",
+            "scripts/prune_target_cache_units.py",
             "scripts/prune-gha-target-caches.py",
         )
         for path in trigger_paths:
@@ -4614,6 +4621,7 @@ elif "files" in payload:
             "scripts/file-size-ratchet-baseline.json",
             "scripts/check-cli-docs-coverage.py",
             "scripts/prune-target-cache.py",
+            "scripts/prune_target_cache_units.py",
             "scripts/test_artifact_schemas.py",
             "scripts/validate_artifact_schemas.py",
             "scripts/test_doc_honesty.py",

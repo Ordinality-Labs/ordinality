@@ -2745,7 +2745,7 @@ class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
             "origin",
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("skipping remaining checks", res.stdout)
+        self.assertIn("no new commits or file changes in pushed refs; skipping checks", res.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", res.stdout)
         self.assertNotIn("automation unit tests", res.stdout)
         self.assertFalse(check_log.exists())
