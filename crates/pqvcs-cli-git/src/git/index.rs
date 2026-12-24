@@ -924,35 +924,8 @@ fn write_last_index_state(path: &Path, index: &[u8], tree: &GitId) -> Result<(),
     atomic_write_with_retry(path, text.as_bytes(), WriteDurability::NONE)
 }
 
-fn state_path(repo: &Repo) -> PathBuf {
-    repo.dir().join("git").join(SKIP_WORKTREE_FILE)
-}
-
-/// Reads the remembered skip-worktree set; empty when the file is missing.
-/// NUL-separated paths have no invalid encoding, so any content parses.
-fn read_marked(path: &Path) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(e) => return Err(CliError::io(path, e)),
-    };
-    Ok(bytes
-        .split(|&b| b == 0)
-        .filter(|p| !p.is_empty())
-        .map(<[u8]>::to_vec)
-        .collect())
-}
-
-/// Writes the remembered skip-worktree set, NUL-separated and sorted,
-/// through a temporary file renamed into place.
-fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<(), CliError> {
-    let mut bytes = Vec::new();
-    for path in marked {
-        bytes.extend_from_slice(path);
-        bytes.push(0);
-    }
-    atomic_write_with_retry(path, &bytes, WriteDurability::FULL)
-}
+mod state;
+use state::{read_marked, state_path, write_marked};
 
 mod refresh;
 
