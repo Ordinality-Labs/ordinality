@@ -471,6 +471,7 @@ fn keygen_sign_verify_inspect_json_and_quiet() {
     assert_eq!(vdata.field("file").as_str(), "a.bin");
     assert_eq!(vdata.field("signature").as_str(), "a.bin.pqsig");
     assert_eq!(vdata.field("digest").as_str(), a_digest);
+    assert_eq!(vdata.field("length").as_num(), 5);
     assert_eq!(vdata.field("key_id").as_str(), key_id);
     assert_eq!(vdata.field("profile").as_str(), "strict");
     assert_eq!(vdata.field("algorithm").as_str(), "ML-DSA-87");
@@ -621,15 +622,21 @@ fn json_error_envelopes_suppress_plain_text_and_pre_error_notices() {
     let out = tool.run(["keygen", "--json", "--out", bad_file.to_str().unwrap()]);
     assert_json_err(&out, "keygen", "key_store_error");
 
-    // inspect --json on malformed signature -> malformed_signature
+    // inspect --json on malformed and oversized signatures -> malformed_signature / signature_too_large
     std::fs::write(tool.dir().join("junk.pqsig"), b"not a signature").unwrap();
     assert_json_err(
         &tool.run(["inspect", "--json", "junk.pqsig"]),
         "inspect",
         "malformed_signature",
     );
+    std::fs::write(tool.dir().join("oversized.pqsig"), vec![0u8; 65_537]).unwrap();
+    assert_json_err(
+        &tool.run(["inspect", "--json", "oversized.pqsig"]),
+        "inspect",
+        "signature_too_large",
+    );
 
-    // verify --json error kinds: key_not_pinned, digest_mismatch, tag_mismatch, name_mismatch
+    // verify --json error kinds: malformed_signature, signature_too_large, key_not_pinned, digest_mismatch, tag_mismatch, name_mismatch
     let (pair, secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
     let (other_pair, _) = KeyPair::generate_exportable(Profile::Strict).unwrap();
     let key_id = hex::encode(pair.key_id().as_bytes());
@@ -637,6 +644,32 @@ fn json_error_envelopes_suppress_plain_text_and_pre_error_notices() {
     let text = secret.to_text().unwrap();
 
     std::fs::write(tool.dir().join("art.txt"), b"original").unwrap();
+    assert_json_err(
+        &tool.run([
+            "verify",
+            "--json",
+            "art.txt",
+            "--sig",
+            "junk.pqsig",
+            "--key",
+            &key_id,
+        ]),
+        "verify",
+        "malformed_signature",
+    );
+    assert_json_err(
+        &tool.run([
+            "verify",
+            "--json",
+            "art.txt",
+            "--sig",
+            "oversized.pqsig",
+            "--key",
+            &key_id,
+        ]),
+        "verify",
+        "signature_too_large",
+    );
     let s = tool
         .command(["sign", "--json", "--tag", "v1", "art.txt"])
         .env("PQVCS_SIGNING_KEY", text.as_str())
@@ -903,9 +936,26 @@ fn verify_json_claim_mismatch_and_batch_envelopes() {
     let files = bdata.field("files").as_arr();
     assert_eq!(files.len(), 3);
     assert_eq!(files[0].field("file").as_str(), "a.bin");
+    assert_eq!(files[0].field("length").as_num(), 5);
     assert_eq!(files[1].field("file").as_str(), "b.bin");
+    assert_eq!(files[1].field("length").as_num(), 4);
     assert_eq!(files[2].field("file").as_str(), "c.bin");
+    assert_eq!(files[2].field("length").as_num(), 5);
     assert!(files[0].field("verified").as_bool());
+
+    // Zero-byte artifact emits length 0 in verify --json.
+    std::fs::write(tool.dir().join("empty.bin"), b"").unwrap();
+    let signed_empty = tool
+        .command(["sign", "--json", "empty.bin"])
+        .env("PQVCS_SIGNING_KEY", text.as_str())
+        .output()
+        .unwrap();
+    assert_json_ok(&signed_empty, "sign");
+    let verified_empty = assert_json_ok(
+        &tool.run(["verify", "--json", "--key-file", "keys.txt", "empty.bin"]),
+        "verify",
+    );
+    assert_eq!(verified_empty.field("data").field("length").as_num(), 0);
 
     // Multi-file verify --json partial failure emits structured verified and failed arrays.
     std::fs::write(tool.dir().join("b.bin"), b"BETA").unwrap();

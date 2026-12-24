@@ -395,6 +395,7 @@ fn verified_json(input: &Path, sig_path: &Path, v: &VerifiedArtifact) -> Json {
         ("file", Json::text(input.display().to_string())),
         ("signature", Json::text(sig_path.display().to_string())),
         ("digest", Json::text(v.digest.render())),
+        ("length", Json::Number(v.length)),
         ("key_id", Json::text(hex::encode(v.key_id.as_bytes()))),
         ("profile", Json::text(profile_name(v.profile))),
         ("algorithm", Json::text(escape(v.alg.id()))),
@@ -408,6 +409,7 @@ fn verified_json(input: &Path, sig_path: &Path, v: &VerifiedArtifact) -> Json {
 fn write_verified_human(out: &mut BatchOut, input: &Path, v: &VerifiedArtifact, args: &VerifyArgs) {
     out.line(format_args!("verified {}", input.display()));
     out.line(format_args!("  digest     {}", v.digest));
+    out.line(format_args!("  length     {}", v.length));
     out.line(format_args!(
         "  key        {}",
         hex::encode(v.key_id.as_bytes())
