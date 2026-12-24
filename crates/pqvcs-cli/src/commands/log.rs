@@ -69,8 +69,8 @@ mod topo;
 pub(crate) use format::format_stat_bar;
 use format::{
     classify_node, collect_conflicts, empty_format_output, load_git_operations, normalize_op_type,
-    render_export_format, render_local_operation, resolve_render_options, CachedReadStore,
-    ExportInput, ObservedIdentity,
+    render_export_format, render_local_operation, resolve_render_options, revision_patch_lines,
+    CachedReadStore, ExportInput, ObservedIdentity,
 };
 pub(super) use format::{render_git_operation, GitOperationInfo};
 pub use format::{GraphStyleArg, LogFormat};
@@ -1834,51 +1834,6 @@ fn revision_file_details(
     }
 
     Ok(lines)
-}
-
-/// Computes read-only unified diff lines for `change` compared against its
-/// first parent (or an empty tree for root revisions), optionally filtered by
-/// `path_filters`.
-fn revision_patch_lines(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    change: &Change,
-    changes: &mut HashMap<ObjectId, Change>,
-    path_filters: &[Vec<u8>],
-    style: Style,
-) -> Result<Vec<String>, CliError> {
-    let parent_tree = if let Some(parent_id) = change.parents.first() {
-        let tree = if let Some(parent) = changes.get(parent_id) {
-            parent.tree.clone()
-        } else {
-            let bytes = store.get(parent_id)?;
-            let parent = Change::decode(&bytes).map_err(KernelError::from)?;
-            let tree = parent.tree.clone();
-            changes.insert(parent_id.clone(), parent);
-            tree
-        };
-        if tree == change.tree {
-            return Ok(Vec::new());
-        }
-        Some(tree)
-    } else {
-        None
-    };
-
-    let diffs = super::diff::compute_tree_diffs(
-        store,
-        parent_tree.as_ref(),
-        &change.tree,
-        path_filters,
-        repo.config().case_insensitive,
-        super::diff::DiffOptions::default(),
-    )?;
-    if diffs.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut rendered = String::new();
-    super::diff::render_patches_styled(&mut rendered, &diffs, style);
-    Ok(rendered.lines().map(str::to_owned).collect())
 }
 
 /// The decoded [`DelegationRecord`] in `.ord/runs/<run>/delegation`, only if

@@ -928,6 +928,7 @@ fn warm_cache_bounded_log_skips_historical_git_records() {
             .revisions(&RevisionQuery {
                 limit: 2,
                 revision: None,
+                revset_aliases: None,
                 all: false,
                 no_graph,
                 format: LogFormat::Text,
