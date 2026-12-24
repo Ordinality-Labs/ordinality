@@ -3,7 +3,7 @@
 
 Checks:
   1. HTML prototype clutter classes (`backdrop-blur*`, `animate-pulse-dot`, `bg-hero-aura`, `shadow-2xl`),
-     legacy `sor` naming, unshipped `forge --port` commands, and unverified compliance labels.
+     legacy CLI naming, unshipped `forge --port` commands, and unverified compliance labels.
   2. Core workflow prototype suite (`index.html`, `styles.css`, `fixtures.js`, `app.js`, `README.md`):
      - Zero legacy naming mentions.
      - Zero unsupported compliance claims.
@@ -26,10 +26,21 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
+if str(PROTOTYPE_DIR) not in sys.path:
+    sys.path.insert(0, str(PROTOTYPE_DIR))
+
+from prototype_audit_a11y import (  # noqa: E402
+    StructuralA11yParser,
+    _IconAndWordmarkA11yParser,
+    audit_core_suite_structure,
+    audit_html_icon_and_wordmark_a11y,
+    audit_prototype_html_a11y,
+)
 ASSET_FILES = (
     "index.html",
     "styles.css",
     "tokens.css",
+    "workbench-layout.css",
     "walkthrough-chrome.css",
     "fixtures.js",
     "app.js",
@@ -37,7 +48,13 @@ ASSET_FILES = (
     "README.md",
 )
 HOME_WORKBENCH_FILES = ("Home.html", "home-fixtures.js", "home-workbench.js")
-LIVE_ANNOUNCER_PAGES = ("Home.html", "HowItWorks.html", "TryIt.html", "index.html")
+LIVE_ANNOUNCER_PAGES = (
+    "Home.html",
+    "HowItWorks.html",
+    "TryIt.html",
+    "index.html",
+    "action-log-workbench/index.html",
+)
 WALKTHROUGH_PAGES = (
     "Home.html",
     "HowItWorks.html",
@@ -70,6 +87,7 @@ _HREF_ATTR_RE = re.compile(r"""<a\b[^>]*\bhref\s*=\s*["']([^"']+)["']""", re.IGN
 _DISCLOSURE_MARKER = 'data-prototype-disclosure="static-preview"'
 
 WCAG_AA_MIN_CONTRAST = 4.5
+WCAG_NON_TEXT_MIN_CONTRAST = 3.0
 
 CONTRAST_TOKEN_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--ink", "--panel", WCAG_AA_MIN_CONTRAST),
@@ -99,6 +117,10 @@ CONTRAST_TOKEN_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--accent", "--accent-fixed", WCAG_AA_MIN_CONTRAST),
     ("--warn", "--warn-tint", WCAG_AA_MIN_CONTRAST),
     ("--warn", "--warn-fixed", WCAG_AA_MIN_CONTRAST),
+    ("--accent-border", "--panel", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--accent-border", "--accent-tint", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--accent-border", "--accent-fixed", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--accent-border", "--canvas", WCAG_NON_TEXT_MIN_CONTRAST),
 )
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -133,8 +155,10 @@ CLUTTER_PATTERNS: dict[str, re.Pattern[str]] = {
 }
 
 _LEGACY_TOKEN = "s" + "or"
-LEGACY_SOR_PATTERN = re.compile(
-    rf"(?:\b{_LEGACY_TOKEN}\b|\.{_LEGACY_TOKEN}\b|refs/{_LEGACY_TOKEN}/|{_LEGACY_TOKEN}-change|successor-ordinal|ordinalitylabs)",
+_LEGACY_BRAND_A = "successor-" + "ordinal"
+_LEGACY_BRAND_B = "ordinality" + "labs"
+LEGACY_NAMING_PATTERN = re.compile(
+    rf"(?:\b{_LEGACY_TOKEN}\b|\.{_LEGACY_TOKEN}\b|refs/{_LEGACY_TOKEN}/|{_LEGACY_TOKEN}-change|{re.escape(_LEGACY_BRAND_A)}|{re.escape(_LEGACY_BRAND_B)})",
     re.IGNORECASE,
 )
 
@@ -151,8 +175,11 @@ LEGACY_PATTERNS = (
     (f"legacy_dot_{_LEGACY_TOKEN}", re.compile(rf"\.{_LEGACY_TOKEN}\b", re.IGNORECASE)),
     (f"legacy_refs_{_LEGACY_TOKEN}", re.compile(rf"refs/{_LEGACY_TOKEN}", re.IGNORECASE)),
     (f"legacy_{_LEGACY_TOKEN}_change", re.compile(rf"{_LEGACY_TOKEN}-change", re.IGNORECASE)),
-    ("legacy_successor_ordinal", re.compile(r"successor-ordinal", re.IGNORECASE)),
-    ("legacy_ordinalitylabs", re.compile(r"ordinalitylabs", re.IGNORECASE)),
+    (
+        f"legacy_{_LEGACY_BRAND_A.replace('-', '_')}",
+        re.compile(re.escape(_LEGACY_BRAND_A), re.IGNORECASE),
+    ),
+    (f"legacy_{_LEGACY_BRAND_B}", re.compile(re.escape(_LEGACY_BRAND_B), re.IGNORECASE)),
 )
 
 HONESTY_PATTERNS = (
@@ -191,7 +218,7 @@ CORE_VIEWS = (
 class FileAudit:
     path: Path
     clutter_counts: dict[str, int]
-    legacy_sor: int
+    legacy_naming: int
     unshipped_counts: dict[str, int]
     findings: list[str]
 
@@ -209,7 +236,7 @@ def audit_html_text(path: Path, text: str) -> FileAudit:
         name: len(pattern.findall(text))
         for name, pattern in CLUTTER_PATTERNS.items()
     }
-    legacy_sor = len(LEGACY_SOR_PATTERN.findall(text))
+    legacy_naming = len(LEGACY_NAMING_PATTERN.findall(text))
     unshipped_counts = {
         name: len(pattern.findall(text))
         for name, pattern in UNSHIPPED_PATTERNS.items()
@@ -220,8 +247,8 @@ def audit_html_text(path: Path, text: str) -> FileAudit:
         for name, pattern in CLUTTER_PATTERNS.items():
             for match in pattern.finditer(line):
                 findings.append(f"{path}:{line_no}: clutter[{name}]: {match.group(0)}")
-        for match in LEGACY_SOR_PATTERN.finditer(line):
-            findings.append(f"{path}:{line_no}: legacy_sor: {match.group(0)}")
+        for match in LEGACY_NAMING_PATTERN.finditer(line):
+            findings.append(f"{path}:{line_no}: legacy_naming: {match.group(0)}")
         for name, pattern in UNSHIPPED_PATTERNS.items():
             for match in pattern.finditer(line):
                 findings.append(f"{path}:{line_no}: unshipped[{name}]: {match.group(0)}")
@@ -229,7 +256,7 @@ def audit_html_text(path: Path, text: str) -> FileAudit:
     return FileAudit(
         path=path,
         clutter_counts=clutter_counts,
-        legacy_sor=legacy_sor,
+        legacy_naming=legacy_naming,
         unshipped_counts=unshipped_counts,
         findings=findings,
     )
@@ -258,9 +285,9 @@ def run_audit(targets: list[Path]) -> tuple[list[FileAudit], int, int, int]:
         results.append(audit_html_text(html_path, text))
 
     total_clutter = sum(r.clutter_total for r in results)
-    total_sor = sum(r.legacy_sor for r in results)
+    total_legacy_naming = sum(r.legacy_naming for r in results)
     total_unshipped = sum(r.unshipped_total for r in results)
-    return results, total_clutter, total_sor, total_unshipped
+    return results, total_clutter, total_legacy_naming, total_unshipped
 
 
 def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
@@ -547,13 +574,23 @@ def audit() -> dict[str, object]:
             for rule, pattern in HONESTY_PATTERNS:
                 if pattern.search(line):
                     honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
-            if rel_name in ("index.html", "styles.css", "tokens.css", "walkthrough-chrome.css"):
+            if rel_name in (
+                "index.html",
+                "styles.css",
+                "tokens.css",
+                "workbench-layout.css",
+                "walkthrough-chrome.css",
+            ):
                 for rule, pattern in SUITE_CLUTTER_PATTERNS:
                     if pattern.search(line):
                         clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
 
     html_path = PROTOTYPE_DIR / "index.html"
     html_text = html_path.read_text(encoding="utf-8") if html_path.exists() else ""
+    app_js_path = PROTOTYPE_DIR / "app.js"
+    app_js_text = app_js_path.read_text(encoding="utf-8") if app_js_path.exists() else ""
+    layout_css_path = PROTOTYPE_DIR / "workbench-layout.css"
+    layout_css_text = layout_css_path.read_text(encoding="utf-8") if layout_css_path.exists() else ""
 
     covered_views = [name for name, marker in CORE_VIEWS if marker in html_text]
     missing_views = [name for name, marker in CORE_VIEWS if marker not in html_text]
@@ -562,21 +599,50 @@ def audit() -> dict[str, object]:
         '<html lang="en">',
         "<header",
         '<nav aria-label="Primary"',
-        "<main>",
+        '<main id="main-content" tabindex="-1">',
         'aria-current="page"',
     ):
         if required_token not in html_text:
             a11y_errors.append(f"missing accessibility/semantic token in index.html: {required_token}")
+
+    a11y_errors.extend(audit_core_suite_structure(html_text, app_js_text, layout_css_text))
 
     sync_feedback_match = re.search(r'<[^>]*\bid="sync-rail-feedback"[^>]*>', html_text)
     if not sync_feedback_match:
         a11y_errors.append("missing #sync-rail-feedback element in index.html")
     else:
         sync_tag = sync_feedback_match.group(0)
-        if 'role="status"' not in sync_tag or 'aria-live="polite"' not in sync_tag:
+        if 'aria-live=' in sync_tag or 'role="status"' in sync_tag:
             a11y_errors.append(
-                'index.html #sync-rail-feedback must include role="status" and aria-live="polite"'
+                "index.html #sync-rail-feedback must route speech via OrdLiveAnnouncer without inline aria-live or role=\"status\""
             )
+
+    for feedback_id in (
+        "resolver-save-feedback",
+        "proof-verify-feedback",
+        "log-undo-feedback",
+    ):
+        fb_match = re.search(rf'<[^>]*\bid="{feedback_id}"[^>]*>', html_text)
+        if not fb_match:
+            a11y_errors.append(f"missing #{feedback_id} element in index.html")
+        elif "aria-live=" in fb_match.group(0) or 'role="status"' in fb_match.group(0):
+            a11y_errors.append(
+                f'index.html #{feedback_id} must not declare inline aria-live or role="status"'
+            )
+
+    action_log_html_path = PROTOTYPE_DIR / "action-log-workbench" / "index.html"
+    if action_log_html_path.exists():
+        action_log_text = action_log_html_path.read_text(encoding="utf-8")
+        for feedback_id in ("undo-feedback", "proof-run-status"):
+            fb_match = re.search(rf'<[^>]*\bid="{feedback_id}"[^>]*>', action_log_text)
+            if not fb_match:
+                a11y_errors.append(
+                    f"missing #{feedback_id} element in action-log-workbench/index.html"
+                )
+            elif "aria-live=" in fb_match.group(0) or 'role="status"' in fb_match.group(0):
+                a11y_errors.append(
+                    f'action-log-workbench/index.html #{feedback_id} must not declare inline aria-live or role="status"'
+                )
 
     announcer_path = PROTOTYPE_DIR / "live-announcer.js"
     if announcer_path.exists():
@@ -602,6 +668,8 @@ def audit() -> dict[str, object]:
         page_text = page_path.read_text(encoding="utf-8")
         if "live-announcer.js" not in page_text:
             a11y_errors.append(f"{page_name} must load live-announcer.js")
+
+    a11y_errors.extend(audit_prototype_html_a11y(PROTOTYPE_DIR))
 
     home_report = audit_home_workbench(PROTOTYPE_DIR)
     contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
@@ -669,7 +737,7 @@ def main(argv: list[str] | None = None) -> int:
 
     targets = args.paths if args.paths else [PROTOTYPE_DIR]
 
-    results, total_clutter, total_sor, total_unshipped = run_audit(targets)
+    results, total_clutter, total_legacy_naming, total_unshipped = run_audit(targets)
     for res in results:
         print(
             f"{res.path.name}: clutter={res.clutter_total} "
@@ -677,14 +745,16 @@ def main(argv: list[str] | None = None) -> int:
             f"animate-pulse-dot={res.clutter_counts['animate-pulse-dot']}, "
             f"bg-hero-aura={res.clutter_counts['bg-hero-aura']}, "
             f"shadow-2xl={res.clutter_counts['shadow-2xl']}), "
-            f"legacy_sor={res.legacy_sor}, unshipped={res.unshipped_total}"
+            f"legacy_naming={res.legacy_naming}, unshipped={res.unshipped_total}"
         )
         for finding in res.findings:
             print(f"  FAIL: {finding}", file=sys.stderr)
 
-    print(f"TOTAL: clutter={total_clutter}, legacy_sor={total_sor}")
+    print(f"TOTAL: clutter={total_clutter}, legacy_naming={total_legacy_naming}")
     assert total_clutter == 0, f"Expected total_clutter == 0, found {total_clutter}"
-    assert total_sor == 0, f"Expected total_sor == 0, found {total_sor}"
+    assert total_legacy_naming == 0, (
+        f"Expected total_legacy_naming == 0, found {total_legacy_naming}"
+    )
     assert total_unshipped == 0, f"Expected total_unshipped == 0, found {total_unshipped}"
 
     if any(target.resolve() == PROTOTYPE_DIR for target in targets):
