@@ -30,9 +30,9 @@ use crate::keys::LazySigner;
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
-use crate::wc::overlay::ScanOverlayStore;
+use crate::wc::overlay::{DetachedOverlay, ScanOverlayStore};
 use crate::wc::portable::is_hfs_repository_alias;
-use crate::wc::scan::SnapshotReport;
+use crate::wc::scan::{RevisionScan, SnapshotReport};
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
 const CHANGE_PREFIX_CHARS: usize = 8;
@@ -72,14 +72,28 @@ pub fn save_with_terminal_for_test(
     save_with_terminal(args, ctx, key_store, is_terminal)
 }
 
+struct PreEditorScan {
+    overlay: DetachedOverlay,
+    scan: RevisionScan,
+    view_id: Option<ObjectId>,
+    ops_len: usize,
+    wc_state_stamp: Option<(u64, u64)>,
+    wc_journal_stamp: Option<(u64, u64)>,
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    Some((meta.len(), crate::wc::state::mtime_ns(&meta)))
+}
+
 fn save_with_terminal(
     args: &SaveArgs,
     ctx: &RunContext,
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    let (message, repo) = if args.message.is_none() && is_terminal {
-        let (editor_spec, template, repo_root, config, colocated, signer_kind) = {
+    let (message, repo, pre_editor_scan) = if args.message.is_none() && is_terminal {
+        let (editor_spec, template, repo_root, config, colocated, signer_kind, pre_scan) = {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
             let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
                 crate::hooks::SignerKind::Agent
@@ -91,6 +105,10 @@ fn save_with_terminal(
             }
 
             let idx = super::open_index_read_only(&repo)?;
+            let view_id = idx.current_view().cloned();
+            let ops_len = idx.ops().len();
+            let wc_state_stamp = file_stamp(&crate::wc::state::path(&repo));
+            let wc_journal_stamp = file_stamp(&crate::wc::state::journal_path(&repo));
             let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
             let scan = crate::wc::scan::scan_revision_with_store(&repo, &idx, &include, &overlay)?;
@@ -98,12 +116,9 @@ fn save_with_terminal(
             let current = match &scan.changed {
                 Some((_, snap_rev)) => load_change(&overlay, snap_rev)?,
                 None => {
-                    let view_id = idx
-                        .current_view()
-                        .cloned()
-                        .ok_or(KernelError::InvalidParams(
-                            "save needs the init operation first",
-                        ))?;
+                    let view_id = view_id.clone().ok_or(KernelError::InvalidParams(
+                        "save needs the init operation first",
+                    ))?;
                     let view = load_view(&overlay, &view_id)?;
                     load_change(&overlay, &view.working_copy)?
                 }
@@ -124,6 +139,14 @@ fn save_with_terminal(
             let template = save_editor_template(&diff);
             let editor_spec = editor::resolve_editor_for_repo(&repo)?;
             let colocated = crate::git::colocate::is_colocated(&repo);
+            let pre_scan = PreEditorScan {
+                overlay: overlay.into_detached(),
+                scan,
+                view_id,
+                ops_len,
+                wc_state_stamp,
+                wc_journal_stamp,
+            };
             (
                 editor_spec,
                 template,
@@ -131,12 +154,13 @@ fn save_with_terminal(
                 repo.config().clone(),
                 colocated,
                 signer_kind,
+                pre_scan,
             )
         };
         // `repo` and its read lock are dropped before spawning the editor or any hook.
-        let final_message = if args.no_verify {
+        let (final_message, hooks_ran) = if args.no_verify {
             eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
-            editor::prompt_message_with(&editor_spec, &template)?
+            (editor::prompt_message_with(&editor_spec, &template)?, false)
         } else {
             let prepared_template = crate::hooks::run_prepare_commit_msg(
                 &repo_root,
@@ -147,13 +171,22 @@ fn save_with_terminal(
                 None,
             )?;
             let prompted = editor::prompt_message_with(&editor_spec, &prepared_template)?;
-            if crate::hooks::has_pre_save_hooks(&repo_root, &config, colocated)? {
+            let hooks_ran = crate::hooks::has_pre_save_hooks(&repo_root, &config, colocated)?;
+            if hooks_ran {
                 crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
             }
-            crate::hooks::run_commit_msg(&repo_root, &config, colocated, signer_kind, &prompted)?
+            let final_msg = crate::hooks::run_commit_msg(
+                &repo_root,
+                &config,
+                colocated,
+                signer_kind,
+                &prompted,
+            )?;
+            (final_msg, hooks_ran)
         };
+        let pre_editor_scan = (!hooks_ran).then_some(pre_scan);
         let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-        (Some(final_message), repo)
+        (Some(final_message), repo, pre_editor_scan)
     } else {
         let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
         let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
@@ -198,7 +231,7 @@ fn save_with_terminal(
                 repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
             }
         }
-        (resolved_message, repo)
+        (resolved_message, repo, None)
     };
 
     let mut idx = super::open_index_write(&repo)?;
@@ -206,13 +239,40 @@ fn save_with_terminal(
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
     let batch = repo.store().batch();
-    let scan = crate::wc::scan::scan_revision_with_store_and_context(
-        &repo,
-        &idx,
-        &include,
-        &batch,
-        Some(&mut bridge),
-    )?;
+    let scan = if let Some(pre) = pre_editor_scan {
+        let can_reuse = pre.scan.report.warnings.is_empty()
+            && pre.scan.report.too_large.is_empty()
+            && idx.current_view() == pre.view_id.as_ref()
+            && idx.ops().len() == pre.ops_len
+            && file_stamp(&crate::wc::state::path(&repo)) == pre.wc_state_stamp
+            && file_stamp(&crate::wc::state::journal_path(&repo)) == pre.wc_journal_stamp
+            && crate::wc::scan::verify_wc_matches_state_with_context(
+                &repo,
+                &pre.scan.state,
+                Some(&mut bridge),
+            )?;
+        if can_reuse {
+            pre.overlay.persist_into(&batch)?;
+            pre.scan
+        } else {
+            drop(pre);
+            crate::wc::scan::scan_revision_with_store_and_context(
+                &repo,
+                &idx,
+                &include,
+                &batch,
+                Some(&mut bridge),
+            )?
+        }
+    } else {
+        crate::wc::scan::scan_revision_with_store_and_context(
+            &repo,
+            &idx,
+            &include,
+            &batch,
+            Some(&mut bridge),
+        )?
+    };
     let proof_path = if signer.is_agent() {
         let resolved = signer.resolve()?;
         let intent = message.as_deref().unwrap_or("").as_bytes();
