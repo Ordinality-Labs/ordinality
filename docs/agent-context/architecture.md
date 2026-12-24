@@ -11,7 +11,7 @@
 - `crates/pqvcs-cli/` - `ord` binary, CLI command orchestration, proof/rehearse orchestration, compatibility re-exports, and integration tests.
 - `crates/pqvcs-hosted-client/` - standalone hosted mTLS client transport (`pqvcs-hosted-net` + `pqvcs-wire`) kept out of `pqvcs-cli`.
 - `crates/pqvcs-wire/` - sans-I/O portable wire, policy, enrollment, and proof-carrying change codecs and verifiers.
-- `crates/pqvcs-wire-test-support/` - dev-only independent byte encoders for `pqvcs-wire` and `pqvcs-server-core` tests.
+- `crates/pqvcs-wire-test-support/` - dev-only independent byte encoders for `pqvcs-wire` and `pqvcs-server-*` tests.
 - `crates/pqvcs-server-admission/` - sans-I/O server admission, object transfer, status routing, fault runners, and release closure.
 - `crates/pqvcs-server-concealment/` - sans-I/O server concealment ACL and borrow-checked `ScopePermit`.
 - `crates/pqvcs-server-foundation/` - sans-I/O server foundation types: identities, time, record codec, wire constants, config, seams, and storage.
@@ -26,6 +26,8 @@
 - `crates/pqvcs-hosted-net/` - mTLS 1.3 hosted transport layer.
 - `crates/pqvcs-hosted-store/` - fenced PostgreSQL hosted store and custody adapters.
 - `crates/pqvcs-hosted-service/` - hosted service dispatch, admission, and standalone daemon binaries.
+- `crates/pqvcs-m8-production-adapter/` - standalone M8 production qualification adapter executable.
+- `crates/pqvcs-m8-production-service/` - standalone M8 production TLS hosted-service executable.
 - `crates/pqvcs-nextest-adapter-common/` - shared cargo-nextest subprocess runner and JSON evidence parsers for qualification adapters.
 - `crates/pqvcs-evidence-gate-adapter/` - strict JSON evidence and handoff adapters.
 - `crates/pqvcs-feature-qualification-adapter/` - feature qualification executable adapter.
@@ -38,6 +40,6 @@
 ## Entry points
 
 - Workspace dependencies and profiles: `Cargo.toml`.
-- CLI: `crates/pqvcs-cli/src/{main,lib,cli}.rs`, `crates/pqvcs-cli/src/commands/`, `crates/pqvcs-cli-core/src/{lib,repo,ops}.rs`, `wc/`, `git/`.
+- CLI: `crates/pqvcs-cli/src/{main,lib,cli}.rs`, `crates/pqvcs-cli/src/commands/`, `crates/pqvcs-cli-core/src/{lib,repo,ops}.rs`, `crates/pqvcs-cli-core/src/wc/`, `crates/pqvcs-cli-wc/src/wc/`, `crates/pqvcs-cli-git/src/git/`.
 - Kernel / server APIs: `crates/pqvcs-kernel/src/lib.rs`, `crates/pqvcs-server-*/src/lib.rs`.
 - Verification: `scripts/check.sh`, `scripts/check.ps1`, `.github/workflows/check.yml`.

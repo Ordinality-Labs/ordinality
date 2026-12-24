@@ -450,7 +450,7 @@ fn status_skips_noop_wc_state_rewrite_and_upgrades_freshness() {
         .get(&b"tracked.txt"[..])
         .unwrap()
         .clone();
-    assert!(before_state.is_fresh(&rec, rec.size, rec.mtime_ns));
+    assert!(before_state.is_fresh(&rec, rec.size, rec.mtime_ns, rec.fingerprint));
 
     // Clean status on an already-fresh wc-state must not rewrite wc-state.
     let out = ord.run(["status"]);
@@ -464,7 +464,7 @@ fn status_skips_noop_wc_state_rewrite_and_upgrades_freshness() {
     // Rewind written_ms within FAST_PATH_MARGIN_NS so the record is not yet fresh.
     let mut stale_state = before_state;
     stale_state.written_ms = rec.mtime_ns / 1_000_000;
-    assert!(!stale_state.is_fresh(&rec, rec.size, rec.mtime_ns));
+    assert!(!stale_state.is_fresh(&rec, rec.size, rec.mtime_ns, rec.fingerprint));
     stale_state.save(&open_repo(&ord, LockMode::Write)).unwrap();
 
     // Status now upgrades written_ms so future scans can take the fast path.
@@ -472,5 +472,302 @@ fn status_skips_noop_wc_state_rewrite_and_upgrades_freshness() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let upgraded_state = WcState::load(&open_repo(&ord, LockMode::Read)).unwrap();
     assert!(upgraded_state.written_ms > stale_state.written_ms);
-    assert!(upgraded_state.is_fresh(&rec, rec.size, rec.mtime_ns));
+    assert!(upgraded_state.is_fresh(&rec, rec.size, rec.mtime_ns, rec.fingerprint));
+}
+
+#[cfg(unix)]
+#[test]
+fn status_within_one_second_after_save_skips_rehash_and_delayed_wc_state_rewrite() {
+    let ord = OrdHarness::shared("status-subsec-fast-path");
+    init(&ord);
+
+    let big = ord.work().join("big.bin");
+    fs::write(&big, vec![b'a'; 512 * 1024]).unwrap();
+    let meta = fs::symlink_metadata(&big).unwrap();
+    if pqvcs_cli::wc::state::mtime_ns(&meta).is_multiple_of(1_000_000_000) {
+        return;
+    }
+
+    // Settle past the 1 ms fingerprint margin (well inside 1s), then save.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let save_out = ord.run(["save", "-m", "add big file"]);
+    assert_eq!(
+        save_out.status.code(),
+        Some(0),
+        "{}",
+        text(&save_out.stderr)
+    );
+
+    let wc_state_path = ord.work().join(".ord/wc-state");
+    let wc_journal_path = ord.work().join(".ord/wc-state.journal");
+    let before_state_bytes = fs::read(&wc_state_path).unwrap();
+    let before_journal_bytes = fs::read(&wc_journal_path).ok();
+
+    // Run `ord status` in-process within 1 second: must not open/re-hash big.bin.
+    pqvcs_cli::wc::scan::reset_file_open_count();
+    let ctx = pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
+        .unwrap()
+        .with_key_store_dir(ord.key_dir());
+    let status_args = pqvcs_cli::commands::status::StatusArgs::default();
+    pqvcs_cli::commands::status::status(&status_args, &ctx).unwrap();
+    assert_eq!(
+        pqvcs_cli::wc::scan::file_open_count(),
+        0,
+        "ord status within 1s after save must not open or re-hash unchanged files"
+    );
+    assert_eq!(fs::read(&wc_state_path).unwrap(), before_state_bytes);
+    assert_eq!(fs::read(&wc_journal_path).ok(), before_journal_bytes);
+
+    // After 2 seconds elapse, `ord status` must still not rewrite `.ord/wc-state`.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    pqvcs_cli::wc::scan::reset_file_open_count();
+    pqvcs_cli::commands::status::status(&status_args, &ctx).unwrap();
+    assert_eq!(pqvcs_cli::wc::scan::file_open_count(), 0);
+    assert_eq!(
+        fs::read(&wc_state_path).unwrap(),
+        before_state_bytes,
+        "ord status after 2s must not rewrite .ord/wc-state when no files changed"
+    );
+    assert_eq!(
+        fs::read(&wc_journal_path).ok(),
+        before_journal_bytes,
+        "ord status after 2s must not append to .ord/wc-state.journal when no files changed"
+    );
+}
+
+fn snapshot_dir_tree(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    fn walk(
+        base: &std::path::Path,
+        dir: &std::path::Path,
+        out: &mut Vec<(std::path::PathBuf, Vec<u8>)>,
+    ) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let rel = path.strip_prefix(base).unwrap().to_path_buf();
+            if meta.is_dir() {
+                walk(base, &path, out);
+            } else if meta.is_file() {
+                // Skip the advisory lock file whose existence/contents may be touched by open().
+                if rel.file_name().and_then(|n| n.to_str()) == Some("lock") {
+                    continue;
+                }
+                out.push((rel, fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if root.exists() {
+        walk(root, root, &mut out);
+    }
+    out
+}
+
+#[test]
+fn status_no_snapshot_reports_dirty_changes_without_mutating_ord() {
+    let ord = OrdHarness::shared("status-no-snapshot-dirty");
+    fs::write(ord.work().join("base.txt"), b"before\n").unwrap();
+    fs::write(ord.work().join("crlf.txt"), b"a\nb\n").unwrap();
+    fs::write(ord.work().join("delete.txt"), b"delete\n").unwrap();
+    init(&ord);
+    save_fixture(&ord);
+
+    let config_path = ord.work().join(".ord/config");
+    let config = fs::read_to_string(&config_path)
+        .unwrap()
+        .replace("max_new_file_size = 1048576", "max_new_file_size = 16");
+    fs::write(&config_path, config).unwrap();
+
+    fs::write(ord.work().join("base.txt"), b"after\n").unwrap();
+    fs::write(ord.work().join("crlf.txt"), b"a\r\nb\r\n").unwrap();
+    fs::remove_file(ord.work().join("delete.txt")).unwrap();
+    fs::write(ord.work().join("new.txt"), b"new\n").unwrap();
+    fs::write(ord.work().join("big.bin"), [7u8; 17]).unwrap();
+
+    let oplog_path = ord.work().join(".ord/oplog");
+    let oplog_len_before = fs::metadata(&oplog_path).unwrap().len();
+    let ops_before = {
+        let repo = open_repo(&ord, LockMode::Read);
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+        idx.ops().len()
+    };
+    let ord_tree_before = snapshot_dir_tree(&ord.work().join(".ord"));
+
+    let out = ord.run(["status", "--no-snapshot"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("working copy: "), "{stdout}");
+    assert!(stdout.contains("parent: sha384:"), "{stdout}");
+    assert!(stdout.contains("  added new.txt"), "{stdout}");
+    assert!(stdout.contains("  modified base.txt"), "{stdout}");
+    assert!(
+        stdout.contains("  modified crlf.txt (line endings only)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("  deleted delete.txt"), "{stdout}");
+    assert!(
+        stdout.contains("big.bin (17 bytes); add with: ord save --include big.bin"),
+        "{stdout}"
+    );
+
+    let json_out = ord.run(["status", "--no-snapshot", "--json"]);
+    assert_eq!(
+        json_out.status.code(),
+        Some(0),
+        "{}",
+        text(&json_out.stderr)
+    );
+    let json_stdout = text(&json_out.stdout);
+    assert!(
+        json_stdout.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":true,\"data\":{"
+        ),
+        "{json_stdout}"
+    );
+    for expected in [
+        "\"working_copy\":\"",
+        "\"working_copy_prefix\":\"",
+        "\"parent\":\"sha384:",
+        "\"parent_prefix\":\"sha384:",
+        "{\"path\":\"base.txt\",\"kind\":\"modified\",\"line_endings\":\"none\"}",
+        "{\"path\":\"crlf.txt\",\"kind\":\"modified\",\"line_endings\":\"only\"}",
+        "{\"path\":\"delete.txt\",\"kind\":\"deleted\"}",
+        "{\"path\":\"new.txt\",\"kind\":\"added\"}",
+        "\"conflicts\":[]",
+        "\"unmaterialized_paths\":[]",
+        "\"pending_paths\":[]",
+        "\"too_large\":[{\"path\":\"big.bin\",\"bytes\":17}]",
+        "\"rescues\":[]",
+        "\"portability_warnings\":[]",
+        "\"git\":null",
+        "\"warnings\":[]",
+    ] {
+        assert!(
+            json_stdout.contains(expected),
+            "missing {expected} in {json_stdout}"
+        );
+    }
+
+    let oplog_len_after = fs::metadata(&oplog_path).unwrap().len();
+    let ops_after = {
+        let repo = open_repo(&ord, LockMode::Read);
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+        idx.ops().len()
+    };
+    assert_eq!(ops_after, ops_before, "oplog op count must not change");
+    assert_eq!(
+        oplog_len_after, oplog_len_before,
+        "oplog byte length must not change"
+    );
+    let ord_tree_after = snapshot_dir_tree(&ord.work().join(".ord"));
+    assert_eq!(
+        ord_tree_after, ord_tree_before,
+        "--no-snapshot must not write or modify any files under .ord/"
+    );
+}
+
+#[test]
+fn status_no_snapshot_succeeds_under_concurrent_read_lock() {
+    let ord = OrdHarness::shared("status-no-snapshot-read-lock");
+    fs::write(ord.work().join("file.txt"), b"v1\n").unwrap();
+    init(&ord);
+    save_fixture(&ord);
+    fs::write(ord.work().join("file.txt"), b"v2\n").unwrap();
+
+    let _held_read_lock = open_repo(&ord, LockMode::Read);
+
+    let out = ord.run(["status", "--no-snapshot"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("  modified file.txt"), "{stdout}");
+}
+
+#[test]
+fn status_no_snapshot_succeeds_without_device_key_store() {
+    let ord = OrdHarness::new("status-no-snapshot-no-key");
+    fs::write(ord.work().join("file.txt"), b"v1\n").unwrap();
+    init(&ord);
+    save_fixture(&ord);
+    fs::write(ord.work().join("file.txt"), b"v2\n").unwrap();
+
+    let missing_key_dir = ord.key_dir().parent().unwrap().join("missing-keys");
+    assert!(!missing_key_dir.exists());
+
+    let out = ord
+        .command_in(&ord.work(), ["status", "--no-snapshot", "--json"])
+        .env("PQVCS_KEY_DIR", &missing_key_dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("{\"path\":\"file.txt\",\"kind\":\"modified\",\"line_endings\":\"none\"}"),
+        "{stdout}"
+    );
+    assert!(
+        !missing_key_dir.exists(),
+        "status --no-snapshot must not access or create KeyStore"
+    );
+}
+
+#[test]
+fn status_no_snapshot_colocated_git_writes_zero_files() {
+    let ord = OrdHarness::new("status-no-snapshot-colocated");
+    let init_out = ord.run(["init"]);
+    assert_eq!(
+        init_out.status.code(),
+        Some(0),
+        "{}",
+        text(&init_out.stderr)
+    );
+    if !ord.work().join(".git").exists() {
+        return;
+    }
+
+    fs::write(ord.work().join("tracked.txt"), b"hello\n").unwrap();
+    let save_out = ord.run(["save", "-m", "initial"]);
+    assert_eq!(
+        save_out.status.code(),
+        Some(0),
+        "{}",
+        text(&save_out.stderr)
+    );
+
+    // Remove config-cache if present to ensure cache-miss read-only path writes nothing.
+    let config_cache = ord.work().join(".ord/git/config-cache");
+    if config_cache.exists() {
+        fs::remove_file(&config_cache).unwrap();
+    }
+
+    fs::write(ord.work().join("tracked.txt"), b"edited\n").unwrap();
+    let ord_tree_before = snapshot_dir_tree(&ord.work().join(".ord"));
+    let git_tree_before = snapshot_dir_tree(&ord.work().join(".git"));
+
+    let out = ord.run(["status", "--no-snapshot", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout
+            .contains("{\"path\":\"tracked.txt\",\"kind\":\"modified\",\"line_endings\":\"none\"}"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("\"git\":{\"status\":\"active\","),
+        "{stdout}"
+    );
+
+    assert_eq!(
+        snapshot_dir_tree(&ord.work().join(".ord")),
+        ord_tree_before,
+        "--no-snapshot must not write under .ord/ in colocated mode"
+    );
+    assert_eq!(
+        snapshot_dir_tree(&ord.work().join(".git")),
+        git_tree_before,
+        "--no-snapshot must not write under .git/ in colocated mode"
+    );
 }

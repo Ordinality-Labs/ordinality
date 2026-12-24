@@ -7,8 +7,8 @@
 //! This format is a draft in the early developer preview and is not frozen.
 //!
 //! Publication is two-phase and atomic:
-//! 1. Write `.pack` to a temp file, `sync_all`, rename to `pack-<id>.pack`, `sync_dir`.
-//! 2. Write `.idx` to a temp file, `sync_all`, rename to `pack-<id>.idx`, `sync_dir`.
+//! 1. Write `.pack` to a temp file, `sync_data`, rename to `pack-<id>.pack`, `sync_dir`.
+//! 2. Write `.idx` to a temp file, `sync_data`, rename to `pack-<id>.idx`, `sync_dir`.
 //!
 //! Readers discover published packs solely through `*.idx` files. A crash before
 //! step 2 completes leaves an orphaned `.pack` (or `.tmp-*`) ignored by readers
@@ -23,6 +23,7 @@ use super::fs::{create_dirs_durably, create_temp, sync_dir, MAX_OBJECT_LEN};
 use super::verified;
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
+use crate::log::combine_prefix_crc;
 use crate::regular_file;
 
 const PACK_MAGIC: &[u8; 8] = b"ORDPACK\x01";
@@ -529,24 +530,14 @@ pub(crate) mod publish_hook {
     }
 }
 
-struct EncodedPackEntry {
-    entry_hdr: [u8; ENTRY_HEADER_LEN],
-    compressed: Option<Vec<u8>>,
-    entry_crc_bytes: [u8; ENTRY_CRC_LEN],
-    uncompressed_len: u32,
-    stored_len: u32,
-}
-
 fn write_pack_chunk(
     writer: &mut impl Write,
     hash: &mut aws_lc_rs::digest::Context,
-    crc: &mut u32,
     off: &mut u64,
     chunk: &[u8],
 ) -> io::Result<()> {
     writer.write_all(chunk)?;
     hash.update(chunk);
-    *crc = crc32c::crc32c_append(*crc, chunk);
     let len_u64 =
         u64::try_from(chunk.len()).map_err(|_| invalid_data("pack chunk length overflow"))?;
     *off = off
@@ -555,70 +546,37 @@ fn write_pack_chunk(
     Ok(())
 }
 
-/// Writes `objects` into a new compressed `.pack` and sorted `.idx` under `packs_dir`,
-/// publishing `.pack` then `.idx` atomically with fsync.
+/// Streams objects identified by `ids` into a new compressed `.pack` and sorted
+/// `.idx` under `packs_dir`, publishing `.pack` then `.idx` atomically with fsync.
 ///
-/// Every object in `objects` must use `alg`. Duplicate `ObjectId`s are deduplicated.
-pub(crate) fn write_pack(
+/// Target IDs are validated, sorted by digest, and deduplicated before streaming
+/// so entries are written in deterministic order and only one raw + compressed
+/// object payload is held in memory at a time.
+pub(crate) fn write_pack_stream<F>(
     packs_dir: &Path,
     alg: HashAlgorithm,
-    mut objects: Vec<(ObjectId, Vec<u8>)>,
-) -> Result<PackSummary, KernelError> {
-    if objects.is_empty() {
+    mut ids: Vec<ObjectId>,
+    mut load_object: F,
+) -> Result<PackSummary, KernelError>
+where
+    F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
+{
+    if ids.is_empty() {
         return Err(KernelError::InvalidParams("cannot write an empty packfile"));
     }
-    for (id, bytes) in &objects {
+    for id in &ids {
         if id.alg() != alg {
             return Err(KernelError::InvalidParams(
                 "packfile objects must share one hash algorithm",
             ));
         }
-        if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_OBJECT_LEN) {
-            return Err(
-                io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB").into(),
-            );
-        }
     }
 
-    objects.sort_by(|a, b| a.0.digest().cmp(b.0.digest()));
-    objects.dedup_by(|a, b| a.0 == b.0);
+    ids.sort_by(|a, b| a.digest().cmp(b.digest()));
+    ids.dedup();
 
-    let count_u32 = u32::try_from(objects.len())
+    let count_u32 = u32::try_from(ids.len())
         .map_err(|_| KernelError::InvalidParams("too many objects for one packfile"))?;
-
-    let encoded_entries = super::try_map_parallel(&objects, |(_, raw)| {
-        let uncompressed_len =
-            u32::try_from(raw.len()).map_err(|_| invalid_data("object length exceeds u32"))?;
-        let compressed = lz4_flex::block::compress(raw);
-        let (comp, compressed_opt) = if compressed.len() < raw.len() {
-            (COMP_LZ4, Some(compressed))
-        } else {
-            (COMP_RAW, None)
-        };
-        let payload = compressed_opt.as_deref().unwrap_or(raw.as_slice());
-        let stored_len =
-            u32::try_from(payload.len()).map_err(|_| invalid_data("stored length exceeds u32"))?;
-
-        let mut entry_hdr = [0u8; ENTRY_HEADER_LEN];
-        if let Some(slot) = entry_hdr.get_mut(0) {
-            *slot = comp;
-        }
-        if let Some(slot) = entry_hdr.get_mut(1..5) {
-            slot.copy_from_slice(&uncompressed_len.to_be_bytes());
-        }
-        if let Some(slot) = entry_hdr.get_mut(5..9) {
-            slot.copy_from_slice(&stored_len.to_be_bytes());
-        }
-        let mut entry_crc = crc32c::crc32c(&entry_hdr);
-        entry_crc = crc32c::crc32c_append(entry_crc, payload);
-        Ok(EncodedPackEntry {
-            entry_hdr,
-            compressed: compressed_opt,
-            entry_crc_bytes: entry_crc.to_be_bytes(),
-            uncompressed_len,
-            stored_len,
-        })
-    })?;
 
     create_dirs_durably(packs_dir)?;
     let (pack_temp, pack_file) = create_temp(packs_dir)?;
@@ -638,55 +596,71 @@ pub(crate) fn write_pack(
         HashAlgorithm::Sha384 => &aws_lc_rs::digest::SHA384,
         HashAlgorithm::Sha512 => &aws_lc_rs::digest::SHA512,
     });
-    let mut pack_crc: u32 = 0;
+    let mut pack_crc: u32 = crc32c::crc32c(&pack_header);
     let mut offset: u64 = 0;
 
     let build_result: Result<(Vec<IndexEntry>, u64, u64), KernelError> = (|| {
         let mut pack_writer = io::BufWriter::with_capacity(PACK_WRITE_BUF_CAPACITY, pack_file);
-        write_pack_chunk(
-            &mut pack_writer,
-            &mut hash_ctx,
-            &mut pack_crc,
-            &mut offset,
-            &pack_header,
-        )?;
+        write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, &pack_header)?;
 
-        let mut index_entries = Vec::with_capacity(objects.len());
+        let mut index_entries = Vec::with_capacity(ids.len());
         let mut total_uncompressed: u64 = 0;
 
-        for ((id, raw), entry) in objects.iter().zip(encoded_entries.iter()) {
-            let entry_offset = offset;
-            total_uncompressed =
-                total_uncompressed.saturating_add(u64::from(entry.uncompressed_len));
-            let payload = entry.compressed.as_deref().unwrap_or(raw.as_slice());
+        for id in &ids {
+            let raw = load_object(id)?;
+            if u64::try_from(raw.len()).map_or(true, |n| n > MAX_OBJECT_LEN) {
+                return Err(
+                    io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB").into(),
+                );
+            }
+            let uncompressed_len =
+                u32::try_from(raw.len()).map_err(|_| invalid_data("object length exceeds u32"))?;
+            let compressed = lz4_flex::block::compress(&raw);
+            let (comp, payload) = if compressed.len() < raw.len() {
+                (COMP_LZ4, compressed.as_slice())
+            } else {
+                (COMP_RAW, raw.as_slice())
+            };
+            let stored_len = u32::try_from(payload.len())
+                .map_err(|_| invalid_data("stored length exceeds u32"))?;
 
+            let mut entry_hdr = [0u8; ENTRY_HEADER_LEN];
+            if let Some(slot) = entry_hdr.get_mut(0) {
+                *slot = comp;
+            }
+            if let Some(slot) = entry_hdr.get_mut(1..5) {
+                slot.copy_from_slice(&uncompressed_len.to_be_bytes());
+            }
+            if let Some(slot) = entry_hdr.get_mut(5..9) {
+                slot.copy_from_slice(&stored_len.to_be_bytes());
+            }
+            let mut entry_crc = crc32c::crc32c(&entry_hdr);
+            entry_crc = crc32c::crc32c_append(entry_crc, payload);
+            let entry_crc_bytes = entry_crc.to_be_bytes();
+
+            let entry_offset = offset;
+            total_uncompressed = total_uncompressed.saturating_add(u64::from(uncompressed_len));
+
+            write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, &entry_hdr)?;
+            write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, payload)?;
             write_pack_chunk(
                 &mut pack_writer,
                 &mut hash_ctx,
-                &mut pack_crc,
                 &mut offset,
-                &entry.entry_hdr,
+                &entry_crc_bytes,
             )?;
-            write_pack_chunk(
-                &mut pack_writer,
-                &mut hash_ctx,
-                &mut pack_crc,
-                &mut offset,
-                payload,
-            )?;
-            write_pack_chunk(
-                &mut pack_writer,
-                &mut hash_ctx,
-                &mut pack_crc,
-                &mut offset,
-                &entry.entry_crc_bytes,
-            )?;
+
+            let entry_body_len = ENTRY_HEADER_LEN
+                .checked_add(payload.len())
+                .ok_or_else(|| invalid_data("pack entry length overflow"))?;
+            pack_crc = combine_prefix_crc(pack_crc, entry_crc, entry_body_len);
+            pack_crc = crc32c::crc32c_append(pack_crc, &entry_crc_bytes);
 
             index_entries.push(IndexEntry {
                 digest: id.digest().to_vec(),
                 offset: entry_offset,
-                stored_len: entry.stored_len,
-                uncompressed_len: entry.uncompressed_len,
+                stored_len,
+                uncompressed_len,
             });
         }
 
@@ -697,7 +671,7 @@ pub(crate) fn write_pack(
             .checked_add(u64::try_from(TRAILER_LEN).unwrap_or(4))
             .ok_or_else(|| invalid_data("pack total length overflow"))?;
         let pack_file = pack_writer.into_inner().map_err(|e| e.into_error())?;
-        pack_file.sync_all()?;
+        pack_file.sync_data()?;
         Ok((index_entries, total_uncompressed, pack_bytes))
     })();
 
@@ -767,7 +741,7 @@ pub(crate) fn write_pack(
     let (idx_temp, mut idx_file) = create_temp(packs_dir)?;
     let idx_write = idx_file
         .write_all(&idx_bytes_buf)
-        .and_then(|()| idx_file.sync_all())
+        .and_then(|()| idx_file.sync_data())
         .and_then(|()| {
             drop(idx_file);
             fs::rename(&idx_temp, &idx_path)
@@ -792,187 +766,28 @@ pub(crate) fn write_pack(
     })
 }
 
+/// Writes `objects` into a new compressed `.pack` and sorted `.idx` under `packs_dir`,
+/// publishing `.pack` then `.idx` atomically with fsync.
+///
+/// Every object in `objects` must use `alg`. Duplicate `ObjectId`s are deduplicated.
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::encoding::Canonical;
-    use crate::object::Blob;
-    use crate::store::test_dir::TestDir;
-
-    #[test]
-    fn round_trip_compressed_and_raw_objects() {
-        let dir = TestDir::new("pack-roundtrip");
-        let packs = dir.path().join("packs");
-
-        // Highly compressible blob
-        let compressible = Blob {
-            content: vec![b'A'; 16_384],
-        }
-        .encode()
-        .unwrap();
-        let id1 = ObjectId::of_encoded(HashAlgorithm::Sha384, &compressible);
-
-        // Tiny / incompressible blob
-        let tiny = Blob {
-            content: b"hi".to_vec(),
-        }
-        .encode()
-        .unwrap();
-        let id2 = ObjectId::of_encoded(HashAlgorithm::Sha384, &tiny);
-
-        // Random incompressible blob
-        let mut rand_bytes = vec![0u8; 4096];
-        aws_lc_rs::rand::fill(&mut rand_bytes).unwrap();
-        let random_blob = Blob {
-            content: rand_bytes,
-        }
-        .encode()
-        .unwrap();
-        let id3 = ObjectId::of_encoded(HashAlgorithm::Sha384, &random_blob);
-
-        let summary = write_pack(
-            &packs,
-            HashAlgorithm::Sha384,
-            vec![
-                (id1.clone(), compressible.clone()),
-                (id2.clone(), tiny.clone()),
-                (id3.clone(), random_blob.clone()),
-                // Duplicate should be deduplicated
-                (id1.clone(), compressible.clone()),
-            ],
-        )
-        .unwrap();
-
-        assert_eq!(summary.object_count, 3);
-        assert!(
-            summary.pack_bytes < summary.uncompressed_bytes,
-            "expected compression: pack={} uncompressed={}",
-            summary.pack_bytes,
-            summary.uncompressed_bytes
-        );
-
-        assert!(contains_in_packs(&packs, &id1).unwrap());
-        assert!(contains_in_packs(&packs, &id2).unwrap());
-        assert!(contains_in_packs(&packs, &id3).unwrap());
-        assert_eq!(get_from_packs(&packs, &id1).unwrap(), Some(compressible));
-        assert_eq!(get_from_packs(&packs, &id2).unwrap(), Some(tiny));
-        assert_eq!(get_from_packs(&packs, &id3).unwrap(), Some(random_blob));
-
-        let missing = ObjectId::of_encoded(HashAlgorithm::Sha384, b"missing");
-        assert!(!contains_in_packs(&packs, &missing).unwrap());
-        assert_eq!(get_from_packs(&packs, &missing).unwrap(), None);
+pub(crate) fn write_pack(
+    packs_dir: &Path,
+    alg: HashAlgorithm,
+    objects: Vec<(ObjectId, Vec<u8>)>,
+) -> Result<PackSummary, KernelError> {
+    let mut ids = Vec::with_capacity(objects.len());
+    let mut payloads = std::collections::HashMap::with_capacity(objects.len());
+    for (id, bytes) in objects {
+        ids.push(id.clone());
+        payloads.entry(id).or_insert(bytes);
     }
-
-    #[test]
-    fn corrupt_pack_payload_returns_integrity_error() {
-        let dir = TestDir::new("pack-corrupt");
-        let packs = dir.path().join("packs");
-
-        let blob = Blob {
-            content: b"hello packfile world ".repeat(100),
-        }
-        .encode()
-        .unwrap();
-        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &blob);
-
-        let summary = write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), blob)]).unwrap();
-
-        // Flip a byte inside the pack payload
-        let mut data = fs::read(&summary.pack_path).unwrap();
-        let mid = data.len() / 2;
-        data[mid] ^= 0xFF;
-        fs::write(&summary.pack_path, &data).unwrap();
-
-        assert!(matches!(
-            get_from_packs(&packs, &id),
-            Err(KernelError::Integrity(ref got)) if *got == id
-        ));
-    }
-
-    #[test]
-    fn corrupt_index_returns_invalid_data() {
-        let dir = TestDir::new("idx-corrupt");
-        let packs = dir.path().join("packs");
-
-        let blob = Blob {
-            content: b"indexed".to_vec(),
-        }
-        .encode()
-        .unwrap();
-        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &blob);
-
-        let summary = write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), blob)]).unwrap();
-
-        let mut idx = fs::read(&summary.idx_path).unwrap();
-        idx[HEADER_LEN + 1] ^= 0x01;
-        fs::write(&summary.idx_path, &idx).unwrap();
-
-        assert!(matches!(
-            get_from_packs(&packs, &id),
-            Err(KernelError::Io(e)) if e.kind() == io::ErrorKind::InvalidData
-        ));
-    }
-
-    #[test]
-    fn simulated_crash_before_idx_publish_leaves_pack_orphaned() {
-        let dir = TestDir::new("pack-crash");
-        let packs = dir.path().join("packs");
-
-        let blob = Blob {
-            content: b"crash test".to_vec(),
-        }
-        .encode()
-        .unwrap();
-        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &blob);
-
-        publish_hook::fail_before_idx();
-        assert!(write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), blob)]).is_err());
-
-        // No published index exists, so readers ignore the orphaned .pack.
-        assert!(!contains_in_packs(&packs, &id).unwrap());
-        assert_eq!(get_from_packs(&packs, &id).unwrap(), None);
-
-        // Orphaned .pack is discoverable for GC cleanup.
-        let orphans = list_orphaned_packs(&packs).unwrap();
-        assert_eq!(orphans.len(), 1);
-    }
-
-    #[test]
-    fn write_pack_produces_byte_identical_pack_and_index_across_orders() {
-        let dir_a = TestDir::new("pack-det-a");
-        let dir_b = TestDir::new("pack-det-b");
-        let packs_a = dir_a.path().join("packs");
-        let packs_b = dir_b.path().join("packs");
-
-        let mut objects: Vec<(ObjectId, Vec<u8>)> = (0..64)
-            .map(|i| {
-                let content = if i % 3 == 0 {
-                    vec![u8::try_from(i).unwrap(); 2048]
-                } else {
-                    format!("deterministic-entry-{i}").into_bytes()
-                };
-                let encoded = Blob { content }.encode().unwrap();
-                let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &encoded);
-                (id, encoded)
-            })
-            .collect();
-
-        let sum_a = write_pack(&packs_a, HashAlgorithm::Sha384, objects.clone()).unwrap();
-        objects.reverse();
-        objects.push(objects[0].clone());
-        let sum_b = write_pack(&packs_b, HashAlgorithm::Sha384, objects).unwrap();
-
-        assert_eq!(sum_a.object_count, sum_b.object_count);
-        assert_eq!(sum_a.pack_bytes, sum_b.pack_bytes);
-        assert_eq!(sum_a.idx_bytes, sum_b.idx_bytes);
-        assert_eq!(sum_a.pack_path.file_name(), sum_b.pack_path.file_name());
-        assert_eq!(
-            fs::read(&sum_a.pack_path).unwrap(),
-            fs::read(&sum_b.pack_path).unwrap()
-        );
-        assert_eq!(
-            fs::read(&sum_a.idx_path).unwrap(),
-            fs::read(&sum_b.idx_path).unwrap()
-        );
-    }
+    write_pack_stream(packs_dir, alg, ids, |id| {
+        payloads
+            .remove(id)
+            .ok_or_else(|| KernelError::NotFound(id.clone()))
+    })
 }
+
+#[cfg(test)]
+mod tests;

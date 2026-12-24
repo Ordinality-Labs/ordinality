@@ -5,11 +5,10 @@ use std::collections::HashMap;
 use pqvcs_kernel::git::{GitCommitRecord, GitLink, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Change;
-use pqvcs_kernel::object::{inspect_object, InspectedObject, ObjectKind};
+use pqvcs_kernel::object::{inspect_object, ChildExpect, InspectedObject, ObjectKind};
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::{DecodeError, KernelError};
 
-use super::io_err;
 use crate::error::CliError;
 use crate::repo::Repo;
 
@@ -55,6 +54,18 @@ impl Expect {
         match self {
             Self::Chunk { len } => Some(len),
             _ => None,
+        }
+    }
+}
+
+impl From<ChildExpect> for Expect {
+    fn from(expect: ChildExpect) -> Self {
+        match expect {
+            ChildExpect::Change => Self::Change,
+            ChildExpect::Tree => Self::Tree,
+            ChildExpect::Chunk { len } => Self::Chunk { len },
+            ChildExpect::GitCommit => Self::GitCommit,
+            ChildExpect::Any => Self::Any,
         }
     }
 }
@@ -267,7 +278,7 @@ fn inspect_stored_object(store: &FsStore, id: &ObjectId) -> FetchOutcome {
             return Ok(Err(format!("object {shown} doesn't hash to its ID")))
         }
         Err(KernelError::Io(e)) => {
-            return Err(io_err(&store.object_path(id), e));
+            return Err(CliError::io(store.object_path(id), e));
         }
         Err(e) => return Err(e.into()),
     };
@@ -328,144 +339,46 @@ fn fetch_and_inspect_batch(store: &FsStore, ids: &[ObjectId]) -> Vec<Option<Fetc
 /// one already-inspected object without re-decoding.
 fn extract_inspected(inspected: InspectedObject) -> InspectedEntry {
     let kind = Some(inspected.kind());
-    match inspected {
-        InspectedObject::Chunk { len } => InspectedEntry {
-            kind,
-            chunk_len: Some(len),
-            children: Ok(Vec::new()),
-            retained: None,
-        },
-        InspectedObject::Blob { .. } | InspectedObject::AgentChangeWarrant(_) => InspectedEntry {
-            kind,
-            chunk_len: None,
-            children: Ok(Vec::new()),
-            retained: None,
-        },
-        InspectedObject::GitLink(link) => InspectedEntry {
-            kind,
-            chunk_len: None,
-            children: Ok(Vec::new()),
-            retained: Some(RetainedObject::GitLink(link)),
-        },
-        InspectedObject::View(view) => {
-            let children = std::iter::once(view.working_copy.clone())
-                .chain(view.branches().iter().map(|(_, id)| id.clone()))
-                .chain(view.tags().iter().map(|(_, id)| id.clone()))
-                .map(|id| (id, Expect::Change))
-                .collect();
-            InspectedEntry {
-                kind,
-                chunk_len: None,
-                children: Ok(children),
-                retained: None,
-            }
-        }
-        InspectedObject::Change(change) => {
-            let children = change
-                .parents
-                .iter()
-                .cloned()
-                .chain(change.predecessors.iter().cloned())
-                .map(|id| (id, Expect::Change))
-                .chain(std::iter::once((change.tree.clone(), Expect::Tree)))
-                .collect();
-            InspectedEntry {
-                kind,
-                chunk_len: None,
-                children: Ok(children),
-                retained: Some(RetainedObject::Change(change)),
-            }
-        }
-        InspectedObject::Tree(tree) => {
-            let children = tree
-                .entries()
-                .iter()
-                .map(|e| (e.target.clone(), Expect::Any))
-                .collect();
-            InspectedEntry {
-                kind,
-                chunk_len: None,
-                children: Ok(children),
-                retained: None,
-            }
-        }
-        InspectedObject::Conflict(c) => {
-            let children = [c.base, c.current, c.other]
-                .into_iter()
-                .filter_map(|side| side.target)
-                .map(|id| (id, Expect::Any))
-                .collect();
-            InspectedEntry {
-                kind,
-                chunk_len: None,
-                children: Ok(children),
-                retained: None,
-            }
-        }
-        InspectedObject::MultiConflict(c) => {
-            let children = c
-                .bases
-                .into_iter()
-                .chain(c.adds)
-                .filter_map(|side| side.target)
-                .map(|id| (id, Expect::Any))
-                .collect();
-            InspectedEntry {
-                kind,
-                chunk_len: None,
-                children: Ok(children),
-                retained: None,
-            }
-        }
+    let children = match &inspected {
         InspectedObject::FileManifest(manifest) => {
             let total = manifest
                 .chunks
                 .iter()
                 .try_fold(0u64, |sum, (_, len)| sum.checked_add(*len));
-            let children = if total != Some(manifest.total_length) {
+            if total != Some(manifest.total_length) {
                 Err("has a manifest whose chunk lengths don't add up to its total length".into())
             } else {
-                Ok(manifest
-                    .chunks
+                Ok(inspected
+                    .child_refs()
                     .into_iter()
-                    .map(|(id, len)| (id, Expect::Chunk { len }))
+                    .map(|child| (child.id, Expect::from(child.expect)))
                     .collect())
-            };
-            InspectedEntry {
-                kind,
-                chunk_len: None,
-                children,
-                retained: None,
             }
         }
-        InspectedObject::GitSync(sync) => {
-            let children = sync
-                .commits
-                .iter()
-                .cloned()
-                .map(|id| (id, Expect::GitCommit))
-                .chain(
-                    sync.revisions
-                        .iter()
-                        .cloned()
-                        .map(|id| (id, Expect::Change)),
-                )
-                .collect();
-            InspectedEntry {
-                kind,
-                chunk_len: None,
-                children: Ok(children),
-                retained: Some(RetainedObject::GitSync(sync)),
-            }
-        }
-        InspectedObject::GitCommit(commit) => {
-            let children = vec![(commit.revision.clone(), Expect::Change)];
-            InspectedEntry {
-                kind,
-                chunk_len: None,
-                children: Ok(children),
-                retained: Some(RetainedObject::GitCommit(commit)),
-            }
-        }
+        _ => Ok(inspected
+            .child_refs()
+            .into_iter()
+            .map(|child| (child.id, Expect::from(child.expect)))
+            .collect()),
+    };
+    let (chunk_len, retained) = match inspected {
+        InspectedObject::Chunk { len } => (Some(len), None),
+        InspectedObject::GitLink(link) => (None, Some(RetainedObject::GitLink(link))),
+        InspectedObject::Change(change) => (None, Some(RetainedObject::Change(change))),
+        InspectedObject::GitSync(sync) => (None, Some(RetainedObject::GitSync(sync))),
+        InspectedObject::GitCommit(commit) => (None, Some(RetainedObject::GitCommit(commit))),
+        InspectedObject::Blob { .. }
+        | InspectedObject::AgentChangeWarrant(_)
+        | InspectedObject::View(_)
+        | InspectedObject::Tree(_)
+        | InspectedObject::Conflict(_)
+        | InspectedObject::MultiConflict(_)
+        | InspectedObject::FileManifest(_) => (None, None),
+    };
+    InspectedEntry {
+        kind,
+        chunk_len,
+        children,
+        retained,
     }
 }
