@@ -20,6 +20,7 @@ use crate::repo::Repo;
 use crate::term::Style;
 use crate::wc::tree::TreeCache;
 
+pub(super) use crate::ops::take_reported_scope_violation;
 pub(crate) use crate::ops::{delegation_scope_patterns, enforce_agent_scope, uncovered_paths};
 pub(crate) use crate::prefs::normalize_scope_pattern;
 
@@ -77,7 +78,7 @@ pub(super) fn enforce_view_diff_scope(
         tree_cache.diff_paths_into(&before_change.tree, &after_change.tree, &mut changed_paths)?;
     }
     let paths: Vec<Vec<u8>> = changed_paths.into_iter().collect();
-    enforce_agent_scope(repo, agent, &paths, SystemClock.now())
+    crate::ops::enforce_agent_scope_unrecorded(repo, agent, &paths, SystemClock.now())
 }
 
 /// Appends `"scope"` and `"deny_paths"` JSON fields for `ord agent show --json`.
