@@ -22,6 +22,7 @@ EXPORT_ACTION_JS = ROOT / "actions" / "export-gha-cache-env" / "index.js"
 PRUNE_SCRIPT = ROOT / "scripts" / "prune-gha-target-caches.py"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 CHECK_SH = ROOT / "scripts" / "check.sh"
+GRAPH_HELPER = ROOT / "scripts" / "ci-scope-graph.py"
 
 
 def _parse_kv(text: str) -> dict[str, str]:
@@ -278,6 +279,59 @@ cat "{caches_file.as_posix()}"
             'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace --lib --tests',
             check_sh,
         )
+
+    def test_lane_cache_hash_is_scoped_to_transitive_crate_closure(self) -> None:
+        def run_hash(repo_dir: Path, lane: str) -> str:
+            res = subprocess.run(
+                [sys.executable, str(GRAPH_HELPER), "--repo-root", str(repo_dir), "--lane-cache-hash", lane],
+                capture_output=True, text=True, check=True,
+            )
+            digest = res.stdout.strip()
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            return digest
+
+        self.assertEqual(run_hash(ROOT, "NoDefaultBackend"), run_hash(ROOT, "NoDefaultTests"))
+        self.assertEqual(run_hash(ROOT, "FaultInjection"), run_hash(ROOT, "FaultTests"))
+        self.assertEqual(run_hash(ROOT, "E5"), run_hash(ROOT, "e5"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "lane_hash_ws"
+            (ws / "crates").mkdir(parents=True)
+            members = [
+                "pqvcs-kernel", "pqvcs-sign", "pqvcs-cli-core", "pqvcs-cli-wc", "pqvcs-cli-git",
+                "pqvcs-cli", "pqvcs-keystore", "pqvcs-e5-test-adapter", "pqvcs-server-admission",
+                "pqvcs-server-concealment", "pqvcs-server-foundation", "pqvcs-server-governance",
+                "pqvcs-server-hosted", "pqvcs-server-identity", "pqvcs-server-ops",
+                "pqvcs-server-proofs", "pqvcs-server-qualification", "pqvcs-unrelated",
+            ]
+            members_toml = ", ".join(f'"crates/{m}"' for m in members)
+            (ws / "Cargo.toml").write_text(
+                f'[workspace]\nresolver = "2"\nmembers = [{members_toml}]\n', encoding="utf-8"
+            )
+            for m in members:
+                crate_dir = ws / "crates" / m
+                (crate_dir / "src").mkdir(parents=True)
+                (crate_dir / "tests").mkdir(parents=True)
+                deps = '\n[dependencies]\npqvcs-kernel = { path = "../pqvcs-kernel" }\n' if m == "pqvcs-cli" else ""
+                (crate_dir / "Cargo.toml").write_text(
+                    f'[package]\nname = "{m}"\nversion = "0.1.0"\nedition = "2021"\n{deps}', encoding="utf-8"
+                )
+                (crate_dir / "src" / "lib.rs").write_text("pub fn v() -> u32 { 1 }\n", encoding="utf-8")
+                (crate_dir / "tests" / "it.rs").write_text("#[test] fn t() {}\n", encoding="utf-8")
+
+            base_fault, base_no_default = run_hash(ws, "FaultInjection"), run_hash(ws, "NoDefaultBackend")
+            (ws / "crates" / "pqvcs-unrelated" / "src" / "lib.rs").write_text(
+                "pub fn v() -> u32 { 2 }\n", encoding="utf-8"
+            )
+            self.assertEqual(run_hash(ws, "FaultInjection"), base_fault)
+            self.assertEqual(run_hash(ws, "NoDefaultBackend"), base_no_default)
+            (ws / "crates" / "pqvcs-kernel" / "tests" / "it.rs").write_text("#[test] fn t2() {}\n", encoding="utf-8")
+            self.assertEqual(run_hash(ws, "FaultInjection"), base_fault)
+            self.assertNotEqual(run_hash(ws, "NoDefaultBackend"), base_no_default)
+            (ws / "crates" / "pqvcs-kernel" / "src" / "lib.rs").write_text(
+                "pub fn v() -> u32 { 3 }\n", encoding="utf-8"
+            )
+            self.assertNotEqual(run_hash(ws, "FaultInjection"), base_fault)
 
 
 if __name__ == "__main__":

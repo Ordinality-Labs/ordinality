@@ -463,24 +463,28 @@ class CiScopeTest(unittest.TestCase):
                     },
                 )
 
-        for binary_replay_path in (
-            "docs/m8/test_qualification_cases.py",
-            "docs/m7/protected_journey_evidence.py",
-            "scripts/m8-check.py",
-            "scripts/m8_replay.py",
+        repo, base = self.init_workspace_repo()
+        for idx, binary_replay_path in enumerate(
+            (
+                "docs/m8/test_qualification_cases.py",
+                "docs/m7/protected_journey_evidence.py",
+                "scripts/m8-check.py",
+                "scripts/m8_replay.py",
+            )
         ):
             with self.subTest(binary_replay_path=binary_replay_path):
                 out_check = self.run_classify_stdin(
                     f"{binary_replay_path}\n", mode="check", include_metadata=True
                 )
+                self.assertEqual(out_check["binary_replay"], "true")
                 self.assertEqual(out_check["conformance_static"], "false")
                 self.assertEqual(out_check["tier"], "milestone-python")
                 self.assertEqual(
                     self.run_classify_stdin(f"{binary_replay_path}\n", mode="check"),
                     {
-                        "rust": "true",
-                        "linux_rust": "true",
-                        "windows_rust": "true",
+                        "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
                         "deps": "false",
                         "actions": "false",
                         "action_pins": "false",
@@ -490,6 +494,10 @@ class CiScopeTest(unittest.TestCase):
                         "sign_action": "false",
                     },
                 )
+                out_codeql = self.run_classify_stdin(
+                    f"{binary_replay_path}\n", mode="codeql", include_metadata=True
+                )
+                self.assertEqual(out_codeql["binary_replay"], "false")
                 self.assertEqual(
                     self.run_classify_stdin(f"{binary_replay_path}\n", mode="codeql"),
                     {
@@ -516,6 +524,51 @@ class CiScopeTest(unittest.TestCase):
                     parse_kv(graph_proc.stdout),
                     {"fault": "false", "no_default": "false", "e5": "true"},
                 )
+
+                git(repo, "checkout", "-B", f"binary-replay-{idx}", base)
+                target = repo / binary_replay_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("# binary replay edit\n", encoding="utf-8")
+                git(repo, "add", binary_replay_path)
+                git(repo, "commit", "-m", f"edit {binary_replay_path}")
+                head = git(repo, "rev-parse", "HEAD")
+
+                gha_out = self.run_gha_mode(
+                    repo,
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "BASE_SHA": base,
+                        "HEAD_SHA": head,
+                    },
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual(gha_out["rust"], "true")
+                self.assertEqual(gha_out["linux_rust"], "true")
+                self.assertEqual(gha_out["windows_rust"], "true")
+                self.assertEqual(gha_out["macos_rust"], "false")
+                self.assertEqual(gha_out["conformance_static"], "false")
+                self.assertEqual(gha_out["tier"], "milestone-python")
+                self.assertEqual(gha_out["e5"], "true")
+                self.assertEqual(gha_out["fault"], "false")
+                self.assertEqual(gha_out["no_default"], "false")
+                self.assertEqual(gha_out["linux_secondary_lanes"], '["E5"]')
+                self.assertEqual(gha_out["windows_secondary_lanes"], '["E5"]')
+
+                codeql_gha_out = self.run_gha_mode(
+                    repo,
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "BASE_SHA": base,
+                        "HEAD_SHA": head,
+                    },
+                    mode="codeql",
+                    include_metadata=True,
+                )
+                self.assertEqual(codeql_gha_out["rust"], "false")
+                self.assertEqual(codeql_gha_out["linux_rust"], "false")
+                self.assertEqual(codeql_gha_out["windows_rust"], "false")
+                self.assertEqual(codeql_gha_out["macos_rust"], "false")
 
     def test_classify_stdin_action_pins_and_automation_paths(self) -> None:
         for path, expected_automation in (
@@ -1396,7 +1449,7 @@ class CiScopeTest(unittest.TestCase):
             ),
             (
                 [".github/workflows/repro.yml"],
-                ["test_workflow_cache_keys", "test_workflow_concurrency"],
+                ["test_repro_paths", "test_workflow_cache_keys", "test_workflow_concurrency"],
             ),
             (
                 [".github/workflows/bencher.yml"],
@@ -1447,7 +1500,7 @@ class CiScopeTest(unittest.TestCase):
             (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
             (["AGENTS.md"], ["test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
-            (["Cargo.toml"], ["test_ci_scope", "test_stitch_snapshot"]),
+            (["Cargo.toml"], ["test_ci_scope", "test_repro_paths", "test_stitch_snapshot"]),
             (["README.md", "AGENTS.md"], ["test_stitch_snapshot"]),
             (
                 ["README.md", ".github/workflows/privacy-guard.yml"],
@@ -4518,11 +4571,12 @@ elif "files" in payload:
             "scripts/test_doc_honesty.py",
         )
 
-        # Empty diff must fail open to static_scripts=true and conformance_static=true as well.
+        # Empty diff must fail open to static_scripts=true, conformance_static=true, and binary_replay=true as well.
         for mode in ("check", "codeql"):
             empty_out = self.run_classify_stdin("", mode=mode, include_metadata=True)
             self.assertEqual(empty_out["static_scripts"], "true")
             self.assertEqual(empty_out["conformance_static"], "true")
+            self.assertEqual(empty_out["binary_replay"], "true")
             self.assertEqual(empty_out["rust"], "true")
 
         for path in non_rust_paths:
@@ -4861,52 +4915,6 @@ elif "files" in payload:
         self.assertIn("rustc --version", win_install)
         self.assertIn("cargo --version", win_install)
         self.assertIn("$LASTEXITCODE", win_install)
-
-    def test_lane_cache_hash_is_scoped_to_transitive_crate_closure(self) -> None:
-        def run_hash(repo_dir: Path, lane: str) -> str:
-            res = subprocess.run(
-                [sys.executable, str(GRAPH_HELPER), "--repo-root", str(repo_dir), "--lane-cache-hash", lane],
-                capture_output=True, text=True, check=True,
-            )
-            digest = res.stdout.strip()
-            self.assertRegex(digest, r"^[0-9a-f]{64}$")
-            return digest
-
-        self.assertEqual(run_hash(ROOT, "NoDefaultBackend"), run_hash(ROOT, "NoDefaultTests"))
-        self.assertEqual(run_hash(ROOT, "FaultInjection"), run_hash(ROOT, "FaultTests"))
-        self.assertEqual(run_hash(ROOT, "E5"), run_hash(ROOT, "e5"))
-
-        ws = self.tmp_root / "lane_hash_ws"
-        (ws / "crates").mkdir(parents=True)
-        members = [
-            "pqvcs-kernel", "pqvcs-sign", "pqvcs-cli-core", "pqvcs-cli-wc", "pqvcs-cli-git",
-            "pqvcs-cli", "pqvcs-keystore", "pqvcs-e5-test-adapter", "pqvcs-server-admission",
-            "pqvcs-server-concealment", "pqvcs-server-foundation", "pqvcs-server-governance",
-            "pqvcs-server-hosted", "pqvcs-server-identity", "pqvcs-server-ops",
-            "pqvcs-server-proofs", "pqvcs-server-qualification", "pqvcs-unrelated",
-        ]
-        members_toml = ", ".join(f'"crates/{m}"' for m in members)
-        (ws / "Cargo.toml").write_text(f'[workspace]\nresolver = "2"\nmembers = [{members_toml}]\n', encoding="utf-8")
-        for m in members:
-            crate_dir = ws / "crates" / m
-            (crate_dir / "src").mkdir(parents=True)
-            (crate_dir / "tests").mkdir(parents=True)
-            deps = '\n[dependencies]\npqvcs-kernel = { path = "../pqvcs-kernel" }\n' if m == "pqvcs-cli" else ""
-            (crate_dir / "Cargo.toml").write_text(
-                f'[package]\nname = "{m}"\nversion = "0.1.0"\nedition = "2021"\n{deps}', encoding="utf-8"
-            )
-            (crate_dir / "src" / "lib.rs").write_text("pub fn v() -> u32 { 1 }\n", encoding="utf-8")
-            (crate_dir / "tests" / "it.rs").write_text("#[test] fn t() {}\n", encoding="utf-8")
-
-        base_fault, base_no_default = run_hash(ws, "FaultInjection"), run_hash(ws, "NoDefaultBackend")
-        (ws / "crates" / "pqvcs-unrelated" / "src" / "lib.rs").write_text("pub fn v() -> u32 { 2 }\n", encoding="utf-8")
-        self.assertEqual(run_hash(ws, "FaultInjection"), base_fault)
-        self.assertEqual(run_hash(ws, "NoDefaultBackend"), base_no_default)
-        (ws / "crates" / "pqvcs-kernel" / "tests" / "it.rs").write_text("#[test] fn t2() {}\n", encoding="utf-8")
-        self.assertEqual(run_hash(ws, "FaultInjection"), base_fault)
-        self.assertNotEqual(run_hash(ws, "NoDefaultBackend"), base_no_default)
-        (ws / "crates" / "pqvcs-kernel" / "src" / "lib.rs").write_text("pub fn v() -> u32 { 3 }\n", encoding="utf-8")
-        self.assertNotEqual(run_hash(ws, "FaultInjection"), base_fault)
 
 
 if __name__ == "__main__":

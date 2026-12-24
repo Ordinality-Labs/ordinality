@@ -7,6 +7,20 @@ import tempfile
 import unittest
 from pathlib import Path
 
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
+
+from githooks_binary_replay_test import BinaryReplayHooksMixin  # noqa: E402
+from githooks_test_support import (  # noqa: E402
+    copy_hook_support_into,
+    git,
+    link_tool,
+    shell_path,
+    write_executable,
+    write_text,
+)
+
 ROOT = Path(__file__).resolve().parents[2]
 ZERO_OID = "0" * 40
 PINNED_SHA = "a" * 40
@@ -17,25 +31,12 @@ LEGACY_WORD = "s" + "or"
 LEGACY_DOT = "." + LEGACY_WORD
 LEGACY_BRAND = "successor-" + "ordinal"
 
-_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
-if _AUTOMATION_DIR not in sys.path:
-    sys.path.insert(0, _AUTOMATION_DIR)
-
-from githooks_test_support import (  # noqa: E402
-    copy_hook_support_into,
-    git,
-    link_tool,
-    shell_path,
-    write_executable,
-    write_text,
-)
-
 
 @unittest.skipUnless(
     shutil.which("git") and shutil.which("sh") and shutil.which("bash"),
     "hook regression tests need git, sh, and bash",
 )
-class GitHooksTest(unittest.TestCase):
+class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
     _copy_hook_support_into = staticmethod(copy_hook_support_into)
 
     @classmethod
@@ -1025,18 +1026,18 @@ class GitHooksTest(unittest.TestCase):
             HOOK_TEST_CHECK_LOG=check_log,
         )
 
-        write_text(
-            self.repo / "scripts" / "automation" / "test_required_checks.py",
-            "import unittest\n\n\nclass RequiredChecksStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
+        ok_stubs = (
+            ("test_required_checks.py", "RequiredChecksStub"),
+            ("test_workflow_concurrency.py", "WorkflowConcurrencyStub"),
+            ("test_ci_scope.py", "CiScopeStub"),
+            ("test_gha_sccache_and_scoped_caches.py", "GhaSccacheStub"),
+            ("test_repro_paths.py", "ReproPathsStub"),
         )
-        write_text(
-            self.repo / "scripts" / "automation" / "test_workflow_concurrency.py",
-            "import unittest\n\n\nclass WorkflowConcurrencyStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
-        )
-        write_text(
-            self.repo / "scripts" / "automation" / "test_ci_scope.py",
-            "import unittest\n\n\nclass CiScopeStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(3 + 3, 6)\n",
-        )
+        for filename, cls_name in ok_stubs:
+            write_text(
+                self.repo / "scripts" / "automation" / filename,
+                f"import unittest\n\n\nclass {cls_name}(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+            )
         write_text(
             self.repo / "scripts" / "automation" / "test_other.py",
             "import unittest\n\n\nclass OtherStub(unittest.TestCase):\n    def test_fails_when_run(self):\n        self.fail('should not run for targeted push')\n",
@@ -1044,9 +1045,7 @@ class GitHooksTest(unittest.TestCase):
         git(
             self.repo,
             "add",
-            "scripts/automation/test_required_checks.py",
-            "scripts/automation/test_workflow_concurrency.py",
-            "scripts/automation/test_ci_scope.py",
+            *(f"scripts/automation/{name}" for name, _ in ok_stubs),
             "scripts/automation/test_other.py",
         )
         git(self.repo, "commit", "-m", "add targeted and failing stubs")
@@ -1100,7 +1099,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertEqual(multi_ref.returncode, 0, multi_ref.stdout + multi_ref.stderr)
         self.assertIn("GitHub Actions SHA pinning", multi_ref.stdout)
         self.assertIn("automation unit tests", multi_ref.stdout)
-        self.assertRegex(multi_ref.stderr, r"Ran 3 tests in [\d.]+s \(\d+ workers?\)")
+        self.assertRegex(multi_ref.stderr, r"Ran 5 tests in [\d.]+s \(\d+ workers?\)")
         self.assertIn("OK", multi_ref.stderr)
         self.assertNotIn("test_other", multi_ref.stderr)
         self.assertFalse(cargo_log.exists())
@@ -2129,7 +2128,7 @@ class GitHooksTest(unittest.TestCase):
         write_executable(
             self.repo / "scripts" / "ci-scope.sh",
             "#!/usr/bin/env bash\n"
-            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\n'\n",
+            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\nbinary_replay=false\\n'\n",
         )
         cargo_log = self.tmp_root / "cargo_fail_open.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
@@ -2221,7 +2220,7 @@ class GitHooksTest(unittest.TestCase):
         write_executable(
             self.repo / "scripts" / "ci-scope.sh",
             "#!/usr/bin/env bash\n"
-            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\n'\n",
+            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\nbinary_replay=false\\n'\n",
         )
         check_log = self.tmp_root / "push_fail_open.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
@@ -3158,4 +3157,3 @@ class PrePushLauncherTest(unittest.TestCase):
                         self.assertIn("child-stdout-line", result.stdout)
                         self.assertIn("child-stderr-line", result.stderr)
                         self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
-
