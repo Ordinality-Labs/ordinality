@@ -1,6 +1,30 @@
 //! Cached archive state, trusted-time high-water cache, and append-only lifecycle journal.
 
-use super::*;
+use pqvcs_hosted_store::transaction::{
+    CommitInput, FencedResolution, OperationIntent, OperationRequest, TransactionDisposition,
+    TransactionFailure, TransactionSuccess,
+};
+use pqvcs_hosted_store::HostedStateStore;
+use pqvcs_server_error::StorageFailure;
+use pqvcs_server_foundation::rec_codec::{put_u64, Reader};
+use pqvcs_server_foundation::storage::FenceToken;
+use pqvcs_server_hosted::hosted_archive::HostedArchiveService;
+use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedRequestId};
+use pqvcs_server_ops::hosted_operations::{
+    commit_scoped_mutation, AuditAtomicCommitter, AuditChain, AuditEvent, AuditEventFact,
+    AuditOutcome, HostedOperationsError, ScopedMutationFact,
+};
+use pqvcs_server_proofs::change_proof::sha384;
+
+use crate::control_plane::FencedOperationExecutor;
+use crate::control_plane_audit::{
+    control_plane_operations_failure, hosted_scope_digest, operations_actor_alias,
+};
+use crate::lifecycle::{
+    decode_stored_outcome, encode_stored_outcome, lifecycle_audit_action, lifecycle_effect_digest,
+    logical_digest, malformed, replay_lifecycle_audit_chains, LifecycleError, LifecycleWork,
+    LifecycleWorker, ARCHIVE_TIME_SUBJECT, MAX_COMMIT_ROUNDS,
+};
 
 /// Canonical fixed-size lifecycle journal head tag stored in `pqvcs_hosted_store.state`.
 pub const LIFECYCLE_JOURNAL_HEAD_TAG: &[u8] = b"pqvcs/hosted-archive-journal-head/v1\0";

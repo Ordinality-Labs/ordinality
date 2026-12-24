@@ -31,6 +31,15 @@ from typing import Any, Iterable, Sequence
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
 
+CI_SCOPE_MODULES: tuple[str, ...] = (
+    "test_ci_scope",
+    "test_ci_scope_automation_runner",
+    "test_ci_scope_gha_events",
+    "test_ci_scope_secondary_lanes",
+    "test_ci_scope_workflow_contracts",
+    "test_ci_scope_workflows",
+)
+
 EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".mergify.yml": ("test_required_checks",),
     ".github/hooks/entire.json": ("test_agent_navigation_hygiene",),
@@ -58,16 +67,18 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     ".github/workflows/nightly.yml": ("test_workflow_cache_keys",),
     "scripts/automation/ruleset_sync.py": ("test_required_checks",),
-    ".github/workflows/codeql.yml": ("test_ci_scope", "test_workflow_cache_keys"),
-    ".github/codeql/codeql-config.yml": ("test_ci_scope",),
+    ".github/workflows/codeql.yml": ("test_ci_scope_workflows", "test_workflow_cache_keys"),
+    ".github/codeql/codeql-config.yml": ("test_ci_scope_workflows",),
     ".github/workflows/check.yml": (
-        "test_ci_scope",
+        "test_ci_scope_secondary_lanes",
+        "test_ci_scope_workflow_contracts",
+        "test_ci_scope_workflows",
         "test_required_checks",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
-    "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks"),
-    "scripts/ci-scope-graph.py": ("test_ci_scope",),
+    "scripts/ci-scope.sh": (*CI_SCOPE_MODULES, "test_githooks"),
+    "scripts/ci-scope-graph.py": CI_SCOPE_MODULES,
     "scripts/sccache-probe.sh": ("test_ci_runner",),
     "scripts/cargo-env.sh": ("test_githooks",),
     "scripts/check.sh": (
@@ -92,12 +103,13 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/prune-target-cache.py": ("test_check_ps1", "test_prune_target_cache"),
     "scripts/prune-gha-target-caches.py": ("test_prune_gha_target_caches",),
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
-    "actions/setup-rust-toolchain/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),
+    "actions/setup-rust-toolchain/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),
     "actions/sign/action.yml": ("test_workflow_cache_keys",),
     "actions/verify-proof/action.yml": ("test_workflow_cache_keys",),
-    "Cargo.toml": ("test_ci_scope", "test_stitch_snapshot"),
+    "Cargo.toml": ("test_ci_scope_workflow_contracts", "test_stitch_snapshot"),
     "AGENTS.md": ("test_stitch_snapshot",),
+    "scripts/automation/ci_scope_test_support.py": CI_SCOPE_MODULES,
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/review_check.py": ("test_preflight",),
     "scripts/automation/repair_worker.py": ("test_repair_worker",),

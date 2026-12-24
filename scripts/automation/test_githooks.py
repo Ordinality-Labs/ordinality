@@ -1102,7 +1102,7 @@ class GitHooksTest(unittest.TestCase):
             "import unittest\n\n\nclass WorkflowConcurrencyStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
         )
         write_text(
-            self.repo / "scripts" / "automation" / "test_ci_scope.py",
+            self.repo / "scripts" / "automation" / "test_ci_scope_workflows.py",
             "import unittest\n\n\nclass CiScopeStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(3 + 3, 6)\n",
         )
         write_text(
@@ -1114,7 +1114,7 @@ class GitHooksTest(unittest.TestCase):
             "add",
             "scripts/automation/test_required_checks.py",
             "scripts/automation/test_workflow_concurrency.py",
-            "scripts/automation/test_ci_scope.py",
+            "scripts/automation/test_ci_scope_workflows.py",
             "scripts/automation/test_other.py",
         )
         git(self.repo, "commit", "-m", "add targeted and failing stubs")
@@ -1149,11 +1149,11 @@ class GitHooksTest(unittest.TestCase):
         # Multi-ref push accumulates paths across pushed refs and runs all owning modules.
         git(self.repo, "checkout", "-b", "scope-branch", stubs_sha)
         write_text(
-            self.repo / "scripts" / "ci-scope-graph.py",
-            "GRAPH = True\n",
+            self.repo / ".github" / "codeql" / "codeql-config.yml",
+            "name: test-codeql\n",
         )
-        git(self.repo, "add", "scripts/ci-scope-graph.py")
-        git(self.repo, "commit", "-m", "update ci-scope-graph")
+        git(self.repo, "add", ".github/codeql/codeql-config.yml")
+        git(self.repo, "commit", "-m", "update codeql-config")
         scope_sha = git(self.repo, "rev-parse", "HEAD")
 
         multi_ref = self.run_hook(
@@ -2519,7 +2519,7 @@ class GitHooksTest(unittest.TestCase):
         ("scripts/check_fmt.py",),
         ("scripts/check-legacy-names.py",),
         ("scripts/check-no-path-attrs.py",),
-        ("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100"),
+        ("scripts/check-file-size-ratchet.py", "--check-slack"),
         ("scripts/check-wildcard-reexports.py",),
     }
 

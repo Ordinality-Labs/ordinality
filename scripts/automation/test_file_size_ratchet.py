@@ -55,7 +55,7 @@ class FileSizeRatchetTests(unittest.TestCase):
 
     def test_repo_tree_passes_ratchet_with_check_slack(self) -> None:
         result = subprocess.run(
-            [sys.executable, "-S", str(SCRIPT_PATH), "--check-slack", "--slack-tolerance", "100"],
+            [sys.executable, "-S", str(SCRIPT_PATH), "--check-slack"],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
