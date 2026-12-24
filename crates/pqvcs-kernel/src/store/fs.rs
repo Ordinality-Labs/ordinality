@@ -286,6 +286,60 @@ impl FsStore {
         Ok(out)
     }
 
+    /// Fetches and hash-verifies `id`, returning a [`PreparedObject`] whose
+    /// payload can be reused without re-reading or re-hashing from storage.
+    pub fn get_prepared(&self, id: &ObjectId) -> Result<PreparedObject, KernelError> {
+        let bytes = self.get(id)?;
+        Ok(PreparedObject::new_validated(id.clone(), bytes))
+    }
+
+    /// Packs pre-verified [`PreparedObject`] payloads together with any
+    /// remaining uncached object IDs into a new compressed packfile and sorted
+    /// index under `objects/packs/`, publishing both atomically with fsync.
+    ///
+    /// Objects already supplied in `prepared` are written directly without
+    /// re-reading or re-hashing them from disk. Any IDs in `remaining_ids`
+    /// not covered by `prepared` are fetched and verified once via
+    /// [`ObjectStore::get_batch`]. Loose files are NOT deleted by this method;
+    /// callers may unlink superseded loose copies via
+    /// [`remove_loose_objects`](Self::remove_loose_objects) only after this
+    /// method returns `Ok`.
+    pub fn pack_prepared_objects(
+        &self,
+        prepared: Vec<PreparedObject>,
+        remaining_ids: &[ObjectId],
+    ) -> Result<PackSummary, KernelError> {
+        let mut loaded: Vec<(ObjectId, Vec<u8>)> =
+            Vec::with_capacity(prepared.len().saturating_add(remaining_ids.len()));
+        let mut seen_ids: HashSet<ObjectId> = HashSet::with_capacity(prepared.len());
+        for obj in prepared {
+            if obj.id().alg() != self.alg {
+                return Err(KernelError::InvalidParams(
+                    "packfile objects must share one hash algorithm",
+                ));
+            }
+            let (id, bytes) = obj.into_parts();
+            if seen_ids.insert(id.clone()) {
+                loaded.push((id, bytes));
+            }
+        }
+        let mut to_fetch: Vec<&ObjectId> = Vec::new();
+        for id in remaining_ids {
+            if seen_ids.insert(id.clone()) {
+                to_fetch.push(id);
+            }
+        }
+        if !to_fetch.is_empty() {
+            let payloads = self.get_batch(&to_fetch)?;
+            for (id, bytes) in to_fetch.into_iter().zip(payloads) {
+                loaded.push((id.clone(), bytes));
+            }
+        }
+        let summary = pack::write_pack(&self.packs_dir(), self.alg, loaded)?;
+        self.pack_cache.notify_pack_published();
+        Ok(summary)
+    }
+
     /// Packs the specified objects into a new compressed packfile and sorted
     /// index under `objects/packs/`, publishing both atomically with fsync.
     ///
@@ -294,12 +348,7 @@ impl FsStore {
     /// callers may unlink superseded loose copies via [`remove_loose_objects`](Self::remove_loose_objects)
     /// only after this method returns `Ok`.
     pub fn pack_objects(&self, ids: &[ObjectId]) -> Result<PackSummary, KernelError> {
-        let id_refs: Vec<&ObjectId> = ids.iter().collect();
-        let payloads = self.get_batch(&id_refs)?;
-        let loaded: Vec<(ObjectId, Vec<u8>)> = ids.iter().cloned().zip(payloads).collect();
-        let summary = pack::write_pack(&self.packs_dir(), self.alg, loaded)?;
-        self.pack_cache.notify_pack_published();
-        Ok(summary)
+        self.pack_prepared_objects(Vec::new(), ids)
     }
 
     /// Removes the loose object files for `ids` and prunes any shard

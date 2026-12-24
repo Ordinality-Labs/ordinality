@@ -1411,3 +1411,64 @@ fn pack_objects_produces_byte_identical_pack_and_index_with_parallel_io() {
         fs::read(&sum_b.idx_path).unwrap()
     );
 }
+
+#[test]
+fn pack_prepared_objects_reuses_cached_payloads_and_fetches_uncached_ids() {
+    let dir = TestDir::new("fs-pack-prepared");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let b1 = encoded_blob(&b"cached-one ".repeat(256));
+    let b2 = encoded_blob(&b"cached-two ".repeat(256));
+    let b3 = encoded_blob(&b"uncached-chunk ".repeat(256));
+    let id1 = store.put(&b1).unwrap();
+    let id2 = store.put(&b2).unwrap();
+    let id3 = store.put(&b3).unwrap();
+
+    let p1 = store.get_prepared(&id1).unwrap();
+    let p2 = store.get_prepared(&id2).unwrap();
+
+    // Remove the loose files for id1 and id2 before packing so any attempt to
+    // re-read them from disk would fail with NotFound.
+    store
+        .remove_loose_objects(&[id1.clone(), id2.clone()])
+        .unwrap();
+    assert!(!store.object_path(&id1).exists());
+    assert!(!store.object_path(&id2).exists());
+    assert!(store.object_path(&id3).exists());
+
+    // Pass id1 in both `prepared` and `remaining_ids` to verify deduplication
+    // without re-reading cached loose files, alongside uncached `id3`.
+    let summary = store
+        .pack_prepared_objects(vec![p1, p2], &[id1.clone(), id3.clone(), id3.clone()])
+        .unwrap();
+    assert_eq!(summary.object_count, 3);
+    assert!(store.pack_contains(&id1).unwrap());
+    assert!(store.pack_contains(&id2).unwrap());
+    assert!(store.pack_contains(&id3).unwrap());
+
+    store
+        .remove_loose_objects(std::slice::from_ref(&id3))
+        .unwrap();
+    assert!(store.list_loose_objects().unwrap().is_empty());
+
+    assert_eq!(store.get(&id1).unwrap(), b1);
+    assert_eq!(store.get(&id2).unwrap(), b2);
+    assert_eq!(store.get(&id3).unwrap(), b3);
+}
+
+#[test]
+fn pack_prepared_objects_rejects_mismatched_hash_algorithm() {
+    let dir_a = TestDir::new("fs-pack-prepared-alg-a");
+    let dir_b = TestDir::new("fs-pack-prepared-alg-b");
+    let store_a = FsStore::new(dir_a.path(), HashAlgorithm::Sha384);
+    let store_b = FsStore::new(dir_b.path(), HashAlgorithm::Sha512);
+
+    let b = encoded_blob(b"wrong algorithm");
+    let id_b = store_b.put(&b).unwrap();
+    let prepared_b = store_b.get_prepared(&id_b).unwrap();
+
+    let err = store_a
+        .pack_prepared_objects(vec![prepared_b], &[])
+        .unwrap_err();
+    assert!(matches!(err, KernelError::InvalidParams(_)), "{err:?}");
+}
