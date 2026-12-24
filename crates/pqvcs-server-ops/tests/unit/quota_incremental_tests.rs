@@ -486,26 +486,54 @@ fn reserve_and_scoped_usage_scale_independently_of_retained_history() {
         .0;
     let scope = make_scope(5, 50, 150, b"us-east-1");
 
+    // Measure the minimum per-call latency across multiple warmed-up rounds so
+    // transient OS scheduler preemptions under concurrent nextest load do not
+    // cause false failures, while any true O(N) regression slows every round.
     let measure_scoped_ns = |ledger: &QuotaLedger<MemStorage>| -> u128 {
-        let iters = 200u128;
-        let start = Instant::now();
-        for _ in 0..iters {
-            std::hint::black_box(ledger.scoped_usage(&scope).expect("scoped_usage"));
+        const WARMUP: u32 = 32;
+        const ROUNDS: usize = 15;
+        const ITERS: u128 = 200;
+        for _ in 0..WARMUP {
+            std::hint::black_box(ledger.scoped_usage(&scope).expect("warmup scoped_usage"));
         }
-        start.elapsed().as_nanos().max(1) / iters
+        (0..ROUNDS)
+            .map(|_| {
+                let start = Instant::now();
+                for _ in 0..ITERS {
+                    std::hint::black_box(ledger.scoped_usage(&scope).expect("scoped_usage"));
+                }
+                start.elapsed().as_nanos().max(1) / ITERS
+            })
+            .min()
+            .unwrap_or(1)
     };
 
     let measure_reserve_cycle_ns = |ledger: &mut QuotaLedger<MemStorage>, base_id: u64| -> u128 {
-        let iters = 40u64;
-        let start = Instant::now();
-        for j in 0..iters {
+        const WARMUP: u64 = 2;
+        const ROUNDS: u64 = 9;
+        const ITERS: u64 = 10;
+        for j in 0..WARMUP {
             let id = ReservationId::from_u64(base_id + j);
             ledger
                 .reserve(id, scope.clone(), j, make_charge(j))
-                .expect("probe reserve");
-            ledger.abort(id, j).expect("probe abort");
+                .expect("warmup reserve");
+            ledger.abort(id, j).expect("warmup abort");
         }
-        start.elapsed().as_nanos().max(1) / u128::from(iters)
+        (0..ROUNDS)
+            .map(|round| {
+                let round_base = base_id + WARMUP + round * ITERS;
+                let start = Instant::now();
+                for j in 0..ITERS {
+                    let id = ReservationId::from_u64(round_base + j);
+                    ledger
+                        .reserve(id, scope.clone(), j, make_charge(j))
+                        .expect("probe reserve");
+                    ledger.abort(id, j).expect("probe abort");
+                }
+                start.elapsed().as_nanos().max(1) / u128::from(ITERS)
+            })
+            .min()
+            .unwrap_or(1)
     };
 
     for i in 1..=100u64 {

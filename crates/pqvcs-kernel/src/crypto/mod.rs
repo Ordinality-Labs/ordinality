@@ -10,6 +10,7 @@ pub mod jws;
 pub mod keys;
 pub mod secret;
 pub mod sign;
+pub mod verify_pool;
 
 #[cfg(feature = "mldsa-context")]
 #[doc(hidden)]
@@ -25,6 +26,7 @@ pub use keys::{
 };
 pub use secret::{SecretKey, SecretText, SECRET_KEY_TEXT_PREFIX};
 pub use sign::{
-    composite_message, verify_signature, verify_with, Signature, COMPOSITE_LABEL, COMPOSITE_PREFIX,
-    MAX_ECDSA_P384_DER_LEN,
+    composite_message, verify_signature, verify_with, ParsedVerifyKey, Signature, VerifyScratch,
+    COMPOSITE_LABEL, COMPOSITE_PREFIX, MAX_ECDSA_P384_DER_LEN,
 };
+pub use verify_pool::{verify_batch, VerifyTask, VerifyWorkerPool};

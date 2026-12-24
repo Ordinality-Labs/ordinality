@@ -12,6 +12,7 @@ mod crypto_keys_backend_tests;
 mod crypto_mldsa_ctx;
 mod crypto_secret_backend_tests;
 mod crypto_sign_backend_tests;
+mod crypto_verify_pool;
 mod encoding;
 mod error;
 mod git;

@@ -2072,18 +2072,17 @@ fn finish_interrupted_refs(
         let mut names = BTreeSet::new();
         names.extend(previous_refs.keys().cloned());
         names.extend(planned_refs.keys().cloned());
-        let no_previous = previous.is_none();
         for name in names {
             let before = previous_refs.get(&name).cloned();
             let target = planned_refs.get(&name).cloned();
             let now = current.refs.get(&name).cloned();
             if now == target {
-                if before != target || (no_previous && target.is_some()) {
+                if before != target || (previous.is_none() && target.is_some()) {
                     barrier_refs.insert(name);
                 }
                 continue;
             }
-            if no_previous || now == before || now == target {
+            if previous.is_none() || now == before || now == target {
                 if let Some(target_id) = &target {
                     if !commit_exists(git, &mut checker, target_id)? {
                         print_warning(&format!(
@@ -2094,10 +2093,9 @@ fn finish_interrupted_refs(
                         continue;
                     }
                 }
-                let old = current.raw_ref_oid(&name).cloned();
                 updates.push(RefUpdate {
+                    old: current.raw_ref_oid(&name).cloned(),
                     name,
-                    old,
                     new: target,
                 });
             }
