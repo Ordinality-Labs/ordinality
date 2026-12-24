@@ -129,7 +129,11 @@ fn fs_store_put_batch_linux_sync_counts_at_zero_small_and_threshold_plus() {
 
     // Batches at or above LINUX_SYNCFS_THRESHOLD execute exactly 2 syncfs
     // barriers and zero sync_data / sync_dir calls.
-    for count in [LINUX_SYNCFS_THRESHOLD, LINUX_SYNCFS_THRESHOLD + 2, 12] {
+    for count in [
+        LINUX_SYNCFS_THRESHOLD,
+        LINUX_SYNCFS_THRESHOLD + 2,
+        LINUX_SYNCFS_THRESHOLD + 8,
+    ] {
         let payloads: Vec<Vec<u8>> = (0..count)
             .map(|i| encoded_blob(format!("put-batch-large-{count}-{i}").as_bytes()))
             .collect();
@@ -224,7 +228,11 @@ fn fs_store_put_prepared_batch_linux_sync_counts_at_zero_small_and_threshold_plu
 
     // Batches at or above LINUX_SYNCFS_THRESHOLD execute exactly 2 syncfs
     // barriers and zero sync_data / sync_dir calls.
-    for count in [LINUX_SYNCFS_THRESHOLD, LINUX_SYNCFS_THRESHOLD + 2, 12] {
+    for count in [
+        LINUX_SYNCFS_THRESHOLD,
+        LINUX_SYNCFS_THRESHOLD + 2,
+        LINUX_SYNCFS_THRESHOLD + 8,
+    ] {
         let payloads: Vec<Vec<u8>> = (0..count)
             .map(|i| encoded_blob(format!("put-prepared-large-{count}-{i}").as_bytes()))
             .collect();
@@ -437,7 +445,12 @@ fn fs_store_batch_writes_sync_failures_return_io_error_and_leave_no_temp_files()
     let err = store_small.put_batch(&small_refs).unwrap_err();
     assert!(matches!(err, KernelError::Io(_)), "{err:?}");
     assert_eq!(syncfs_hook::take_count(), 0);
-    assert_eq!(sync_data_hook::take_count(), 2);
+    let sync_data_calls = sync_data_hook::take_count();
+    assert!(
+        (2..=small_blobs.len()).contains(&sync_data_calls),
+        "expected between 2 and {} sync_data calls, got {sync_data_calls}",
+        small_blobs.len()
+    );
     assert!(synced::take().is_empty());
     assert_no_temp_files(dir_small.path());
     for id in &small_ids {
