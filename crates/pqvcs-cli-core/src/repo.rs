@@ -102,9 +102,41 @@ pub struct Config {
     /// Whether colocated repositories also execute their Git `pre-commit` hook
     /// before `ord save` (opt-in, default `false`).
     pub git_pre_commit_hook: bool,
+    /// Whether colocated repositories bridge Git `pre-commit`,
+    /// `prepare-commit-msg`, `commit-msg`, and `pre-push` hooks (opt-in,
+    /// default `false`).
+    pub git_hooks: bool,
+    /// Whether colocated repositories execute Git `pre-push` hooks during
+    /// `ord git push` (opt-in, default `false`; also enabled when `git_hooks`
+    /// is `true`).
+    pub git_pre_push_hook: bool,
 }
 
 impl Config {
+    /// Returns `true` when colocated Git `pre-commit` hook bridging is enabled.
+    pub fn git_pre_commit_enabled(&self) -> bool {
+        self.git_hooks || self.git_pre_commit_hook
+    }
+
+    /// Returns `true` when colocated Git `prepare-commit-msg` hook bridging is enabled.
+    pub fn git_prepare_commit_msg_enabled(&self) -> bool {
+        self.git_hooks
+    }
+
+    /// Returns `true` when colocated Git `commit-msg` hook bridging is enabled.
+    pub fn git_commit_msg_enabled(&self) -> bool {
+        self.git_hooks
+    }
+
+    /// Returns `true` when colocated Git `pre-push` hook bridging is enabled.
+    pub fn git_pre_push_enabled(&self) -> bool {
+        self.git_hooks || self.git_pre_push_hook
+    }
+
+    /// Returns `true` when any colocated Git save-time hook is enabled.
+    pub fn has_any_git_save_hook_enabled(&self) -> bool {
+        self.git_hooks || self.git_pre_commit_hook
+    }
     /// The config text: the keys of Requirement 6.2 in order, LF endings,
     /// followed by any non-default optional hook settings.
     pub fn render(&self) -> String {
@@ -138,6 +170,12 @@ impl Config {
         }
         if self.git_pre_commit_hook {
             rendered.push_str("git_pre_commit_hook = true\n");
+        }
+        if self.git_hooks {
+            rendered.push_str("git_hooks = true\n");
+        }
+        if self.git_pre_push_hook {
+            rendered.push_str("git_pre_push_hook = true\n");
         }
         rendered
     }
@@ -174,6 +212,8 @@ impl Config {
         let mut pre_save_hook = None;
         let mut allow_tracked_pre_save_hook = None;
         let mut git_pre_commit_hook = None;
+        let mut git_hooks = None;
+        let mut git_pre_push_hook = None;
         for line in body.split('\n') {
             let Some((key, value)) = line.split_once(" = ") else {
                 return Err(bad(line, ""));
@@ -229,6 +269,12 @@ impl Config {
                 "git_pre_commit_hook" => git_pre_commit_hook
                     .replace(parse_bool_setting(value).ok_or_else(invalid)?)
                     .is_some(),
+                "git_hooks" => git_hooks
+                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
+                    .is_some(),
+                "git_pre_push_hook" => git_pre_push_hook
+                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
+                    .is_some(),
                 _ => return Err(invalid()),
             };
             if repeated {
@@ -250,6 +296,8 @@ impl Config {
             pre_save_hook,
             allow_tracked_pre_save_hook: allow_tracked_pre_save_hook.unwrap_or(false),
             git_pre_commit_hook: git_pre_commit_hook.unwrap_or(false),
+            git_hooks: git_hooks.unwrap_or(false),
+            git_pre_push_hook: git_pre_push_hook.unwrap_or(false),
         })
     }
 }
@@ -1326,6 +1374,8 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
         pre_save_hook: None,
         allow_tracked_pre_save_hook: false,
         git_pre_commit_hook: false,
+        git_hooks: false,
+        git_pre_push_hook: false,
     };
     create_flushed(&temp.join("config"), config.render().as_bytes())?;
     // An empty file is an empty Operation_Log.

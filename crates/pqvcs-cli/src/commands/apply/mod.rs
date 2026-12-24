@@ -148,6 +148,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
         enforce_agent_scope(&repo, signer_preview.resolve()?, &target_paths, now)?;
     }
 
+    let mut resolved_message = args.message.clone();
     if args.save {
         let signer_kind = if signer_preview.is_agent() {
             crate::hooks::SignerKind::Agent
@@ -167,6 +168,26 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
                 let config = repo.config().clone();
                 drop(repo);
                 crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+                let initial = resolved_message.as_deref().unwrap_or("");
+                let source = resolved_message.as_deref().map(|_| "message");
+                let prepared = crate::hooks::run_prepare_commit_msg(
+                    &repo_root,
+                    &config,
+                    colocated,
+                    signer_kind,
+                    initial,
+                    source,
+                )?;
+                let final_msg = crate::hooks::run_commit_msg(
+                    &repo_root,
+                    &config,
+                    colocated,
+                    signer_kind,
+                    &prepared,
+                )?;
+                if !final_msg.is_empty() || resolved_message.is_some() {
+                    resolved_message = Some(final_msg);
+                }
                 repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
                 refuse_git_in_progress(&repo, args.force)?;
             }
@@ -203,7 +224,11 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let needs_checkout = old_tree != new_tree;
 
     let (op, saved_change_id) = if args.save {
-        let description = args.message.as_deref().unwrap_or("").as_bytes().to_vec();
+        let description = resolved_message
+            .as_deref()
+            .unwrap_or("")
+            .as_bytes()
+            .to_vec();
         let save_time = SystemClock.now();
         let updated_current = Change {
             id: plan.current.id,

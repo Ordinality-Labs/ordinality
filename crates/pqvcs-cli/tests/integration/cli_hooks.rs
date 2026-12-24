@@ -442,3 +442,249 @@ fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     assert!(!idx.ops().iter().any(|op| op.op_type == op_type::SAVE));
 }
+
+#[cfg(not(windows))]
+#[test]
+fn git_hooks_runs_pre_commit_prepare_commit_msg_and_commit_msg_in_order() {
+    let ord = OrdHarness::new("hook-git-multi-save");
+    init_colocated_repo(&ord);
+    ok(run_colocated(&ord, &["config", "set", "git_hooks", "true"]));
+
+    let hooks_dir = ord.work().join(".githooks");
+    assert!(git(&ord, ["config", "core.hooksPath", ".githooks"])
+        .status
+        .success());
+
+    // 1. Install pre-commit, prepare-commit-msg, and commit-msg hooks that
+    //    record execution order and mutate the commit message.
+    write_executable_hook(
+        &hooks_dir.join("pre-commit"),
+        "#!/bin/sh\necho pre-commit >> hook-order.log\nexit 0\n",
+        "",
+    );
+    write_executable_hook(
+        &hooks_dir.join("prepare-commit-msg"),
+        "#!/bin/sh\necho \"prepare-commit-msg:$2\" >> hook-order.log\n\
+         orig=$(cat \"$1\")\n\
+         printf '[PREP] %s\\n' \"$orig\" > \"$1\"\n\
+         exit 0\n",
+        "",
+    );
+    write_executable_hook(
+        &hooks_dir.join("commit-msg"),
+        "#!/bin/sh\necho commit-msg >> hook-order.log\n\
+         printf '%s [CHECKED]\\n' \"$(cat \"$1\")\" > \"$1\"\n\
+         exit 0\n",
+        "",
+    );
+
+    write(&ord, "a.txt", b"hello\n");
+    let out = ok(run_colocated(&ord, &["save", "-m", "feat: bridge"]));
+    assert!(
+        stdout(&out).contains("[PREP] feat: bridge [CHECKED]"),
+        "{}",
+        stdout(&out)
+    );
+    let order = fs::read_to_string(ord.work().join("hook-order.log")).unwrap();
+    assert_eq!(
+        order,
+        "pre-commit\nprepare-commit-msg:message\ncommit-msg\n"
+    );
+
+    // 2. Failing commit-msg aborts ord save and leaves oplog unchanged.
+    write_executable_hook(
+        &hooks_dir.join("commit-msg"),
+        "#!/bin/sh\necho 'commit message rejected' >&2\nexit 1\n",
+        "",
+    );
+    write(&ord, "a.txt", b"hello v2\n");
+    let ops_before = op_types(&ord);
+    let blocked = run_colocated(&ord, &["save", "-m", "bad message"]);
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(
+        stderr(&blocked).contains("commit message rejected"),
+        "{}",
+        stderr(&blocked)
+    );
+    assert_eq!(op_types(&ord), ops_before);
+
+    // 3. `ord apply --save` also executes commit-msg and aborts on failure.
+    let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-hello\n+patched\n";
+    let patch_path = ord.dir().join("edit.patch");
+    fs::write(&patch_path, patch).unwrap();
+    write(&ord, "a.txt", b"hello\n");
+    let apply_blocked = run_colocated(
+        &ord,
+        &[
+            "apply",
+            "--save",
+            "-m",
+            "apply msg",
+            patch_path.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(apply_blocked.status.code(), Some(1));
+    assert!(
+        stderr(&apply_blocked).contains("commit message rejected"),
+        "{}",
+        stderr(&apply_blocked)
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn git_push_executes_pre_push_hook_when_enabled_and_enforces_no_verify_guard() {
+    use std::os::unix::fs::symlink;
+
+    let ord = OrdHarness::new("hook-git-pre-push");
+    let remote = ord.dir().join("remote.git");
+    fs::create_dir_all(&remote).unwrap();
+    let mut init_bare = std::process::Command::new(crate::common::git::git_executable());
+    init_bare
+        .current_dir(&remote)
+        .args(["init", "--bare", "--quiet"]);
+    isolate_git(&mut init_bare, &ord);
+    assert!(init_bare.status().unwrap().success());
+
+    init_colocated_repo(&ord);
+    assert!(
+        git(&ord, ["remote", "add", "origin", remote.to_str().unwrap()])
+            .status
+            .success()
+    );
+    write(&ord, "a.txt", b"v1\n");
+    ok(run_colocated(&ord, &["save", "-m", "initial"]));
+
+    let hooks_dir = ord.work().join(".git").join("hooks");
+    write_executable_hook(
+        &hooks_dir.join("pre-push"),
+        "#!/bin/sh\necho pre-push-ran > pre-push-marker.txt\necho pre-push-blocked >&2\nexit 1\n",
+        "",
+    );
+
+    // 1. Default (opt-out): push hooks disabled -> pre-push is NOT run and push succeeds.
+    ok(run_colocated(&ord, &["git", "push", "origin", "main"]));
+    assert!(
+        !ord.work().join("pre-push-marker.txt").exists(),
+        "pre-push must remain suppressed until opted in"
+    );
+
+    // 2. Enable git_hooks: pre-push now executes and blocks push on non-zero exit.
+    ok(run_colocated(&ord, &["config", "set", "git_hooks", "true"]));
+    write(&ord, "a.txt", b"v2\n");
+    ok(run_colocated(&ord, &["save", "-m", "second"]));
+    let blocked = run_colocated(&ord, &["git", "push", "origin", "main"]);
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(
+        stderr(&blocked).contains("pre-push-blocked"),
+        "{}",
+        stderr(&blocked)
+    );
+    assert!(ord.work().join("pre-push-marker.txt").is_file());
+    fs::remove_file(ord.work().join("pre-push-marker.txt")).unwrap();
+
+    // 3. Agent signer with --no-verify is refused on `ord git push`.
+    let ord_bin = binary();
+    let agent_blocked = run_colocated(
+        &ord,
+        &[
+            "agent",
+            "--name",
+            "bot",
+            "--",
+            ord_bin.to_str().unwrap(),
+            "git",
+            "push",
+            "--no-verify",
+            "origin",
+            "main",
+        ],
+    );
+    assert_eq!(agent_blocked.status.code(), Some(1));
+    assert!(
+        stderr(&agent_blocked).contains("--no-verify"),
+        "{}",
+        stderr(&agent_blocked)
+    );
+
+    // 4. Human signer with --no-verify skips pre-push with warning and pushes.
+    let skipped = ok(run_colocated(
+        &ord,
+        &["git", "push", "--no-verify", "origin", "main"],
+    ));
+    assert!(
+        stderr(&skipped).contains("--no-verify"),
+        "{}",
+        stderr(&skipped)
+    );
+    assert!(!ord.work().join("pre-push-marker.txt").exists());
+
+    // 5. `ord git fetch` keeps HOOKS_OVERRIDE active and never runs repo hooks.
+    write_executable_hook(
+        &hooks_dir.join("reference-transaction"),
+        "#!/bin/sh\necho ran > fetch-hook-ran.txt\n",
+        "",
+    );
+    ok(run_colocated(&ord, &["git", "fetch", "origin"]));
+    assert!(
+        !ord.work().join("fetch-hook-ran.txt").exists(),
+        "ord git fetch must keep HOOKS_OVERRIDE active"
+    );
+
+    // 6. Symlinked pre-push hook is refused before invoking git push.
+    let target = ord.dir().join("external-pre-push.sh");
+    write_executable_hook(
+        &target,
+        "#!/bin/sh\necho symlink-ran > symlink-pre-push.txt\n",
+        "",
+    );
+    fs::remove_file(hooks_dir.join("pre-push")).unwrap();
+    symlink(&target, hooks_dir.join("pre-push")).unwrap();
+    write(&ord, "a.txt", b"v3\n");
+    ok(run_colocated(&ord, &["save", "-m", "third"]));
+    let sym_blocked = run_colocated(&ord, &["git", "push", "origin", "main"]);
+    assert_eq!(sym_blocked.status.code(), Some(1));
+    assert!(
+        stderr(&sym_blocked).contains("symlink"),
+        "{}",
+        stderr(&sym_blocked)
+    );
+    assert!(!ord.work().join("symlink-pre-push.txt").exists());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn init_and_colocate_surface_detected_git_hooks() {
+    // 1. `ord init` surfaces hooks in an existing Git repo.
+    let ord = OrdHarness::new("hook-detect-init");
+    init_git(&ord, "false");
+    let hooks_dir = ord.work().join(".git").join("hooks");
+    write_executable_hook(&hooks_dir.join("pre-commit"), "#!/bin/sh\nexit 0\n", "");
+    write_executable_hook(&hooks_dir.join("pre-push"), "#!/bin/sh\nexit 0\n", "");
+
+    let init_out = stdout(&ok(run_colocated(&ord, &["init"])));
+    assert!(
+        init_out.contains("detected Git hooks (pre-commit, pre-push)"),
+        "{init_out}"
+    );
+    assert!(
+        init_out.contains("ord config set git_hooks true"),
+        "{init_out}"
+    );
+
+    // 2. `ord git colocate` also surfaces detected Git hooks.
+    let ord2 = OrdHarness::new("hook-detect-colocate");
+    init_git(&ord2, "false");
+    let hooks_dir2 = ord2.work().join(".git").join("hooks");
+    write_executable_hook(&hooks_dir2.join("commit-msg"), "#!/bin/sh\nexit 0\n", "");
+    ok(run_colocated(&ord2, &["init", "--no-git"]));
+    let colocate_out = stdout(&ok(run_colocated(&ord2, &["git", "colocate"])));
+    assert!(
+        colocate_out.contains("detected Git hooks (commit-msg)"),
+        "{colocate_out}"
+    );
+    assert!(
+        colocate_out.contains("ord config set git_hooks true"),
+        "{colocate_out}"
+    );
+}

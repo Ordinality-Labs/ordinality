@@ -14,15 +14,21 @@
 
 #[cfg(windows)]
 use std::ffi::OsStr;
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use pqvcs_kernel::history::ChangeId;
 
 use crate::git::binary::{Git, GitHooksPath, REMOVED_ENVIRONMENT};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::AGENT_RUN_VAR;
 use pqvcs_cli_core::repo::Config;
+
+/// Colocated Git hooks bridged by Ordinality.
+pub const BRIDGED_GIT_HOOKS: &[&str] =
+    &["pre-commit", "prepare-commit-msg", "commit-msg", "pre-push"];
 
 /// Repository-root metadata variable passed to every hook subprocess.
 pub const HOOK_REPO_ROOT_ENV: &str = "ORD_REPO_ROOT";
@@ -67,7 +73,7 @@ pub fn has_pre_save_hooks(
     if config.pre_save_hook.is_some() {
         return Ok(true);
     }
-    if config.git_pre_commit_hook && colocated {
+    if config.has_any_git_save_hook_enabled() && colocated {
         return Ok(true);
     }
     Ok(false)
@@ -90,7 +96,13 @@ pub fn run_pre_save(
         if let Some(hook_path) =
             resolve_hook_executable(&native_base, ".ord/hooks/pre-save", false)?
         {
-            run_hook_file(repo_root, &hook_path, ".ord/hooks/pre-save", signer_kind)?;
+            run_hook_file(
+                repo_root,
+                &hook_path,
+                ".ord/hooks/pre-save",
+                signer_kind,
+                &[],
+            )?;
         }
     } else if has_any_hook_candidate(&native_base) {
         eprintln!(
@@ -102,14 +114,102 @@ pub fn run_pre_save(
         run_shell_command(repo_root, command, "config pre_save_hook", signer_kind)?;
     }
 
-    if config.git_pre_commit_hook && colocated {
-        if let Some(git_hook) = resolve_git_pre_commit_hook(repo_root)? {
+    if config.git_pre_commit_enabled() && colocated {
+        if let Some(git_hook) = resolve_git_hook(repo_root, "pre-commit")? {
             let label = format!("git pre-commit ({})", git_hook.display());
-            run_hook_file(repo_root, &git_hook, &label, signer_kind)?;
+            run_hook_file(repo_root, &git_hook, &label, signer_kind, &[])?;
         }
     }
 
     Ok(())
+}
+
+/// Runs the colocated Git `prepare-commit-msg` hook when enabled in `config`.
+///
+/// Writes `message` to a private temporary file, passes its path (and optional
+/// Git commit-message `source`, such as `"message"`) to the hook, and returns
+/// the resulting message text.
+pub fn run_prepare_commit_msg(
+    repo_root: &Path,
+    config: &Config,
+    colocated: bool,
+    signer_kind: SignerKind,
+    message: &str,
+    source: Option<&str>,
+) -> Result<String, CliError> {
+    if !config.git_prepare_commit_msg_enabled() || !colocated {
+        return Ok(message.to_owned());
+    }
+    let Some(git_hook) = resolve_git_hook(repo_root, "prepare-commit-msg")? else {
+        return Ok(message.to_owned());
+    };
+    let label = format!("git prepare-commit-msg ({})", git_hook.display());
+    let temp = TempHookMessageFile::write(message, &label)?;
+    let mut extra_args: Vec<std::ffi::OsString> = vec![temp.path().as_os_str().to_os_string()];
+    if let Some(src) = source {
+        extra_args.push(std::ffi::OsString::from(src));
+    }
+    run_hook_file(repo_root, &git_hook, &label, signer_kind, &extra_args)?;
+    temp.read_back(&label)
+}
+
+/// Runs the colocated Git `commit-msg` hook when enabled in `config`.
+///
+/// Writes `message` to a private temporary file, passes its path to the hook,
+/// and returns the resulting message text (or aborts if the hook exits
+/// non-zero).
+pub fn run_commit_msg(
+    repo_root: &Path,
+    config: &Config,
+    colocated: bool,
+    signer_kind: SignerKind,
+    message: &str,
+) -> Result<String, CliError> {
+    if !config.git_commit_msg_enabled() || !colocated {
+        return Ok(message.to_owned());
+    }
+    let Some(git_hook) = resolve_git_hook(repo_root, "commit-msg")? else {
+        return Ok(message.to_owned());
+    };
+    let label = format!("git commit-msg ({})", git_hook.display());
+    let temp = TempHookMessageFile::write(message, &label)?;
+    let extra_args = [temp.path().as_os_str().to_os_string()];
+    run_hook_file(repo_root, &git_hook, &label, signer_kind, &extra_args)?;
+    temp.read_back(&label)
+}
+
+/// Validates that any active Git hook named `hook_name` is a regular,
+/// non-symlinked file with no symlinked parent components.
+pub fn validate_git_hook(repo_root: &Path, hook_name: &str) -> Result<(), CliError> {
+    if let Some(hook_path) = resolve_git_hook(repo_root, hook_name)? {
+        let label = format!("git {hook_name} ({})", hook_path.display());
+        verify_no_symlink_components(repo_root, &hook_path, &label)?;
+    }
+    Ok(())
+}
+
+/// Best-effort detection of executable regular Git hooks in the repository's
+/// active hooks directory (`core.hooksPath` or `.git/hooks`).
+///
+/// Never fails initialization or colocation if Git is unavailable or a hook
+/// directory cannot be read.
+pub fn detect_git_hooks(repo_root: &Path) -> Vec<&'static str> {
+    let Ok(git) = Git::find(repo_root) else {
+        return Vec::new();
+    };
+    let hooks_dir = match git.read_hooks_path() {
+        Ok(GitHooksPath::Unset) => git.git_dir().join("hooks"),
+        Ok(GitHooksPath::Disabled) | Err(_) => return Vec::new(),
+        Ok(GitHooksPath::Custom(path)) => path,
+    };
+    let mut found = Vec::new();
+    for &hook_name in BRIDGED_GIT_HOOKS {
+        let candidate = hooks_dir.join(hook_name);
+        if let Ok(Some(_)) = resolve_hook_executable(&candidate, hook_name, true) {
+            found.push(hook_name);
+        }
+    }
+    found
 }
 
 fn has_any_hook_candidate(base_path: &Path) -> bool {
@@ -118,11 +218,12 @@ fn has_any_hook_candidate(base_path: &Path) -> bool {
         .any(|candidate| fs::symlink_metadata(&candidate).is_ok())
 }
 
-/// Resolves the active Git `pre-commit` hook path for a colocated repository,
+/// Resolves the active Git hook named `hook_name` for a colocated repository,
 /// honoring `core.hooksPath` without applying `HOOKS_OVERRIDE`.
-pub(crate) fn resolve_git_pre_commit_hook(repo_root: &Path) -> Result<Option<PathBuf>, CliError> {
+pub fn resolve_git_hook(repo_root: &Path, hook_name: &str) -> Result<Option<PathBuf>, CliError> {
+    let label = format!("git {hook_name}");
     let git = Git::find(repo_root).map_err(|unavailable| CliError::HookFailed {
-        hook: "git pre-commit".to_owned(),
+        hook: label.clone(),
         reason: unavailable.0.to_owned(),
     })?;
     let hooks_dir = match git.read_hooks_path()? {
@@ -130,8 +231,15 @@ pub(crate) fn resolve_git_pre_commit_hook(repo_root: &Path) -> Result<Option<Pat
         GitHooksPath::Disabled => return Ok(None),
         GitHooksPath::Custom(path) => path,
     };
-    let candidate = hooks_dir.join("pre-commit");
-    resolve_hook_executable(&candidate, "git pre-commit", true)
+    let candidate = hooks_dir.join(hook_name);
+    resolve_hook_executable(&candidate, &label, true)
+}
+
+/// Resolves the active Git `pre-commit` hook path for a colocated repository,
+/// honoring `core.hooksPath` without applying `HOOKS_OVERRIDE`.
+#[cfg(test)]
+pub(crate) fn resolve_git_pre_commit_hook(repo_root: &Path) -> Result<Option<PathBuf>, CliError> {
+    resolve_git_hook(repo_root, "pre-commit")
 }
 
 /// Validates and selects an executable hook file at `base_path`.
@@ -320,11 +428,111 @@ fn run_hook_file(
     hook_path: &Path,
     label: &str,
     signer_kind: SignerKind,
+    extra_args: &[std::ffi::OsString],
 ) -> Result<(), CliError> {
     verify_no_symlink_components(repo_root, hook_path, label)?;
     let mut command = build_hook_file_command(hook_path)?;
+    command.args(extra_args);
     prepare_hook_command(&mut command, repo_root, signer_kind);
     run_prepared_command(&mut command, label)
+}
+
+/// Private temporary commit-message file for `prepare-commit-msg` and
+/// `commit-msg` hooks, cleaned up automatically on drop.
+struct TempHookMessageFile {
+    dir: PathBuf,
+    file: PathBuf,
+}
+
+impl TempHookMessageFile {
+    fn write(message: &str, label: &str) -> Result<Self, CliError> {
+        let base_tmp = std::env::temp_dir();
+        let mut dir = None;
+        for _ in 0..16u8 {
+            let nonce = ChangeId::random()?.render();
+            let candidate = base_tmp.join(format!("ord-hookmsg-{}-{nonce}", std::process::id()));
+            match create_private_dir(&candidate) {
+                Ok(()) => {
+                    dir = Some(candidate);
+                    break;
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(CliError::HookFailed {
+                        hook: label.to_owned(),
+                        reason: format!("cannot create temporary message dir: {err}"),
+                    });
+                }
+            }
+        }
+        let dir = dir.ok_or_else(|| CliError::HookFailed {
+            hook: label.to_owned(),
+            reason: "could not create a unique temporary directory for hook message".to_owned(),
+        })?;
+        let file = dir.join("COMMIT_EDITMSG");
+        let mut content = message.to_owned();
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        if let Err(err) = write_private_file(&file, content.as_bytes()) {
+            let _ = fs::remove_dir_all(&dir);
+            return Err(CliError::HookFailed {
+                hook: label.to_owned(),
+                reason: format!("cannot write temporary message file: {err}"),
+            });
+        }
+        Ok(Self { dir, file })
+    }
+
+    fn path(&self) -> &Path {
+        &self.file
+    }
+
+    fn read_back(&self, label: &str) -> Result<String, CliError> {
+        let bytes = fs::read(&self.file).map_err(|err| CliError::HookFailed {
+            hook: label.to_owned(),
+            reason: format!("cannot read temporary message file: {err}"),
+        })?;
+        let text = String::from_utf8(bytes).map_err(|_| CliError::HookFailed {
+            hook: label.to_owned(),
+            reason: "hook wrote non-UTF-8 commit message".to_owned(),
+        })?;
+        Ok(text.trim_end_matches(['\r', '\n']).to_owned())
+    }
+}
+
+impl Drop for TempHookMessageFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(unix)]
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir(path)
+}
+
+#[cfg(unix)]
+fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)
+}
+
+#[cfg(not(unix))]
+fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes)
 }
 
 #[cfg(not(windows))]
@@ -470,6 +678,8 @@ mod tests {
             pre_save_hook: None,
             allow_tracked_pre_save_hook: false,
             git_pre_commit_hook: false,
+            git_hooks: false,
+            git_pre_push_hook: false,
         }
     }
 

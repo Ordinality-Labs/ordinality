@@ -52,14 +52,14 @@ impl SubmoduleState {
         let short = |hex: &str| hex.chars().take(12).collect::<String>();
         match &self.worktree {
             SubmoduleWorktree::NotCheckedOut => format!(
-                "not checked out (recorded {}); run: git submodule update --init",
+                "not checked out (recorded {}); run: ord git submodule update --init",
                 short(&self.recorded)
             ),
             SubmoduleWorktree::At(head) if *head == self.recorded => {
                 format!("at recorded commit {}", short(&self.recorded))
             }
             SubmoduleWorktree::At(head) => format!(
-                "checked out at {}, recorded {}; run: git submodule update",
+                "checked out at {}, recorded {}; run: ord git submodule update",
                 short(head),
                 short(&self.recorded)
             ),

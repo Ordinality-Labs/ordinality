@@ -219,7 +219,7 @@ fn finish_snapshot(
         .collect();
     let tracked_files = count_tracked_files(&repo, &idx)?;
     let root_shown = escape(repo.root().as_os_str().as_encoded_bytes());
-    let text = format!(
+    let mut text = format!(
         "initialized ord repository at {root_shown}\n\
          \x20 git colocation: {git_status}\n\
          \x20 signing profile: {profile}\n\
@@ -227,6 +227,9 @@ fn finish_snapshot(
          \x20 tracked files: {tracked_files}\n\
          next: ord status, ord save -m \"<message>\", ord verify\n"
     );
+    if colocate && crate::git::colocate::is_colocated(&repo) {
+        text.push_str(&super::git::format_colocation_interop_notices(&repo, &idx)?);
+    }
     write_stdout(&text)?;
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
 }

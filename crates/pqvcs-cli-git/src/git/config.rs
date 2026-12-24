@@ -81,6 +81,8 @@ pub struct GitConfig {
     /// Configured `filter.<name>.clean`, `filter.<name>.smudge`, and
     /// `filter.<name>.process` commands, keyed by the exact config key.
     pub filters: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Configured `lfs.storage` directory, if set.
+    pub lfs_storage: Option<PathBuf>,
 }
 
 /// Result of finding Git and reading its effective configuration in one
@@ -423,6 +425,7 @@ fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
         worktree: None,
         bare: false,
         filters: BTreeMap::new(),
+        lfs_storage: None,
     };
     for entry in entries {
         if is_filter_command_key(&entry.key) {
@@ -469,6 +472,8 @@ fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
             config.worktree = Some(entry.value.clone());
         } else if key == b"core.bare" {
             config.bare = parse_entry_bool(entry)?;
+        } else if key == b"lfs.storage" {
+            config.lfs_storage = optional_config_path(entry)?;
         }
     }
     Ok(config)
@@ -772,7 +777,7 @@ fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 /// is printable ASCII even when a path or identity is not.
 fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "3");
+    line(&mut out, "format", "4");
     line(
         &mut out,
         "version",
@@ -846,6 +851,11 @@ fn render_cache(cache: &Cache) -> String {
         &render_option_bytes(&cache.config.worktree),
     );
     line(&mut out, "bare", bool_text(cache.config.bare));
+    line(
+        &mut out,
+        "lfs_storage",
+        &render_option_path(&cache.config.lfs_storage),
+    );
     for (key, command) in &cache.config.filters {
         line(
             &mut out,
@@ -954,6 +964,7 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut sparse_checkout = None;
     let mut worktree = None;
     let mut bare = None;
+    let mut lfs_storage = None;
     let mut home = None;
     let mut xdg_config_home = None;
     let mut git_config_nosystem = None;
@@ -965,7 +976,7 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     for text_line in body.split('\n') {
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "3")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "4")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "autocrlf" => set_once(&mut autocrlf, parse_cache_autocrlf(value)?)?,
@@ -982,6 +993,7 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             "sparse_checkout" => set_once(&mut sparse_checkout, parse_cache_bool(value)?)?,
             "worktree" => set_once(&mut worktree, parse_option_bytes(value)?)?,
             "bare" => set_once(&mut bare, parse_cache_bool(value)?)?,
+            "lfs_storage" => set_once(&mut lfs_storage, parse_option_path(value)?)?,
             "home" => set_once(&mut home, parse_option_bytes(value)?)?,
             "xdg_config_home" => set_once(&mut xdg_config_home, parse_option_bytes(value)?)?,
             "git_config_nosystem" => {
@@ -1025,6 +1037,7 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             worktree: worktree?,
             bare: bare?,
             filters,
+            lfs_storage: lfs_storage?,
         },
     })
 }

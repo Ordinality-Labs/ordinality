@@ -1,6 +1,7 @@
 //! `ord git colocate`, `ord git sync`, `ord git fetch`, `ord git push`, and
 //! the machine-readable `ord git mapping`.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 
@@ -8,7 +9,7 @@ use clap::{Args, Subcommand};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::HeadState;
-use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::history::{Change, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
@@ -18,10 +19,12 @@ use crate::display::escape;
 use crate::git::binary::Git;
 use crate::git::import::ImportSummary;
 use crate::git::sync::{ExportSummary, RefChangeKind};
+use crate::git::{lfs, submodule};
 use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
+use crate::wc::tree::{flatten, EmptyDirs};
 use crate::CliError;
 
 /// Commands for the colocated Git bridge.
@@ -35,6 +38,10 @@ pub enum GitCommand {
     Fetch(FetchArgs),
     /// Export local changes, push to a Git remote, and sync updated remote-tracking refs.
     Push(PushArgs),
+    /// Delegate Git LFS operations and keep Ordinality synchronized.
+    Lfs(LfsArgs),
+    /// Delegate Git submodule operations and keep Ordinality synchronized.
+    Submodule(SubmoduleArgs),
     /// List every Git commit the Repository records, with its Revision.
     Mapping(MappingArgs),
 }
@@ -72,10 +79,67 @@ pub struct PushArgs {
     /// Include the remote's trunk branch when pushing with `--stack`.
     #[arg(long, requires = "stack")]
     pub include_trunk: bool,
+    /// Skip repository `pre-push` hooks (allowed for human device signers only; refused in `ord agent` runs).
+    #[arg(long)]
+    pub no_verify: bool,
     /// Remote name to push to (defaults to the branch's configured remote or `origin`).
     pub remote: Option<String>,
     /// Optional refspecs to push (defaults to the current branch).
     pub refspecs: Vec<String>,
+}
+
+/// Arguments of `ord git lfs`.
+#[derive(Debug, Args)]
+pub struct LfsArgs {
+    /// Git LFS subcommand to run.
+    #[command(subcommand)]
+    pub command: LfsCommand,
+}
+
+/// Subcommands of `ord git lfs`.
+#[derive(Debug, Subcommand)]
+pub enum LfsCommand {
+    /// Download and check out Git LFS objects, then sync Ordinality.
+    Pull(GitPassthroughArgs),
+    /// Download Git LFS objects without modifying the working tree.
+    Fetch(GitPassthroughArgs),
+    /// Upload Git LFS objects to a Git remote.
+    Push(GitPassthroughArgs),
+    /// Populate working-tree files from local Git LFS storage, then sync Ordinality.
+    Checkout(GitPassthroughArgs),
+    /// Show Git LFS status for the working tree.
+    Status(GitPassthroughArgs),
+}
+
+/// Arguments of `ord git submodule`.
+#[derive(Debug, Args)]
+pub struct SubmoduleArgs {
+    /// Git submodule subcommand to run.
+    #[command(subcommand)]
+    pub command: SubmoduleCommand,
+}
+
+/// Subcommands of `ord git submodule`.
+#[derive(Debug, Subcommand)]
+pub enum SubmoduleCommand {
+    /// Initialize recorded submodules, then sync Ordinality.
+    Init(GitPassthroughArgs),
+    /// Update registered submodules to match recorded commits, then sync Ordinality.
+    Update(GitPassthroughArgs),
+    /// Synchronize submodules' remote URL configuration, then sync Ordinality.
+    Sync(GitPassthroughArgs),
+    /// Show the status of submodules.
+    Status(GitPassthroughArgs),
+    /// Add a new Git submodule, then sync Ordinality.
+    Add(GitPassthroughArgs),
+}
+
+/// Trailing arguments forwarded directly to a delegated Git subcommand.
+#[derive(Debug, Args)]
+pub struct GitPassthroughArgs {
+    /// Additional arguments forwarded directly to Git.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub args: Vec<String>,
 }
 
 /// Arguments of `ord git mapping`.
@@ -93,6 +157,8 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
         GitCommand::Sync => sync(ctx),
         GitCommand::Fetch(args) => fetch(args, ctx),
         GitCommand::Push(args) => push(args, ctx),
+        GitCommand::Lfs(args) => git_lfs(args, ctx),
+        GitCommand::Submodule(args) => git_submodule(args, ctx),
         GitCommand::Mapping(args) => mapping(args, ctx),
     }
 }
@@ -152,9 +218,12 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     super::save::print_snapshot_warnings(&report);
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
-    super::save::write_stdout(
+    let notices = format_colocation_interop_notices(&repo, &idx)?;
+    let mut out = String::from(
         "colocated with Git; use Git normally, or run 'ord git sync' for an explicit sync\n",
-    )
+    );
+    out.push_str(&notices);
+    super::save::write_stdout(&out)
 }
 
 fn sync(ctx: &RunContext) -> Result<(), CliError> {
@@ -253,9 +322,13 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let (repo, mut idx, key_store) = open_write(ctx)?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    if args.no_verify && signer.is_agent() {
+        return Err(CliError::AgentNoVerify);
+    }
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
+    let push_hooks_enabled = repo.config().git_pre_push_enabled();
     let (report, _pre_import, mut bridge) =
         super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
     super::save::print_snapshot_warnings(&report);
@@ -302,16 +375,28 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.set_upstream {
         git_args.push(OsStr::new("--set-upstream"));
     }
+    if args.no_verify {
+        eprintln!("ord: warning: skipping pre-push hooks (--no-verify)");
+        git_args.push(OsStr::new("--no-verify"));
+    }
     git_args.push(OsStr::new(remote.as_str()));
     for spec in &push_specs {
         git_args.push(OsStr::new(spec.as_str()));
+    }
+    let run_push_hooks = push_hooks_enabled && !args.no_verify;
+    if run_push_hooks {
+        crate::hooks::validate_git_hook(repo.root(), "pre-push")?;
     }
     // Release the repository write lock during remote network I/O so concurrent
     // `ord` commands do not block until `LOCK_WAIT`.
     drop(signer);
     drop(idx);
     drop(repo);
-    git.run_interactive(&git_args)?;
+    if run_push_hooks {
+        git.run_interactive_with_hooks(&git_args)?;
+    } else {
+        git.run_interactive(&git_args)?;
+    }
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -325,6 +410,133 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
     let output = format_push_summary(&remote, &push_specs, use_force_with_lease, &export_summary);
     super::save::write_stdout(&output)
+}
+
+fn git_lfs(args: &LfsArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let (subcmd, passthrough, mutating) = match &args.command {
+        LfsCommand::Pull(extra) => ("pull", extra, true),
+        LfsCommand::Fetch(extra) => ("fetch", extra, false),
+        LfsCommand::Push(extra) => ("push", extra, false),
+        LfsCommand::Checkout(extra) => ("checkout", extra, true),
+        LfsCommand::Status(extra) => ("status", extra, false),
+    };
+    run_delegated_git_subcommand("lfs", subcmd, &passthrough.args, mutating, ctx)
+}
+
+fn git_submodule(args: &SubmoduleArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let (subcmd, passthrough, mutating) = match &args.command {
+        SubmoduleCommand::Init(extra) => ("init", extra, true),
+        SubmoduleCommand::Update(extra) => ("update", extra, true),
+        SubmoduleCommand::Sync(extra) => ("sync", extra, true),
+        SubmoduleCommand::Status(extra) => ("status", extra, false),
+        SubmoduleCommand::Add(extra) => ("add", extra, true),
+    };
+    run_delegated_git_subcommand("submodule", subcmd, &passthrough.args, mutating, ctx)
+}
+
+fn run_delegated_git_subcommand(
+    group: &str,
+    subcmd: &str,
+    extra_args: &[String],
+    mutating: bool,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
+    let lock_mode = if mutating {
+        LockMode::Write
+    } else {
+        LockMode::Read
+    };
+    let repo = Repo::open(ctx.repo_dir(), lock_mode)?;
+    if !crate::git::colocate::is_colocated(&repo) {
+        return Err(CliError::NotColocated);
+    }
+    let git = find_checked_git(&repo, group)?;
+
+    let mut git_args: Vec<&OsStr> = Vec::with_capacity(extra_args.len().saturating_add(2));
+    git_args.push(OsStr::new(group));
+    git_args.push(OsStr::new(subcmd));
+    for arg in extra_args {
+        git_args.push(OsStr::new(arg.as_str()));
+    }
+
+    // Release the repository lock during Git execution / network I/O so
+    // concurrent `ord` commands do not block until `LOCK_WAIT`.
+    drop(repo);
+    git.run_interactive(&git_args)?;
+
+    if mutating {
+        let (repo, mut idx, key_store) = open_write(ctx)?;
+        let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+        let (report, import_summary, mut bridge) =
+            super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
+        super::save::print_snapshot_warnings(&report);
+        let export_summary =
+            super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+        let summary = format_sync_summary(&import_summary, &export_summary);
+        if summary != "Git sync: nothing changed.\n" {
+            super::save::write_stdout(&summary)?;
+        }
+    }
+    Ok(())
+}
+
+/// Inspects a newly initialized or colocated repository for active Git hooks,
+/// submodules, and Git LFS pointers, returning actionable opt-in guidance when
+/// any are detected.
+pub(crate) fn format_colocation_interop_notices(
+    repo: &Repo,
+    idx: &OpIndex,
+) -> Result<String, CliError> {
+    let mut out = String::new();
+    if !repo.config().git_hooks {
+        let detected_hooks = crate::hooks::detect_git_hooks(repo.root());
+        if !detected_hooks.is_empty() {
+            let _ = writeln!(
+                out,
+                "note: detected Git hooks ({}); run `ord config set git_hooks true` to enable them during `ord save` and `ord git push`",
+                detected_hooks.join(", ")
+            );
+        }
+    }
+
+    let Some(view_id) = idx.current_view() else {
+        return Ok(out);
+    };
+    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
+    let change =
+        Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
+    let tree = Tree::decode(&repo.store().get(&change.tree)?).map_err(KernelError::from)?;
+    let mut entries = BTreeMap::new();
+    flatten(repo.store(), &tree, &mut entries, None, EmptyDirs::Omit)?;
+
+    let submodules = submodule::report(repo.store(), repo.root(), &entries)?;
+    if !submodules.is_empty() {
+        let noun = if submodules.len() == 1 {
+            "submodule"
+        } else {
+            "submodules"
+        };
+        let _ = writeln!(
+            out,
+            "note: detected {} Git {noun}; run `ord git submodule update --init` to manage them with automatic sync",
+            submodules.len()
+        );
+    }
+
+    let lfs_count = lfs::count_pointers(repo.store(), &entries);
+    if lfs_count > 0 {
+        let noun = if lfs_count == 1 {
+            "pointer"
+        } else {
+            "pointers"
+        };
+        let _ = writeln!(
+            out,
+            "note: detected {lfs_count} Git LFS {noun}; run `ord git lfs pull` to fetch objects (and `ord config set git_hooks true` for `pre-push` uploads)"
+        );
+    }
+
+    Ok(out)
 }
 
 fn current_attached_branch(git: &Git) -> Option<String> {

@@ -102,7 +102,7 @@ mod tests {
 
         let status = stdout(&ok(ord_command(&ord, &["status"])));
         let expected = format!(
-            "  libs/sub: checked out at {}, recorded {}; run: git submodule update",
+            "  libs/sub: checked out at {}, recorded {}; run: ord git submodule update",
             &second[..12],
             &first[..12]
         );
@@ -132,7 +132,7 @@ mod tests {
 
         let status = stdout(&ok(ord_command(&ord, &["status"])));
         let expected = format!(
-            "  libs/sub: not checked out (recorded {}); run: git submodule update --init",
+            "  libs/sub: not checked out (recorded {}); run: ord git submodule update --init",
             &first[..12]
         );
         assert!(status.contains(&expected), "{status}");
@@ -201,7 +201,7 @@ mod tests {
         let status = stdout(&ok(ord_command(&ord, &["status"])));
         assert!(status.contains("lfs objects missing"), "{status}");
         assert!(
-            status.contains("  a.bin (oid aaaaaaaaaaaa, 12345 bytes); run: git lfs pull"),
+            status.contains("  a.bin (oid aaaaaaaaaaaa, 12345 bytes); run: ord git lfs pull"),
             "{status}"
         );
         assert_eq!(
@@ -219,5 +219,182 @@ mod tests {
         let after = stdout(&ok(ord_command(&ord, &["status"])));
         assert!(!after.contains("lfs objects missing"), "{after}");
         assert!(git(&ord, ["status", "--porcelain"]).status.success());
+    }
+
+    #[test]
+    fn custom_lfs_storage_resolves_objects_without_false_positive_missing() {
+        let ord = colocated_repo("lfs-custom-storage");
+        let attributes = "*.bin filter=lfs diff=lfs merge=lfs -text\n";
+        fs::write(ord.work().join(".gitattributes"), attributes).unwrap();
+        fs::write(ord.work().join("a.bin"), pointer()).unwrap();
+        ok(ord_command(&ord, &["save", "-m", "pointer"]));
+
+        // Configure an absolute custom lfs.storage path.
+        let custom_dir = ord.dir().join("custom-lfs-cache");
+        git_in(
+            &ord,
+            &ord.work(),
+            &["config", "lfs.storage", custom_dir.to_str().unwrap()],
+        );
+
+        // Object is not yet in custom_dir -> still reported missing.
+        let before = stdout(&ok(ord_command(&ord, &["status"])));
+        assert!(before.contains("lfs objects missing"), "{before}");
+
+        // Store the object under <custom_dir>/objects/<aa>/<aa>/<oid>.
+        let object = custom_dir.join("objects/aa/aa").join(OID);
+        fs::create_dir_all(object.parent().unwrap()).unwrap();
+        fs::write(&object, b"large-custom").unwrap();
+
+        let after = stdout(&ok(ord_command(&ord, &["status"])));
+        assert!(
+            !after.contains("lfs objects missing"),
+            "expected no false-positive missing LFS object with custom lfs.storage:\n{after}"
+        );
+
+        // Relative lfs.storage path is resolved against the working tree root.
+        git_in(&ord, &ord.work(), &["config", "lfs.storage", ".rel-lfs"]);
+        let rel_missing = stdout(&ok(ord_command(&ord, &["status"])));
+        assert!(rel_missing.contains("lfs objects missing"), "{rel_missing}");
+
+        let rel_object = ord.work().join(".rel-lfs/objects/aa/aa").join(OID);
+        fs::create_dir_all(rel_object.parent().unwrap()).unwrap();
+        fs::write(&rel_object, b"large-rel").unwrap();
+
+        let rel_after = stdout(&ok(ord_command(&ord, &["status"])));
+        assert!(
+            !rel_after.contains("lfs objects missing"),
+            "expected no false-positive missing LFS object with relative lfs.storage:\n{rel_after}"
+        );
+    }
+
+    #[test]
+    fn ord_git_submodule_update_init_and_status_delegate_and_sync() {
+        let (ord, first) = super_with_submodule("submodule-ord-delegate");
+        // Allow file:// protocol for local submodule clone in tests.
+        git_in(
+            &ord,
+            &ord.work(),
+            &["config", "protocol.file.allow", "always"],
+        );
+        git_in(
+            &ord,
+            &ord.work(),
+            &["submodule", "deinit", "--quiet", "-f", "libs/sub"],
+        );
+
+        let before = stdout(&ok(ord_command(&ord, &["status"])));
+        assert!(
+            before.contains("run: ord git submodule update --init"),
+            "{before}"
+        );
+
+        // Run `ord git submodule update --init` — must check out the submodule
+        // and automatically sync so `ord status` reports no mismatch.
+        ok(ord_command(&ord, &["git", "submodule", "update", "--init"]));
+        assert!(ord.work().join("libs/sub/f.txt").is_file());
+        let after = stdout(&ok(ord_command(&ord, &["status"])));
+        assert!(
+            !after.contains("submodules"),
+            "expected submodule to be aligned after ord git submodule update --init:\n{after}"
+        );
+
+        // `ord git submodule status` delegates cleanly and prints the recorded commit.
+        let sub_status = stdout(&ok(ord_command(&ord, &["git", "submodule", "status"])));
+        assert!(
+            sub_status.contains(&first[..12]),
+            "expected submodule status output to contain recorded commit:\n{sub_status}"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn ord_git_lfs_delegates_releases_write_lock_and_syncs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let ord = colocated_repo("lfs-ord-delegate");
+        let attributes = "*.bin filter=lfs diff=lfs merge=lfs -text\n";
+        fs::write(ord.work().join(".gitattributes"), attributes).unwrap();
+        fs::write(ord.work().join("a.bin"), pointer()).unwrap();
+        ok(ord_command(&ord, &["save", "-m", "pointer"]));
+
+        // Create a fake `git-lfs` on PATH that verifies `.ord/lock` is released
+        // (by running a concurrent read-only `ord log` while executing), records
+        // its arguments, and populates `.git/lfs/objects/...` on `pull`.
+        let fake_bin = ord.dir().join("fake-bin");
+        fs::create_dir_all(&fake_bin).unwrap();
+        let args_log = ord.dir().join("git-lfs-args.log");
+        let ord_bin = crate::common::binary();
+        let script = format!(
+            "#!/bin/sh\nset -e\n\
+             printf '%s\\n' \"$*\" >> '{}'\n\
+             '{}' log -n 1 >/dev/null\n\
+             if [ \"$1\" = \"pull\" ]; then\n\
+               mkdir -p .git/lfs/objects/aa/aa\n\
+               printf 'fetched-bytes' > .git/lfs/objects/aa/aa/{OID}\n\
+             fi\n",
+            args_log.display(),
+            ord_bin.display(),
+        );
+        let fake_lfs = fake_bin.join("git-lfs");
+        fs::write(&fake_lfs, script).unwrap();
+        fs::set_permissions(&fake_lfs, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let existing_path = std::env::var_os("PATH").unwrap_or_default();
+        let mut paths = vec![fake_bin];
+        paths.extend(std::env::split_paths(&existing_path));
+        let new_path = std::env::join_paths(paths).unwrap();
+
+        let run_with_fake_lfs = |args: &[&str]| {
+            let mut cmd = ord.command(args);
+            isolate_git(&mut cmd, &ord);
+            cmd.env("PATH", &new_path);
+            ok(cmd)
+        };
+
+        run_with_fake_lfs(&["git", "lfs", "status"]);
+        run_with_fake_lfs(&["git", "lfs", "fetch", "--all"]);
+        run_with_fake_lfs(&["git", "lfs", "pull"]);
+
+        let recorded = fs::read_to_string(&args_log).unwrap();
+        assert!(recorded.contains("status\n"), "{recorded}");
+        assert!(recorded.contains("fetch --all\n"), "{recorded}");
+        assert!(recorded.contains("pull\n"), "{recorded}");
+
+        // After `ord git lfs pull`, the object is present and `ord status` is clean.
+        let status = stdout(&ok(ord_command(&ord, &["status"])));
+        assert!(!status.contains("lfs objects missing"), "{status}");
+    }
+
+    #[test]
+    fn init_and_colocate_surface_detected_submodules_and_lfs_pointers() {
+        let ord = OrdHarness::new("init-interop-notices");
+        let sub_src = ord.dir().join("subsrc");
+        fs::create_dir_all(&sub_src).unwrap();
+        git_in(&ord, &sub_src, &["init", "--quiet", "-b", "main"]);
+        fs::write(sub_src.join("s.txt"), b"sub\n").unwrap();
+        git_in(&ord, &sub_src, &["add", "s.txt"]);
+        git_in(&ord, &sub_src, &["commit", "--quiet", "-m", "sub"]);
+
+        init_git(&ord, "false");
+        let url = sub_src.to_string_lossy().into_owned();
+        git_in(
+            &ord,
+            &ord.work(),
+            &["submodule", "add", "--quiet", &url, "libs/sub"],
+        );
+        fs::write(ord.work().join("a.bin"), pointer()).unwrap();
+        git_in(&ord, &ord.work(), &["add", "-A"]);
+        git_in(&ord, &ord.work(), &["commit", "--quiet", "-m", "seed"]);
+
+        let init_out = stdout(&ok(ord_command(&ord, &["init"])));
+        assert!(
+            init_out.contains("ord git submodule update --init"),
+            "expected submodule notice in ord init:\n{init_out}"
+        );
+        assert!(
+            init_out.contains("ord git lfs pull"),
+            "expected LFS notice in ord init:\n{init_out}"
+        );
     }
 }

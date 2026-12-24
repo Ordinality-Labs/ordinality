@@ -112,6 +112,7 @@ fn sample_cache() -> Cache {
             worktree: None,
             bare: false,
             filters: BTreeMap::new(),
+            lfs_storage: None,
         },
     }
 }

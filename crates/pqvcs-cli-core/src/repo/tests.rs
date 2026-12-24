@@ -35,6 +35,8 @@ fn sample() -> Config {
         pre_save_hook: None,
         allow_tracked_pre_save_hook: false,
         git_pre_commit_hook: false,
+        git_hooks: false,
+        git_pre_push_hook: false,
     }
 }
 

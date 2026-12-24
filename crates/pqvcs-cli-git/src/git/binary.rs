@@ -269,27 +269,57 @@ impl Git {
         &self.work_tree
     }
 
-    /// Runs one remote Git transport command (`fetch` or `push`) with inherited
-    /// stdio so progress, remote hooks, pull request links, and interactive
-    /// authentication prompts reach the user.
+    /// Runs one remote Git transport command (`fetch`, `push`, `lfs`, or
+    /// `submodule`) with inherited stdio so progress, remote hooks, pull
+    /// request links, and interactive authentication prompts reach the user.
     ///
     /// Keeps [`REMOVED_ENVIRONMENT`] scrubbing and [`HOOKS_OVERRIDE`] active,
     /// and only disables `GIT_TERMINAL_PROMPT` when standard input is not a
     /// terminal.
     pub fn run_interactive(&self, args: &[&OsStr]) -> Result<(), CliError> {
-        self.run_interactive_with_tty(args, io::stdin().is_terminal())
+        self.run_interactive_inner(args, io::stdin().is_terminal(), false)
     }
 
+    /// Runs one interactive Git command (specifically `ord git push` when push
+    /// hooks are enabled) with inherited stdio and [`REMOVED_ENVIRONMENT`]
+    /// scrubbing, omitting [`HOOKS_OVERRIDE`] so repository hooks such as
+    /// `pre-push` and `git-lfs pre-push` execute normally.
+    pub fn run_interactive_with_hooks(&self, args: &[&OsStr]) -> Result<(), CliError> {
+        self.run_interactive_inner(args, io::stdin().is_terminal(), true)
+    }
+
+    #[cfg(test)]
     pub(crate) fn run_interactive_with_tty(
         &self,
         args: &[&OsStr],
         stdin_is_tty: bool,
     ) -> Result<(), CliError> {
+        self.run_interactive_inner(args, stdin_is_tty, false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_interactive_with_hooks_and_tty(
+        &self,
+        args: &[&OsStr],
+        stdin_is_tty: bool,
+    ) -> Result<(), CliError> {
+        self.run_interactive_inner(args, stdin_is_tty, true)
+    }
+
+    fn run_interactive_inner(
+        &self,
+        args: &[&OsStr],
+        stdin_is_tty: bool,
+        allow_hooks: bool,
+    ) -> Result<(), CliError> {
         let mut command = Command::new(&self.exe);
         command
             .arg(prefixed_os("--git-dir=", &self.git_dir))
-            .arg(prefixed_os("--work-tree=", &self.work_tree))
-            .args(["-c", HOOKS_OVERRIDE])
+            .arg(prefixed_os("--work-tree=", &self.work_tree));
+        if !allow_hooks {
+            command.args(["-c", HOOKS_OVERRIDE]);
+        }
+        command
             .args(args)
             .current_dir(&self.work_tree)
             .stdin(Stdio::inherit())
