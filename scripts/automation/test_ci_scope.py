@@ -4910,12 +4910,8 @@ elif "files" in payload:
         steps_by_name = {block.splitlines()[0].split("- name: ", 1)[1].strip(): block for block in steps[1:]}
         self.assertEqual(
             list(steps_by_name.keys()),
-            [
-                "Resolve pinned Rust toolchain cache path",
-                "Restore pinned Rust toolchain cache",
-                "Install pinned Rust toolchain",
-                "Save pinned Rust toolchain cache",
-            ],
+            ["Resolve pinned Rust toolchain cache path", "Restore pinned Rust toolchain cache",
+             "Install pinned Rust toolchain", "Save pinned Rust toolchain cache"],
         )
 
         resolve_step = steps_by_name["Resolve pinned Rust toolchain cache path"]
