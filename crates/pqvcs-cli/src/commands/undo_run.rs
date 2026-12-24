@@ -17,7 +17,7 @@ use super::integrate::after_snapshot;
 use super::save::{id_prefix, write_stdout};
 use super::undo_engine::{
     build_target, confirm, plan_changed_paths, render_done_with_header, render_preview,
-    view_root_tree, Action, Plan, Target,
+    render_preview_diffs, view_root_tree, Action, Plan, PlanDiffCache, Target,
 };
 use crate::commands::agent::{
     changed_by_run_with_cache, filter_changed_paths, resolve_run, run_end,
@@ -32,6 +32,7 @@ use crate::helpers::{corrupt, load_change_from_store, load_view};
 use crate::keys::LazySigner;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
+use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 
@@ -81,7 +82,8 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
         return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
-    let preview = render_preview(&prepared.plans);
+    let style = ctx.presentation().style();
+    let preview = render_preview(&prepared.plans, style);
     if let Err(e) = write_stdout(&preview) {
         return Err(after_snapshot(snapshot_op.as_ref(), e));
     }
@@ -97,7 +99,16 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             },
         ));
     }
-    let confirmed = confirm(args.yes).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let mut diff_cache = PlanDiffCache::new(repo.store(), &prepared.plans);
+    if args.stat || args.patch {
+        let extra = render_preview_diffs(&mut diff_cache, args.stat, args.patch, style)
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+        if let Err(e) = write_stdout(&extra) {
+            return Err(after_snapshot(snapshot_op.as_ref(), e));
+        }
+    }
+    let confirmed = confirm(args.yes, &mut diff_cache, style)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if !confirmed {
         return Ok(());
     }
@@ -139,7 +150,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     })?;
     bridge.set_wc_state(wc_state);
 
-    let text = render_done(&prepared, &target, &checkout_report);
+    let text = render_done(&prepared, &target, &checkout_report, style);
     write_stdout(&text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -169,7 +180,8 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             let text = format!("nothing to undo for run {}\n", prepared.run_hex);
             return write_stdout(&text);
         }
-        let preview = render_preview(&prepared.plans);
+        let style = ctx.presentation().style();
+        let preview = render_preview(&prepared.plans, style);
         write_stdout(&preview)?;
         if let Some(plan) = prepared
             .plans
@@ -179,6 +191,11 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             return Err(CliError::UndoRunExistingConflict {
                 path: escape(&plan.path),
             });
+        }
+        if args.stat || args.patch {
+            let mut diff_cache = PlanDiffCache::new(state.overlay, &prepared.plans);
+            let extra = render_preview_diffs(&mut diff_cache, args.stat, args.patch, style)?;
+            write_stdout(&extra)?;
         }
         Ok(())
     })
@@ -248,12 +265,18 @@ fn prepare(
 }
 
 /// What happened, including Checkout's recovery and follow-up information.
-fn render_done(prepared: &Prepared, target: &Target, report: &checkout::CheckoutReport) -> String {
+fn render_done(
+    prepared: &Prepared,
+    target: &Target,
+    report: &checkout::CheckoutReport,
+    style: Style,
+) -> String {
     render_done_with_header(
         &format!("undid agent run {}\n", prepared.run_hex),
         &prepared.plans,
         target,
         report,
+        style,
     )
 }
 

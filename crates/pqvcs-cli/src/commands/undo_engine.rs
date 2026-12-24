@@ -8,8 +8,6 @@
 //! working-copy `Tree` and `Change`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::PathBuf;
 
 use pqvcs_kernel::chunk::{read_file, read_file_prefix, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -26,6 +24,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_change_from_store, load_view};
 use crate::repo::Repo;
+use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::merge::{self, MergeOutcome};
 use crate::wc::state::Entry;
@@ -60,6 +59,17 @@ impl Action {
             Self::Merge => "merge",
             Self::Conflict => "conflict",
             Self::Refuse => "refusing",
+        }
+    }
+
+    pub(super) fn styled_name(self, style: Style) -> String {
+        let name = self.name();
+        match self {
+            Self::Revert => style.modified(name),
+            Self::Remove => style.deleted(name),
+            Self::Restore => style.added(name),
+            Self::Merge => style.branch_badge(name),
+            Self::Conflict | Self::Refuse => style.conflict(name),
         }
     }
 }
@@ -449,102 +459,11 @@ fn load_flat(store: &dyn ObjectStore, tree: &ObjectId) -> Result<FlatTree, CliEr
     Ok(flat)
 }
 
-/// The preview: one line per path and totals, with every path escaped
-/// (Requirement 18.3).
-pub(super) fn render_preview(plans: &[Plan]) -> String {
-    let mut out = String::new();
-    for plan in plans {
-        if plan.action == Action::Refuse {
-            out.push_str("refusing ");
-            out.push_str(&escape(&plan.path));
-            out.push_str(
-                ": current entry is already a conflict; resolve it, then run 'ord save'\n",
-            );
-            continue;
-        }
-        out.push_str(plan.action.name());
-        out.push(' ');
-        out.push_str(&escape(&plan.path));
-        out.push('\n');
-    }
-    if plans.iter().any(|plan| plan.action == Action::Refuse) {
-        out.push_str("undo refused; no changes will be applied\n");
-        return out;
-    }
-    let count = |action| plans.iter().filter(|plan| plan.action == action).count();
-    let total = plans.len();
-    let merge_count = count(Action::Merge);
-    let path_word = if total == 1 { "path" } else { "paths" };
-    if merge_count == 0 {
-        out.push_str(&format!(
-            "{total} {path_word} to undo: {} revert, {} remove, {} restore, {} conflict\n",
-            count(Action::Revert),
-            count(Action::Remove),
-            count(Action::Restore),
-            count(Action::Conflict),
-        ));
-    } else {
-        out.push_str(&format!(
-            "{total} {path_word} to undo: {} revert, {} remove, {} restore, {merge_count} merge, {} conflict\n",
-            count(Action::Revert),
-            count(Action::Remove),
-            count(Action::Restore),
-            count(Action::Conflict),
-        ));
-    }
-    out
-}
+mod preview;
 
-/// The confirmation rule (Requirement 14.2). On a terminal the answer must be
-/// `y` or `yes`; anything else is a safe decline. Off a terminal only `--yes`
-/// authorizes the change.
-pub(super) fn confirm(yes: bool) -> Result<bool, CliError> {
-    let terminal = io::stdin().is_terminal();
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    let stdout = io::stdout();
-    let mut output = stdout.lock();
-    confirm_in(&mut input, &mut output, terminal, yes)
-}
-
-pub(super) fn confirm_in(
-    input: &mut dyn BufRead,
-    output: &mut dyn Write,
-    terminal: bool,
-    yes: bool,
-) -> Result<bool, CliError> {
-    if yes {
-        return Ok(true);
-    }
-    if !terminal {
-        return Err(CliError::NeedsYes);
-    }
-    output
-        .write_all(b"Undo these changes? [y/N] ")
-        .and_then(|()| output.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })?;
-    let mut answer = String::new();
-    input
-        .read_line(&mut answer)
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard input>"),
-            source,
-        })?;
-    let accepted = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
-    if !accepted {
-        output
-            .write_all(b"not undoing; no changes applied\n")
-            .and_then(|()| output.flush())
-            .map_err(|source| CliError::Io {
-                path: PathBuf::from("<standard output>"),
-                source,
-            })?;
-    }
-    Ok(accepted)
-}
+#[cfg(test)]
+use preview::{build_plan_diffs, confirm_in};
+pub(super) use preview::{confirm, render_preview, render_preview_diffs, PlanDiffCache};
 
 /// Builds the result Tree and the new Working_Copy Revision. This runs only
 /// after confirmation; before that the preview writes no objects and never
@@ -651,17 +570,20 @@ pub(super) fn render_done_with_header(
     plans: &[Plan],
     target: &Target,
     report: &checkout::CheckoutReport,
+    style: Style,
 ) -> String {
     let mut out = header.to_owned();
     if plans.iter().any(|plan| plan.action == Action::Conflict) {
         if target.has_non_text_conflict {
-            out.push_str(
-                "conflicts recorded; inspect with 'ord resolve --list' and resolve with 'ord resolve --take <side> <path>' or 'ord resolve --mark-resolved <path>', then run 'ord save'\n",
-            );
+            let label = style.conflict("conflicts recorded");
+            out.push_str(&format!(
+                "{label}; run 'ord resolve' interactively, inspect with 'ord resolve --show' or 'ord resolve --list', or resolve with 'ord resolve --take <side> <path>' or 'ord resolve --mark-resolved <path>', then run 'ord save'\n"
+            ));
         } else {
-            out.push_str(
-                "conflict files written; edit them and run 'ord resolve --mark-resolved <path>' (or 'ord save'), or choose a side with 'ord resolve --take <side> <path>'\n",
-            );
+            let label = style.conflict("conflict files written");
+            out.push_str(&format!(
+                "{label}; run 'ord resolve' interactively or inspect with 'ord resolve --show' / 'ord resolve --list', edit them and run 'ord resolve --mark-resolved <path>' (or 'ord save'), or choose a side with 'ord resolve --take <side> <path>'\n"
+            ));
         }
     }
     for rescue in &report.rescues {
@@ -685,267 +607,4 @@ pub(super) fn render_done_with_header(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn terminal_decline_does_not_authorize() {
-        let mut input = io::Cursor::new(b"n\n".to_vec());
-        let mut output = Vec::new();
-        let confirmed = confirm_in(&mut input, &mut output, true, false).unwrap();
-        assert!(!confirmed);
-        let text = String::from_utf8(output).unwrap();
-        assert!(text.contains("Undo these changes? [y/N]"));
-        assert!(text.contains("not undoing; no changes applied"));
-    }
-
-    #[test]
-    fn terminal_yes_authorizes() {
-        let mut input = io::Cursor::new(b"yes\n".to_vec());
-        let mut output = Vec::new();
-        assert!(confirm_in(&mut input, &mut output, true, false).unwrap());
-    }
-
-    #[test]
-    fn off_terminal_requires_the_flag() {
-        let mut input = io::Cursor::new(Vec::new());
-        let mut output = Vec::new();
-        assert!(matches!(
-            confirm_in(&mut input, &mut output, false, false),
-            Err(CliError::NeedsYes)
-        ));
-        assert!(confirm_in(&mut input, &mut output, false, true).unwrap());
-    }
-
-    #[test]
-    fn preview_escapes_paths_and_totals_actions() {
-        let id = ObjectId::of_encoded(pqvcs_kernel::hash::HashAlgorithm::Sha384, b"x");
-        let entry = Entry {
-            kind: EntryKind::File,
-            target: id,
-        };
-        let plans = vec![
-            Plan {
-                path: b"add".to_vec(),
-                action: Action::Remove,
-                before: None,
-                after: Some(entry.clone()),
-                current: Some(entry.clone()),
-                merged: None,
-            },
-            Plan {
-                path: b"bad\nname".to_vec(),
-                action: Action::Conflict,
-                before: Some(entry.clone()),
-                after: Some(entry.clone()),
-                current: Some(entry),
-                merged: None,
-            },
-        ];
-        let text = render_preview(&plans);
-        assert!(text.contains("remove add\n"));
-        assert!(text.contains("conflict bad\\x0aname\n"));
-        assert!(text.contains("2 paths to undo: 0 revert, 1 remove, 0 restore, 1 conflict\n"));
-    }
-
-    #[test]
-    fn preview_includes_merge_action_and_count() {
-        let id = ObjectId::of_encoded(pqvcs_kernel::hash::HashAlgorithm::Sha384, b"x");
-        let entry = Entry {
-            kind: EntryKind::File,
-            target: id,
-        };
-        let plans = vec![Plan {
-            path: b"auto.txt".to_vec(),
-            action: Action::Merge,
-            before: Some(entry.clone()),
-            after: Some(entry.clone()),
-            current: Some(entry),
-            merged: Some(b"merged\n".to_vec()),
-        }];
-        let text = render_preview(&plans);
-        assert!(text.contains("merge auto.txt\n"));
-        assert!(
-            text.contains("1 path to undo: 0 revert, 0 remove, 0 restore, 1 merge, 0 conflict\n")
-        );
-    }
-
-    #[test]
-    fn collapse_collisions_matches_flat_oracle() {
-        use pqvcs_kernel::hash::HashAlgorithm;
-        use pqvcs_kernel::store::MemoryStore;
-
-        fn flat_next_collision(current_flat: &FlatTree, plans: &[Plan]) -> Option<Vec<u8>> {
-            let mut tentative = current_flat.clone();
-            for plan in plans {
-                let owns_subtree = plan.action == Action::Conflict
-                    && plan
-                        .current
-                        .as_ref()
-                        .is_some_and(|entry| entry.kind == EntryKind::Directory);
-                if owns_subtree {
-                    apply_shape(&mut tentative, &plan.path, shape_entry(plan));
-                } else {
-                    match shape_entry(plan) {
-                        Some(entry) => {
-                            tentative.insert(plan.path.clone(), entry);
-                        }
-                        None => {
-                            tentative.remove(&plan.path);
-                        }
-                    }
-                }
-            }
-            tentative
-                .keys()
-                .filter(|path| {
-                    let prefix = descendant_prefix(path);
-                    tentative
-                        .range((
-                            std::ops::Bound::Included(prefix.clone()),
-                            std::ops::Bound::Unbounded,
-                        ))
-                        .next()
-                        .is_some_and(|(other, _)| other.starts_with(&prefix))
-                })
-                .min()
-                .cloned()
-        }
-
-        let store = MemoryStore::new(HashAlgorithm::Sha384);
-        let file = |tag: &[u8]| {
-            let obj = pqvcs_kernel::object::Blob {
-                content: tag.to_vec(),
-            };
-            Entry {
-                kind: EntryKind::File,
-                target: store.put(&obj.encode().unwrap()).unwrap(),
-            }
-        };
-
-        let mut current_flat = BTreeMap::new();
-        current_flat.insert(b"dir_a/x.txt".to_vec(), file(b"x"));
-        current_flat.insert(b"dir_a/y.txt".to_vec(), file(b"y"));
-        current_flat.insert(b"file_b".to_vec(), file(b"fb"));
-        current_flat.insert(b"untouched/u.txt".to_vec(), file(b"u"));
-        let current_tree = build_tree(&store, &current_flat).unwrap();
-
-        let cases: Vec<Vec<Plan>> = vec![
-            // Case 1(b): restore file over non-empty directory with partial removal
-            vec![
-                Plan {
-                    path: b"dir_a".to_vec(),
-                    action: Action::Restore,
-                    before: Some(file(b"before-a")),
-                    after: None,
-                    current: None,
-                    merged: None,
-                },
-                Plan {
-                    path: b"dir_a/x.txt".to_vec(),
-                    action: Action::Remove,
-                    before: None,
-                    after: Some(file(b"x")),
-                    current: Some(file(b"x")),
-                    merged: None,
-                },
-            ],
-            // Case 1(b) no collision: all descendants removed
-            vec![
-                Plan {
-                    path: b"dir_a".to_vec(),
-                    action: Action::Restore,
-                    before: Some(file(b"before-a")),
-                    after: None,
-                    current: None,
-                    merged: None,
-                },
-                Plan {
-                    path: b"dir_a/x.txt".to_vec(),
-                    action: Action::Remove,
-                    before: None,
-                    after: Some(file(b"x")),
-                    current: Some(file(b"x")),
-                    merged: None,
-                },
-                Plan {
-                    path: b"dir_a/y.txt".to_vec(),
-                    action: Action::Remove,
-                    before: None,
-                    after: Some(file(b"y")),
-                    current: Some(file(b"y")),
-                    merged: None,
-                },
-            ],
-            // Case 2: restore child under existing file
-            vec![Plan {
-                path: b"file_b/child.txt".to_vec(),
-                action: Action::Restore,
-                before: Some(file(b"child")),
-                after: None,
-                current: None,
-                merged: None,
-            }],
-            // Case 2 no collision: existing file removed
-            vec![
-                Plan {
-                    path: b"file_b".to_vec(),
-                    action: Action::Remove,
-                    before: None,
-                    after: Some(file(b"fb")),
-                    current: Some(file(b"fb")),
-                    merged: None,
-                },
-                Plan {
-                    path: b"file_b/child.txt".to_vec(),
-                    action: Action::Restore,
-                    before: Some(file(b"child")),
-                    after: None,
-                    current: None,
-                    merged: None,
-                },
-            ],
-            // owns_subtree conflict covers current descendants without colliding
-            vec![Plan {
-                path: b"dir_a".to_vec(),
-                action: Action::Conflict,
-                before: Some(file(b"before-a")),
-                after: None,
-                current: Some(Entry {
-                    kind: EntryKind::Directory,
-                    target: current_tree.clone(),
-                }),
-                merged: None,
-            }],
-            // Case 1(a): owns_subtree conflict plus planned descendant still collides at dir_a
-            vec![
-                Plan {
-                    path: b"dir_a".to_vec(),
-                    action: Action::Conflict,
-                    before: Some(file(b"before-a")),
-                    after: None,
-                    current: Some(Entry {
-                        kind: EntryKind::Directory,
-                        target: current_tree.clone(),
-                    }),
-                    merged: None,
-                },
-                Plan {
-                    path: b"dir_a/z.txt".to_vec(),
-                    action: Action::Restore,
-                    before: Some(file(b"z")),
-                    after: None,
-                    current: None,
-                    merged: None,
-                },
-            ],
-        ];
-
-        let mut cache = TreeCache::new(&store);
-        for (i, plans) in cases.iter().enumerate() {
-            let expected = flat_next_collision(&current_flat, plans);
-            let actual = next_collision(&mut cache, plans, &current_tree).unwrap();
-            assert_eq!(actual, expected, "mismatch on collision case {i}");
-        }
-    }
-}
+mod tests;

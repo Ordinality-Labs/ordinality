@@ -1,8 +1,9 @@
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::Tree;
+use pqvcs_kernel::history::{EntryKind, Tree};
 
 use super::*;
+use crate::wc::state::Entry;
 
 #[test]
 fn prepare_skips_untouched_sibling_directories() {
@@ -106,6 +107,8 @@ fn prepare_skips_untouched_sibling_directories() {
         yes: false,
         force: false,
         dry_run: true,
+        stat: false,
+        patch: false,
         exclude: Vec::new(),
         paths: Vec::new(),
     };
@@ -127,4 +130,103 @@ fn prepare_skips_untouched_sibling_directories() {
         !reads.contains(&untouched_b_id),
         "untouched_b directory tree must not be decoded during undo_run::prepare"
     );
+}
+#[test]
+fn render_done_conflict_hints_mention_interactive_resolve_and_show() {
+    let id = ObjectId::of_encoded(pqvcs_kernel::hash::HashAlgorithm::Sha384, b"x");
+    let entry = Entry {
+        kind: EntryKind::File,
+        target: id.clone(),
+    };
+    let prepared = Prepared {
+        start: IndexedOp {
+            position: 0,
+            op_id: id.clone(),
+            signer: pqvcs_kernel::crypto::KeyId::from_slice(&[0u8; 48]).unwrap(),
+            op_type: op_type::RUN_START,
+            run: None,
+            input_view: None,
+            second_input: None,
+            output_view: id.clone(),
+            created: Vec::new(),
+            client_time: 0,
+            undone: false,
+        },
+        run_hex: "deadbeef".to_owned(),
+        plans: vec![Plan {
+            path: b"c.txt".to_vec(),
+            action: Action::Conflict,
+            before: Some(entry.clone()),
+            after: Some(entry.clone()),
+            current: Some(entry),
+            merged: None,
+        }],
+        current_view: View::new_with_tags(id.clone(), Vec::new(), Vec::new()).unwrap(),
+        current_change: Change {
+            id: pqvcs_kernel::history::ChangeId::random().unwrap(),
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree: id.clone(),
+            description: Vec::new(),
+            time: 0,
+        },
+    };
+    let report = checkout::CheckoutReport::default();
+
+    let text_target = Target {
+        tree: id.clone(),
+        revision: id.clone(),
+        view: prepared.current_view.clone(),
+        has_non_text_conflict: false,
+    };
+    let text_plain = render_done(&prepared, &text_target, &report, Style::plain());
+    assert!(!text_plain.contains('\x1b'));
+    assert!(text_plain.contains("'ord resolve'"), "{text_plain}");
+    assert!(text_plain.contains("'ord resolve --show'"), "{text_plain}");
+    assert!(text_plain.contains("'ord resolve --list'"), "{text_plain}");
+    assert!(
+        text_plain.contains("'ord resolve --mark-resolved <path>'"),
+        "{text_plain}"
+    );
+    assert!(
+        text_plain.contains("'ord resolve --take <side> <path>'"),
+        "{text_plain}"
+    );
+    assert!(text_plain.contains("'ord save'"), "{text_plain}");
+
+    let non_text_target = Target {
+        tree: id.clone(),
+        revision: id,
+        view: prepared.current_view.clone(),
+        has_non_text_conflict: true,
+    };
+    let non_text_plain = render_done(&prepared, &non_text_target, &report, Style::plain());
+    assert!(!non_text_plain.contains('\x1b'));
+    assert!(
+        !non_text_plain.contains("conflict files written; edit them"),
+        "{non_text_plain}"
+    );
+    assert!(non_text_plain.contains("'ord resolve'"), "{non_text_plain}");
+    assert!(
+        non_text_plain.contains("'ord resolve --show'"),
+        "{non_text_plain}"
+    );
+    assert!(
+        non_text_plain.contains("'ord resolve --list'"),
+        "{non_text_plain}"
+    );
+    assert!(
+        non_text_plain.contains("'ord resolve --take <side> <path>'"),
+        "{non_text_plain}"
+    );
+    assert!(
+        non_text_plain.contains("'ord resolve --mark-resolved <path>'"),
+        "{non_text_plain}"
+    );
+    assert!(non_text_plain.contains("'ord save'"), "{non_text_plain}");
+
+    let text_styled = render_done(&prepared, &text_target, &report, Style::colored());
+    assert!(text_styled.contains(&Style::colored().conflict("conflict files written")));
+    let non_text_styled = render_done(&prepared, &non_text_target, &report, Style::colored());
+    assert!(non_text_styled.contains(&Style::colored().conflict("conflicts recorded")));
 }

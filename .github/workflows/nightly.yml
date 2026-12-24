@@ -37,15 +37,64 @@ jobs:
     name: nightly (docs/m4..m8 python suites)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      PQVCS_RUN_AWS_LC_INTEGRATION: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+      - name: Cache aws_lc_primitive_boundary binary
+        id: boundary_cache
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/examples/aws_lc_primitive_boundary
+          key: aws-lc-primitive-boundary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+      - name: Setup pinned Rust toolchain
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-rust-toolchain
+      - name: Restore Cargo cache
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
+        uses: ./actions/cargo-registry-cache
+      - name: Prebuild aws_lc_primitive_boundary
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
+        env:
+          CARGO_INCREMENTAL: 0
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: cargo build --locked -p pqvcs-server-sim --example aws_lc_primitive_boundary
       - name: Run full docs/m4..m8 Python unittest suites
+        shell: bash
         run: |
+          set -euo pipefail
+          log_dir="$(mktemp -d)"
+          trap 'rm -rf "$log_dir"' EXIT
+
+          suites=()
+          pids=()
+          logs=()
           for dir in docs/m4 docs/m5 docs/m6 docs/m7 docs/m8; do
             if [[ -d "$dir" ]]; then
-              echo "=== Running Python tests in $dir ==="
-              python3 -m unittest discover -s "$dir" -p 'test_*.py'
+              log_file="$log_dir/${dir//\//_}.log"
+              python3 -m unittest discover -s "$dir" -p 'test_*.py' >"$log_file" 2>&1 &
+              suites+=("$dir")
+              pids+=("$!")
+              logs+=("$log_file")
             fi
           done
+
+          rcs=()
+          for i in "${!pids[@]}"; do
+            rc=0
+            wait "${pids[$i]}" || rc=$?
+            rcs+=("$rc")
+          done
+
+          failed=0
+          for i in "${!suites[@]}"; do
+            echo "=== Running Python tests in ${suites[$i]} (exit ${rcs[$i]}) ==="
+            cat "${logs[$i]}"
+            if [[ "${rcs[$i]}" -ne 0 ]]; then
+              failed=1
+            fi
+          done
+          exit "$failed"

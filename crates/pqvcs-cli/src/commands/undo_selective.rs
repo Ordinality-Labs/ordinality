@@ -17,7 +17,7 @@ use super::integrate::after_snapshot;
 use super::save::{id_prefix, write_stdout};
 use super::undo_engine::{
     build_target, confirm, plan_changed_paths, render_done_with_header, render_preview,
-    view_root_tree, Action, Plan,
+    view_root_tree, Action, Plan, PlanDiffCache,
 };
 use crate::commands::dry_run::run_dry_run;
 use crate::commands::save::print_snapshot_warnings;
@@ -63,7 +63,8 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
         let text = format!("nothing to undo for operation {}\n", prepared.op_hex);
         return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
-    let preview = render_preview(&prepared.plans);
+    let style = ctx.presentation().style();
+    let preview = render_preview(&prepared.plans, style);
     if let Err(e) = write_stdout(&preview) {
         return Err(after_snapshot(snapshot_op.as_ref(), e));
     }
@@ -79,7 +80,9 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
             },
         ));
     }
-    let confirmed = confirm(args.yes).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let mut diff_cache = PlanDiffCache::new(repo.store(), &prepared.plans);
+    let confirmed = confirm(args.yes, &mut diff_cache, style)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if !confirmed {
         return Ok(());
     }
@@ -124,6 +127,7 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
         &prepared.plans,
         &target,
         &checkout_report,
+        style,
     );
     write_stdout(&text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
@@ -142,7 +146,8 @@ fn undo_selective_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliEr
             let text = format!("nothing to undo for operation {}\n", prepared.op_hex);
             return write_stdout(&text);
         }
-        let preview = render_preview(&prepared.plans);
+        let style = ctx.presentation().style();
+        let preview = render_preview(&prepared.plans, style);
         write_stdout(&preview)?;
         if let Some(plan) = prepared
             .plans
