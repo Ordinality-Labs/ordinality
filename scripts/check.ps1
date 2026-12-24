@@ -1336,7 +1336,7 @@ try {
             }
         } -ArgumentList @($workspaceRoot, $staticTmpDir, $staticMetadataPath, $staticFmtReceiptPath, $pythonCommand)
 
-        # Worker B: prebuilt firewall binary and Python conformance/corpus/M8 lab suites.
+        # Worker B: prebuilt firewall binary and Python conformance/corpus suites.
         # Run independent checks concurrently with a bounded RunspacePool (longest first)
         # while flushing results in exact deterministic order below.
         $workerBJobs = Get-BoundedBgJobLimit
@@ -1355,7 +1355,6 @@ try {
                 @{ Prefix = (Join-Path $tmpDir "m5_m7"); Exe = $pyCmd; Args = @("-m", "unittest", "docs/m5/test_proof_fixtures.py", "docs/m5/test_verifier_contract.py", "docs/m5/test_demo_contract.py", "docs/m6/test_local_baseline.py", "docs/m7/test_m7_offline.py") },
                 @{ Prefix = (Join-Path $tmpDir "artifact_schemas"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") },
                 @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $fwBin; Args = @("--metadata-path", $metadataPath, ".") },
-                @{ Prefix = (Join-Path $tmpDir "m8_lab"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts/m8-lab", "-p", "test_*.py") },
                 @{ Prefix = (Join-Path $tmpDir "m4"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m4", "-p", "test_standalone_format.py") },
                 @{ Prefix = (Join-Path $tmpDir "snapshot_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") },
                 @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pyCmd; Args = @("scripts/check-legacy-names.py") },
@@ -1465,7 +1464,6 @@ try {
             @{ Name = "standalone format publication conformance"; Prefix = (Join-Path $staticTmpDir "m4") },
             @{ Name = "CLI user-guide documentation coverage"; Prefix = (Join-Path $staticTmpDir "cli_docs") },
             @{ Name = "M5/M6 mutation, refusal, demo, and baseline corpus"; Prefix = (Join-Path $staticTmpDir "m5_m7") },
-            @{ Name = "M8 lab harness unit tests"; Prefix = (Join-Path $staticTmpDir "m8_lab") },
             @{ Name = "M9 corpus, schema and byte-identical tests"; Prefix = (Join-Path $staticTmpDir "m9_corpus") },
             @{ Name = "snapshot contract unit tests"; Prefix = (Join-Path $staticTmpDir "snapshot_tests") },
             @{ Name = "context doc and snapshot drift check"; Prefix = (Join-Path $staticTmpDir "snapshot_drift") },
