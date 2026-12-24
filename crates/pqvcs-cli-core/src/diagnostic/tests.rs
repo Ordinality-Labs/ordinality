@@ -356,9 +356,9 @@ fn dead_end_cli_errors_include_actionable_next_command_hints() {
             "Locked",
             CliError::Locked {
                 waited: Duration::from_millis(250),
-                holder_pid: None,
-                holder_command: None,
-                holder_timestamp: None,
+                holder_pid: Some(4242),
+                holder_command: Some("save".to_owned()),
+                holder_timestamp: Some(1_735_030_000),
             },
             ".ord/lock",
         ),
@@ -509,9 +509,9 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         (
             "Locked",
             CliError::Locked {
-                waited: Duration::from_millis(250),
+                waited: Duration::from_millis(500),
                 holder_pid: Some(4242),
-                holder_command: Some("save".to_owned()),
+                holder_command: Some("save\x1b[31m\n".to_owned()),
                 holder_timestamp: Some(1_735_030_000),
             },
             true,

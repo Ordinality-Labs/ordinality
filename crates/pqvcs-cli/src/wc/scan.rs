@@ -9,7 +9,7 @@ use pqvcs_cli_git::{git_wc_rules, git_wc_rules_read_only, BridgeContext};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
-pub(crate) use pqvcs_cli_wc::wc::scan::record_scan;
+pub(crate) use pqvcs_cli_wc::wc::scan::record_scan_returning_state;
 #[cfg(any(test, debug_assertions))]
 pub use pqvcs_cli_wc::wc::scan::{file_open_count, reset_file_open_count};
 use pqvcs_cli_wc::wc::scan::{

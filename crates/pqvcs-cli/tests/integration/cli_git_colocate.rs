@@ -13,12 +13,12 @@ pub(super) use pqvcs_cli_test_support::common::git::{
 };
 use pqvcs_cli_test_support::common::OrdHarness;
 
-#[allow(clippy::disallowed_methods)]
 mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
     use pqvcs_cli::repo::{LockMode, Repo};
+    use pqvcs_kernel::atomic_rename::rename_with_retry;
     use pqvcs_kernel::encoding::Canonical;
     use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord, Origin};
     use pqvcs_kernel::history::{Change, View};
@@ -465,7 +465,7 @@ mod tests {
     #[test]
     fn verify_works_offline_on_a_colocated_repo_without_running_the_bridge() {
         let ord = colocated_repo("colocate-offline-verify");
-        fs::rename(ord.work().join(".git"), ord.dir().join("offline-git")).unwrap();
+        rename_with_retry(&ord.work().join(".git"), &ord.dir().join("offline-git")).unwrap();
         let probe = GitProbe::new(&ord);
         let oplog = ord.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
@@ -802,7 +802,7 @@ mod tests {
 
         // 2. Replacing .git with a gitfile fails closed.
         let backup = ord.dir().join("git-backup");
-        fs::rename(ord.work().join(".git"), &backup).unwrap();
+        rename_with_retry(&ord.work().join(".git"), &backup).unwrap();
         fs::write(
             ord.work().join(".git"),
             format!("gitdir: {}\n", backup.display()),

@@ -19,7 +19,7 @@ use pqvcs_cli_git::bridge_context::BridgeContext;
 use pqvcs_cli_git::git::colocate::colocate_with_preflight;
 use pqvcs_cli_git::git::config::{AutoCrlf, Eol};
 use pqvcs_cli_git::git::mapping;
-use pqvcs_cli_git::git::sync::{export_with_observed, import_before_snapshot_with_context};
+use pqvcs_cli_git::git::sync::{export_with_context, import_before_snapshot_with_context};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
@@ -340,8 +340,7 @@ fn init_colocated_in_process(ord: &OrdHarness) {
     import_before_snapshot_with_context(&repo, &mut idx, &signer, &mut bridge).unwrap();
     super::snapshot_with(&repo, &mut idx, &signer, &[]).unwrap();
     let mapping = mapping::load(&repo, &idx).unwrap();
-    let observed = bridge.take_git_state();
-    export_with_observed(&repo, &mut idx, &signer, &mapping, observed).unwrap();
+    export_with_context(&repo, &mut idx, &signer, &mapping, Some(&mut bridge)).unwrap();
 }
 
 static COLOCATED_REPO: OnceLock<RepoTemplate> = OnceLock::new();

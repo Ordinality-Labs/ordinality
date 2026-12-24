@@ -24,11 +24,9 @@ use crate::in_process_helpers::{init_default_in_process, status_in_process};
 use pqvcs_cli_test_support::common::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::common::git::{
     append_git_config, format_git_filter_command, git_executable, init_git, init_git_on_branch,
-    isolate_git, sync_records, test_git_shim, AutoCrlfSpec, EolSpec, RepoTemplate,
+    isolate_git, ord_command, sync_records, test_git_shim, AutoCrlfSpec, EolSpec, RepoTemplate,
 };
-use pqvcs_cli_test_support::common::{
-    self, checked_action, join, load, trimmed_text as text, OrdHarness,
-};
+use pqvcs_cli_test_support::common::{self, checked_action, join, load, OrdHarness};
 
 const CASES: u32 = 100;
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
@@ -366,14 +364,15 @@ fn write_file(ord: &OrdHarness, path: &str, bytes: &[u8]) {
 }
 
 fn write_tree(ord: &OrdHarness, attrs: AttrKind, case: &Case, child: bool) {
-    fs::write(ord.work().join(".gitattributes"), attrs.attributes())
-        .expect("write generated .gitattributes");
+    if !child || case.child_attrs != case.base_attrs {
+        fs::write(ord.work().join(".gitattributes"), attrs.attributes())
+            .expect("write generated .gitattributes");
+    }
     for (file, changed) in case.files.iter().zip(&case.modify) {
-        let bytes = if child && *changed {
-            &file.changed
-        } else {
-            &file.base
-        };
+        if child && !*changed {
+            continue;
+        }
+        let bytes = if child { &file.changed } else { &file.base };
         write_file(ord, &file.path, bytes);
     }
 }
@@ -392,6 +391,30 @@ fn configure_repo(ord: &OrdHarness, case: &Case, filter_process: &str) {
     append_git_config(ord, &config);
 }
 
+fn git_head_id(ord: &OrdHarness) -> String {
+    let git_dir = ord.work().join(".git");
+    let head = fs::read_to_string(git_dir.join("HEAD")).expect("read .git/HEAD");
+    let trimmed = head.trim();
+    let Some(reference) = trimmed.strip_prefix("ref: ") else {
+        return trimmed.to_owned();
+    };
+    let reference_path = git_dir.join(reference);
+    if reference_path.exists() {
+        return fs::read_to_string(reference_path)
+            .expect("read loose HEAD ref")
+            .trim()
+            .to_owned();
+    }
+    fs::read_to_string(git_dir.join("packed-refs"))
+        .expect("read packed-refs")
+        .lines()
+        .find_map(|line| {
+            let (id, name) = line.split_once(' ')?;
+            (name == reference).then(|| id.to_owned())
+        })
+        .unwrap_or_else(|| panic!("HEAD ref {reference} missing from loose and packed refs"))
+}
+
 fn commit_tree(ord: &OrdHarness, message: &str) -> String {
     git_ok(ord, &["add", "--", "."], "git add generated tree");
     git_ok(
@@ -399,7 +422,7 @@ fn commit_tree(ord: &OrdHarness, message: &str) -> String {
         &["commit", "-q", "-m", message],
         "git commit generated tree",
     );
-    text(&git_ok(ord, &["rev-parse", "HEAD"], "read committed HEAD"))
+    git_head_id(ord)
 }
 
 fn read_tree_checkout(ord: &OrdHarness, name: &str, commit: &str) -> PathBuf {
@@ -820,4 +843,44 @@ fn import_writes_what_git_checkout_writes_shard_6() {
 #[test]
 fn import_writes_what_git_checkout_writes_shard_7() {
     import_writes_what_git_checkout_writes_shard(7);
+}
+
+fn ord_ok(ord: &OrdHarness, args: &[&str], action: &str) {
+    checked_action(ord_command(ord, args).output().unwrap(), action);
+}
+
+#[test]
+fn cli_colocated_status_import_subprocess_smoke() {
+    let ord = OrdHarness::new("git-smudge-cli-smoke");
+    init_git(&ord, "false");
+    fs::write(ord.work().join(".gitattributes"), "* text=auto eol=lf\n").unwrap();
+    write_file(&ord, "src/sample.bin", b"line one\r\nline two\n");
+    let base_hex = commit_tree(&ord, "smoke base");
+    ord_ok(&ord, &["init"], "initialize colocated repo for smoke test");
+
+    write_file(&ord, "src/sample.bin", b"line one\r\nline two\nchild\r\n");
+    let child_hex = commit_tree(&ord, "smoke child");
+    let child_entries = git_entries(&ord, &child_hex);
+    let child_oracle_dir = read_tree_checkout(&ord, "oracle-smoke", &child_hex);
+    let child_oracle = oracle_files(&child_oracle_dir, &child_entries);
+
+    ord_ok(&ord, &["status"], "cli subprocess ord status import");
+
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let (idx, report) = OpIndex::open_read_only(&repo).unwrap();
+    assert_eq!(report.unrecovered_tail_bytes, 0);
+    assert!(
+        imported_record(&repo, &idx, &oid(&base_hex)).is_some(),
+        "base commit {base_hex} was not imported"
+    );
+    let child_record = imported_record(&repo, &idx, &oid(&child_hex))
+        .unwrap_or_else(|| panic!("child commit {child_hex} was not imported"));
+    let child_change: Change = load(&repo, &child_record.revision);
+    let child_flat = flat_tree(&repo, &child_change);
+    assert_eq!(ord_file_paths(&child_flat), blob_paths(&child_entries));
+    for (path, expected) in &child_oracle {
+        let entry = child_flat.get(path).expect("imported file present");
+        let actual = read_file(repo.store(), &entry.target).unwrap();
+        assert_eq!(&actual, expected);
+    }
 }
