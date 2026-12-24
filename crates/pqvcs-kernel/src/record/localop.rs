@@ -128,6 +128,8 @@ pub mod op_type {
     pub const OP_RESTORE: u64 = 17;
     /// 18: `ord undo --op <OP> --selective`.
     pub const UNDO_SELECTIVE: u64 = 18;
+    /// 19: `ord workspace`.
+    pub const WORKSPACE: u64 = 19;
 }
 
 /// The Op_ID of `op`: `alg` applied to its signed payload only, written as an

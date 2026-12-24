@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 12507,
-      "sha384": "sha384:3567b478a29c3bfa472ce4b04c0f89b2cab7f948d30a73cca41dfb2b518b7db5d15dd834c4d2b3f755b352ccea26ffee",
+      "bytes": 12657,
+      "sha384": "sha384:e966939b314d7f66ff9770df47e5a7d854812b2a8f15777ac8d37af97803a2a97667bce5055726e0cfedfe38ea9201f4",
       "notes": "canonical encoding and domain-tag rules"
     },
     {
@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 61371,
-      "sha384": "sha384:7402318047d39d5b9e1cd0fd122fb19480e25e8c87beb64d3bf60cb08d6e90859f91ec6eb04c4c1bc2333e10f6140317",
+      "bytes": 65226,
+      "sha384": "sha384:a8cae0078eb6a7a10605c49f77801138089197ad3865b4f2d5ce806eef6916c1e2e834bdcc14851281d691c633a3843f",
       "notes": "M2 local daily-driver formats"
     },
     {

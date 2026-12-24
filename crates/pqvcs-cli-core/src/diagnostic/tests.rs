@@ -351,7 +351,33 @@ fn dead_end_cli_errors_include_actionable_next_command_hints() {
             CliError::ConfigUnknownKey("bad.key".to_owned()),
             "ord config list",
         ),
-        ("Locked", CliError::Locked, ".ord/lock"),
+        (
+            "Locked",
+            CliError::Locked {
+                waited: std::time::Duration::from_millis(250),
+                holder_pid: None,
+                holder_command: None,
+                holder_timestamp: None,
+            },
+            ".ord/lock",
+        ),
+        (
+            "Workspace",
+            CliError::Workspace("workspace 'ws' already exists".to_owned()),
+            "ord workspace list",
+        ),
+        (
+            "StaleWorkspace",
+            CliError::StaleWorkspace {
+                workspace: "ws".to_owned(),
+            },
+            "ord workspace update-stale",
+        ),
+        (
+            "WorkspaceForgotten",
+            CliError::WorkspaceForgotten("ws".to_owned()),
+            "ord workspace list",
+        ),
         ("NothingToSave", CliError::NothingToSave, "ord status"),
         ("NothingToUndo", CliError::NothingToUndo, "ord op log"),
         ("NothingToRedo", CliError::NothingToRedo, "ord op log"),
@@ -479,7 +505,33 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             },
             true,
         ),
-        ("Locked", CliError::Locked, true),
+        (
+            "Locked",
+            CliError::Locked {
+                waited: std::time::Duration::from_millis(250),
+                holder_pid: None,
+                holder_command: None,
+                holder_timestamp: None,
+            },
+            true,
+        ),
+        (
+            "Workspace",
+            CliError::Workspace("workspace 'ws' already exists".to_owned()),
+            true,
+        ),
+        (
+            "StaleWorkspace",
+            CliError::StaleWorkspace {
+                workspace: "ws".to_owned(),
+            },
+            true,
+        ),
+        (
+            "WorkspaceForgotten",
+            CliError::WorkspaceForgotten("ws".to_owned()),
+            true,
+        ),
         (
             "Kernel",
             CliError::Kernel(KernelError::AppendStateUncertain),
@@ -760,7 +812,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ),
     ];
 
-    assert_eq!(cases.len(), 66);
+    assert_eq!(cases.len(), 69);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

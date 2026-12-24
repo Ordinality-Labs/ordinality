@@ -208,7 +208,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         difftool::validate_tool(tool, env_tmpl.as_deref())?;
     }
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
 
@@ -402,7 +402,7 @@ fn resolve_endpoints(
     }
 
     if args.from.is_none() && args.to.is_none() {
-        let to_id = view.working_copy.clone();
+        let to_id = repo.workspace_working_copy(view)?.clone();
         let to_change = load_change(store, &to_id)?;
         let from_id = to_change.parents.first().cloned();
         return Ok((from_id, to_id));
@@ -410,11 +410,11 @@ fn resolve_endpoints(
 
     let from_id = match &args.from {
         Some(expr) => revset::resolve_with(repo, store, idx, Some(view), expr)?,
-        None => view.working_copy.clone(),
+        None => repo.workspace_working_copy(view)?.clone(),
     };
     let to_id = match &args.to {
         Some(expr) => revset::resolve_with(repo, store, idx, Some(view), expr)?,
-        None => view.working_copy.clone(),
+        None => repo.workspace_working_copy(view)?.clone(),
     };
     Ok((Some(from_id), to_id))
 }
