@@ -21,6 +21,9 @@ const MAX_DEPTH: usize = 256;
 /// Default maximum number of decoded trees (and object-kind probes) retained
 /// in a single [`TreeCache`] instance before least-recently-used eviction.
 const DEFAULT_TREE_CACHE_CAPACITY: usize = 4_096;
+/// Default maximum number of subtree conflict summaries retained in a single
+/// [`TreeCache`] instance before least-recently-used eviction.
+const DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY: usize = 65_536;
 
 mod budget;
 pub use budget::TreeBudget;
@@ -521,6 +524,15 @@ pub const DEFAULT_BLOB_CACHE_BUDGET: usize = 32 * 1024 * 1024;
 /// (1 MiB, matching the small-file chunking threshold).
 pub const DEFAULT_MAX_CACHED_BLOB_BYTES: usize = 1024 * 1024;
 
+/// Cached conflict summary for a decoded directory subtree.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum SubtreeConflictSummary {
+    /// Subtree contains at least one [`EntryKind::Conflict`] entry.
+    Conflicted,
+    /// Full subtree is conflict-free with aggregated [`TreeStats`].
+    Clean(TreeStats),
+}
+
 /// Caches decoded [`Tree`] objects across structural diffs and path lookups so
 /// untouched subtrees are skipped in O(1) and shared ancestors are decoded once,
 /// while bounding memory with least-recently-used eviction.
@@ -530,6 +542,7 @@ pub struct TreeCache<'a> {
     store: &'a dyn ObjectStore,
     trees: BoundedLruMap<Option<Rc<Tree>>>,
     kinds: BoundedLruMap<Option<ObjectKind>>,
+    conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
     blobs: HashMap<ObjectId, Rc<[u8]>>,
     blob_bytes: usize,
     blob_budget: usize,
@@ -542,6 +555,7 @@ impl std::fmt::Debug for TreeCache<'_> {
         f.debug_struct("TreeCache")
             .field("cached_trees", &self.trees.len())
             .field("cached_kinds", &self.kinds.len())
+            .field("cached_conflict_summaries", &self.conflict_summaries.len())
             .field("cached_blobs", &self.blobs.len())
             .finish()
     }
@@ -563,6 +577,7 @@ impl<'a> TreeCache<'a> {
             store,
             trees: BoundedLruMap::new(max_entries),
             kinds: BoundedLruMap::new(max_entries),
+            conflict_summaries: BoundedLruMap::new(max_entries),
             blobs: HashMap::new(),
             blob_bytes: 0,
             blob_budget: DEFAULT_BLOB_CACHE_BUDGET,
@@ -582,12 +597,25 @@ impl<'a> TreeCache<'a> {
             store,
             trees: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             kinds: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
+            conflict_summaries: BoundedLruMap::new(DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY),
             blobs: HashMap::new(),
             blob_bytes: 0,
             blob_budget,
             max_blob_bytes,
             peak_blob_bytes: 0,
         }
+    }
+
+    pub(super) fn conflict_summary(&mut self, id: &ObjectId) -> Option<SubtreeConflictSummary> {
+        self.conflict_summaries.get(id).copied()
+    }
+
+    pub(super) fn insert_conflict_summary(
+        &mut self,
+        id: ObjectId,
+        summary: SubtreeConflictSummary,
+    ) {
+        self.conflict_summaries.insert(id, summary);
     }
 
     /// Returns a cloned handle to a cached decoded [`Blob`] payload, if present.
