@@ -8,7 +8,7 @@ use std::fmt;
 use std::fs::{self, Metadata};
 use std::io;
 use std::ops::Bound;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::chunk::{
     read_blob_from_reader, read_small_file_blob, ChunkerParams, SmallFileBlob, CHUNK_THRESHOLD,
@@ -23,9 +23,11 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::wc::file_kind;
-use crate::wc::ignore::IgnoreRules;
+use crate::wc::ignore::{ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
-use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState};
+use crate::wc::state::{
+    fingerprint_of_metadata, mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState,
+};
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
@@ -34,8 +36,12 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::GitWcRules;
 
 mod helpers;
+mod verify;
+#[cfg(any(test, debug_assertions))]
+pub use helpers::{file_open_count, reset_file_open_count};
 use helpers::{has_nested_repository, list_dir, nested_repository};
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
+pub use verify::verify_wc_matches_state;
 
 /// Reads the working copy and records a snapshot Operation if it changed
 /// (design.md, "CLI: snapshot"). Returns the Op_ID, or `None` when nothing
@@ -475,14 +481,18 @@ impl<'a> Scan<'a> {
                 if *old_rec == new_rec {
                     self.upserts.remove(path);
                     if !self.gains_freshness
-                        && !self
-                            .old_state
-                            .is_fresh(old_rec, old_rec.size, old_rec.mtime_ns)
+                        && !self.old_state.is_fresh(
+                            old_rec,
+                            old_rec.size,
+                            old_rec.mtime_ns,
+                            old_rec.fingerprint,
+                        )
                         && WcState::is_fresh_at(
                             self.started,
                             old_rec,
                             old_rec.size,
                             old_rec.mtime_ns,
+                            old_rec.fingerprint,
                         )
                     {
                         self.gains_freshness = true;
@@ -535,6 +545,34 @@ impl<'a> Scan<'a> {
         }
         self.new.insert(path, entry);
         !gone.is_empty()
+    }
+
+    /// Adds the Repository's Git exclude files, when it has a Colocated_Git
+    /// (Requirement 5.1): `.git/info/exclude` and the file `core.excludesFile`
+    /// names, below every `.gitignore`. A Repository that isn't colocated has
+    /// none, and its Snapshot reads no Git file at all.
+    ///
+    /// Returns `false` when one of them can't be read: its patterns are
+    /// missing, so the files it would keep out could come in, and the caller
+    /// keeps the whole working copy as it was instead, as for an unreadable
+    /// `.gitignore`.
+    fn add_excludes(
+        &mut self,
+        root: &Path,
+        ord_dir: &Path,
+        pre_resolved: Option<&[(ExcludeSource, PathBuf)]>,
+    ) -> bool {
+        match helpers::load_git_excludes(root, ord_dir, pre_resolved, &mut self.rules) {
+            Ok(()) => true,
+            Err((path, error)) => {
+                self.kept.push(Vec::new());
+                self.warn(Warning::Unreadable {
+                    path: shown_path(root, &path, self.folding.case),
+                    error,
+                });
+                false
+            }
+        }
     }
 
     /// Steps 1 to 3 for the directory `abs`, at `rel` (`b""` for the root).
@@ -769,10 +807,11 @@ impl<'a> Scan<'a> {
         old_rec: Option<&WcRecord>,
     ) -> Result<(), CliError> {
         let mtime = mtime_ns(meta);
+        let fp = fingerprint_of_metadata(meta);
         if let Some(rec) = old_rec {
             if let PathState::Normal(entry) = &rec.state {
                 if entry.kind == EntryKind::Symlink
-                    && self.old_state.is_fresh(rec, meta.len(), mtime)
+                    && self.old_state.is_fresh(rec, meta.len(), mtime, fp)
                 {
                     let entry = entry.clone();
                     self.record(
@@ -881,7 +920,8 @@ impl<'a> Scan<'a> {
         }
         // Fast path: unchanged file matching its WC_State record (Requirement 8.7).
         if let Some((rec, id)) = known {
-            if self.old_state.is_fresh(rec, meta.len(), mtime) {
+            let current_fp = fingerprint_of_metadata(meta);
+            if self.old_state.is_fresh(rec, meta.len(), mtime, current_fp) {
                 let fp = file_fingerprint(abs, meta, meta.len(), mtime);
                 self.apply_file_outcome(
                     FileOutcome {
@@ -898,6 +938,8 @@ impl<'a> Scan<'a> {
                 return Ok(());
             }
         }
+        #[cfg(any(test, debug_assertions))]
+        helpers::note_file_open();
         let mut file = match open_read_only(abs) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {

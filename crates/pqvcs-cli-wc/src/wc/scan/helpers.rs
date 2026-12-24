@@ -11,7 +11,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 
-use crate::wc::ignore::{git_excludes, ExcludeSource};
+use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::Problem;
 use crate::wc::state::{WcRecord, WcState, WcStateDelta};
 use pqvcs_cli_core::display::escape;
@@ -19,7 +19,7 @@ use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
 
-use super::{os_bytes, shown_path, Scan};
+use super::os_bytes;
 
 /// Something a Snapshot skipped or kept, named for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,69 +269,70 @@ pub(super) fn finalize_state_delta(
     (save_state, state_delta)
 }
 
-impl Scan<'_> {
-    /// Adds the Repository's Git exclude files, when it has a Colocated_Git
-    /// (Requirement 5.1): `.git/info/exclude` and the file `core.excludesFile`
-    /// names, below every `.gitignore`. A Repository that isn't colocated has
-    /// none, and its Snapshot reads no Git file at all.
-    ///
-    /// Returns `false` when one of them can't be read: its patterns are
-    /// missing, so the files it would keep out could come in, and the caller
-    /// keeps the whole working copy as it was instead, as for an unreadable
-    /// `.gitignore`.
-    pub(super) fn add_excludes(
-        &mut self,
-        root: &Path,
-        ord_dir: &Path,
-        pre_resolved: Option<&[(ExcludeSource, PathBuf)]>,
-    ) -> bool {
-        let fallback;
-        let files: &[(ExcludeSource, PathBuf)] = match pre_resolved {
-            Some(files) => files,
-            None => match git_excludes(root, ord_dir) {
-                Some(files) => {
-                    fallback = files;
-                    &fallback
-                }
-                None => return true,
-            },
-        };
-        for (source, path) in files {
-            let read = match source {
-                ExcludeSource::InfoExclude => read_bounded(path, MAX_EXCLUDE_FILE_BYTES),
-                ExcludeSource::ExcludesFile => {
-                    read_bounded_following_symlinks(path, MAX_EXCLUDE_FILE_BYTES)
-                }
-            };
-            match read {
-                Ok(BoundedFile::Bytes(contents)) => self.rules.add_exclude_file(*source, &contents),
-                Ok(BoundedFile::NotFound) => {}
-                Ok(BoundedFile::NotRegular) => {
-                    self.kept.push(Vec::new());
-                    self.warn(Warning::Unreadable {
-                        path: shown_path(root, path, self.folding.case),
-                        error: "expected a regular file".to_string(),
-                    });
-                    return false;
-                }
-                Ok(BoundedFile::TooLarge) => {
-                    self.kept.push(Vec::new());
-                    self.warn(Warning::Unreadable {
-                        path: shown_path(root, path, self.folding.case),
-                        error: format!("exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"),
-                    });
-                    return false;
-                }
-                Err(e) => {
-                    self.kept.push(Vec::new());
-                    self.warn(Warning::Unreadable {
-                        path: shown_path(root, path, self.folding.case),
-                        error: e.to_string(),
-                    });
-                    return false;
-                }
+#[cfg(any(test, debug_assertions))]
+std::thread_local! {
+    static FILE_OPEN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, debug_assertions))]
+pub(super) fn note_file_open() {
+    FILE_OPEN_COUNT.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// Resets the test-only regular-file open counter to zero on the current thread.
+#[cfg(any(test, debug_assertions))]
+pub fn reset_file_open_count() {
+    FILE_OPEN_COUNT.with(|c| c.set(0));
+}
+
+/// Loads colocated Git exclude files into `rules`. Returns `Ok(())` when all
+/// present exclude files were read, or `Err((path, message))` on the first
+/// unreadable/invalid exclude file.
+pub(super) fn load_git_excludes(
+    root: &Path,
+    ord_dir: &Path,
+    pre_resolved: Option<&[(ExcludeSource, PathBuf)]>,
+    rules: &mut IgnoreRules,
+) -> Result<(), (PathBuf, String)> {
+    let fallback;
+    let files: &[(ExcludeSource, PathBuf)] = match pre_resolved {
+        Some(files) => files,
+        None => match git_excludes(root, ord_dir) {
+            Some(files) => {
+                fallback = files;
+                &fallback
             }
+            None => return Ok(()),
+        },
+    };
+    for (source, path) in files {
+        let read = match source {
+            ExcludeSource::InfoExclude => read_bounded(path, MAX_EXCLUDE_FILE_BYTES),
+            ExcludeSource::ExcludesFile => {
+                read_bounded_following_symlinks(path, MAX_EXCLUDE_FILE_BYTES)
+            }
+        };
+        match read {
+            Ok(BoundedFile::Bytes(contents)) => rules.add_exclude_file(*source, &contents),
+            Ok(BoundedFile::NotFound) => {}
+            Ok(BoundedFile::NotRegular) => {
+                return Err((path.clone(), "expected a regular file".to_string()));
+            }
+            Ok(BoundedFile::TooLarge) => {
+                return Err((
+                    path.clone(),
+                    format!("exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"),
+                ));
+            }
+            Err(e) => return Err((path.clone(), e.to_string())),
         }
-        true
     }
+    Ok(())
+}
+
+/// Returns the number of regular files opened by working-copy scans on the
+/// current thread.
+#[cfg(any(test, debug_assertions))]
+pub fn file_open_count() -> usize {
+    FILE_OPEN_COUNT.with(std::cell::Cell::get)
 }

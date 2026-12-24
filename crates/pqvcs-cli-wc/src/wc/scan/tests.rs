@@ -2,7 +2,6 @@ use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::history::Tree;
 
 use super::*;
-use crate::wc::ignore::ExcludeSource;
 #[cfg(unix)]
 use crate::wc::test_support::blob;
 use crate::wc::test_support::{root, setup, snap_report as snap, write};
@@ -327,7 +326,8 @@ fn helpers() {
 fn clean_snapshot_skips_noop_wc_state_save_and_upgrades_freshness() {
     let mut f = setup();
     write(&f, "a.txt", b"hello");
-    // Set mtime 10s in the past so SystemClock.now() is past FAST_PATH_MARGIN_NS.
+    // Set mtime 10s in the past so SystemClock.now() is past FAST_PATH_MARGIN_NS,
+    // and let ctime settle past FINGERPRINT_FAST_PATH_MARGIN_NS.
     let past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
     fs::OpenOptions::new()
         .write(true)
@@ -335,13 +335,14 @@ fn clean_snapshot_skips_noop_wc_state_save_and_upgrades_freshness() {
         .unwrap()
         .set_modified(past)
         .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
 
     // First snapshot: creates wc-state and records the file.
     let report = snap(&mut f);
     assert!(report.op.is_some());
     let saved = state(&f);
     let rec = saved.records.get(&b"a.txt"[..]).unwrap().clone();
-    assert!(saved.is_fresh(&rec, rec.size, rec.mtime_ns));
+    assert!(saved.is_fresh(&rec, rec.size, rec.mtime_ns, rec.fingerprint));
 
     // Clean second snapshot: wc-state exists, records match, already fresh -> skip save.
     let _ = pqvcs_cli_core::repo::dir_flush_log::take();
@@ -357,7 +358,7 @@ fn clean_snapshot_skips_noop_wc_state_save_and_upgrades_freshness() {
     // Simulate a wc-state written right at the file's mtime (not yet fresh).
     let mut stale_written = saved.clone();
     stale_written.written_ms = rec.mtime_ns / 1_000_000;
-    assert!(!stale_written.is_fresh(&rec, rec.size, rec.mtime_ns));
+    assert!(!stale_written.is_fresh(&rec, rec.size, rec.mtime_ns, rec.fingerprint));
     stale_written.save(&f.repo).unwrap();
 
     // Snapshot now sees the record newly satisfy WcState::is_fresh -> saves wc-state.
@@ -371,7 +372,7 @@ fn clean_snapshot_skips_noop_wc_state_save_and_upgrades_freshness() {
     );
     let upgraded = state(&f);
     assert!(upgraded.written_ms > stale_written.written_ms);
-    assert!(upgraded.is_fresh(&rec, rec.size, rec.mtime_ns));
+    assert!(upgraded.is_fresh(&rec, rec.size, rec.mtime_ns, rec.fingerprint));
 
     // Missing wc-state on disk must still be written even with no tree change.
     fs::remove_file(crate::wc::state::path(&f.repo)).unwrap();
@@ -811,6 +812,62 @@ fn scan_honors_pre_resolved_excludes_file_from_git_wc_rules() {
         !entries.contains_key("hidden.secret"),
         "scan should honor ExcludeSource::ExcludesFile passed via GitWcRules"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn subsecond_fingerprint_avoids_rehash_within_one_second_and_verifies_wc_state() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut f = setup();
+    write(&f, "large.bin", &vec![b'x'; 256 * 1024]);
+    let meta = fs::symlink_metadata(root(&f).join("large.bin")).unwrap();
+    let has_subsec = !crate::wc::state::mtime_ns(&meta).is_multiple_of(1_000_000_000);
+    if !has_subsec {
+        return;
+    }
+
+    // Let the file's mtime/ctime settle past the 1 ms fingerprint margin (well inside 2s).
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    reset_file_open_count();
+    let report = snap(&mut f);
+    assert!(report.op.is_some());
+    assert_eq!(file_open_count(), 1);
+
+    // Immediate clean scan (< 1s): must not open/re-hash or rewrite wc-state.
+    let saved = state(&f);
+    reset_file_open_count();
+    let _ = pqvcs_cli_core::repo::dir_flush_log::take();
+    let report = snap(&mut f);
+    assert!(report.op.is_none());
+    assert_eq!(
+        file_open_count(),
+        0,
+        "sub-second fingerprint fast path must not re-open unchanged files"
+    );
+    assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
+    assert_eq!(state(&f), saved);
+
+    // Fast stat verifier succeeds on unchanged working copy.
+    assert!(verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
+
+    // Detects added unignored file.
+    write(&f, "extra.txt", b"new");
+    assert!(!verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
+    fs::remove_file(root(&f).join("extra.txt")).unwrap();
+    assert!(verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
+
+    // Detects mode change (`chmod +x`).
+    fs::set_permissions(
+        root(&f).join("large.bin"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    assert!(!verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
+
+    // Detects deleted file.
+    fs::remove_file(root(&f).join("large.bin")).unwrap();
+    assert!(!verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
 }
 
 #[test]
