@@ -44,6 +44,8 @@ fn sample() -> Config {
         pre_save_hook: None,
         allow_tracked_pre_save_hook: false,
         git_pre_commit_hook: false,
+        git_hooks: false,
+        git_pre_push_hook: false,
     }
 }
 
@@ -266,18 +268,21 @@ fn config_hook_settings_round_trip_and_reject_invalid_values() {
         pre_save_hook: Some("cargo fmt --all -- --check".to_owned()),
         allow_tracked_pre_save_hook: true,
         git_pre_commit_hook: true,
+        git_hooks: true,
+        git_pre_push_hook: true,
         ..sample()
     };
     let rendered = with_hooks.render();
     assert!(rendered.contains("pre_save_hook = cargo fmt --all -- --check\n"));
     assert!(rendered.contains("allow_tracked_pre_save_hook = true\n"));
     assert!(rendered.contains("git_pre_commit_hook = true\n"));
+    assert!(rendered.contains("git_hooks = true\n"));
+    assert!(rendered.contains("git_pre_push_hook = true\n"));
     assert_eq!(Config::parse(rendered.as_bytes()).unwrap(), with_hooks);
 
-    // Explicit allow_tracked_pre_save_hook = false and git_pre_commit_hook = false
-    // parse and normalize to default.
+    // Explicit false hook keys parse and normalize to default.
     let explicit_false = format!(
-        "{}allow_tracked_pre_save_hook = false\ngit_pre_commit_hook = false\n",
+        "{}allow_tracked_pre_save_hook = false\ngit_pre_commit_hook = false\ngit_hooks = false\ngit_pre_push_hook = false\n",
         sample().render()
     );
     assert_eq!(Config::parse(explicit_false.as_bytes()).unwrap(), sample());

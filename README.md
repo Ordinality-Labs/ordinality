@@ -24,6 +24,18 @@ and its before/after state as signed operations, a bad agent run can be rolled
 back in one command with `ord undo --run <run-prefix>` instead of making a
 human reconstruct it from pull requests.
 
+## Interactive walkthrough (no install required)
+
+Explore Ordinality's core workflows in your browser before installing Rust or cloning the repository:
+
+- **Launch hosted walkthrough:** [https://ordinality-labs.github.io/ordinality/](https://ordinality-labs.github.io/ordinality/) (step through the Core Workflow Suite, Home Workbench, How It Works, Action Log Inspector, and Try It Locally pages)
+- **Run the exact same pages offline:** clone the repository and open [`docs/prototypes/index.html`](docs/prototypes/index.html) directly in a browser, or serve locally with:
+  ```console
+  python3 -m http.server 8765 --directory docs/prototypes
+  ```
+
+> **Static prototype notice:** The walkthrough is a self-contained static HTML/CSS/JS prototype backed by simulated local fixtures modeled on `ord` CLI output. It makes zero external network or CDN requests and is not connected to a live backend, daemon, or server.
+
 ## How it works
 
 ```mermaid
@@ -152,36 +164,107 @@ and Git colocation.
 - Neither the default composite profile nor the strict ML-DSA-87 profile is
   represented as CNSA 2.0 compliant, and no FIPS-validated build or
   cryptographic certification is offered.
-- Native source builds are validated in CI on Linux (`x86_64`), Windows
-  (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`).
-  Intel macOS (`x86_64-apple-darwin`), prebuilt binaries, notarized packages,
-  and Homebrew formulae are not published in this preview; evaluators can also
-  run the Linux CLI inside the evaluation container below, and this remains
-  early developer preview software.
-- No binaries, release tags, packages, Marketplace listings, or production
-  migration path are published as part of this source snapshot.
+- Native source builds are validated in CI on Linux (`x86_64`) and Windows
+  (`x86_64`). macOS is not a supported or CI-validated platform in continuous
+  CI (`check.yml` runs the `macos-15` job only on manual dispatch). Tagged
+  releases publish prebuilt `ord` and `pqvcs-sign` archives for Linux
+  (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS
+  (`aarch64-apple-darwin`), plus a `SHA256SUMS` manifest and GitHub build
+  provenance attestations. Intel macOS (`x86_64-apple-darwin`) and Apple
+  Developer notarization are out of scope for the initial release milestone;
+  crates.io publication (`publish = false`) and GitHub Marketplace listings
+  remain out of scope.
+
+## Install prebuilt binaries
+
+Tagged GitHub Releases publish prebuilt `ord` and `pqvcs-sign` archives for
+Linux (`x86_64-unknown-linux-gnu`), Windows (`x86_64-pc-windows-msvc`), and
+Apple Silicon macOS (`aarch64-apple-darwin`) along with `SHA256SUMS` and GitHub
+build provenance attestations (`actions/attest-build-provenance`). Installing a
+prebuilt release does not require Rust `1.100.1`, CMake, Xcode Command Line
+Tools, or Visual Studio C++ Build Tools.
+
+### Homebrew (Apple Silicon macOS and Linux `x86_64`)
+
+```console
+brew tap Ordinality-Labs/tap
+brew install ordinality
+ordinality version --json
+```
+
+The Homebrew formula (`packaging/homebrew/ordinality.rb.tmpl`, rendered
+automatically on each tagged release) installs `ord`, the collision-free
+`ordinality` symlink, and `pqvcs-sign`.
+
+### Collision-aware installer scripts (Linux, Apple Silicon macOS, and Windows)
+
+`ord` is a short name that may already be used by unrelated software. The
+installers download the matching GitHub Release archive, verify its SHA-256
+digest against `SHA256SUMS`, validate `ord version --json`, and refuse to
+overwrite or shadow an unrelated `ord` on `PATH`. Pass `--alias-only` /
+`-AliasOnly` to install only the explicit `ordinality` command, `--version TAG`
+/ `-Version TAG` to pin a release, or `--upgrade` / `-Upgrade` to upgrade an
+existing Ordinality install.
+
+On Linux and Apple Silicon macOS:
+
+```console
+scripts/install-ord.sh --alias-only
+ordinality version --json
+```
+
+On Windows (PowerShell 7):
+
+```powershell
+pwsh scripts/install-ord.ps1 -AliasOnly
+ordinality version --json
+```
+
+`scripts/install-ord.ps1` installs into `%LOCALAPPDATA%\Ordinality\bin` by
+default (override with `-Prefix DIR`), supports `-Version TAG`, `-Bin PATH`,
+`-FromSource`, and `-Upgrade`, verifies SHA-256 digests and binary identity
+through `ord version --json`, and refuses to overwrite or shadow an unrelated
+`ord` on `PATH`. If `%LOCALAPPDATA%\Ordinality\bin` is not yet on your `PATH`,
+add it or invoke the installed binary by its full path.
+
+### Verify release provenance
+
+Every tagged release includes `SHA256SUMS` and GitHub build provenance
+attestations. To verify a downloaded archive independently:
+
+```console
+sha256sum -c --ignore-missing SHA256SUMS
+gh attestation verify ord-<tag>-<target>.tar.gz --repo Ordinality-Labs/ordinality
+```
 
 ## Evaluate in a container
 
-If you want to evaluate `ord` and `pqvcs-sign` on macOS, Linux, or Windows
-without installing Rust 1.100.1, Xcode Command Line Tools, or MSVC Build Tools
-locally, build and run the Linux evaluation container from the repository root.
-Apple Silicon macOS users can also build and run `ord` and `pqvcs-sign`
-natively from source using the instructions below.
+If you prefer an isolated Linux environment without installing anything locally
+(or if you are on Intel macOS), build and run the Linux evaluation container
+from the repository root:
 
 ```console
 docker build -t ordinality-eval .
 docker run --rm ordinality-eval ord version --json
+docker run --rm --network=none ordinality-eval ord-demo
 docker run --rm -it ordinality-eval
 ```
 
 The container builds `pqvcs-cli` and `pqvcs-sign` with the pinned Rust 1.100.1
-toolchain and includes `ord`, `ordinality`, `pqvcs-sign`, `git`, `bash`, and
-`python3` ready for the disposable-repository quickstart. VS Code Dev
+toolchain and includes `ord`, `ordinality`, `pqvcs-sign`, `ord-demo`, `git`,
+`bash`, and `python3` ready for the disposable-repository quickstart. The
+bundled `ord-demo` wrapper runs the five-minute proof demo under
+`/opt/ordinality`; pass `--network=none` so Step 6's offline verification
+succeeds cleanly when container seccomp restricts `unshare`. VS Code Dev
 Containers and GitHub Codespaces users can also open the repository directly
-using `.devcontainer/devcontainer.json`.
+using `.devcontainer/devcontainer.json` and run `bash scripts/m5-demo-contract.sh`
+immediately—`/usr/local/bin/ord` is already on `PATH` (if container seccomp
+restricts `unshare`, run with `--network=none` or `--offline-runner`).
 
 ## Build from source
+
+Use a local source build when contributing, evaluating unreleased commits, or
+running on a platform without a prebuilt release archive.
 
 Prerequisites:
 
@@ -190,8 +273,8 @@ Prerequisites:
 - Git 2.34 or newer for Git colocation.
 - Python 3 (`python3` or `python`) for the Linux quickstart JSON parsing,
   local validation scripts, and tracked Git hooks.
-- On Linux and Apple Silicon macOS, Bash (and Xcode Command Line Tools on
-  macOS) for source builds, `scripts/install-ord.sh`, and `scripts/check.sh`.
+- On Linux (and Unix), Bash for source builds, `scripts/install-ord.sh`, and
+  `scripts/check.sh`.
 - On native Windows, Visual Studio 2022 Build Tools with the **Desktop
   development with C++** workload, including the MSVC x64 compiler and linker,
   plus PowerShell 7 (`pwsh`) for `scripts/install-ord.ps1` and
@@ -215,30 +298,23 @@ target\release\ord.exe          # Windows
 target\release\pqvcs-sign.exe   # Windows
 ```
 
-`ord` is a short name that may already be used by unrelated software. Invoke
-the freshly built binary by path, or use the collision-aware installer. The
-installer never overwrites or shadows an unrelated `ord`; it can install only
-the explicit `ordinality` invocation name:
+To build and install from local source with the collision-aware installer, pass
+`--from-source` (or `-FromSource` on PowerShell), or pass `--bin PATH` /
+`-Bin PATH` to install an already-built binary:
 
-On Linux / macOS (POSIX):
+On Linux / macOS:
 
 ```console
-scripts/install-ord.sh --alias-only
+scripts/install-ord.sh --from-source --alias-only
 ordinality version --json
 ```
 
 On native Windows (PowerShell 7):
 
 ```powershell
-pwsh scripts/install-ord.ps1 -AliasOnly
+pwsh scripts/install-ord.ps1 -FromSource -AliasOnly
 ordinality version --json
 ```
-
-`scripts/install-ord.ps1` installs into `%LOCALAPPDATA%\Ordinality\bin` by
-default (override with `-Prefix DIR`), supports `-Bin PATH` and `-Upgrade`,
-verifies binary identity through `ord version --json`, and refuses to overwrite
-or shadow an unrelated `ord` on `PATH`. If `%LOCALAPPDATA%\Ordinality\bin` is
-not yet on your `PATH`, add it or invoke the installed binary by its full path.
 
 Run the complete local validation suite on Linux with:
 
@@ -275,23 +351,35 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ### Five-minute agent-proof demo
 
-After building `ord` with `cargo build --locked --release -p pqvcs-cli -p pqvcs-sign`,
-run the automated five-minute Ordinality Proof demo in one command (requires
-Python 3):
+Run the automated five-minute Ordinality Proof demo in one command—either in
+Docker without installing Rust locally, or from a source checkout after
+building `ord` with `cargo build --locked --release -p pqvcs-cli -p pqvcs-sign`
+(requires Python 3):
+
+```console
+# Docker (no local Rust toolchain required)
+docker build -t ordinality-eval .
+docker run --rm --network=none ordinality-eval ord-demo
+```
 
 ```bash
-# Linux
+# Linux / GitHub Codespaces / VS Code Dev Containers
 bash scripts/m5-demo-contract.sh
 ```
 
 ```powershell
-# Native Windows PowerShell
+# Native Windows PowerShell (auto-wires scripts/m7-offline.py for Step 6)
 pwsh scripts/m5-demo-contract.ps1
 ```
 
-The runner automatically detects `target/release/ord` (or `target\release\ord.exe`
-on Windows) and falls back to `target/debug/ord` when no release build is present;
-pass `--ord <path>` or set `ORD_BIN` to override the binary. It runs entirely
+The runner selects `ord` in precedence order: `--ord <path>`, `ORD_BIN`,
+`target/release/ord` (or `target\release\ord.exe` on Windows),
+`target/debug/ord`, and finally `ord` on `PATH` (such as `/usr/local/bin/ord`
+in Docker and Codespaces). On Linux, Step 6 isolates verification via `unshare`
+or verifies a `--network=none` container automatically; on Windows,
+`scripts/m5-demo-contract.ps1` automatically configures `scripts/m7-offline.py run`
+(Windows Sandbox or a zero-network AppContainer) when neither
+`--offline-runner` nor `ORD_M5_OFFLINE_RUNNER` is provided. It runs entirely
 locally in a temporary Git-colocated repository with disposable software keys,
 draft file formats, and no server or daemon—exercising an in-scope agent change
 with a portable proof receipt, an out-of-scope refusal (`ERR_ACW_SCOPE`) with
