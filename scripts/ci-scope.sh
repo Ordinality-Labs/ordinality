@@ -4,8 +4,9 @@
 # build-firewall / policy checks (deps), GitHub Actions workflows/actions
 # (actions), action SHA pin validation (action_pins), automation / hook
 # scripts (automation), the M8 local lab harness (m8_lab), CI cache-pruning
-# workflows/scripts (cache_pruning), or the actions/sign composite smoke test
-# (sign_action). Fails open when the diff cannot be read or classified so a
+# workflows/scripts (cache_pruning), the actions/sign composite smoke test
+# (sign_action), or the actions/verify-proof composite smoke test
+# (verify_proof_action). Fails open when the diff cannot be read or classified so a
 # checkout or history problem never becomes a silent skipped
 # check.
 #
@@ -18,7 +19,8 @@
 #                                       docs_static=<bool>, actions=<bool>,
 #                                       automation=<bool>, m8_lab=<bool>,
 #                                       cache_pruning=<bool>,
-#                                       sign_action=<bool>, tier=<tier>, and
+#                                       sign_action=<bool>,
+#                                       verify_proof_action=<bool>, tier=<tier>, and
 #                                       affected_crates=<csv> to GITHUB_OUTPUT;
 #                                       in check mode, deps=true promotes rust=true,
 #                                       linux_rust=true, windows_rust=true, and
@@ -38,6 +40,7 @@
 #                                       deps=<bool>, actions=<bool>, action_pins=<bool>,
 #                                       automation=<bool>, m8_lab=<bool>,
 #                                       cache_pruning=<bool>, sign_action=<bool>,
+#                                       verify_proof_action=<bool>,
 #                                       tier=<tier>, and affected_crates=<csv> to stdout.
 set -euo pipefail
 
@@ -89,6 +92,7 @@ classify_paths() {
     m8_lab=true
     cache_pruning=true
     sign_action=true
+    verify_proof_action=true
     tier=high-risk-core
     affected_crates=""
 
@@ -115,6 +119,7 @@ classify_paths() {
     m8_lab=false
     cache_pruning=false
     sign_action=false
+    verify_proof_action=false
     tier=docs
     while IFS= read -r path; do
         path="${path%$'\r'}"
@@ -248,8 +253,13 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            actions/sign/*|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml)
+            actions/sign/*|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*)
                 sign_action=true
+                ;;
+        esac
+        case "$path" in
+            actions/verify-proof/*|crates/pqvcs-cli/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*)
+                verify_proof_action=true
                 ;;
         esac
 
@@ -310,6 +320,7 @@ classify_paths() {
         m8_lab=true
         cache_pruning=true
         sign_action=true
+        verify_proof_action=true
         tier=high-risk-core
         affected_crates=""
     fi
@@ -378,11 +389,12 @@ if [[ "$classify_stdin" == true ]]; then
         m8_lab=true
         cache_pruning=true
         sign_action=true
+        verify_proof_action=true
         tier=high-risk-core
         affected_crates=""
     fi
-    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\ntier=%s\naffected_crates=%s\n' \
-        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$docs_static" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$tier" "$affected_crates"
+    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\ntier=%s\naffected_crates=%s\n' \
+        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$docs_static" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$tier" "$affected_crates"
     exit 0
 fi
 
@@ -455,6 +467,7 @@ automation=true
 m8_lab=true
 cache_pruning=true
 sign_action=true
+verify_proof_action=true
 tier=high-risk-core
 affected_crates=""
 changed=""
@@ -532,6 +545,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         m8_lab=true
         cache_pruning=true
         sign_action=true
+        verify_proof_action=true
         tier=high-risk-core
         affected_crates=""
     else
@@ -611,7 +625,7 @@ if [[ "$mode" == "check" ]]; then
     [[ "$fault" == "true" ]] && windows_lanes+=("FaultTests")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
     echo "linux_rust=$gha_linux_rust" >> "$GITHUB_OUTPUT"
     echo "windows_rust=$gha_windows_rust" >> "$GITHUB_OUTPUT"
@@ -624,6 +638,7 @@ if [[ "$mode" == "check" ]]; then
     echo "m8_lab=$m8_lab" >> "$GITHUB_OUTPUT"
     echo "cache_pruning=$cache_pruning" >> "$GITHUB_OUTPUT"
     echo "sign_action=$sign_action" >> "$GITHUB_OUTPUT"
+    echo "verify_proof_action=$verify_proof_action" >> "$GITHUB_OUTPUT"
     echo "tier=$tier" >> "$GITHUB_OUTPUT"
     echo "affected_crates=$affected_crates" >> "$GITHUB_OUTPUT"
     echo "fault=$fault" >> "$GITHUB_OUTPUT"
@@ -632,7 +647,7 @@ if [[ "$mode" == "check" ]]; then
     echo "linux_secondary_lanes=$linux_secondary_lanes" >> "$GITHUB_OUTPUT"
     echo "windows_secondary_lanes=$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
 else
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action tier=$tier affected_crates=$affected_crates"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action tier=$tier affected_crates=$affected_crates"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
     echo "linux_rust=$gha_linux_rust" >> "$GITHUB_OUTPUT"
     echo "windows_rust=$gha_windows_rust" >> "$GITHUB_OUTPUT"
@@ -645,6 +660,7 @@ else
     echo "m8_lab=$m8_lab" >> "$GITHUB_OUTPUT"
     echo "cache_pruning=$cache_pruning" >> "$GITHUB_OUTPUT"
     echo "sign_action=$sign_action" >> "$GITHUB_OUTPUT"
+    echo "verify_proof_action=$verify_proof_action" >> "$GITHUB_OUTPUT"
     echo "tier=$tier" >> "$GITHUB_OUTPUT"
     echo "affected_crates=$affected_crates" >> "$GITHUB_OUTPUT"
 fi
