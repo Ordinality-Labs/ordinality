@@ -161,11 +161,11 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             page.click("#rerun-proof-verify-btn")
             assert page.locator("#proof-detail-verdict").text_content().strip() == "ACCEPTED (EXIT 0)"
 
-            # 7. Cross-links: Change ID -> #action-log with matching op, Git Bridge -> #git-bridge
+            # 7. Cross-links: Change ID -> #action-log with matching revision, Git Bridge -> #git-bridge
             page.click("#proof-link-change-id")
             page.wait_for_selector("#view-action-log.is-active")
-            assert page.locator("#log-detail-change").text_content().strip() == "ord-change-3e90"
-            assert page.locator("#log-detail-op").text_content().strip() == "op_91f4c2"
+            assert page.locator("#inspector-action-id").text_content().strip() == "#4091"
+            assert page.locator("#inspector-action-title").text_content().strip() == "Agent Run #8f2a"
 
             # Return to Offline Proofs and click Git Bridge link
             page.click('button.nav-tab[data-view="offline-proofs"]')
