@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_foundation::storage::{PublishMode, StorageFs, StoragePath};
 use pqvcs_server_foundation::time::TimeIntervalMs;
 use pqvcs_server_proofs::publication_pair::PublicationClockPins;
@@ -17,7 +17,6 @@ use pqvcs_server_proofs::witness_intake_reconciliation::{
 };
 use pqvcs_server_sim::SimFs;
 
-use crate::common::fill_id as id;
 const DOMAIN: [u8; 16] = [0xd0; 16];
 const ACCOUNT: [u8; 16] = [0xa0; 16];
 const ORIGIN: &[u8] = b"authority.example/private-c2sp";
@@ -57,17 +56,17 @@ pub(crate) fn head(serial: u64, fill: u8) -> WitnessedPairHead {
     let dependent_position = anchor_position.saturating_add(1);
     let checkpoint_ms = serial.saturating_mul(1_000);
     WitnessedPairHead {
-        head: id(fill),
+        head: TypedId::sha384_filled(fill),
         heartbeat_serial: serial,
         publication_size: dependent_position.saturating_add(1),
         publication_root: [fill; 32],
         publication_note_digest32: [fill.wrapping_add(9); 32],
         native_size: serial.saturating_mul(10),
-        native_root: id(fill.wrapping_add(1)),
+        native_root: TypedId::sha384_filled(fill.wrapping_add(1)),
         anchor_position,
-        anchor_payload: id(fill.wrapping_add(2)),
+        anchor_payload: TypedId::sha384_filled(fill.wrapping_add(2)),
         dependent_position,
-        dependent_payload: id(fill.wrapping_add(3)),
+        dependent_payload: TypedId::sha384_filled(fill.wrapping_add(3)),
         checkpoint_ms,
         covered_through_ms: checkpoint_ms.saturating_sub(10),
     }
@@ -92,7 +91,7 @@ fn gossip(
         roster_hash: ROSTER_HASH,
         roster_epoch: ROSTER_EPOCH,
         operator: pin.roster_operators[operator_index],
-        evidence_id: id(evidence_fill),
+        evidence_id: TypedId::sha384_filled(evidence_fill),
         head: head.clone(),
     }
 }
@@ -141,10 +140,10 @@ fn check_for(
         roster_hash: ROSTER_HASH,
         roster_epoch: ROSTER_EPOCH,
         note_digest32: head.publication_note_digest32,
-        j_head: id(0x70),
+        j_head: TypedId::sha384_filled(0x70),
         cut_size: head.native_size,
         cut_root: head.native_root.clone(),
-        policy: id(0x71),
+        policy: TypedId::sha384_filled(0x71),
         interval,
         operators: operators(pin, &[0, 1, 2]),
     }
@@ -156,9 +155,9 @@ pub(crate) fn obligation() -> IntakeObligation {
         account: ACCOUNT,
         lineage: [0xbb; 16],
         serial: 3,
-        stop_payload: id(0x51),
-        issue_j_head: id(0x52),
-        policy: id(0x53),
+        stop_payload: TypedId::sha384_filled(0x51),
+        issue_j_head: TypedId::sha384_filled(0x52),
+        policy: TypedId::sha384_filled(0x53),
         first_observation: ivl(950, 960),
         coverage_deadline_ms: 2_000,
     }
