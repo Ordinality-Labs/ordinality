@@ -66,7 +66,7 @@ That is the daily loop: edit, `status`, `save`, and use `undo` or `restore` when
 
 ## What every command does first
 
-Writing commands open the repository with an exclusive write lock (`LockMode::Write`). Before doing their own work in an existing repository, writing commands (`ord status`, `ord save`, `ord branch create`, `ord branch set`, `ord branch delete`, `ord switch`, `ord stash push`, `ord stash pop`, `ord stash drop`, `ord rebase`, `ord merge`, `ord duplicate`, `ord restore`, `ord undo`, `ord undo --run`, `ord tag set`, `ord tag delete`, `ord agent -- <command>...`, `ord git colocate`, `ord git sync`, `ord git pull`, `ord proof create`, and mutating `ord resolve` modes) do this first:
+Writing commands open the repository with an exclusive write lock. Before doing their own work in an existing repository, writing commands (`ord status`, `ord save`, `ord branch create`, `ord branch set`, `ord branch delete`, `ord switch`, `ord stash push`, `ord stash pop`, `ord stash drop`, `ord rebase`, `ord merge`, `ord duplicate`, `ord restore`, `ord undo`, `ord undo --run`, `ord tag set`, `ord tag delete`, `ord agent -- <command>...`, `ord git colocate`, `ord git sync`, `ord git pull`, `ord proof create`, and mutating `ord resolve` modes) do this first:
 
 1. retries paths left pending by an earlier checkout;
 2. finishes an interrupted checkout when needed;
@@ -94,7 +94,7 @@ Only one writer uses a repository at a time. A second writer waits up to 30 seco
 ord: the repository is locked by another ord process
 ```
 
-Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot the working copy, and record no operations. These are:
+Read-only commands take a shared read lock, do not snapshot the working copy, and record no operations. These are:
 
 - `ord status --no-snapshot`, `ord diff`, `ord log`, `ord evolog`, `ord op` (`log`, `show`, `diff`), `ord who`, and `ord verify`;
 - `ord file` (`annotate`, `show`, `list`, `search`) and `ord blame`;
@@ -277,7 +277,7 @@ The private key is not stored in the repository. See [Device keys and backups](#
 
 Snapshots the working copy, then shows the working-copy change and its parent.
 
-Pass `--no-snapshot` to inspect the working copy under a shared read lock (`LockMode::Read`) without recording a snapshot operation, accessing the device signing key, or writing to `.ord/` or `.git/`. Unsaved working-copy edits are scanned into an ephemeral in-memory overlay so the output still reflects live disk state.
+Pass `--no-snapshot` to inspect the working copy under a shared read lock without recording a snapshot operation, accessing the device signing key, or writing to `.ord/` or `.git/`. Unsaved working-copy edits are scanned into an ephemeral in-memory overlay so the output still reflects live disk state.
 
 Changed paths are listed as `added`, `modified`, `deleted` or `kind changed`. A modified file whose bytes differ only in CRLF against LF line endings is labeled `(line endings only)`. The output also lists every conflict, every unmaterialized path with its reason, every pending path with its reason, files too large to add automatically, rescues and portability warnings. In a colocated repository it also lists submodules that are not at their recorded commit (`submodules (read-only; ord never writes them):`, with the `git submodule update` command to run) and Git LFS pointer files whose object is absent from `.git/lfs/objects` (`lfs objects missing (pointer kept as is):`, with `git lfs pull`). Ord never writes a submodule path and never fetches an LFS object.
 
@@ -299,7 +299,7 @@ Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `"command":"sta
 
 ### `ord diff [-r <rev> | --from <rev> --to <rev>] [-U <n>] [--stat] [--word-diff] [-M] [-c] [--tool <tool>] [--json] [<path>...]`
 
-Shows unified line-level diffs or per-file change summaries under a shared read lock (`LockMode::Read`). `ord diff` never takes a persisted working-copy snapshot and never records an operation.
+Shows unified line-level diffs or per-file change summaries under a shared read lock. `ord diff` never takes a persisted working-copy snapshot and never records an operation.
 
 By default, `ord diff` compares `@-` (the working-copy change's first parent, or the empty tree if `@` has no parent) against the live working copy (`@`). Whenever default arguments are used or an endpoint references `@`, unsaved working-copy edits are scanned into an ephemeral in-memory overlay so pre-save diffs reflect disk state without modifying `.ord/` or `.git/`.
 
@@ -319,7 +319,7 @@ Flags:
 
 ### `ord show [<rev>] [-U <n>] [--stat] [--word-diff] [-M] [-c] [--json] [<path>...]`
 
-Shows a single revision's metadata, verified signer provenance, and unified diff against its first parent (or the empty tree for a root revision) under a shared read lock (`LockMode::Read`). `ord show` never mutates `.ord/` or `.git/`; when `<rev>` is omitted or references `@`, unsaved working-copy edits are scanned into an ephemeral in-memory overlay.
+Shows a single revision's metadata, verified signer provenance, and unified diff against its first parent (or the empty tree for a root revision) under a shared read lock. `ord show` never mutates `.ord/` or `.git/`; when `<rev>` is omitted or references `@`, unsaved working-copy edits are scanned into an ephemeral in-memory overlay.
 
 Flags:
 
@@ -543,7 +543,7 @@ Do not treat agent attribution as containment. The agent key is in the environme
 
 ### `ord agent` subcommands: `list`, `show`, `diff`, `policy`, and `close`
 
-In addition to running a child command, `ord agent` provides five subcommands (the first four are read-only under `LockMode::Read` with no working-copy snapshot; `close` acquires `LockMode::Write`):
+In addition to running a child command, `ord agent` provides five subcommands (the first four are read-only under a shared read lock with no working-copy snapshot; `close` acquires an exclusive write lock):
 
 - `ord agent list [-n <count>] [--status <active|ended|closed|dead>] [--failed] [--json]`: lists recorded agent runs newest first. Use `-n <count>` to limit results, `--status` to filter by lifecycle status (`active`, `ended`, `closed`, or `dead`), `--failed` to show only runs that exited with a non-zero exit code, and `--json` for `ordinality.cli.v1` output.
 - `ord agent show <Run_ID prefix> [--stat] [--patch] [--json]`: shows metadata, delegation details, lifecycle status, and changed files for a single agent run identified by a unique `Run_ID` hex prefix. Pass `--stat` for per-file change kinds and line counts, `--patch` for unified diffs, and `--json` for `ordinality.cli.v1` output.
@@ -677,7 +677,7 @@ With `--ops`, operations are listed newest first:
 
 ### `ord range-diff (<range1> <range2> | <base> <rev1> <rev2> | -r <revision>) [--stat] [--no-patch] [-U <N>] [--json]`
 
-Opens the repository with a shared read lock (`LockMode::Read`), takes no persisted snapshot, and compares two revision ranges or a revision against its first `Change.predecessors` entry. Revisions are paired by stable `Change_ID` first, falling back to line-level patch similarity for unpaired or duplicated revisions.
+Opens the repository with a shared read lock, takes no persisted snapshot, and compares two revision ranges or a revision against its first `Change.predecessors` entry. Revisions are paired by stable `Change_ID` first, falling back to line-level patch similarity for unpaired or duplicated revisions.
 
 Input forms:
 
@@ -696,7 +696,7 @@ Each entry is classified as equal (`=`), modified (`!`), removed (`<`), or added
 
 ### `ord evolog [-r <revision>] [-n <count>] [--no-graph] [--stat] [--json]`
 
-Opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and traces the predecessor evolution history (`Change.predecessors`) of a revision (default `@`) newest first.
+Opens the repository with a shared read lock, takes no snapshot, and traces the predecessor evolution history (`Change.predecessors`) of a revision (default `@`) newest first.
 
 Flags:
 
@@ -710,7 +710,7 @@ Each entry shows the Change_ID prefix, Revision prefix, UTC timestamp, signer, c
 
 ### `ord op <log | show | diff>`
 
-Opens the repository with a shared read lock (`LockMode::Read`) and inspects signed operations in `.ord/oplog` without modifying repository state.
+Opens the repository with a shared read lock and inspects signed operations in `.ord/oplog` without modifying repository state.
 
 Subcommands:
 
@@ -720,7 +720,7 @@ Subcommands:
 
 ### `ord provenance <revset> [--format <text|markdown|json>]`
 
-Summarizes signed human and agent provenance for every revision matched by `<revset>` (for example, `main..@`) under a shared read lock (`LockMode::Read`, no working-copy snapshot).
+Summarizes signed human and agent provenance for every revision matched by `<revset>` (for example, `main..@`) under a shared read lock (no working-copy snapshot).
 
 Before printing any provenance claims, `ord provenance` runs full offline verification of the repository's operation log and signatures. If verification fails (such as a tampered operation log), the command exits with status `1` (and emits an `ordinality.cli.v1` error envelope under `--format json`) instead of reporting unverified provenance.
 
@@ -848,11 +848,11 @@ Each reported orphan item includes whether it is reachable elsewhere (`reachable
 
 Compacts reachable loose objects into compressed draft packfiles under `.ord/objects/packs/` and removes unreachable loose objects and stale crash artifacts.
 
-Without `--dry-run`, `ord gc` opens the repository with an exclusive write lock (`LockMode::Write`) and runs the same shared read-only orphan scanner used by `ord doctor` before deleting anything. When blocking orphans or active recovery markers exist and `--force` is not passed, `ord gc` refuses without deleting objects, temp files, or recovery sidecars (error kind `gc_blocked_by_orphans`). When clear (or under human `--force`), it walks the full operation-log reachability graph (plus `.ord/wc-state` references), atomically publishes a compressed `.pack` and sorted `.idx` file pair before unlinking superseded loose copies, and cleans up unreachable loose objects, orphaned `.tmp-*` staging files, unpublished `.pack` files, and aged `.discarded-<unix-ms>-<offset>` recovery sidecars.
+Without `--dry-run`, `ord gc` opens the repository with an exclusive write lock and runs the same shared read-only orphan scanner used by `ord doctor` before deleting anything. When blocking orphans or active recovery markers exist and `--force` is not passed, `ord gc` refuses without deleting objects, temp files, or recovery sidecars (error kind `gc_blocked_by_orphans`). When clear (or under human `--force`), it walks the full operation-log reachability graph (plus `.ord/wc-state` references), atomically publishes a compressed `.pack` and sorted `.idx` file pair before unlinking superseded loose copies, and cleans up unreachable loose objects, orphaned `.tmp-*` staging files, unpublished `.pack` files, and aged `.discarded-<unix-ms>-<offset>` recovery sidecars.
 
 Flags:
 
-- `--dry-run`: opens the repository with a shared read lock (`LockMode::Read`), reports what would be packed and reclaimed (and whether the orphan guard would block a real run), and modifies no files.
+- `--dry-run`: opens the repository with a shared read lock, reports what would be packed and reclaimed (and whether the orphan guard would block a real run), and modifies no files.
 - `--keep-discarded-days <days>`: retains `.discarded-<unix-ms>-<offset>` log recovery sidecars newer than `<days>` days (default `7`; pass `0` to remove all discarded sidecars).
 - `--force`: proceeds even when blocking orphans exist (human-only; refused inside `ord agent` runs with `agent_gc_force`). When unsaved working-copy files exist, records a `RESCUE` (9) forward operation before pruning.
 - `--json`: emits the `ordinality.cli.v1` JSON envelope (`"command":"gc"`) with compaction, cleanup, and guard counts.
@@ -878,7 +878,7 @@ ord completions bash > ~/.local/share/bash-completion/completions/ord
 
 ### `ord file <annotate | show | list | search>`
 
-Inspects tracked files at any revision without modifying the working copy. Every `ord file` subcommand opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and records no operations.
+Inspects tracked files at any revision without modifying the working copy. Every `ord file` subcommand opens the repository with a shared read lock, takes no snapshot, and records no operations.
 
 Subcommands:
 
@@ -889,7 +889,7 @@ Subcommands:
 
 ### `ord blame [-r <revision>] [-L <start,end>] [--json] <path>`
 
-Top-level alias for `ord file annotate`. Opens the repository under `LockMode::Read` and attributes each line of `<path>` to its originating revision and signer (or agent run). With `--json`, emits the `ordinality.cli.v1` envelope with `"command":"file annotate"`.
+Top-level alias for `ord file annotate`. Opens the repository under a shared read lock and attributes each line of `<path>` to its originating revision and signer (or agent run). With `--json`, emits the `ordinality.cli.v1` envelope with `"command":"file annotate"`.
 
 Example:
 
@@ -903,7 +903,7 @@ Creates, moves, lists, or deletes branches stored in the repository view and syn
 
 Subcommands:
 
-- `ord branch [list] [--json]`: opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and lists all branches in the current view (marking the active branch with `*`). Bare `ord branch` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"branch list"`) with `data.branches`.
+- `ord branch [list] [--json]`: opens the repository with a shared read lock, takes no snapshot, and lists all branches in the current view (marking the active branch with `*`). Bare `ord branch` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"branch list"`) with `data.branches`.
 - `ord branch create <name> [-r <revision> | --revision <revision>]`: creates a new branch pointing to a saved revision (defaults to `@-`). Refuses to overwrite an existing branch or target the working-copy change `@`. Records a signed `branch` operation.
 - `ord branch set <name> [-r <revision> | --revision <revision>] [-f | --force]`: moves an existing branch (or creates it) to a saved revision (defaults to `@-`). Pass `-f` / `--force` to allow non-fast-forward moves. Records a signed `branch` operation.
 - `ord branch delete <name> [-f | --force]`: deletes a branch from the current view (refusing to delete the currently attached branch unless `-f` / `--force` is passed). Records a signed `branch` operation.
@@ -929,7 +929,7 @@ Temporarily shelves uncommitted working-copy edits as signed, undoable operation
 Subcommands:
 
 - `ord stash push [-m <message> | --message <message>] [-f | --force]`: snapshots the working copy, stores the edits as a stashed change, and resets the working copy to its clean parent tree. Records a signed `stash_push` operation.
-- `ord stash [list] [--json]`: opens the repository with a shared read lock (`LockMode::Read`) and lists active stashes newest-first (`stash@{0}`, ...). Bare `ord stash` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash list"`) with `data.stashes`.
+- `ord stash [list] [--json]`: opens the repository with a shared read lock and lists active stashes newest-first (`stash@{0}`, ...). Bare `ord stash` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash list"`) with `data.stashes`.
 - `ord stash pop [<stash>] [-f | --force] [-n | --dry-run]`: three-way merges the stashed change (default `stash@{0}`) onto the current working copy and marks the stash popped. Records a signed `stash_pop` operation. Pass `-n` / `--dry-run` to preview without mutating.
 - `ord stash drop [<stash>]`: marks a stashed change dropped without applying it (default `stash@{0}`). Records a signed `stash_drop` operation reversible with `ord undo`.
 
@@ -939,9 +939,9 @@ Creates, lists, or deletes lightweight tags stored in the repository view and sy
 
 Subcommands:
 
-- `ord tag list [--json]`: opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and lists all lightweight tags in the current view (`<name>  <Change_ID prefix> <Revision prefix>  <description>`). With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"tag list"`) with `data.tags`.
-- `ord tag set <name> [-r <revision> | --revision <revision>] [-f | --force]`: opens with an exclusive write lock (`LockMode::Write`) and creates a lightweight tag pointing to a saved revision (defaults to `@-`; tagging the working-copy change `@` is refused). `<name>` must be a valid Git ref name under `refs/tags/` and cannot begin with `-`. Pass `-f` / `--force` to move an existing tag. Records a signed `tag` operation and syncs with colocated Git `refs/tags/*`.
-- `ord tag delete <name>`: opens with an exclusive write lock (`LockMode::Write`), removes an existing tag from the current view, records a signed `tag` operation, and syncs with colocated Git `refs/tags/*`.
+- `ord tag list [--json]`: opens the repository with a shared read lock, takes no snapshot, and lists all lightweight tags in the current view (`<name>  <Change_ID prefix> <Revision prefix>  <description>`). With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"tag list"`) with `data.tags`.
+- `ord tag set <name> [-r <revision> | --revision <revision>] [-f | --force]`: opens with an exclusive write lock and creates a lightweight tag pointing to a saved revision (defaults to `@-`; tagging the working-copy change `@` is refused). `<name>` must be a valid Git ref name under `refs/tags/` and cannot begin with `-`. Pass `-f` / `--force` to move an existing tag. Records a signed `tag` operation and syncs with colocated Git `refs/tags/*`.
+- `ord tag delete <name>`: opens with an exclusive write lock, removes an existing tag from the current view, records a signed `tag` operation, and syncs with colocated Git `refs/tags/*`.
 
 Tags can be referenced in revsets by exact name (when a branch and tag share a name, the branch takes precedence) or unambiguously as `tag:<name>`. `ord log` displays tag badges alongside branch badges.
 
@@ -952,7 +952,7 @@ Manages multiple named working copies sharing a single `.ord` object store and s
 Subcommands:
 
 - `ord workspace add <path> [--name <name>] [-r <revision> | --revision <revision>] [--json]`: creates a secondary workspace at `<path>` (defaulting the workspace name to the target directory's basename; `default` is reserved for the primary workspace), checking out the requested revision (or `@` when omitted) and recording a signed `workspace` operation in the shared operation log. In a colocated Git repository, creates or attaches a validated linked Git worktree at `<path>` and adds `/.ord/` to the shared Git `info/exclude`. Fails atomically and rolls back local directory setup if any step fails.
-- `ord workspace list [--json]`: opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and lists all workspaces (`default` and every registered secondary workspace) with their current revision and active-workspace marker. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"workspace list"`).
+- `ord workspace list [--json]`: opens the repository with a shared read lock, takes no snapshot, and lists all workspaces (`default` and every registered secondary workspace) with their current revision and active-workspace marker. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"workspace list"`).
 - `ord workspace forget <name> [--json]`: removes a secondary workspace from the shared repository view and records a signed `workspace` operation without deleting files on disk. Refuses to forget `default`.
 - `ord workspace update-stale [--json]`: updates the current workspace's working copy and local `wc-rev` when another workspace rewrote or moved its target revision (which otherwise refuses mutations with a stale-workspace error).
 
@@ -964,9 +964,9 @@ Creates, lists, moves, or deletes local named branches stored in the repository 
 
 Subcommands:
 
-- `ord branch list [--json]`: opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and lists all local branches in the current view, marking the active branch (from local `.ord/head` or colocated Git `HEAD`) with `*`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"branch list"`) with `data.active_branch` and `data.branches`.
-- `ord branch set <name> [-r <revision> | --revision <revision>] [-f | --force] [--json]`: opens with an exclusive write lock (`LockMode::Write`) and creates or moves a local branch pointing to a saved revision (defaults to `@-`; pointing a branch at the working-copy change `@` is refused). `<name>` must be a valid Git ref name under `refs/heads/`, cannot begin with `-`, cannot be `@` or `HEAD`, and cannot collide as a path prefix with an existing branch (for example `feat` and `feat/a`). Pass `-f` / `--force` to move an existing branch. Records a signed operation and syncs with colocated Git `refs/heads/*`.
-- `ord branch delete <name> [-f | --force] [--json]`: opens with an exclusive write lock (`LockMode::Write`), removes an existing branch from the current view, records a signed operation, and syncs with colocated Git `refs/heads/*`. Deleting the currently active branch is refused unless `-f` / `--force` is passed (which detaches local `.ord/head`).
+- `ord branch list [--json]`: opens the repository with a shared read lock, takes no snapshot, and lists all local branches in the current view, marking the active branch (from local `.ord/head` or colocated Git `HEAD`) with `*`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"branch list"`) with `data.active_branch` and `data.branches`.
+- `ord branch set <name> [-r <revision> | --revision <revision>] [-f | --force] [--json]`: opens with an exclusive write lock and creates or moves a local branch pointing to a saved revision (defaults to `@-`; pointing a branch at the working-copy change `@` is refused). `<name>` must be a valid Git ref name under `refs/heads/`, cannot begin with `-`, cannot be `@` or `HEAD`, and cannot collide as a path prefix with an existing branch (for example `feat` and `feat/a`). Pass `-f` / `--force` to move an existing branch. Records a signed operation and syncs with colocated Git `refs/heads/*`.
+- `ord branch delete <name> [-f | --force] [--json]`: opens with an exclusive write lock, removes an existing branch from the current view, records a signed operation, and syncs with colocated Git `refs/heads/*`. Deleting the currently active branch is refused unless `-f` / `--force` is passed (which detaches local `.ord/head`).
 
 ### `ord switch <target> [-c | --create] [--detach] [-r <revision>] [-n | --dry-run] [-f | --force] [--json]`
 
@@ -997,18 +997,18 @@ Use `ord verify --trusted-only` to fail verification (exit status `1`) when any 
 
 ### `ord rehearse inventory`
 
-Lists integration candidates and says why each is or is not available. Opens the repository with a shared read lock (`LockMode::Read`) and writes nothing to the working copy, the ord repository directory, `.git`, any ref or any remote.
+Lists integration candidates and says why each is or is not available. Opens the repository with a shared read lock and writes nothing to the working copy, the ord repository directory, `.git`, any ref or any remote.
 
 `ord rehearse inventory [--candidate <rev>]... [--github <owner/repo>] [--limit <n>] [--json]`
 
 - Sources, in order: `--candidate` arguments, ord branches, Git branch refs of a colocated repository, and open pull requests when `--github` is given. `--github` runs `gh pr list` only (no fetch) and is the only option that can use the network; `ORD_GH` names another `gh` executable. If `gh` is missing or fails, one `unknown` row says so.
 - States: `available`, `missing-objects`, `shallow`, `format-mismatch`, `unsupported`, `unreadable`, `unknown`. Each unavailable row carries a reason and the next step.
 - Rows sort by source, then name (byte order). At most `--limit` rows are listed (default 256, maximum 1024); the rest are reported as truncated.
-- With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse inventory"`) whose `data.schema` is `pqvcs/rehearsal-inventory/v1` (`docs/m9/schemas/rehearsal-inventory-v1.schema.json`).
+- With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse inventory"`) whose `data.schema` is `pqvcs/rehearsal-inventory/v1`.
 
 ### `ord rehearse pairs`
 
-Merges every candidate onto one pinned base, then every pair of candidates, in memory. Opens the repository with a shared read lock (`LockMode::Read`). The new objects live in an in-memory overlay that is never persisted, so nothing changes in the working copy, the ord repository directory, `.git`, any ref, the operation log or any remote.
+Merges every candidate onto one pinned base, then every pair of candidates, in memory. Opens the repository with a shared read lock. The new objects live in an in-memory overlay that is never persisted, so nothing changes in the working copy, the ord repository directory, `.git`, any ref, the operation log or any remote.
 
 `ord rehearse pairs [--base <rev>] [--candidate <rev>]... [--github <owner/repo>] [--limit <n>] [--overlay-cap-mib <n>] [--json]`
 
@@ -1017,11 +1017,11 @@ Merges every candidate onto one pinned base, then every pair of candidates, in m
 - Each pair is merged with the pinned base as common base and gets one class: `clean-disjoint` (no shared path), `clean-overlap` (both changed the same file, merged cleanly: file overlap, not a conflict), `conflict` (true merge conflict, with each path and its kind: `add-add`, `modify-delete`, `content`, `kind-mismatch`, `symlink`, `submodule`) or `error`. Conflicts are ord's own merge result. It has no rename detection and can conflict where Git merges.
 - A Git tree whose attributes hand conversion to Git (`filter`, `ident`, `working-tree-encoding`) is refused, because that needs a scratch directory.
 - `--overlay-cap-mib` (default 1024) bounds the new objects held in memory. Reaching it stops the run with `complete: false` and the reason; finished pairs are kept.
-- The same input gives byte-identical output. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse pairs"`) whose `data.schema` is `pqvcs/rehearsal/v1` (`docs/m9/schemas/rehearsal-v1.schema.json`).
+- The same input gives byte-identical output. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse pairs"`) whose `data.schema` is `pqvcs/rehearsal/v1`.
 
 ### `ord rehearse plan`
 
-Runs the full local, read-only rehearsal pipeline in one in-memory session: inventory, base rehearsal, pairwise rehearsal, bounded aggregate group and order simulation, pure conflict graph construction, deterministic greedy repair waves, and aggregate wave merge verification and splitting. Opens the repository with `LockMode::Read` and writes nothing to the working copy, `.ord`, `.git`, any ref, or any remote.
+Runs the full local, read-only rehearsal pipeline in one in-memory session: inventory, base rehearsal, pairwise rehearsal, bounded aggregate group and order simulation, pure conflict graph construction, deterministic greedy repair waves, and aggregate wave merge verification and splitting. Opens the repository with a shared read lock and writes nothing to the working copy, `.ord`, `.git`, any ref, or any remote.
 
 `ord rehearse plan [--base <rev>] [--candidate <rev>]... [--github <owner/repo>] [--limit <n>] [--overlay-cap-mib <n>] [--group-size <n>] [--orders <n>] [--max-groups <n>] [--json]`
 
@@ -1030,7 +1030,7 @@ Runs the full local, read-only rehearsal pipeline in one in-memory session: inve
 - The conflict graph includes only `available` candidates as nodes and adds edges only for real pair conflicts, group conflicts, order-dependent conflicts, and order effects (never for clean file overlaps).
 - Repair waves use deterministic greedy smallest-wave coloring (explicitly noted as not claiming minimum-wave optimality), report both `real_conflict_waves` and `file_overlap_waves`, exclude `unavailable` and `conflicts-with-base` candidates with their reasons, and verify each multi-candidate wave by aggregate merge (splitting and recording any wave that still conflicts).
 - Stopping early at `--max-groups` or `--overlay-cap-mib` exits with status `2` and emits `complete: false`, `incomplete_reason`, and `groups.skipped_groups`.
-- With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse plan"`) whose `data.schema` is `pqvcs/rehearsal/v1` and `data.stage` is `"plan"` (`docs/m9/schemas/rehearsal-v1.schema.json`).
+- With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse plan"`) whose `data.schema` is `pqvcs/rehearsal/v1` and `data.stage` is `"plan"`.
 
 ### `ord rehearse package`
 
@@ -1042,7 +1042,7 @@ Emits an advisory-only, digest-bound repair package for one conflicted candidate
 - When `--from-rehearsal <path>` is given, parses the saved `ord rehearse plan --json` (or `pairs --json`) output and re-verifies every pinned base head, base tree, and candidate head against the local repository before emitting; mismatched or stale inputs are refused.
 - `--check <cmd>` (repeatable) records caller-provided verification commands verbatim; no checks are invented or executed.
 - `--output <path>` writes the package to a file instead of stdout.
-- With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse package"`) whose `data.schema` is `pqvcs/repair-package/v1` (`docs/m9/schemas/repair-package-v1.schema.json`).
+- With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse package"`) whose `data.schema` is `pqvcs/repair-package/v1`.
 
 ### `ord bisect <start | good | bad | skip | run | status | reset>`
 

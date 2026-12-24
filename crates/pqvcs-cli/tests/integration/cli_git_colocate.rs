@@ -926,7 +926,6 @@ mod tests {
         let abort_editor = helper_dir.path().join("git-abort-editor.sh");
         fs::write(&abort_editor, "#!/bin/sh\nexit 1\n").unwrap();
         fs::set_permissions(&abort_editor, fs::Permissions::from_mode(0o755)).unwrap();
-
         let ok_editor = helper_dir.path().join("git-ok-editor.sh");
         fs::write(
             &ok_editor,
@@ -934,7 +933,6 @@ mod tests {
         )
         .unwrap();
         fs::set_permissions(&ok_editor, fs::Permissions::from_mode(0o755)).unwrap();
-
         // Point Git's `core.editor` at the aborting script first.
         git_ok(
             &ord,
