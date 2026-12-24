@@ -361,7 +361,7 @@ mod tests {
             "active",
             true,
             "default",
-            "0123456789ab",
+            "000000000001",
             3,
             Style::plain(),
         );
@@ -371,7 +371,7 @@ mod tests {
                 "initialized ord repository at /tmp/demo-repo\n",
                 "  git colocation: active\n",
                 "  signing profile: default\n",
-                "  device key: 0123456789ab\n",
+                "  device key: 000000000001\n",
                 "  tracked files: 3\n",
                 "next: ord status, ord save -m \"<message>\", ord verify\n",
             )
@@ -383,14 +383,14 @@ mod tests {
             "active",
             true,
             "default",
-            "0123456789ab",
+            "000000000001",
             3,
             Style::colored(),
         );
         assert!(colored.contains("\x1b[1;32minitialized ord repository at\x1b[0m"));
         assert!(colored.contains("\x1b[35m/tmp/demo-repo\x1b[0m"));
         assert!(colored.contains("\x1b[1mgit colocation:\x1b[0m \x1b[1;32mactive\x1b[0m"));
-        assert!(colored.contains("\x1b[1;34m0123456789ab\x1b[0m"));
+        assert!(colored.contains("\x1b[1;34m000000000001\x1b[0m"));
         assert!(colored.contains("\x1b[1mnext:\x1b[0m"));
 
         let off = format_init_summary(
@@ -398,7 +398,7 @@ mod tests {
             "off (skipped with --no-git)",
             false,
             "strict",
-            "fedcba987654",
+            "000000000002",
             0,
             Style::colored(),
         );
