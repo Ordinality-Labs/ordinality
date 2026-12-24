@@ -8,15 +8,15 @@ use pqvcs_cli_core::ops::test_support::Fixture;
 use std::cell::Cell;
 use std::rc::Rc;
 
-fn current_flat(f: &Fixture) -> BTreeMap<Vec<u8>, Entry> {
+pub(super) fn current_flat(f: &Fixture) -> BTreeMap<Vec<u8>, Entry> {
     load_flat(f.repo.store(), &current_tree(f)).unwrap().1
 }
 
-fn tree_of(f: &Fixture, map: &BTreeMap<Vec<u8>, Entry>) -> ObjectId {
+pub(super) fn tree_of(f: &Fixture, map: &BTreeMap<Vec<u8>, Entry>) -> ObjectId {
     build_tree(f.repo.store(), map).unwrap()
 }
 
-fn with(
+pub(super) fn with(
     mut map: BTreeMap<Vec<u8>, Entry>,
     path: &str,
     e: Option<Entry>,
@@ -1031,14 +1031,15 @@ fn resumed_checkout_flushes_parent_of_directory_recreated_after_plan() {
     let sub = dir.join("sub");
     fs::create_dir(&sub).unwrap();
 
-    let map = with(current_flat(&f), "first.txt", Some(file(&f, b"new")));
+    let map = with(current_flat(&f), "first.txt", None);
     let map = with(map, "dir/sub/new.txt", Some(file(&f, b"child")));
     let to = tree_of(&f, &map);
     let from = record_restore(&mut f, &to);
 
-    // After the first write finishes (so `planned_dirty_dirs` already ran),
-    // remove the empty `dir/sub` so `make_parents` must recreate it, then
-    // stop after `dir/sub/new.txt` is written and before Step 5 flushes.
+    // After the first mutation finishes (so `planned_dirty_dirs` already ran
+    // and before the cross-depth write wave stages `dir/sub/new.txt`), remove
+    // the empty `dir/sub` so `make_parents` must recreate it, then stop after
+    // `dir/sub/new.txt` is written and before Step 5 flushes.
     let sub_for_hook = sub.clone();
     fault::set(move |p| match p {
         Point::PathDone(1) => {
@@ -1619,13 +1620,16 @@ fn link_names_dir_ignores_case_clash_loser_directories() {
     let mut cache = TreeCache::new(f.repo.store());
     let to_root = cache.load(&to).unwrap();
     let mut plan = Plan::default();
-    plan_tree(
+    plan_and_diff_trees(
         &mut cache,
-        &to_root,
         None,
+        &to_root,
         b"",
+        0,
         NTFS,
         &BTreeSet::new(),
+        false,
+        false,
         false,
         &mut plan,
     )
@@ -1657,13 +1661,16 @@ fn link_names_dir_ignores_case_clash_loser_directories() {
     let mut cache2 = TreeCache::new(f.repo.store());
     let to_root2 = cache2.load(&to2).unwrap();
     let mut plan2 = Plan::default();
-    plan_tree(
+    plan_and_diff_trees(
         &mut cache2,
-        &to_root2,
         None,
+        &to_root2,
         b"",
+        0,
         NTFS,
         &BTreeSet::new(),
+        false,
+        false,
         false,
         &mut plan2,
     )
@@ -1744,22 +1751,22 @@ fn plan_tree_reads_each_changed_directory_once_and_skips_unchanged_subtrees() {
     let to_root = cache.load(&to_id).unwrap();
     let from_root = cache.load(&from_id).unwrap();
     let mut plan = Plan::default();
-    plan_tree(
+    plan_and_diff_trees(
         &mut cache,
-        &to_root,
         Some(&from_root),
+        &to_root,
         b"",
+        0,
         NameFolding::default(),
         &BTreeSet::new(),
+        false,
+        false,
         false,
         &mut plan,
     )
     .unwrap();
-    let diff = cache
-        .diff_trees_with(&from_id, &to_id, EmptyDirs::Omit)
-        .unwrap();
     assert_eq!(plan.wanted.len(), 1);
-    assert_eq!(diff.len(), 1);
+    assert_eq!(plan.diff.len(), 1);
 
     let gets = counting.gets.borrow();
     let unique: HashSet<ObjectId> = gets.iter().cloned().collect();
@@ -2674,11 +2681,11 @@ fn stage_link_fallback_queues_pending_sync_and_commits_in_batch() {
     ctx.write_same_depth(&batch, &actions).unwrap();
 
     assert!(matches!(
-        ctx.next.records.get(b"link_a".as_slice()).map(|r| &r.state),
+        ctx.next_record(b"link_a").map(|r| &r.state),
         Some(PathState::SymlinkAsFile { target }) if target == &sym_a.target
     ));
     assert!(matches!(
-        ctx.next.records.get(b"link_b".as_slice()).map(|r| &r.state),
+        ctx.next_record(b"link_b").map(|r| &r.state),
         Some(PathState::SymlinkAsFile { target }) if target == &sym_b.target
     ));
     drop(ctx);
