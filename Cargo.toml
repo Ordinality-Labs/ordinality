@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli-core", "crates/pqvcs-cli-wc", "crates/pqvcs-cli-git", "crates/pqvcs-cli", "crates/pqvcs-hosted-client", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-dev-feature-unify", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-test-support", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-proofs", "crates/pqvcs-server-sim", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-m8-production-adapter", "crates/pqvcs-m8-production-service", "crates/pqvcs-test-git-shim"]
+members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli-core", "crates/pqvcs-cli-wc", "crates/pqvcs-cli-git", "crates/pqvcs-cli", "crates/pqvcs-hosted-client", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-dev-feature-unify", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs", "crates/pqvcs-wire-test-support", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-proofs", "crates/pqvcs-server-sim", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-m8-production-adapter", "crates/pqvcs-m8-production-service", "crates/pqvcs-test-git-shim"]
 
 [workspace.package]
 version = "0.1.0"
@@ -49,6 +49,7 @@ unicode-width = "=0.2.3"
 pqvcs-kernel = { path = "crates/pqvcs-kernel" }
 pqvcs-dev-feature-unify = { path = "crates/pqvcs-dev-feature-unify" }
 pqvcs-wire = { path = "crates/pqvcs-wire" }
+pqvcs-wire-proofs = { path = "crates/pqvcs-wire-proofs" }
 pqvcs-wire-test-support = { path = "crates/pqvcs-wire-test-support" }
 pqvcs-nextest-adapter-common = { path = "crates/pqvcs-nextest-adapter-common" }
 pqvcs-server-admission = { path = "crates/pqvcs-server-admission" }
@@ -64,17 +65,18 @@ pqvcs-server-qualification = { path = "crates/pqvcs-server-qualification" }
 pqvcs-hosted-net = { path = "crates/pqvcs-hosted-net" }
 pqvcs-hosted-store = { path = "crates/pqvcs-hosted-store", default-features = false }
 
-# Release builds strip symbols for compact binaries while keeping fast
-# incremental relinking for local benchmarking and development. Keep the
-# default panic = "unwind" because pqvcs-hosted-net and integration tests rely
-# on std::panic::catch_unwind. Use `--profile release-debug` for local
-# profiling or symbolized crash analysis (inherits fast relinking from
-# `release`), and use `--profile release-dist` for standalone CLI distribution
-# builds (`ord`, `pqvcs-sign`, Dockerfile, and install scripts) that never call
-# `std::panic::catch_unwind` and want thin LTO, a single codegen unit, and
-# `panic = "abort"` for maximum binary compaction.
+# Release builds enable thin LTO, a single codegen unit, and symbol stripping
+# for compact binaries and fewer BIND_NOW relocations. Keep the default
+# panic = "unwind" because pqvcs-hosted-net and integration tests rely on
+# std::panic::catch_unwind. Use `--profile release-debug` for local profiling
+# or symbolized crash analysis, and use `--profile release-dist` for standalone
+# CLI distribution builds (`ord`, `pqvcs-sign`, Dockerfile, and install
+# scripts) that never call `std::panic::catch_unwind` and want `panic = "abort"`
+# for maximum binary compaction.
 [profile.release]
 strip = "symbols"
+lto = "thin"
+codegen-units = 1
 
 [profile.release-debug]
 inherits = "release"

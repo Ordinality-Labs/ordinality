@@ -1,10 +1,9 @@
 //! Git export transactions and recovery of interrupted exports.
 //!
-//! `export.rs` plans the Git commits and ref targets; this module owns the
-//! crash marker, the compare-and-swap ref transaction, `HEAD`, the index and
-//! the git export Operation (design.md export steps 3 to 6). The marker makes
-//! every crash window resumable: Git objects and commit records exist before
-//! it is written, the Operation is appended only after the state is read back,
+//! `export.rs` plans the Git commits and ref targets; this module owns the crash marker, the
+//! compare-and-swap ref transaction, `HEAD`, the index and the git export Operation (design.md
+//! export steps 3 to 6). The marker makes every crash window resumable: Git objects and commit
+//! records exist before it is written, the Operation is appended only after the state is read back,
 //! and the marker is removed only when the export and index update are done.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,9 +52,8 @@ pub use retry::INDEX_RETRY_DELAY_ENV;
 #[cfg(test)]
 use retry::{index_retry_delay_ms, INDEX_RETRY_WAIT_HOOK};
 
-/// The test-only fault-injection hook, in the same style as checkout's.
-/// Built only for unit tests and with the `fault-injection` feature, which is
-/// off by default.
+/// The test-only fault-injection hook, in the same style as checkout's. Built only for unit tests
+/// and with the `fault-injection` feature, which is off by default.
 #[cfg(any(test, feature = "fault-injection"))]
 pub mod fault;
 
@@ -145,14 +143,6 @@ fn store_in<T: Canonical>(store: &dyn ObjectStore, object: &T) -> Result<ObjectI
 
 fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError> {
     store_in(repo.store(), object)
-}
-
-fn render_head(head: &HeadState) -> String {
-    match head {
-        HeadState::Attached(name) => format!("attached {}", hex::encode(name)),
-        HeadState::Unborn(name) => format!("unborn {}", hex::encode(name)),
-        HeadState::Detached(id) => format!("detached {}", hex::encode(id.bytes())),
-    }
 }
 
 fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
@@ -1385,8 +1375,8 @@ fn detect_interference(
 mod state;
 use state::{
     copy_state, copy_updates, first_sync_has_unreconciled_commit, head_commit, logical_sync_state,
-    marker_observed_state, planned_refs, same_git_state, state_from_sync, sync_for_state,
-    sync_ref_map, ApplyRefsError,
+    marker_observed_state, planned_refs, render_head, same_git_state, state_from_sync,
+    sync_for_state, sync_ref_map, ApplyRefsError,
 };
 
 fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {

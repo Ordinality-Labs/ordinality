@@ -160,3 +160,11 @@ impl ApplyRefsError {
         }
     }
 }
+
+pub(super) fn render_head(head: &HeadState) -> String {
+    match head {
+        HeadState::Attached(name) => format!("attached {}", hex::encode(name)),
+        HeadState::Unborn(name) => format!("unborn {}", hex::encode(name)),
+        HeadState::Detached(id) => format!("detached {}", hex::encode(id.bytes())),
+    }
+}
