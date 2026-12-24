@@ -4,7 +4,7 @@
 #[cfg(unix)]
 use std::collections::HashMap;
 #[cfg(any(not(unix), test))]
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 #[cfg(unix)]
 use std::ffi::OsStr;
 #[cfg(unix)]
@@ -13,9 +13,11 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "linux")]
+use rustix::fs::fstat;
 #[cfg(unix)]
 use rustix::fs::{open, openat, FileType, Mode as FsMode, OFlags, Stat as UnixStat};
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -25,9 +27,15 @@ use rustix::io::Errno;
 #[cfg(unix)]
 use rustix::process::{getrlimit, Resource};
 
+#[cfg(any(not(unix), test))]
+use super::descendant_bounds;
 #[cfg(unix)]
-use super::{abs_path, ancestors, io_err, os_name, split_last, Disk, Stat};
-use super::{is_below, NameFolding};
+use super::is_below;
+#[cfg(any(unix, windows))]
+use super::Disk;
+use super::NameFolding;
+#[cfg(unix)]
+use super::{abs_path, ancestors, os_name, split_last, Stat};
 #[cfg(unix)]
 use pqvcs_cli_core::error::CliError;
 
@@ -49,97 +57,20 @@ pub(super) const MAX_DIR_FD_CACHE_CAP: usize = 4096;
 #[cfg(unix)]
 pub(super) const DIR_FD_HEADROOM: u64 = 256;
 
+mod probe;
+
+#[cfg(unix)]
+pub(in crate::wc::checkout) use self::probe::note_dir_fd_eviction;
+#[cfg(target_os = "linux")]
+pub(in crate::wc::checkout) use self::probe::note_staged_file_fstat;
 #[cfg(test)]
-#[inline]
-pub(in crate::wc::checkout) fn note_ancestor_lookup() {
-    checkout_probe::note_ancestor_lookup();
-}
-
-#[cfg(not(test))]
-#[inline]
-pub(in crate::wc::checkout) fn note_ancestor_lookup() {}
-
-#[cfg(test)]
-#[inline]
-pub(in crate::wc::checkout) fn note_file_read() {
-    checkout_probe::note_file_read();
-}
-
-#[cfg(not(test))]
-#[inline]
-pub(in crate::wc::checkout) fn note_file_read() {}
-
-#[cfg(all(test, unix))]
-#[inline]
-pub(in crate::wc::checkout) fn note_recheck_hit() {
-    checkout_probe::note_recheck_hit();
-}
-
-#[cfg(all(not(test), unix))]
-#[inline]
-pub(in crate::wc::checkout) fn note_recheck_hit() {}
-
-#[cfg(all(test, unix))]
-#[inline]
-pub(in crate::wc::checkout) fn note_dir_fd_eviction() {
-    checkout_probe::note_dir_fd_eviction();
-}
-
-#[cfg(all(not(test), unix))]
-#[inline]
-pub(in crate::wc::checkout) fn note_dir_fd_eviction() {}
-
-#[cfg(all(test, unix))]
-#[inline]
-pub(in crate::wc::checkout) fn note_settled_prepass_hit() {
-    checkout_probe::note_settled_prepass_hit();
-}
-
-#[cfg(all(not(test), unix))]
-#[inline]
-pub(in crate::wc::checkout) fn note_settled_prepass_hit() {}
-
-#[cfg(test)]
-#[inline]
-pub(in crate::wc::checkout) fn note_blob_handoff_hit() {
-    checkout_probe::note_blob_handoff_hit();
-}
-
-#[cfg(not(test))]
-#[inline]
-pub(in crate::wc::checkout) fn note_blob_handoff_hit() {}
-
-#[cfg(test)]
-#[inline]
-pub(in crate::wc::checkout) fn note_blob_handoff_miss() {
-    checkout_probe::note_blob_handoff_miss();
-}
-
-#[cfg(not(test))]
-#[inline]
-pub(in crate::wc::checkout) fn note_blob_handoff_miss() {}
-
-#[cfg(test)]
-#[inline]
-pub(in crate::wc::checkout) fn note_blob_cache_peak(bytes: usize) {
-    checkout_probe::note_blob_cache_peak(bytes);
-}
-
-#[cfg(test)]
-pub(super) fn configured_blob_cache_budget() -> (usize, usize) {
-    checkout_probe::blob_cache_budget().unwrap_or((
-        crate::wc::tree::DEFAULT_BLOB_CACHE_BUDGET,
-        crate::wc::tree::DEFAULT_MAX_CACHED_BLOB_BYTES,
-    ))
-}
-
-#[cfg(not(test))]
-pub(super) fn configured_blob_cache_budget() -> (usize, usize) {
-    (
-        crate::wc::tree::DEFAULT_BLOB_CACHE_BUDGET,
-        crate::wc::tree::DEFAULT_MAX_CACHED_BLOB_BYTES,
-    )
-}
+pub(in crate::wc::checkout) use self::probe::{checkout_probe, note_blob_cache_peak};
+pub(in crate::wc::checkout) use self::probe::{
+    configured_blob_cache_budget, note_ancestor_lookup, note_blob_handoff_hit,
+    note_blob_handoff_miss, note_dir_cache_invalidation, note_file_read,
+};
+#[cfg(any(unix, windows))]
+pub(in crate::wc::checkout) use self::probe::{note_recheck_hit, note_settled_prepass_hit};
 
 #[cfg(unix)]
 pub(super) fn dir_fd_cache_cap_for_nofile(soft_limit: Option<u64>) -> usize {
@@ -171,156 +102,7 @@ pub(super) fn configured_dir_fd_cache_cap() -> usize {
     default_dir_fd_cache_cap()
 }
 
-#[cfg(test)]
-pub(super) mod checkout_probe {
-    use std::cell::Cell;
-
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-    pub(in crate::wc::checkout) struct Counts {
-        pub(in crate::wc::checkout) ancestor_lookups: u64,
-        pub(in crate::wc::checkout) file_reads: u64,
-        pub(in crate::wc::checkout) recheck_hits: u64,
-        pub(in crate::wc::checkout) dir_fd_evictions: u64,
-        pub(in crate::wc::checkout) settled_prepass_hits: u64,
-        pub(in crate::wc::checkout) blob_handoff_hits: u64,
-        pub(in crate::wc::checkout) blob_handoff_misses: u64,
-        pub(in crate::wc::checkout) blob_cache_peak_bytes: usize,
-    }
-
-    thread_local! {
-        static ANCESTOR_LOOKUPS: Cell<u64> = const { Cell::new(0) };
-        static FILE_READS: Cell<u64> = const { Cell::new(0) };
-        static RECHECK_HITS: Cell<u64> = const { Cell::new(0) };
-        static DIR_FD_EVICTIONS: Cell<u64> = const { Cell::new(0) };
-        static SETTLED_PREPASS_HITS: Cell<u64> = const { Cell::new(0) };
-        static BLOB_HANDOFF_HITS: Cell<u64> = const { Cell::new(0) };
-        static BLOB_HANDOFF_MISSES: Cell<u64> = const { Cell::new(0) };
-        static BLOB_CACHE_PEAK_BYTES: Cell<usize> = const { Cell::new(0) };
-        static BLOB_BUDGET_OVERRIDE: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
-        #[cfg(unix)]
-        static DIR_FD_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
-        #[cfg(unix)]
-        static NEXT_DIR_OPEN_ERRNO: Cell<Option<super::Errno>> = const { Cell::new(None) };
-        #[cfg(unix)]
-        static NOW_NS_OFFSET: Cell<u64> = const { Cell::new(0) };
-    }
-
-    #[cfg(unix)]
-    pub(in crate::wc::checkout) struct NowNsOffsetGuard(u64);
-
-    #[cfg(unix)]
-    impl Drop for NowNsOffsetGuard {
-        fn drop(&mut self) {
-            NOW_NS_OFFSET.with(|c| c.set(self.0));
-        }
-    }
-
-    pub(in crate::wc::checkout) fn reset() {
-        ANCESTOR_LOOKUPS.with(|c| c.set(0));
-        FILE_READS.with(|c| c.set(0));
-        RECHECK_HITS.with(|c| c.set(0));
-        DIR_FD_EVICTIONS.with(|c| c.set(0));
-        SETTLED_PREPASS_HITS.with(|c| c.set(0));
-        BLOB_HANDOFF_HITS.with(|c| c.set(0));
-        BLOB_HANDOFF_MISSES.with(|c| c.set(0));
-        BLOB_CACHE_PEAK_BYTES.with(|c| c.set(0));
-        #[cfg(unix)]
-        NEXT_DIR_OPEN_ERRNO.with(|c| c.set(None));
-    }
-
-    pub(in crate::wc::checkout) fn note_ancestor_lookup() {
-        ANCESTOR_LOOKUPS.with(|c| c.set(c.get().saturating_add(1)));
-    }
-
-    pub(in crate::wc::checkout) fn note_file_read() {
-        FILE_READS.with(|c| c.set(c.get().saturating_add(1)));
-    }
-
-    #[cfg(unix)]
-    pub(in crate::wc::checkout) fn note_recheck_hit() {
-        RECHECK_HITS.with(|c| c.set(c.get().saturating_add(1)));
-    }
-
-    #[cfg(unix)]
-    pub(in crate::wc::checkout) fn note_dir_fd_eviction() {
-        DIR_FD_EVICTIONS.with(|c| c.set(c.get().saturating_add(1)));
-    }
-
-    #[cfg(unix)]
-    pub(in crate::wc::checkout) fn note_settled_prepass_hit() {
-        SETTLED_PREPASS_HITS.with(|c| c.set(c.get().saturating_add(1)));
-    }
-
-    pub(in crate::wc::checkout) fn note_blob_handoff_hit() {
-        BLOB_HANDOFF_HITS.with(|c| c.set(c.get().saturating_add(1)));
-    }
-
-    pub(in crate::wc::checkout) fn note_blob_handoff_miss() {
-        BLOB_HANDOFF_MISSES.with(|c| c.set(c.get().saturating_add(1)));
-    }
-
-    pub(in crate::wc::checkout) fn note_blob_cache_peak(bytes: usize) {
-        BLOB_CACHE_PEAK_BYTES.with(|c| c.set(c.get().max(bytes)));
-    }
-
-    pub(in crate::wc::checkout) fn set_blob_cache_budget(budget: Option<(usize, usize)>) {
-        BLOB_BUDGET_OVERRIDE.with(|c| c.set(budget));
-    }
-
-    pub(in crate::wc::checkout) fn blob_cache_budget() -> Option<(usize, usize)> {
-        BLOB_BUDGET_OVERRIDE.with(Cell::get)
-    }
-
-    #[cfg(unix)]
-    pub(in crate::wc::checkout) fn set_dir_fd_cache_cap(cap: Option<usize>) {
-        DIR_FD_CAP_OVERRIDE.with(|c| c.set(cap));
-    }
-
-    #[cfg(unix)]
-    pub(in crate::wc::checkout) fn dir_fd_cache_cap() -> Option<usize> {
-        DIR_FD_CAP_OVERRIDE.with(Cell::get)
-    }
-
-    #[cfg(unix)]
-    pub(in crate::wc::checkout) fn set_next_dir_open_errno(err: Option<super::Errno>) {
-        NEXT_DIR_OPEN_ERRNO.with(|c| c.set(err));
-    }
-
-    #[cfg(unix)]
-    pub(super) fn take_next_dir_open_errno() -> Option<super::Errno> {
-        NEXT_DIR_OPEN_ERRNO.with(|c| c.replace(None))
-    }
-
-    #[cfg(unix)]
-    pub(in crate::wc::checkout) fn set_now_ns_offset(offset_ns: u64) -> NowNsOffsetGuard {
-        let prev = NOW_NS_OFFSET.with(|c| {
-            let old = c.get();
-            c.set(offset_ns);
-            old
-        });
-        NowNsOffsetGuard(prev)
-    }
-
-    #[cfg(unix)]
-    pub(super) fn now_ns_offset() -> u64 {
-        NOW_NS_OFFSET.with(Cell::get)
-    }
-
-    pub(in crate::wc::checkout) fn counts() -> Counts {
-        Counts {
-            ancestor_lookups: ANCESTOR_LOOKUPS.with(Cell::get),
-            file_reads: FILE_READS.with(Cell::get),
-            recheck_hits: RECHECK_HITS.with(Cell::get),
-            dir_fd_evictions: DIR_FD_EVICTIONS.with(Cell::get),
-            settled_prepass_hits: SETTLED_PREPASS_HITS.with(Cell::get),
-            blob_handoff_hits: BLOB_HANDOFF_HITS.with(Cell::get),
-            blob_handoff_misses: BLOB_HANDOFF_MISSES.with(Cell::get),
-            blob_cache_peak_bytes: BLOB_CACHE_PEAK_BYTES.with(Cell::get),
-        }
-    }
-}
-
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) fn now_ns() -> u64 {
     let base = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -407,7 +189,34 @@ impl FileFingerprint {
     }
 }
 
-#[cfg(unix)]
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FileFingerprint {
+    pub(super) volume_serial: u32,
+    pub(super) file_index: u64,
+    pub(super) size: u64,
+    pub(super) mtime_ns: u64,
+    pub(super) creation_time_ns: u64,
+    pub(super) file_attributes: u32,
+}
+
+#[cfg(windows)]
+impl FileFingerprint {
+    pub(super) fn from_windows_info(
+        info: &pqvcs_cli_core::windows_file_info::WindowsFileInfo,
+    ) -> Self {
+        Self {
+            volume_serial: info.volume_serial,
+            file_index: info.file_index,
+            size: info.size,
+            mtime_ns: info.mtime_ns,
+            creation_time_ns: info.creation_time_ns,
+            file_attributes: info.file_attributes,
+        }
+    }
+}
+
+#[cfg(any(unix, windows))]
 #[derive(Debug, Clone)]
 pub(super) struct PrepassFile {
     pub(super) fingerprint: FileFingerprint,
@@ -458,6 +267,8 @@ pub(super) enum DirLookup<'a> {
 struct CachedDirFd {
     key: Vec<u8>,
     fd: OwnedFd,
+    #[cfg(target_os = "linux")]
+    dev: Option<u64>,
     exact_spelling_verified: bool,
     prev: Option<usize>,
     next: Option<usize>,
@@ -469,6 +280,8 @@ struct CachedDirFd {
 #[cfg(unix)]
 pub(super) struct DirFdCache {
     root_fd: OwnedFd,
+    #[cfg(target_os = "linux")]
+    root_dev: Option<u64>,
     index: HashMap<Vec<u8>, usize>,
     slots: Vec<Option<CachedDirFd>>,
     free_slots: Vec<usize>,
@@ -487,9 +300,11 @@ impl DirFdCache {
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             FsMode::empty(),
         )
-        .map_err(|e| io_err(root, io::Error::from(e)))?;
+        .map_err(|e| CliError::io(root, io::Error::from(e)))?;
         Ok(Self {
             root_fd,
+            #[cfg(target_os = "linux")]
+            root_dev: None,
             index: HashMap::new(),
             slots: Vec::new(),
             free_slots: Vec::new(),
@@ -497,6 +312,55 @@ impl DirFdCache {
             tail: None,
             cap: cap.max(1),
         })
+    }
+
+    /// Returns the cached `st_dev` for verified directory `dir` (`b""` for the
+    /// working-copy root), populating it via a single `fstat` on the cached
+    /// directory FD on first use. Returns `Ok(None)` if `dir` is not cached.
+    #[cfg(target_os = "linux")]
+    pub(super) fn cached_dev(&mut self, dir: &[u8]) -> io::Result<Option<u64>> {
+        if dir.is_empty() {
+            if let Some(dev) = self.root_dev {
+                return Ok(Some(dev));
+            }
+            let st = fstat(&self.root_fd).map_err(io::Error::from)?;
+            #[allow(clippy::unnecessary_cast)]
+            let dev = st.st_dev as u64;
+            self.root_dev = Some(dev);
+            return Ok(Some(dev));
+        }
+        let Some(&idx) = self.index.get(dir) else {
+            return Ok(None);
+        };
+        let Some(entry) = self.slots.get_mut(idx).and_then(Option::as_mut) else {
+            return Ok(None);
+        };
+        if let Some(dev) = entry.dev {
+            return Ok(Some(dev));
+        }
+        let st = fstat(&entry.fd).map_err(io::Error::from)?;
+        #[allow(clippy::unnecessary_cast)]
+        let dev = st.st_dev as u64;
+        entry.dev = Some(dev);
+        Ok(Some(dev))
+    }
+
+    /// Test-only helper to override the cached `st_dev` of an already-cached
+    /// directory so multi-mount `syncfs` barriers can be tested without root
+    /// privileges.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn set_cached_dev_for_test(&mut self, dir: &[u8], dev: u64) -> bool {
+        if dir.is_empty() {
+            self.root_dev = Some(dev);
+            return true;
+        }
+        if let Some(&idx) = self.index.get(dir) {
+            if let Some(entry) = self.slots.get_mut(idx).and_then(Option::as_mut) {
+                entry.dev = Some(dev);
+                return true;
+            }
+        }
+        false
     }
 
     #[cfg(test)]
@@ -595,6 +459,10 @@ impl DirFdCache {
         if let Some(&idx) = self.index.get(&rel) {
             if let Some(entry) = self.slots.get_mut(idx).and_then(Option::as_mut) {
                 entry.fd = fd;
+                #[cfg(target_os = "linux")]
+                {
+                    entry.dev = None;
+                }
                 entry.exact_spelling_verified = false;
             }
             self.promote(idx);
@@ -608,6 +476,8 @@ impl DirFdCache {
         let node = CachedDirFd {
             key: rel.clone(),
             fd,
+            #[cfg(target_os = "linux")]
+            dev: None,
             exact_spelling_verified: false,
             prev: None,
             next: None,
@@ -826,8 +696,8 @@ impl DirFdCache {
                                     return Ok(DirLookup::Blocked(cur_rel.to_vec()));
                                 }
                                 Err(e) => {
-                                    return Err(io_err(
-                                        &abs_path_or_root(root, cur_rel),
+                                    return Err(CliError::io(
+                                        abs_path_or_root(root, cur_rel),
                                         io::Error::from(e),
                                     ));
                                 }
@@ -860,8 +730,8 @@ impl DirFdCache {
                                 Ok(_) => return Ok(DirLookup::Blocked(cur_rel.to_vec())),
                                 Err(Errno::NOENT) => return Ok(DirLookup::Absent),
                                 Err(e) => {
-                                    return Err(io_err(
-                                        &abs_path_or_root(root, cur_rel),
+                                    return Err(CliError::io(
+                                        abs_path_or_root(root, cur_rel),
                                         io::Error::from(e),
                                     ));
                                 }
@@ -869,7 +739,10 @@ impl DirFdCache {
                         }
                     }
                     Err(e) => {
-                        return Err(io_err(&abs_path_or_root(root, cur_rel), io::Error::from(e)));
+                        return Err(CliError::io(
+                            abs_path_or_root(root, cur_rel),
+                            io::Error::from(e),
+                        ));
                     }
                 }
             }
@@ -886,39 +759,105 @@ impl DirFdCache {
     }
 }
 
-/// Portable per-checkout ancestor verification cache for non-Unix targets.
+/// Portable per-checkout ancestor verification cache for non-Unix targets,
+/// indexed by folded key in a [`BTreeMap`] so directory invalidation runs in
+/// `O(log D + K)` without re-folding cached entries.
 #[cfg(any(not(unix), test))]
 #[derive(Default)]
 pub(super) struct DirCache {
     verified: HashSet<Vec<u8>>,
+    by_folded: BTreeMap<Vec<u8>, Vec<Vec<u8>>>,
+    folding: NameFolding,
+    #[cfg(test)]
+    fold_key_calls: usize,
 }
 
 #[cfg(any(not(unix), test))]
 impl DirCache {
+    pub(super) fn new(folding: NameFolding) -> Self {
+        Self {
+            verified: HashSet::new(),
+            by_folded: BTreeMap::new(),
+            folding,
+            #[cfg(test)]
+            fold_key_calls: 0,
+        }
+    }
+
+    fn fold_key(&mut self, rel: &[u8]) -> Vec<u8> {
+        #[cfg(test)]
+        {
+            self.fold_key_calls = self.fold_key_calls.saturating_add(1);
+        }
+        self.folding.key(rel)
+    }
+
+    fn rebuild_index(&mut self, folding: NameFolding) {
+        self.folding = folding;
+        self.by_folded.clear();
+        for dir in &self.verified {
+            #[cfg(test)]
+            {
+                self.fold_key_calls = self.fold_key_calls.saturating_add(1);
+            }
+            let key = self.folding.key(dir);
+            self.by_folded.entry(key).or_default().push(dir.clone());
+        }
+    }
+
     pub(super) fn is_verified(&self, dir: &[u8]) -> bool {
         dir.is_empty() || self.verified.contains(dir)
     }
 
     pub(super) fn mark_verified(&mut self, dir: &[u8]) {
-        if !dir.is_empty() {
-            self.verified.insert(dir.to_vec());
+        if !dir.is_empty() && self.verified.insert(dir.to_vec()) {
+            let key = self.fold_key(dir);
+            self.by_folded.entry(key).or_default().push(dir.to_vec());
         }
     }
 
     pub(super) fn invalidate(&mut self, rel: &[u8], folding: NameFolding) {
         if rel.is_empty() {
             self.verified.clear();
+            self.by_folded.clear();
             return;
         }
-        if !folding.any() {
-            self.verified
-                .retain(|k| k.as_slice() != rel && !is_below(k, rel));
-            return;
+        if self.folding != folding {
+            self.rebuild_index(folding);
         }
-        let rel_key = folding.key(rel);
-        self.verified.retain(|k| {
-            let key = folding.key(k);
-            key != rel_key && !is_below(&key, &rel_key)
-        });
+        let rel_key = self.fold_key(rel);
+        if let Some(exact) = self.by_folded.remove(&rel_key) {
+            for dir in exact {
+                self.verified.remove(&dir);
+            }
+        }
+        let (start, end) = descendant_bounds(&rel_key);
+        let to_remove: Vec<Vec<u8>> = self
+            .by_folded
+            .range(start..end)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in to_remove {
+            if let Some(dirs) = self.by_folded.remove(&key) {
+                for dir in dirs {
+                    self.verified.remove(&dir);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn fold_key_calls(&self) -> usize {
+        self.fold_key_calls
+    }
+
+    #[cfg(test)]
+    pub(super) fn reset_fold_key_calls(&mut self) {
+        self.fold_key_calls = 0;
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.verified.len()
     }
 }

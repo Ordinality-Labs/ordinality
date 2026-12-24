@@ -4,11 +4,11 @@
 //! refusal.
 
 use crate::common::stop_observation::{
-    bootstrap, id, input, native_digest, path, paths, sha384, CorruptRead, MonitorFixture,
-    TestKeys, ACCOUNT, DOMAIN, LINEAGE,
+    bootstrap, input, native_digest, path, paths, sha384, CorruptRead, MonitorFixture, TestKeys,
+    ACCOUNT, DOMAIN, LINEAGE,
 };
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
-use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_foundation::storage::{BoundedStorageFs, StorageBounds};
 use pqvcs_server_hosted::stop_observation::{
     ExactCutRequest, IndependentStopObservation, StopObservationError, StopObservationSignFailure,
@@ -24,10 +24,10 @@ fn cut_request(lo: u64, hi: u64, expires: u64) -> ExactCutRequest {
         lineage: LINEAGE,
         nonce,
         note_digest32: [0x44; 32],
-        j_head: id(0x31),
+        j_head: TypedId::sha384_filled(0x31),
         cut_size: 40,
-        cut_root: id(0x33),
-        policy: id(0x32),
+        cut_root: TypedId::sha384_filled(0x33),
+        policy: TypedId::sha384_filled(0x32),
         lo_ms: lo,
         hi_ms: hi,
         expires_ms: expires,
@@ -75,7 +75,7 @@ fn at19_exact_cut_response_is_nonce_current_verifiable_and_retained_across_resta
         assert!(retry.replayed);
         assert_eq!(retry.signed_bytes, first.signed_bytes);
         let mut changed_cut = request.clone();
-        changed_cut.cut_root = id(0x55);
+        changed_cut.cut_root = TypedId::sha384_filled(0x55);
         assert!(matches!(
             monitor.respond_exact_cut(
                 &changed_cut,
@@ -177,7 +177,7 @@ fn at19_wrong_domain_response_is_scope_mismatch() {
 #[test]
 fn at19_rejects_a_fresh_response_signed_by_an_unpinned_key() {
     let fixture = MonitorFixture::new();
-    let other_signer = MonitorFixture::new();
+    let other_signer = MonitorFixture::other();
     let mut fs = SimFs::new();
     let request = cut_request(10, 20, 30);
     let mut monitor = bootstrap(&mut fs, &fixture, "m4/at19-wrong-signer");
@@ -201,7 +201,7 @@ fn at19_response_crashes_recover_the_original_bytes_after_the_tree_advances() {
     let mut seed = SimFs::new();
     drop(bootstrap(&mut seed, &fixture, prefix));
     let runs = seed
-        .enumerate_crashes(|fs| {
+        .enumerate_distinct_crashes(|fs| {
             let verifier = fixture.verifier();
             let mut monitor = IndependentStopObservation::open(
                 fs,

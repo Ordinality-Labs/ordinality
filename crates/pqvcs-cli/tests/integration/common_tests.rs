@@ -38,10 +38,40 @@ mod test_dir_tests {
             1
         );
 
-        // ORD_TEST_WORKERS overrides both nextest and non-nextest defaults.
+        // ORD_TEST_WORKERS overrides both nextest and non-nextest defaults,
+        // including bounded fault-lane budgets (e.g. 2 under ci-fault or 4
+        // for local single-shard debugging) regardless of CPU count.
+        assert_eq!(
+            workers_from(Some(OsStr::new("1")), Some(OsStr::new("1")), four),
+            1
+        );
+        assert_eq!(
+            workers_from(Some(OsStr::new("2")), Some(OsStr::new("1")), four),
+            2
+        );
+        assert_eq!(
+            workers_from(
+                Some(OsStr::new("2")),
+                Some(OsStr::new("1")),
+                NonZeroUsize::new(1)
+            ),
+            2
+        );
+        assert_eq!(
+            workers_from(Some(OsStr::new("2")), Some(OsStr::new("1")), sixteen),
+            2
+        );
+        assert_eq!(
+            workers_from(Some(OsStr::new("2")), Some(OsStr::new("1")), None),
+            2
+        );
         assert_eq!(
             workers_from(Some(OsStr::new("3")), Some(OsStr::new("1")), four),
             3
+        );
+        assert_eq!(
+            workers_from(Some(OsStr::new("4")), Some(OsStr::new("1")), four),
+            4
         );
         assert_eq!(
             workers_from(Some(OsStr::new(" 6 ")), Some(OsStr::new("1")), four),
@@ -95,6 +125,21 @@ mod test_dir_tests {
         assert!(!ord_path.exists());
     }
 
+    #[test]
+    fn ord_harness_sharing_keys_skips_unused_key_dirs() {
+        let holder = OrdHarness::new("sharing-keys-holder");
+        assert!(holder.dir().join("device-keys").is_dir());
+        assert!(holder.dir().join("sign-keys").is_dir());
+        assert!(holder.work().is_dir());
+
+        let ord = OrdHarness::sharing_keys("sharing-keys-case", &holder);
+        assert!(ord.work().is_dir());
+        assert!(!ord.dir().join("device-keys").exists());
+        assert!(!ord.dir().join("sign-keys").exists());
+        assert_eq!(ord.key_dir(), holder.key_dir());
+        assert_eq!(ord.sign_key_dir(), holder.sign_key_dir());
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn test_dir_new_uses_dev_shm_when_available_and_cleans_up_on_drop() {
@@ -111,6 +156,35 @@ mod test_dir_tests {
         std::fs::write(path.join("probe"), b"ok").unwrap();
         drop(dir);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn git_test_dir_routes_executable_to_disk_and_default_to_temp_root() {
+        use crate::common::lib_fixture::{shared_device_signer, GitTestDir};
+
+        let exe = GitTestDir::new_executable("git-exe-check");
+        let exe_path = exe.path().to_path_buf();
+        assert!(exe_path.starts_with(std::env::temp_dir()));
+        assert!(exe_path.is_dir());
+        drop(exe);
+        assert!(!exe_path.exists());
+
+        let default = GitTestDir::new("git-default-check");
+        let default_path = default.path().to_path_buf();
+        assert!(default_path.is_dir());
+        #[cfg(target_os = "linux")]
+        if disk_tmp_requested() {
+            assert!(default_path.starts_with(std::env::temp_dir()));
+        } else if Path::new("/dev/shm").is_dir() {
+            assert!(
+                default_path.starts_with(Path::new("/dev/shm"))
+                    || default_path.starts_with(std::env::temp_dir())
+            );
+        }
+        drop(default);
+        assert!(!default_path.exists());
+
+        assert!(std::ptr::eq(shared_device_signer(), shared_device_signer()));
     }
 
     #[test]

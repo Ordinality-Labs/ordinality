@@ -544,13 +544,13 @@ pub fn verify_independent_acceptance_packet(
 mod tests {
     use super::*;
     use pqvcs_server_qualification::conformance_index::{
-        m4_conformance_manifest, FD15_GENERATOR_IDENTITY, FD15_GENERATOR_SHA256,
+        m4_conformance_manifest_ref, FD15_GENERATOR_IDENTITY, FD15_GENERATOR_SHA256,
         FD15_GENERATOR_VERSION, FD15_INPUTS_SHA256,
     };
     use pqvcs_server_qualification::contract_vector_checkpoint::{
         REQUIRED_GENERATOR_SCRIPT, REQUIRED_VECTOR_FAMILIES, SELECTED_HEADER,
     };
-    use pqvcs_server_qualification::decoder_corpus::m4_decoder_corpus;
+    use pqvcs_server_qualification::decoder_corpus::m4_decoder_corpus_ref;
     use pqvcs_server_qualification::independent_acceptance::{
         ACCEPTANCE_PACKET_SCHEMA, CORPUS_ACCEPTANCE_SCHEMA, DESIGN_CHANGE_SCHEMA,
         GUIDE_PUBLICATION_SCHEMA, PLATFORM_RUN_SCHEMA, PRIVATE_DISTRIBUTION,
@@ -626,8 +626,8 @@ mod tests {
             "positive_cases": 24,
             "negative_cases": 36,
             "mutation_manifest_rows": 36,
-            "registry_rows": m4_conformance_manifest().unwrap().rows().count(),
-            "supported_tags": m4_decoder_corpus().unwrap().targets().count(),
+            "registry_rows": m4_conformance_manifest_ref().unwrap().rows().count(),
+            "supported_tags": m4_decoder_corpus_ref().unwrap().targets().count(),
             "vector_families": vector_families(),
             "header_rows": [
                 {"role":"native-a","positive_cases":2,"negative_cases":2,"cross_role_refusals":1,"crc_cases":1,"artifact_sha256":hex64('5')},
