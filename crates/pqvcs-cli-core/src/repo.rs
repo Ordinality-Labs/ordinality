@@ -31,14 +31,6 @@ pub(crate) const REPO_DIR: &str = ".ord";
 const INIT_PREFIX: &str = ".ord-init-";
 /// The implicit primary workspace name.
 pub const DEFAULT_WORKSPACE_NAME: &str = "default";
-/// File inside a secondary workspace's `.ord` directory pointing to the primary `.ord`.
-pub const WORKSPACE_POINTER_FILE: &str = "workspace";
-/// Local file inside `<workspace>/.ord` tracking the last checked-out working-copy revision.
-pub const WC_REV_FILE: &str = "wc-rev";
-/// Short-lived shared oplog lock file inside the primary `.ord` directory.
-pub(crate) const OPLOG_LOCK_FILE: &str = "oplog.lock";
-/// Maximum bytes read from `.ord/workspace` or `.ord/wc-rev`.
-pub(crate) const MAX_WORKSPACE_FILE_LEN: u64 = 4096;
 /// The only `format` value this build knows.
 pub(crate) const FORMAT: u64 = 1;
 /// `max_new_file_size` when `ord init` writes the config (Requirement 6.2).
@@ -339,8 +331,8 @@ pub fn parse_hook_command(s: &str) -> Option<String> {
     Some(s.to_owned())
 }
 
-pub(crate) use crate::repo_workspace::OpenedRepoFiles;
-pub use crate::repo_workspace::{OplogLockGuard, WorkspacePointer};
+use crate::repo_workspace::OPLOG_LOCK_FILE;
+pub(crate) use crate::repo_workspace::{FileAccess, OpenedRepoFiles, OwnerCheckSubject};
 
 /// An opened repository: its workspace root, shared store directory, local
 /// workspace directory, config, object store and per-workspace lock.
@@ -436,17 +428,12 @@ impl Repo {
             let Some(dir_subject) = probe_repo_dir(&dir) else {
                 continue;
             };
-            let ws_path = dir.join(WORKSPACE_POINTER_FILE);
-            if let Ok((ws_file, ws_meta)) = open_file_nofollow(&ws_path, FileAccess::Read) {
-                return crate::repo_workspace::discover_secondary_workspace_dir(
-                    &dir,
-                    &dir_subject,
-                    &ws_path,
-                    ws_file,
-                    &ws_meta,
-                    &mut check_owner,
-                )
-                .map(Some);
+            if let Some(res) = crate::repo_workspace::try_discover_secondary_workspace_dir(
+                &dir,
+                &dir_subject,
+                &mut check_owner,
+            ) {
+                return res.map(Some);
             }
             let config_path = dir.join("config");
             #[cfg(windows)]
@@ -531,20 +518,16 @@ impl Repo {
             let Some(dir_subject) = probe_repo_dir(&dir) else {
                 continue;
             };
-            let ws_path = dir.join(WORKSPACE_POINTER_FILE);
-            if let Ok((ws_file, ws_meta)) = open_file_nofollow(&ws_path, FileAccess::Read) {
-                return crate::repo_workspace::open_secondary_workspace(
-                    root,
-                    &dir,
-                    &dir_subject,
-                    &ws_path,
-                    ws_file,
-                    &ws_meta,
-                    lock_access,
-                    mode,
-                    wait,
-                    &mut check_owner,
-                );
+            if let Some(res) = crate::repo_workspace::try_open_secondary_workspace(
+                root,
+                &dir,
+                &dir_subject,
+                lock_access,
+                mode,
+                wait,
+                &mut check_owner,
+            ) {
+                return res;
             }
             let config_path = dir.join("config");
             let (config_file, config_meta) =
@@ -711,19 +694,6 @@ fn make_config_temp(repo_dir: &Path) -> Result<(PathBuf, File), CliError> {
     temp_name::create_temp_file(repo_dir, |suffix| format!("config.tmp-{suffix}"))
         .map_err(|(path, source)| io_err(&path, source))
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FileAccess {
-    Read,
-    ReadWrite,
-    #[cfg(windows)]
-    SecurityOnly,
-}
-
-#[cfg(not(windows))]
-pub(crate) type OwnerCheckSubject = fs::Metadata;
-#[cfg(windows)]
-pub(crate) type OwnerCheckSubject = File;
 
 /// Normalizes `cwd` to an absolute path, skipping `std::path::absolute` when
 /// `cwd` is already absolute and contains no `.` or `..` path segments.

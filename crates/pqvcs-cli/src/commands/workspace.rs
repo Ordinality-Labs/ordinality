@@ -33,7 +33,7 @@ use crate::wc::scan::SnapshotReport;
 
 /// Subcommands of `ord workspace`.
 #[derive(Debug, Subcommand)]
-pub enum WorkspaceCommand {
+pub(crate) enum WorkspaceCommand {
     /// Add a new secondary workspace (and linked Git worktree when colocated).
     Add(WorkspaceAddArgs),
     /// List workspaces tracked in the repository View.
@@ -46,50 +46,50 @@ pub enum WorkspaceCommand {
 
 /// Arguments of `ord workspace add`.
 #[derive(Debug, Args)]
-pub struct WorkspaceAddArgs {
+pub(crate) struct WorkspaceAddArgs {
     /// Directory path for the new workspace (or an existing linked Git worktree).
     #[arg(value_name = "PATH")]
-    pub path: PathBuf,
+    pub(crate) path: PathBuf,
     /// Name for the workspace (defaults to the directory basename).
     #[arg(long, value_name = "NAME")]
-    pub name: Option<String>,
+    pub(crate) name: Option<String>,
     /// Revision to base the new workspace on (defaults to `@-`, or the initial root).
     #[arg(short = 'r', long = "revision", value_name = "REV")]
-    pub revision: Option<String>,
+    pub(crate) revision: Option<String>,
     /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord workspace list`.
 #[derive(Debug, Args)]
-pub struct WorkspaceListArgs {
+pub(crate) struct WorkspaceListArgs {
     /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord workspace forget`.
 #[derive(Debug, Args)]
-pub struct WorkspaceForgetArgs {
+pub(crate) struct WorkspaceForgetArgs {
     /// Name of the secondary workspace to forget.
     #[arg(value_name = "NAME")]
-    pub name: String,
+    pub(crate) name: String,
     /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord workspace update-stale`.
 #[derive(Debug, Args)]
-pub struct WorkspaceUpdateStaleArgs {
+pub(crate) struct WorkspaceUpdateStaleArgs {
     /// Write the stable JSON envelope (`ordinality.cli.v1`) instead of text.
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Dispatches an `ord workspace` subcommand.
-pub fn workspace(command: &WorkspaceCommand, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn workspace(command: &WorkspaceCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         WorkspaceCommand::Add(args) => add(args, ctx),
         WorkspaceCommand::List(args) => list(args, ctx),

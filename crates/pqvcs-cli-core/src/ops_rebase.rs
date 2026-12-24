@@ -5,11 +5,31 @@ use std::collections::BTreeMap;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
+use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
-use crate::ops::PendingOp;
+use crate::ops::{OpIndex, PendingOp};
+use crate::repo::Repo;
+
+impl OpIndex {
+    /// Refreshes this index from `.ord/oplog` if another workspace appended
+    /// operations since it was opened. Caller must hold `repo.lock_oplog(LockMode::Write)`.
+    pub(crate) fn refresh_under_lock(&mut self, repo: &Repo) -> Result<bool, CliError> {
+        let path = repo.dir().join("oplog");
+        let current_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if current_len == self.log_file_len {
+            return Ok(false);
+        }
+        let (log, _report, operations) = OpLogFile::open_with_operations(&path)?;
+        let refreshed = Self::replay(repo, log, operations, current_len)?;
+        self.log = refreshed.log;
+        self.index = refreshed.index;
+        self.log_file_len = current_len;
+        Ok(true)
+    }
+}
 
 /// Rebases each pending operation's `View` delta from `stale_base_view_id` onto
 /// `latest_view_id` when another workspace appended to the shared oplog while

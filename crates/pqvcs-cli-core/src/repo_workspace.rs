@@ -15,11 +15,31 @@ use crate::repo::{
     check_entry_owner, check_file_owner, check_oplog_owner, claim, create_flushed, exists,
     flush_dir, io_err, lock_open_file, lock_wait, make_init_dir, not_repo_dir_error,
     open_file_nofollow, probe_repo_dir, read_config_from_file, set_init_metadata_owner, unclaim,
-    validate_repo_owner, FileAccess, LockMode, OwnerCheckSubject, Repo, DEFAULT_WORKSPACE_NAME,
-    FORMAT, LOCK_WAIT_ENV, MAX_WORKSPACE_FILE_LEN, OPLOG_LOCK_FILE, REPO_DIR, WC_REV_FILE,
-    WORKSPACE_POINTER_FILE,
+    validate_repo_owner, LockMode, Repo, DEFAULT_WORKSPACE_NAME, FORMAT, LOCK_WAIT_ENV, REPO_DIR,
 };
 use crate::temp_name;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileAccess {
+    Read,
+    ReadWrite,
+    #[cfg(windows)]
+    SecurityOnly,
+}
+
+#[cfg(not(windows))]
+pub(crate) type OwnerCheckSubject = fs::Metadata;
+#[cfg(windows)]
+pub(crate) type OwnerCheckSubject = File;
+
+/// File inside a secondary workspace's `.ord` directory pointing to the primary `.ord`.
+pub(crate) const WORKSPACE_POINTER_FILE: &str = "workspace";
+/// Local file inside `<workspace>/.ord` tracking the last checked-out working-copy revision.
+pub(crate) const WC_REV_FILE: &str = "wc-rev";
+/// Short-lived shared oplog lock file inside the primary `.ord` directory.
+pub(crate) const OPLOG_LOCK_FILE: &str = "oplog.lock";
+/// Maximum bytes read from `.ord/workspace` or `.ord/wc-rev`.
+pub(crate) const MAX_WORKSPACE_FILE_LEN: u64 = 4096;
 
 pub(crate) struct OpenedRepoFiles {
     pub(crate) config_path: PathBuf,
@@ -30,22 +50,22 @@ pub(crate) struct OpenedRepoFiles {
 
 /// Holds the short-lived shared oplog lock (`.ord/oplog.lock`) until dropped.
 #[derive(Debug)]
-pub struct OplogLockGuard {
+pub(crate) struct OplogLockGuard {
     _file: File,
 }
 
 /// Parsed `.ord/workspace` pointer file in a secondary workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspacePointer {
+pub(crate) struct WorkspacePointer {
     /// The workspace's unique name (never `"default"`).
-    pub name: String,
+    pub(crate) name: String,
     /// Absolute path to the primary repository's `.ord` directory.
-    pub primary: PathBuf,
+    pub(crate) primary: PathBuf,
 }
 
 impl WorkspacePointer {
     /// Renders the pointer file in strict key-value format.
-    pub fn render(&self) -> String {
+    pub(crate) fn render(&self) -> String {
         format!(
             "format = {FORMAT}\nname = {}\nprimary = {}\n",
             self.name,
@@ -54,7 +74,7 @@ impl WorkspacePointer {
     }
 
     /// Parses a `.ord/workspace` pointer file.
-    pub fn parse(bytes: &[u8]) -> Result<Self, CliError> {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, CliError> {
         let text = std::str::from_utf8(bytes)
             .map_err(|_| CliError::Workspace("invalid UTF-8 in .ord/workspace".to_owned()))?;
         let mut format = None;
@@ -145,7 +165,24 @@ pub(crate) fn read_workspace_pointer_from_file(
     WorkspacePointer::parse(&bytes)
 }
 
-pub(crate) fn discover_secondary_workspace_dir(
+pub(crate) fn try_discover_secondary_workspace_dir(
+    dir: &Path,
+    dir_subject: &OwnerCheckSubject,
+    check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+) -> Option<Result<PathBuf, CliError>> {
+    let ws_path = dir.join(WORKSPACE_POINTER_FILE);
+    let (ws_file, ws_meta) = open_file_nofollow(&ws_path, FileAccess::Read).ok()?;
+    Some(discover_secondary_workspace_dir(
+        dir,
+        dir_subject,
+        &ws_path,
+        ws_file,
+        &ws_meta,
+        check_owner,
+    ))
+}
+
+fn discover_secondary_workspace_dir(
     dir: &Path,
     dir_subject: &OwnerCheckSubject,
     ws_path: &Path,
@@ -168,7 +205,33 @@ pub(crate) fn discover_secondary_workspace_dir(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn open_secondary_workspace(
+pub(crate) fn try_open_secondary_workspace(
+    root: &Path,
+    dir: &Path,
+    dir_subject: &OwnerCheckSubject,
+    lock_access: FileAccess,
+    mode: LockMode,
+    wait: Duration,
+    check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+) -> Option<Result<Repo, CliError>> {
+    let ws_path = dir.join(WORKSPACE_POINTER_FILE);
+    let (ws_file, ws_meta) = open_file_nofollow(&ws_path, FileAccess::Read).ok()?;
+    Some(open_secondary_workspace(
+        root,
+        dir,
+        dir_subject,
+        &ws_path,
+        ws_file,
+        &ws_meta,
+        lock_access,
+        mode,
+        wait,
+        check_owner,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_secondary_workspace(
     root: &Path,
     dir: &Path,
     dir_subject: &OwnerCheckSubject,
@@ -395,7 +458,7 @@ impl Repo {
     /// Acquires the short-lived shared oplog lock (`.ord/oplog.lock`) in the
     /// primary `.ord` directory so concurrent workspaces can scan independently
     /// and serialize only around oplog reads/appends.
-    pub fn lock_oplog(&self, mode: LockMode) -> Result<OplogLockGuard, CliError> {
+    pub(crate) fn lock_oplog(&self, mode: LockMode) -> Result<OplogLockGuard, CliError> {
         let path = self.dir.join(OPLOG_LOCK_FILE);
         let access = match mode {
             LockMode::Write => FileAccess::ReadWrite,

@@ -67,7 +67,7 @@ pub struct IndexedOp {
 /// The index built by replaying Operations, before the open log that owns
 /// their stored bytes is attached.
 #[derive(Debug, Default)]
-struct IndexData {
+pub(crate) struct IndexData {
     ops: Vec<IndexedOp>,
     /// Op_Log_Head_Hash per signer.
     heads: HashMap<KeyId, Vec<u8>>,
@@ -90,10 +90,10 @@ struct IndexData {
 /// shortcut: O(n) per command, add a cached index if logs grow past ~100k operations.
 #[derive(Debug)]
 pub struct OpIndex {
-    log: OpLogFile,
-    index: IndexData,
+    pub(crate) log: OpLogFile,
+    pub(crate) index: IndexData,
     /// Byte length of `.ord/oplog` when this index was last synced.
-    log_file_len: u64,
+    pub(crate) log_file_len: u64,
     /// Process-local notice that export recovery just preserved Git-side
     /// interference. Never persisted; a crash or a new command clears it.
     git_recovery_interference: bool,
@@ -229,22 +229,6 @@ impl OpIndex {
         Ok((Self::replay(repo, log, operations, log_file_len)?, report))
     }
 
-    /// Refreshes this index from `.ord/oplog` if another workspace appended
-    /// operations since it was opened. Caller must hold `repo.lock_oplog(LockMode::Write)`.
-    fn refresh_under_lock(&mut self, repo: &Repo) -> Result<bool, CliError> {
-        let path = repo.dir().join("oplog");
-        let current_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        if current_len == self.log_file_len {
-            return Ok(false);
-        }
-        let (log, _report, operations) = OpLogFile::open_with_operations(&path)?;
-        let refreshed = Self::replay(repo, log, operations, current_len)?;
-        self.log = refreshed.log;
-        self.index = refreshed.index;
-        self.log_file_len = current_len;
-        Ok(true)
-    }
-
     /// Notes that export recovery preserved Git-side interference in this
     /// process. The flag is transient command state, not log state.
     pub fn note_git_recovery_interference(&mut self) {
@@ -258,7 +242,7 @@ impl OpIndex {
 
     /// Builds the index from the already decoded Operations of `log`, then
     /// attaches the log that owns their stored records.
-    fn replay(
+    pub(crate) fn replay(
         repo: &Repo,
         log: OpLogFile,
         operations: Vec<LocalOperationRecord>,
@@ -594,23 +578,23 @@ pub fn record_batch(
         }
     };
 
-    // Rebase each pending View delta onto the latest View if another workspace
-    // appended concurrently.
-    let rebased_views: Option<Vec<View>> = if refreshed {
-        crate::ops_rebase::rebase_pending_views(
-            store,
-            stale_base_view_id.as_ref(),
-            idx.current_view(),
-            ops,
-            |t| {
-                shape(t)
-                    .map(|s| s.same_view)
-                    .ok_or(bad("unknown operation type"))
-            },
-        )?
-    } else {
-        None
-    };
+    // Rebase each pending View delta onto the latest View if another workspace appended concurrently.
+    let rebased_views = refreshed
+        .then(|| {
+            crate::ops_rebase::rebase_pending_views(
+                store,
+                stale_base_view_id.as_ref(),
+                idx.current_view(),
+                ops,
+                |t| {
+                    shape(t)
+                        .map(|s| s.same_view)
+                        .ok_or(bad("unknown operation type"))
+                },
+            )
+        })
+        .transpose()?
+        .flatten();
 
     struct ValidatedOp {
         op_type: u64,
