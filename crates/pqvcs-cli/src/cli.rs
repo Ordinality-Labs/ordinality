@@ -17,6 +17,7 @@ use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::branch::{self, BranchCommand};
 use crate::commands::bugreport::{self, BugreportArgs};
+use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::describe::{self, DescribeArgs};
 use crate::commands::diff::{self, DiffArgs};
@@ -55,7 +56,7 @@ use crate::commands::who::{self, WhoArgs};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
 use crate::prefs::{self, LayeredPreferences};
 use crate::repo::Repo;
-use crate::term::{ColorChoice, Presentation, TimeChoice};
+use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 
 const CLI_AFTER_HELP: &str = "\
@@ -203,9 +204,12 @@ struct GlobalArgs {
         help_heading = "Global Options"
     )]
     time: Option<TimeChoice>,
-    /// Suppress human-readable output on success.
-    #[arg(short = 'q', long = "quiet", global = true)]
+    /// Suppress human-readable output on success and non-error warnings.
+    #[arg(short = 'q', long = "quiet", global = true, conflicts_with = "verbose")]
     quiet: bool,
+    /// Emit additional diagnostic context on standard error.
+    #[arg(short = 'v', long = "verbose", global = true, conflicts_with = "quiet")]
+    verbose: bool,
 }
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -286,7 +290,7 @@ enum Command {
     Provenance(ProvenanceArgs),
     /// Pack loose objects into compressed packfiles and clean up stale files.
     Gc(GcArgs),
-    /// Inspect stranded local work, interrupted operations, and stale locks (read-only).
+    /// Check local environment, repository health, stranded work, and stale locks (read-only).
     Doctor(DoctorArgs),
     /// Inspect or update repository configuration in `.ord/config`.
     #[command(subcommand)]
@@ -325,8 +329,15 @@ enum Command {
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand)]
     Rehearse(RehearseCommand),
+    /// Generate shell completion scripts for bash, zsh, fish, or powershell.
+    Completions(CompletionsArgs),
     /// Generate a sanitized diagnostic bundle for bug reports (read-only).
     Bugreport(BugreportArgs),
+}
+
+/// Builds the full `clap::Command` definition for `ord` (used by `ord completions`).
+pub(crate) fn build_cli_command() -> clap::Command {
+    Cli::command()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,6 +398,7 @@ fn run_fast_path(fast: FastPath, ctx: &RunContext) -> (Result<(), CliError>, Opt
                 false,
                 None,
                 false,
+                Verbosity::Normal,
                 ctx.stdout_is_terminal(),
             );
             (
@@ -428,8 +440,12 @@ fn run_with_sinks(
     sinks: Option<(OutputBuffer, OutputBuffer)>,
 ) -> Result<(), CliError> {
     if let Command::Version(a) = &cli.command {
+        let presentation = Presentation {
+            verbosity: Verbosity::from_flags(cli.global.quiet && !a.json, cli.global.verbose),
+            ..Presentation::plain()
+        };
         let base = if !cli.global.change_dir.is_empty() || cli.global.repository.is_some() {
-            match caller_cwd {
+            let resolved = match caller_cwd {
                 Some(cwd) => RunContext::resolve_from(
                     cwd,
                     &cli.global.change_dir,
@@ -438,8 +454,14 @@ fn run_with_sinks(
                 None => {
                     RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
                 }
-            }
+            };
+            presentation.verbose(&format!(
+                "working directory: {}",
+                crate::display::escape(resolved.repo_dir().as_os_str().as_encoded_bytes())
+            ));
+            resolved
         } else {
+            presentation.verbose("running command: version");
             match caller_cwd {
                 Some(cwd) => RunContext::resolve_from(cwd, &[], None)?,
                 None => RunContext::current()?,
@@ -449,7 +471,7 @@ fn run_with_sinks(
             Some((stdout, stderr)) => base.with_output_buffers(stdout, stderr),
             None => base,
         }
-        .with_presentation(Presentation::plain().with_quiet(cli.global.quiet && !a.json));
+        .with_presentation(presentation);
         return version::version(a, &ctx);
     }
     let resolved = match caller_cwd {
@@ -465,15 +487,20 @@ fn run_with_sinks(
         None => resolved,
     };
     let is_json = json_command(&cli.command).is_some();
+    let verbosity = Verbosity::from_flags(cli.global.quiet && !is_json, cli.global.verbose);
     let presentation = Presentation::resolve_with_tty(
         cli.global.color,
         cli.global.no_pager,
         cli.global.time,
         is_json,
+        verbosity,
         ctx.stdout_is_terminal(),
-    )
-    .with_quiet(cli.global.quiet && !is_json);
+    );
     let ctx = ctx.with_presentation(presentation);
+    presentation.verbose(&format!(
+        "working directory: {}",
+        crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
+    ));
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
@@ -517,6 +544,7 @@ fn run_with_sinks(
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
+        Command::Completions(a) => completions::completions(a, &ctx),
         Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
     }
 }

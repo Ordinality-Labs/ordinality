@@ -70,6 +70,12 @@ fn fast_path_falls_through_for_flags_help_and_extra_args() {
         &["--repository", ".", "version"],
         &["status", "--help"],
         &["status", "--json"],
+        &["-q", "version"],
+        &["--quiet", "version"],
+        &["-v", "version"],
+        &["--verbose", "version"],
+        &["-q", "status"],
+        &["-v", "status"],
         &["-C", ".", "status"],
         &["-R", ".", "status"],
         &["config"],
@@ -290,6 +296,22 @@ fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
         &["--repository=.", "status"],
         &["--color", "never", "--no-pager", "--time", "iso", "status"],
         &["--color=always", "--time=relative", "status", "--no-pager"],
+        &["-q", "version"],
+        &["--quiet", "version"],
+        &["-v", "version"],
+        &["--verbose", "version"],
+        &["version", "-q"],
+        &["version", "-v"],
+        &["-q", "-v", "version"],
+        &["--quiet", "--verbose", "status"],
+        &["-q", "status", "--verbose"],
+        &["completions", "bash"],
+        &["completions", "zsh"],
+        &["completions", "fish"],
+        &["completions", "powershell"],
+        &["doctor"],
+        &["doctor", "--json"],
+        &["-v", "doctor", "--json"],
         &["config", "-C", ".", "get", "format"],
         &["-C", ".", "config", "get", "format", "--json"],
         &["config", "get", "format", "-C", "."],
@@ -376,6 +398,9 @@ fn non_fast_path_commands_build_scoped_tree_not_full_tree() {
         (&["ord", "hosted", "disable-sync"], 2),
         (&["ord", "git", "sync"], 2),
         (&["ord", "op", "log", "-n", "5"], 2),
+        (&["ord", "-q", "version"], 1),
+        (&["ord", "--verbose", "doctor", "--json"], 1),
+        (&["ord", "completions", "bash"], 1),
     ] {
         let os = os_args(args);
         let stage_one =
@@ -427,6 +452,25 @@ fn run_in_process_captures_plain_json_and_error_output() {
     assert!(!usage.stderr.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn typo_hints_suggest_similar_subcommands_and_flags() {
+    let subcmd_err = parse_cli_from(&os_args(&["ord", "stauts"])).unwrap_err();
+    assert_eq!(subcmd_err.exit_code(), 2);
+    let subcmd_rendered = subcmd_err.render().to_string();
+    assert!(
+        subcmd_rendered.contains("status"),
+        "expected typo suggestion for `status`, got:\n{subcmd_rendered}"
+    );
+
+    let flag_err = parse_cli_from(&os_args(&["ord", "status", "--jsno"])).unwrap_err();
+    assert_eq!(flag_err.exit_code(), 2);
+    let flag_rendered = flag_err.render().to_string();
+    assert!(
+        flag_rendered.contains("--json"),
+        "expected typo suggestion for `--json`, got:\n{flag_rendered}"
+    );
 }
 
 #[test]

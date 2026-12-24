@@ -7,6 +7,7 @@ pub mod apply;
 pub(crate) mod auto_pack;
 pub mod branch;
 pub(crate) mod bugreport;
+pub(crate) mod completions;
 pub(crate) mod config;
 pub mod describe;
 pub mod diff;
@@ -428,9 +429,9 @@ impl RunContext {
     }
 
     /// Writes human-readable `text` directly to stdout unless
-    /// `presentation.quiet` is enabled, ignoring `BrokenPipe` quietly.
+    /// `presentation.is_quiet()` is enabled, ignoring `BrokenPipe` quietly.
     pub(crate) fn print_human(&self, text: &str) -> Result<(), CliError> {
-        if self.presentation.quiet {
+        if self.presentation.is_quiet() {
             return Ok(());
         }
         self.print_stdout(text)
@@ -438,9 +439,9 @@ impl RunContext {
 
     /// Writes `text` through a pager when enabled by [`Self::presentation`] and
     /// writing to real process stdout; otherwise writes directly to the stdout sink.
-    /// Suppressed when `presentation.quiet` is true.
+    /// Suppressed when `presentation.is_quiet()` is true.
     pub fn print_paged(&self, text: &str) -> Result<(), CliError> {
-        if self.presentation.quiet || text.is_empty() {
+        if self.presentation.is_quiet() || text.is_empty() {
             return Ok(());
         }
         if !matches!(self.stdout, OutputSink::Stdout) || !self.presentation.pager {
